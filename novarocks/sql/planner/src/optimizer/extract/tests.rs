@@ -734,6 +734,7 @@ fn make_enforced_limit_winner_for_test() -> (
     let root = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(1),
             offset: None,
         }),
@@ -1251,6 +1252,7 @@ fn extract_rejects_winner_child_prop_arity_mismatch() {
     let root = memo.new_group(MExpr {
         id: 1,
         op: Operator::PhysicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(1),
             offset: None,
         }),
@@ -1638,7 +1640,7 @@ fn extraction_reports_unmatched_comparisons_and_missing_replacements_at_the_key_
 }
 
 #[test]
-fn window_extraction_sorts_the_full_prefix_after_the_exchange() {
+fn explicit_ordering_sorts_the_full_prefix_after_the_exchange() {
     let (mut memo, root, mut winners, gather, original) = make_enforced_limit_winner_for_test();
     let mut winner = winners.remove(&(root, gather)).unwrap();
     let exchanged = PhysicalPropertySet {
@@ -1683,14 +1685,13 @@ fn window_extraction_sorts_the_full_prefix_after_the_exchange() {
         &required,
         &winners,
         crate::optimizer::test_optimizer_control(),
-        2,
     )
     .unwrap();
     let Operator::PhysicalSort(op) = &sort.op else {
         panic!("expected sort")
     };
     assert_eq!(op.items.len(), 3);
-    assert_eq!(op.analytic_partition_exprs.len(), 2);
+    assert!(op.analytic_partition_exprs.is_empty());
     assert_eq!(sort.execution_props.output_property, required);
     assert_eq!(
         sort.execution_props.child_output_properties,

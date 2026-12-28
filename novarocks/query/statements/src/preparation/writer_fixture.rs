@@ -154,6 +154,7 @@ fn ty(data_type: DataType, nullable: bool) -> FunctionValueType {
 
 fn property(distribution: p::Distribution) -> p::PhysicalProperties {
     p::PhysicalProperties {
+        local: p::LocalLayout::Unknown,
         distribution,
         row_multiplicity: p::RowMultiplicity::SingleCopy,
         ordering: Box::default(),

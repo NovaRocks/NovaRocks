@@ -899,10 +899,13 @@ pub(super) fn statistics_final_context() -> super::DmlFinalPlanContext {
     };
     super::DmlFinalPlanContext::new(
         PlanVersionId::try_new([31; 16]).expect("plan version"),
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: PipelineDopDomain {
+                min: 1,
+                max: 8,
+                requires_power_of_two: true,
+            },
         },
         super::DmlFinalizedConnectorReadSet(
             crate::compiler::FinalizedConnectorReadSet::single_for_test(

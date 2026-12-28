@@ -134,6 +134,10 @@ fn build_groups(
             .or_insert_with(Vec::new)
             .push((call, output));
     }
+    let layer = groups
+        .values()
+        .next()
+        .map(|group| group[0].0.output_column_id);
     for group in groups.into_values() {
         let (window_exprs, results): (Vec<_>, Vec<_>) = group.into_iter().unzip();
         let first = &window_exprs[0];
@@ -147,11 +151,15 @@ fn build_groups(
             })
             .chain(first.order_by.iter().cloned())
             .collect::<Vec<_>>();
-        let owns_sort =
-            !items.is_empty() && !logical_plan_satisfies_window_ordering(&input, &items, partition);
+        // A partitioned precursor carries the exact ranking signature until
+        // pruning and predicate pushdown finish. The local planner chooses
+        // the actual order after the optimizer has selected remote edges.
+        let owns_sort = !partition.is_empty()
+            || (!items.is_empty() && !logical_plan_satisfies_window_ordering(&input, &items));
         if owns_sort {
             input = LogicalPlanNode::new(
                 LogicalPlanKind::Sort(PlanSortNode {
+                    for_window: true,
                     items,
                     analytic_partition_by: partition.clone(),
                     output_columns: vec![],
@@ -166,6 +174,11 @@ fn build_groups(
         columns.extend(results);
         input = LogicalPlanNode::new(
             LogicalPlanKind::Window(PlanWindowNode {
+                planning: WindowPlanning {
+                    layer,
+                    ..Default::default()
+                },
+                local: None,
                 owns_sort,
                 window_exprs,
                 output_columns: columns.clone(),
@@ -356,19 +369,12 @@ fn replace_range_key(mut operand: &mut TypedExpr, key: &TypedExpr) -> Result<(),
 fn logical_plan_satisfies_window_ordering(
     input: &LogicalPlanNode,
     required_items: &[SortItem],
-    partition_by: &[TypedExpr],
 ) -> bool {
     match &input.kind {
         LogicalPlanKind::Project(project) if project_preserves_column_identity(project) => {
-            logical_plan_satisfies_window_ordering(
-                input.unary_input(),
-                required_items,
-                partition_by,
-            )
+            logical_plan_satisfies_window_ordering(input.unary_input(), required_items)
         }
-        LogicalPlanKind::Sort(sort) => {
-            logical_sort_satisfies_window_ordering(sort, required_items, partition_by)
-        }
+        LogicalPlanKind::Sort(sort) => logical_sort_satisfies_window_ordering(sort, required_items),
         _ => false,
     }
 }
@@ -385,38 +391,10 @@ fn project_preserves_column_identity(project: &PlanProjectNode) -> bool {
 fn logical_sort_satisfies_window_ordering(
     sort: &PlanSortNode,
     required_items: &[SortItem],
-    partition_by: &[TypedExpr],
 ) -> bool {
     let required = ordering_spec_from_sort_items(required_items);
     let provided = ordering_spec_from_sort_items(&sort.items);
-    if matches!(required, OrderingSpec::Any) || !provided.satisfies(&required) {
-        return false;
-    }
-    // A regular ORDER BY Sort gathers globally. That is enough only for
-    // non-partitioned windows; partitioned windows need the analytic-partition
-    // tag unless the child Sort already has an equivalent tag.
-    partition_by.is_empty()
-        || ordering_spec_from_sort_items(
-            &sort
-                .analytic_partition_by
-                .iter()
-                .map(|expr| SortItem {
-                    expr: expr.clone(),
-                    asc: true,
-                    nulls_first: true,
-                })
-                .collect::<Vec<_>>(),
-        )
-        .satisfies(&ordering_spec_from_sort_items(
-            &partition_by
-                .iter()
-                .map(|expr| SortItem {
-                    expr: expr.clone(),
-                    asc: true,
-                    nulls_first: true,
-                })
-                .collect::<Vec<_>>(),
-        ))
+    !matches!(required, OrderingSpec::Any) && provided.satisfies(&required)
 }
 
 fn has_window_call(expr: &TypedExpr) -> bool {

@@ -227,7 +227,8 @@ fn visit_bindings<'source>(
             }
         }
         match &node.kind {
-            p::NodeKind::Window(spec) => {
+            p::NodeKind::Window(spec)
+            | p::NodeKind::RowNumber(p::RowNumberSpec { window: spec, .. }) => {
                 visitor.header(
                     Header {
                         loop_work: twice(spec.calls.len())?,

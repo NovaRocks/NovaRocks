@@ -261,6 +261,7 @@ pub(super) fn sorted_input(
 ) -> PhysicalPlanNode {
     PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            for_window: false,
             items,
             analytic_partition_by,
             output_columns: child.output_columns.clone(),
@@ -342,4 +343,19 @@ pub(super) fn receiver_estimates(plan: &PhysicalPlan) -> BTreeMap<EdgeId, Option
             (edge.id, text)
         })
         .collect()
+}
+
+/// These binding fixtures already supply the complete sort as a physical child.
+pub(super) fn direct_window() -> Option<Box<crate::planner::physical::LocalWindowPlan>> {
+    Some(Box::new(crate::planner::physical::LocalWindowPlan {
+        width: novarocks_physical_plan::PipelineWidth::One,
+        effective_keys: vec![],
+        hash_keys: vec![],
+        exchange: None,
+        exchange_cost: None,
+        sort: None,
+        row_number: None,
+        ordering: Vec::new(),
+        known_prefix: 0,
+    }))
 }

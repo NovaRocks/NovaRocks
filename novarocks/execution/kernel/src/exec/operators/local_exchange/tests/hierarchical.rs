@@ -251,3 +251,65 @@ fn conditional_local_uses_explicit_l_when_actual_string_is_dictionary() {
         "excluded dictionary NULL follows the explicit bypass stream"
     );
 }
+
+#[test]
+fn one_producer_keeps_each_destination_subsequence_across_batches() {
+    let rt = RuntimeState::default();
+    let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        LayoutProbe::new("ordered lane routing"),
+        rt.error_state(),
+    ).unwrap();
+    let ty = FunctionValueType::new(DataType::Int32, true);
+    let exchange = LocalExchange::with_watermark(
+        4,
+        1,
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(SlotId::new(1), ty.clone())]),
+        1 << 20,
+    );
+    let mut cursor = 0;
+    for batch in 0..3 {
+        let seq = (0..32).map(|i| batch * 32 + i).collect::<Vec<i32>>();
+        let keys = (0..32).map(|i| (i != 0).then_some(i)).collect::<Vec<_>>();
+        let chunk = crate::exec::chunk::typed_fixture::columns(
+            &["key", "seq"],
+            &[SlotId::new(1), SlotId::new(2)],
+            &[ty.clone(), FunctionValueType::new(DataType::Int32, false)],
+            vec![
+                Arc::new(Int32Array::from(keys)),
+                Arc::new(Int32Array::from(seq)),
+            ],
+            32,
+        );
+        with_test_step(&rt, |step| {
+            exchange.accept_created(chunk, factory.as_ref(), step, &mut cursor)
+        })
+        .unwrap();
+    }
+    assert!(exchange.finish_producer());
+    let mut owners = HashMap::new();
+    let mut all = Vec::new();
+    for lane in 0..4 {
+        let mut last = None;
+        while let Some(chunk) = exchange.pop_chunk(lane) {
+            let keys = chunk.columns()[0]
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap();
+            let seq = chunk.columns()[1]
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap();
+            for (key, &pos) in keys.iter().zip(seq.values()) {
+                assert!(last.is_none_or(|previous| pos > previous));
+                last = Some(pos);
+                assert_eq!(key, (pos % 32 != 0).then_some(pos % 32));
+                assert_eq!(*owners.entry(key).or_insert(lane), lane);
+                all.push(pos);
+            }
+        }
+    }
+    all.sort_unstable();
+    assert_eq!(all, (0..96).collect::<Vec<_>>());
+    assert!(owners.values().copied().collect::<HashSet<_>>().len() > 1);
+}

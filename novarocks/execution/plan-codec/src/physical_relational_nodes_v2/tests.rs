@@ -322,16 +322,14 @@ impl Fixture {
             value_limits(),
         )
         .unwrap();
-        let p::NodeKind::Window(spec) = &window.kind else {
-            panic!("expected original window source")
+        let calls = match &window.kind {
+            p::NodeKind::Window(spec)
+            | p::NodeKind::RowNumber(p::RowNumberSpec { window: spec, .. }) => spec.calls.as_ref(),
+            p::NodeKind::LocalExchange(_) => &[],
+            _ => panic!("expected original window or routing source"),
         };
-        let mut binding_sources = spec
-            .calls
-            .iter()
-            .map(|call| &call.binding)
-            .collect::<Vec<_>>();
-        let aggregate_sources = spec
-            .calls
+        let mut binding_sources = calls.iter().map(|call| &call.binding).collect::<Vec<_>>();
+        let aggregate_sources = calls
             .iter()
             .filter_map(|call| call.aggregate_binding.as_deref())
             .collect::<Vec<_>>();
@@ -384,7 +382,7 @@ impl Fixture {
                         ordinal as u32
                     },
                     source: binding,
-                    function_binding_id: (spec.calls.len() + ordinal) as u32,
+                    function_binding_id: (calls.len() + ordinal) as u32,
                     intermediate_value_type_id: Some(0),
                 },
             )
@@ -481,6 +479,7 @@ impl Fixture {
 }
 fn property() -> p::PhysicalProperties {
     p::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: p::Distribution::Singleton,
         row_multiplicity: p::RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -578,6 +577,7 @@ fn source(at: usize) -> p::PhysicalNode {
         3 => p::NodeKind::Sort {
             order_by: order(),
             mode: p::SortMode::Analytic {
+                known_prefix: 1,
                 partition_by: Box::from([sort(
                     2,
                     p::SortDirection::Descending,
@@ -684,6 +684,7 @@ fn wire_order() -> Vec<wire::SortExpression> {
 }
 fn expected_property(unconstrained: bool) -> wire::PhysicalProperties {
     wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution {
             kind: Some(if unconstrained {
                 wire::distribution::Kind::Unconstrained(Empty {})
@@ -745,6 +746,7 @@ fn expected(at: usize) -> wire::PhysicalNode {
             order_by: wire_order(),
             mode: Some(wire::SortMode {
                 kind: Some(wire::sort_mode::Kind::Analytic(wire::AnalyticSort {
+                    known_prefix: Some(1),
                     partition_by: vec![ws(
                         2,
                         wire::SortDirection::Descending,
@@ -767,6 +769,7 @@ fn expected(at: usize) -> wire::PhysicalNode {
             }),
         }),
         5 => wire::physical_node::Kind::Window(wire::WindowNode {
+            execution: Some(wire::window_node::Execution::Analytic(Empty {})),
             partition_by: vec![ws(
                 1,
                 wire::SortDirection::Descending,
@@ -1476,6 +1479,23 @@ fn relational_unknown_enums_missing_required_payload_and_refs_fail() {
         &c,
         |values, expressions, read, functions, aggregates| {
             let mut cases = Vec::new();
+            let mut invalid_layout = expected(2);
+            invalid_layout.output_properties.as_mut().unwrap().local =
+                Some(wire::physical_properties::Local::Hash(wire::ValueIds {
+                    value_ids: vec![99],
+                }));
+            cases.push(invalid_layout);
+            let mut node = expected(3);
+            let Some(wire::physical_node::Kind::Sort(sort)) = node.kind.as_mut() else {
+                unreachable!()
+            };
+            let Some(wire::sort_mode::Kind::Analytic(analytic)) =
+                sort.mode.as_mut().unwrap().kind.as_mut()
+            else {
+                unreachable!()
+            };
+            analytic.known_prefix = None;
+            cases.push(node);
             for bad in [0, i32::MAX] {
                 for field in 0..3 {
                     let mut node = expected(0);
@@ -1886,7 +1906,7 @@ fn relational_empty_payloads_and_optional_predicates_remain_representation_only(
                         *order_by = Box::default();
                         match mode {
                             p::SortMode::Global => (),
-                            p::SortMode::Analytic { partition_by }
+                            p::SortMode::Analytic { partition_by, .. }
                             | p::SortMode::PartitionTopN { partition_by, .. } => {
                                 *partition_by = Box::default()
                             }
@@ -2579,4 +2599,65 @@ fn relational_window_binding_projection_rejects_foreign_complete_result_type() {
             _
         ))
     ));
+}
+
+#[test]
+fn lane_routing_and_row_number_execution_roundtrip_without_implicit_modes() {
+    let fixture = Fixture::new();
+    let window = source(5);
+    let p::NodeKind::Window(spec) = &window.kind else {
+        unreachable!()
+    };
+    let c = Control::default();
+    for kind in [
+        p::NodeKind::LocalExchange(p::LocalExchange::Gather),
+        p::NodeKind::LocalExchange(p::LocalExchange::HashToLanes(Box::from([p::ValueId::new(
+            7,
+        )]))),
+        p::NodeKind::RowNumber(p::RowNumberSpec {
+            window: spec.clone(),
+            limit: None,
+        }),
+        p::NodeKind::RowNumber(p::RowNumberSpec {
+            window: spec.clone(),
+            limit: std::num::NonZeroU64::new(7),
+        }),
+    ] {
+        let mut node = window.clone();
+        node.kind = kind;
+        // The encoder identifies each binding by its original occurrence.
+        fixture.with_tokens(
+            &node,
+            &c,
+            |values, expressions, read, functions, aggregates| {
+                c.arm(None);
+                let (mut sent, _) =
+                    encode_relational_node(&node, values, expressions, SOURCE, limits()).unwrap();
+                let decode = |n: &wire::PhysicalNode| {
+                    decode_relational_node(
+                        n,
+                        read,
+                        functions,
+                        aggregates,
+                        binding_limits(),
+                        SOURCE,
+                        limits(),
+                    )
+                };
+                assert_eq!(decode(&sent).unwrap().0, node);
+                match sent.kind.as_mut().unwrap() {
+                    wire::physical_node::Kind::Window(v) => v.execution = None,
+                    wire::physical_node::Kind::LocalExchange(v) => v.action = None,
+                    _ => unreachable!(),
+                }
+                assert!(decode(&sent).is_err());
+                if let Some(wire::physical_node::Kind::Window(v)) = &mut sent.kind {
+                    v.execution = Some(wire::window_node::Execution::RowNumber(
+                        wire::RowNumberNode { limit: Some(0) },
+                    ));
+                    assert!(decode(&sent).is_err());
+                }
+            },
+        );
+    }
 }

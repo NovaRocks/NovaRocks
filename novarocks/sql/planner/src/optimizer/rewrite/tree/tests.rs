@@ -248,6 +248,7 @@ fn values_leaf() -> OptExpr {
 
 fn limit_over(limit: i64, input: OptExpr) -> OptExpr {
     let op = crate::optimizer::operator::LimitOp {
+        requires_order: false,
         limit: Some(limit),
         offset: None,
     };

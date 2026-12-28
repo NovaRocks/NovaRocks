@@ -72,7 +72,10 @@ pub(crate) fn admit_window(
     functions: &PureEngineFunctionCatalog,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCompileError> {
-    let NodeKind::Window(spec) = &node.kind else {
+    let (NodeKind::Window(spec)
+    | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. })) =
+        &node.kind
+    else {
         return Err(FragmentCompileError::Invalid(
             "window admission for another node family",
         ));
@@ -285,7 +288,10 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
     metadata: &mut crate::project_metadata::ProjectMetadataMode<'_, P>,
 ) -> Result<(ProgramNodeKind, StaticLayout), crate::FragmentCreationError<H>> {
-    let NodeKind::Window(spec) = &node.kind else {
+    let (NodeKind::Window(spec)
+    | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. })) =
+        &node.kind
+    else {
         return Err((FragmentCompileError::Invalid("Window kind differs")).into());
     };
     let width = input_layout.slots().len();
@@ -509,12 +515,26 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
     };
     work.flush()?;
     Ok((
-        ProgramNodeKind::Analytic {
-            input,
-            partition_exprs,
-            order_by_exprs,
-            functions,
-            output_columns,
+        if let NodeKind::RowNumber(number) = &node.kind {
+            ProgramNodeKind::RowNumber {
+                input,
+                spec: Box::new(novarocks_local_program::LocalRowNumber {
+                    partition_exprs,
+                    function: functions
+                        .pop()
+                        .ok_or(FragmentCompileError::Invalid("missing row number call"))?,
+                    output_columns,
+                    limit: number.limit,
+                }),
+            }
+        } else {
+            ProgramNodeKind::Analytic {
+                input,
+                partition_exprs,
+                order_by_exprs,
+                functions,
+                output_columns,
+            }
         },
         layout,
     ))
@@ -578,7 +598,10 @@ pub(crate) fn prepare_window_calls<H, F: novarocks_scalar_types::ValueSchemaCrea
     let mut prepared = 0usize;
     for node in package.fragment().nodes().values() {
         work.step()?;
-        let NodeKind::Window(spec) = &node.kind else {
+        let (NodeKind::Window(spec)
+        | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. })) =
+            &node.kind
+        else {
             continue;
         };
         let local = *nodes.get(&node.id).ok_or(ExpressionLoweringError::Invalid(

@@ -1893,6 +1893,7 @@ fn only_unlimited_sorts_on_unchanged_columns_allow_early_pruning() {
     ] {
         let mut node = leaf(output.clone());
         node.kind = PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            for_window: false,
             items: vec![sort_item(probe.clone()), sort_item(key)],
             analytic_partition_by: vec![],
             output_columns: output.clone(),
@@ -1940,6 +1941,7 @@ fn top_n_and_partition_top_n_keep_their_original_candidates() {
             is_split: false,
         }),
         PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            for_window: false,
             items: vec![sort.clone()],
             analytic_partition_by: vec![probe.clone()],
             output_columns: output.clone(),
@@ -1948,6 +1950,7 @@ fn top_n_and_partition_top_n_keep_their_original_candidates() {
             topn_type: None,
         }),
         PhysicalPlanKind::Limit(crate::planner::payload::PlanLimitNode {
+            requires_order: false,
             limit: Some(1),
             offset: None,
         }),

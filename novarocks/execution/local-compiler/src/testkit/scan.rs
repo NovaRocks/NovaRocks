@@ -283,6 +283,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
         connector.clone()
     };
     let properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Unconstrained,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

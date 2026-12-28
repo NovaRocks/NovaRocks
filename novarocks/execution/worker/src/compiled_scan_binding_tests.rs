@@ -1025,6 +1025,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
                             })
                             .collect(),
                         provided_properties: PhysicalProperties {
+                            local: novarocks_physical_plan::LocalLayout::Unknown,
                             distribution: Distribution::Unconstrained,
                             row_multiplicity: RowMultiplicity::SingleCopy,
                             ordering: Box::default(),
@@ -1049,6 +1050,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
                             })
                             .collect(),
                         provided_properties: PhysicalProperties {
+                            local: novarocks_physical_plan::LocalLayout::Unknown,
                             distribution: Distribution::Unconstrained,
                             row_multiplicity: RowMultiplicity::SingleCopy,
                             ordering: Box::default(),

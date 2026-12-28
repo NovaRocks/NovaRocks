@@ -259,6 +259,7 @@ pub fn package(
     };
     let mode = if shape.partitioned {
         SortMode::Analytic {
+            known_prefix: 0,
             partition_by: Box::from([key(&mut builder, SORT, P)]),
         }
     } else {

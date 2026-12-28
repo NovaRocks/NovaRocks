@@ -38,3 +38,27 @@ FROM (
 SELECT id, sum(v) OVER (ORDER BY id NULLS FIRST ROWS UNBOUNDED PRECEDING) AS running_sum
 FROM (SELECT id, v FROM (VALUES (NULL,10),(1,20),(2,30)) t(id,v) ORDER BY id) s
 ORDER BY id NULLS FIRST;
+
+-- query 3
+-- The single producer preserves its ordering within each destination.
+-- @skip_result_check=true
+-- @result_contains=LOCAL EXCHANGE
+-- @result_contains=HashToLanes H=[
+-- @result_contains=scope=PartitionLanes
+-- @result_contains=prefix=2, sort=Direct
+-- @result_not_contains=lane-input [
+-- @result_not_contains=SORT BY [
+EXPLAIN WITH SESSION novarocks_pipeline_dop = 4
+SELECT rank() OVER (PARTITION BY a ORDER BY b)
+FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
+      ORDER BY a NULLS FIRST,b LIMIT 100) s;
+
+-- query 4
+-- Only the peer suffix is missing from the delivered order.
+-- @skip_result_check=true
+-- @result_contains=prefix=1, sort=Incremental
+-- @result_not_contains=LOCAL EXCHANGE
+EXPLAIN WITH SESSION novarocks_pipeline_dop = 1
+SELECT rank() OVER (PARTITION BY a ORDER BY b)
+FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
+      ORDER BY a DESC LIMIT 100) s;

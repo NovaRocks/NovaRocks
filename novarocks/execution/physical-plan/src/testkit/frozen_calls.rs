@@ -49,6 +49,7 @@ impl PureCompileControl for Control {
 }
 pub fn properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -137,13 +138,23 @@ pub fn install_node(
     columns: Vec<ValueId>,
     kind: NodeKind,
 ) {
+    let mut output_properties = properties();
+    if let [input] = inputs.as_slice()
+        && matches!(kind, NodeKind::Filter { .. } | NodeKind::Window(_))
+    {
+        output_properties.local = builder
+            .node_output_properties(*input)
+            .unwrap()
+            .local
+            .clone();
+    }
     builder
         .insert_node_unchecked(PhysicalNode {
             expressions: None,
             id: node,
             required_inputs: vec![properties(); inputs.len()].into_boxed_slice(),
             inputs: inputs.into_boxed_slice(),
-            output_properties: properties(),
+            output_properties,
             output: OutputPort {
                 node,
                 columns: columns.into_boxed_slice(),

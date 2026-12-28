@@ -341,6 +341,98 @@ fn later_failure_discards_only_undelivered_rows() {
 }
 
 #[test]
+fn another_lanes_early_page_cannot_clear_a_required_window_failure() {
+    use super::super::window_fixture::{LaneLayout, lane_package};
+    use crate::exec::pipeline::{operator::ExitReason, operator_exit::test_support::exit_now};
+    let rows = [
+        vec![Some(1), Some(10), Some(1)],
+        vec![Some(2), Some(20), Some(-1)],
+        vec![Some(3), Some(30), Some(1)],
+        vec![Some(4), Some(40), Some(1)],
+    ];
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![
+            Call::window("lag", &[Arg::Column(O), Arg::Column(X), Arg::Constant(-1)]),
+            Call::aggregate("count", &[]),
+        ],
+    };
+    let catalog = installed_catalog();
+    let package = lane_package(
+        &rows,
+        3,
+        &shape,
+        &catalog,
+        2,
+        None,
+        LaneLayout {
+            hash: vec![P],
+            ..Default::default()
+        },
+    );
+    let program = compile(package, &catalog, 2);
+    let (node, schema) = analytic(&program);
+    let batch = sorted_input(&rows, &shape, schema);
+    let pages = pages(NonZeroU32::new(4).unwrap());
+    for require_second in [false, true] {
+        let state = RuntimeState::default();
+        let factory = WindowOperatorFactory::try_new_with_pages(
+            program.clone(),
+            node,
+            state.error_state(),
+            pages,
+        )
+        .unwrap()
+        .with_prompt(true);
+        let lane = |id| {
+            let mut operator = factory.create(2, id);
+            let tracker = LayoutProbe::new("window lane");
+            operator.set_construction_factory(runtime_construction_factory(
+                tracker.clone(),
+                state.error_state(),
+            ));
+            operator.bind_runtime_state(&state).unwrap();
+            operator.prepare().unwrap();
+            Run {
+                state: state.clone(),
+                operator,
+                pages,
+                batch: batch.clone(),
+                schema: window_input_schema(&program),
+                tracker,
+            }
+        };
+        let mut left = lane(0);
+        let mut right = lane(1);
+        // Drive the two consumers at explicit partition boundaries. X=-1
+        // has only been inspected as part of the next input, not demanded
+        // as an offset. The other driver may already satisfy a finite limit.
+        let first = left.chunk(0, 2);
+        let good = right.chunk(2, 2);
+        let out = left.driver().input_and_collect(first).unwrap();
+        assert_eq!(values(&out, 3), [Some(-1)]);
+        assert!(state.error().is_none());
+        let admitted = right.driver().input_and_collect(good).unwrap();
+        assert_eq!(values(&admitted, 3), [Some(-1)]);
+        if require_second {
+            let failure = {
+                let mut driver = left.driver();
+                driver.signal_eos().unwrap();
+                driver.advance_to_boundary().unwrap_err()
+            };
+            assert!(failure.to_string().contains("non-negative"), "{failure}");
+            exit_now(right.operator.as_mut(), ExitReason::DemandEnded).unwrap();
+            assert!(state.error().unwrap().same_occurrence(&failure));
+        } else {
+            exit_now(left.operator.as_mut(), ExitReason::DemandEnded).unwrap();
+            exit_now(right.operator.as_mut(), ExitReason::DemandEnded).unwrap();
+            assert!(state.error().is_none());
+        }
+    }
+}
+
+#[test]
 fn fixed_lag_keeps_the_first_amount_without_retaining_the_wide_column() {
     use crate::exec::operators::family_fixture::constant_sources::{i64 as integer, null};
     use arrow::array::StringArray;

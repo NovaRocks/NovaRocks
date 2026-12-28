@@ -184,7 +184,8 @@ impl UnpublishedNullabilityEditor<'_> {
             ));
         };
         let Some(PhysicalNode {
-            kind: NodeKind::Window(spec),
+            kind:
+                NodeKind::Window(spec) | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }),
             ..
         }) = self.builder.nodes.get(&node)
         else {
@@ -224,7 +225,8 @@ impl UnpublishedNullabilityEditor<'_> {
                 ));
             }
         }
-        let NodeKind::Window(spec) = &mut self
+        let (NodeKind::Window(spec)
+        | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. })) = &mut self
             .builder
             .nodes
             .get_mut(&node)

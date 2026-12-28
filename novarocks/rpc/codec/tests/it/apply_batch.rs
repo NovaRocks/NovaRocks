@@ -777,6 +777,66 @@ fn final_task_info_checks_the_requested_task_and_stop_version() {
 }
 
 #[test]
+fn final_task_info_lane_inputs_use_bounded_wide_moments_and_explicit_loss() {
+    use novarocks_execution_types::{
+        FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey, LaneInputStats,
+        OperatorStats, SAFE_DETAIL_MAX_BYTES, TaskStopVersion,
+        result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+    };
+    use novarocks_rpc_codec::status::{decode_final_task_info, encode_final_task_info};
+    let key = FinalTaskInfoKey::new(identity(2, 5, backend()), TaskStopVersion::FIRST);
+    let big = LaneInputStats::single(1_u64 << 63);
+    let wide = big.merge(big).merge(LaneInputStats::single(1));
+    assert_eq!(
+        wide,
+        LaneInputStats::Complete {
+            instances: 3,
+            nonempty: 3,
+            sum: (1_u128 << 64) + 1,
+            sum_squares: (1_u128 << 127) + 1,
+        }
+    );
+    let overflow = wide.merge(wide);
+    assert_eq!(overflow, LaneInputStats::Incomplete);
+    let label = SafeDetail::new("x".repeat(SAFE_DETAIL_MAX_BYTES)).unwrap();
+    let row = OperatorStats::new(i32::MIN, label)
+        .with_rows(u64::MAX, u64::MAX)
+        .with_wall_time(Duration::from_millis(u64::MAX))
+        .with_peak_memory_bytes(u64::MAX)
+        .with_counters_truncated();
+    let mut rows = vec![row.clone().with_lane_inputs(wide); FINAL_TASK_INFO_MAX_OPERATORS];
+    rows[1] = row.clone().with_lane_inputs(overflow);
+    rows[2] = row.clone().with_lane_inputs(LaneInputStats::single(0));
+    rows[3] = row;
+    let info = FinalTaskInfo::try_new(key, rows, true).unwrap();
+    let mut wire = encode_final_task_info(&info);
+    // The non-default state and six populated fixed64 words occupy 56
+    // bytes, plus the enclosing tag and one-byte length.
+    let mut base = wire.operator_stats[0].clone();
+    base.lane_inputs = None;
+    assert_eq!(
+        wire.operator_stats[0].encoded_len() - base.encoded_len(),
+        58
+    );
+    let bytes = wire.encode_to_vec();
+    assert!(bytes.len() < RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
+    let decoded = novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
+    assert_eq!(
+        decode_final_task_info(key, &decoded, FieldPath::root("info")).unwrap(),
+        info
+    );
+
+    wire.operator_stats[0]
+        .lane_inputs
+        .as_mut()
+        .unwrap()
+        .nonempty = 4;
+    assert!(decode_final_task_info(key, &wire, FieldPath::root("info")).is_err());
+    wire.operator_stats[0].lane_inputs.as_mut().unwrap().state = 0;
+    assert!(decode_final_task_info(key, &wire, FieldPath::root("info")).is_err());
+}
+
+#[test]
 fn final_task_info_peak_memory_is_independent_of_counters_and_truncation() {
     use novarocks_execution_types::{
         FinalTaskInfo, FinalTaskInfoKey, OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES,

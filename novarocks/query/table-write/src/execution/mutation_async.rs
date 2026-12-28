@@ -429,6 +429,8 @@ pub async fn compile_routed_mutation_write(
         bindings
             .row_mutation_match_binding()?
             .ok_or("row mutation lost its original target binding")?;
+        let pipeline_dop =
+            novarocks_query::preparation::contract::completed_plan_dop_domain(options.as_ref())?;
         let (completion, needs) = cpu
             .run("optimize", move |control| {
                 let optimize_request =
@@ -444,6 +446,7 @@ pub async fn compile_routed_mutation_write(
                         shape: novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
                     },
                     policy,
+                    pipeline_dop,
                 )
             })
             .await?;

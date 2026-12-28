@@ -60,6 +60,7 @@ impl PureCompileControl for Control {
 }
 fn singleton() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -431,6 +432,7 @@ fn genuine_wide_project_fanout_keeps_one_source_port_with_full_original_occurren
         &projects.iter().map(|id| id.get()).collect::<Vec<_>>(),
         &[value.get()],
     );
+    item.output_properties.local = crate::LocalLayout::Single;
     item.kind = NodeKind::SetOp {
         kind: SetOperationKind::UnionAll,
         input_mappings: mappings.into_boxed_slice(),

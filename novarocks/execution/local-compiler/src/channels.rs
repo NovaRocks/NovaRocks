@@ -541,7 +541,9 @@ fn resolve_core_with_creation<H>(
             NodeKind::Filter { predicates } if !predicates.is_empty() => {
                 passthrough(fragment, node, &nodes, &ports, work)?
             }
-            NodeKind::Limit { .. } => passthrough(fragment, node, &nodes, &ports, work)?,
+            NodeKind::LocalExchange(_) | NodeKind::Limit { .. } => {
+                passthrough(fragment, node, &nodes, &ports, work)?
+            }
             NodeKind::Sort {
                 mode:
                     novarocks_physical_plan::SortMode::Global
@@ -551,7 +553,10 @@ fn resolve_core_with_creation<H>(
             } => passthrough(fragment, node, &nodes, &ports, work)?,
             // A window passes its input occurrences through on their own
             // channels and produces each call's value on a fresh channel.
-            NodeKind::Window(spec) => window_channels(
+            NodeKind::Window(spec)
+            | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec {
+                window: spec, ..
+            }) => window_channels(
                 fragment,
                 node,
                 spec.calls.len(),

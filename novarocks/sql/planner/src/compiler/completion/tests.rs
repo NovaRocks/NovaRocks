@@ -76,6 +76,7 @@ fn minimal_plan(version: PlanVersionId) -> PlanBuilder {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

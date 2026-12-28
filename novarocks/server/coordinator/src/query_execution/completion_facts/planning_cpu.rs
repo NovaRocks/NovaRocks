@@ -59,10 +59,13 @@ fn request() -> SqlFinalPlanCompileRequest {
         sealed,
         crate::application::test_constant_policy(),
         SqlCompileControl::unbounded(),
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: PipelineDopDomain {
+                min: 1,
+                max: 8,
+                requires_power_of_two: true,
+            },
         },
         DEFAULT_COMPLETION_LIMITS,
     )

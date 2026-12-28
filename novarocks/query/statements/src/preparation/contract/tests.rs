@@ -147,9 +147,15 @@ fn completed_plan_dop_domain_uses_resolved_driver_width_not_backend_count() {
         pipeline_dop: Some(5),
         ..Default::default()
     };
-    assert_eq!(completed_plan_dop_domain(Some(&explicit)).unwrap().max, 5);
     assert_eq!(
-        completed_plan_dop_domain(None).unwrap().max as i32,
+        completed_plan_dop_domain(Some(&explicit))
+            .unwrap()
+            .domain
+            .max,
+        5
+    );
+    assert_eq!(
+        completed_plan_dop_domain(None).unwrap().domain.max as i32,
         super::calc_pipeline_dop(0)
     );
 }
@@ -234,4 +240,23 @@ fn fragment_pipeline_dop_obeys_the_frozen_domain_without_changing_query_options(
         4
     );
     assert!(super::select_fragment_pipeline_dop(single_reader, 0).is_err());
+}
+
+#[test]
+fn fragment_submission_stays_in_the_planned_width_class() {
+    use novarocks_physical_plan::{PipelineDopDomain, PipelineWidth};
+
+    let allowed = PipelineDopDomain {
+        min: 1,
+        max: 4,
+        requires_power_of_two: true,
+    };
+    let (one, serial) = allowed.freeze_width(1).unwrap();
+    let (many, parallel) = allowed.freeze_width(4).unwrap();
+    assert_eq!(one, PipelineWidth::One);
+    assert_eq!(many, PipelineWidth::Many);
+    assert_eq!(super::select_fragment_pipeline_dop(serial, 4).unwrap(), 1);
+    assert_eq!(super::select_fragment_pipeline_dop(parallel, 4).unwrap(), 4);
+    assert_eq!(super::select_fragment_pipeline_dop(parallel, 3).unwrap(), 2);
+    assert!(super::select_fragment_pipeline_dop(parallel, 1).is_err());
 }

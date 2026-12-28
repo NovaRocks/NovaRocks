@@ -51,6 +51,7 @@ fn conditional_partition_references_mask_without_claiming_an_all_rows_hash() {
     };
     assert_ne!(distribution, Distribution::Hash { keys, scheme });
     let props = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

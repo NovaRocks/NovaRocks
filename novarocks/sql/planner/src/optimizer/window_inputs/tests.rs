@@ -299,20 +299,13 @@ fn later_group_prepares_its_default_above_the_first_window_below_its_sort() {
     let mut chain = nodes(&plan)
         .skip_while(|node| !matches!(node.op, Operator::PhysicalWindow(_)))
         .skip(1);
-    let mut sorted = false;
+    // Local sort actions are selected after the optimizer winner.
     assert!(chain.any(|node| {
         match &node.op {
-            Operator::PhysicalSort(_) => {
-                sorted = true;
-                false
-            }
-            Operator::PhysicalProject(project) => {
-                sorted
-                    && project
-                        .items
-                        .iter()
-                        .any(|item| item.output_column_id == default)
-            }
+            Operator::PhysicalProject(project) => project
+                .items
+                .iter()
+                .any(|item| item.output_column_id == default),
             Operator::PhysicalWindow(_) => panic!("the default crossed the earlier window"),
             _ => false,
         }

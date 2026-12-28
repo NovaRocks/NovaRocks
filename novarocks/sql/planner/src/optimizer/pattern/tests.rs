@@ -90,6 +90,7 @@ fn op_kind_covers_rbo_logical_variants() {
         ),
         (
             Operator::LogicalWindow(WindowOp {
+                planning: Default::default(),
                 owns_sort: false,
                 window_exprs: vec![],
                 output_columns: vec![],
@@ -220,6 +221,7 @@ fn maps_initial_a2_logical_operator_kinds() {
         ),
         (
             Operator::LogicalLimit(LimitOp {
+                requires_order: false,
                 limit: Some(10),
                 offset: None,
             }),

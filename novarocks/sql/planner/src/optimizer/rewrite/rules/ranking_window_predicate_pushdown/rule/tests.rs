@@ -263,6 +263,7 @@ fn window_opt(
 ) -> OptExpr {
     OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            planning: Default::default(),
             owns_sort: false,
             window_exprs,
             output_columns,
@@ -1080,4 +1081,61 @@ fn pure_rank_bound_still_pushes_partition_limit() {
     );
     assert_eq!(sort.partition_limit, Some(1));
     assert_eq!(sort.topn_type, Some(crate::common::SqlTopNType::RowNumber));
+}
+
+#[test]
+fn unordered_counter_needs_no_sort_and_checks_the_complete_surviving_group() {
+    let partition = ColumnId(1);
+    let result = ColumnId(2);
+    let alias = ColumnId(3);
+    let other = ColumnId(4);
+    for keep_lag in [false, true] {
+        let mut arena = ScalarArena::new();
+        let mut row = make_window_spec_opt(&mut arena, "row_number", result, partition);
+        row.order_by.clear();
+        row.binding = crate::binding::SqlFunctionBinding::from_test(
+            sql_catalog![Window]
+                .resolve_window_binding(
+                    "row_number",
+                    &[],
+                    crate::optimizer::test_optimizer_control(),
+                )
+                .unwrap(),
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        );
+        let mut calls = vec![row];
+        let mut outputs = vec![output_col(result, "rn"), output_col(partition, "p")];
+        if keep_lag {
+            let mut lag = make_window_spec_opt(&mut arena, "lag", other, partition);
+            lag.order_by.clear();
+            calls.push(lag);
+            outputs.push(output_col(other, "previous"));
+        }
+        let input = window_opt(empty_values_opt(), calls, outputs);
+        let projected = project_opt(&mut arena, input, vec![(col_typed(result), alias)]);
+        let filter = filter_opt(&mut arena, projected, le_typed(col_typed(alias), 3));
+        let mut context = make_ctx(arena);
+        let rule = RankingWindowPredicatePushdownRule;
+        assert_eq!(rule.matches(&filter, &context), !keep_lag);
+        let rewritten = rule.apply(filter, &mut context).unwrap();
+        if keep_lag {
+            assert!(matches!(rewritten, RewriteResult::Unchanged));
+            continue;
+        }
+        let RewriteResult::Changed(filter) = rewritten else {
+            panic!("expected a bounded counter");
+        };
+        assert!(matches!(filter.op, Operator::LogicalFilter(_)));
+        let project = &filter.children[0];
+        assert!(matches!(project.op, Operator::LogicalProject(_)));
+        let Operator::LogicalWindow(window) = &project.children[0].op else {
+            panic!("expected the original window");
+        };
+        assert_eq!(
+            window.planning.row_number_limit,
+            std::num::NonZeroU64::new(3)
+        );
+        assert_eq!(window.output_columns[0].column_id, result);
+        assert_eq!(window.output_columns[1].column_id, partition);
+    }
 }

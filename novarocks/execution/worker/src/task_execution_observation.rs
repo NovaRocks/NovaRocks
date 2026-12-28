@@ -160,6 +160,45 @@ fn emit_task(
     ));
 }
 
+/// Resolve the original statement's TaskProtocol grant once per stopped
+/// Task. No lane array is retained or transferred to the coordinator.
+#[cfg(novarocks_dev_controls)]
+pub(crate) fn operator_lane_observer(
+    controls: Option<&crate::test_observation_controls::WorkerObservationControls>,
+    identity: TaskIdentity,
+) -> impl FnMut(novarocks_execution::runtime::operator_stats::OperatorLaneDetail<'_>) + use<> {
+    let observer = controls.and_then(|controls| task_observer(controls, identity));
+    move |detail| {
+        let Some(observer) = &observer else { return };
+        let execution = identity.query_execution_id();
+        let lane = detail.lane;
+        let rows = |n: Option<u64>| n.map_or_else(|| "none".to_owned(), |n| n.to_string());
+        // Keep the engine label reversible in whitespace-separated fields.
+        let operator = lane
+            .operator
+            .replace('%', "%25")
+            .replace(' ', "%20")
+            .replace('=', "%3D");
+        observer.observe(&format!(
+            "{} execution_id={}:{}:{} stage={} task={} backend={} node={} operator={operator} pipeline={} ordinal={} driver={} dop={} input_rows={} output_rows={}",
+            novarocks_observation_markers::TASK_OPERATOR_LANE,
+            execution.query_id().high(),
+            execution.query_id().low(),
+            execution.attempt_id().get(),
+            identity.stage_id().get(),
+            identity.task_id().get(),
+            identity.worker_process_id(),
+            detail.node,
+            lane.pipeline,
+            lane.ordinal,
+            lane.driver,
+            lane.dop,
+            rows(detail.input_rows),
+            rows(detail.output_rows),
+        ));
+    }
+}
+
 /// Test-only observation of the exact effective DOP admitted with a task.
 /// The execution kernel uses this positive descriptor value unchanged as its
 /// base graph DOP; this marker carries no scheduling authority.

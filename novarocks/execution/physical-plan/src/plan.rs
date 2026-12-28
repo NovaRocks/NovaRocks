@@ -310,7 +310,44 @@ pub enum RowMultiplicity {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocalLayout {
+    Unknown,
+    Single,
+    /// Ordered hash inputs, using the Task DOP and the DriverV1 mapping.
+    Hash(Box<[ValueId]>),
+}
+
+impl LocalLayout {
+    pub fn keys(&self) -> &[ValueId] {
+        match self {
+            Self::Hash(keys) => keys,
+            Self::Unknown | Self::Single => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrderScope {
+    InstanceStream,
+    PartitionLanes,
+}
+
+impl PhysicalProperties {
+    /// Losing a hash key may leave a useful per-lane ordering prefix.
+    pub fn order_scope(&self) -> Option<OrderScope> {
+        if self.ordering.is_empty() {
+            None
+        } else if self.local == LocalLayout::Single {
+            Some(OrderScope::InstanceStream)
+        } else {
+            Some(OrderScope::PartitionLanes)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PhysicalProperties {
+    pub local: LocalLayout,
     pub distribution: Distribution,
     pub row_multiplicity: RowMultiplicity,
     pub ordering: Box<[OrderingKey]>,
@@ -324,6 +361,7 @@ pub struct PhysicalProperties {
 /// lives next to the properties it derives.
 pub fn passthrough_requirement(input: &PhysicalProperties) -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Unconstrained,
         row_multiplicity: input.row_multiplicity,
         ordering: Box::default(),
@@ -345,6 +383,7 @@ pub fn derive_filter_output_properties(
             input.distribution.clone()
         };
     PhysicalProperties {
+        local: input.local.clone(),
         distribution,
         row_multiplicity: input.row_multiplicity,
         ordering: input.ordering.clone(),
@@ -416,6 +455,12 @@ pub fn remap_properties_through_values(
         .collect::<Vec<_>>()
         .into_boxed_slice();
     crate::PhysicalProperties {
+        local: match &input.local {
+            LocalLayout::Hash(keys) => remap_keys(keys)
+                .map(LocalLayout::Hash)
+                .unwrap_or(LocalLayout::Unknown),
+            layout => layout.clone(),
+        },
         distribution,
         row_multiplicity: input.row_multiplicity,
         ordering,
@@ -456,6 +501,12 @@ pub fn derive_project_output_properties(
         .collect::<Vec<_>>()
         .into_boxed_slice();
     PhysicalProperties {
+        local: match &input.local {
+            LocalLayout::Hash(keys) if !keys.iter().all(|key| output_values.contains(key)) => {
+                LocalLayout::Unknown
+            }
+            layout => layout.clone(),
+        },
         distribution,
         row_multiplicity: input.row_multiplicity,
         ordering,
@@ -697,9 +748,50 @@ pub enum PartitionTopNType {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum LocalExchange {
+    Gather,
+    HashToLanes(Box<[ValueId]>),
+}
+
+impl LocalExchange {
+    pub fn keys(&self) -> &[ValueId] {
+        match self {
+            Self::Gather => &[],
+            Self::HashToLanes(keys) => keys,
+        }
+    }
+
+    /// A single producer appends to each destination in input order. With
+    /// competing producers neither a gather nor hashing preserves order.
+    pub fn output_properties(&self, input: &PhysicalProperties) -> PhysicalProperties {
+        PhysicalProperties {
+            local: match self {
+                Self::Gather => LocalLayout::Single,
+                Self::HashToLanes(keys) => LocalLayout::Hash(keys.clone()),
+            },
+            distribution: input.distribution.clone(),
+            row_multiplicity: input.row_multiplicity,
+            ordering: if input.local == LocalLayout::Single {
+                input.ordering.clone()
+            } else {
+                Box::default()
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowNumberSpec {
+    /// One bound unordered row_number call, kept in the normal call namespace.
+    pub window: WindowSpec,
+    pub limit: Option<std::num::NonZeroU64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum SortMode {
     Global,
     Analytic {
+        known_prefix: u32,
         partition_by: Box<[SortExpr]>,
     },
     PartitionTopN {
@@ -748,6 +840,7 @@ impl LimitPhase {
 
     pub(crate) fn input_requirement(self) -> PhysicalProperties {
         PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: match self {
                 Self::Partial { .. } => Distribution::Unconstrained,
                 Self::Single | Self::Final { .. } => Distribution::Singleton,
@@ -760,14 +853,20 @@ impl LimitPhase {
     pub(crate) fn output_properties(self, input: &PhysicalProperties) -> PhysicalProperties {
         match self {
             Self::Partial { .. } => PhysicalProperties {
+                local: input.local.clone(),
                 distribution: input.distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
             },
             Self::Single | Self::Final { .. } => PhysicalProperties {
+                local: LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: input.ordering.clone(),
+                ordering: if input.local == LocalLayout::Single {
+                    input.ordering.clone()
+                } else {
+                    Box::default()
+                },
             },
         }
     }
@@ -1009,6 +1108,8 @@ pub enum NodeKind {
         offset: u64,
         phase: LimitPhase,
     },
+    LocalExchange(LocalExchange),
+    RowNumber(RowNumberSpec),
     Window(WindowSpec),
     SetOp {
         kind: SetOperationKind,
@@ -1137,7 +1238,7 @@ impl NodeKind {
                 output.extend(order_by.iter().map(|item| item.expr));
                 match mode {
                     SortMode::Global => {}
-                    SortMode::Analytic { partition_by }
+                    SortMode::Analytic { partition_by, .. }
                     | SortMode::PartitionTopN { partition_by, .. } => {
                         output.extend(partition_by.iter().map(|item| item.expr));
                     }
@@ -1160,7 +1261,7 @@ impl NodeKind {
                     }
                 }
             }
-            Self::Window(spec) => {
+            Self::Window(spec) | Self::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
                 output.extend(spec.partition_by.iter().map(|item| item.expr));
                 output.extend(spec.order_by.iter().map(|item| item.expr));
                 for call in &spec.calls {
@@ -1199,6 +1300,7 @@ impl NodeKind {
             | Self::SetOp { .. }
             | Self::Repeat { .. }
             | Self::AssertOneRow(_)
+            | Self::LocalExchange(_)
             | Self::ExchangeSource { .. }
             | Self::PositionShard(_)
             | Self::ContentApply(_)
@@ -1233,11 +1335,69 @@ impl PhysicalNode {
     }
 }
 
+/// The statement's resolved request and its admissible domain have distinct
+/// meanings even when a deployment sets the domain ceiling to the request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PipelineDopRequest {
+    pub requested: u32,
+    pub domain: PipelineDopDomain,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PipelineDopDomain {
     pub min: u32,
     pub max: u32,
     pub requires_power_of_two: bool,
+}
+
+/// Only the number of parallel consumers, never the number of placed workers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PipelineWidth {
+    One,
+    Many,
+}
+
+impl PipelineDopDomain {
+    /// Shared by physical planning and submission. A fragment may have a lower
+    /// upper bound than the query, or require a power-of-two parallelism.
+    pub fn select(self, requested: u32) -> Result<u32, String> {
+        if requested == 0 {
+            return Err("query pipeline DOP must be positive".to_owned());
+        }
+        if self.min == 0 || self.max < self.min {
+            return Err("fragment pipeline DOP domain is invalid".to_owned());
+        }
+        let capped = requested.min(self.max);
+        let selected = if self.requires_power_of_two {
+            1_u32 << capped.ilog2()
+        } else {
+            capped
+        };
+        if selected < self.min {
+            return Err(format!(
+                "fragment pipeline DOP domain {}..={} cannot satisfy requested DOP {requested}",
+                self.min, self.max
+            ));
+        }
+        Ok(selected)
+    }
+
+    /// Freeze the choice that affects ordering and backpressure, leaving the
+    /// numeric width within that class to submission. Call only for a fragment
+    /// whose local plan depends on this choice, never for remote routing.
+    pub fn freeze_width(self, requested: u32) -> Result<(PipelineWidth, Self), String> {
+        Ok(if self.select(requested)? == 1 {
+            (PipelineWidth::One, Self { max: 1, ..self })
+        } else {
+            (
+                PipelineWidth::Many,
+                Self {
+                    min: self.min.max(2),
+                    ..self
+                },
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

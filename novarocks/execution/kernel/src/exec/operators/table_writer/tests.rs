@@ -1146,6 +1146,7 @@ pub(crate) fn compiled_projection(
         })
         .collect::<Vec<_>>();
     let property = |distribution| PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

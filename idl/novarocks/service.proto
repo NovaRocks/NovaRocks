@@ -1368,6 +1368,24 @@ message TaskOperatorCounter {
   int64 value = 2;
 }
 
+// One input distribution, never a repeated per-driver payload. The two
+// moments use unsigned 128-bit integers split into low and high words.
+message TaskLaneInputs {
+  enum State {
+    UNSPECIFIED = 0;
+    NOT_APPLICABLE = 1;
+    INCOMPLETE = 2;
+    COMPLETE = 3;
+  }
+  State state = 1;
+  fixed64 instances = 2;
+  fixed64 nonempty = 3;
+  fixed64 sum_low = 4;
+  fixed64 sum_high = 5;
+  fixed64 sum_squares_low = 6;
+  fixed64 sum_squares_high = 7;
+}
+
 // Bounded operator statistics of one final info entry.
 message TaskOperatorStats {
   int32 plan_node_id = 1;
@@ -1384,6 +1402,8 @@ message TaskOperatorStats {
   bool counters_truncated = 7;
   // Maximum across measured instances. Absent when no instance reported.
   optional uint64 peak_memory_bytes = 8;
+  // Independent of the optional, truncatable named counter set.
+  TaskLaneInputs lane_inputs = 9;
 }
 
 // The bounded, redacted operator observation frozen at first actual stop.

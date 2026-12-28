@@ -99,6 +99,26 @@ impl LogicalRewriteRule for PushDownPredicateProject {
 
         let arena_rc = ctx.scalar_arena();
         let mut arena = arena_rc.borrow_mut();
+        // Keep the complete predicate and its last projection for ranking
+        // selection. Splitting a bound away from a volatile or throwing
+        // residual would make it look safe to suppress rows in the counter.
+        let mut input = &project_input;
+        while matches!(input.op, Operator::LogicalProject(_)) && input.children.len() == 1 {
+            input = &input.children[0];
+        }
+        if matches!(input.op, Operator::LogicalWindow(_))
+            && (matches!(project_input.op, Operator::LogicalWindow(_))
+                || !arena
+                    .effects(filter.predicate)
+                    .expression
+                    .permits_earlier_evaluation()
+                || proj
+                    .items
+                    .iter()
+                    .any(|item| scalar_expr::column_id(&arena, item.expr).is_none()))
+        {
+            return Ok(RewriteResult::Unchanged);
+        }
         let bindings = project_bindings(&arena, &proj.items, &project_input);
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(&arena, filter.predicate, &mut conjuncts);

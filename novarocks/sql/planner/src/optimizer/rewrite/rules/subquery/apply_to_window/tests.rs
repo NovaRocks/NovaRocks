@@ -1186,6 +1186,7 @@ fn precond_rejects_limit_in_subtree() {
     let a = a_orig.clone();
     let bad_left = LogicalPlanNode::new(
         LogicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit: Some(10),
             offset: None,
         }),

@@ -547,9 +547,11 @@ pub(super) fn window_source(
     site: PhysicalCallSite,
 ) -> Result<&novarocks_physical_plan::WindowCallSpec, PhysicalFragmentEffectsError> {
     match (site, &node.kind) {
-        (PhysicalCallSite::Window { node: owner, call }, NodeKind::Window(spec))
-            if owner == node.id =>
-        {
+        (
+            PhysicalCallSite::Window { node: owner, call },
+            NodeKind::Window(spec)
+            | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. }),
+        ) if owner == node.id => {
             spec.calls
                 .get(call as usize)
                 .ok_or(PhysicalFragmentEffectsError::InvalidSource(

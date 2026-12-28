@@ -592,8 +592,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   共享状态操作见 `functions/src/aggregate_values/`。重载键只按原字节传递，见 ADR-0322、ADR-0285。
 
 - `novarocks/scalar/value-arrays/src/hash_eq/key/order.rs` 负责排序键的类型化比较和编码。
-  SQL 省略 NULL 位置时取 LAST。窗口分区前缀内部仍用 ASC NULLS FIRST。
-  `novarocks/sql/planner/src/planner/logical/build/window.rs` 按来源归组，优化器在交换后核对完整前缀。
+  SQL 省略 NULL 位置时取 LAST。分区前缀可以继承已有排列和方向，组内顺序仍按原调用。
+  `novarocks/sql/planner/src/planner/logical/build/window.rs` 按来源归组，优化器负责远端共置。
+  `planner/physical/local_window.rs` 在 FE 按 Task 宽度选择本地交换、补排或独立编号。
+  `exec/operators/row_number.rs` 按完整分区键计数。见 [ADR-0431](docs/adr/ADR-0431-plan-window-partitions-and-local-order-before-binding.md)。
   `novarocks/sql/planner/src/optimizer/window_inputs.rs` 为存活组投影实参和帧端点。
   `novarocks/execution/kernel/src/exec/operators/compiled_window/lane.rs` 按行和物理调用推进，
   同目录 `history.rs` 保管分段历史，`../compiled_window_batch.rs` 在展开前选段。见 [ADR-0427](docs/adr/ADR-0427-advance-windows-by-row-and-frame-readiness.md)。

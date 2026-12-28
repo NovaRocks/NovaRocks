@@ -34,6 +34,7 @@ pub enum BindingDrift {
 
 pub fn properties(distribution: Distribution) -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

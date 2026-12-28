@@ -50,7 +50,7 @@ pub(crate) fn extract_best(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
-    extract_group(memo, root_group, required, winners, control, 0)
+    extract_group(memo, root_group, required, winners, control)
 }
 
 fn extract_group(
@@ -59,7 +59,6 @@ fn extract_group(
     required: &PhysicalPropertySet,
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
-    window_partition_len: usize,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
     control.checkpoint(CompilePhase::Validate, 0)?;
     let cache_key = (root_group, required.clone());
@@ -124,20 +123,7 @@ fn extract_group(
     let mut children = Vec::with_capacity(expr.children.len());
     for (i, &child_group_id) in expr.children.iter().enumerate() {
         let child_req = child_reqs[i].clone();
-        let child_node = extract_group(
-            memo,
-            child_group_id,
-            &child_req,
-            winners,
-            control,
-            match &expr.op {
-                Operator::PhysicalWindow(window) => window
-                    .window_exprs
-                    .first()
-                    .map_or(0, |call| call.partition_by.len()),
-                _ => 0,
-            },
-        )?;
+        let child_node = extract_group(memo, child_group_id, &child_req, winners, control)?;
         children.push(child_node);
     }
 
@@ -218,17 +204,9 @@ fn extract_group(
                     &inner_node.output_columns,
                     control,
                 )?;
-                // A partitioned window can request a fresh ordering after
-                // pruning its first call. The sort enforcer preserves the
-                // child's distribution, so keep the partition prefix from
-                // window_ordering_from_scalar_keys instead of gathering.
-                let partition = items
-                    .get(..window_partition_len)
-                    .ok_or_else(|| "window ordering has no partition prefix".to_owned())?;
-                let analytic_partition_exprs = partition.iter().map(|key| key.expr).collect();
                 Operator::PhysicalSort(SortOp {
                     items,
-                    analytic_partition_exprs,
+                    analytic_partition_exprs: Vec::new(),
                     partition_limit: None,
                     topn_type: None,
                 })

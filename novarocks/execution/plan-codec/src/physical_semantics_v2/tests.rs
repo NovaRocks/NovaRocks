@@ -56,6 +56,7 @@ fn input() -> FragmentPackageInput {
                 columns: Box::default(),
             },
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

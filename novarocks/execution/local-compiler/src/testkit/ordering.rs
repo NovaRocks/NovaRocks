@@ -73,7 +73,7 @@ pub fn sort_package(
         )
         .unwrap();
     match &mut mode {
-        SortMode::Analytic { partition_by } | SortMode::PartitionTopN { partition_by, .. } => {
+        SortMode::Analytic { partition_by, .. } | SortMode::PartitionTopN { partition_by, .. } => {
             *partition_by = Box::from([SortExpr {
                 expr: builder.root_definition(
                     sort,
@@ -280,6 +280,9 @@ pub fn phased(
             *old_limit = limit;
             *old_offset = offset;
             *old_phase = phase;
+            if phase == TopNPhase::Partial {
+                node.output_properties.local = novarocks_physical_plan::LocalLayout::Unknown;
+            }
         }
         builder.insert_node_unchecked(node).unwrap();
     }

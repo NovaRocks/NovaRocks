@@ -221,7 +221,7 @@ fn individual_relation_floor_in(
     known = add(
         known,
         add(
-            bytes::<p::ValueId>(keys)?,
+            bytes::<p::ValueId>(add(keys, properties.local.keys().len())?)?,
             bytes::<p::OrderingKey>(properties.ordering.len())?,
         )?,
     )?;

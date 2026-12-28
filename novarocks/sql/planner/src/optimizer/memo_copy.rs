@@ -55,6 +55,21 @@ pub(crate) fn opt_expr_to_memo(
         }
         let frame = stack.pop().expect("finished copy frame");
         work.step()?;
+        // An ordinary analytic precursor expresses a requirement, not a
+        // semantic ORDER BY. After pruning and ranking pushdown only an
+        // exact per-partition ranking operation belongs in the search.
+        if matches!(&frame.expr.op, Operator::LogicalSort(sort)
+            if !sort.analytic_partition_exprs.is_empty() && sort.partition_limit.is_none())
+        {
+            let [input] = frame.children.as_slice() else {
+                return Err("Analytic sort requires one input".into());
+            };
+            match stack.last_mut() {
+                Some(parent) => parent.children.push(*input),
+                None => break *input,
+            }
+            continue;
+        }
         // Operator payloads still use their existing opaque clone. These
         // observations bound interruption around it, not its internal work.
         control.checkpoint(CompilePhase::Validate, 0)?;

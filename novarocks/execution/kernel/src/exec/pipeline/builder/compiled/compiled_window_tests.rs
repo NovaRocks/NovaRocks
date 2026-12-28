@@ -368,8 +368,45 @@ fn check(rows: &[Row], shape: &Shape) {
     let catalog = installed_catalog();
     let expected = oracle(rows, shape);
     for dop in [1, 4] {
-        let program = compile(package(rows, 3, shape, &catalog, 4), &catalog, dop);
-        assert_eq!(table(&run(&program)), expected, "DOP {dop}");
+        use super::window_fixture::{LaneLayout, lane_package};
+        let routed = dop > 1 && !shape.partition.is_empty();
+        let package = if routed {
+            lane_package(
+                rows,
+                3,
+                shape,
+                &catalog,
+                4,
+                None,
+                LaneLayout {
+                    hash: shape.partition.clone(),
+                    ..Default::default()
+                },
+            )
+        } else {
+            package(rows, 3, shape, &catalog, dop as u32)
+        };
+        let program = compile(package, &catalog, dop);
+        let actual = table(&run(&program));
+        if routed {
+            // Only inter-partition order is unspecified. Preserve the observed
+            // row sequence of every partition, including ties and NULLs.
+            let group = |rows: &[Vec<Option<String>>]| {
+                let mut groups = std::collections::BTreeMap::new();
+                for row in rows {
+                    let key = shape
+                        .partition
+                        .iter()
+                        .map(|i| row[*i].clone())
+                        .collect::<Vec<_>>();
+                    groups.entry(key).or_insert_with(Vec::new).push(row.clone());
+                }
+                groups
+            };
+            assert_eq!(group(&actual), group(&expected), "DOP {dop}");
+        } else {
+            assert_eq!(actual, expected, "DOP {dop}");
+        }
     }
 }
 

@@ -291,7 +291,8 @@ fn apply_query_modifiers(
 ) -> Result<LogicalPlanNode, SqlCompileError> {
     let columns = plan_output_columns(&plan)?;
     let mut extended = columns.len() > width;
-    if !order_by.is_empty() {
+    let requires_order = !order_by.is_empty();
+    if requires_order {
         let mut sort_keys = sort_keys.into_iter();
         let mut computed = Vec::new();
         let mut items = Vec::with_capacity(order_by.len());
@@ -338,6 +339,7 @@ fn apply_query_modifiers(
         }
         plan = LogicalPlanNode::new(
             LogicalPlanKind::Sort(PlanSortNode {
+                for_window: false,
                 items,
                 // Top-level ORDER BY has no analytic partition.
                 analytic_partition_by: Vec::new(),
@@ -353,7 +355,11 @@ fn apply_query_modifiers(
 
     if limit.is_some() || offset.is_some() {
         plan = LogicalPlanNode::new(
-            LogicalPlanKind::Limit(PlanLimitNode { limit, offset }),
+            LogicalPlanKind::Limit(PlanLimitNode {
+                limit,
+                offset,
+                requires_order,
+            }),
             vec![plan],
             None,
         );

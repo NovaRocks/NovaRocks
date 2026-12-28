@@ -44,6 +44,7 @@ fn needed_enforcers_no_mismatch() {
 fn default_required_alternative_wraps_legacy_deriver() {
     let scalars = ScalarArena::new();
     let op = Operator::PhysicalLimit(LimitOp {
+        requires_order: false,
         limit: Some(10),
         offset: None,
     });

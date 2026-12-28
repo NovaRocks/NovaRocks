@@ -922,6 +922,7 @@ fn row_number_window(arena_rc: &Rc<RefCell<ScalarArena>>) -> OptExpr {
     OptExpr::new(
         Operator::LogicalWindow(WindowOp {
             owns_sort: false,
+            planning: Default::default(),
             window_exprs: vec![ScalarWindowSpec {
                 output_column_id: ColumnId::new_for_test(301),
                 name: "row_number".to_string(),
@@ -972,14 +973,14 @@ fn tag_window_only_requests_dependencies_of_retained_calls() {
             &needed_set(inputs)
         );
     }
-    let rules = Pruning {
+    let rules = ColumnDemand {
         arena: &arena,
-        window: false,
-        union: true,
-        project: true,
-        aggregate: true,
+        prune_windows: false,
+        prune_projects: true,
+        prune_aggregates: true,
+        prune_unions: true,
     };
-    let tagged = tag(window, &rules, Some(needed_set(&[1])));
+    let tagged = tag(window, rules, Some(needed_set(&[1])));
     assert_eq!(
         scan_required_columns(tagged.unary_input()),
         &needed_set(&[1, 2, 3])
@@ -1087,6 +1088,7 @@ fn tag_limit_passes_needed_through() {
     let arena_rc = make_arena();
     let limit = OptExpr::new(
         Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(10),
             offset: None,
         }),
@@ -1810,6 +1812,7 @@ fn stacked_windows_retain_arguments_order_and_variable_frame_inputs() {
     };
     let lower = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            planning: Default::default(),
             owns_sort: false,
             window_exprs: vec![call(301, argument)],
             output_columns: [2, 3, 301]
@@ -1834,6 +1837,7 @@ fn stacked_windows_retain_arguments_order_and_variable_frame_inputs() {
     });
     let outer = OptExpr::new(
         Operator::LogicalWindow(WindowOp {
+            planning: Default::default(),
             owns_sort: false,
             window_exprs: vec![upper],
             output_columns: vec![make_output_column(id(302), "total")],

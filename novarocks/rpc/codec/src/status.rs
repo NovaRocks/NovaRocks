@@ -30,9 +30,10 @@ use std::time::Duration;
 use novarocks_execution_types::task_execution::domain::DomainVersion;
 use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS,
-    FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES,
-    SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts, TaskResourceFacts, TaskState,
-    TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
+    FinalTaskInfo, LaneInputStats, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats,
+    SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts,
+    TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion, TaskWriterFacts,
+    TerminationDetail,
 };
 use novarocks_execution_types::{FinalTaskInfoKey, TaskStopVersion};
 use novarocks_proto::novarocks;
@@ -714,6 +715,70 @@ pub(crate) fn decode_final_task_info_key(
     Ok(FinalTaskInfoKey::new(identity, version))
 }
 
+fn decode_lane_inputs(
+    value: &novarocks::TaskLaneInputs,
+    path: FieldPath,
+) -> Result<LaneInputStats, ProtocolError> {
+    use novarocks::task_lane_inputs::State;
+    let join = |low: u64, high: u64| u128::from(low) | (u128::from(high) << 64);
+    let instances = value.instances;
+    let nonempty = value.nonempty;
+    let sum = join(value.sum_low, value.sum_high);
+    let sum_squares = join(value.sum_squares_low, value.sum_squares_high);
+    let empty = instances == 0 && nonempty == 0 && sum == 0 && sum_squares == 0;
+    match State::try_from(value.state) {
+        Ok(State::NotApplicable) if empty => Ok(LaneInputStats::NotApplicable),
+        Ok(State::Incomplete) if empty => Ok(LaneInputStats::Incomplete),
+        Ok(State::Complete)
+            if instances > 0
+                && nonempty <= instances
+                && (nonempty == 0) == (sum == 0)
+                && (sum == 0) == (sum_squares == 0)
+                && u128::from(nonempty) <= sum
+                && sum <= sum_squares =>
+        {
+            Ok(LaneInputStats::Complete {
+                instances,
+                nonempty,
+                sum,
+                sum_squares,
+            })
+        }
+        Ok(State::Unspecified) | Err(_) => Err(invalid_enum(
+            path.field("state"),
+            "lane input state must be a known non-default value",
+        )),
+        _ => Err(inconsistent(
+            path,
+            "lane input statistics do not match the reported state",
+        )),
+    }
+}
+
+fn encode_lane_inputs(value: LaneInputStats) -> novarocks::TaskLaneInputs {
+    use novarocks::task_lane_inputs::State;
+    let mut wire = novarocks::TaskLaneInputs::default();
+    wire.state = match value {
+        LaneInputStats::NotApplicable => State::NotApplicable,
+        LaneInputStats::Incomplete => State::Incomplete,
+        LaneInputStats::Complete {
+            instances,
+            nonempty,
+            sum,
+            sum_squares,
+        } => {
+            wire.instances = instances;
+            wire.nonempty = nonempty;
+            wire.sum_low = sum as u64;
+            wire.sum_high = (sum >> 64) as u64;
+            wire.sum_squares_low = sum_squares as u64;
+            wire.sum_squares_high = (sum_squares >> 64) as u64;
+            State::Complete
+        }
+    } as i32;
+    wire
+}
+
 /// Decode only the requested Task and first actual-stop version.
 pub fn decode_final_task_info(
     expected: FinalTaskInfoKey,
@@ -758,6 +823,10 @@ pub fn decode_final_task_info(
         }
         if let Some(peak) = entry.peak_memory_bytes {
             stats = stats.with_peak_memory_bytes(peak);
+        }
+        if let Some(inputs) = &entry.lane_inputs {
+            stats = stats
+                .with_lane_inputs(decode_lane_inputs(inputs, entry_path.field("lane_inputs"))?);
         }
         if entry.counters.len() > OPERATOR_COUNTER_BUDGET {
             return Err(out_of_range(
@@ -810,6 +879,7 @@ pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo
                     .collect(),
                 counters_truncated: entry.counters_truncated(),
                 peak_memory_bytes: entry.peak_memory_bytes(),
+                lane_inputs: entry.lane_inputs().map(encode_lane_inputs),
             })
             .collect(),
         operator_stats_truncated: value.operator_stats_truncated(),

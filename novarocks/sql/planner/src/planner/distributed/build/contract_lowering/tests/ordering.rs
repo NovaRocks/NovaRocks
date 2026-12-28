@@ -25,6 +25,7 @@ use novarocks_physical_plan::NodeKind;
 fn limit_plan(child: PhysicalPlanNode, limit: Option<i64>, offset: i64) -> PhysicalPlanNode {
     PhysicalPlanNode {
         kind: PhysicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit,
             offset: Some(offset),
         }),
@@ -269,7 +270,7 @@ fn limit_gather_preserves_replica_rejection_and_skips_split_on_overflow() {
     let source_node = child.node;
     visitor.current_fragment = visitor.allocate_fragment().unwrap();
     let (_, phase) = visitor
-        .append_limit_gather(child, &input.output_columns, Some(u64::MAX), 1)
+        .append_limit_gather(child, &input.output_columns, Some(u64::MAX), 1, false)
         .unwrap();
     assert_eq!(phase, LimitPhase::Single);
     assert_eq!(visitor.completions[&source_fragment].0, source_node);
@@ -347,6 +348,7 @@ fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
     let input = column(1, "number", DataType::Int64, false);
     let sort = PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(PlanSortNode {
+            for_window: false,
             items: vec![sort_item(&input, false, true)],
             analytic_partition_by: Vec::new(),
             output_columns: vec![input.clone()],
@@ -361,6 +363,7 @@ fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
     };
     let limit = PhysicalPlanNode {
         kind: PhysicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit: Some(5),
             offset: Some(2),
         }),
@@ -492,8 +495,9 @@ fn partition_sort_fails_without_exact_ordering_facts() {
 
     let input = column(1, "number", DataType::Int64, false);
 
-    let partition_sort = PhysicalPlanNode {
+    let mut partition_sort = PhysicalPlanNode {
         kind: PhysicalPlanKind::Sort(PlanSortNode {
+            for_window: false,
             items: vec![sort_item(&input, true, false)],
             analytic_partition_by: vec![column_ref(&input)],
             output_columns: vec![input.clone()],
@@ -506,6 +510,23 @@ fn partition_sort_fails_without_exact_ordering_facts() {
         stats: stats(),
         probe_runtime_filters: Vec::new(),
     };
+    // A complete partition prefix may use either NULL placement. Removing
+    // the physical key would leave the partition without an ordering.
+    let valid = finish_for_test(&partition_sort).unwrap();
+    let sort = valid
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+        .find(|node| matches!(node.kind, NodeKind::Sort { .. }))
+        .unwrap();
+    assert_eq!(
+        sort.output_properties.ordering[0].null_ordering,
+        novarocks_physical_plan::NullOrdering::Last
+    );
+    let PhysicalPlanKind::Sort(sort) = &mut partition_sort.kind else {
+        unreachable!()
+    };
+    sort.items.clear();
     assert!(matches!(
         lower_final_physical_plan(
             &partition_sort,

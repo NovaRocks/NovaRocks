@@ -2275,6 +2275,13 @@ impl Driver {
                     if let Some(measurement) = &self.operators[downstream_idx].measurement {
                         measurement.output_rows(output.len() as u64);
                     }
+                    // This output goes straight to the next edge. It will
+                    // never pass through drive_pull_edge.
+                    if self.profiler.is_some() {
+                        self.operator_counters[downstream_idx]
+                            .pull_row_num
+                            .add(i64::try_from(output.len()).unwrap_or(i64::MAX));
+                    }
                     self.edge_chunks[downstream_idx] = Some(RawInput::new(output));
                 }
                 *made_progress = true;
@@ -3178,6 +3185,73 @@ mod terminal_signal_tests {
             self.next = FixtureStep::Finished;
             Ok(())
         }
+    }
+
+    #[test]
+    fn direct_output_counts_each_delivery_once_on_the_original_edges() {
+        struct Direct;
+        impl OperatorLifecycle for Direct {
+            fn name(&self) -> &str {
+                "DIRECT"
+            }
+        }
+        impl StepOperator for Direct {
+            fn initial_step(&self) -> NextStep {
+                NextStep::NeedInput
+            }
+            fn try_push(&mut self, _: &mut DriverStep<'_>, input: RawInput) -> InputResult {
+                InputResult::Accepted(Ok(StepResult::new(
+                    Some(input.into_chunk()),
+                    NextStep::NeedInput,
+                    0,
+                )))
+            }
+            fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+                panic!("no continuation")
+            }
+            fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+                Ok(())
+            }
+        }
+        let endpoint = |name| ControlledReadinessOperator {
+            name,
+            next: FixtureStep::NeedInput,
+            after_output: FixtureStep::Finished,
+            observable: Arc::new(Observable::new()),
+        };
+        let profile = Profiler::new("driver");
+        let profiles =
+            ["source", "direct", "sink"].map(|name| OperatorProfiles::new(profile.child(name)));
+        let mut driver = Driver::new(
+            41,
+            vec![
+                Box::new(endpoint("source")),
+                Box::new(Direct),
+                Box::new(endpoint("sink")),
+            ],
+            Some(profile),
+            profiles.to_vec(),
+            Arc::new(RuntimeState::default()),
+            None,
+        );
+        let chunk = crate::exec::chunk::typed_fixture::columns(
+            &["value"],
+            &[novarocks_local_program::SlotId::new(1)],
+            &[novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int32,
+                false,
+            )],
+            vec![Arc::new(arrow::array::Int32Array::from(vec![7, 8]))],
+            2,
+        );
+        driver.edge_chunks[0] = Some(RawInput::new(chunk));
+        let mut progress = false;
+        driver.drive_push_edge(0, &mut progress).unwrap();
+        driver.drive_push_edge(1, &mut progress).unwrap();
+        assert!(progress);
+        assert_eq!(profiles[1].common.counter_value("PushRowNum"), Some(2));
+        assert_eq!(profiles[1].common.counter_value("PullRowNum"), Some(2));
+        assert_eq!(profiles[2].common.counter_value("PushRowNum"), Some(2));
     }
 
     struct SignalCountingOperator {

@@ -439,22 +439,18 @@ pub(crate) struct LogicalJoinOp {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SortOp {
     pub items: Vec<SortKey>,
-    /// Set by `build_window_and_project` when this Sort was inserted as a
-    /// precursor to a Window (PARTITION BY + ORDER BY). Empty otherwise.
-    /// When non-empty, the sort can be done locally per partition after a
-    /// HASH EXCHANGE keyed on these columns — no global Gather needed.
-    /// Mirrors StarRocks's `TSortNode.analytic_partition_exprs`. Stored as
-    /// `ScalarId` handles into `Memo.scalars`; bridge/codegen phases materialize
-    /// them when they need analyzer expressions or wire-level `TExpr`s.
+    /// A partitioned precursor carries the exact original partition
+    /// through pruning and ranking selection. Only a bounded ranking
+    /// enters the Memo. Ordinary ordering is planned on the winner.
     pub analytic_partition_exprs: Vec<ScalarId>,
-    /// Set by RankingWindowPredicatePushdown: per-partition rank cap + ranking
-    /// kind. `None` ⇒ ordinary sort. See OQ-13 ranking-window design spec §4.
+    /// The ranking rule sets the per-partition cap and kind together.
     pub partition_limit: Option<usize>,
     pub topn_type: Option<SqlTopNType>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LimitOp {
+    pub requires_order: bool,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -470,6 +466,7 @@ pub(crate) struct TopNOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WindowOp {
+    pub planning: crate::planner::payload::WindowPlanning,
     /// The immediate Sort was introduced for this group, not reused
     /// from an independently ordered input.
     pub owns_sort: bool,

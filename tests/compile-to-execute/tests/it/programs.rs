@@ -38,25 +38,33 @@ pub(super) fn programs_with_catalogue(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
-    programs_with_original_frozen_reads(source, functions, false, false)
+    programs_with_original_frozen_reads(source, functions, false, false, 1)
 }
 pub(super) fn programs_with_catalogue_and_original_scan_residuals(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
-    programs_with_original_frozen_reads(source, functions, true, false)
+    programs_with_original_frozen_reads(source, functions, true, false, 1)
 }
 pub(super) fn programs_with_catalogue_and_original_inlist_source(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
-    programs_with_original_frozen_reads(source, functions, true, true)
+    programs_with_original_frozen_reads(source, functions, true, true, 1)
 }
 pub(super) fn programs_with_catalogue_and_nullable_source(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
-    programs_with_original_frozen_reads(source, functions, false, true)
+    programs_with_original_frozen_reads(source, functions, false, true, 1)
+}
+
+pub(super) fn programs_at_dop(
+    source: &SqlAuthoredPhysicalPlan,
+    functions: &PureEngineFunctionCatalog,
+    requested: u32,
+) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
+    programs_with_original_frozen_reads(source, functions, false, false, requested)
 }
 
 fn programs_with_original_frozen_reads(
@@ -64,6 +72,7 @@ fn programs_with_original_frozen_reads(
     functions: &PureEngineFunctionCatalog,
     admit_original_scan_residuals: bool,
     admit_extended_source_shape: bool,
+    requested: u32,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
     let connectors = connectors();
     single_column_packages(
@@ -73,10 +82,13 @@ fn programs_with_original_frozen_reads(
     )
     .into_iter()
     .map(|(id, package)| {
+        let width = package.fragment().dop_domain().select(requested).unwrap();
+        let mut options = compile_options();
+        options.pipeline_dop = std::num::NonZeroUsize::new(width as usize).unwrap();
         let compiled = compile_fragment(
             validate_fragment_connectors(Arc::new(package), &connectors, &Control).unwrap(),
             functions,
-            compile_options(),
+            options,
             &Control,
         )
         .unwrap();

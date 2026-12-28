@@ -403,15 +403,7 @@ fn finish_change_stream_write(
     )?;
     let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?;
     let version = novarocks_query::preparation::physical_encoding::mint_plan_version();
-    let dop_domain =
-        novarocks_query::preparation::contract::completed_plan_dop_domain(query_options.as_ref())?;
-    let finalized = completion.finish(
-        novarocks_sql::planning::dml::DmlFinalWritePlanContext::new(
-            novarocks_sql::planning::dml::DmlFinalPlanContext::new(version, dop_domain, reads),
-            targets,
-        ),
-        completion_control,
-    )?;
+    let finalized = completion.finish(version, reads, targets, completion_control)?;
     let (plan, _) = finalized.into_parts();
     let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
         plan,

@@ -133,6 +133,7 @@ pub fn hash(keys: &[ValueId]) -> Distribution {
 
 pub fn properties(distribution: Distribution, multiplicity: RowMultiplicity) -> PhysicalProperties {
     PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution,
         row_multiplicity: multiplicity,
         ordering: Box::default(),

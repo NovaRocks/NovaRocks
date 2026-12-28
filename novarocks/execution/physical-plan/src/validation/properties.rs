@@ -649,6 +649,7 @@ pub(crate) fn properties_satisfy(
         required => &actual.distribution == required,
     };
     distribution
+        && (required.local == crate::LocalLayout::Unknown || actual.local == required.local)
         && actual.row_multiplicity == required.row_multiplicity
         && actual.ordering.len() >= required.ordering.len()
         && actual.ordering[..required.ordering.len()] == *required.ordering
@@ -1404,6 +1405,7 @@ fn derive_node_output_properties_from(
     source: &mut PropertyEffectSource<'_, '_, '_>,
 ) -> Result<Option<crate::PhysicalProperties>, FrozenCallError> {
     let empty = crate::PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Unconstrained,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -1478,12 +1480,17 @@ fn derive_node_output_properties_from(
             let required = node.required_inputs.first();
             let partition_by = match mode {
                 crate::SortMode::Global => &[][..],
-                crate::SortMode::Analytic { partition_by }
+                crate::SortMode::Analytic { partition_by, .. }
                 | crate::SortMode::PartitionTopN { partition_by, .. } => partition_by,
             };
             let partition_values = direct_order_values(fragment, node.id, partition_by);
             let expected_ordering = derive_ordering(fragment, node.id, partition_by, order_by);
             let expected = crate::PhysicalProperties {
+                local: if matches!(mode, crate::SortMode::Global) {
+                    crate::LocalLayout::Single
+                } else {
+                    input.local.clone()
+                },
                 distribution: if matches!(mode, crate::SortMode::Global) {
                     Distribution::Singleton
                 } else {
@@ -1507,10 +1514,19 @@ fn derive_node_output_properties_from(
                 }
                 crate::SortMode::Analytic { .. } | crate::SortMode::PartitionTopN { .. } => {
                     required.is_some_and(|required| {
-                        required.ordering.is_empty() && required.distribution == input.distribution
+                        let prefix = match mode {
+                            crate::SortMode::Analytic { known_prefix, .. } => {
+                                *known_prefix as usize
+                            }
+                            _ => 0,
+                        };
+                        expected.ordering.get(..prefix) == Some(&*required.ordering)
+                            && properties_satisfy(input, required)
+                            && required.distribution == input.distribution
                     }) && input.distribution == actual.distribution
                         && partition_values.is_some_and(|keys| {
                             distribution_colocates_by(&input.distribution, &keys)
+                                && locally_colocated(fragment, input, &keys)
                         })
                 }
             };
@@ -1527,7 +1543,7 @@ fn derive_node_output_properties_from(
                         && actual.row_multiplicity == input.row_multiplicity
                 }
             };
-            if !distribution_valid || !multiplicity_valid {
+            if !distribution_valid || !multiplicity_valid || actual.local != expected.local {
                 errors.push(ValidationError::new(
                     path,
                     "sort mode lacks its exact input and output distribution contract",
@@ -1554,6 +1570,11 @@ fn derive_node_output_properties_from(
             let required = node.required_inputs.first();
             let expected_ordering = derive_ordering(fragment, node.id, &[], order_by);
             let expected = crate::PhysicalProperties {
+                local: if matches!(phase, crate::TopNPhase::Partial) {
+                    crate::LocalLayout::Unknown
+                } else {
+                    crate::LocalLayout::Single
+                },
                 distribution: if matches!(phase, crate::TopNPhase::Single | crate::TopNPhase::Final)
                 {
                     Distribution::Singleton
@@ -1598,7 +1619,7 @@ fn derive_node_output_properties_from(
                         && actual.row_multiplicity == input.row_multiplicity
                 }
             };
-            if !distribution_valid || !multiplicity_valid {
+            if !distribution_valid || !multiplicity_valid || actual.local != expected.local {
                 errors.push(ValidationError::new(
                     path,
                     "TopN phase lacks its exact distribution contract",
@@ -1611,6 +1632,48 @@ fn derive_node_output_properties_from(
                 ));
             }
             return Ok(Some(expected));
+        }
+        NodeKind::LocalExchange(exchange) => {
+            let Some(input) = node
+                .inputs
+                .first()
+                .and_then(|id| children.get(fragment, id))
+            else {
+                return Ok(None);
+            };
+            let expected = exchange.output_properties(input);
+            if target.actual(node, &expected) != &expected
+                || input.row_multiplicity != RowMultiplicity::SingleCopy
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "local exchange requires one copy and its declared routing",
+                ));
+            }
+            return Ok(Some(expected));
+        }
+        NodeKind::RowNumber(number) => {
+            let Some(input) = node
+                .inputs
+                .first()
+                .and_then(|id| children.get(fragment, id))
+            else {
+                return Ok(None);
+            };
+            let keys = direct_order_values(fragment, node.id, &number.window.partition_by);
+            if input.row_multiplicity != RowMultiplicity::SingleCopy
+                || !keys.is_some_and(|keys| {
+                    distribution_colocates_by(&input.distribution, &keys)
+                        && locally_colocated(fragment, input, &keys)
+                })
+                || target.actual(node, input) != input
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "RowNumber must preserve its colocated input",
+                ));
+            }
+            return Ok(Some(input.clone()));
         }
         NodeKind::Window(spec) => {
             return Ok(validate_window_properties_from(
@@ -1644,6 +1707,7 @@ fn derive_node_output_properties_from(
         }
         NodeKind::SystemRelation { .. } => {
             let expected = crate::PhysicalProperties {
+                local: crate::LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 ordering: Box::default(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
@@ -1662,7 +1726,8 @@ fn derive_node_output_properties_from(
             };
             let expected = node.output_properties.clone();
             let actual = target.actual(node, &expected);
-            let valid = actual.ordering.is_empty()
+            let valid = !matches!(actual.local, crate::LocalLayout::Hash(_))
+                && actual.ordering.is_empty()
                 && match (&actual.distribution, rows.is_empty()) {
                     (Distribution::Unconstrained, true) | (Distribution::Singleton, _) => {
                         actual.row_multiplicity == RowMultiplicity::SingleCopy
@@ -1757,6 +1822,7 @@ fn derive_node_output_properties_from(
                     required.row_multiplicity == RowMultiplicity::SingleCopy
                 });
             let expected = crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1839,6 +1905,7 @@ fn derive_node_output_properties_from(
                 output_distribution = Distribution::Unconstrained;
             }
             let expected = crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: output_distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1870,6 +1937,7 @@ fn derive_node_output_properties_from(
                 return Ok(None);
             };
             let expected = crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1889,6 +1957,11 @@ fn derive_node_output_properties_from(
                 return Ok(None);
             };
             let expected = crate::PhysicalProperties {
+                local: if *kind == crate::SetOperationKind::UnionAll {
+                    crate::LocalLayout::Single
+                } else {
+                    crate::LocalLayout::Unknown
+                },
                 distribution,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -1964,6 +2037,7 @@ fn derive_node_output_properties_from(
             };
             for (id, input) in node.inputs.iter().zip(&spec.inputs) {
                 let expected = crate::PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: Distribution::Hash {
                         keys: Box::new([input.file]),
                         scheme: scheme.clone(),
@@ -1979,6 +2053,7 @@ fn derive_node_output_properties_from(
                 }
             }
             let expected = crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Hash {
                     keys: Box::new([spec.output.file]),
                     scheme: scheme.clone(),
@@ -2003,6 +2078,7 @@ fn derive_node_output_properties_from(
                 return Ok(None);
             };
             let expected = crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Unconstrained,
                 row_multiplicity: input.row_multiplicity,
                 ordering: Box::default(),
@@ -2035,6 +2111,7 @@ fn derive_node_output_properties_from(
         }
         NodeKind::GenerateSeries { .. } => {
             let expected = crate::PhysicalProperties {
+                local: crate::LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -2050,6 +2127,7 @@ fn derive_node_output_properties_from(
         NodeKind::TableWriter { .. } => Some(empty),
         NodeKind::TableFinish(_) => {
             let finish = crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -2212,6 +2290,22 @@ pub(crate) fn distribution_colocates_by(distribution: &Distribution, keys: &[Val
     }
 }
 
+fn locally_colocated(
+    fragment: &Fragment,
+    input: &crate::PhysicalProperties,
+    partition: &[ValueId],
+) -> bool {
+    match &input.local {
+        crate::LocalLayout::Single => true,
+        crate::LocalLayout::Hash(keys) => {
+            fragment.dop_domain().min > 1
+                && !keys.is_empty()
+                && keys.iter().all(|key| partition.contains(key))
+        }
+        crate::LocalLayout::Unknown => fragment.dop_domain().max == 1,
+    }
+}
+
 fn validate_window_properties_from(
     fragment: &Fragment,
     node: &PhysicalNode,
@@ -2231,14 +2325,17 @@ fn validate_window_properties_from(
     let expected = input.clone();
     let actual = target.actual(node, &expected);
     let distribution_valid = if spec.partition_by.is_empty() {
-        required.distribution == Distribution::Singleton
+        locally_colocated(fragment, input, &[])
+            && required.distribution == Distribution::Singleton
             && input.distribution == Distribution::Singleton
             && actual.distribution == Distribution::Singleton
     } else {
         properties_satisfy(input, required)
             && input.distribution == actual.distribution
-            && partition_values
-                .is_some_and(|keys| distribution_colocates_by(&input.distribution, &keys))
+            && partition_values.is_some_and(|keys| {
+                distribution_colocates_by(&input.distribution, &keys)
+                    && locally_colocated(fragment, input, &keys)
+            })
     };
     let single_copy = required.row_multiplicity == RowMultiplicity::SingleCopy
         && input.row_multiplicity == RowMultiplicity::SingleCopy
@@ -2250,7 +2347,23 @@ fn validate_window_properties_from(
         ));
     }
     if !expected_ordering.as_deref().is_some_and(|expected| {
-        required.ordering.starts_with(expected) && input.ordering.starts_with(expected)
+        let n = spec.partition_by.len();
+        let Some(prefix) = required.ordering.get(..n) else {
+            return false;
+        };
+        // Only equality matters for partition boundaries. Each SQL occurrence
+        // must be present, including repeated keys. Peers still use exactly O.
+        let mut remaining = expected[..n]
+            .iter()
+            .map(|key| key.value)
+            .collect::<Vec<_>>();
+        for key in prefix {
+            let Some(pos) = remaining.iter().position(|value| *value == key.value) else {
+                return false;
+            };
+            remaining.swap_remove(pos);
+        }
+        required.ordering[n..].starts_with(&expected[n..]) && properties_satisfy(input, required)
     }) || *input != *actual
     {
         errors.push(ValidationError::new(
@@ -2277,6 +2390,7 @@ fn validate_assertion_properties_from(
     let required = node.required_inputs.first()?;
     let mut expected = input.clone();
     if matches!(spec, crate::RowCountAssertionSpec::PerKeyAtMostOne { .. }) {
+        expected.local = crate::LocalLayout::Unknown;
         expected.ordering = Box::default();
     }
     let actual = target.actual(node, &expected);
@@ -2389,6 +2503,7 @@ fn table_function_output_properties_from(
             return Ok(None);
         }
         return Ok(Some(crate::PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: Distribution::Singleton,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),
@@ -2430,6 +2545,12 @@ fn table_function_output_properties_from(
         .count();
     let ordering = Box::from(&input.ordering[..ordering_len]);
     Ok(Some(crate::PhysicalProperties {
+        local: match &input.local {
+            crate::LocalLayout::Hash(keys) if !keys.iter().all(|key| passthrough.contains(key)) => {
+                crate::LocalLayout::Unknown
+            }
+            layout => layout.clone(),
+        },
         distribution,
         row_multiplicity: input.row_multiplicity,
         ordering,
@@ -2456,6 +2577,10 @@ pub(crate) fn validate_property_keys_on_port(
         .iter()
         .map(|key| key.value)
         .collect::<Vec<_>>();
+    if matches!(&properties.local, crate::LocalLayout::Hash(keys) if keys.is_empty()) {
+        errors.push(ValidationError::new(path, "local hash has no keys"));
+    }
+    keys.extend_from_slice(properties.local.keys());
     keys.extend(properties.distribution.value_references());
     for key in keys {
         require_value(fragment, key, path, errors);

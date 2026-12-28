@@ -67,6 +67,7 @@ fn fires_when_limit_has_sort_child() {
     let limit_mexpr = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(100),
             offset: None,
         }),
@@ -102,6 +103,7 @@ fn does_not_fire_when_limit_has_non_sort_child() {
     let limit_mexpr = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(10),
             offset: None,
         }),
@@ -145,6 +147,7 @@ fn does_not_fire_when_limit_is_none() {
     let limit_mexpr = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: None,
             offset: Some(5),
         }),
@@ -205,6 +208,7 @@ fn does_not_fire_when_sort_has_partition_limit() {
     let limit_mexpr = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(10),
             offset: None,
         }),

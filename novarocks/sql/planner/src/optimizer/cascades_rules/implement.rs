@@ -891,6 +891,7 @@ impl Rule for LimitToPhysical {
 
         Ok(vec![NewExpr {
             op: Operator::PhysicalLimit(LimitOp {
+                requires_order: op.requires_order,
                 limit: op.limit,
                 offset: op.offset,
             }),
@@ -1003,8 +1004,8 @@ impl Rule for WindowToPhysical {
         if expr.children.len() != 1 {
             return Ok(vec![]);
         }
-        // Logical planning already grouped the calls. Search enforces the
-        // distribution and ordering for this group on its original child.
+        // Search enforces co-location for the surviving group. Local ordering
+        // depends on the selected child and the target Task width.
         Ok(vec![NewExpr {
             op: Operator::PhysicalWindow(op.clone()),
             children: expr.children.clone(),

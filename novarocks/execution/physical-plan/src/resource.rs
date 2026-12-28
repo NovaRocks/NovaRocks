@@ -448,7 +448,7 @@ fn validate_node_types<P: TypeValidationPolicy>(
         NodeKind::Scan { relation, .. } => {
             validate_relation_types(relation, &format!("{path}.relation"), errors, policy)?;
         }
-        NodeKind::Window(spec) => {
+        NodeKind::Window(spec) | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
             for (ordinal, call) in spec.calls.iter().enumerate() {
                 validate_function_types(
                     &call.binding,

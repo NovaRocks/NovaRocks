@@ -294,6 +294,7 @@ impl BridgeCtx<'_> {
                 output_qualifier: op.output_qualifier.clone(),
             })),
             Operator::PhysicalSort(op) => Ok(PhysicalPlanKind::Sort(PlanSortNode {
+                for_window: !op.analytic_partition_exprs.is_empty(),
                 items: materialize_sort_keys(self.scalars, &op.items, self.control)?,
                 analytic_partition_by: materialize_exprs(
                     self.scalars,
@@ -306,6 +307,7 @@ impl BridgeCtx<'_> {
                 topn_type: op.topn_type,
             })),
             Operator::PhysicalLimit(op) => Ok(PhysicalPlanKind::Limit(PlanLimitNode {
+                requires_order: op.requires_order,
                 limit: op.limit,
                 offset: op.offset,
             })),
@@ -466,6 +468,21 @@ impl BridgeCtx<'_> {
                 ))
             }
             Operator::PhysicalWindow(op) => Ok(PhysicalPlanKind::Window(PlanWindowNode {
+                planning: crate::planner::payload::WindowPlanning {
+                    effective_keys: op
+                        .window_exprs
+                        .first()
+                        .map(|call| {
+                            crate::optimizer::derive::window::effective_keys(
+                                self.scalars,
+                                &call.partition_by,
+                            )
+                        })
+                        .unwrap_or_default(),
+                    unordered_row_number: op.unordered_row_number(self.scalars),
+                    ..op.planning.clone()
+                },
+                local: None,
                 owns_sort: op.owns_sort,
                 window_exprs: materialize_window_exprs(
                     self.scalars,
@@ -941,6 +958,9 @@ fn redistribute_mode(op: &PhysicalDistributionOp) -> Result<RedistributeMode, St
             cols: cols.clone(),
             source: map_hash_source(*source),
         }),
+        DistributionSpec::Window(_) => {
+            Err("Window co-location is a requirement, not an exchange layout".into())
+        }
         DistributionSpec::Any => Err(
             "Bridge 2a cannot convert PhysicalDistribution with DistributionSpec::Any".to_string(),
         ),

@@ -374,7 +374,11 @@ impl TaskExecutionMeasurements {
         // and up to three length bytes at the 64-counter limit. Static
         // counter names fit in 24 bytes. Each counter's additional 24 bytes
         // cover both nested headers and the largest signed value.
-        const BASE_ROW_BOUND: usize = 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 4 * (24 + 24);
+        // Lane inputs: message tag and length, state tag and value, then
+        // six fixed64 fields with one-byte tags. No per-instance payload.
+        const LANE_INPUT_BOUND: usize = 2 + 2 + 6 * 9;
+        const BASE_ROW_BOUND: usize =
+            LANE_INPUT_BOUND + 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 4 * (24 + 24);
         let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
             .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
         let statistics = operators
@@ -418,6 +422,9 @@ fn attach_diagnostics(
     profile: &OperatorStats,
     remaining_bytes: &mut usize,
 ) -> OperatorStats {
+    if let Some(inputs) = profile.lane_inputs() {
+        row = row.with_lane_inputs(inputs);
+    }
     if let Some(wall_time) = profile.wall_time() {
         row = row.with_wall_time(wall_time);
     }
@@ -606,6 +613,7 @@ mod tests {
         task.attach_profile_diagnostics(vec![
             OperatorStats::new(2, SafeDetail::new("ScanSource").unwrap())
                 .with_rows(99, 99)
+                .with_lane_inputs(novarocks_execution_types::LaneInputStats::NotApplicable)
                 .with_peak_memory_bytes(99)
                 .with_counters(vec![
                     counter("readerOpens", 99),
@@ -614,6 +622,11 @@ mod tests {
         ]);
         let (with_profile, truncated) = task.operator_snapshot();
         assert!(!truncated);
+        assert_eq!(without_profile[0].lane_inputs(), None);
+        assert_eq!(
+            with_profile[0].lane_inputs(),
+            Some(novarocks_execution_types::LaneInputStats::NotApplicable)
+        );
         assert_eq!(without_profile[0].input_rows(), Some(0));
         assert_eq!(
             with_profile[0].peak_memory_bytes(),
@@ -661,10 +674,12 @@ mod tests {
             OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_peak_memory_bytes(64);
         let diagnostics = OperatorStats::new(1, SafeDetail::new("scan").unwrap())
             .with_peak_memory_bytes(128)
+            .with_lane_inputs(novarocks_execution_types::LaneInputStats::single(7))
             .with_counters(vec![counter("optional", 7)]);
         let mut remaining = 0;
         let actual = attach_diagnostics(sample, &diagnostics, &mut remaining);
         assert_eq!(actual.peak_memory_bytes(), Some(64));
+        assert_eq!(actual.lane_inputs(), diagnostics.lane_inputs());
         assert!(actual.counters().is_empty());
         assert!(actual.counters_truncated());
     }

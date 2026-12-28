@@ -35,3 +35,15 @@ EXPLAIN ANALYZE
 SELECT COUNT(*)
 FROM ${case_db}.explain_analyze_actuals_l l
 INNER JOIN ${case_db}.explain_analyze_actuals_r r ON l.k = r.k;
+
+-- A single partition occupies one of four consumers. The three empty
+-- drivers contribute to both the mean and the population deviation.
+-- @skip_result_check=true
+-- @result_contains=LOCAL EXCHANGE
+-- @result_contains=HashToLanes H=[
+-- @result_contains=ROW NUMBER
+-- @result_contains=sort=None, K=unbounded
+-- @result_contains=lane-input [ROW_NUMBER]: nonempty=1/4, avg=1.00, relative-stddev=173.21%
+EXPLAIN ANALYZE WITH SESSION novarocks_pipeline_dop = 4
+SELECT k, row_number() OVER (PARTITION BY k) AS rn
+FROM (VALUES 1,1,1,1) t(k);

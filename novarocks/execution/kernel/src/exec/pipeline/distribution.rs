@@ -43,6 +43,7 @@ pub enum Distribution {
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Descriptor of one stream edge including distribution and expression metadata.
 pub struct StreamDesc {
+    pub ordering: Vec<novarocks_local_program::StreamOrderingKey>,
     pub dop: i32,
     pub distribution: Distribution,
 }
@@ -50,6 +51,7 @@ pub struct StreamDesc {
 impl StreamDesc {
     pub fn any(dop: i32) -> Self {
         Self {
+            ordering: Vec::new(),
             dop: dop.max(1),
             distribution: Distribution::Any,
         }
@@ -57,6 +59,7 @@ impl StreamDesc {
 
     pub fn single() -> Self {
         Self {
+            ordering: Vec::new(),
             dop: 1,
             distribution: Distribution::Single,
         }

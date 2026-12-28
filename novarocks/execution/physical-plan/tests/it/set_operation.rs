@@ -37,6 +37,7 @@ fn append_hash_exchange(
         )
         .unwrap();
     let properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Hash {
             keys: Box::from([value]),
             scheme: scheme.clone(),
@@ -108,6 +109,7 @@ fn finish_duplicate_comparison_intersect(
             inputs: Box::from([left, right]),
             required_inputs: Box::from([left_properties, right_properties]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Hash {
                     keys: output_keys,
                     scheme,

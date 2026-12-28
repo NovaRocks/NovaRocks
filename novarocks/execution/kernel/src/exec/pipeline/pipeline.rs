@@ -39,7 +39,7 @@ use super::operator::input_construction::{
 };
 use super::operator_factory::OperatorFactory;
 use super::task_context::TaskContext;
-use crate::runtime::profile::OperatorProfiles;
+use crate::runtime::profile::{OperatorLane, OperatorProfiles};
 use tracing::debug;
 
 /// Bounds for construction observations; actual installed tracker limits still
@@ -211,9 +211,27 @@ impl DriverFactory {
                     op.set_construction_factory(Arc::clone(factory));
                 }
                 if let Some(driver_profiler) = driver_profiler.as_ref() {
-                    let op_profile = driver_profiler.child(op.name().to_string());
+                    // A display name can be shared by two physical operators
+                    // on the same driver. Give each its own native counters.
+                    let name = if driver_profiler.get_child(op.name()).is_some() {
+                        format!("{} [operator {idx}]", op.name())
+                    } else {
+                        op.name().to_owned()
+                    };
+                    let op_profile = driver_profiler.child(name);
                     if let Some(identity) = factory.compiled_operator_profile() {
                         op_profile.set_compiled_operator(Arc::clone(identity));
+                        if let Some(operator) = factory.measurement_operator_name() {
+                            op_profile.set_lane(OperatorLane {
+                                pipeline: self.id,
+                                ordinal: i,
+                                driver: driver_id,
+                                dop: self.dop,
+                                operator: operator.to_owned(),
+                                has_input: !factory.is_source(),
+                                has_output: !factory.is_sink(),
+                            });
+                        }
                     }
                     let profiles = OperatorProfiles::new(op_profile);
                     op.set_profiles(profiles.clone());
@@ -315,5 +333,141 @@ impl novarocks_failure_types::FailureProjection for PipelineShapeFailure {
 impl From<PipelineShapeFailure> for crate::runtime::task::ExecutionFailure {
     fn from(cause: PipelineShapeFailure) -> Self {
         Self::from_domain(cause)
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use super::*;
+    use crate::exec::operators::{NoopSinkOperatorFactory, ValuesSourceFactory};
+    use crate::exec::pipeline::driver::DriverState;
+    use crate::exec::pipeline::operator::Operator;
+    use crate::exec::pipeline::operator_exit::test_support::poll_driver_exit;
+    use crate::runtime::operator_stats::project_operator_stats_with_lanes;
+    use crate::runtime::profile::{CompiledOperatorProfile, Profiler};
+    use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
+    use novarocks_execution_types::{LaneInputStats, TaskFailurePhase};
+    use novarocks_local_program::DiagnosticSourceNodeId;
+    use std::time::Duration;
+
+    struct Endpoint {
+        inner: Box<dyn OperatorFactory>,
+        identity: Arc<CompiledOperatorProfile>,
+    }
+
+    impl OperatorFactory for Endpoint {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn compiled_operator_profile(&self) -> Option<&Arc<CompiledOperatorProfile>> {
+            Some(&self.identity)
+        }
+        fn measurement_operator_name(&self) -> Option<&str> {
+            Some(&self.identity.label)
+        }
+        fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
+            self.inner.create(dop, driver_id)
+        }
+        fn is_sink(&self) -> bool {
+            self.inner.is_sink()
+        }
+        fn is_source(&self) -> bool {
+            self.inner.is_source()
+        }
+    }
+
+    #[test]
+    fn real_driver_profiles_include_idle_lanes_after_prior_driver_ids() {
+        let endpoint = |label: &str, inner: Box<dyn OperatorFactory>| -> Box<dyn OperatorFactory> {
+            Box::new(Endpoint {
+                inner,
+                identity: Arc::new(CompiledOperatorProfile {
+                    sources: Box::from([DiagnosticSourceNodeId::new(4)]),
+                    label: label.to_owned(),
+                }),
+            })
+        };
+        let chunk = crate::exec::chunk::typed_fixture::columns(
+            &["value"],
+            &[novarocks_local_program::SlotId::new(1)],
+            &[novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int32,
+                false,
+            )],
+            vec![Arc::new(arrow::array::Int32Array::from(vec![
+                1, 2, 3, 4, 5, 6,
+            ]))],
+            6,
+        );
+        // VALUES introduces all rows on its first local driver. Each of
+        // the other sinks is constructed and observes zero input.
+        let factory = DriverFactory::new(
+            9,
+            vec![
+                endpoint("source", Box::new(ValuesSourceFactory::new(chunk, 21))),
+                endpoint("sink", Box::<NoopSinkOperatorFactory>::default()),
+            ],
+            4,
+        );
+        for enabled in [false, true] {
+            let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+            let view = owner.view(TaskFailurePhase::Execution);
+            let measurements = view.execution_measurements().unwrap();
+            let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
+                owner.view(TaskFailurePhase::Execution),
+            )));
+            let runtime = Arc::new(RuntimeState::new(None, None, None, None, None, control));
+            let profile = enabled.then(|| Profiler::new("Task"));
+            let ctx = Arc::new(TaskContext::new(profile.clone(), runtime, None, None, None));
+            let _prior = ctx.claim_driver_ids(37).unwrap();
+            for mut driver in factory.instantiate_drivers(&ctx).unwrap() {
+                // Exercise one-step turns. The only data work is a single
+                // VALUES page and its receiving and finishing steps.
+                let state = (0..16)
+                    .map(|_| driver.process(Duration::ZERO))
+                    .find(|state| *state != DriverState::Ready);
+                assert_eq!(state, Some(DriverState::Finished));
+                assert!(poll_driver_exit(&mut driver).is_ready());
+            }
+            if let Some(profile) = profile {
+                let mut inputs = Vec::new();
+                let mut outputs = Vec::new();
+                let projection = project_operator_stats_with_lanes(&profile.to_tree(), |detail| {
+                    let lane = detail.lane;
+                    assert_eq!((detail.node, lane.pipeline, lane.dop), (4, 9, 4));
+                    assert_eq!(lane.driver, 37 + lane.ordinal);
+                    if lane.operator == "source" {
+                        assert_eq!(detail.input_rows, None);
+                        outputs.push((lane.ordinal, detail.output_rows));
+                    } else {
+                        assert_eq!(detail.output_rows, None);
+                        inputs.push((lane.ordinal, detail.input_rows));
+                    }
+                });
+                assert_eq!(
+                    inputs,
+                    [(0, Some(6)), (1, Some(0)), (2, Some(0)), (3, Some(0))]
+                );
+                assert_eq!(outputs, inputs);
+                measurements.attach_profile_diagnostics(projection.into_statistics());
+            }
+            let (rows, truncated) = measurements.operator_snapshot();
+            assert!(!truncated);
+            assert_eq!(rows[0].input_rows(), Some(6));
+            assert_eq!(rows[1].output_rows(), Some(6));
+            assert_eq!(
+                rows[0].lane_inputs(),
+                enabled.then_some(LaneInputStats::Complete {
+                    instances: 4,
+                    nonempty: 1,
+                    sum: 6,
+                    sum_squares: 36,
+                })
+            );
+            assert_eq!(
+                rows[1].lane_inputs(),
+                enabled.then_some(LaneInputStats::NotApplicable)
+            );
+        }
     }
 }

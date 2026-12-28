@@ -32,6 +32,7 @@ pub struct AcyclicFixture {
 
 pub fn broadcast() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Broadcast,
         row_multiplicity: RowMultiplicity::Replicated,
         ordering: Box::default(),
@@ -40,6 +41,7 @@ pub fn broadcast() -> PhysicalProperties {
 
 pub fn single_copy() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

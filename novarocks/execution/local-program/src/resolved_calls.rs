@@ -376,7 +376,8 @@ impl ProgramResolvedCalls {
                         )?;
                     }
                 }
-                ProgramNodeKind::Analytic { functions, .. } => {
+                ProgramNodeKind::Analytic { .. } | ProgramNodeKind::RowNumber { .. } => {
+                    let functions = node.kind().window_parts().functions;
                     for (ordinal, function) in functions.iter().enumerate() {
                         let call = u32::try_from(ordinal)
                             .map_err(|_| CompileControlError::ResourceExhausted)?;

@@ -68,10 +68,13 @@ fn compile_selected_action(
         sealed,
         novarocks_query::preparation::testing::test_constant_policy(),
         control.clone(),
-        PipelineDopDomain {
-            min: 1,
-            max: 1,
-            requires_power_of_two: false,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
         },
         DEFAULT_COMPLETION_LIMITS,
     );

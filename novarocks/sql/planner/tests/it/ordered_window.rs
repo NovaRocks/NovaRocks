@@ -270,6 +270,21 @@ fn gather_below_a_window_carries_the_full_grouping_layout() {
     assert_eq!(gather.source.projection.len(), 2);
     assert_eq!(gather.destination.receive_mapping.len(), 2);
     assert_eq!(source.plan().result_port().unwrap().fields.len(), 1);
+    let (fragment, window) = source
+        .plan()
+        .fragments()
+        .values()
+        .find_map(|fragment| {
+            fragment.nodes().values().find_map(|node| match &node.kind {
+                NodeKind::Window(_) => Some((fragment, node)),
+                _ => None,
+            })
+        })
+        .expect("global window");
+    // Both keys distinguish groups. The window appends the sum before projection.
+    assert_eq!(window.output.columns.len(), 3);
+    let root = &fragment.nodes()[&fragment.root()];
+    assert_eq!(root.output.columns.as_ref(), &window.output.columns[2..]);
 }
 
 #[test]
@@ -348,4 +363,90 @@ fn partitioned_join_reads_the_original_char_window_key() {
         assert_eq!(keys.as_ref(), &[value]);
     }
     assert_eq!(hash_widths(&source), [1, 1]);
+}
+
+#[test]
+fn a_global_window_over_a_single_ordered_stream_keeps_the_task_domain() {
+    let source = novarocks_sql_testkit::try_sql_source_with_dop_in(
+        installed![Window, Aggregate, Numeric, Conversion],
+        "SELECT rank() OVER (ORDER BY a)
+         FROM (SELECT a FROM fixture.source ORDER BY a LIMIT 100) s",
+        &[Field::new("a", DataType::Int64, true)],
+        Default::default(),
+        novarocks_sql_testkit::fixture_optimizer_settings(),
+        4,
+    )
+    .unwrap();
+    let fragment = source
+        .plan()
+        .fragments()
+        .values()
+        .find(|f| {
+            f.nodes()
+                .values()
+                .any(|n| matches!(n.kind, NodeKind::Window(_)))
+        })
+        .unwrap();
+    assert_eq!(fragment.dop_domain().select(1).unwrap(), 1);
+    assert_eq!(fragment.dop_domain().select(4).unwrap(), 4);
+    assert!(
+        !fragment
+            .nodes()
+            .values()
+            .any(|n| matches!(n.kind, NodeKind::LocalExchange(_) | NodeKind::Sort { .. }))
+    );
+}
+
+#[test]
+fn final_topn_to_window_keeps_instance_placement_and_routes_only_for_parallel_consumption() {
+    for requested in [1, 4] {
+        let source = novarocks_sql_testkit::try_sql_source_with_dop_in(
+            installed![Window, Aggregate, Numeric, Conversion],
+            "SELECT row_number() OVER (PARTITION BY a ORDER BY b)
+             FROM (SELECT a,b FROM fixture.source ORDER BY a NULLS FIRST,b LIMIT 100) s",
+            &["a", "b"].map(|name| Field::new(name, DataType::Int64, true)),
+            Default::default(),
+            novarocks_sql_testkit::fixture_optimizer_settings(),
+            requested,
+        )
+        .unwrap();
+        let (fragment, window) = source
+            .plan()
+            .fragments()
+            .values()
+            .find_map(|f| {
+                f.nodes()
+                    .values()
+                    .find(|node| matches!(node.kind, NodeKind::Window(_)))
+                    .map(|node| (f, node))
+            })
+            .unwrap();
+        assert_eq!(fragment.dop_domain().select(requested).unwrap(), requested);
+        assert_eq!(fragment.dop_domain().select(1).is_ok(), requested == 1);
+        assert_eq!(fragment.dop_domain().select(4).unwrap(), requested);
+        let mut at = window.inputs[0];
+        let mut local = 0;
+        loop {
+            let input = &fragment.nodes()[&at];
+            match &input.kind {
+                NodeKind::TopN {
+                    phase:
+                        novarocks_physical_plan::TopNPhase::Final
+                        | novarocks_physical_plan::TopNPhase::Single,
+                    ..
+                } => break,
+                NodeKind::LocalExchange(novarocks_physical_plan::LocalExchange::HashToLanes(
+                    keys,
+                )) => {
+                    assert_eq!(keys.len(), 1);
+                    assert_eq!(input.output_properties.ordering.len(), 2);
+                    local += 1;
+                }
+                NodeKind::Project { .. } => {}
+                other => panic!("unexpected operation between Final TopN and Window: {other:?}"),
+            }
+            at = input.inputs[0];
+        }
+        assert_eq!(local, usize::from(requested > 1));
+    }
 }

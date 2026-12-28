@@ -166,6 +166,7 @@ fn read() -> p::ConnectorReadReference {
 }
 fn props() -> p::PhysicalProperties {
     p::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: p::Distribution::Broadcast,
         row_multiplicity: p::RowMultiplicity::Replicated,
         ordering: vec![
@@ -251,6 +252,7 @@ fn fixture() -> (Vec<p::Relation>, Vec<(u32, FunctionValueType)>) {
 }
 fn expected_props() -> wire::PhysicalProperties {
     wire::PhysicalProperties {
+        local: Some(wire::physical_properties::Local::Unknown(Default::default())),
         distribution: Some(wire::Distribution {
             kind: Some(wire::distribution::Kind::Broadcast(
                 novarocks_proto::physical_control_v2::Empty {},

@@ -446,14 +446,14 @@ impl DmlFinalizedConnectorReadSet {
 /// Neither value may be inferred from process state or live topology.
 pub struct DmlFinalPlanContext {
     version: novarocks_physical_plan::PlanVersionId,
-    dop_domain: novarocks_physical_plan::PipelineDopDomain,
+    dop_domain: novarocks_physical_plan::PipelineDopRequest,
     connector_reads: DmlFinalizedConnectorReadSet,
 }
 
 impl DmlFinalPlanContext {
     pub fn new(
         version: novarocks_physical_plan::PlanVersionId,
-        dop_domain: novarocks_physical_plan::PipelineDopDomain,
+        dop_domain: novarocks_physical_plan::PipelineDopRequest,
         connector_reads: DmlFinalizedConnectorReadSet,
     ) -> Self {
         Self {
@@ -472,7 +472,7 @@ impl DmlFinalPlanContext {
     ) {
         (
             self.version,
-            self.dop_domain,
+            self.dop_domain.domain,
             self.connector_reads.into_optional(),
         )
     }
@@ -735,7 +735,7 @@ pub fn build_final_frozen_connector_write_plan(
     // A group has one streaming writer. This is the algorithm's physical
     // layout, not a resource quota or a claim about cluster membership.
     let mut final_write = final_write;
-    final_write.plan.dop_domain = novarocks_physical_plan::PipelineDopDomain {
+    final_write.plan.dop_domain.domain = novarocks_physical_plan::PipelineDopDomain {
         min: 1,
         max: 1,
         requires_power_of_two: false,
@@ -780,6 +780,7 @@ pub fn build_final_frozen_connector_write_plan(
 /// accounted for under, so the two halves are separated here -- the needs
 /// leave, the facts come back, and the plan is lowered against them.
 pub struct DmlWriteCompletion {
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
     constant_policy: novarocks_functions::ConstantValidation,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -798,6 +799,7 @@ pub fn begin_final_connector_write_plan(
     statistics: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     settings: &crate::compiler::SessionOptimizerSettings,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         DmlWriteCompletion,
@@ -837,6 +839,12 @@ pub fn begin_final_connector_write_plan(
         functions: Some(compiled.function_catalog.as_ref()),
         control: &control,
     };
+    crate::planner::physical::plan_local_windows(
+        &mut physical,
+        pipeline_dop.requested,
+        pipeline_dop.domain,
+        &control,
+    )?;
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         settings,
@@ -852,6 +860,7 @@ pub fn begin_final_connector_write_plan(
     )?;
     Ok((
         DmlWriteCompletion {
+            pipeline_dop,
             constant_policy,
             functions: compiled.function_catalog,
             sealed_functions: compiled.sealed_functions,
@@ -888,7 +897,6 @@ impl DmlWriteCompletion {
     pub fn finish(
         self,
         version: novarocks_physical_plan::PlanVersionId,
-        dop_domain: novarocks_physical_plan::PipelineDopDomain,
         reads: DmlFinalizedConnectorReadSet,
         targets: DmlFinalizedWriteTargetSet,
         control: &crate::compiler::SqlCompileControl,
@@ -896,7 +904,7 @@ impl DmlWriteCompletion {
         let draft = crate::planner::distributed::build::lower_final_physical_write_plan(
             &self.physical,
             version,
-            dop_domain,
+            self.pipeline_dop.domain,
             crate::planner::distributed::build::FinalWriteLowering {
                 reads: reads.into_optional(),
                 write: self.sink.0,
@@ -977,6 +985,12 @@ fn complete_connector_write_plan(
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
+    crate::planner::physical::plan_local_windows(
+        &mut physical,
+        final_write.plan.dop_domain.requested,
+        final_write.plan.dop_domain.domain,
+        control,
+    )?;
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         settings,
@@ -1116,6 +1130,7 @@ pub fn begin_final_ctas_connector_write_plan(
     settings: &crate::compiler::SessionOptimizerSettings,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &crate::compiler::SqlCompileControl,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         DmlWriteCompletion,
@@ -1148,6 +1163,12 @@ pub fn begin_final_ctas_connector_write_plan(
         functions: Some(source.function_catalog.as_ref()),
         control,
     };
+    crate::planner::physical::plan_local_windows(
+        &mut physical,
+        pipeline_dop.requested,
+        pipeline_dop.domain,
+        control,
+    )?;
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         settings,
@@ -1163,6 +1184,7 @@ pub fn begin_final_ctas_connector_write_plan(
     )?;
     Ok((
         DmlWriteCompletion {
+            pipeline_dop,
             constant_policy: source.constant_policy,
             functions: source.function_catalog.clone(),
             sealed_functions: source.sealed_functions.clone(),
@@ -1361,6 +1383,7 @@ pub struct DmlFinalChangeStreamPlan {
 /// An optimized change stream whose connector reads have been stated but not
 /// frozen. The application supplies their exact facts before lowering.
 pub struct DmlChangeStreamCompletion {
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
     required_repair_scope:
         Option<crate::planner::physical::required_repair_scope::RetainedRepairScope>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
@@ -1375,11 +1398,13 @@ pub struct DmlChangeStreamCompletion {
 impl DmlChangeStreamCompletion {
     pub fn finish(
         self,
-        final_write: DmlFinalWritePlanContext,
+        version: novarocks_physical_plan::PlanVersionId,
+        reads: DmlFinalizedConnectorReadSet,
+        finalized_targets: DmlFinalizedWriteTargetSet,
         control: &crate::compiler::SqlCompileControl,
     ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
-        let (final_context, finalized_targets) = final_write.into_parts();
-        let (version, dop_domain, reads) = final_context.into_parts();
+        let dop_domain = self.pipeline_dop.domain;
+        let reads = reads.into_optional();
         let draft =
             crate::planner::distributed::build::lower_final_change_stream_write_plan_with_scope(
                 &self.physical,
@@ -1427,6 +1452,7 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         DmlChangeStreamCompletion,
@@ -1448,6 +1474,7 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
         constant_policy,
         None,
         control,
+        pipeline_dop,
     )
 }
 
@@ -1471,6 +1498,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         crate::planner::physical::required_repair_scope::RequiredRepairScope,
     >,
     control: &crate::compiler::SqlCompileControl,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         DmlChangeStreamCompletion,
@@ -1528,6 +1556,12 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         functions: Some(functions.as_ref()),
         control,
     };
+    crate::planner::physical::plan_local_windows(
+        &mut physical,
+        pipeline_dop.requested,
+        pipeline_dop.domain,
+        control,
+    )?;
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         &settings,
@@ -1547,6 +1581,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         .map(|scope| scope.retain());
     Ok((
         DmlChangeStreamCompletion {
+            pipeline_dop,
             required_repair_scope,
             input_completion,
             constant_policy,
@@ -1588,6 +1623,7 @@ impl DmlFinalChangeStreamPlan {
 pub fn begin_final_dml_change_stream(
     request: DmlChangeStreamCompileRequest<'_>,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    pipeline_dop: novarocks_physical_plan::PipelineDopRequest,
 ) -> Result<
     (
         DmlChangeStreamCompletion,
@@ -1659,6 +1695,7 @@ pub fn begin_final_dml_change_stream(
         decimal_overflow_policy,
         constant_policy,
         &control,
+        pipeline_dop,
     )
 }
 
@@ -1829,6 +1866,12 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     if let Some(keyed_assert) = keyed_assert {
         crate::planner::pipeline::insert_pre_expand_keyed_assert(&mut physical, &keyed_assert)?;
     }
+    crate::planner::physical::plan_local_windows(
+        &mut physical,
+        context.final_write.plan.dop_domain.requested,
+        context.final_write.plan.dop_domain.domain,
+        control,
+    )?;
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         &settings,
@@ -2893,6 +2936,7 @@ pub fn build_final_statistics_connector_plan(
     control.check()?;
     let functions = functions.snapshot_with_execution(sealed_functions.clone());
     control.check()?;
+    let pipeline_dop = final_context.dop_domain;
     let (version, dop_domain, reads) = final_context.into_parts();
     let reads = reads.ok_or_else(|| {
         "ANALYZE final planning requires exactly one finalized connector read".to_string()
@@ -2907,6 +2951,12 @@ pub fn build_final_statistics_connector_plan(
         scan_occurrence,
         decimal_overflow_policy,
         constant_policy,
+        control,
+    )?;
+    crate::planner::physical::plan_local_windows(
+        &mut physical,
+        pipeline_dop.requested,
+        pipeline_dop.domain,
         control,
     )?;
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(

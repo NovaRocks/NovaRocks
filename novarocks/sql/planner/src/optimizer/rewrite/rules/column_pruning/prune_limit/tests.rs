@@ -35,6 +35,7 @@ fn ctx() -> RewriteContext<'static> {
 fn prune_limit_is_always_unchanged() {
     let expr = OptExpr::new(
         Operator::LogicalLimit(LimitOp {
+            requires_order: false,
             limit: Some(10),
             offset: None,
         }),

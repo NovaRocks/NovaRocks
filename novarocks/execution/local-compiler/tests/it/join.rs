@@ -191,6 +191,7 @@ fn values(
 
 fn singleton() -> PhysicalProperties {
     PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

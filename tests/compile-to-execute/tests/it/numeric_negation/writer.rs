@@ -175,10 +175,13 @@ fn source(
         DmlFinalWritePlanContext::new(
             DmlFinalPlanContext::new(
                 PlanVersionId::try_new([91; 16]).unwrap(),
-                PipelineDopDomain {
-                    min: 1,
-                    max: 8,
-                    requires_power_of_two: true,
+                novarocks_physical_plan::PipelineDopRequest {
+                    requested: 1,
+                    domain: PipelineDopDomain {
+                        min: 1,
+                        max: 8,
+                        requires_power_of_two: true,
+                    },
                 },
                 DmlFinalizedConnectorReadSet::empty(),
             ),
@@ -509,17 +512,20 @@ fn wide_collect_true_source() -> (
         &requirements,
         &settings,
         decimal,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: novarocks_physical_plan::PipelineDopDomain {
+                min: 1,
+                max: 8,
+                requires_power_of_two: true,
+            },
+        },
     )
     .unwrap_or_else(|e| panic!("collect1024 phase=optimize-and-auxiliary: {e:#?}"));
     assert!(needs.is_empty(), "literal isolation has no connector scan");
     let owner = completion
         .finish(
             PlanVersionId::try_new([31; 16]).unwrap(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
-            },
             DmlFinalizedConnectorReadSet::empty(),
             DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
                 ordinal,

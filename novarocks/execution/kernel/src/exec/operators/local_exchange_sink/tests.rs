@@ -427,7 +427,7 @@ fn buffered_queue_wakes_on_push_capacity_recovery_and_last_producer_eos() {
     install_actual_creator(second.as_mut(), &rt);
     let mut source =
         LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange)).create(1, 0);
-    let readable = local_exchange.source_observable();
+    let readable = local_exchange.source_observable(0);
     let writable = local_exchange.sink_observable();
     let before_push = readable.generation();
     let idle = source_step(&mut source, &rt);
@@ -890,4 +890,199 @@ fn conditional_bypass_cursor_is_per_producer_and_persists_across_batches() {
         found.push(rows);
     }
     assert_eq!(found, vec![vec![0, 3, 100], vec![1, 101], vec![2]]);
+}
+
+#[test]
+fn only_the_destination_becomes_readable_until_the_last_producer_exits() {
+    use crate::exec::pipeline::{shape::SourceDrain, step::NextStep};
+    use novarocks_scalar_types::FunctionValueType;
+    let rt = RuntimeState::default();
+    let exchange = LocalExchange::with_watermark(
+        4,
+        2,
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
+            SlotId::new(1),
+            FunctionValueType::new(DataType::Int32, false),
+        )]),
+        1 << 20,
+    );
+    let sinks = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&exchange));
+    let mut first = sinks.create(2, 0);
+    let mut last = sinks.create(2, 1);
+    install_actual_creator(first.as_mut(), &rt);
+    install_actual_creator(last.as_mut(), &rt);
+    let factory = LocalExchangeSourceOperatorFactory::new(-1, 4, Arc::clone(&exchange));
+    let mut sources = (0..4).map(|i| factory.create(4, i)).collect::<Vec<_>>();
+    let waiting = sources
+        .iter_mut()
+        .enumerate()
+        .map(|(lane, source)| {
+            let NextStep::Wait(wait) = source_step(source, &rt).next else {
+                panic!("empty input")
+            };
+            let SourceDrain::Wait { fact, .. } = exchange.observe_partition_drain(lane) else {
+                panic!("empty drain")
+            };
+            assert!(Arc::ptr_eq(&wait.observable, &fact.observable));
+            assert!(!wait.is_ready());
+            wait
+        })
+        .collect::<Vec<_>>();
+    push(&mut first, &rt, &[7, 7]);
+    finish_sink(&mut first, &rt);
+    assert_eq!(waiting.iter().filter(|wait| wait.is_ready()).count(), 1);
+    for (source, wait) in sources.iter_mut().zip(&waiting) {
+        if wait.is_ready() {
+            assert_eq!(pull(source, &rt).unwrap().len(), 2);
+        }
+        assert!(matches!(source_step(source, &rt).next, NextStep::Wait(_)));
+    }
+    let before = waiting
+        .iter()
+        .map(|wait| wait.observable.generation())
+        .collect::<Vec<_>>();
+    finish_sink(&mut last, &rt);
+    for ((source, wait), version) in sources.iter_mut().zip(&waiting).zip(before) {
+        assert!(wait.observable.generation() > version);
+        assert!(matches!(source_step(source, &rt).next, NextStep::Finished));
+    }
+}
+
+#[test]
+fn hot_destination_blocks_producers_without_stalling_ready_siblings() {
+    use crate::exec::pipeline::step::NextStep;
+    use novarocks_scalar_types::FunctionValueType;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rt = RuntimeState::default();
+    let exchange = LocalExchange::with_watermark(
+        4,
+        2,
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
+            SlotId::new(1),
+            FunctionValueType::new(DataType::Int32, false),
+        )]),
+        1,
+    );
+    let sinks = LocalExchangeSinkOperatorFactory::new(-1, exchange.clone());
+    let mut first = sinks.create(2, 0);
+    let mut last = sinks.create(2, 1);
+    install_actual_creator(first.as_mut(), &rt);
+    install_actual_creator(last.as_mut(), &rt);
+    let factory = LocalExchangeSourceOperatorFactory::new(-1, 4, exchange.clone());
+    let mut sources = (0..4).map(|i| factory.create(4, i)).collect::<Vec<_>>();
+    let readable = (0..4)
+        .map(|lane| exchange.source_observable(lane))
+        .collect::<Vec<_>>();
+    let calls = (0..4)
+        .map(|_| Arc::new(AtomicUsize::new(0)))
+        .collect::<Vec<_>>();
+    let _subscriptions = readable
+        .iter()
+        .zip(&calls)
+        .map(|(reader, count)| {
+            let count = count.clone();
+            reader.subscribe(Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            }))
+        })
+        .collect::<Vec<_>>();
+    let values = (0..128)
+        .chain(std::iter::repeat_n(7, 512))
+        .collect::<Vec<i32>>();
+    push(&mut first, &rt, &values);
+    assert!(!exchange.need_input());
+    assert!(calls.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+    finish_sink(&mut first, &rt);
+    let writable = exchange.sink_observable();
+    let blocked = writable.generation();
+    let mut count = 0;
+    // Select the hot destination by its published volume, independently
+    // of the particular partition number chosen by DriverV1.
+    let hot = exchange
+        .stats_snapshot()
+        .partitions
+        .iter()
+        .position(|stats| stats.pushed_rows >= 512)
+        .expect("one hot partition");
+    for (lane, source) in sources.iter_mut().enumerate() {
+        if lane == hot {
+            continue;
+        }
+        count += pull(source, &rt).unwrap().len();
+        assert!(matches!(source_step(source, &rt).next, NextStep::Wait(_)));
+        assert_eq!(writable.generation(), blocked);
+        assert!(!exchange.need_input());
+    }
+    count += pull(&mut sources[hot], &rt).unwrap().len();
+    assert_eq!(count, values.len());
+    assert!(exchange.need_input());
+    assert!(writable.generation() > blocked);
+    push(&mut last, &rt, &[7]);
+    finish_sink(&mut last, &rt);
+    assert_eq!(first_value(&pull(&mut sources[hot], &rt).unwrap()), 7);
+    for source in &mut sources {
+        assert!(matches!(source_step(source, &rt).next, NextStep::Finished));
+    }
+}
+
+#[test]
+fn last_producer_exit_wakes_all_destinations_and_preserves_the_original_stop() {
+    use crate::runtime::task::ExecutionFailure;
+    use novarocks_functions::KernelFailure;
+    for (reason, failure) in [
+        (ExitReason::Failed, KernelFailure::ResourceExhausted),
+        (ExitReason::Canceled, KernelFailure::Cancelled),
+    ] {
+        let rt = RuntimeState::default();
+        let exchange = LocalExchange::with_watermark(
+            4,
+            2,
+            LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
+                SlotId::new(1),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
+            )]),
+            1 << 20,
+        );
+        let sinks = LocalExchangeSinkOperatorFactory::new(-1, exchange.clone());
+        let mut first = sinks.create(2, 0);
+        let mut last = sinks.create(2, 1);
+        install_actual_creator(first.as_mut(), &rt);
+        install_actual_creator(last.as_mut(), &rt);
+        push(&mut first, &rt, &[9, 9]);
+        finish_sink(&mut first, &rt);
+        assert_eq!(exchange.stats_snapshot().remaining_producers, 1);
+        push(&mut last, &rt, &[9, 9, 9]);
+        let routes = exchange.stats_snapshot().partitions;
+        assert_eq!(routes.iter().filter(|p| p.pushed_rows > 0).count(), 1);
+        assert_eq!(routes.iter().map(|p| p.pushed_rows).sum::<u64>(), 5);
+        let original = ExecutionFailure::from(failure);
+        let mut listeners = Vec::new();
+        for lane in 0..4 {
+            let control = rt.error_state();
+            let expected = original.clone();
+            let reader = exchange.source_observable(lane);
+            let registration = reader.subscribe(Arc::new(move || {
+                assert!(control.error().unwrap().same_occurrence(&expected));
+            }));
+            listeners.push((reader.generation(), reader, registration));
+        }
+        // Driver failure is reported before the sink releases its producer.
+        // Empty queues must observe the stop as well as the populated one.
+        rt.error_state().set_error(original.clone());
+        exit_now(last.as_mut(), reason).unwrap();
+        assert_eq!(exchange.stats_snapshot().remaining_producers, 0);
+        for (lane, (generation, reader, _subscription)) in listeners.into_iter().enumerate() {
+            assert!(reader.generation() > generation);
+            exchange.close_consumer(lane);
+            assert!(exchange.is_done(lane));
+        }
+        assert!(rt.error().unwrap().same_occurrence(&original));
+        assert!(
+            exchange
+                .stats_snapshot()
+                .partitions
+                .iter()
+                .all(|p| p.buffered_chunks == 0)
+        );
+    }
 }

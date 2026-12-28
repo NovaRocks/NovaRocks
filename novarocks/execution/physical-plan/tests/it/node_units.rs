@@ -482,6 +482,7 @@ fn local_definition_finish_keeps_the_original_values_placement_proof_gate() {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Unconstrained,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

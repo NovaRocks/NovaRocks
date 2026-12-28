@@ -233,14 +233,18 @@ fn decode_set_kind(
 fn physical_partitions(mode: &p::SortMode) -> &[p::SortExpr] {
     match mode {
         p::SortMode::Global => &[],
-        p::SortMode::Analytic { partition_by }
+        p::SortMode::Analytic { partition_by, .. }
         | p::SortMode::PartitionTopN { partition_by, .. } => partition_by,
     }
 }
 fn wire_partitions(mode: &wire::SortMode) -> Result<&[wire::SortExpression], Error> {
     match mode.kind.as_ref() {
         Some(wire::sort_mode::Kind::Global(_)) => Ok(&[]),
-        Some(wire::sort_mode::Kind::Analytic(v)) => Ok(&v.partition_by),
+        Some(wire::sort_mode::Kind::Analytic(v)) => {
+            v.known_prefix
+                .ok_or_else(|| invalid("analytic prefix is absent"))?;
+            Ok(&v.partition_by)
+        }
         Some(wire::sort_mode::Kind::PartitionTopN(v)) => Ok(&v.partition_by),
         None => Err(invalid("relational sort mode kind is absent")),
     }
@@ -390,6 +394,38 @@ fn decode_join_keys(
     boxed(output, w)
 }
 
+fn wire_hash_keys(v: &wire::LocalExchangeNode) -> Result<Option<&Vec<u32>>, Error> {
+    match v
+        .action
+        .as_ref()
+        .ok_or_else(|| invalid("missing local exchange action"))?
+    {
+        wire::local_exchange_node::Action::Gather(_) => Ok(None),
+        wire::local_exchange_node::Action::HashToLanes(ids) if !ids.value_ids.is_empty() => {
+            Ok(Some(&ids.value_ids))
+        }
+        _ => Err(invalid("empty local exchange hash keys")),
+    }
+}
+
+fn row_number(v: &wire::WindowNode) -> Result<Option<Option<std::num::NonZeroU64>>, Error> {
+    match v
+        .execution
+        .as_ref()
+        .ok_or_else(|| invalid("missing window execution"))?
+    {
+        wire::window_node::Execution::Analytic(_) => Ok(None),
+        wire::window_node::Execution::RowNumber(number) => Ok(Some(
+            number
+                .limit
+                .map(|limit| {
+                    std::num::NonZeroU64::new(limit).ok_or_else(|| invalid("zero row number limit"))
+                })
+                .transpose()?,
+        )),
+    }
+}
+
 fn physical_outer(input: &p::PhysicalNode) -> Result<(usize, usize), Error> {
     match &input.kind {
         p::NodeKind::HashJoin {
@@ -421,19 +457,25 @@ fn physical_outer(input: &p::PhysicalNode) -> Result<(usize, usize), Error> {
                 )?,
             ))
         }
-        p::NodeKind::Window(v) => Ok((
-            add(add(v.partition_by.len(), v.order_by.len())?, v.calls.len())?,
-            add(
+        p::NodeKind::Window(v) | p::NodeKind::RowNumber(p::RowNumberSpec { window: v, .. }) => {
+            Ok((
+                add(add(v.partition_by.len(), v.order_by.len())?, v.calls.len())?,
                 add(
-                    bytes::<p::SortExpr>(v.partition_by.len())?,
-                    bytes::<p::SortExpr>(v.order_by.len())?,
+                    add(
+                        bytes::<p::SortExpr>(v.partition_by.len())?,
+                        bytes::<p::SortExpr>(v.order_by.len())?,
+                    )?,
+                    bytes::<p::WindowCallSpec>(v.calls.len())?,
                 )?,
-                bytes::<p::WindowCallSpec>(v.calls.len())?,
-            )?,
-        )),
+            ))
+        }
         p::NodeKind::SetOp { input_mappings, .. } => Ok((
             input_mappings.len(),
             bytes::<Box<[p::ValueId]>>(input_mappings.len())?,
+        )),
+        p::NodeKind::LocalExchange(action) => Ok((
+            action.keys().len(),
+            bytes::<p::ValueId>(action.keys().len())?,
         )),
         p::NodeKind::ExchangeSource { imports, .. } => Ok((
             imports.len(),
@@ -489,6 +531,13 @@ fn wire_outer(input: &wire::PhysicalNode) -> Result<(usize, usize), Error> {
             v.input_mappings.len(),
             bytes::<wire::ValueIds>(v.input_mappings.capacity())?,
         )),
+        Some(wire::physical_node::Kind::LocalExchange(v)) => {
+            let keys = wire_hash_keys(v)?;
+            Ok((
+                keys.map_or(0, Vec::len),
+                bytes::<u32>(keys.map_or(0, Vec::capacity))?,
+            ))
+        }
         Some(wire::physical_node::Kind::ExchangeSource(v)) => Ok((
             v.imports.len(),
             bytes::<wire::ValueMapping>(v.imports.capacity())?,
@@ -598,7 +647,7 @@ fn prepare_encode(
             model.request::<wire::SortExpression>(partition.len(), 1)?;
             add(order_by.len(), partition.len())?
         }
-        p::NodeKind::Window(v) => {
+        p::NodeKind::Window(v) | p::NodeKind::RowNumber(p::RowNumberSpec { window: v, .. }) => {
             model.request::<wire::SortExpression>(v.partition_by.len(), 1)?;
             model.request::<wire::SortExpression>(v.order_by.len(), 1)?;
             model.request::<wire::WindowCall>(v.calls.len(), 1)?;
@@ -637,6 +686,14 @@ fn prepare_encode(
                 gate(&model, known, &mut parent)?;
                 w.step()?;
             }
+            0
+        }
+        p::NodeKind::LocalExchange(action) => {
+            if matches!(action, p::LocalExchange::HashToLanes(keys) if keys.is_empty()) {
+                return Err(invalid("empty local exchange hash keys"));
+            }
+            model.request::<u32>(action.keys().len(), 1)?;
+            model.refs = add(model.refs, action.keys().len())?;
             0
         }
         p::NodeKind::ExchangeSource { imports, .. } => {
@@ -730,7 +787,7 @@ fn prepare_encode(
                 expression_encode(key.expr, expressions, w)?;
             }
         }
-        p::NodeKind::Window(v) => {
+        p::NodeKind::Window(v) | p::NodeKind::RowNumber(p::RowNumberSpec { window: v, .. }) => {
             for key in v.partition_by.iter().chain(v.order_by.iter()) {
                 expression_encode(key.expr, expressions, w)?;
             }
@@ -761,6 +818,11 @@ fn prepare_encode(
                     reference(id.get(), values, w)?;
                 }
                 w.step()?;
+            }
+        }
+        p::NodeKind::LocalExchange(action) => {
+            for id in action.keys() {
+                reference(id.get(), values, w)?;
             }
         }
         p::NodeKind::ExchangeSource { imports, .. } => {
@@ -893,6 +955,7 @@ fn prepare_decode(
             add(v.order_by.len(), partition.len())?
         }
         Some(wire::physical_node::Kind::Window(v)) => {
+            row_number(v)?;
             model.request::<p::SortExpr>(v.partition_by.len(), 2)?;
             model.request::<p::SortExpr>(v.order_by.len(), 2)?;
             model.request::<p::WindowCallSpec>(v.calls.len(), 2)?;
@@ -936,6 +999,13 @@ fn prepare_decode(
                 count_prefix(model.inputs, model.items, source, known, l, w)?;
                 gate(&model, known, &mut parent)?;
                 w.step()?;
+            }
+            0
+        }
+        Some(wire::physical_node::Kind::LocalExchange(v)) => {
+            if let Some(keys) = wire_hash_keys(v)? {
+                model.request::<p::ValueId>(keys.len(), 2)?;
+                model.refs = add(model.refs, keys.len())?;
             }
             0
         }
@@ -1057,6 +1127,13 @@ fn prepare_decode(
                     reference(*id, values, w)?;
                 }
                 w.step()?;
+            }
+        }
+        Some(wire::physical_node::Kind::LocalExchange(v)) => {
+            if let Some(keys) = wire_hash_keys(v)? {
+                for id in keys {
+                    reference(*id, values, w)?;
+                }
             }
         }
         Some(wire::physical_node::Kind::ExchangeSource(v)) => {
@@ -1259,11 +1336,13 @@ fn encode_sort_mode(
 ) -> Result<wire::SortMode, Error> {
     let kind = match mode {
         p::SortMode::Global => wire::sort_mode::Kind::Global(Empty {}),
-        p::SortMode::Analytic { partition_by } => {
-            wire::sort_mode::Kind::Analytic(wire::AnalyticSort {
-                partition_by: encode_sorts(partition_by, w)?,
-            })
-        }
+        p::SortMode::Analytic {
+            partition_by,
+            known_prefix,
+        } => wire::sort_mode::Kind::Analytic(wire::AnalyticSort {
+            known_prefix: Some(*known_prefix),
+            partition_by: encode_sorts(partition_by, w)?,
+        }),
         p::SortMode::PartitionTopN {
             partition_by,
             limit,
@@ -1284,6 +1363,9 @@ fn decode_sort_mode(
     let output = match mode.kind.as_ref() {
         Some(wire::sort_mode::Kind::Global(_)) => p::SortMode::Global,
         Some(wire::sort_mode::Kind::Analytic(v)) => p::SortMode::Analytic {
+            known_prefix: v
+                .known_prefix
+                .ok_or_else(|| invalid("analytic prefix is absent"))?,
             partition_by: decode_sorts(&v.partition_by, w)?,
         },
         Some(wire::sort_mode::Kind::PartitionTopN(v)) => p::SortMode::PartitionTopN {
@@ -1355,7 +1437,7 @@ fn emit_encode(
             order_by: encode_sorts(order_by, w)?,
             mode: Some(encode_sort_mode(mode, w)?),
         }),
-        p::NodeKind::Window(v) => {
+        p::NodeKind::Window(v) | p::NodeKind::RowNumber(p::RowNumberSpec { window: v, .. }) => {
             let mut outputs = reserve(v.calls.len(), w)?;
             for call in &v.calls {
                 let mut argument_roots = reserve(call.arguments.len(), w)?;
@@ -1388,6 +1470,14 @@ fn emit_encode(
                 w.step()?;
             }
             wire::physical_node::Kind::Window(wire::WindowNode {
+                execution: Some(match &input.kind {
+                    p::NodeKind::RowNumber(number) => {
+                        wire::window_node::Execution::RowNumber(wire::RowNumberNode {
+                            limit: number.limit.map(|n| n.get()),
+                        })
+                    }
+                    _ => wire::window_node::Execution::Analytic(Empty {}),
+                }),
                 partition_by: encode_sorts(&v.partition_by, w)?,
                 order_by: encode_sorts(&v.order_by, w)?,
                 calls: outputs,
@@ -1407,6 +1497,17 @@ fn emit_encode(
             wire::physical_node::Kind::SetOperation(wire::SetOperationNode {
                 kind: encode_set_kind(*kind),
                 input_mappings: output,
+            })
+        }
+        p::NodeKind::LocalExchange(action) => {
+            use wire::local_exchange_node::Action;
+            wire::physical_node::Kind::LocalExchange(wire::LocalExchangeNode {
+                action: Some(match action {
+                    p::LocalExchange::Gather => Action::Gather(Empty {}),
+                    p::LocalExchange::HashToLanes(keys) => Action::HashToLanes(wire::ValueIds {
+                        value_ids: encode_ids(keys, w)?,
+                    }),
+                }),
             })
         }
         p::NodeKind::ExchangeSource { edge, imports } => {
@@ -1552,11 +1653,15 @@ fn emit_decode(
                 });
                 w.step()?;
             }
-            p::NodeKind::Window(p::WindowSpec {
+            let window = p::WindowSpec {
                 partition_by: decode_sorts(&v.partition_by, w)?,
                 order_by: decode_sorts(&v.order_by, w)?,
                 calls: boxed(outputs, w)?,
-            })
+            };
+            match row_number(v)? {
+                Some(limit) => p::NodeKind::RowNumber(p::RowNumberSpec { window, limit }),
+                None => p::NodeKind::Window(window),
+            }
         }
         Some(wire::physical_node::Kind::SetOperation(v)) => {
             let mut mappings = reserve(v.input_mappings.len(), w)?;
@@ -1568,6 +1673,12 @@ fn emit_decode(
                 kind: decode_set_kind(v.kind, w)?,
                 input_mappings: boxed(mappings, w)?,
             }
+        }
+        Some(wire::physical_node::Kind::LocalExchange(v)) => {
+            p::NodeKind::LocalExchange(match wire_hash_keys(v)? {
+                Some(keys) => p::LocalExchange::HashToLanes(decode_ids(keys, w)?),
+                None => p::LocalExchange::Gather,
+            })
         }
         Some(wire::physical_node::Kind::ExchangeSource(v)) => {
             let mut output = reserve(v.imports.len(), w)?;

@@ -186,3 +186,136 @@ fn analytic_sort_and_calls_share_the_original_named_key_projection() {
         );
     }
 }
+
+#[test]
+fn unordered_row_number_binds_hash_slots_original_call_and_only_a_safe_upper_bound() {
+    for (sql, bound) in [
+        (
+            "SELECT k,rn FROM (SELECT k,row_number() OVER (PARTITION BY k) rn FROM fixture.source) t WHERE rn = 2",
+            Some(2),
+        ),
+        (
+            "SELECT k,row_number() OVER (PARTITION BY k) rn FROM fixture.source",
+            None,
+        ),
+    ] {
+        let source = novarocks_sql_testkit::try_sql_source_with_dop_in(
+            crate::fixtures::product_functions(),
+            sql,
+            &[arrow::datatypes::Field::new("k", DataType::Int64, false)],
+            Default::default(),
+            novarocks_sql_testkit::fixture_optimizer_settings(),
+            4,
+        )
+        .unwrap();
+        let catalogue = installed_builtin_owner_catalogue();
+        let programs = crate::programs::programs_at_dop(&source, &catalogue, 4);
+        let mut found = 0;
+        for program in programs.values() {
+            let nodes = program.graph().nodes();
+            for node in nodes {
+                if let ProgramNodeKind::RowNumber { input, spec } = node.kind() {
+                    found += 1;
+                    assert_eq!(program.graph().profile().pipeline_dop().get(), 4);
+                    assert_eq!(spec.limit.map(|k| k.get()), bound);
+                    assert_eq!(spec.partition_exprs.len(), 1);
+                    assert_eq!(spec.function.return_type, DataType::Int64);
+                    assert_eq!(spec.output_columns.len(), 2);
+                    let source = &nodes[input.index()];
+                    let ProgramNodeKind::LocalExchange {
+                        action: novarocks_local_program::LocalExchangeAction::HashToLanes(keys),
+                        ..
+                    } = source.kind()
+                    else {
+                        panic!("missing lane routing")
+                    };
+                    assert_eq!(keys.as_slice(), source.output_layout().slots());
+                    assert_eq!(node.stream().hash_slots, *keys);
+                    assert_eq!(node.physical_sources().len(), 1);
+                    assert_ne!(node.physical_sources(), source.physical_sources());
+                }
+                assert!(!matches!(node.kind(), ProgramNodeKind::Sort { .. }));
+            }
+        }
+        assert_eq!(found, 1);
+    }
+}
+
+#[test]
+fn switching_from_numbering_to_ranking_only_resorts_after_a_multisource_exchange() {
+    use novarocks_local_program::LocalExchangeAction;
+    for requested in [1, 4] {
+        let source = novarocks_sql_testkit::try_sql_source_with_dop_in(
+            crate::fixtures::product_functions(),
+            "SELECT a,b,rn,rank() OVER (PARTITION BY b ORDER BY a) AS r
+                FROM (
+                    SELECT a,b,row_number() OVER (PARTITION BY a) AS rn
+                    FROM (SELECT a,b FROM (VALUES (3,1),(2,2),(1,1),(3,2),(2,1),(1,2)) t(a,b)
+                          ORDER BY b NULLS FIRST,a LIMIT 100) s
+                ) numbered",
+            &[arrow::datatypes::Field::new("k", DataType::Int64, false)],
+            Default::default(),
+            novarocks_sql_testkit::fixture_optimizer_settings(),
+            requested,
+        )
+        .unwrap();
+        let catalogue = installed_builtin_owner_catalogue();
+        let programs = crate::programs::programs_at_dop(&source, &catalogue, requested);
+        let mut groups = 0;
+        for program in programs.values() {
+            let nodes = program.graph().nodes();
+            let Some(rank) = nodes
+                .iter()
+                .find(|n| matches!(n.kind(), ProgramNodeKind::Analytic { .. }))
+            else {
+                continue;
+            };
+            groups += 1;
+            assert_eq!(
+                program.graph().profile().pipeline_dop().get(),
+                requested as usize
+            );
+            let counter = nodes
+                .iter()
+                .find(|n| matches!(n.kind(), ProgramNodeKind::RowNumber { .. }))
+                .unwrap();
+            assert_eq!(counter.stream().ordering.len(), 2);
+            assert_eq!(rank.stream().ordering.len(), 2);
+            let mut routes = 0;
+            let mut sorts = 0;
+            for node in nodes {
+                match node.kind() {
+                    ProgramNodeKind::LocalExchange {
+                        action: LocalExchangeAction::HashToLanes(keys),
+                        ..
+                    } => {
+                        routes += 1;
+                        assert_eq!(keys.len(), 1);
+                    }
+                    ProgramNodeKind::Sort {
+                        input,
+                        mode: LocalSortMode::Partitioned { known_prefix, .. },
+                        ..
+                    } => {
+                        sorts += 1;
+                        assert_eq!(*known_prefix, 0);
+                        assert!(nodes[input.index()].stream().ordering.is_empty());
+                    }
+                    _ => {}
+                }
+            }
+            if requested == 1 {
+                assert_eq!((routes, sorts), (0, 0));
+                assert!(counter.stream().single && rank.stream().single);
+            } else {
+                assert_eq!((routes, sorts), (2, 1));
+                assert_eq!(
+                    counter.stream().hash_slots,
+                    [counter.stream().ordering[1].slot]
+                );
+                assert_eq!(rank.stream().hash_slots, [rank.stream().ordering[0].slot]);
+            }
+        }
+        assert_eq!(groups, 1);
+    }
+}

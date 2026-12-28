@@ -461,6 +461,8 @@ pub(in crate::planner::distributed::build) fn window_fixture(
     (
         PhysicalPlanNode {
             kind: PhysicalPlanKind::Window(PlanWindowNode {
+                planning: Default::default(),
+                local: super::fixtures::direct_window(),
                 owns_sort: false,
                 window_exprs: vec![window],
                 output_columns: vec![input.clone(), output.clone()],

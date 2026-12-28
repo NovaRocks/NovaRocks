@@ -98,11 +98,6 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
             rules::predicate_pushdown_rules(),
         ),
         RewriteStage::new(
-            "RankingWindowPredicatePushdown",
-            RewritePhase::StructuralRewrite,
-            rules::ranking_window_predicate_pushdown::ranking_window_predicate_pushdown_rules(),
-        ),
-        RewriteStage::new(
             "AggregatePushdown",
             RewritePhase::StructuralRewrite,
             rules::aggregate_pushdown::aggregate_pushdown_rules(),
@@ -118,6 +113,12 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
             "ColumnPruning",
             RewritePhase::StructuralRewrite,
             rules::column_pruning_rules(),
+        ),
+        // Only the surviving calls decide the ranking path and its bound.
+        RewriteStage::new(
+            "RankingWindowPredicatePushdown",
+            RewritePhase::StructuralRewrite,
+            rules::ranking_window_predicate_pushdown::ranking_window_predicate_pushdown_rules(),
         ),
     ])
 }

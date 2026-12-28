@@ -69,6 +69,7 @@ pub fn scan(version: [u8; 16]) -> PhysicalPlan {
         column_payload: encoded(ConnectorCodecCategory::ReadColumn, 33),
     };
     let properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Unconstrained,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),

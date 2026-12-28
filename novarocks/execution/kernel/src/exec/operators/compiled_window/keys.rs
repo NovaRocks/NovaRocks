@@ -89,10 +89,8 @@ fn classify(
     partition: Ordering,
     order: impl FnOnce() -> ExecutionResult<Ordering>,
 ) -> ExecutionResult<Boundary> {
-    debug_assert!(
-        !partition.is_gt(),
-        "window partition prefix is out of order"
-    );
+    // Physical partition keys may be permuted or descending. Only SQL
+    // partition equality matters here; the suffix orders peers within P.
     if !partition.is_eq() {
         return Ok(Boundary::Partition);
     }

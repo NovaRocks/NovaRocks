@@ -116,6 +116,25 @@ fn terminal_seal_takes_the_latest_undispatched_or_explicit_final_sample() {
 }
 
 #[test]
+fn actual_stop_keeps_lane_inputs_independent_of_the_last_periodic_report() {
+    use novarocks_execution_types::LaneInputStats;
+    let (_inbox, producer, finalizer) = fixture();
+    producer.submit(sample(5, false));
+    let inputs = LaneInputStats::single(6).merge(LaneInputStats::single(0));
+    let row = OperatorStats::new(7, SafeDetail::truncating("sort"))
+        .with_rows(6, 2)
+        .with_lane_inputs(inputs)
+        .with_counters_truncated();
+    let (final_snapshot, _, _, _) = finalizer.seal_execution(TerminalStatistics {
+        statistics: vec![row.clone()],
+        truncated: false,
+    });
+    let final_snapshot = final_snapshot.unwrap();
+    assert_eq!(final_snapshot.statistics, [row]);
+    assert!(!final_snapshot.truncated);
+}
+
+#[test]
 fn backing_capacity_is_released_and_only_omitted_entries_set_truncation() {
     for count in [1, FINAL_TASK_INFO_MAX_OPERATORS + 1] {
         let (_inbox, producer, finalizer) = fixture();

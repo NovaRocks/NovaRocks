@@ -526,11 +526,28 @@ pub enum PartitionRank {
     DenseRank,
 }
 
+#[derive(Clone, Debug)]
+pub enum LocalExchangeAction {
+    Gather,
+    HashToLanes(Vec<SlotId>),
+}
+
+/// The original bound window function and SQL partition expressions survive
+/// specialization. The optional bound applies independently to each full key.
+#[derive(Clone, Debug)]
+pub struct LocalRowNumber {
+    pub partition_exprs: Vec<SortExpression>,
+    pub function: StaticWindowFunction,
+    pub output_columns: Vec<AnalyticOutputColumn>,
+    pub limit: Option<std::num::NonZeroU64>,
+}
+
 /// Closed local ordering operations. Only row-count TopN carries an offset.
 #[derive(Clone, Debug)]
 pub enum LocalSortMode {
     Full,
     Partitioned {
+        known_prefix: usize,
         partition_by: Vec<SortExpression>,
     },
     RowsTopN {
@@ -547,7 +564,7 @@ pub enum LocalSortMode {
 impl LocalSortMode {
     pub fn partition_by(&self) -> &[SortExpression] {
         match self {
-            Self::Partitioned { partition_by } | Self::PartitionTopN { partition_by, .. } => {
+            Self::Partitioned { partition_by, .. } | Self::PartitionTopN { partition_by, .. } => {
                 partition_by
             }
             Self::Full | Self::RowsTopN { .. } => &[],
@@ -753,6 +770,14 @@ pub enum ProgramNodeKind {
         right_layout: StaticLayout,
         join_scope_layout: StaticLayout,
     },
+    LocalExchange {
+        input: ProgramNodeId,
+        action: LocalExchangeAction,
+    },
+    RowNumber {
+        input: ProgramNodeId,
+        spec: Box<LocalRowNumber>,
+    },
     Analytic {
         input: ProgramNodeId,
         partition_exprs: Vec<SortExpression>,
@@ -805,7 +830,38 @@ pub enum ProgramNodeKind {
     },
 }
 
+pub(crate) struct WindowParts<'a> {
+    pub partition_exprs: &'a [SortExpression],
+    pub order_by_exprs: &'a [SortExpression],
+    pub functions: &'a [StaticWindowFunction],
+    pub output_columns: &'a [AnalyticOutputColumn],
+}
+
 impl ProgramNodeKind {
+    pub(crate) fn window_parts(&self) -> WindowParts<'_> {
+        match self {
+            Self::Analytic {
+                partition_exprs,
+                order_by_exprs,
+                functions,
+                output_columns,
+                ..
+            } => WindowParts {
+                partition_exprs,
+                order_by_exprs,
+                functions,
+                output_columns,
+            },
+            Self::RowNumber { spec, .. } => WindowParts {
+                partition_exprs: &spec.partition_exprs,
+                order_by_exprs: &[],
+                functions: std::slice::from_ref(&spec.function),
+                output_columns: &spec.output_columns,
+            },
+            _ => unreachable!("a window variant was matched"),
+        }
+    }
+
     pub const fn summary_authorship(&self) -> Option<crate::SummaryKind> {
         match self {
             Self::ContentApply(_) => Some(crate::SummaryKind::DeleteVerification),
@@ -843,6 +899,8 @@ impl ProgramNodeKind {
             | Self::GenerateSeries { input, .. }
             | Self::Aggregate { input, .. }
             | Self::GroupedTopN { input, .. }
+            | Self::RowNumber { input, .. }
+            | Self::LocalExchange { input, .. }
             | Self::Analytic { input, .. }
             | Self::RuntimeFilterConsumer { input, .. }
             | Self::TableWriter { input, .. } => visit(*input)?,
@@ -1021,12 +1079,14 @@ impl ProgramNodeKind {
                     )?;
                 }
             }
-            Self::Analytic {
-                partition_exprs,
-                order_by_exprs,
-                functions,
-                ..
-            } => {
+            Self::LocalExchange { .. } => {}
+            Self::Analytic { .. } | Self::RowNumber { .. } => {
+                let WindowParts {
+                    partition_exprs,
+                    order_by_exprs,
+                    functions,
+                    ..
+                } = self.window_parts();
                 for key in partition_exprs.iter().chain(order_by_exprs) {
                     visit(Some(key.expr), Value)?;
                 }
@@ -1077,8 +1137,25 @@ impl ProgramNodeKind {
 /// Each scan shares the complete connector-compiled recipe.
 pub type ProgramScanSource = Arc<ConnectorReadProgramRecipe>;
 
+/// Physical properties in the output port's local slot namespace. Hash keys
+/// preserve their routing order, independently of the actual ordered prefix.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProgramStream {
+    pub single: bool,
+    pub hash_slots: Vec<SlotId>,
+    pub ordering: Vec<StreamOrderingKey>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StreamOrderingKey {
+    pub slot: SlotId,
+    pub ascending: bool,
+    pub nulls_first: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProgramNode {
+    stream: ProgramStream,
     id: ProgramNodeId,
     physical_sources: Arc<[DiagnosticSourceNodeId]>,
     kind: ProgramNodeKind,
@@ -1086,6 +1163,14 @@ pub struct ProgramNode {
 }
 
 impl ProgramNode {
+    pub fn with_stream(mut self, stream: ProgramStream) -> Self {
+        self.stream = stream;
+        self
+    }
+    pub fn stream(&self) -> &ProgramStream {
+        &self.stream
+    }
+
     /// Exact local binding identity and diagnostic physical sources occupy
     /// separate namespaces.
     pub fn new_local(
@@ -1097,6 +1182,7 @@ impl ProgramNode {
         Self {
             id,
             physical_sources: Arc::from(sources),
+            stream: ProgramStream::default(),
             kind,
             output_layout,
         }
@@ -2391,8 +2477,14 @@ fn validate_shape(
                 LocalSortMode::RowsTopN { limit, offset } => {
                     order_by.is_empty() || offset.checked_add(*limit).is_none()
                 }
-                LocalSortMode::Partitioned { partition_by }
-                | LocalSortMode::PartitionTopN { partition_by, .. } => partition_by.is_empty(),
+                LocalSortMode::Partitioned {
+                    partition_by,
+                    known_prefix,
+                } => {
+                    (partition_by.is_empty() && *known_prefix == 0)
+                        || *known_prefix >= partition_by.len() + order_by.len()
+                }
+                LocalSortMode::PartitionTopN { partition_by, .. } => partition_by.is_empty(),
             } =>
         {
             return Err(LocalProgramError::InvalidNodeShape.into());
@@ -2564,11 +2656,18 @@ fn validate_shape(
                 }
             }
         }
-        ProgramNodeKind::Analytic {
-            functions,
-            output_columns,
+        ProgramNodeKind::LocalExchange {
+            action: LocalExchangeAction::HashToLanes(keys),
             ..
-        } => {
+        } if keys.is_empty() => {
+            return Err(LocalProgramError::InvalidNodeShape.into());
+        }
+        ProgramNodeKind::Analytic { .. } | ProgramNodeKind::RowNumber { .. } => {
+            let WindowParts {
+                functions,
+                output_columns,
+                ..
+            } = node.kind.window_parts();
             let bad = output_columns.len() != node.output_layout.slots().len();
             work.step()?;
             if bad {

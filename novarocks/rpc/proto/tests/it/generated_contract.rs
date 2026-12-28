@@ -1521,6 +1521,24 @@ fn final_task_info_carries_no_result_credential_or_commit_payload() {
         info.get_field_by_name("operator_stats_truncated").is_some(),
         "truncation is reported explicitly, never silently"
     );
+    let operator = pool
+        .get_message_by_name("novarocks.TaskOperatorStats")
+        .unwrap();
+    let inputs = operator.get_field_by_name("lane_inputs").unwrap();
+    assert!(!inputs.is_list() && inputs.supports_presence());
+    let kind = inputs.kind();
+    let distribution = kind.as_message().unwrap();
+    assert!(
+        distribution.fields().all(|field| {
+            !field.is_list()
+                && !field.is_map()
+                && matches!(
+                    field.kind(),
+                    prost_reflect::Kind::Fixed64 | prost_reflect::Kind::Enum(_)
+                )
+        }),
+        "per-instance detail must remain local to the Worker"
+    );
     for field in info.fields() {
         assert!(
             !matches!(field.kind(), prost_reflect::Kind::Bytes),

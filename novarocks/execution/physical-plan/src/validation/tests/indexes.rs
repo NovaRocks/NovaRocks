@@ -92,6 +92,7 @@ fn runtime_filter_indexes_build_one_large_port_per_shared_site() {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: crate::PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -160,6 +161,7 @@ fn wide_identity_project_semantics_remain_valid() {
         })
         .collect::<Vec<_>>();
     let singleton = crate::PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -298,6 +300,7 @@ fn fragment_validation_indexes_share_one_wide_child_port_across_project_fanout()
         })
         .collect::<Vec<_>>();
     let singleton = crate::PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -368,7 +371,10 @@ fn fragment_validation_indexes_share_one_wide_child_port_across_project_fanout()
             id: union,
             inputs: projects.clone().into_boxed_slice(),
             required_inputs: vec![singleton.clone(); projects.len()].into_boxed_slice(),
-            output_properties: singleton,
+            output_properties: crate::PhysicalProperties {
+                local: crate::LocalLayout::Single,
+                ..singleton
+            },
             output: crate::OutputPort {
                 node: union,
                 columns: Box::from([union_output]),

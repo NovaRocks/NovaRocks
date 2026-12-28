@@ -20,7 +20,7 @@
 pub(crate) mod content_apply_contract;
 mod contract_regressions;
 mod ordering_window_assertion_contract;
-pub(crate) mod original_call_requests;
+pub(crate) use crate::testkit::original_call_requests;
 mod package_contract;
 mod runtime_filter_binding_contract;
 mod runtime_filter_wait_contract;

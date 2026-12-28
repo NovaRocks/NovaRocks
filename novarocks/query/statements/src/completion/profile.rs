@@ -19,7 +19,7 @@ use novarocks_execution::runtime::profile::{
     OPERATOR_PEAK_MEMORY_USAGE, ProfileNode, ProfileUnit, RUNTIME_FILTER_INPUT_ROWS,
     RUNTIME_FILTER_OUTPUT_ROWS, RuntimeProfile, RuntimeProfileTree, SCAN_SOURCE_ROWS_READ,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::completion::outcome::FragmentProfileSet;
 use crate::preparation::contract::{DistributedQueryError, DistributedQueryErrorKind};
@@ -28,9 +28,11 @@ use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_coordination::diagnostics::rollup::{
     RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetryValue,
 };
-use novarocks_execution_types::FinalTaskInfo;
-use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
+    FinalTaskInfo, FinalTaskInfoKey, LaneInputStats, QueryExecutionId,
+};
 use novarocks_physical_plan::FragmentId;
+use novarocks_sql::compiler::SqlExplainLaneInput;
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -115,12 +117,66 @@ impl FragmentProfileTree {
     }
 }
 
+/// Count expected Tasks even when no operator statistics survived. The
+/// completion owner supplies each Task from the accepted fragment roster.
+#[derive(Default)]
+struct FragmentLanes {
+    tasks: usize,
+    truncated: bool,
+    operators: BTreeMap<(i32, String), OperatorLanes>,
+}
+
+#[derive(Default)]
+struct OperatorLanes {
+    reports: usize,
+    summary: Option<LaneInputStats>,
+}
+
+impl OperatorLanes {
+    fn record(&mut self, summary: Option<LaneInputStats>) {
+        self.summary = match (self.reports, self.summary, summary) {
+            (0, _, current) => current,
+            (_, None, None) => None,
+            (_, Some(previous), Some(current)) => Some(previous.merge(current)),
+            _ => Some(LaneInputStats::Incomplete),
+        };
+        self.reports += 1;
+    }
+
+    fn project(self, tasks: usize, truncated: bool) -> SqlExplainLaneInput {
+        if truncated || self.reports != tasks {
+            return SqlExplainLaneInput::Incomplete;
+        }
+        match self.summary {
+            None => SqlExplainLaneInput::Unavailable,
+            Some(LaneInputStats::NotApplicable) => SqlExplainLaneInput::NotApplicable,
+            Some(LaneInputStats::Incomplete) => SqlExplainLaneInput::Incomplete,
+            Some(LaneInputStats::Complete {
+                instances,
+                nonempty,
+                sum,
+                sum_squares,
+            }) => SqlExplainLaneInput::Complete {
+                instances,
+                nonempty,
+                sum,
+                sum_squares,
+            },
+        }
+    }
+}
+
+pub(crate) type LaneInputsByNode =
+    HashMap<(FragmentId, i32), BTreeMap<String, SqlExplainLaneInput>>;
+
 /// Pure consuming builder from neutral reports to the intent-safe
 /// profile completion payload.
 ///
 /// An execution can legitimately produce no fragment profile, so completion
 /// deliberately does not impose a non-empty production invariant.
 pub struct ProfileTerminalBuilder {
+    final_keys: HashSet<FinalTaskInfoKey>,
+    lanes: HashMap<FragmentId, FragmentLanes>,
     profiles: Vec<FragmentProfileTree>,
     runtime_filter_totals: RuntimeFilterProfileTotals,
 }
@@ -128,6 +184,8 @@ pub struct ProfileTerminalBuilder {
 impl ProfileTerminalBuilder {
     pub fn new() -> Self {
         Self {
+            final_keys: HashSet::new(),
+            lanes: HashMap::new(),
             profiles: Vec::new(),
             runtime_filter_totals: RuntimeFilterProfileTotals::default(),
         }
@@ -179,6 +237,14 @@ impl ProfileTerminalBuilder {
         info: &FinalTaskInfo,
         fragment_id: FragmentId,
     ) -> Result<(), DistributedQueryError> {
+        // The collector already checked the requested actual-stop version.
+        // Re-reading this exact final info cannot add another population.
+        if !self.final_keys.insert(info.key()) {
+            return Ok(());
+        }
+        let lanes = self.lanes.entry(fragment_id).or_default();
+        lanes.tasks += 1;
+        lanes.truncated |= info.operator_stats_truncated();
         if info.operator_stats().is_empty() && !info.operator_stats_truncated() {
             return Ok(());
         }
@@ -196,6 +262,14 @@ impl ProfileTerminalBuilder {
         }
         let mut operator_peaks = Vec::new();
         for statistics in info.operator_stats() {
+            lanes
+                .operators
+                .entry((
+                    statistics.plan_node_id(),
+                    statistics.operator().as_str().to_owned(),
+                ))
+                .or_default()
+                .record(statistics.lane_inputs());
             if let Some(peak) = statistics.peak_memory_bytes() {
                 operator_peaks.push((statistics.plan_node_id(), peak));
             }
@@ -261,6 +335,7 @@ impl ProfileTerminalBuilder {
         identity: novarocks_execution_types::TaskIdentity,
         fragment_id: FragmentId,
     ) {
+        self.lanes.entry(fragment_id).or_default().tasks += 1;
         let task = RuntimeProfile::new(format!(
             "Task (stage={} task={})",
             identity.stage_id(),
@@ -272,6 +347,19 @@ impl ProfileTerminalBuilder {
             fragment_id,
             task.to_tree(),
         ));
+    }
+
+    pub(crate) fn finish_analysis(mut self) -> (FragmentProfileSet, LaneInputsByNode) {
+        let mut inputs = LaneInputsByNode::new();
+        for (fragment, lanes) in self.lanes.drain() {
+            for ((node, operator), observations) in lanes.operators {
+                inputs
+                    .entry((fragment, node))
+                    .or_default()
+                    .insert(operator, observations.project(lanes.tasks, lanes.truncated));
+            }
+        }
+        (self.finish(), inputs)
     }
 
     pub fn finish(self) -> FragmentProfileSet {
@@ -2021,6 +2109,111 @@ mod tests {
         );
         let key = FinalTaskInfoKey::new(identity, TaskStopVersion::FIRST);
         FinalTaskInfo::try_new(key, operators, false).expect("a matching final info")
+    }
+
+    fn lane_operator(name: &str, rows: &[u64]) -> OperatorStats {
+        let inputs = rows
+            .iter()
+            .copied()
+            .map(super::LaneInputStats::single)
+            .reduce(super::LaneInputStats::merge)
+            .unwrap();
+        OperatorStats::new(3, SafeDetail::truncating(name)).with_lane_inputs(inputs)
+    }
+
+    #[test]
+    fn lane_inputs_merge_instances_across_distinct_tasks_and_ignore_final_rereads() {
+        use super::SqlExplainLaneInput;
+        let fragment = FragmentId::new(7);
+        let mut builder = ProfileTerminalBuilder::new();
+        for (task, rows, width) in [(4, [6, 0, 0, 0], 1), (5, [2, 0, 3, 1], 3)] {
+            let info = finished_task_info(
+                2,
+                task,
+                vec![
+                    lane_operator("sort", &rows),
+                    lane_operator("sink", &rows[..width]),
+                    lane_operator("empty", &[0, 0]),
+                    OperatorStats::new(3, SafeDetail::truncating("source"))
+                        .with_lane_inputs(super::LaneInputStats::NotApplicable),
+                    OperatorStats::new(3, SafeDetail::truncating("disabled")),
+                ],
+            );
+            for _ in 0..2 {
+                builder.apply_task_operator_stats(&info, fragment).unwrap();
+            }
+            let mut one = ProfileTerminalBuilder::new();
+            one.apply_task_operator_stats(&info, fragment).unwrap();
+            let single = one.finish_analysis().1[&(fragment, 3)]["sort"];
+            assert_eq!(single.mean(), Some(1.5));
+            let percent = single.relative_stddev_percent().unwrap();
+            assert_eq!(
+                format!("{percent:.2}"),
+                if task == 4 { "173.21" } else { "74.54" }
+            );
+        }
+        let (profiles, groups) = builder.finish_analysis();
+        assert_eq!(profiles.into_profiles().len(), 2);
+        let inputs = &groups[&(fragment, 3)];
+        assert_eq!(
+            inputs["sort"],
+            SqlExplainLaneInput::Complete {
+                nonempty: 4,
+                instances: 8,
+                sum: 12,
+                sum_squares: 50,
+            }
+        );
+        assert_eq!(inputs["sort"].mean(), Some(1.5));
+        assert_eq!(
+            format!("{:.2}", inputs["sort"].relative_stddev_percent().unwrap()),
+            "133.33"
+        );
+        assert_eq!(
+            inputs["sink"],
+            SqlExplainLaneInput::Complete {
+                nonempty: 3,
+                instances: 4,
+                sum: 11,
+                sum_squares: 49,
+            }
+        );
+        assert_eq!(inputs["source"], SqlExplainLaneInput::NotApplicable);
+        assert_eq!(inputs["disabled"], SqlExplainLaneInput::Unavailable);
+        assert_eq!(inputs["empty"].mean(), Some(0.0));
+        assert_eq!(inputs["empty"].relative_stddev_percent(), None);
+    }
+
+    #[test]
+    fn absent_task_operator_or_summary_and_truncation_leave_lane_inputs_incomplete() {
+        use super::SqlExplainLaneInput;
+        let fragment = FragmentId::new(7);
+        let complete = finished_task_info(2, 4, vec![lane_operator("sort", &[1])]);
+        let other = finished_task_info(2, 5, vec![]);
+        let unobserved = OperatorStats::new(3, SafeDetail::truncating("sort"));
+        for next in [
+            None,
+            Some(other.clone()),
+            Some(finished_task_info(2, 5, vec![unobserved])),
+            Some(
+                FinalTaskInfo::try_new(other.key(), vec![lane_operator("sort", &[1])], true)
+                    .unwrap(),
+            ),
+        ] {
+            let mut builder = ProfileTerminalBuilder::new();
+            builder
+                .apply_task_operator_stats(&complete, fragment)
+                .unwrap();
+            if let Some(info) = next {
+                builder.apply_task_operator_stats(&info, fragment).unwrap();
+            } else {
+                builder.apply_missing_task_information(other.key().identity(), fragment);
+            }
+            let inputs = builder.finish_analysis().1[&(fragment, 3)]["sort"];
+            assert_eq!(inputs, SqlExplainLaneInput::Incomplete);
+            assert!(inputs.mean().is_none());
+            assert!(inputs.relative_stddev_percent().is_none());
+        }
     }
 
     /// Exercise the coordinator's reader as missing telemetry would silently

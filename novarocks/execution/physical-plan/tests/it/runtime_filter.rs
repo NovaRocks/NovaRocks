@@ -171,6 +171,7 @@ fn right_build_join_filter(
             inputs: Box::from([left_source]),
             required_inputs: Box::from([unconstrained()]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -221,12 +222,14 @@ fn right_build_join_filter(
             required_inputs: Box::from([
                 unconstrained(),
                 PhysicalProperties {
+                    local: novarocks_physical_plan::LocalLayout::Unknown,
                     distribution: Distribution::Broadcast,
                     row_multiplicity: RowMultiplicity::Replicated,
                     ordering: Box::default(),
                 },
             ]),
             output_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

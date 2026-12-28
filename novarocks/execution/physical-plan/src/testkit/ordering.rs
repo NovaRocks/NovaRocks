@@ -64,6 +64,18 @@ pub fn append_exchange_source(
     distribution_kind: SourceDistribution,
     ordered: bool,
 ) -> (NodeId, ValueId, ValueId, PhysicalProperties) {
+    append_exchange_source_with_layout(builder, fragment_seed, distribution_kind, ordered, |_| {
+        crate::LocalLayout::Unknown
+    })
+}
+
+pub fn append_exchange_source_with_layout(
+    builder: &mut FragmentBuilder,
+    fragment_seed: u32,
+    distribution_kind: SourceDistribution,
+    ordered: bool,
+    local: impl FnOnce(ValueId) -> crate::LocalLayout,
+) -> (NodeId, ValueId, ValueId, PhysicalProperties) {
     let node = builder.reserve_node_id().unwrap();
     let edge = EdgeId::new(fragment_seed);
     let source_key = ValueId::new(fragment_seed + 10_000);
@@ -88,6 +100,7 @@ pub fn append_exchange_source(
         .unwrap();
     let distribution = distribution(distribution_kind, key);
     let properties = PhysicalProperties {
+        local: local(key),
         row_multiplicity: if distribution == Distribution::Broadcast {
             RowMultiplicity::Replicated
         } else {

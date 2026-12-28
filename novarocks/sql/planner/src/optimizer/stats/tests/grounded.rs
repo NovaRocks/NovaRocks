@@ -391,7 +391,11 @@ fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
     );
     let limited = |input, limit, offset| {
         LogicalPlanNode::new(
-            LogicalPlanKind::Limit(PlanLimitNode { limit, offset }),
+            LogicalPlanKind::Limit(PlanLimitNode {
+                requires_order: false,
+                limit,
+                offset,
+            }),
             vec![input],
             None,
         )
@@ -441,6 +445,7 @@ fn an_outer_limit_cannot_price_unknown_text_after_an_unestimated_join() {
     let limit = |input, count| {
         LogicalPlanNode::new(
             LogicalPlanKind::Limit(PlanLimitNode {
+                requires_order: false,
                 limit: Some(count),
                 offset: None,
             }),
@@ -504,6 +509,7 @@ fn a_row_bound_alone_cannot_supply_variable_bytes_or_distribution_facts() {
     let stats = derive(
         LogicalPlanNode::new(
             LogicalPlanKind::Limit(PlanLimitNode {
+                requires_order: false,
                 limit: Some(200_000),
                 offset: None,
             }),

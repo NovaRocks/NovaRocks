@@ -29,7 +29,7 @@ use crate::preparation::request::connector_request_context_for_execution;
 use crate::read_catalog::{OriginalCatalog, ReadCatalog, ReadRequests};
 use novarocks_connector_api::connector::{ConnectorIoAdmissionPort, ConnectorPlanningContext};
 use novarocks_execution_types::query_options::QueryOptions;
-use novarocks_physical_plan::PipelineDopDomain;
+use novarocks_physical_plan::PipelineDopRequest;
 use novarocks_sql::compiler::{
     ExplainLevel, SqlCompileIntent, SqlPlanningEnvironment, SqlSessionContext,
 };
@@ -265,7 +265,7 @@ impl CoordinatorQueryCompiler {
     /// will resolve from these query options. Backend count governs placement.
     fn pipeline_dop_domain(
         options: Option<&QueryOptions>,
-    ) -> Result<PipelineDopDomain, CoordinatorQueryCompilerError> {
+    ) -> Result<PipelineDopRequest, CoordinatorQueryCompilerError> {
         crate::preparation::contract::completed_plan_dop_domain(options)
             .map_err(CoordinatorQueryCompilerError::Engine)
     }

@@ -446,6 +446,8 @@ fn window_preserves_exact_function_order_and_frame() {
     );
     let plan = PhysicalPlanNode {
         kind: PhysicalPlanKind::Window(PlanWindowNode {
+            planning: Default::default(),
+            local: super::fixtures::direct_window(),
             owns_sort: false,
             window_exprs: vec![WindowExpr {
                 name: "row_number".to_string(),
@@ -589,6 +591,8 @@ fn relational_nodes_reject_inexact_identity_and_mapping_facts() {
     let window_result = column(4, "rn", DataType::Int64, false);
     let window = PhysicalPlanNode {
         kind: PhysicalPlanKind::Window(PlanWindowNode {
+            planning: Default::default(),
+            local: super::fixtures::direct_window(),
             owns_sort: false,
             window_exprs: vec![WindowExpr {
                 name: "not_a_window_function".to_string(),

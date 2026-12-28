@@ -83,10 +83,13 @@ pub(super) fn table_free_sql_with(
             },
         ),
         control.clone(),
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: PipelineDopDomain {
+                min: 1,
+                max: 8,
+                requires_power_of_two: true,
+            },
         },
         DEFAULT_COMPLETION_LIMITS,
     );

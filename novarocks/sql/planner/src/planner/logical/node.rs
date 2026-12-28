@@ -453,6 +453,7 @@ mod plan_tests {
     #[test]
     fn logical_limit_and_physical_topn_are_stage_split() {
         let limit = LogicalPlanKind::Limit(PlanLimitNode {
+            requires_order: false,
             limit: Some(10),
             offset: Some(3),
         });

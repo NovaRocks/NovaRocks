@@ -57,6 +57,7 @@ fn source(rows: usize) -> Fragment {
                 inputs: Box::default(),
                 required_inputs: Box::default(),
                 output_properties: PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: Distribution::Singleton,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),

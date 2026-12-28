@@ -60,6 +60,7 @@ fn content_apply_target_input_waits_for_weighted_input_completion() {
 
 fn properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -1270,4 +1271,39 @@ fn retained_cte_wait_reconsiders_the_initial_component_after_it_splits() {
     let (large_init, large_scoped) = run(256);
     assert!(large_init > small_init);
     assert_eq!(small_scoped, large_scoped);
+}
+
+#[test]
+fn only_segmented_sort_can_emit_before_input_is_drained() {
+    let analytic = |known_prefix| NodeKind::Sort {
+        order_by: Box::default(),
+        mode: crate::SortMode::Analytic {
+            partition_by: Box::default(),
+            known_prefix,
+        },
+    };
+    assert_eq!(
+        input_consumption(&analytic(0), 0),
+        InputConsumption::DrainedBeforeOutput
+    );
+    assert_eq!(
+        input_consumption(&analytic(1), 0),
+        InputConsumption::Pipelined
+    );
+    let ranking = NodeKind::Sort {
+        order_by: Box::default(),
+        mode: crate::SortMode::PartitionTopN {
+            partition_by: Box::default(),
+            limit: 3,
+            kind: crate::PartitionTopNType::Rank,
+        },
+    };
+    assert_eq!(
+        input_consumption(&ranking, 0),
+        InputConsumption::DrainedBeforeOutput
+    );
+    assert_eq!(
+        input_consumption(&NodeKind::LocalExchange(crate::LocalExchange::Gather), 0),
+        InputConsumption::Pipelined
+    );
 }

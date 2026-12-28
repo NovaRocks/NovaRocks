@@ -50,21 +50,7 @@ pub fn select_fragment_pipeline_dop(
         .ok_or_else(|| {
             "query pipeline DOP must be positive before fragment submission".to_owned()
         })?;
-    if domain.min == 0 || domain.max < domain.min {
-        return Err("fragment pipeline DOP domain is invalid".to_owned());
-    }
-    let capped = requested.min(domain.max);
-    let selected = if domain.requires_power_of_two {
-        1_u32 << capped.ilog2()
-    } else {
-        capped
-    };
-    if selected < domain.min {
-        return Err(format!(
-            "fragment pipeline DOP domain {}..={} cannot satisfy requested DOP {requested}",
-            domain.min, domain.max
-        ));
-    }
+    let selected = domain.select(requested)?;
     i32::try_from(selected)
         .map_err(|_| "selected fragment pipeline DOP exceeds wire width".to_owned())
 }
@@ -115,7 +101,7 @@ pub fn synthetic_query_options() -> QueryOptions {
 /// placement, not the number of drivers inside one placed fragment instance.
 pub fn completed_plan_dop_domain(
     options: Option<&QueryOptions>,
-) -> Result<novarocks_physical_plan::PipelineDopDomain, String> {
+) -> Result<novarocks_physical_plan::PipelineDopRequest, String> {
     let resolved = ResolvedQueryOptions::from_upstream(options.cloned())
         .submission_options()
         .pipeline_dop();
@@ -123,10 +109,13 @@ pub fn completed_plan_dop_domain(
         .ok()
         .filter(|dop| (1..=novarocks_physical_plan::MAX_PIPELINE_DOP).contains(dop))
         .ok_or_else(|| format!("resolved query pipeline DOP {resolved} exceeds the plan limit"))?;
-    Ok(novarocks_physical_plan::PipelineDopDomain {
-        min: 1,
-        max,
-        requires_power_of_two: false,
+    Ok(novarocks_physical_plan::PipelineDopRequest {
+        requested: max,
+        domain: novarocks_physical_plan::PipelineDopDomain {
+            min: 1,
+            max,
+            requires_power_of_two: false,
+        },
     })
 }
 

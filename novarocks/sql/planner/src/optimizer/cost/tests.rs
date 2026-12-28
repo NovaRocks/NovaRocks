@@ -1360,6 +1360,7 @@ fn logical_ops_have_zero_cost() {
 fn limit_is_nearly_free() {
     let s = stats(1_000_000.0, 100.0);
     let op = Operator::PhysicalLimit(LimitOp {
+        requires_order: false,
         limit: Some(10),
         offset: None,
     });
@@ -1645,6 +1646,7 @@ fn costed_operators() -> Vec<(&'static str, Operator, usize, bool)> {
     };
     let distribution = |spec| Operator::PhysicalDistribution(PhysicalDistributionOp { spec });
     let limit = LimitOp {
+        requires_order: false,
         limit: Some(5),
         offset: None,
     };
@@ -1714,6 +1716,7 @@ fn costed_operators() -> Vec<(&'static str, Operator, usize, bool)> {
         (
             "window",
             Operator::PhysicalWindow(WindowOp {
+                planning: Default::default(),
                 owns_sort: false,
                 window_exprs: vec![],
                 output_columns: vec![],

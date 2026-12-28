@@ -141,7 +141,10 @@ impl<'source> OriginalEmissionView<'source> {
         };
         let builder = self.fragments.get(&fragment).ok_or_else(absent)?;
         let actual = builder.construction_node(node).ok_or_else(absent)?;
-        let NodeKind::Window(spec) = &actual.kind else {
+        let (NodeKind::Window(spec)
+        | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. })) =
+            &actual.kind
+        else {
             return Err(SqlSourceJournalError::InvalidSource(
                 "original Window emission has another node kind",
             ));

@@ -253,6 +253,7 @@ fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::e
                 &properties,
             )]),
             output_properties: novarocks_physical_plan::PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: novarocks_physical_plan::Distribution::Unconstrained,
                 row_multiplicity: novarocks_physical_plan::RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

@@ -73,7 +73,7 @@ pub struct SqlFinalPlanCompileRequest {
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     control: SqlCompileControl,
-    dop_domain: PipelineDopDomain,
+    dop_domain: novarocks_physical_plan::PipelineDopRequest,
     limits: CompletionLimits,
     require_relation_access: bool,
     is_show: bool,
@@ -110,7 +110,7 @@ impl SqlFinalPlanCompileRequest {
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         constant_policy: novarocks_functions::ConstantValidation,
         control: SqlCompileControl,
-        dop_domain: PipelineDopDomain,
+        dop_domain: novarocks_physical_plan::PipelineDopRequest,
         limits: CompletionLimits,
     ) -> Self {
         Self {
@@ -190,7 +190,7 @@ impl SqlFinalPlanCompileRequest {
         } = self;
         control.check()?;
         validate_final_intent(&intent)?;
-        validate_dop_domain(dop_domain)?;
+        validate_dop_domain(dop_domain.domain)?;
         let display_intent = display_intent(&intent);
         let root_session_admitted = statement.root_session_admitted();
         control.observe_final_plan(super::SqlFinalPlanEvent::AnalysisStarted);
@@ -314,7 +314,7 @@ struct FinalPlanCommon {
 
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
-    dop_domain: PipelineDopDomain,
+    dop_domain: novarocks_physical_plan::PipelineDopRequest,
     display_intent: SqlDisplayIntent,
     // Both variants hold Arc-backed constant collections. Cloning this source
     // for analysis preserves original pool/ordinal facts, not AST pointers.
@@ -890,11 +890,11 @@ impl SqlCompiler {
         statistics: DmlStatisticsSnapshot,
         workers: OptimizerWorkerCount,
         version: PlanVersionId,
-        dop_domain: PipelineDopDomain,
+        dop_domain: novarocks_physical_plan::PipelineDopRequest,
         control: &SqlCompileControl,
     ) -> Result<SqlCompileRequest, SqlCompileError> {
         control.check()?;
-        validate_dop_domain(dop_domain)?;
+        validate_dop_domain(dop_domain.domain)?;
         if !matches!(
             &analyzed.logical_plan.kind,
             LogicalPlanKind::ContentApply(spec) if spec.verify_only
@@ -1056,6 +1056,12 @@ fn connector_or_ready_step(
         functions: Some(common.functions.as_ref()),
         control,
     };
+    crate::planner::physical::plan_local_windows(
+        &mut physical,
+        common.dop_domain.requested,
+        common.dop_domain.domain,
+        control,
+    )?;
     crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
         &mut physical,
         &common.session.optimizer_settings,
@@ -1098,7 +1104,7 @@ fn connector_or_ready_step(
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
         &physical,
         common.version,
-        common.dop_domain,
+        common.dop_domain.domain,
         None,
         root_semantics,
         common.functions,
@@ -1520,7 +1526,7 @@ pub(super) fn resume_connector_read(
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
         &state.physical,
         state.common.version,
-        state.common.dop_domain,
+        state.common.dop_domain.domain,
         Some(reads),
         state.root_semantics,
         state.common.functions,

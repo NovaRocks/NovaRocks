@@ -1059,10 +1059,13 @@ mod tests {
             sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
+            novarocks_physical_plan::PipelineDopRequest {
+                requested: 1,
+                domain: PipelineDopDomain {
+                    min: 1,
+                    max: 8,
+                    requires_power_of_two: true,
+                },
             },
             DEFAULT_COMPLETION_LIMITS,
         );
@@ -1272,10 +1275,13 @@ mod tests {
             sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
+            novarocks_physical_plan::PipelineDopRequest {
+                requested: 1,
+                domain: PipelineDopDomain {
+                    min: 1,
+                    max: 8,
+                    requires_power_of_two: true,
+                },
             },
             DEFAULT_COMPLETION_LIMITS,
         );
@@ -1367,10 +1373,13 @@ mod tests {
             sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
+            novarocks_physical_plan::PipelineDopRequest {
+                requested: 1,
+                domain: PipelineDopDomain {
+                    min: 1,
+                    max: 8,
+                    requires_power_of_two: true,
+                },
             },
             DEFAULT_COMPLETION_LIMITS,
         );
@@ -1588,10 +1597,13 @@ mod tests {
             DmlFinalWritePlanContext::new(
                 DmlFinalPlanContext::new(
                     PlanVersionId::try_new([21; 16]).unwrap(),
-                    PipelineDopDomain {
-                        min: 1,
-                        max: 8,
-                        requires_power_of_two: true,
+                    novarocks_physical_plan::PipelineDopRequest {
+                        requested: 1,
+                        domain: PipelineDopDomain {
+                            min: 1,
+                            max: 8,
+                            requires_power_of_two: true,
+                        },
                     },
                     DmlFinalizedConnectorReadSet::empty(),
                 ),
@@ -2187,6 +2199,7 @@ mod tests {
                 ty: ValueType::new(arrow::datatypes::DataType::Int64, false),
             }]),
             provided_properties: PhysicalProperties {
+                local: novarocks_physical_plan::LocalLayout::Unknown,
                 distribution: Distribution::Unconstrained,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -2325,10 +2338,13 @@ mod tests {
             sealed,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
+            novarocks_physical_plan::PipelineDopRequest {
+                requested: 1,
+                domain: PipelineDopDomain {
+                    min: 1,
+                    max: 8,
+                    requires_power_of_two: true,
+                },
             },
             DEFAULT_COMPLETION_LIMITS,
         )

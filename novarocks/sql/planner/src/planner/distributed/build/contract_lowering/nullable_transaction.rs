@@ -103,7 +103,10 @@ impl ContractLoweringVisitor<'_> {
             .window_entries
             .remove(&(fragment, site))
             .ok_or_else(|| invalid("Window rebind lacks its original source entry"))?;
-        let NodeKind::Window(spec) = &self.construction_node(fragment, node)?.kind else {
+        let (NodeKind::Window(spec)
+        | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec { window: spec, .. })) =
+            &self.construction_node(fragment, node)?.kind
+        else {
             return Err(invalid("Window rebind node has another kind"));
         };
         let old = spec
@@ -318,7 +321,12 @@ impl ContractLoweringVisitor<'_> {
                             .get(&fragment)
                             .and_then(|builder| builder.construction_node(node))
                             .ok_or_else(|| invalid("nullable Window emission node is absent"))?;
-                        let NodeKind::Window(spec) = &actual_node.kind else {
+                        let (NodeKind::Window(spec)
+                        | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec {
+                            window: spec,
+                            ..
+                        })) = &actual_node.kind
+                        else {
                             return Err(invalid("nullable Window emission node has another kind"));
                         };
                         let source = spec
@@ -1143,7 +1151,11 @@ impl ContractLoweringVisitor<'_> {
                             }
                         }
                     }
-                    NodeKind::Window(spec) => {
+                    NodeKind::Window(spec)
+                    | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec {
+                        window: spec,
+                        ..
+                    }) => {
                         let input = actual
                             .inputs
                             .first()
@@ -1286,6 +1298,7 @@ impl ContractLoweringVisitor<'_> {
                     | NodeKind::Aggregate { .. }
                     | NodeKind::HashJoin { .. }
                     | NodeKind::NestLoopJoin { .. }
+                    | NodeKind::LocalExchange(_)
                     | NodeKind::Sort { .. }
                     | NodeKind::TopN { .. }
                     | NodeKind::Limit { .. }

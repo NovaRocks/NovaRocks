@@ -121,6 +121,7 @@ fn prefixes(input: &FragmentPackageInput, succeeds: bool, all: bool) {
 }
 fn broadcast() -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Broadcast,
         row_multiplicity: RowMultiplicity::Replicated,
         ordering: Box::default(),
@@ -128,6 +129,7 @@ fn broadcast() -> PhysicalProperties {
 }
 fn unconstrained(multiplicity: RowMultiplicity) -> PhysicalProperties {
     PhysicalProperties {
+        local: crate::LocalLayout::Unknown,
         distribution: Distribution::Unconstrained,
         row_multiplicity: multiplicity,
         ordering: Box::default(),
@@ -233,9 +235,15 @@ fn owned_finalization_shared_sparse_union_hash_join_stronger_candidate_is_fully_
     let package = finish(&source, &FinalControl::default()).unwrap();
     assert_eq!(package.fragment().nodes().len(), 5);
     for id in [u32::MAX, 0, 7, 1, 2] {
+        let mut expected = properties();
+        if id != 2 {
+            // Values, the projections and UNION ALL have a single producer.
+            // The hash join does not publish a local layout.
+            expected.local = crate::LocalLayout::Single;
+        }
         assert_eq!(
             package.fragment().nodes()[&NodeId::new(id)].output_properties,
-            properties()
+            expected
         );
     }
     assert_eq!(
@@ -258,6 +266,7 @@ fn owned_finalization_exchange_cut_anchors_new_snapshot_and_remains_unchanged() 
     assert_eq!(
         package.fragment().nodes()[&NodeId::new(u32::MAX)].output_properties,
         PhysicalProperties {
+            local: crate::LocalLayout::Unknown,
             distribution: Distribution::RoundRobin,
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default()
@@ -415,7 +424,11 @@ fn owned_finalization_real_wide_project_source_preserves_all_definitions_and_qua
             .fragment()
             .nodes()
             .values()
-            .all(|node| node.output_properties == properties())
+            .all(|node| node.output_properties
+                == PhysicalProperties {
+                    local: crate::LocalLayout::Single,
+                    ..properties()
+                })
     );
     assert_eq!(
         package.fragment().dop_domain(),

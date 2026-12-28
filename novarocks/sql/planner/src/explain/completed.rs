@@ -250,8 +250,60 @@ impl SqlExplainNodeKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// One actual operator's distribution over all of the fragment's Tasks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqlExplainLaneInput {
+    NotApplicable,
+    Unavailable,
+    Incomplete,
+    Complete {
+        instances: u64,
+        nonempty: u64,
+        sum: u128,
+        sum_squares: u128,
+    },
+}
+
+impl SqlExplainLaneInput {
+    pub fn mean(&self) -> Option<f64> {
+        match *self {
+            Self::Complete { sum, instances, .. } if instances > 0 => {
+                Some(sum as f64 / instances as f64)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn relative_stddev_percent(&self) -> Option<f64> {
+        let Self::Complete {
+            instances,
+            sum,
+            sum_squares,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        if sum == 0 || instances == 0 {
+            return None;
+        }
+        // CV = sqrt(N * sum(x^2) - sum(x)^2) / sum(x). Subtract
+        // exactly when both products fit. The moments themselves may
+        // occupy all 128 bits, so larger products use floating point.
+        let numerator = match (
+            sum_squares.checked_mul(u128::from(instances)),
+            sum.checked_mul(sum),
+        ) {
+            (Some(a), Some(b)) => a.checked_sub(b)? as f64,
+            _ => (sum_squares as f64 * instances as f64 - (sum as f64).powi(2)).max(0.0),
+        };
+        Some(100.0 * numerator.sqrt() / sum as f64)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SqlExplainOperatorMetrics {
+    lane_inputs: BTreeMap<String, SqlExplainLaneInput>,
     output_rows: i64,
     total_time_ns: i64,
     peak_mem_bytes: Option<u64>,
@@ -271,8 +323,18 @@ pub struct SqlExplainOperatorMetrics {
 }
 
 impl SqlExplainOperatorMetrics {
+    pub fn lane_inputs(&self) -> &BTreeMap<String, SqlExplainLaneInput> {
+        &self.lane_inputs
+    }
+
+    pub fn with_lane_inputs(mut self, inputs: BTreeMap<String, SqlExplainLaneInput>) -> Self {
+        self.lane_inputs = inputs;
+        self
+    }
+
     pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: Option<u64>) -> Self {
         Self {
+            lane_inputs: BTreeMap::new(),
             output_rows,
             total_time_ns,
             peak_mem_bytes,
@@ -2535,13 +2597,64 @@ impl fmt::Display for OperatorPeak {
     }
 }
 
+pub(crate) const WINDOW_INPUT_KEY: &str = "sql.window.input";
+
+pub(super) struct ExchangeDisplay<'a>(pub &'a novarocks_physical_plan::LocalExchange);
+impl fmt::Display for ExchangeDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            novarocks_physical_plan::LocalExchange::Gather => f.write_str("Gather"),
+            novarocks_physical_plan::LocalExchange::HashToLanes(keys) => {
+                f.write_str("HashToLanes H=[")?;
+                for (i, key) in keys.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "v{}", key.get())?;
+                }
+                f.write_str("] width=TaskDOP")
+            }
+        }
+    }
+}
+
+struct LaneInputDisplay<'a>(&'a SqlExplainLaneInput);
+impl fmt::Display for LaneInputDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            SqlExplainLaneInput::NotApplicable => f.write_str("not applicable"),
+            SqlExplainLaneInput::Unavailable => f.write_str("unavailable"),
+            SqlExplainLaneInput::Incomplete => f.write_str("incomplete"),
+            SqlExplainLaneInput::Complete {
+                instances,
+                nonempty,
+                ..
+            } => {
+                let Some(mean) = self.0.mean() else {
+                    return f.write_str("unavailable");
+                };
+                write!(
+                    f,
+                    "nonempty={nonempty}/{instances}, avg={mean:.2}, relative-stddev="
+                )?;
+                if let Some(percent) = self.0.relative_stddev_percent() {
+                    write!(f, "{percent:.2}%")
+                } else {
+                    f.write_str("not applicable")
+                }
+            }
+        }
+    }
+}
+
 fn render_operator_profile(
     observation: &SqlExplainObservation<SqlExplainOperatorMetrics>,
     pad: &str,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
     match observation {
-        SqlExplainObservation::Available(metrics) => lines.push(format_args!(
+        SqlExplainObservation::Available(metrics) => {
+            lines.push(format_args!(
             "{pad}  act={{rows={}, time={}ns, min={}ns, max={}ns, peak-mem={}, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
             metrics.output_rows,
             metrics.total_time_ns,
@@ -2559,7 +2672,15 @@ fn render_operator_profile(
             metrics.dict_kept_columns,
             metrics.dict_hydrated_columns,
             metrics.dict_unsupported_columns
-        )),
+        ))?;
+            for (operator, input) in metrics.lane_inputs() {
+                lines.push(format_args!(
+                    "{pad}  lane-input [{operator}]: {}",
+                    LaneInputDisplay(input)
+                ))?;
+            }
+            Ok(())
+        }
         SqlExplainObservation::Unavailable(reason) => lines.push(format_args!(
             "{pad}  act={{unavailable={}}}",
             reason.stable_name()
@@ -2856,8 +2977,8 @@ condition,
                     "{pad}  mode=global, order-by=[{}]",
                     format_sort_exprs(plan, fragment_id, fragment, node.id, order_by)
                 )),
-                novarocks_physical_plan::SortMode::Analytic { partition_by } => lines.push(format_args!(
-                    "{pad}  mode=analytic partition-by=[{}], order-by=[{}]",
+                novarocks_physical_plan::SortMode::Analytic { partition_by, known_prefix } => lines.push(format_args!(
+                    "{pad}  mode=analytic partition-by=[{}], order-by=[{}], prefix={known_prefix}",
                     format_sort_exprs(plan, fragment_id, fragment, node.id, partition_by),
                     format_sort_exprs(plan, fragment_id, fragment, node.id, order_by)
                 )),
@@ -2892,7 +3013,11 @@ condition,
             Some(limit) => lines.push(format_args!("{pad}  limit={limit}, offset={offset}")),
             None => lines.push(format_args!("{pad}  limit=none, offset={offset}")),
         },
-        NodeKind::Window(spec) => {
+        NodeKind::LocalExchange(action) => lines.push(format_args!("{pad}  {}",ExchangeDisplay(action))),
+        NodeKind::Window(spec) | NodeKind::RowNumber(novarocks_physical_plan::RowNumberSpec {window:spec,..}) => {
+            if let Some(value) = context.annotations.value(AnnotationSubject::Node(fragment_id, node.id), WINDOW_INPUT_KEY) {
+                lines.push(format_args!("{pad}  {value}"));
+            }
             lines.push(format_args!("{pad}  partition-by=[{}], order-by=[{}]",
                 format_sort_exprs(plan, fragment_id, fragment, node.id, &spec.partition_by),
                 format_sort_exprs(plan, fragment_id, fragment, node.id, &spec.order_by)));
@@ -3592,6 +3717,8 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
                 ..
             } => write!(formatter, "LOCAL LIMIT (limit={limit})")?,
             NodeKind::Limit { .. } => formatter.write_str("LIMIT")?,
+            NodeKind::LocalExchange(_) => formatter.write_str("LOCAL EXCHANGE")?,
+            NodeKind::RowNumber(_) => formatter.write_str("ROW NUMBER")?,
             NodeKind::Window(_) => formatter.write_str("WINDOW")?,
             NodeKind::SetOp { kind, .. } => formatter.write_str(match kind {
                 novarocks_physical_plan::SetOperationKind::UnionAll => "UNION ALL",

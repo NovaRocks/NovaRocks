@@ -49,6 +49,60 @@ fn observers(fixture: &Controlled) -> (Arc<WorkerObservationControls>, PathBuf) 
 }
 
 #[test]
+fn lane_details_require_the_original_statement_and_backend() {
+    use novarocks_execution::runtime::{operator_stats::OperatorLaneDetail, profile::OperatorLane};
+    let fixture = controlled_stream_observation();
+    let (controls, path) = observers(&fixture);
+    let identity = task(&fixture, 2);
+    let lane = OperatorLane {
+        pipeline: 1,
+        ordinal: 0,
+        dop: 4,
+        driver: 37,
+        operator: "source (node=4)".into(),
+        has_input: false,
+        has_output: true,
+    };
+    let emit = |task| {
+        operator_lane_observer(Some(&controls), task)(OperatorLaneDetail {
+            node: 4,
+            lane: &lane,
+            input_rows: None,
+            output_rows: Some(6),
+        })
+    };
+    emit(identity);
+    assert!(fixture.role.scope().observations().is_empty());
+    StatementExecutionBinding::new(
+        "rpc-tests".into(),
+        fixture.token.clone(),
+        0,
+        fixture.process,
+        fixture.execution,
+    )
+    .unwrap()
+    .write_private(&path)
+    .unwrap();
+    emit(TaskIdentity::new(
+        fixture.execution,
+        identity.stage_id(),
+        identity.task_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    ));
+    assert!(fixture.role.scope().observations().is_empty());
+    emit(identity);
+    assert!(
+        fixture
+            .role
+            .scope()
+            .observations()
+            .iter()
+            .any(|event| event.event == "hit")
+    );
+    controls.observation_result().unwrap();
+}
+
+#[test]
 fn task_observations_follow_their_own_binding_before_any_fault() {
     let fixture = controlled_stream_observation();
     let (controls, path) = observers(&fixture);

@@ -120,6 +120,8 @@ fn operator_name(kind: &NodeKind) -> &'static str {
         NodeKind::Sort { .. } => "sort",
         NodeKind::TopN { .. } => "topN",
         NodeKind::Limit { .. } => "limit",
+        NodeKind::LocalExchange(_) => "localExchange",
+        NodeKind::RowNumber(_) => "rowNumber",
         NodeKind::Window(_) => "window",
         NodeKind::SetOp { .. } => "setOp",
         NodeKind::Values { .. } => "values",

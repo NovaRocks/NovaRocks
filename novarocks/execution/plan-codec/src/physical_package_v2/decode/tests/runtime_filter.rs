@@ -90,6 +90,7 @@ fn fixture_i64_reference(value: i64) -> ExprKind {
 
 fn properties() -> PhysicalProperties {
     PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Singleton,
         row_multiplicity: RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -210,6 +211,7 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
         )
         .unwrap();
     let left_properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Hash {
             keys: Box::from([left_value]),
             scheme: scheme.clone(),
@@ -246,6 +248,7 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
         )
         .unwrap();
     let right_properties = PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Unknown,
         distribution: Distribution::Hash {
             keys: Box::from([right_value]),
             scheme: scheme.clone(),

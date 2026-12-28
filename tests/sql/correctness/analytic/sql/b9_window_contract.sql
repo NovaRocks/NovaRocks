@@ -610,6 +610,63 @@ SELECT sum(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FO
 FROM (VALUES (1,BIGINT '9223372036854775807'),(2,BIGINT '1'),(3,BIGINT '-1')) t(i,x);
 
 -- query 99
+-- The intervening window must see both rows, including the discarded number.
+SELECT k, rn, partition_size FROM (
+    SELECT k, rn, count(*) OVER (PARTITION BY k) AS partition_size
+    FROM (SELECT k, row_number() OVER (PARTITION BY k) AS rn
+          FROM (VALUES 1,1,2,2) t(k)) numbered
+) counted WHERE rn=1 ORDER BY k;
+
+-- query 100
+WITH SESSION novarocks_pipeline_dop=4
+SELECT k, n FROM (
+    SELECT k, rn AS n FROM (
+        SELECT k, row_number() OVER (PARTITION BY k) AS rn
+        FROM (VALUES 1,2,1,2,1,3) t(k)
+    ) numbered
+) projected WHERE n IN (1,3) ORDER BY k,n;
+
+-- query 101
+WITH SESSION novarocks_pipeline_dop=4
+SELECT a,b,c,
+       lag(v) OVER (PARTITION BY a,b ORDER BY c) AS prev_asc,
+       lag(v) OVER (PARTITION BY a,b ORDER BY c DESC) AS prev_desc
+FROM (SELECT * FROM (VALUES (1,1,1,10),(1,1,2,20),(1,2,1,40),(1,2,2,80)) t(a,b,c,v)
+      ORDER BY b DESC,a,c LIMIT 100) s
+ORDER BY a,b,c;
+
+-- query 102
+SELECT i, rank() OVER (PARTITION BY k ORDER BY d) AS r,
+       row_number() OVER (PARTITION BY k ORDER BY d,i) AS n
+FROM (VALUES (1,1,10),(1,1,20),(1,2,30)) t(k,d,i) ORDER BY i;
+
+-- query 103
+WITH SESSION novarocks_pipeline_dop=1
+SELECT a, count(*) AS n, min(rn) AS first_number, max(rn) AS last_number,
+       bool_and(r=a) AS correct_rank
+FROM (
+    SELECT a,b,rn,rank() OVER (PARTITION BY b ORDER BY a) AS r
+    FROM (
+        SELECT a,b,row_number() OVER (PARTITION BY a) AS rn
+        FROM (SELECT a,b FROM (VALUES (3,1),(2,2),(1,1),(3,2),(2,1),(1,2)) t(a,b)
+              ORDER BY b NULLS FIRST,a LIMIT 100) s
+    ) numbered
+) ranked GROUP BY a ORDER BY a;
+
+-- query 104
+WITH SESSION novarocks_pipeline_dop=4
+SELECT a, count(*) AS n, min(rn) AS first_number, max(rn) AS last_number,
+       bool_and(r=a) AS correct_rank
+FROM (
+    SELECT a,b,rn,rank() OVER (PARTITION BY b ORDER BY a) AS r
+    FROM (
+        SELECT a,b,row_number() OVER (PARTITION BY a) AS rn
+        FROM (SELECT a,b FROM (VALUES (3,1),(2,2),(1,1),(3,2),(2,1),(1,2)) t(a,b)
+              ORDER BY b NULLS FIRST,a LIMIT 100) s
+    ) numbered
+) ranked GROUP BY a ORDER BY a;
+
+-- query 105
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

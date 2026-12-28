@@ -21,9 +21,7 @@ use crate::optimizer::operator::WindowOp;
 use crate::optimizer::property::{DistributionSpec, OrderingSpec, PhysicalPropertySet};
 use crate::optimizer::scalar::{ScalarArena, ScalarId};
 
-use super::{
-    DeriveOutput, DeriveRequired, scalar_expr_to_column_id, window_ordering_from_scalar_keys,
-};
+use super::{DeriveOutput, DeriveRequired, scalar_expr_to_column_id};
 
 impl DeriveOutput for WindowOp {
     fn derive_output(
@@ -31,7 +29,11 @@ impl DeriveOutput for WindowOp {
         _scalars: &ScalarArena,
         children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
-        super::passthrough::passthrough_output(children)
+        // Local redistribution can destroy any instance-wide ordering.
+        PhysicalPropertySet {
+            distribution: super::passthrough::passthrough_output(children).distribution,
+            ordering: OrderingSpec::Any,
+        }
     }
 }
 
@@ -42,11 +44,6 @@ impl DeriveRequired for WindowOp {
         _parent: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
-        let ordering = self
-            .window_exprs
-            .first()
-            .map(|win| window_ordering_from_scalar_keys(scalars, &win.partition_by, &win.order_by))
-            .unwrap_or(OrderingSpec::Any);
         let distribution = self
             .window_exprs
             .first()
@@ -55,29 +52,46 @@ impl DeriveRequired for WindowOp {
             });
         vec![PhysicalPropertySet {
             distribution,
-            ordering,
+            ordering: OrderingSpec::Any,
         }]
     }
 }
 
 /// Distribution may use a subset of the complete ordering prefix.
 pub(super) fn partition_distribution(scalars: &ScalarArena, keys: &[ScalarId]) -> DistributionSpec {
+    let cols = effective_keys(scalars, keys);
+    if cols.is_empty() {
+        DistributionSpec::Gather
+    } else {
+        DistributionSpec::Window(cols)
+    }
+}
+
+pub(crate) fn effective_keys(
+    scalars: &ScalarArena,
+    keys: &[ScalarId],
+) -> Vec<crate::column_id::ColumnId> {
     let mut cols = Vec::new();
     for &key in keys {
         if scalars.data_type(key) == &arrow::datatypes::DataType::Null {
             continue;
         }
         let Some(column) = scalar_expr_to_column_id(scalars, key) else {
-            return DistributionSpec::Gather;
+            return Vec::new();
         };
         if !scalars.constant_outputs.contains(&column) && !cols.contains(&column) {
             cols.push(column);
         }
     }
-    if cols.is_empty() {
-        DistributionSpec::Gather
-    } else {
-        DistributionSpec::shuffle_agg(cols)
+    cols
+}
+
+impl WindowOp {
+    pub(crate) fn unordered_row_number(&self, scalars: &ScalarArena) -> bool {
+        matches!(self.window_exprs.as_slice(), [call]
+            if call.binding.function_id.as_str() == "builtin.window/row_number/v1"
+                && call.order_by.is_empty()
+                && !effective_keys(scalars, &call.partition_by).is_empty())
     }
 }
 

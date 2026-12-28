@@ -11,7 +11,7 @@ PLAN FRAGMENT 0
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: min=2, max=5, power-of-two=false
   PARTITION: HASH_PARTITIONED (k)
   STREAM DATA SINK
     EXCHANGE ID: 0
@@ -20,25 +20,28 @@ PLAN FRAGMENT 1
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   2:WINDOW [row_number()]
       Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    E=[v0], H=[v0], width=TaskDOP(Many), scope=PartitionLanes, physical-order=[v0 ASC NULLS FIRST, v1 ASC NULLS FIRST], prefix=0, sort=Full
     partition by: [k ASC NULLS FIRST]
     order by: [v ASC NULLS FIRST]
-    3:SORT BY [k ASC NULLS FIRST, v ASC NULLS FIRST]
+    3:SORT BY [k ASC NULLS FIRST, v ASC NULLS FIRST] mode=Full prefix=0
         Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      4:HASH EXCHANGE
+      4:LOCAL EXCHANGE HashToLanes H=[v0] width=TaskDOP
           Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        5:HASH EXCHANGE
+            Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([3,4])
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 4
+    EXCHANGE ID: 5
     PARTITION: HASH_PARTITIONED (k)
-5:HASH JOIN (PARTITIONED, RIGHT OUTER, eq: [a.k = b.k])
+6:HASH JOIN (PARTITIONED, RIGHT OUTER, eq: [a.k = b.k])
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  6:HASH EXCHANGE
-      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   7:HASH EXCHANGE
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  8:HASH EXCHANGE
       Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
@@ -46,9 +49,9 @@ PLAN FRAGMENT 3
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 6
+    EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (a.k)
-8:SCAN ${case_db}.g3_ro_left (alias=a)
+9:SCAN ${case_db}.g3_ro_left (alias=a)
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.g3_ro_left
      connector-filter scan=cr0 disposition=not-offered
@@ -60,9 +63,9 @@ PLAN FRAGMENT 4
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 7
+    EXCHANGE ID: 8
     PARTITION: HASH_PARTITIONED (b.k)
-9:SCAN ${case_db}.date_dim (alias=b)
+10:SCAN ${case_db}.date_dim (alias=b)
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.date_dim
      connector-filter scan=cr1 disposition=not-offered

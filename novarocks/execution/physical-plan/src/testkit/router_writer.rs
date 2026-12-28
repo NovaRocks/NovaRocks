@@ -312,6 +312,7 @@ pub fn finish_router_writer_fixture(
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: edge_distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -431,6 +432,7 @@ pub fn finish_router_writer_fixture(
             id: writer,
             inputs: Box::from([exchange]),
             required_inputs: Box::from([PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: edge_distribution.clone(),
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -497,6 +499,7 @@ pub fn finish_router_writer_fixture(
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
@@ -544,6 +547,7 @@ pub fn finish_router_writer_fixture(
                 inputs: Box::default(),
                 required_inputs: Box::default(),
                 output_properties: PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: Distribution::Singleton,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),
@@ -616,6 +620,7 @@ pub fn finish_router_writer_fixture(
                 id: local_writer,
                 inputs: Box::from([local_input]),
                 required_inputs: Box::from([PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: Distribution::Singleton,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),
@@ -681,6 +686,7 @@ pub fn finish_router_writer_fixture(
                 inputs: Box::default(),
                 required_inputs: Box::default(),
                 output_properties: PhysicalProperties {
+                    local: crate::LocalLayout::Unknown,
                     distribution: Distribution::Singleton,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),
@@ -738,17 +744,20 @@ pub fn finish_router_writer_fixture(
                 inputs: Box::from([finish_exchange, local_exchange]),
                 required_inputs: Box::from([
                     PhysicalProperties {
+                        local: crate::LocalLayout::Unknown,
                         distribution: Distribution::Singleton,
                         row_multiplicity: RowMultiplicity::SingleCopy,
                         ordering: Box::default(),
                     },
                     PhysicalProperties {
+                        local: crate::LocalLayout::Unknown,
                         distribution: Distribution::Singleton,
                         row_multiplicity: RowMultiplicity::SingleCopy,
                         ordering: Box::default(),
                     },
                 ]),
                 output_properties: PhysicalProperties {
+                    local: crate::LocalLayout::Single,
                     distribution: Distribution::Singleton,
                     row_multiplicity: RowMultiplicity::SingleCopy,
                     ordering: Box::default(),
@@ -936,6 +945,7 @@ pub fn finish_router_writer_fixture(
             inputs: Box::from([finish_input_node, summary_exchange]),
             required_inputs: Box::from([singleton(), singleton()]),
             output_properties: PhysicalProperties {
+                local: crate::LocalLayout::Unknown,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),

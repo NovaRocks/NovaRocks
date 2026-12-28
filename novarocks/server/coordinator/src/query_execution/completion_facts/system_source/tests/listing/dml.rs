@@ -173,11 +173,34 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                 &settings,
                 decimal,
                 &control,
+                novarocks_physical_plan::PipelineDopRequest {
+                    requested: 1,
+                    domain: novarocks_physical_plan::PipelineDopDomain {
+                        min: 1,
+                        max: 8,
+                        requires_power_of_two: true,
+                    },
+                },
             )
             .unwrap()
         } else {
-            begin_final_connector_write_plan(optimize, sink(), ordinal, &[], &settings, decimal)
-                .unwrap()
+            begin_final_connector_write_plan(
+                optimize,
+                sink(),
+                ordinal,
+                &[],
+                &settings,
+                decimal,
+                novarocks_physical_plan::PipelineDopRequest {
+                    requested: 1,
+                    domain: novarocks_physical_plan::PipelineDopDomain {
+                        min: 1,
+                        max: 8,
+                        requires_power_of_two: true,
+                    },
+                },
+            )
+            .unwrap()
         };
         assert!(
             reads.is_empty(),
@@ -201,11 +224,6 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
         let authored = completion
             .finish(
                 novarocks_physical_plan::PlanVersionId::try_new([53; 16]).unwrap(),
-                novarocks_physical_plan::PipelineDopDomain {
-                    min: 1,
-                    max: 8,
-                    requires_power_of_two: true,
-                },
                 DmlFinalizedConnectorReadSet::empty(),
                 DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
                     ordinal,

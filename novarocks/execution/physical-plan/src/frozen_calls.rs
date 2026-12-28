@@ -448,7 +448,11 @@ impl FrozenFragmentCalls {
                     &finish.final_aggregates.get(call as usize)?.binding,
                 ))
             }
-            (PhysicalCallSite::Window { call, .. }, NodeKind::Window(spec)) => {
+            (
+                PhysicalCallSite::Window { call, .. },
+                NodeKind::Window(spec)
+                | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }),
+            ) => {
                 let item = spec.calls.get(call as usize)?;
                 Some(PhysicalCallBinding::Window {
                     function: &item.binding,
@@ -599,7 +603,8 @@ pub(crate) fn visit_relational_node_calls_observed<'a, E: From<FrozenCallError>>
                     work.step().map_err(FrozenCallError::Control)?;
                 }
             }
-            NodeKind::Window(spec) => {
+            NodeKind::Window(spec)
+            | NodeKind::RowNumber(crate::RowNumberSpec { window: spec, .. }) => {
                 for (call, item) in spec.calls.iter().enumerate() {
                     visit(
                         PhysicalCallSite::Window {
@@ -630,6 +635,7 @@ pub(crate) fn visit_relational_node_calls_observed<'a, E: From<FrozenCallError>>
                 reduction: TopNReduction::Rows,
                 ..
             }
+            | NodeKind::LocalExchange(_)
             | NodeKind::Limit { .. }
             | NodeKind::SetOp { .. }
             | NodeKind::Values { .. }

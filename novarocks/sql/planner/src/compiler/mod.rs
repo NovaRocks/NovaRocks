@@ -2351,9 +2351,9 @@ impl std::error::Error for SqlCompileError {
 pub struct SqlCompiler;
 
 pub use crate::explain::completed::{
-    ExplainRenderBudget, SqlCompletedExplainProfile, SqlExplainFragmentMetrics, SqlExplainNodeKey,
-    SqlExplainObservation, SqlExplainOperatorMetrics, SqlExplainUnavailableReason,
-    render_completed_plan,
+    ExplainRenderBudget, SqlCompletedExplainProfile, SqlExplainFragmentMetrics,
+    SqlExplainLaneInput, SqlExplainNodeKey, SqlExplainObservation, SqlExplainOperatorMetrics,
+    SqlExplainUnavailableReason, render_completed_plan,
 };
 pub use crate::explain::completed_tree::{
     render_completed_plan_tree, render_completed_plan_tree_with_display,

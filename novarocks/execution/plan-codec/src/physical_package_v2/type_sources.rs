@@ -538,7 +538,8 @@ pub(crate) fn visit_package_type_sources_admitted_in<'source, E: From<CompileCon
             }
         }
         match &node.kind {
-            p::NodeKind::Window(spec) => {
+            p::NodeKind::Window(spec)
+            | p::NodeKind::RowNumber(p::RowNumberSpec { window: spec, .. }) => {
                 for (ordinal, call) in spec.calls.iter().enumerate() {
                     walk.function(
                         BindingOccurrence::Window { node: *id, ordinal },
@@ -637,6 +638,7 @@ pub(crate) fn visit_package_type_sources_admitted_in<'source, E: From<CompileCon
             | p::NodeKind::ContentApply(_)
             | p::NodeKind::WriteLayoutKey { .. }
             | p::NodeKind::PersistentGroupingHash { .. }
+            | p::NodeKind::LocalExchange(_)
             | p::NodeKind::ExchangeSource { .. } => {}
         }
         walk.completed()?;

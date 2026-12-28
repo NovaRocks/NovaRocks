@@ -44,6 +44,7 @@ fn bool_filter(scalars: &mut ScalarArena) -> FilterOp {
 
 fn make_minimal_limit_op() -> LimitOp {
     LimitOp {
+        requires_order: false,
         limit: Some(10),
         offset: None,
     }

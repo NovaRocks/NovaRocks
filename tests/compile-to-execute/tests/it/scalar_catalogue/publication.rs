@@ -110,10 +110,13 @@ fn query(
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         novarocks_expression::testkit::constant_policy(),
         control.clone(),
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
+        novarocks_physical_plan::PipelineDopRequest {
+            requested: 1,
+            domain: PipelineDopDomain {
+                min: 1,
+                max: 8,
+                requires_power_of_two: true,
+            },
         },
         DEFAULT_COMPLETION_LIMITS,
     );
@@ -199,10 +202,13 @@ fn dml(sql: &str, control: SqlCompileControl) -> Result<SqlAuthoredPhysicalPlan,
         DmlFinalWritePlanContext::new(
             DmlFinalPlanContext::new(
                 PlanVersionId::try_new([98; 16]).unwrap(),
-                PipelineDopDomain {
-                    min: 1,
-                    max: 8,
-                    requires_power_of_two: true,
+                novarocks_physical_plan::PipelineDopRequest {
+                    requested: 1,
+                    domain: PipelineDopDomain {
+                        min: 1,
+                        max: 8,
+                        requires_power_of_two: true,
+                    },
                 },
                 DmlFinalizedConnectorReadSet::empty(),
             ),

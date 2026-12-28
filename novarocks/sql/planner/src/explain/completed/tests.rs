@@ -915,6 +915,7 @@ fn wide_values_and_deep_join_chains_remain_budgeted_and_iterative() {
         )
         .expect("values output");
     let properties = novarocks_physical_plan::PhysicalProperties {
+        local: novarocks_physical_plan::LocalLayout::Single,
         distribution: novarocks_physical_plan::Distribution::Singleton,
         row_multiplicity: novarocks_physical_plan::RowMultiplicity::SingleCopy,
         ordering: Box::default(),
@@ -964,7 +965,10 @@ fn wide_values_and_deep_join_chains_remain_budgeted_and_iterative() {
                 expressions: None,
                 id: node,
                 inputs: Box::from([root]),
-                required_inputs: Box::from([properties.clone()]),
+                required_inputs: Box::from([novarocks_physical_plan::PhysicalProperties {
+                    local: novarocks_physical_plan::LocalLayout::Unknown,
+                    ..properties.clone()
+                }]),
                 output_properties: properties.clone(),
                 output: novarocks_physical_plan::OutputPort {
                     node,
@@ -1108,7 +1112,7 @@ fn analyze_profile_is_bound_to_plan_version_and_exact_node_key() {
         profile
             .operators
             .iter()
-            .map(|(key, metrics)| (*key, *metrics))
+            .map(|(key, metrics)| (*key, metrics.clone()))
             .collect(),
         profile
             .fragments
@@ -1227,4 +1231,41 @@ fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
         Err(SqlCompileError::InvalidRequest(message))
             if message.contains("repeats a fragment key")
     ));
+}
+
+#[test]
+fn lane_input_reports_actual_denominator_and_population_deviation() {
+    for (nonempty, sum, sum_squares, expected) in [
+        (1, 6, 36, "nonempty=1/4, avg=1.50, relative-stddev=173.21%"),
+        (3, 6, 14, "nonempty=3/4, avg=1.50, relative-stddev=74.54%"),
+        (
+            0,
+            0,
+            0,
+            "nonempty=0/4, avg=0.00, relative-stddev=not applicable",
+        ),
+    ] {
+        assert_eq!(
+            LaneInputDisplay(&SqlExplainLaneInput::Complete {
+                instances: 4,
+                nonempty,
+                sum,
+                sum_squares
+            })
+            .to_string(),
+            expected
+        );
+    }
+    assert_eq!(
+        LaneInputDisplay(&SqlExplainLaneInput::Incomplete).to_string(),
+        "incomplete"
+    );
+    assert_eq!(
+        LaneInputDisplay(&SqlExplainLaneInput::Unavailable).to_string(),
+        "unavailable"
+    );
+    assert_eq!(
+        LaneInputDisplay(&SqlExplainLaneInput::NotApplicable).to_string(),
+        "not applicable"
+    );
 }

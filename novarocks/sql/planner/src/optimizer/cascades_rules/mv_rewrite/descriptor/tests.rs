@@ -533,6 +533,7 @@ fn rejects_sort_and_window() {
     let a = col(1, "a");
     let plan = LogicalPlanNode::new(
         LogicalPlanKind::Sort(PlanSortNode {
+            for_window: false,
             items: vec![],
             analytic_partition_by: vec![],
             output_columns: vec![],
