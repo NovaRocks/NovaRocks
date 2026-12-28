@@ -1884,6 +1884,12 @@ impl<'a> super::AnalyzerContext<'a> {
             matches!(kind, ValueKind::String)
                 || matches!(kind, ValueKind::BoundedCharacter(c) if c.kind() == CharacterKind::Varchar)
         };
+        // Keep the original syntax occurrences for aggregate and parameter analysis.
+        let template = self.analyze_expr(arguments[0], scope)?;
+        let values = arguments[1..]
+            .iter()
+            .map(|arg| self.analyze_expr(arg, scope))
+            .collect::<Result<Vec<_>, _>>()?;
         if !self
             .function_catalog
             .recognizes_scalar_name("__format", &[], self.control)
@@ -1894,12 +1900,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 span,
             ));
         }
-        // Keep the original syntax occurrences for aggregate and parameter analysis.
-        let template = self.analyze_expr(arguments[0], scope)?;
-        let values = arguments[1..]
-            .iter()
-            .map(|arg| self.analyze_expr(arg, scope))
-            .collect::<Result<Vec<_>, _>>()?;
         let first = template.value_type.value_type().kind();
         if !varchar(first) {
             return Err(AnalyzeError::type_mismatch(
