@@ -434,10 +434,10 @@ optional	jsonTableColumn	3		4	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x F
 optional	jsonTableColumn	3		5	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
 optional	jsonTableColumn	3		6	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	3	queryColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON ) )	supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED PATH 'x' COLUMNS ( x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	4	nestedColumns	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED PATH 'x' COLUMNS ( x x ) ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	supported	accept	reviewed-grammar-path	none
+optional	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	4	nestedColumns	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x ) ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableSpecificPlan	1	leafPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	jsonTableSpecificPlan	2	joinPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	jsonTableSpecificPlan	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -2104,8 +2104,8 @@ alternative	jsonTableColumn	3		g3.b1.g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' CO
 alternative	jsonTableColumn	3		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	3		g4.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableColumn	3		g5.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	supported	accept	reviewed-grammar-path	none
+alternative	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	supported	accept	reviewed-grammar-path	none
 alternative	jsonTableSpecificPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x OUTER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	jsonTableSpecificPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	jsonTableSpecificPlan	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	parsed-not-supported	accept	reviewed-grammar-path	none

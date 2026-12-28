@@ -124,7 +124,8 @@ pub enum JsonPathPolicy {
         wrapper: JsonPathWrapper,
         output: JsonPathOutput,
     },
-    /// Return every selected item in path order, as an array of JSON values.
+    /// Return every selected item in path order with its position, followed by
+    /// the rows its child paths select.
     Items {
         on_error: JsonPathItemsError,
     },
@@ -556,7 +557,13 @@ pub struct JsonPathCallParts<C = ConstantValue> {
     pub nodes: Box<[JsonPathNode<C>]>,
     pub result_type: FunctionValueType,
     pub policy: JsonPathPolicy,
+    /// Paths evaluated in order over each selected item. Only `Items` has
+    /// children, and every child repeats its parent's policy.
+    pub children: Box<[JsonPathCall<C>]>,
 }
+
+type MapLiteral<'a, C, D, E> =
+    dyn FnMut(&C, &FunctionValueType, &mut CompileCheckpoints<'_>) -> Result<D, E> + 'a;
 
 struct CallBacking<C> {
     parts: JsonPathCallParts<C>,
@@ -564,8 +571,13 @@ struct CallBacking<C> {
     _storage: ValueTypeStorageLifetime,
 }
 
-#[derive(Clone)]
 pub struct JsonPathCall<C = ConstantValue>(Arc<CallBacking<C>>);
+
+impl<C> Clone for JsonPathCall<C> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
 
 impl<C: std::fmt::Debug> std::fmt::Debug for JsonPathCall<C> {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -603,6 +615,20 @@ impl<C> JsonPathCall<C> {
             conversion.validate_arity(1, work)?;
         }
         validate_nodes(&parts.nodes, inputs, work)?;
+        for child in &parts.children {
+            work.step()?;
+            let child = child.parts();
+            if !matches!(parts.policy, JsonPathPolicy::Items { .. }) || child.policy != parts.policy
+            {
+                return Err(JsonPathContractError::ChildPath);
+            }
+            let [input] = child.inputs.as_ref() else {
+                return Err(JsonPathContractError::ChildPath);
+            };
+            if input.format != JsonPathInputFormat::JsonValue {
+                return Err(JsonPathContractError::ChildPath);
+            }
+        }
         work.flush()?;
         Ok(Self(Arc::new(CallBacking {
             parts,
@@ -618,6 +644,19 @@ impl<C> JsonPathCall<C> {
         storage: ValueTypeStorageLifetime,
         work: &mut CompileCheckpoints<'_>,
         mut map: impl FnMut(&C, &FunctionValueType, &mut CompileCheckpoints<'_>) -> Result<D, E>,
+    ) -> Result<JsonPathCall<D>, E>
+    where
+        C: Clone,
+        E: From<JsonPathContractError>,
+    {
+        self.map_literals(&storage, work, &mut map)
+    }
+
+    fn map_literals<D, E>(
+        &self,
+        storage: &ValueTypeStorageLifetime,
+        work: &mut CompileCheckpoints<'_>,
+        map: &mut MapLiteral<'_, C, D, E>,
     ) -> Result<JsonPathCall<D>, E>
     where
         C: Clone,
@@ -639,6 +678,14 @@ impl<C> JsonPathCall<C> {
                     .map_literal(|value, ty| map(value, ty, work))?,
             });
         }
+        let mut children = Vec::new();
+        work.flush().map_err(JsonPathContractError::from)?;
+        children
+            .try_reserve_exact(parts.children.len())
+            .map_err(|_| JsonPathContractError::Control(CompileControlError::ResourceExhausted))?;
+        for child in &parts.children {
+            children.push(child.map_literals(storage, work, map)?);
+        }
         JsonPathCall::try_new(
             JsonPathCallParts {
                 mode: parts.mode,
@@ -646,8 +693,9 @@ impl<C> JsonPathCall<C> {
                 nodes: nodes.into_boxed_slice(),
                 result_type: parts.result_type.clone(),
                 policy: parts.policy.clone(),
+                children: children.into_boxed_slice(),
             },
-            storage,
+            storage.clone(),
             work,
         )
         .map_err(Into::into)
@@ -669,12 +717,22 @@ impl<C> JsonPathCall<C> {
         self.0.control
     }
 
+    /// The parameters this path and its children read.
     pub fn environment_observed(
         &self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<[Option<SemanticParameterRef>; 2], JsonPathContractError> {
-        use novarocks_scalar_types::SemanticParameterKey;
         let mut result = [None; 2];
+        self.collect_environment(&mut result, work)?;
+        Ok(result)
+    }
+
+    fn collect_environment(
+        &self,
+        result: &mut [Option<SemanticParameterRef>; 2],
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), JsonPathContractError> {
+        use novarocks_scalar_types::SemanticParameterKey;
         let mut visit = |dispatch: &JsonPathDispatch, work: &mut CompileCheckpoints<'_>| {
             for &reference in dispatch.environment() {
                 work.step()?;
@@ -713,7 +771,10 @@ impl<C> JsonPathCall<C> {
         if let JsonPathPolicy::Value { conversion, .. } = &self.parts().policy {
             visit(conversion, work)?;
         }
-        Ok(result)
+        for child in &self.parts().children {
+            child.collect_environment(result, work)?;
+        }
+        Ok(())
     }
 }
 
@@ -789,6 +850,7 @@ pub enum JsonPathContractError {
     ParameterReference,
     RecipeArity,
     Environment,
+    ChildPath,
 }
 
 impl From<CompileControlError> for JsonPathContractError {
@@ -833,6 +895,7 @@ mod tests {
             policy: JsonPathPolicy::Exists {
                 on_error: JsonPathExistsError::False,
             },
+            children: Box::default(),
         }
     }
 

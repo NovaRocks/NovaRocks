@@ -241,27 +241,48 @@ pub(crate) struct UnnestRelation {
 }
 
 impl UnnestRelation {
-    /// The columns produced by the expansion, before any computed column.
-    pub fn expanded_columns(&self) -> &[AnalyzedOutputField] {
-        self.computed
-            .as_ref()
-            .map_or(&self.output_columns, |computed| &computed.expanded)
+    /// The columns produced by this relation's expansions, before any computed
+    /// column.
+    pub fn expanded_columns(&self) -> impl Iterator<Item = &AnalyzedOutputField> {
+        let own = self.computed.is_none().then_some(&self.output_columns);
+        let hidden = self.levels().map(|level| &level.expanded);
+        own.into_iter().chain(hidden).flatten()
     }
 
-    pub fn computed_items(&self) -> &[ProjectItem] {
-        self.computed
-            .as_ref()
-            .map_or(&[], |computed| &computed.items)
+    pub fn computed_items(&self) -> impl Iterator<Item = &ProjectItem> {
+        self.levels().flat_map(|level| &level.items)
     }
+
+    fn levels(&self) -> impl Iterator<Item = &UnnestLevel> {
+        self.computed.iter().flat_map(|computed| {
+            std::iter::once(&computed.root).chain(computed.nested.iter().map(|n| &n.level))
+        })
+    }
+}
+
+/// Output columns computed over the expansion and over the arrays it nests.
+/// All levels together compute each of the relation's `output_columns` once.
+#[derive(Clone, Debug)]
+pub(crate) struct ComputedUnnest {
+    pub root: UnnestLevel,
+    /// Expansions in execution order, each after the level holding its array.
+    pub nested: Vec<NestedUnnest>,
 }
 
 /// Output columns computed from one expanded row and its input row.
 #[derive(Clone, Debug)]
-pub(crate) struct ComputedUnnest {
-    /// Hidden columns of the expansion, with ordinality last.
+pub(crate) struct UnnestLevel {
+    /// Hidden columns of the expansion.
     pub expanded: Vec<AnalyzedOutputField>,
-    /// One item per entry of the relation's `output_columns`, in order.
     pub items: Vec<ProjectItem>,
+}
+
+/// An outer expansion of a hidden array column of an earlier level.
+#[derive(Clone, Debug)]
+pub(crate) struct NestedUnnest {
+    pub array: TypedExpr,
+    pub binding: crate::binding::SqlFunctionBinding,
+    pub level: UnnestLevel,
 }
 
 #[derive(Clone, Debug)]

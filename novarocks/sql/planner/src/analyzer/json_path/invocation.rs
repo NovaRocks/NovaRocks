@@ -18,14 +18,14 @@ use std::collections::HashMap;
 
 use arrow::datatypes::DataType;
 use novarocks_function_types::json_path::{
-    JsonPathContractError, JsonPathEncoding, JsonPathExistsError, JsonPathInput,
+    JsonPathCall, JsonPathContractError, JsonPathEncoding, JsonPathExistsError, JsonPathInput,
     JsonPathInputFormat, JsonPathItemsError, JsonPathOutput, JsonPathPolicy, JsonPathQueryBehavior,
     JsonPathValueBehavior, JsonPathWrapper,
 };
-use novarocks_functions::json_path::supports_path_scalar_type;
+use novarocks_functions::json_path::{path_items_type, supports_path_scalar_type};
 use novarocks_scalar_types::{
-    CompileCheckpoints, FunctionValueType, TemporalType, ValueKind, ValueLayout, ValueLogicalType,
-    ValueTypeRef, ValueTypeStorageLifetime,
+    CompileCheckpoints, FunctionValueType, TemporalType, ValueKind, ValueLogicalType,
+    ValueTypeError,
 };
 use novarocks_sql_parser::{Span, ast};
 
@@ -47,8 +47,18 @@ pub(in super::super) enum ScalarPath<'a> {
         on_empty: ast::JsonQueryBehavior,
         on_error: ast::JsonQueryBehavior,
     },
-    /// Every item selected by JSON_TABLE's root path, as ARRAY(JSON).
-    Items(ast::JsonTableErrorBehavior),
+    /// The rows of JSON_TABLE's root path and of the paths nested in it.
+    Items {
+        on_error: ast::JsonTableErrorBehavior,
+        nested: &'a [NestedPath],
+    },
+}
+
+/// A path read over each item of the enclosing path.
+#[derive(Debug)]
+pub(in super::super) struct NestedPath {
+    pub invocation: ast::JsonPathInvocation,
+    pub nested: Vec<NestedPath>,
 }
 
 impl ScalarPath<'_> {
@@ -57,7 +67,7 @@ impl ScalarPath<'_> {
             Self::Exists(_) => "JSON_EXISTS",
             Self::Value { .. } => "JSON_VALUE",
             Self::Query { .. } => "JSON_QUERY",
-            Self::Items(_) => "JSON_TABLE",
+            Self::Items { .. } => "JSON_TABLE",
         }
     }
 }
@@ -67,7 +77,7 @@ pub(in super::super) fn validate_path_name(
     scalar: ScalarPath<'_>,
 ) -> Result<(), PathAnalysisError> {
     if let Some(path_name) = &invocation.path_name
-        && !matches!(scalar, ScalarPath::Items(_))
+        && !matches!(scalar, ScalarPath::Items { .. })
     {
         let name = scalar.name();
         return Err(diagnostic(
@@ -228,6 +238,29 @@ fn plain_parameter_coercion(
     }
 }
 
+/// The type of one item selected by a JSON_TABLE path.
+pub(super) fn path_item_type(span: Span) -> Result<FunctionValueType, PathAnalysisError> {
+    FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, ValueLogicalType::Json)
+        .map_err(|error| type_mismatch(error, span))
+}
+
+/// The type of the rows a JSON_TABLE path returns for its nested `children`.
+pub(super) fn path_rows_type(
+    children: &[JsonPathCall],
+    span: Span,
+) -> Result<FunctionValueType, PathAnalysisError> {
+    path_items_type(children).map_err(|error| type_mismatch(error, span))
+}
+
+fn type_mismatch(error: ValueTypeError, span: Span) -> PathAnalysisError {
+    diagnostic(
+        PathDiagnosticKind::TypeMismatch,
+        span,
+        None,
+        error.to_string(),
+    )
+}
+
 pub(super) struct ResultFacts {
     pub value_type: FunctionValueType,
     pub policy: Option<JsonPathPolicy>,
@@ -253,15 +286,8 @@ pub(super) fn prepare_result(
             }),
             output_coercion: None,
         },
-        ScalarPath::Items(on_error) => ResultFacts {
-            value_type: json_items_type().map_err(|error| {
-                diagnostic(
-                    PathDiagnosticKind::TypeMismatch,
-                    span,
-                    None,
-                    error.to_string(),
-                )
-            })?,
+        ScalarPath::Items { on_error, .. } => ResultFacts {
+            value_type: path_rows_type(&[], span)?,
             policy: Some(JsonPathPolicy::Items {
                 on_error: match on_error {
                     ast::JsonTableErrorBehavior::Empty => JsonPathItemsError::Empty,
@@ -385,21 +411,6 @@ pub(super) fn prepare_result(
         }
     };
     Ok(facts)
-}
-
-/// ARRAY(JSON). A SQL NULL document yields a NULL array.
-fn json_items_type() -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
-    let storage = ValueTypeStorageLifetime::pure();
-    let item = ValueTypeRef::try_new(
-        ValueKind::Nominal(ValueLogicalType::Json),
-        true,
-        storage.clone(),
-    )?;
-    let layout = DataType::new_list(DataType::LargeBinary, true);
-    FunctionValueType::try_from_value(
-        ValueTypeRef::try_new(ValueKind::List(item), true, storage.clone())?,
-        ValueLayout::try_new(&layout, storage)?,
-    )
 }
 
 pub(super) fn value_behavior(behavior: ast::JsonValueBehavior) -> JsonPathValueBehavior {

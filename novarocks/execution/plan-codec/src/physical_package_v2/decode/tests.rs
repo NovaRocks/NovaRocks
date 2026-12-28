@@ -1405,26 +1405,26 @@ fn json_path_package_refuses_missing_payload_and_foreign_references() {
     let mutations: [MutateUnit; 6] = [
         |unit| unit.requests[0].json_path = None,
         |unit| {
-            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let path = &mut unit.requests[0].json_path.as_mut().unwrap().paths[0];
             path.nodes[0].kind = Some(call::json_path_node::Kind::Parameter(0));
         },
         |unit| {
-            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let path = &mut unit.requests[0].json_path.as_mut().unwrap().paths[0];
             path.result_value_type_id = path.inputs[0].value_type_id;
         },
         |unit| {
-            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let path = &mut unit.requests[0].json_path.as_mut().unwrap().paths[0];
             path.result_value_type_id = Some(u32::MAX);
         },
         |unit| {
-            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let path = &mut unit.requests[0].json_path.as_mut().unwrap().paths[0];
             let Some(call::json_path_node::Kind::Literal(literal)) = &mut path.nodes[1].kind else {
                 panic!("literal fixture missing");
             };
             literal.constant.as_mut().unwrap().row_ordinal = 9;
         },
         |unit| {
-            let path = unit.requests[0].json_path.as_mut().unwrap();
+            let path = &mut unit.requests[0].json_path.as_mut().unwrap().paths[0];
             let Some(call::json_path_node::Kind::Binary(binary)) = &mut path.nodes[2].kind else {
                 panic!("arithmetic fixture missing");
             };
@@ -1519,7 +1519,7 @@ fn json_path_package_requires_its_function_guard_and_environment_owners() {
             .json_path
             .as_mut()
             .unwrap();
-        let Some(call::json_path_call::Policy::Value(policy)) = &mut path.policy else {
+        let Some(call::json_path::Policy::Value(policy)) = &mut path.paths[0].policy else {
             panic!("value fixture missing");
         };
         let Some(call::json_path_dispatch::Kind::StaticRecipe(recipe)) =

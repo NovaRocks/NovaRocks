@@ -123,10 +123,28 @@ struct SqlFunctionCallFacts {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct JsonPathIdentity {
+pub(crate) struct JsonPathIdentity {
     path: Arc<str>,
     policy: novarocks_function_types::json_path::JsonPathPolicy,
     inputs: Box<[novarocks_function_types::json_path::JsonPathInput]>,
+    children: Box<[JsonPathIdentity]>,
+}
+
+impl JsonPathIdentity {
+    /// The identity of `path` as written in `syntax`, with one identity per
+    /// child path in the same order.
+    pub(crate) fn new(
+        syntax: &str,
+        path: &novarocks_function_types::json_path::JsonPathCall,
+        children: Box<[JsonPathIdentity]>,
+    ) -> Self {
+        Self {
+            path: syntax.into(),
+            policy: path.parts().policy.clone(),
+            inputs: path.parts().inputs.clone(),
+            children,
+        }
+    }
 }
 
 /// Capabilities minted by the stages that may author additional plan calls.
@@ -147,16 +165,12 @@ impl SqlFunctionBinding {
 
     pub(crate) fn with_json_path(
         mut self,
-        syntax: &str,
+        identity: JsonPathIdentity,
         path: novarocks_function_types::json_path::JsonPathCall,
         has_environment: bool,
     ) -> Self {
         let storage = Arc::make_mut(&mut self.0);
-        storage.facts.json_path_identity = Some(JsonPathIdentity {
-            path: syntax.into(),
-            policy: path.parts().policy.clone(),
-            inputs: path.parts().inputs.clone(),
-        });
+        storage.facts.json_path_identity = Some(identity);
         storage.static_effects = Some(novarocks_functions::json_path::path_static_effects(
             &path.parts().policy,
             has_environment,

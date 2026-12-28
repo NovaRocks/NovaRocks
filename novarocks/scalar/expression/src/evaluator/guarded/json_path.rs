@@ -30,8 +30,8 @@ use novarocks_function_types::kernel_failure::{
 use novarocks_functions::DataFailureReason;
 use novarocks_functions::json_path::{
     JsonPathOutputHost, PathBuffer, PathDataError, PathEvaluationError, PathInput, PathItem,
-    PathItems, PathOutputError, PathScalarResult, PreparedJsonPath, materialize_path_results,
-    prepare_path_input, serialize_path_empty, serialize_path_items, serialize_path_query,
+    PathItems, PathItemsError, PathOutputError, PathScalarResult, PreparedJsonPath,
+    materialize_path_results, prepare_path_input, serialize_path_empty, serialize_path_query,
 };
 use novarocks_functions::json_value::{JsonError, JsonWork, Node};
 use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
@@ -480,6 +480,21 @@ fn evaluate<R>(
     work: &mut RowWork<'_, '_, '_, R>,
 ) -> Result<Decision, KernelFailure> {
     let path = prepared.path();
+    if let JsonPathPolicy::Items { .. } = path.parts().policy {
+        let items = prepared.evaluate_items(inputs, work, &mut |error, work| {
+            let error = match error {
+                PathItemsError::Path(error) => DataError::Path(error),
+                PathItemsError::Output(message) => {
+                    DataError::Clause(JSON_OUTPUT_CONVERSION_ERROR, message)
+                }
+            };
+            error.result(ordinal, work)
+        })?;
+        return Ok(items.map_or_else(
+            |refused| refused,
+            |items| Decision::Value(ResultCell::Items(items)),
+        ));
+    }
     let result = match prepared.evaluate(inputs, work) {
         Ok(result) => result,
         Err(PathEvaluationError::Host(cause)) => return Err(cause),
@@ -547,16 +562,7 @@ fn evaluate<R>(
                 Err(PathOutputError::Host(cause)) => Err(cause),
             }
         }
-        JsonPathPolicy::Items { .. } => match serialize_path_items(&result, work) {
-            Ok(items) => Ok(Decision::Value(ResultCell::Items(items))),
-            Err(PathOutputError::Data(message)) => on_error(
-                path,
-                ordinal,
-                DataError::Clause(JSON_OUTPUT_CONVERSION_ERROR, message),
-                work,
-            ),
-            Err(PathOutputError::Host(cause)) => Err(cause),
-        },
+        JsonPathPolicy::Items { .. } => Err(internal("SQL/JSON items were already evaluated")),
     }
 }
 

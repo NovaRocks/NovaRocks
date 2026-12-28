@@ -21,10 +21,10 @@ line	rule	alternative	label	clause	sql	gate
 434	jsonTableColumn	3		5	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	json_table_columns
 435	jsonTableColumn	3		6	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	json_table_columns
 436	jsonTableColumn	3	queryColumn	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON ) )	json_table_columns
-437	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED PATH 'x' COLUMNS ( x x ) ) )	json_table_nested
-438	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table_nested
-439	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table_nested
-440	jsonTableColumn	4	nestedColumns	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x ) ) )	json_table_nested
+437	jsonTableColumn	4		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED PATH 'x' COLUMNS ( x x ) ) )	json_table_columns
+438	jsonTableColumn	4		2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table_columns
+439	jsonTableColumn	4		3	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table_columns
+440	jsonTableColumn	4	nestedColumns	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x ) ) )	json_table_columns
 441	jsonTableSpecificPlan	1	leafPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x ) )	json_table_plan
 442	jsonTableSpecificPlan	2	joinPlan	0	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table_plan
 443	jsonTableSpecificPlan	3		1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	json_table_plan
@@ -130,8 +130,8 @@ line	rule	alternative	label	clause	sql	gate
 2104	jsonTableColumn	3		g3.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON KEEP QUOTES ) )	json_table_columns
 2105	jsonTableColumn	3		g4.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON EMPTY ) )	json_table_columns
 2106	jsonTableColumn	3		g5.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x FORMAT JSON NULL ON ERROR ) )	json_table_columns
-2107	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table_nested
-2108	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table_nested
+2107	jsonTableColumn	4		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' AS x COLUMNS ( x x ) ) )	json_table_columns
+2108	jsonTableColumn	4		g2.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( NESTED 'x' COLUMNS ( x x , x x ) ) )	json_table_columns
 2109	jsonTableSpecificPlan	2		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x OUTER x ) )	json_table_plan
 2110	jsonTableSpecificPlan	2		g1.b2	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x INNER x ) )	json_table_plan
 2111	jsonTableSpecificPlan	3		g1.b1	SELECT * FROM JSON_TABLE ( ? , 'x' COLUMNS ( x x ) PLAN ( x UNION x UNION x ) )	json_table_plan

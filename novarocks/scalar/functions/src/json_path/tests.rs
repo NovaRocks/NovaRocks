@@ -20,9 +20,10 @@ use crate::opaque_memory::OpaqueAllocationHost;
 use crate::{AggregateStateAllocator, KernelFailure, UnaccountedAggregateStateAllocator};
 use arrow_schema::DataType;
 use novarocks_function_types::json_path::{
-    JsonPathCall, JsonPathCallParts, JsonPathInput, JsonPathInputFormat, JsonPathMethod,
-    JsonPathMode, JsonPathNode, JsonPathNodeId, JsonPathOutput, JsonPathPolicy,
-    JsonPathQueryBehavior, JsonPathRegexFlags, JsonPathStep, JsonPathSubscript, JsonPathWrapper,
+    JsonPathCall, JsonPathCallParts, JsonPathContractError, JsonPathInput, JsonPathInputFormat,
+    JsonPathItemsError, JsonPathMethod, JsonPathMode, JsonPathNode, JsonPathNodeId, JsonPathOutput,
+    JsonPathPolicy, JsonPathQueryBehavior, JsonPathRegexFlags, JsonPathStep, JsonPathSubscript,
+    JsonPathWrapper,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, ValueLogicalType, ValueTypeStorageLifetime,
@@ -406,12 +407,8 @@ impl<'a> JsonWork for Work<'a> {
     }
 }
 
-fn path(mode: JsonPathMode, nodes: Vec<JsonPathNode>, integers: usize) -> PreparedJsonPath {
-    let mut work = CompileCheckpoints::try_new(
-        crate::binding_test_control(),
-        CompilePhase::FunctionSpecialization,
-    )
-    .unwrap();
+/// A JSON document followed by `integers` PASSING values.
+fn path_inputs(integers: usize) -> Box<[JsonPathInput]> {
     let json_item = JsonPathInput {
         value_type: FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
@@ -425,13 +422,30 @@ fn path(mode: JsonPathMode, nodes: Vec<JsonPathNode>, integers: usize) -> Prepar
         value_type: FunctionValueType::new(DataType::Int32, false),
         format: JsonPathInputFormat::SqlValue,
     };
-    let inputs = [json_item]
+    [json_item]
         .into_iter()
         .chain(std::iter::repeat_n(integer, integers))
-        .collect();
+        .collect()
+}
+
+fn prepared(call: JsonPathCall) -> PreparedJsonPath {
+    let mut work = CompileCheckpoints::try_new(
+        crate::binding_test_control(),
+        CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    PreparedJsonPath::prepare(call, None, None, Arc::new(PrepareHost), &mut work).unwrap()
+}
+
+fn path(mode: JsonPathMode, nodes: Vec<JsonPathNode>, integers: usize) -> PreparedJsonPath {
+    let mut work = CompileCheckpoints::try_new(
+        crate::binding_test_control(),
+        CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
     let parts = JsonPathCallParts {
         mode,
-        inputs,
+        inputs: path_inputs(integers),
         nodes: nodes.into_boxed_slice(),
         result_type: FunctionValueType::new(DataType::Utf8View, true),
         policy: JsonPathPolicy::Query {
@@ -440,10 +454,9 @@ fn path(mode: JsonPathMode, nodes: Vec<JsonPathNode>, integers: usize) -> Prepar
             wrapper: JsonPathWrapper::Unconditional,
             output: JsonPathOutput::Text { omit_quotes: false },
         },
+        children: Box::default(),
     };
-    let original =
-        JsonPathCall::try_new(parts, ValueTypeStorageLifetime::pure(), &mut work).unwrap();
-    PreparedJsonPath::prepare(original, None, None, Arc::new(PrepareHost), &mut work).unwrap()
+    prepared(JsonPathCall::try_new(parts, ValueTypeStorageLifetime::pure(), &mut work).unwrap())
 }
 
 fn node(subtree_start: u32, step: JsonPathStep) -> JsonPathNode {
@@ -765,107 +778,249 @@ fn json_path_cancellation_inside_source_key_observation_refunds_row_scratch() {
     assert_eq!(ledger.live.get(), 0);
 }
 
+/// A JSON_TABLE path over a JSON document and `integers` PASSING values.
+fn items_call(
+    mode: JsonPathMode,
+    nodes: Vec<JsonPathNode>,
+    integers: usize,
+    on_error: JsonPathItemsError,
+    children: Vec<JsonPathCall>,
+) -> Result<JsonPathCall, JsonPathContractError> {
+    let mut work = CompileCheckpoints::try_new(
+        crate::binding_test_control(),
+        CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    JsonPathCall::try_new(
+        JsonPathCallParts {
+            mode,
+            inputs: path_inputs(integers),
+            nodes: nodes.into_boxed_slice(),
+            result_type: super::path_items_type(&children).unwrap(),
+            policy: JsonPathPolicy::Items { on_error },
+            children: children.into(),
+        },
+        ValueTypeStorageLifetime::pure(),
+        &mut work,
+    )
+}
+
+fn wildcard_nodes() -> Vec<JsonPathNode> {
+    vec![node(0, JsonPathStep::Context), node(0, array(0, &[]))]
+}
+
+fn member_wildcard_nodes(name: &str) -> Vec<JsonPathNode> {
+    vec![
+        node(0, JsonPathStep::Context),
+        node(0, member(0, name)),
+        node(0, array(1, &[])),
+    ]
+}
+
+/// Evaluate a path tree, naming the kind of the row error it refuses with.
+fn select<'l>(
+    path: &PreparedJsonPath,
+    inputs: &[Option<PathItem<'_>>],
+    work: &mut Work<'l>,
+) -> Result<Result<super::PathItems<Grant<'l>>, &'static str>, KernelFailure> {
+    path.evaluate_items(inputs, work, &mut |error, _| {
+        Ok(match error {
+            super::PathItemsError::Path(_) => "path",
+            super::PathItemsError::Output(_) => "output",
+        })
+    })
+}
+
+fn item_text(value: &[u8]) -> String {
+    match Node::from_root(value).unwrap().kind().unwrap() {
+        Kind::Null => "null".into(),
+        Kind::Scalar(scalar) => format!("{scalar:?}"),
+        Kind::Array(array) => format!("array {}", array.len()),
+        Kind::Object(object) => format!("object {}", object.len()),
+    }
+}
+
 #[test]
 fn path_items_keep_their_boundaries_types_and_reservations() {
-    use super::{PathItems, serialize_path_items};
-
-    fn decoded(items: &PathItems<Grant<'_>>) -> Vec<String> {
-        items
-            .values()
-            .iter()
-            .map(|value| {
-                let node = Node::from_root(value.as_bytes()).unwrap();
-                match node.kind().unwrap() {
-                    Kind::Null => "null".into(),
-                    Kind::Scalar(scalar) => format!("{scalar:?}"),
-                    Kind::Array(array) => format!("array {}", array.len()),
-                    Kind::Object(object) => format!("object {}", object.len()),
-                }
-            })
-            .collect()
-    }
-
-    let wildcard = path(
-        JsonPathMode::Lax,
-        vec![node(0, JsonPathStep::Context), node(0, array(0, &[]))],
-        0,
+    let texts = |items: &super::PathItems<Grant<'_>>| -> Vec<String> {
+        let values = items.values().iter();
+        values.map(|value| item_text(value.as_bytes())).collect()
+    };
+    let empty_on_error = JsonPathItemsError::Empty;
+    let wildcard = prepared(
+        items_call(
+            JsonPathMode::Lax,
+            wildcard_nodes(),
+            0,
+            empty_on_error,
+            vec![],
+        )
+        .unwrap(),
     );
     let ledger = Ledger::default();
     let mut input_work = Work::new(&ledger);
     let bytes = json_value::parse(r#"[1,null,"x",[2,3],{"a":4}]"#, &mut input_work).unwrap();
     let empty = json_value::parse("[]", &mut input_work).unwrap();
     let base = ledger.live.get();
-    {
+    let total = {
         let mut work = Work::new(&ledger);
-        let row = wildcard
-            .evaluate(&[Some(json_item(&bytes))], &mut work)
+        let items = select(&wildcard, &[Some(json_item(&bytes))], &mut work)
+            .unwrap()
             .unwrap();
-        let items = serialize_path_items(&row, &mut work).unwrap();
         // A selected array stays one item; it is not spread into its elements.
         assert_eq!(
-            decoded(&items),
+            texts(&items),
             ["Integer(1)", "null", "String(\"x\")", "array 2", "object 1"]
         );
+        assert!(items.children().is_empty());
         let encoded: usize = items.values().iter().map(|v| v.as_bytes().len()).sum();
         assert!(ledger.live.get() >= base + encoded);
-        drop(row);
-        let none = wildcard
-            .evaluate(&[Some(json_item(&empty))], &mut work)
+        let total = work.steps;
+        let none = select(&wildcard, &[Some(json_item(&empty))], &mut work)
+            .unwrap()
             .unwrap();
-        assert!(
-            serialize_path_items(&none, &mut work)
-                .unwrap()
-                .values()
-                .is_empty()
-        );
-    }
+        assert!(none.values().is_empty());
+        total
+    };
     assert_eq!(ledger.live.get(), base);
 
     // A typed parameter keeps its scalar type inside the item.
-    let parameter = path(
-        JsonPathMode::Lax,
-        vec![node(0, JsonPathStep::Parameter(1))],
-        1,
+    let parameter = prepared(
+        items_call(
+            JsonPathMode::Lax,
+            vec![node(0, JsonPathStep::Parameter(1))],
+            1,
+            empty_on_error,
+            vec![],
+        )
+        .unwrap(),
     );
-    let date = Scalar::Date(19_000);
     {
         let mut work = Work::new(&ledger);
-        let row = parameter
-            .evaluate(
-                &[Some(json_item(&bytes)), Some(PathItem::Scalar(date))],
-                &mut work,
-            )
-            .unwrap();
-        let items = serialize_path_items(&row, &mut work).unwrap();
-        let [value] = items.values() else {
-            panic!("one item")
-        };
-        assert!(matches!(
-            Node::from_root(value.as_bytes()).unwrap().kind().unwrap(),
-            Kind::Scalar(Scalar::Date(19_000))
-        ));
+        let date = PathItem::Scalar(Scalar::Date(19_000));
+        let items = select(
+            &parameter,
+            &[Some(json_item(&bytes)), Some(date)],
+            &mut work,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(texts(&items), [format!("{:?}", Scalar::Date(19_000))]);
     }
 
-    let mut complete = Work::new(&ledger);
-    let row = wildcard
-        .evaluate(&[Some(json_item(&bytes))], &mut complete)
-        .unwrap();
-    let evaluated = complete.steps;
-    drop(serialize_path_items(&row, &mut complete).unwrap());
-    drop(row);
-    let total = complete.steps;
-    assert!(total > evaluated);
-    for stop_at in evaluated + 1..=total {
+    for stop_at in 1..=total {
         let mut work = Work::new(&ledger);
         work.stop_at = Some(stop_at);
-        let row = wildcard
-            .evaluate(&[Some(json_item(&bytes))], &mut work)
-            .unwrap();
         assert!(matches!(
-            serialize_path_items(&row, &mut work),
-            Err(super::PathOutputError::Host(KernelFailure::Cancelled))
+            select(&wildcard, &[Some(json_item(&bytes))], &mut work),
+            Err(KernelFailure::Cancelled)
         ));
     }
-    drop(complete);
     assert_eq!(ledger.live.get(), base);
+}
+
+#[test]
+fn nested_paths_read_each_parent_item_in_declaration_order() {
+    fn tree(items: &super::PathItems<Grant<'_>>, width: usize) -> Vec<String> {
+        items
+            .values()
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let children: Vec<_> = items.children()[index * width..(index + 1) * width]
+                    .iter()
+                    .map(|child| {
+                        let width = child.children().len() / child.values().len().max(1);
+                        tree(child, width).join(",")
+                    })
+                    .collect();
+                format!("{}[{}]", item_text(value.as_bytes()), children.join("|"))
+            })
+            .collect()
+    }
+
+    use JsonPathItemsError::{Empty, Error};
+    let children = |on_error| {
+        let leaf = items_call(JsonPathMode::Lax, wildcard_nodes(), 0, on_error, vec![]).unwrap();
+        vec![
+            items_call(
+                JsonPathMode::Lax,
+                member_wildcard_nodes("a"),
+                0,
+                on_error,
+                vec![leaf],
+            )
+            .unwrap(),
+            // A missing member fails only this path.
+            items_call(
+                JsonPathMode::Strict,
+                member_wildcard_nodes("b"),
+                0,
+                on_error,
+                vec![],
+            )
+            .unwrap(),
+        ]
+    };
+    let nested = |on_error| {
+        let nodes = wildcard_nodes();
+        prepared(items_call(JsonPathMode::Lax, nodes, 0, on_error, children(on_error)).unwrap())
+    };
+    let ledger = Ledger::default();
+    let mut input_work = Work::new(&ledger);
+    let document = r#"[{"a":[[1,2],null],"b":[3]},{"b":[]},{"a":[4]},{}]"#;
+    let bytes = json_value::parse(document, &mut input_work).unwrap();
+    let base = ledger.live.get();
+    let input = [Some(json_item(&bytes))];
+
+    let lenient = nested(Empty);
+    let total = {
+        let mut work = Work::new(&ledger);
+        let items = select(&lenient, &input, &mut work).unwrap().unwrap();
+        assert_eq!(
+            tree(&items, 2),
+            [
+                "object 2[array 2[Integer(1)[],Integer(2)[]],null[null[]]|Integer(3)[]]",
+                "object 1[|]",
+                "object 1[Integer(4)[Integer(4)[]]|]",
+                "object 0[|]",
+            ]
+        );
+        work.steps
+    };
+    assert_eq!(ledger.live.get(), base);
+    {
+        let mut work = Work::new(&ledger);
+        assert_eq!(
+            select(&nested(Error), &input, &mut work).unwrap().err(),
+            Some("path")
+        );
+    }
+    assert_eq!(ledger.live.get(), base);
+    for stop_at in 1..=total {
+        let mut work = Work::new(&ledger);
+        work.stop_at = Some(stop_at);
+        assert!(matches!(
+            select(&lenient, &input, &mut work),
+            Err(KernelFailure::Cancelled)
+        ));
+    }
+    assert_eq!(ledger.live.get(), base);
+
+    // A child repeats its parent's policy and reads nothing but the item.
+    for child in [
+        items_call(JsonPathMode::Lax, wildcard_nodes(), 0, Error, vec![]),
+        items_call(JsonPathMode::Lax, wildcard_nodes(), 1, Empty, vec![]),
+    ] {
+        assert!(matches!(
+            items_call(
+                JsonPathMode::Lax,
+                wildcard_nodes(),
+                0,
+                Empty,
+                vec![child.unwrap()]
+            ),
+            Err(JsonPathContractError::ChildPath)
+        ));
+    }
 }

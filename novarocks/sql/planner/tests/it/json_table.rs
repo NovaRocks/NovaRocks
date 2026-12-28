@@ -111,10 +111,29 @@ fn columns_take_canonical_names_declared_types_and_aliases() {
          a INTEGER, b BIGINT)) AS jt(x, y)",
         &[("y", DataType::Int64), ("x", DataType::Int32)],
     );
+    // Nested columns stay where they are declared among their parent's.
+    assert_columns(
+        "SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (\
+         NESTED 'lax $' AS p COLUMNS (a INTEGER, NESTED 'lax $' COLUMNS (b FOR ORDINALITY), \
+         c VARCHAR), d DOUBLE, NESTED 'lax $' COLUMNS (e INTEGER)))",
+        &[
+            ("A", DataType::Int32),
+            ("B", DataType::Int64),
+            ("C", DataType::Utf8View),
+            ("D", DataType::Float64),
+            ("E", DataType::Int32),
+        ],
+    );
     let unnest = columns("SELECT u.x FROM UNNEST(ARRAY[1]) AS u(x)");
     let table = columns("SELECT u.x FROM JSON_TABLE('1', 'lax $' COLUMNS (a INTEGER)) AS u(x)");
     assert_eq!(unnest[0].0, table[0].0);
-    for columns in ["a INTEGER, A BIGINT", "root INTEGER"] {
+    for columns in [
+        "a INTEGER, A BIGINT",
+        "root INTEGER",
+        "a INTEGER, NESTED 'lax $' COLUMNS (a INTEGER)",
+        "a INTEGER, NESTED 'lax $' AS a COLUMNS (b INTEGER)",
+        "NESTED 'lax $' COLUMNS (NESTED 'lax $' AS root COLUMNS (b INTEGER))",
+    ] {
         assert_eq!(
             rejection(&format!(
                 "SELECT 1 FROM JSON_TABLE('[1]', 'lax $' AS root COLUMNS ({columns}))"
@@ -182,10 +201,18 @@ fn declarations_are_refused_at_their_own_position() {
             "default expression for JSON_TABLE column cannot contain aggregations",
         ),
         (
-            "SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (NESTED 'lax $' COLUMNS (a INTEGER)))",
-            K::UnsupportedExpression,
-            "NESTED",
-            "NESTED PATH in JSON_TABLE",
+            "SELECT * FROM JSON_TABLE('[1]', 'lax $' PASSING 1 AS \"v\" COLUMNS (\
+             NESTED PATH 'lax $v' COLUMNS (a INTEGER)))",
+            K::InvalidJsonPath,
+            "'lax $v'",
+            "no value passed for parameter v",
+        ),
+        (
+            "SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (NESTED 'lax $' COLUMNS (\
+             NESTED 'lax $' COLUMNS (a INTEGER DEFAULT max(1) ON EMPTY))))",
+            K::ExpressionNotScalar,
+            "max",
+            "default expression for JSON_TABLE column cannot contain aggregations",
         ),
         (
             "SELECT * FROM JSON_TABLE('[1]', 'lax $' AS r COLUMNS (a INTEGER) PLAN (r))",
@@ -264,31 +291,47 @@ fn joins_accept_only_on_true_and_restrict_left_references() {
 }
 
 #[test]
-fn one_root_path_feeds_every_column_above_the_expansion() {
-    let source = sql_source_in(
-        installed![Value, Json, Collection, Conversion, Numeric],
-        "SELECT t.k, j.n, j.a, j.b FROM fixture t LEFT JOIN JSON_TABLE(t.k, 'lax $[*]' COLUMNS (\
+fn one_call_selects_all_rows_and_each_level_expands_once() {
+    let single = "SELECT t.k, j.n, j.a, j.b FROM fixture t LEFT JOIN JSON_TABLE(t.k, 'lax $[*]' COLUMNS (\
          n FOR ORDINALITY, a INTEGER PATH 'lax $.a' DEFAULT -1 ON EMPTY, \
-         b VARCHAR FORMAT JSON PATH 'lax $.b')) j ON TRUE",
-        DataType::Utf8,
-    );
-    let expansions = source
-        .plan()
-        .fragments()
-        .values()
-        .flat_map(|fragment| fragment.nodes().values())
-        .filter(|node| matches!(node.kind, NodeKind::TableFunction { .. }))
-        .count();
-    assert_eq!(expansions, 1);
-    let calls = |expected: &str| {
-        expression_sources(&source)
-            .filter(|(_, _, node)| {
-                matches!(&node.kind, ExprKind::FunctionCall { function, .. }
-                    if function.function_id.as_str() == expected)
-            })
-            .count()
-    };
-    assert_eq!(calls("builtin.scalar/__json_path_items/v1"), 1);
-    assert_eq!(calls("builtin.scalar/__json_path_value/v1"), 1);
-    assert_eq!(calls("builtin.scalar/__json_path_query/v1"), 1);
+         b VARCHAR FORMAT JSON PATH 'lax $.b')) j ON TRUE";
+    let nested = "SELECT t.k, j.a, j.b, j.c, j.d FROM fixture t, JSON_TABLE(t.k, 'lax $[*]' COLUMNS (\
+         a INTEGER PATH 'lax $.a', \
+         NESTED 'lax $.b[*]' COLUMNS (b INTEGER PATH 'lax $', \
+             NESTED 'lax $.c[*]' COLUMNS (c INTEGER PATH 'lax $')), \
+         NESTED 'lax $.d[*]' COLUMNS (d INTEGER PATH 'lax $'))) j";
+    for (sql, levels, columns) in [(single, 1, [1, 1]), (nested, 3, [4, 0])] {
+        let source = sql_source_in(
+            installed![Value, Json, Collection, Conversion, Numeric],
+            sql,
+            DataType::Utf8,
+        );
+        let expansions = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .filter(|node| matches!(node.kind, NodeKind::TableFunction { .. }))
+            .count();
+        assert_eq!(expansions, levels, "{sql}");
+        let calls = |expected: &str| {
+            expression_sources(&source)
+                .filter(|(_, _, node)| {
+                    matches!(&node.kind, ExprKind::FunctionCall { function, .. }
+                        if function.function_id.as_str() == expected)
+                })
+                .count()
+        };
+        assert_eq!(calls("builtin.scalar/__json_path_items/v1"), 1, "{sql}");
+        assert_eq!(
+            calls("builtin.scalar/__json_path_value/v1"),
+            columns[0],
+            "{sql}"
+        );
+        assert_eq!(
+            calls("builtin.scalar/__json_path_query/v1"),
+            columns[1],
+            "{sql}"
+        );
+    }
 }

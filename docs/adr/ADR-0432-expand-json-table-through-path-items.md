@@ -5,6 +5,7 @@ domain: [sql-language]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0433]
 date: 2026-12-28
 provenance:
   - "discussion: 2026-12-28 TRC-12-08 JSON_TABLE root path and column evaluation"
@@ -12,8 +13,7 @@ code-anchors:
   - "novarocks/sql/planner/src/analyzer/json_table.rs (analyze_json_table)"
   - "novarocks/sql/planner/src/analysis/mod.rs (ComputedUnnest)"
   - "novarocks/sql/planner/src/planner/logical/build/relation.rs (plan_unnest)"
-  - "novarocks/scalar/functions/src/json_path/output.rs (serialize_path_items)"
-  - "novarocks/scalar/functions/src/json_path/materialize.rs (materialize_items)"
+  - "novarocks/scalar/functions/src/json_path/items.rs (evaluate_items, materialize_items)"
 ---
 
 ## 问题

@@ -2084,7 +2084,7 @@ fn collect_relation_field_uses(
         Relation::Unnest(unnest) => {
             // Computed columns read the same occurrence. Their positions
             // continue after its arguments.
-            let computed = unnest.computed_items().iter().map(|item| &item.expr);
+            let computed = unnest.computed_items().map(|item| &item.expr);
             for (index, arg) in unnest.args.iter().chain(computed).enumerate() {
                 append_field_use(
                     arg,

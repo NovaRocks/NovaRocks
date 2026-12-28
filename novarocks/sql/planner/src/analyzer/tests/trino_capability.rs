@@ -67,7 +67,6 @@ fn reason(gate: &str) -> &str {
         "array_wildcard" => "array wildcard subscripts",
         "explicit_array_type" => "explicit ARRAY lengths",
         "function_processing_mode" => "function processing modes",
-        "json_table_nested" => "NESTED PATH in JSON_TABLE is not supported",
         "json_table_plan" => "PLAN in JSON_TABLE is not supported",
         "match" => "MATCH predicates",
         "overlaps" => "OVERLAPS predicates",
@@ -255,6 +254,17 @@ fn assert_json_table_columns(source: &str, owner: &str) {
         .replace('?', "'[1]'")
         .replace("'x'", "'lax $'")
         .replace("x x", "x VARCHAR");
+    if source.contains("x x , x x") || source.contains("AS x COLUMNS") {
+        let query = parse_query(&typed).unwrap();
+        assert_analyzer_rejection(
+            &query,
+            &typed,
+            owner,
+            AnalyzeErrorKind::DuplicateColumnOrPathName,
+            "sql.analyze.duplicate_column_or_path_name",
+        );
+        return;
+    }
     let value_type = if source.contains("ORDINALITY") {
         FunctionValueType::new(DataType::Int64, true)
     } else {

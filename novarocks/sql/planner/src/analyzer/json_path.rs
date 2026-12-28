@@ -42,7 +42,7 @@ use novarocks_sql_parser::{Span, ast};
 
 use invocation::{prepare_invocation, prepare_result};
 
-pub(super) use invocation::{ScalarPath, canonical_name, validate_path_name};
+pub(super) use invocation::{NestedPath, ScalarPath, canonical_name, validate_path_name};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PathDiagnosticKind {
@@ -112,6 +112,7 @@ pub(super) struct PathAuthors<'a> {
     pub regex: &'a mut ValidateRegex<'a>,
 }
 
+#[recursive::recursive]
 pub(super) fn analyze_json_path(
     invocation: &ast::JsonPathInvocation,
     scalar: ScalarPath<'_>,
@@ -179,12 +180,41 @@ pub(super) fn analyze_json_path(
             conversion,
         });
     }
+    let mut children = Vec::new();
+    if let ScalarPath::Items { on_error, nested } = scalar
+        && !nested.is_empty()
+    {
+        // A nested path reads one item of its parent and no PASSING values.
+        let item = [invocation::path_item_type(scalar_span)?];
+        for nested in nested {
+            work.step()?;
+            let child = analyze_json_path(
+                &nested.invocation,
+                ScalarPath::Items {
+                    on_error,
+                    nested: &nested.nested,
+                },
+                nested.invocation.json_path.span,
+                &item,
+                typing,
+                storage.clone(),
+                PathAuthors {
+                    recipe: &mut *analyzer.authors.recipe,
+                    regex: &mut *analyzer.authors.regex,
+                },
+                work,
+            )?;
+            children.push(child.request);
+        }
+        result.value_type = invocation::path_rows_type(&children, scalar_span)?;
+    }
     let parts = JsonPathCallParts {
         mode,
         inputs: invocation_facts.inputs,
         nodes: nodes.into_boxed_slice(),
         result_type: result.value_type,
         policy: result.policy.expect("all scalar path policies specified"),
+        children: children.into_boxed_slice(),
     };
     let request = JsonPathCall::try_new(parts, storage, work)?;
     Ok(AnalyzedJsonPath {

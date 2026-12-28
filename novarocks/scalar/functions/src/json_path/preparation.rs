@@ -42,6 +42,7 @@ pub struct PreparedJsonPath<C = ConstantValue> {
     regex: HostVec<(JsonPathNodeId, PreparedJsonRegex), HostAggregateAllocator>,
     datetimes: HostVec<(JsonPathNodeId, PreparedDatetimeTemplate), HostAggregateAllocator>,
     time: Facts,
+    children: HostVec<PreparedJsonPath<C>, HostAggregateAllocator>,
 }
 
 impl<C> std::fmt::Debug for PreparedJsonPath<C> {
@@ -53,6 +54,9 @@ impl<C> std::fmt::Debug for PreparedJsonPath<C> {
             .finish()
     }
 }
+
+type ResolveLiteral<'a, C, E> =
+    dyn FnMut(&C, &FunctionValueType, &mut CompileCheckpoints<'_>) -> Result<ConstantValue, E> + 'a;
 
 impl PreparedJsonPath<ConstantValue> {
     pub fn prepare(
@@ -80,6 +84,21 @@ impl<C> PreparedJsonPath<C> {
             &FunctionValueType,
             &mut CompileCheckpoints<'_>,
         ) -> Result<ConstantValue, E>,
+    ) -> Result<Self, E> {
+        let time = Facts {
+            start,
+            zone,
+            locale: None,
+        };
+        Self::prepare_path(path, time, allocator, work, &mut resolve_literal)
+    }
+
+    fn prepare_path<E: From<PathAuthorError>>(
+        path: JsonPathCall<C>,
+        time: Facts,
+        allocator: Arc<dyn AggregateStateAllocator>,
+        work: &mut CompileCheckpoints<'_>,
+        resolve_literal: &mut ResolveLiteral<'_, C, E>,
     ) -> Result<Self, E> {
         validate_dispatch(&path, &allocator, work)?;
         let host = create_allocator(Arc::clone(&allocator))?;
@@ -127,22 +146,35 @@ impl<C> PreparedJsonPath<C> {
                 _ => {}
             }
         }
+        let mut children = HostVec::new_in(host.clone());
+        for child in &path.parts().children {
+            let child = Self::prepare_path(
+                child.clone(),
+                time,
+                Arc::clone(&allocator),
+                work,
+                resolve_literal,
+            )?;
+            reserve_one(&mut children, &host, work)?;
+            children.push(child);
+        }
         work.flush().map_err(PathAuthorError::Control)?;
         Ok(Self {
             path,
             literals,
             regex,
             datetimes,
-            time: Facts {
-                start,
-                zone,
-                locale: None,
-            },
+            time,
+            children,
         })
     }
 
     pub fn path(&self) -> &JsonPathCall<C> {
         &self.path
+    }
+
+    pub(super) fn children(&self) -> &[Self] {
+        &self.children
     }
 
     pub fn convert_value<W: crate::json_value::JsonScalarWork>(
@@ -250,8 +282,9 @@ pub fn validate_dispatch<C>(
             JsonPathOutput::Binary { .. } => result.value_type().kind() == &ValueKind::Binary,
         },
         JsonPathPolicy::Items { .. } => {
-            matches!(result.value_type().kind(), ValueKind::List(item)
-                if item.kind() == &ValueKind::Nominal(ValueLogicalType::Json))
+            let expected = super::path_items_type(&parts.children)?;
+            expected
+                .exactly_equals_observed(result, || work.step().map_err(PathAuthorError::Control))?
         }
     };
     if !valid {

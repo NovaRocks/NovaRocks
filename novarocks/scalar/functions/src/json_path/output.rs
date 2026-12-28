@@ -113,7 +113,7 @@ fn encode_result<W: JsonWork, R>(
     render(json_value_bytes, output, work)
 }
 
-fn encode_items<W: JsonWork, R>(
+pub(super) fn encode_items<W: JsonWork, R>(
     row: &PathRow<'_, R>,
     items: &[PathItem<'_>],
     wrap: bool,
@@ -132,37 +132,6 @@ fn encode_items<W: JsonWork, R>(
         })
     })?;
     buffer.finish(bytes).map_err(Into::into)
-}
-
-/// Encode each selected item as its own JSON value. A typed PASSING item
-/// keeps its scalar type, so later paths over the item still observe it.
-pub fn serialize_path_items<W: JsonWork, R>(
-    result: &PathRow<'_, R>,
-    work: &mut W,
-) -> Result<PathItems<W::Reservation>, PathOutputError> {
-    let mut values = Scratch::new();
-    for item in result.items() {
-        let value = encode_items(result, std::slice::from_ref(item), false, work)?;
-        values.push(value, work)?;
-    }
-    Ok(PathItems { values })
-}
-
-/// One row's items with the reservations that cover their encodings.
-pub struct PathItems<R> {
-    values: Scratch<PathBuffer<R>, R>,
-}
-
-impl<R> PathItems<R> {
-    pub fn empty() -> Self {
-        Self {
-            values: Scratch::new(),
-        }
-    }
-
-    pub(super) fn values(&self) -> &[PathBuffer<R>] {
-        &self.values
-    }
 }
 
 fn render<W: JsonWork>(

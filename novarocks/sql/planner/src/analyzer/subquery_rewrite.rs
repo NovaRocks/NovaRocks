@@ -3993,7 +3993,7 @@ fn relation_node_references_outer_scope(
         Relation::Unnest(unnest) => unnest
             .args
             .iter()
-            .chain(unnest.computed_items().iter().map(|item| &item.expr))
+            .chain(unnest.computed_items().map(|item| &item.expr))
             .any(|arg| expr_references_outer_scope(arg, inner_scope, outer_scope)),
         Relation::SystemTable { .. }
         | Relation::Scan(_)

@@ -502,6 +502,7 @@ impl Calls {
                     on_error: JsonPathValueBehavior::Error,
                     conversion,
                 },
+                children: Box::default(),
             },
             ValueTypeStorageLifetime::pure(),
             &mut work,
