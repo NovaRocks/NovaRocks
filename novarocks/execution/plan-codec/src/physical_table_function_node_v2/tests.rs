@@ -598,6 +598,29 @@ fn full_relation_signature_preserves_lambda_dictionary_metadata_and_nominal_type
     });
 }
 #[test]
+fn ordinality_has_its_own_wire_tag_and_an_absent_tag_is_rejected() {
+    let mut f = Fixture::new(1, false);
+    let p::NodeKind::TableFunction { outputs, .. } = &mut f.node.kind else {
+        unreachable!()
+    };
+    outputs[2] = p::TableFunctionOutput::Ordinality(p::ValueId::new(u32::MAX));
+    let control = Control::default();
+    f.with_tokens(&control, |values, expressions, read, functions| {
+        let (mut wire, _) = encode(&f.node, values, expressions, node_limits()).unwrap();
+        assert_eq!(
+            raw(&wire).unwrap().outputs[2].kind,
+            Some(wire::table_function_output::Kind::OrdinalityValueId(
+                u32::MAX
+            ))
+        );
+        let (actual, _) = decode(&wire, read, functions, node_limits()).unwrap();
+        assert_node(&actual, &f.node);
+        raw_mut(&mut wire).outputs[2].kind = None;
+        assert!(decode(&wire, read, functions, node_limits()).is_err());
+    });
+}
+
+#[test]
 fn zero_arguments_and_both_output_variants_are_preserved_without_defaults() {
     let f = Fixture::new(0, false);
     let control = Control::default();

@@ -41,17 +41,19 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
         environment_dependencies: Box::default(),
     }
 }
-fn element_column(source: &FunctionValueType) -> Result<ProjectedColumn, FunctionBindingError> {
+pub(super) fn element_columns(
+    source: &FunctionValueType,
+) -> Result<&'static [ProjectedColumn], FunctionBindingError> {
     if source.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         || !matches!(source.data_type(), arrow_schema::DataType::List(_))
     {
         return Err(FunctionBindingError::NoMatchingOverload);
     }
     // The longest zip and lateral LEFT join can both extend an input with NULL.
-    Ok(ProjectedColumn {
+    Ok(&[ProjectedColumn {
         child: 0,
         nullable: true,
-    })
+    }])
 }
 pub(super) fn definition() -> Result<FunctionDefinition, FunctionCatalogError> {
     let signature = "(array(T)...)->relation(T...)";
@@ -63,7 +65,7 @@ pub(super) fn definition() -> Result<FunctionDefinition, FunctionCatalogError> {
             signature: signature.into(),
             result_pattern: signature.into(),
             aggregate: None,
-            variant: element_column,
+            variant: element_columns,
             display: vec![FunctionPublicSignature::new(
                 "array(T)...",
                 "relation(T...)",

@@ -516,6 +516,7 @@ pub(crate) struct TableFunctionOp {
     pub binding: crate::binding::SqlFunctionBinding,
     pub output_columns: Vec<OutputColumn>,
     pub alias: Option<String>,
+    pub ordinality: Option<ColumnId>,
     pub is_left_join: bool,
 }
 

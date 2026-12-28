@@ -19,6 +19,7 @@ use novarocks_local_program::SlotId;
 
 #[derive(Clone, Debug)]
 pub enum TableFunctionOutputSlot {
+    Ordinality,
     Outer { slot: SlotId },
     Result { index: usize },
 }

@@ -181,6 +181,7 @@ pub(super) fn plan_relation_scoped(
                                 &unnest.output_columns,
                             ),
                             alias: unnest.alias,
+                            ordinality: unnest.ordinality,
                             is_left_join,
                         }),
                         vec![left],

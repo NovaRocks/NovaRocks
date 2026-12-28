@@ -3549,6 +3549,7 @@ fn table_function_passes_through_child_column_statistics() {
             ),
             output_columns: vec![],
             alias: None,
+            ordinality: None,
             is_left_join: true,
         }),
         children: vec![child],

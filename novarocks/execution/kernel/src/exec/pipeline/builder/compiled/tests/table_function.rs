@@ -100,6 +100,7 @@ enum Arg {
 /// One output occurrence of the table function.
 #[derive(Clone, Copy)]
 enum Out {
+    Ordinality,
     Key,
     List(usize),
     Result(u32),
@@ -306,6 +307,18 @@ fn add_table_function(
         let output = match out {
             Out::Key => TableFunctionOutput::PassThrough(key),
             Out::List(list) => TableFunctionOutput::PassThrough(lists[*list]),
+            Out::Ordinality => {
+                let value = builder
+                    .add_value(
+                        int64(true),
+                        ValueOrigin::NodeOutput {
+                            node,
+                            output_ordinal: u32::try_from(ordinal).unwrap(),
+                        },
+                    )
+                    .unwrap();
+                TableFunctionOutput::Ordinality(value)
+            }
             Out::Result(result) => {
                 let mut ty = results[*result as usize].clone();
                 ty = ty
@@ -835,6 +848,7 @@ fn oracle(rows: &[Row], spec: &Spec) -> Vec<Vec<Option<i64>>> {
                 spec.outputs
                     .iter()
                     .map(|out| match out {
+                        Out::Ordinality => position.map(|p| i64::try_from(p + 1).unwrap()),
                         Out::Key => Some(*k),
                         Out::List(_) => panic!("integer oracle cannot inspect list columns"),
                         Out::Result(result) => position.and_then(|position| {
@@ -973,9 +987,115 @@ fn unnest_pages_cross_empty_and_partial_parents_in_input_order() {
 }
 
 #[test]
+fn ordinality_tracks_real_zip_positions_across_pages_and_restarts_per_parent() {
+    let rows = [
+        (
+            1,
+            vec![
+                Some(vec![Some(7)]),
+                Some(vec![None, Some(2), None, Some(4)]),
+            ],
+        ),
+        (1, vec![None, Some(vec![])]),
+        (1, vec![Some(vec![None]), None]),
+        (2, vec![None, None]),
+    ];
+    for left_outer in [false, true] {
+        let spec = Spec {
+            lists: 2,
+            args: vec![Arg::List(0), Arg::List(1)],
+            outputs: vec![Out::Key, Out::Result(0), Out::Result(1), Out::Ordinality],
+            left_outer,
+        };
+        for cap in [1, 2, 3, 5, 100] {
+            let chunks = run_single(&rows, &spec, false, cap);
+            assert_eq!(int64_rows(&chunks), oracle(&rows, &spec));
+        }
+    }
+}
+
+#[test]
+fn ordinality_budget_scales_with_page_width_independently_of_parent_length() {
+    use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
+    use crate::exec::pipeline::{
+        driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
+        operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
+    };
+
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::new(128).unwrap(),
+        soft_target_new_column_bytes: 170,
+    });
+    for ordinal in [false, true] {
+        let mut spec = Spec::unnest(false);
+        if ordinal {
+            spec.outputs.push(Out::Ordinality);
+        }
+        // Keep long arrays out of the compiled constant pool. Feed both
+        // inputs through the same prepared operator and output policy.
+        let program = single_program(&rows(), &spec, false).unwrap();
+        let state = RuntimeState::for_local_execution(None, None, None, None, None);
+        let factory = TableFunctionOperatorFactory::try_new(
+            program.clone(),
+            program.graph().root(),
+            state.error_state(),
+        )
+        .unwrap();
+        let mut operator = factory.create(1, 0);
+        let probe = LayoutProbe::new("ordinality page");
+        operator.set_construction_factory(
+            super::super::aggregate_fixture::runtime_construction_factory(
+                probe.clone(),
+                state.error_state(),
+            ),
+        );
+        operator.prepare().unwrap();
+        operator.bind_runtime_state(&state).unwrap();
+        let mut driver = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
+        let prepared = probe.current();
+        let limit = if ordinal { 6 } else { 10 };
+        let mut short_page = None;
+        for count in [19, 4097] {
+            let values = vec![None; count];
+            let input = projected_input(&program, vec![Some(values.clone())]);
+            let before = probe.allocated();
+            driver.accept_without_output(input).unwrap();
+            let mut actual = Vec::new();
+            loop {
+                let step = driver.advance_to_boundary().unwrap();
+                if let Some(chunk) = step.output {
+                    if actual.is_empty() {
+                        assert_eq!(chunk.len(), limit);
+                        // The first full page has the same construction cost
+                        // and live footprint even when the tail is much longer.
+                        let page = (probe.allocated() - before, probe.current());
+                        assert!(page.0 > 0);
+                        assert_eq!(*short_page.get_or_insert(page), page);
+                    }
+                    assert!(chunk.len() <= limit);
+                    actual.extend(int64_rows(std::slice::from_ref(&chunk)));
+                    // Release each page before requesting its successor.
+                }
+                match step.next {
+                    NextStep::NeedInput => break,
+                    NextStep::Runnable => {}
+                    other => panic!("unexpected expansion boundary: {other:?}"),
+                }
+            }
+            assert_eq!(actual, oracle(&[(7, vec![Some(values)])], &spec));
+            assert_eq!(probe.current(), prepared);
+        }
+        drop(driver);
+        exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
+        drop(operator);
+        assert_eq!(probe.current(), 0);
+    }
+}
+
+#[test]
 fn unnest_limits_repeated_wide_outer_lists_before_gathering() {
     use arrow::array::Int64Array;
-    // Repeating this list costs 4 bytes of offsets and 128 Int64 values.
+    // Each row repeats the wide list and emits a nullable Int64 result.
     let wide: Vec<_> = (0..128).map(Some).collect();
     let rows = [(
         0,
@@ -990,7 +1110,7 @@ fn unnest_limits_repeated_wide_outer_lists_before_gathering() {
     let program = single_program(&rows, &spec, false).unwrap();
     let policy = ScanOutputPolicy {
         max_rows: std::num::NonZeroU32::new(13).unwrap(),
-        soft_target_new_column_bytes: 3 * (4 + 128 * 8),
+        soft_target_new_column_bytes: 3 * (4 + 128 * 8 + 9),
     };
     let chunks = try_run_policy(&program, policy).unwrap();
     assert_eq!(
@@ -1330,56 +1450,76 @@ fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
         driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
         operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
     };
-    let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
-    let state = RuntimeState::for_local_execution(None, None, None, None, None);
-    let factory = TableFunctionOperatorFactory::try_new(
-        program.clone(),
-        program.graph().root(),
-        state.error_state(),
-    )
-    .unwrap();
-    let mut operator = factory.create(1, 0);
-    operator.set_construction_factory(
-        super::super::aggregate_fixture::runtime_construction_factory(
-            LayoutProbe::new("table withdrawal"),
+    for (numbered, reason) in [
+        (false, ExitReason::DemandEnded),
+        (true, ExitReason::Canceled),
+    ] {
+        let mut spec = Spec::unnest(false);
+        if numbered {
+            spec.outputs.push(Out::Ordinality);
+        }
+        let program = single_program(&rows(), &spec, false).unwrap();
+        let state = RuntimeState::for_local_execution(None, None, None, None, None);
+        let factory = TableFunctionOperatorFactory::try_new(
+            program.clone(),
+            program.graph().root(),
             state.error_state(),
-        ),
-    );
-    operator.prepare().unwrap();
-    operator.bind_runtime_state(&state).unwrap();
-    let input = projected_input(
-        &program,
-        vec![
-            Some(vec![Some(10)]),
-            None,
-            Some(vec![]),
-            None,
-            Some((20..33).map(Some).collect()),
-        ],
-    );
-    let source = Arc::downgrade(&input.columns()[1]);
-    let pages = WorkPages::new(ScanOutputPolicy {
-        max_rows: std::num::NonZeroU32::new(4).unwrap(),
-        ..ENGINE_OUTPUT_POLICY
-    });
-    let mut calls = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
-    calls.accept_without_output(input).unwrap();
-    let installed = calls.drive().unwrap();
-    assert_eq!(installed.committed_rows, 5);
-    let partial = calls.drive().unwrap();
-    assert!(partial.output.is_none());
-    assert!(matches!(partial.next, NextStep::Runnable));
-    let first = calls.drive().unwrap().output.unwrap();
-    assert_eq!(
-        int64_rows(&[first]),
-        [10, 20, 21, 22].map(|child| vec![Some(7), Some(child)])
-    );
-    assert!(source.upgrade().is_some());
-    drop(calls);
-    exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
-    // The Runner destroys an operator as soon as its exit ends.
-    drop(operator);
-    assert!(source.upgrade().is_none());
+        )
+        .unwrap();
+        let mut operator = factory.create(1, 0);
+        let probe = LayoutProbe::new("table withdrawal");
+        operator.set_construction_factory(
+            super::super::aggregate_fixture::runtime_construction_factory(
+                probe.clone(),
+                state.error_state(),
+            ),
+        );
+        operator.prepare().unwrap();
+        operator.bind_runtime_state(&state).unwrap();
+        let input = projected_input(
+            &program,
+            vec![
+                Some(vec![Some(10)]),
+                None,
+                Some(vec![]),
+                None,
+                Some((20..4097).map(Some).collect()),
+            ],
+        );
+        let source = Arc::downgrade(&input.columns()[1]);
+        let pages = WorkPages::new(ScanOutputPolicy {
+            max_rows: std::num::NonZeroU32::new(4).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        });
+        let mut calls = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
+        calls.accept_without_output(input).unwrap();
+        let installed = calls.drive().unwrap();
+        assert_eq!(installed.committed_rows, 5);
+        let partial = calls.drive().unwrap();
+        assert!(partial.output.is_none());
+        assert!(matches!(partial.next, NextStep::Runnable));
+        let first = calls.drive().unwrap().output.unwrap();
+        let mut expected = [(10, 1), (20, 1), (21, 2), (22, 3)]
+            .map(|(child, pos)| vec![Some(7), Some(child), Some(pos)]);
+        if !numbered {
+            for row in &mut expected {
+                row.pop();
+            }
+        }
+        assert_eq!(int64_rows(std::slice::from_ref(&first)), expected);
+        assert!(source.upgrade().is_some());
+        // Simulate a blocked downstream holding the first page. No further
+        // calls are needed to release the pending parent after cancellation.
+        let held = Arc::downgrade(first.columns().last().unwrap());
+        drop(calls);
+        exit_now(operator.as_mut(), reason).unwrap();
+        drop(operator);
+        assert!(source.upgrade().is_none());
+        assert!(held.upgrade().is_some());
+        drop(first);
+        assert!(held.upgrade().is_none());
+        assert_eq!(probe.current(), 0);
+    }
 }
 
 #[test]

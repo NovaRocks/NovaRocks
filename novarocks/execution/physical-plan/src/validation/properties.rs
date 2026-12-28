@@ -2513,7 +2513,8 @@ fn table_function_output_properties_from(
         .iter()
         .filter_map(|output| match output {
             crate::TableFunctionOutput::PassThrough(value) => Some(*value),
-            crate::TableFunctionOutput::FunctionResult { .. } => None,
+            crate::TableFunctionOutput::FunctionResult { .. }
+            | crate::TableFunctionOutput::Ordinality(_) => None,
         })
         .collect::<BTreeSet<_>>();
     let distribution = match &input.distribution {

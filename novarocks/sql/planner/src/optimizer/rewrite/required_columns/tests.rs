@@ -1484,6 +1484,7 @@ fn tag_table_function_passes_none_to_child_even_when_parent_needed_is_narrow() {
                 make_output_column(ColumnId::new_for_test(401), "unnested"),
             ],
             alias: None,
+            ordinality: None,
             is_left_join: false,
         }),
         vec![scan_with_3_cols(&arena_rc)],

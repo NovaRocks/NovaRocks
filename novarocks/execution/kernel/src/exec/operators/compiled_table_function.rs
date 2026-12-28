@@ -23,7 +23,7 @@
 //! The host selects a page in parent order, including empty LEFT parents,
 //! before expanding the relation and gathering the repeated outer columns.
 
-use crate::exec::chunk::output_batch::{OutputExtent, output_row_bytes};
+use crate::exec::chunk::output_batch::{OutputExtent, fixed_width, output_row_bytes};
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
 };
@@ -33,15 +33,19 @@ mod failure;
 use failure::{CompiledTableFailure, CompiledTableFailureKind};
 use std::sync::Arc;
 
-use arrow::array::UInt64Array;
+use arrow::array::{ArrayRef, Int64Builder, UInt64Array};
 use arrow::compute::take;
+use arrow::datatypes::DataType;
 use arrow::datatypes::SchemaRef;
+use novarocks_functions::KernelEvaluationControl;
 use novarocks_functions::{ExpansionRange, PreparedTableKernel, TableExpansion};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramStateTemplate,
     TableFunctionOutputSlot,
 };
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
+use std::alloc::Layout;
 
 use super::compiled_expression::RuntimeKernelControl;
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
@@ -65,6 +69,7 @@ enum Producer {
     Outer(usize),
     /// This produced relation column.
     Result(usize),
+    Ordinality,
 }
 
 pub struct TableFunctionOperatorFactory {
@@ -182,6 +187,17 @@ impl TableFunctionOperatorFactory {
         for (ordinal, source) in output_slot_sources.iter().enumerate() {
             let output_type = layout.schema().field(ordinal).data_type();
             let (producer, source_type) = match source {
+                TableFunctionOutputSlot::Ordinality => {
+                    if ordinal + 1 != output_slot_sources.len()
+                        || output_type != &DataType::Int64
+                        || !layout.schema().field(ordinal).is_nullable()
+                    {
+                        return Err(invalid(
+                            "ordinality must be the last nullable BIGINT".into(),
+                        ));
+                    }
+                    (Producer::Ordinality, &DataType::Int64)
+                }
                 TableFunctionOutputSlot::Outer { slot } => {
                     if !outer_slots.contains(slot) {
                         return Err(invalid(format!(
@@ -214,6 +230,7 @@ impl TableFunctionOperatorFactory {
                         })?
                     }
                     Producer::Result(index) => result_types[index].typed_binding(),
+                    Producer::Ordinality => target,
                 };
                 if (source.nullable() && !target.nullable())
                     || !source
@@ -290,6 +307,7 @@ struct TableFunctionOperator {
     failed: bool,
 }
 
+// Design: ADR-0431 (docs/adr/ADR-0431-own-ordinality-in-the-expansion-host.md)
 /// Ranges selected so far survive a work-page yield without copying data.
 struct ExpansionProgress {
     input: Chunk,
@@ -333,21 +351,64 @@ impl TableFunctionOperator {
             }
             let remaining = length.max(usize::from(self.left_outer)) - progress.offset;
             if remaining > 0 {
+                // Count the full relation, even when the consumer projects
+                // just the position. A byte per nullable cell bounds validity.
                 let mut bytes = 0u128;
+                let mut variable = false;
                 for producer in self.producers.iter() {
-                    if let Producer::Outer(input) = producer {
-                        let column = &progress.input.columns()[*input];
-                        bytes = bytes.saturating_add(output_row_bytes(
-                            column,
-                            self.input_schema.field(*input).data_type(),
-                            progress.parent,
-                            &self.control,
-                        )?);
+                    match producer {
+                        Producer::Outer(input) => {
+                            let column = &progress.input.columns()[*input];
+                            bytes = bytes.saturating_add(output_row_bytes(
+                                column,
+                                self.input_schema.field(*input).data_type(),
+                                progress.parent,
+                                &self.control,
+                            )?);
+                        }
+                        Producer::Result(index) => {
+                            let ty = &self.kernel.contract().result_types()[*index];
+                            bytes += u128::from(ty.nullable() || self.left_outer);
+                            match fixed_width(ty.data_type())? {
+                                Some(width) => bytes += width as u128,
+                                None => variable = true,
+                            }
+                        }
+                        Producer::Ordinality => bytes += 9,
                     }
                 }
-                let len = progress
-                    .extent
-                    .push_repeated(bytes, remaining, pages.output_policy());
+                let len = if variable {
+                    let mut len = 0;
+                    while len < remaining && progress.extent.rows < pages.rows() {
+                        let mut row_bytes = bytes;
+                        for (index, ty) in self.kernel.contract().result_types().iter().enumerate()
+                        {
+                            if fixed_width(ty.data_type())?.is_some() {
+                                continue;
+                            }
+                            let size = match progress.expansion.source(
+                                index,
+                                progress.parent,
+                                progress.offset + len,
+                            )? {
+                                Some((array, row)) => {
+                                    output_row_bytes(array, ty.data_type(), row, &self.control)?
+                                }
+                                None => 0,
+                            };
+                            row_bytes = row_bytes.saturating_add(size);
+                        }
+                        if !progress.extent.try_push(row_bytes, pages.output_policy()) {
+                            break;
+                        }
+                        len += 1;
+                    }
+                    len
+                } else {
+                    progress
+                        .extent
+                        .push_repeated(bytes, remaining, pages.output_policy())
+                };
                 if len > 0 {
                     progress.ranges.push(ExpansionRange {
                         parent: progress.parent,
@@ -372,7 +433,7 @@ impl TableFunctionOperator {
         }
         let relation = progress.expansion.expand(&progress.ranges, &self.control)?;
         let mut parents = Vec::with_capacity(rows);
-        for range in progress.ranges.drain(..) {
+        for range in &progress.ranges {
             parents.extend(std::iter::repeat_n(range.parent as u64, range.len));
         }
         progress.extent = OutputExtent::default();
@@ -404,9 +465,37 @@ impl TableFunctionOperator {
                     )?
                 }
                 Producer::Result(index) => Arc::clone(&relation[*index]),
+                Producer::Ordinality => {
+                    let arithmetic = || ConstructionFailure::from(LayoutResourceError::Arithmetic);
+                    owner.request(Layout::array::<i64>(rows).map_err(|_| arithmetic())?)?;
+                    owner.request(
+                        Layout::array::<u8>(rows.div_ceil(8)).map_err(|_| arithmetic())?,
+                    )?;
+                    let mut positions = Int64Builder::with_capacity(rows);
+                    for range in &progress.ranges {
+                        if progress.expansion.lengths()[range.parent] == 0 {
+                            // Only LEFT contributes a row for an empty parent.
+                            positions.append_null();
+                            continue;
+                        }
+                        let last = range
+                            .start
+                            .checked_add(range.len)
+                            .and_then(|end| i64::try_from(end).ok())
+                            .ok_or_else(arithmetic)?;
+                        for position in (range.start as i64)..last {
+                            if position % 256 == 0 {
+                                self.control.checkpoint(1)?;
+                            }
+                            positions.append_value(position + 1);
+                        }
+                    }
+                    Arc::new(positions.finish()) as ArrayRef
+                }
             };
             columns.push(column);
         }
+        progress.ranges.clear();
         // Arrow gather may reuse nested input backing. The output must retain
         // its original finite storage responsibility after the invocation ends.
         let storage = progress

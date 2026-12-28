@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One projected child column for each variadic table-function input.
+//! Each input contributes an ordered, contiguous slice of the relation schema.
 //! The contributor selects each child and its output nullability. All type
 //! construction and publication stay in the original caller's scope.
 use super::fixed::request_types_with_constants;
@@ -33,7 +33,7 @@ pub struct ProjectedColumn {
 }
 pub struct TableProjection {
     pub overload: FunctionOverloadId,
-    pub project: fn(&FunctionValueType) -> Result<ProjectedColumn, FunctionBindingError>,
+    pub project: fn(&FunctionValueType) -> Result<&'static [ProjectedColumn], FunctionBindingError>,
 }
 impl TableProjection {
     fn bind_with_creation<H>(
@@ -47,29 +47,46 @@ impl TableProjection {
         {
             return Err(FunctionBindingError::NoMatchingOverload.into());
         }
+        // Count before allocating. The projection describes only data fields,
+        // so the caller can append an ordinality slot without changing the call.
+        let project = |argument: &FunctionArgument| {
+            let FunctionArgument::Value { value_type, .. } = argument else {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            };
+            (self.project)(value_type)
+        };
+        let mut width = 0usize;
+        for argument in request.arguments {
+            work.step()?;
+            width = width
+                .checked_add(project(argument)?.len())
+                .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
+        }
         with_binding_creation(borrow_creator(&mut creation), work, |c| {
             c.array::<FunctionArgumentType>(request.arguments.len())
         })?;
         let mut argument_types = Vec::with_capacity(request.arguments.len());
         with_binding_creation(borrow_creator(&mut creation), work, |c| {
-            c.array::<FunctionValueType>(request.arguments.len())
+            c.array::<FunctionValueType>(width)
         })?;
-        let mut result_columns = Vec::with_capacity(request.arguments.len());
+        let mut result_columns = Vec::with_capacity(width);
         for argument in request.arguments {
             work.step()?;
             let FunctionArgument::Value { value_type, .. } = argument else {
                 return Err(FunctionBindingError::NoMatchingOverload.into());
             };
-            let projection = (self.project)(value_type)?;
             argument_types.push(FunctionArgumentType::Value(value_type.clone()));
-            let mut result = with_binding_creation(borrow_creator(&mut creation), work, |c| {
-                c.child(value_type, projection.child)
-            })?
-            .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            result = with_binding_creation(borrow_creator(&mut creation), work, |c| {
-                c.nullable(&result, projection.nullable)
-            })?;
-            result_columns.push(result);
+            for projection in (self.project)(value_type)? {
+                work.step()?;
+                let mut result = with_binding_creation(borrow_creator(&mut creation), work, |c| {
+                    c.child(value_type, projection.child)
+                })?
+                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                result = with_binding_creation(borrow_creator(&mut creation), work, |c| {
+                    c.nullable(&result, projection.nullable)
+                })?;
+                result_columns.push(result);
+            }
         }
         let overload = self.overload.clone_observed(|| work.step())?;
         let argument_types = with_binding_creation(borrow_creator(&mut creation), work, |c| {

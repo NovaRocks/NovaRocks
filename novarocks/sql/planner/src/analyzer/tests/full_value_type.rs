@@ -231,6 +231,51 @@ fn unnest_uses_complete_selected_relation_domain() {
 }
 
 #[test]
+fn ordinality_has_an_independent_anonymous_bigint_identity() {
+    let resolved = analyze(
+        sql_catalog![Collection],
+        "SELECT u.* FROM source, UNNEST(ja, ja) WITH ORDINALITY AS u",
+    );
+    let columns = &resolved.output_columns;
+    assert_eq!(columns.len(), 3);
+    assert_eq!(columns[0].value_type.logical_type(), ValueLogicalType::Json);
+    assert_eq!(columns[1].value_type.logical_type(), ValueLogicalType::Json);
+    assert_eq!(columns[2].value_type.data_type(), &DataType::Int64);
+    assert_ne!(columns[1].column_id, columns[2].column_id);
+    assert!(columns[2].field_name.is_none());
+    for (sql, expected) in [
+        (
+            "SELECT * FROM source, UNNEST(ja) WITH ORDINALITY AS u(x)",
+            crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases,
+        ),
+        (
+            "SELECT * FROM source, UNNEST(ja) AS u(x,p)",
+            crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases,
+        ),
+        (
+            "SELECT u.x FROM source CROSS JOIN UNNEST(ja) WITH ORDINALITY AS u(x, x)",
+            crate::analyze_error::AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
+            "SELECT j FROM source CROSS JOIN UNNEST(ja) WITH ORDINALITY AS u(x, j)",
+            crate::analyze_error::AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
+            "SELECT u.ordinality FROM source, UNNEST(ja) WITH ORDINALITY AS u",
+            crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
+        ),
+    ] {
+        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+        assert_eq!(
+            super::super::analyze(sql_catalog![Collection], &query, &SourceCatalog, "default")
+                .unwrap_err()
+                .kind(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn decimal_and_json_casts_leave_an_ordinary_fixed_carrier_physical() {
     assert_eq!(
         analyze(

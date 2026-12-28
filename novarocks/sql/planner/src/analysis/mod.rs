@@ -229,6 +229,7 @@ pub(crate) struct GenerateSeriesRelation {
 
 #[derive(Clone, Debug)]
 pub(crate) struct UnnestRelation {
+    pub ordinality: Option<crate::column_id::ColumnId>,
     pub args: Vec<TypedExpr>,
     pub binding: crate::binding::SqlFunctionBinding,
     pub output_columns: Vec<AnalyzedOutputField>,

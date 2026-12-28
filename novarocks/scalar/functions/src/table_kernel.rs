@@ -58,6 +58,17 @@ pub trait PreparedTableKernel: Send + Sync + fmt::Debug + 'static {
         arguments: &[ArrayRef],
         control: &dyn KernelEvaluationControl,
     ) -> Result<Vec<usize>, KernelFailure>;
+    /// Borrow the source of a variable-width output cell for page sizing.
+    /// Padding and generated cells without a backing input have no source.
+    fn expansion_source<'a>(
+        &self,
+        _arguments: &'a [ArrayRef],
+        _result: usize,
+        _parent: usize,
+        _position: usize,
+    ) -> Result<Option<(&'a ArrayRef, usize)>, KernelFailure> {
+        Ok(None)
+    }
     /// Produce all requested relation columns, padding short inputs with NULLs.
     fn expand(
         &self,
@@ -268,6 +279,16 @@ impl TableExpansion {
 
     pub fn lengths(&self) -> &[usize] {
         &self.lengths
+    }
+
+    pub fn source(
+        &self,
+        result: usize,
+        parent: usize,
+        position: usize,
+    ) -> Result<Option<(&ArrayRef, usize)>, KernelFailure> {
+        self.kernel
+            .expansion_source(&self.arguments, result, parent, position)
     }
 
     pub fn expand(

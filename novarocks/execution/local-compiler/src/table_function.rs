@@ -474,6 +474,7 @@ fn lower_core_with_creation<H>(
                     slot: planned.project_slots[ordinal],
                 }
             }
+            TableFunctionOutput::Ordinality(_) => TableFunctionOutputSlot::Ordinality,
             TableFunctionOutput::FunctionResult { result_ordinal, .. } => {
                 let index = usize::try_from(*result_ordinal)
                     .ok()

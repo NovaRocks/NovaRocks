@@ -2419,6 +2419,9 @@ impl fmt::Display for TableFunctionOutputsDisplay<'_> {
                 novarocks_physical_plan::TableFunctionOutput::PassThrough(value) => {
                     write!(formatter, "pass-through(v{})", value.get())?
                 }
+                novarocks_physical_plan::TableFunctionOutput::Ordinality(value) => {
+                    write!(formatter, "ordinality(v{})", value.get())?
+                }
                 novarocks_physical_plan::TableFunctionOutput::FunctionResult {
                     result_ordinal,
                     value,
@@ -2433,9 +2436,9 @@ impl fmt::Display for TableFunctionOutputsDisplay<'_> {
     }
 }
 
-fn format_table_function_outputs(
+pub(super) fn format_table_function_outputs(
     outputs: &[novarocks_physical_plan::TableFunctionOutput],
-) -> TableFunctionOutputsDisplay<'_> {
+) -> impl fmt::Display + '_ {
     TableFunctionOutputsDisplay(outputs)
 }
 

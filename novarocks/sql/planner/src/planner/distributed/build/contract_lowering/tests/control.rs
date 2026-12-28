@@ -109,6 +109,7 @@ fn actual_literal_table_and_window_limits_precede_late_lowering_control() {
         ),
         output_columns: vec![item.clone()],
         alias: None,
+        ordinality: None,
         is_left_join: false,
     };
     let plan = PhysicalPlanNode {
@@ -200,6 +201,7 @@ fn actual_literal_table_and_window_limits_precede_late_lowering_control() {
         ),
         output_columns: vec![wide_output.clone()],
         alias: None,
+        ordinality: None,
         is_left_join: false,
     };
     let wide_plan = PhysicalPlanNode {

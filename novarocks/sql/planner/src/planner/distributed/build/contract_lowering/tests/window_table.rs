@@ -367,6 +367,7 @@ pub(in crate::planner::distributed::build) fn table_fixture(
             binding: binding.clone(),
             output_columns: outputs.clone(),
             alias: None,
+            ordinality: None,
             is_left_join: left,
         }),
         children: vec![values(vec![input.clone()], vec![vec![integer(3)]])],

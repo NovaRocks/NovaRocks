@@ -23,6 +23,7 @@
 -- 1. Build deterministic outer rows.
 -- 2. Produce non-empty, empty, and NULL arrays per row.
 -- 3. LEFT JOIN LATERAL UNNEST and assert ordered output.
+-- query 1
 SELECT b.id, x
 FROM (
     SELECT CAST(1 AS BIGINT) AS id
@@ -35,3 +36,23 @@ LEFT JOIN  UNNEST(
     IF(b.id = 1, [CAST(10 AS BIGINT), 20], IF(b.id = 2, [], CAST(NULL AS ARRAY<BIGINT>)))
 ) AS u(x) ON TRUE
 ORDER BY b.id, x;
+
+-- query 2
+SELECT id, item, pos
+FROM (VALUES (101, ARRAY['A',NULL,'A']), (102, ARRAY[]),
+             (103, NULL), (104, ARRAY[NULL])) t(id, items)
+LEFT JOIN UNNEST(items) WITH ORDINALITY AS u(item, pos) ON TRUE
+ORDER BY id, pos;
+
+-- query 3
+SELECT id, item, pos
+FROM (VALUES (101, ARRAY['A',NULL,'A']), (102, ARRAY[]),
+             (103, NULL), (104, ARRAY[NULL])) t(id, items)
+CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(item, pos)
+ORDER BY id, pos;
+
+-- query 4
+SELECT u.pos
+FROM (VALUES (ARRAY[9,9,9])) t(items)
+INNER JOIN UNNEST(items) WITH ORDINALITY AS u(item, pos) ON TRUE
+ORDER BY u.pos;

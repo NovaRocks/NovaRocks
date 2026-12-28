@@ -596,6 +596,7 @@ pub enum SetOpKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TableFunctionOutputSlot {
+    Ordinality,
     Outer { slot: SlotId },
     Result { index: usize },
 }

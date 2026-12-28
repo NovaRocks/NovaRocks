@@ -386,6 +386,9 @@ impl fmt::Display for Header<'_> {
                         out.write_char(uppercase)?;
                     }
                 }
+                if node.ordinality.is_some() {
+                    out.write_str(" WITH ORDINALITY")?;
+                }
                 out.write_char(']')
             }
             LogicalPlanKind::AssertOneRow(node) => assertion(out, node, self.1),

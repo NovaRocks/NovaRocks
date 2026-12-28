@@ -388,6 +388,7 @@ fn to_optimizer_expr_unchecked(
                 binding: node.binding.clone(),
                 output_columns: node.output_columns.clone(),
                 alias: node.alias.clone(),
+                ordinality: node.ordinality,
                 is_left_join: node.is_left_join,
             });
             OptExpr::new(op, vec![child])
@@ -739,6 +740,7 @@ pub(crate) fn to_logical_plan(
                 binding: op.binding,
                 output_columns: op.output_columns,
                 alias: op.alias,
+                ordinality: op.ordinality,
                 is_left_join: op.is_left_join,
             })
         }
