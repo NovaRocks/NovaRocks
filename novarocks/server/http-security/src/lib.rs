@@ -22,7 +22,7 @@ pub mod compute;
 pub mod config;
 pub mod files;
 mod jwt;
-pub use jwt::RefreshStatus;
+pub use jwt::{RefreshStatus, UiSessionKey};
 mod ldap;
 mod mapping;
 pub mod outbound;
@@ -30,7 +30,7 @@ mod snapshot;
 mod store;
 pub mod tls;
 pub mod transport;
-pub use auth::{AuthenticationSource, PreparedAuthentication, RoleAuthentication};
+pub use auth::{AuthenticationSource, PasswordFailure, PreparedAuthentication, RoleAuthentication};
 pub use mapping::MappingError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
