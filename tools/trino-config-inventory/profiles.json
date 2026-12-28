@@ -150,6 +150,22 @@
   },
   {
     "domain": "server",
+    "id": "server-coordinator-web-fixed",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.http.port": "8080",
+      "web-ui.user": "inventory-user"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.type": "INSECURE",
+      "web-ui.authentication.type": "fixed"
+    }
+  },
+  {
+    "domain": "server",
     "id": "server-worker-password",
     "plugin_files": {
       "password-authenticator.properties": {
