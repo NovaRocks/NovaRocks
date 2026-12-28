@@ -5155,18 +5155,17 @@ fn run_case_observed(
             case_failed = true;
             break;
         }
-        let ends_case = match &replay {
-            // A difference on a statement that only reads leaves later steps
-            // as meaningful as before.
-            Some(replay) => {
-                replay.stopped().is_some()
-                    || infrastructure_failed
-                    || evidence.service_failed()
-                    || stopped_outside_sql
-            }
-            None => true,
-        };
-        if case_failed && !cleanup_only && ends_case {
+        // The engines hold different state now, even when a mark explains why.
+        let diverged = replay
+            .as_ref()
+            .is_some_and(|replay| replay.stopped().is_some());
+        // A difference on a statement that only reads leaves later steps as
+        // meaningful as before.
+        let failure_ends_case = replay.is_none()
+            || infrastructure_failed
+            || evidence.service_failed()
+            || stopped_outside_sql;
+        if !cleanup_only && (diverged || case_failed && failure_ends_case) {
             cleanup_only = true;
             let remaining_cleanup = case
                 .steps
@@ -5195,7 +5194,7 @@ fn run_case_observed(
             .record_independent_failure(None, format!("release MV first scan control: {error:#}"));
     }
     if let Some(replay) = &replay {
-        replay::conclude(replay, &blocked_steps, evidence, &mut log);
+        case_failed |= !replay::conclude(replay, &blocked_steps, evidence, &mut log);
     }
     evidence.finish_execution(case_failed);
 

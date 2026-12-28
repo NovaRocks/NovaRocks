@@ -2165,6 +2165,34 @@ mod session_tests {
         crate::results_record::CaseEvidence,
         std::path::PathBuf,
     ) {
+        run_boundary_steps_on(
+            (peer, None),
+            temp,
+            mode,
+            convert,
+            steps,
+            initial_golden,
+            owner_and_setup,
+        )
+    }
+
+    /// Runs the case on the target, and also on the second peer when given.
+    fn run_boundary_steps_on(
+        (peer, reference): (&Peer, Option<&Peer>),
+        temp: &tempfile::TempDir,
+        mode: crate::Mode,
+        convert: bool,
+        steps: Vec<crate::types::SqlStep>,
+        initial_golden: Option<&str>,
+        owner_and_setup: (
+            Box<dyn crate::cluster::TestClusterOwner>,
+            impl FnOnce(&mut crate::SuiteRunContext),
+        ),
+    ) -> (
+        crate::CaseOutcome,
+        crate::results_record::CaseEvidence,
+        std::path::PathBuf,
+    ) {
         let (server, configure) = owner_and_setup;
         use crate::types::SqlCase;
         let mut steps = steps;
@@ -2248,8 +2276,18 @@ mod session_tests {
             sequential: false,
         };
         let mut evidence = crate::results_record::CaseEvidence::default();
-        let outcome =
-            crate::run_case_observed(&ctx, &case, None, &AtomicBool::new(false), &mut evidence);
+        let reference = reference.map(|reference| {
+            let mut ctx = ctx.clone();
+            ctx.engine = crate::execution_plan::Engine::Trino;
+            ctx.target_conn_base = reference.config();
+            ctx.target_admin_conn = reference.config();
+            ctx
+        });
+        let reference = reference
+            .as_ref()
+            .map(|ctx| crate::replay::Peer { ctx, case: &case });
+        let abort = AtomicBool::new(false);
+        let outcome = crate::run_case_observed(&ctx, &case, reference, &abort, &mut evidence);
         (outcome, evidence, golden)
     }
 
@@ -3191,6 +3229,53 @@ mod session_tests {
             posted_requests(&peer.finish()),
             ["SELECT 7", "SELECT 7", "SELECT 99"]
         );
+    }
+
+    #[test]
+    fn outer_comparison_sends_nothing_but_cleanup_after_a_marked_state_difference() {
+        let refused = [
+            Reply::queued("/v1/statement", "/refused"),
+            Reply::json("GET", "/refused", &trino_error("not here")),
+        ];
+        let target = Peer::start(refused.into_iter().chain(boundary_values(&[99])).collect());
+        let created = [
+            Reply::queued("/v1/statement", "/created"),
+            Reply::json("GET", "/created", r#"{"id":"q","updateType":"INSERT"}"#),
+        ];
+        let reference = Peer::start(created.into_iter().chain(boundary_values(&[99])).collect());
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut marked = generic_user_expectation();
+        marked.non_trino = Some("a mark does not excuse a changed state".into());
+        let steps = vec![
+            boundary_step(1, "INSERT INTO t VALUES 1", marked),
+            boundary_step(2, "INSERT INTO t VALUES 2", Default::default()),
+            boundary_step(3, "SELECT 7", Default::default()),
+            boundary_cleanup(4),
+        ];
+        let (outcome, evidence, _) = run_boundary_steps_on(
+            (&target, Some(&reference)),
+            &temp,
+            crate::Mode::Diff,
+            false,
+            steps,
+            Some("-- query 3\n-- types\tbigint\nv\n7\n"),
+            (Box::new(BoundaryServer), |_| {}),
+        );
+        // The mark explains the difference, not the two steps left out.
+        assert!(
+            matches!(outcome.status, crate::CaseStatus::Fail),
+            "{}",
+            outcome.log
+        );
+        let blocked = evidence
+            .diagnostics
+            .iter()
+            .find(|entry| entry["kind"] == "blocked_steps")
+            .unwrap();
+        assert_eq!(blocked["steps"], serde_json::json!([2, 3]));
+        let sent = ["INSERT INTO t VALUES 1", "SELECT 99"];
+        assert_eq!(posted_requests(&target.finish()), sent);
+        assert_eq!(posted_requests(&reference.finish()), sent);
     }
 
     #[test]

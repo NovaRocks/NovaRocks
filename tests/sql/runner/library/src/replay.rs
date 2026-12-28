@@ -835,7 +835,7 @@ fn run_reference_steps(
             .finish_step(inputs, evidence, log)
             .is_none_or(|report| report.failed);
     }
-    conclude(&replay, &blocked, evidence, log);
+    failed |= !conclude(&replay, &blocked, evidence, log);
     evidence.finish_execution(failed);
     failed |= !replay.publish(failed, evidence, log);
     for error in replay.close() {
@@ -846,13 +846,15 @@ fn run_reference_steps(
     failed
 }
 
-/// Reports what the case as a whole shows beyond its single steps.
+/// Reports what the case as a whole shows beyond its single steps, and returns
+/// whether every step had its turn. A mark explains a difference, but not the
+/// checks that never ran because of it.
 pub(crate) fn conclude(
     replay: &CaseReplay,
     blocked: &[usize],
     evidence: &mut CaseEvidence,
     log: &mut String,
-) {
+) -> bool {
     let omitted = replay.omitted_defaults();
     if !omitted.is_empty() {
         let names = omitted
@@ -878,6 +880,7 @@ pub(crate) fn conclude(
         }));
     }
     let _ = writeln!(log, "    steps: {}", replay.summary());
+    blocked.is_empty()
 }
 
 fn lock<T: ?Sized>(value: &Mutex<T>) -> MutexGuard<'_, T> {
