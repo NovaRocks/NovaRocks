@@ -18,6 +18,7 @@
 //! Inspect the live state between callbacks, before either output boundary.
 use super::*;
 use crate::aggregate_fold_tests::prepare_arguments;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use crate::aggregate_n_largeint_resources::tests::{Host, clean};
 use arrow_array::{Int64Array, StringArray};
 use arrow_schema::DataType;
@@ -137,7 +138,10 @@ fn reduce_agg_empty_partial_adoption_and_two_nonempty_contributions() {
                 )
                 .unwrap();
         }
-        let emitted = kernel.build_intermediate(partials.iter(), &bodies).unwrap();
+        let emitted = kernel
+            .build_intermediate(partials.iter(), &bodies)
+            .inspect(|out| assert_state(kernel.contract(), out))
+            .unwrap();
         assert!(emitted.is_null(0));
         assert_eq!((num((&emitted, 1)), num((&emitted, 2))), (4, 9));
         let mut target = new_state();
@@ -146,7 +150,10 @@ fn reduce_agg_empty_partial_adoption_and_two_nonempty_contributions() {
                 .apply(&mut target, None, (&emitted, i), &mut work)
                 .unwrap();
         }
-        let output = kernel.build_final([&target].into_iter(), &bodies).unwrap();
+        let output = kernel
+            .build_final([&target].into_iter(), &bodies)
+            .inspect(|out| assert_final(kernel.contract(), out))
+            .unwrap();
         assert_eq!(num((&output, 0)), 13);
         assert_eq!(bodies.updates.load(Ordering::Relaxed), 2);
         assert_eq!(bodies.merges.load(Ordering::Relaxed), 1);
@@ -158,7 +165,10 @@ fn reduce_agg_empty_partial_adoption_and_two_nonempty_contributions() {
         }
         assert_eq!(
             num((
-                &kernel.build_final([&state].into_iter(), &bodies).unwrap(),
+                &kernel
+                    .build_final([&state].into_iter(), &bodies)
+                    .inspect(|out| assert_final(kernel.contract(), out))
+                    .unwrap(),
                 0
             )),
             23
@@ -205,7 +215,10 @@ fn reduce_agg_slice_participation_survives_null_until_update_merge_or_emission()
                 continue;
             }
         }
-        let output = kernel.build_final([&state].into_iter(), &bodies).unwrap();
+        let output = kernel
+            .build_final([&state].into_iter(), &bodies)
+            .inspect(|out| assert_final(kernel.contract(), out))
+            .unwrap();
         assert_eq!(
             output
                 .as_any()
@@ -249,7 +262,9 @@ fn reduce_agg_primitive_null_fails_in_the_actual_callback() {
 
 #[test]
 fn segmented_reduce_calls_only_real_contributions_across_rebuild_and_replay() {
-    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use crate::aggregate_window_adapter::stream::tests::{
+        Segments, controlled_step, frame, start_checked,
+    };
     use novarocks_scalar_types::WindowFrameExclusion::*;
     let PreparedPureKernel::Window(kernel) =
         prepare_arguments("reduce_agg", &arguments(DataType::Int64), false, true)
@@ -261,14 +276,14 @@ fn segmented_reduce_calls_only_real_contributions_across_rebuild_and_replay() {
     let view = Segments::new(&[xs, initial], &[], 2);
     let host = Arc::new(Host::default());
     let bodies = Bodies::default();
-    let mut cursor = kernel
-        .start_stream(
-            WindowInvocationContext::partition(1, 1),
-            WindowClass::Partition,
-            host.clone(),
-            &bodies,
-        )
-        .unwrap();
+    let mut cursor = start_checked(
+        kernel,
+        WindowInvocationContext::partition(1, 1),
+        WindowClass::Partition,
+        host.clone(),
+        &bodies,
+    )
+    .unwrap();
     let mut checked = Vec::new();
     for (i, (lower, end, exclude, expected, calls)) in [
         (0, 1, NoOthers, 1, 1),
@@ -303,7 +318,9 @@ fn segmented_reduce_calls_only_real_contributions_across_rebuild_and_replay() {
 
 #[test]
 fn callback_failure_identifies_the_new_contribution_in_the_second_segment() {
-    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use crate::aggregate_window_adapter::stream::tests::{
+        Segments, controlled_step, frame, start_checked,
+    };
     use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
     let PreparedPureKernel::Window(kernel) =
         prepare_arguments("reduce_agg", &arguments(DataType::Int64), false, true)
@@ -320,14 +337,14 @@ fn callback_failure_identifies_the_new_contribution_in_the_second_segment() {
     );
     let host = Arc::new(Host::default());
     let mut bodies = Bodies::default();
-    let mut cursor = kernel
-        .start_stream(
-            WindowInvocationContext::partition(1, 1),
-            WindowClass::Partition,
-            host.clone(),
-            &bodies,
-        )
-        .unwrap();
+    let mut cursor = start_checked(
+        kernel,
+        WindowInvocationContext::partition(1, 1),
+        WindowClass::Partition,
+        host.clone(),
+        &bodies,
+    )
+    .unwrap();
     controlled_step(cursor.as_mut(), &view, frame(0, 0, 2, NoOthers), &bodies).unwrap();
     bodies.null = true;
     let mut all = |n| n;

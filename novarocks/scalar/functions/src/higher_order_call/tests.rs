@@ -378,6 +378,21 @@ fn carriers() -> [ArrayRef; 2] {
         Arc::new(Int32Array::from(vec![0, 10, 0, 20, 0])),
     ]
 }
+/// Assert the body result an invocation accepted.
+#[track_caller]
+fn checked(output: LambdaBodyOutput<'_>) -> LambdaBodyOutput<'_> {
+    crate::testkit::output_contract::check_output(
+        crate::testkit::output_contract::DeliveredOutput {
+            values: output.values().values(),
+            errors: output.values().errors(),
+            original_rows: None,
+        },
+        output.contract().result_type(),
+        FunctionIntrinsicRowError::MayRaise,
+    )
+    .unwrap();
+    output
+}
 fn operational() -> KernelFailure {
     KernelFailure::Operational(crate::KernelDiagnostic::new("fixture outer failure"))
 }
@@ -418,7 +433,7 @@ fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_para
     let input = LambdaBodyInput::try_new(&body, row_map, selection, &parameters, &runtime).unwrap();
     let mut evaluator = Evaluator::new(body.clone());
     let mut invocation = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
-    let output = invocation.run(&runtime).unwrap();
+    let output = checked(invocation.run(&runtime).unwrap());
     assert_eq!(output.values().selection(), selection);
     assert_eq!(output.values().errors()[0].selected_ordinal(), 0);
     assert_eq!(
@@ -507,10 +522,12 @@ fn never_failing_body_error_and_successful_nonnull_null_are_internal_but_error_n
     let body = checked_body(owner.call(), true);
     let input = body_input(&body, selection, &parents, &parameters);
     let mut evaluator = Evaluator::new(body.clone());
-    let output = LambdaBodyInvocation::try_bind(&mut evaluator, input)
-        .unwrap()
-        .run(&runtime)
-        .unwrap();
+    let output = checked(
+        LambdaBodyInvocation::try_bind(&mut evaluator, input)
+            .unwrap()
+            .run(&runtime)
+            .unwrap(),
+    );
     assert!(output.values().values().is_null(0));
     assert_eq!(output.values().errors().len(), 1);
 }
@@ -542,10 +559,12 @@ fn successful_nullable_null_mints_no_parent_error_and_truth_only_has_exact_boole
     let input = body_input(&body, selection, &parents, &parameters);
     let mut evaluator = Evaluator::new(body.clone());
     evaluator.mode = Mode::SuccessNull;
-    let output = LambdaBodyInvocation::try_bind(&mut evaluator, input)
-        .unwrap()
-        .run(&runtime)
-        .unwrap();
+    let output = checked(
+        LambdaBodyInvocation::try_bind(&mut evaluator, input)
+            .unwrap()
+            .run(&runtime)
+            .unwrap(),
+    );
     assert!(output.values().values().is_null(0));
     assert!(output.values().errors().is_empty());
     assert!(output.required_parent_error(0).unwrap().is_none());
@@ -555,10 +574,12 @@ fn successful_nullable_null_mints_no_parent_error_and_truth_only_has_exact_boole
     assert_eq!(body.result_type().data_type().clone(), DataType::Boolean);
     let input = body_input(&body, selection, &parents, &parameters);
     let mut evaluator = Evaluator::new(body.clone());
-    let output = LambdaBodyInvocation::try_bind(&mut evaluator, input)
-        .unwrap()
-        .run(&runtime)
-        .unwrap();
+    let output = checked(
+        LambdaBodyInvocation::try_bind(&mut evaluator, input)
+            .unwrap()
+            .run(&runtime)
+            .unwrap(),
+    );
     assert!(
         output
             .values()
@@ -957,7 +978,7 @@ fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_withou
     .unwrap();
     let mut evaluator = Evaluator::new(body.clone());
     let mut frame = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
-    let result = frame.run(&RuntimeControl::default()).unwrap();
+    let result = checked(frame.run(&RuntimeControl::default()).unwrap());
     let values = result
         .values()
         .values()
@@ -990,7 +1011,7 @@ fn required_error_bridge_maps_nonzero_compact_element_and_parent_ordinals() {
     let input = LambdaBodyInput::try_new(&body, map, selection, &parameters, &runtime).unwrap();
     let mut evaluator = Evaluator::new(body.clone());
     let mut frame = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
-    let output = frame.run(&runtime).unwrap();
+    let output = checked(frame.run(&runtime).unwrap());
     assert_eq!(output.values().errors()[0].selected_ordinal(), 1);
     let required = output.required_parent_error(0).unwrap().unwrap();
     assert!(Arc::ptr_eq(required.contract(), &body));
@@ -1029,7 +1050,7 @@ fn expanded_error_rebound_to_outer<'outer>(
     let input = LambdaBodyInput::try_new(body, map, selection, &parameters, &runtime).unwrap();
     let mut evaluator = Evaluator::new(body.clone());
     let mut frame = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
-    let output = frame.run(&runtime).unwrap();
+    let output = checked(frame.run(&runtime).unwrap());
     assert_eq!(output.values().errors()[0].selected_ordinal(), 1);
     let required = output.required_parent_error(0).unwrap().unwrap();
     required.into_outer_selection(target_outer, control)

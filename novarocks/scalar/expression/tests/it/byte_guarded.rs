@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::root_output::{assert_root, root_type};
 use arrow::{array::Array, datatypes::DataType};
 use novarocks_expression::{
     EvaluationInput, ExprEvaluationFailure,
@@ -72,6 +73,7 @@ fn four_byte_carriers_nested_if_case_coalesce_keep_sparse_sliced_values_and_succ
                 &mut PassThroughCallHost,
             )
             .unwrap();
+        assert_root(&root_type(&program.unit, program.root), &output);
         let expected = match ty {
             DataType::Utf8 | DataType::LargeUtf8 => DataType::Utf8View,
             DataType::Binary | DataType::LargeBinary => DataType::BinaryView,
@@ -108,6 +110,7 @@ fn four_byte_carriers_nested_if_case_coalesce_keep_sparse_sliced_values_and_succ
                 &mut PassThroughCallHost,
             )
             .unwrap();
+        assert_root(&root_type(&program.unit, program.root), &output);
         assert_eq!(
             bytes_of(&output),
             vec![None, Some(b"last".to_vec()), Some(b"next".to_vec())]
@@ -145,6 +148,7 @@ fn four_byte_carriers_required_round_when_error_is_null_placeholder_without_bran
                 &mut PassThroughCallHost,
             )
             .unwrap();
+        assert_root(&root_type(&program.unit, program.root), &output);
         assert_eq!(output.values().data_type(), &ty);
         assert_eq!(
             bytes_of(&output),
@@ -178,6 +182,7 @@ fn four_byte_carriers_required_round_when_error_is_null_placeholder_without_bran
                 &mut PassThroughCallHost,
             )
             .unwrap();
+        assert_root(&root_type(&program.unit, program.root), &output);
         assert_eq!(bytes_of(&output), vec![Some(b"clean".to_vec())]);
         assert!(output.errors().is_empty());
     }
@@ -213,6 +218,7 @@ fn every_actual_byte_guarded_callback_preserves_seven_causes_and_refuses_replay(
             &mut PassThroughCallHost,
         )
         .unwrap();
+    assert_root(&root_type(&program.unit, program.root), &output);
     assert_eq!(output.errors().len(), 106);
     assert_eq!(
         bytes_of(&output),

@@ -41,6 +41,7 @@ use novarocks_functions::ScopedExpressionEffects;
 use novarocks_functions::Selection;
 use novarocks_functions::testkit::CallBinding;
 use novarocks_functions::testkit::CallCase;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::testkit::scalar::ArgumentKind;
 use novarocks_functions::testkit::scalar::Coverage;
 use novarocks_functions::testkit::scalar::ExpectedRow;
@@ -162,7 +163,7 @@ fn invoke_bound(
     )
     .unwrap();
     let (_, values, errors) = instance
-        .evaluate(selection, evaluated, &Control)?
+        .evaluate_checked(selection, evaluated, &Control)?
         .into_parts();
     Ok(Output { values, errors })
 }

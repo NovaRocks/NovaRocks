@@ -17,6 +17,7 @@
 
 //! Actual COUNT DISTINCT host/control failures at observed ledger positions.
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use arrow_array::{StringArray, StructArray};
 use arrow_schema::{Field, Fields};
 use novarocks_scalar_types::{
@@ -352,6 +353,7 @@ fn count_distinct_json_uses_selected_keys_and_merges_exact_state() {
     assert_eq!(right.values.len(), 2);
     let wire = partial
         .build_intermediate([&left, &right].into_iter(), &control)
+        .inspect(|out| assert_state(partial.contract(), out))
         .unwrap();
     let mut merged = new_state(&final_kernel, host.clone());
     merge(&final_kernel, &mut merged, &wire.slice(0, 1), &control).unwrap();
@@ -703,6 +705,7 @@ fn count_actual_serializer_temporary_allocations_and_typed_refusal_preserve_only
     let stable = probe.snapshot();
     let output = kernel
         .build_intermediate(std::iter::once(&state), &Control::default())
+        .inspect(|out| assert_state(kernel.contract(), out))
         .unwrap();
     let after = probe.snapshot();
     let allocations = after.attempts - stable.attempts;
@@ -755,10 +758,12 @@ fn count_every_actual_update_merge_serialize_and_final_checkpoint_preserves_seve
     let serialize_trace = Control::default();
     let encoded = partial
         .build_intermediate(std::iter::once(&state), &serialize_trace)
+        .inspect(|out| assert_state(partial.contract(), out))
         .unwrap();
     let final_trace = Control::default();
     partial
         .build_final(std::iter::once(&state), &final_trace)
+        .inspect(|out| assert_final(partial.contract(), out))
         .unwrap();
     drop(state);
     released(&host);
@@ -883,11 +888,13 @@ fn count_variant_distinct_partial_merge_counts_sql_and_embedded_nulls_separately
     for state in [&left, &right] {
         let intermediate = partial
             .build_intermediate(std::iter::once(state), &control)
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         merge(&final_kernel, &mut result, &intermediate, &control).unwrap();
     }
     let array = final_kernel
         .build_final(std::iter::once(&result), &control)
+        .inspect(|out| assert_final(final_kernel.contract(), out))
         .unwrap();
     assert_eq!(
         array
@@ -996,6 +1003,7 @@ fn count_variant_distinct_keeps_nested_sql_null_and_variant_null_separate() {
     }
     let actual = kernel
         .build_final(std::iter::once(&state), &control)
+        .inspect(|out| assert_final(kernel.contract(), out))
         .unwrap();
     assert_eq!(
         actual

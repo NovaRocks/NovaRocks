@@ -19,6 +19,7 @@
 
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
 use arrow_array::ArrayRef;
+use novarocks_functions::testkit::output_contract::{Stage, assert_aggregate, assert_values};
 use novarocks_functions::*;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
@@ -127,6 +128,28 @@ pub(crate) fn prepare_ordered(
     prepared.into_prepared()
 }
 
+/// White-box kernels can build either stage in any phase, so the caller names
+/// the stage it built.
+#[track_caller]
+pub(crate) fn assert_state(contract: &AggregateCallContract, output: &ArrayRef) {
+    assert_values(
+        Stage::AggregateIntermediate,
+        contract.call().function_id(),
+        output,
+        contract.intermediate_type(),
+    );
+}
+
+#[track_caller]
+pub(crate) fn assert_final(contract: &AggregateCallContract, output: &ArrayRef) {
+    assert_values(
+        Stage::AggregateFinal,
+        contract.call().function_id(),
+        output,
+        contract.final_type(),
+    );
+}
+
 pub(crate) fn run_columns(kernel: &PreparedAggregateHandle, columns: &[ArrayRef]) -> ArrayRef {
     let layout = kernel.state_layout();
     let mut storage = vec![MaybeUninit::<u8>::uninit(); layout.size() + layout.align()];
@@ -181,7 +204,10 @@ pub(crate) fn run_columns(kernel: &PreparedAggregateHandle, columns: &[ArrayRef]
         .map(|(_, layout)| layout.size())
         .sum::<usize>();
     assert_eq!(states[0].retained_heap_bytes(), allocated);
-    let result = kernel.emit(&states, &[0], 1, &control).unwrap();
+    let result = kernel
+        .emit(&states, &[0], 1, &control)
+        .inspect(|out| assert_aggregate(kernel.contract(), out))
+        .unwrap();
     drop(states);
     clean(&host);
     result

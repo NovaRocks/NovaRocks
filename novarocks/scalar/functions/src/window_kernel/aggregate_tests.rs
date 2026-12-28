@@ -469,6 +469,7 @@ impl PreparedWindowKernel for Adapter {
                 invocation.update_next(&mut state, control)?;
             }
             let result = emit_aggregate(self.aggregate.as_ref(), [&state].into_iter(), 1, control)?;
+            crate::testkit::output_contract::assert_aggregate(self.aggregate.contract(), &result);
             results.push(
                 result
                     .as_any()
@@ -564,7 +565,10 @@ fn exact_aggregate_owner_prepares_once_and_sparse_output_keeps_single_order_dist
         assert_eq!(count(&owner.counts.update), 6);
         let selected = [0, 2];
         let selection = Selection::try_sparse(3, &selected).unwrap();
-        let output = partition.evaluate(selection, 2, &Runtime).unwrap();
+        let output = partition
+            .evaluate(selection, 2, &Runtime)
+            .inspect(|out| crate::testkit::output_contract::assert_window(prepared.contract(), out))
+            .unwrap();
         assert_eq!(output.selection(), selection);
         assert_eq!(
             output

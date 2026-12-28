@@ -20,6 +20,7 @@ use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, StringViewArray};
 use novarocks_failure_types::FailureProjection;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::testkit::CountingAllocator;
+use novarocks_functions::testkit::output_contract::{Stage, assert_values, assert_window};
 use novarocks_functions::*;
 use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
 use std::sync::Arc;
@@ -55,7 +56,10 @@ fn repeated_wide_dynamic_lag_checks_only_the_selected_page() {
         .clone()
         .begin_partition(geometry(&prepared, &arguments, &peers, &frames), &control)
         .unwrap();
-    let output = part.evaluate(Selection::all(ROWS), ROWS, &control).unwrap();
+    let output = part
+        .evaluate(Selection::all(ROWS), ROWS, &control)
+        .inspect(|out| assert_window(prepared.contract(), out))
+        .unwrap();
     let strings = utf8_values(output.values());
     assert_eq!(strings.len(), ROWS);
     assert!(strings.iter().all(|s| s == Some("first")));
@@ -77,6 +81,7 @@ fn check_last_segment(source: ArrayRef, text: &str) {
     assert_eq!(prepared.access(), WindowAccess::Lead(distance as u64));
     let control = testkit::EvaluationRecorder::new(false, None);
     let mut cursor = prepared
+        .clone()
         .start_stream(
             WindowInvocationContext::partition(0, 0),
             WindowClass::Row {
@@ -103,6 +108,12 @@ fn check_last_segment(source: ArrayRef, text: &str) {
     };
     assert_eq!(position, ROWS - 1);
     let (source, address) = input.value(VALUE, position).unwrap();
+    assert_values(
+        Stage::Window,
+        prepared.contract().call().function_id(),
+        &source.slice(address, 1),
+        prepared.contract().result_type(),
+    );
     let value = match source.as_any().downcast_ref::<StringViewArray>() {
         Some(views) => views.value(address),
         None => utf8_values(source).value(address),

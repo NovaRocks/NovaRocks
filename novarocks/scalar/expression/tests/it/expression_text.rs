@@ -38,7 +38,10 @@ use novarocks_expression::{
     typing::{TypingError, temporal_function_value_type},
 };
 use novarocks_expression_types::{ExprKind, ValueId};
-use novarocks_functions::{DataFailureReason, largeint};
+use novarocks_functions::{
+    DataFailureReason, FunctionIntrinsicRowError, largeint,
+    testkit::output_contract::{DeliveredOutput, check_output},
+};
 use novarocks_scalar_types::{
     AssignmentCommonTypeError, DecimalOverflowPolicy, FunctionValueType, SemanticParameterId,
     SemanticParameterValue, SemanticParameters, TemporalPrecision, TemporalType, ValueLogicalType,
@@ -95,8 +98,75 @@ pub(super) fn compile<'a>(
 }
 
 pub(super) fn evaluate(expr: &TypedText<'_>, batch: &RecordBatch) -> CheckedRows {
-    expr.check_rows(batch, &HarnessControl, &HarnessControl)
-        .unwrap()
+    let checked = expr
+        .check_rows(batch, &HarnessControl, &HarnessControl)
+        .unwrap();
+    let output = DeliveredOutput {
+        values: &checked.batch.values,
+        errors: &checked.batch.errors,
+        original_rows: None,
+    };
+    if let Err(violation) = check_output(
+        output,
+        &checked.batch.result_type,
+        FunctionIntrinsicRowError::MayRaise,
+    ) {
+        panic!("{violation}");
+    }
+    checked
+}
+
+#[test]
+fn required_arguments_give_demand_driven_calls_required_results() {
+    let functions = installed(&[&Text, &Value]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let columns = [
+        column("b", 1, DataType::Boolean, false),
+        column("x", 2, DataType::Int64, false),
+        column("y", 3, DataType::Int64, false),
+        column("s", 4, DataType::Utf8, false),
+        column("p", 5, DataType::Utf8, false),
+    ];
+    let texts = |values: [&str; 3]| Arc::new(StringArray::from(values.to_vec())) as ArrayRef;
+    // The second row matches nowhere and the third one matches the empty text.
+    let arrays: [ArrayRef; 5] = [
+        Arc::new(BooleanArray::from(vec![true, false, true])),
+        Arc::new(Int64Array::from(vec![1, 2, 3])),
+        Arc::new(Int64Array::from(vec![4, 5, 6])),
+        texts(["a1b22", "none", ""]),
+        texts(["[0-9]+", "[0-9]+", "z*"]),
+    ];
+    for (function, text) in [
+        ("coalesce", "coalesce(x, y)"),
+        ("if", "if(b, x, y)"),
+        ("ifnull", "ifnull(x, y)"),
+        ("regexp_count", "regexp_count(s, p)"),
+        ("regexp_extract_all", "regexp_extract_all(s, p)"),
+        (
+            "regexp_extract_all",
+            "regexp_extract_all(s, '([a-z])([0-9]+)', 2)",
+        ),
+        ("regexp_like", "regexp_like(s, p)"),
+        ("regexp_position", "regexp_position(s, p)"),
+        ("regexp_replace", "regexp_replace(s, p)"),
+        ("regexp_replace", "regexp_replace(s, p, '-')"),
+        ("regexp_split", "regexp_split(s, p)"),
+    ] {
+        let typed = compile(text, &columns, &context);
+        assert!(
+            matches!(
+                &typed.unit().definitions().last().unwrap().kind,
+                ExprKind::FunctionCall { function: call, .. }
+                    if call.function_id.as_str() == format!("builtin.scalar/{function}/v1")
+            ),
+            "{text}"
+        );
+        let result = evaluate(&typed, &batch(&columns, arrays.to_vec())).batch;
+        assert!(!result.result_type.nullable(), "{text}");
+        assert!(result.errors.is_empty(), "{text}");
+        assert_eq!(result.values.len(), 3, "{text}");
+    }
 }
 
 #[test]

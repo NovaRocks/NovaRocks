@@ -17,6 +17,7 @@
 
 //! Actual host-owned ARRAY graphs, constructor refusal and failed-state latch.
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 
 use arrow_array::{LargeBinaryArray, StringArray};
 
@@ -365,6 +366,7 @@ fn array_agg_distinct_json_preserves_actual_candidates_through_merge() {
     push(&partial, &mut right_state, &right);
     let wire = partial
         .build_intermediate([&left_state, &right_state].into_iter(), &control)
+        .inspect(|out| assert_state(partial.contract(), out))
         .unwrap();
     let input = wire.as_any().downcast_ref::<ListArray>().unwrap();
     assert_eq!(input.value_length(0), 3);
@@ -375,6 +377,7 @@ fn array_agg_distinct_json_preserves_actual_candidates_through_merge() {
     for (kernel, state) in [(&single, &direct), (&final_kernel, &merged)] {
         let output = kernel
             .build_final(std::iter::once(state), &control)
+            .inspect(|out| assert_final(kernel.contract(), out))
             .unwrap();
         let output = output.as_any().downcast_ref::<ListArray>().unwrap();
         let values = output
@@ -451,18 +454,21 @@ fn array_actual_owner_all_four_phases_keep_original_nested_state_codec() {
         );
         let expected = single
             .build_final(std::iter::once(&original), &Control::default())
+            .inspect(|out| assert_final(single.contract(), out))
             .unwrap();
         let expected = expected.as_any().downcast_ref::<ListArray>().unwrap();
         assert_eq!(expected.values().to_data(), values.to_data());
         let partial = kernel(AggregateKernelPhase::Partial);
         let wire = partial
             .build_intermediate(std::iter::once(&original), &Control::default())
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         let middle = kernel(AggregateKernelPhase::Intermediate);
         let mut state = new_state(&middle, host.clone());
         merge(&middle, &mut state, &wire, &Control::default()).unwrap();
         let again = middle
             .build_intermediate(std::iter::once(&state), &Control::default())
+            .inspect(|out| assert_state(middle.contract(), out))
             .unwrap();
         assert_eq!(wire.to_data(), again.to_data());
         let last = kernel(AggregateKernelPhase::Final);
@@ -470,6 +476,7 @@ fn array_actual_owner_all_four_phases_keep_original_nested_state_codec() {
         merge(&last, &mut final_state, &again, &Control::default()).unwrap();
         let actual = last
             .build_final(std::iter::once(&final_state), &Control::default())
+            .inspect(|out| assert_final(last.contract(), out))
             .unwrap();
         assert_eq!(expected.to_data(), actual.to_data());
         drop((original, state, final_state));
@@ -520,6 +527,7 @@ fn array_every_real_nested_merge_allocation_refusal_keeps_typed_cause_and_rolls_
         update(&partial, &mut source, &nested(), &Control::default()).unwrap();
         let wire = partial
             .build_intermediate(std::iter::once(&source), &Control::default())
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         drop(source);
         assert_released(&source_host);
@@ -624,6 +632,7 @@ fn array_every_merge_and_output_checkpoint_preserves_original_typed_cause() {
         update(&partial, &mut source, &nested(), &Control::default()).unwrap();
         let wire = partial
             .build_intermediate(std::iter::once(&source), &Control::default())
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         let last = kernel(name, AggregateKernelPhase::Final);
         let probe = Arc::new(Host::default());
@@ -653,10 +662,12 @@ fn array_every_merge_and_output_checkpoint_preserves_original_typed_cause() {
             if intermediate {
                 partial
                     .build_intermediate(std::iter::once(&source), &trace)
+                    .inspect(|out| assert_state(partial.contract(), out))
                     .unwrap();
             } else {
                 partial
                     .build_final(std::iter::once(&source), &trace)
+                    .inspect(|out| assert_final(partial.contract(), out))
                     .unwrap();
             }
             let checkpoints = trace.trace.lock().unwrap().len();

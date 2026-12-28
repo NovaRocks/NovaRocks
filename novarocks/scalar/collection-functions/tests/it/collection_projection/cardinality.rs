@@ -115,7 +115,7 @@ fn non_nullable_containers_count_null_children_under_both_overflow_policies() {
             for kernel in kernels(&pair) {
                 let evaluation = EvaluationRecorder::new(false, None);
                 let output = instance(kernel)
-                    .evaluate(Selection::all(4), &columns, &evaluation)
+                    .evaluate_checked(Selection::all(4), &columns, &evaluation)
                     .unwrap();
                 assert!(evaluation.snapshot().violation.is_none());
                 assert!(output.errors().is_empty());

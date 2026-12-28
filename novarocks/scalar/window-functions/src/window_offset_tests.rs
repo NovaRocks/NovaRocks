@@ -24,6 +24,7 @@ use arrow_schema::{DataType, Field};
 use novarocks_failure_types::FailureProjection;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
@@ -363,6 +364,7 @@ fn installed_lead_lag_default_one_preserve_hand_oracles_policies_and_split_selec
                     ints(
                         &part
                             .evaluate(Selection::all(6), 6, &Control::default())
+                            .inspect(|out| assert_window(prepared.contract(), out))
                             .unwrap()
                     ),
                     hand(name, ignore)
@@ -372,7 +374,12 @@ fn installed_lead_lag_default_one_preserve_hand_oracles_policies_and_split_selec
                 let expected = selected_rows.map(|row| hand(name, ignore)[row]);
                 for _ in 0..2 {
                     assert_eq!(
-                        ints(&part.evaluate(selection, 3, &Control::default()).unwrap()),
+                        ints(
+                            &part
+                                .evaluate(selection, 3, &Control::default())
+                                .inspect(|out| assert_window(prepared.contract(), out))
+                                .unwrap()
+                        ),
                         expected
                     );
                 }
@@ -382,6 +389,7 @@ fn installed_lead_lag_default_one_preserve_hand_oracles_policies_and_split_selec
                         0,
                         &Control::default()
                     )
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap()
                     .values()
                     .is_empty()
@@ -398,6 +406,7 @@ fn installed_lead_lag_default_one_preserve_hand_oracles_policies_and_split_selec
                 assert!(
                     empty_part
                         .evaluate(Selection::all(0), 0, &Control::default())
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap()
                         .values()
                         .is_empty()
@@ -472,6 +481,7 @@ fn exact_offset_zero_two_max_and_nullable_non_null_cv_preserve_selected_ordinal(
                     ints(
                         &part
                             .evaluate(Selection::all(6), 6, &Control::default())
+                            .inspect(|out| assert_window(prepared.contract(), out))
                             .unwrap()
                     ),
                     expected
@@ -539,6 +549,7 @@ fn sliced_scalar_nonzero_cv_and_dense_compact_sources_keep_original_addresses() 
                             2,
                             &Control::default()
                         )
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap()
                 ),
                 if name == "lead" { lead } else { lag }
@@ -575,6 +586,7 @@ fn offset_ignore_nulls_follows_selected_values_after_explicit_plain_ingress() {
         .unwrap();
         let out = part
             .evaluate(Selection::all(4), 4, &Control::default())
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap();
         let array = out
             .values()
@@ -688,6 +700,7 @@ fn exact_nested_source_fresh_and_frozen_keep_same_installed_attachment_and_metad
         .unwrap();
         let output = part
             .evaluate(Selection::all(3), 3, &Control::default())
+            .inspect(|out| assert_window(frozen.contract(), out))
             .unwrap();
         let output = output
             .values()
@@ -782,6 +795,7 @@ fn dynamic_offsets_and_typed_parameter_refusals_follow_partition_addresses() {
             ints(
                 &partition
                     .evaluate(Selection::all(3), 3, &Control::default())
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap()
             ),
             expected
@@ -981,13 +995,19 @@ fn actual_window_wrapper_and_ordinary_leaf_tail_keep_seven_causes_and_failed_lat
                 match stage {
                     1 => {
                         assert_eq!(
-                            ints(&part.evaluate(selection, 3, &baseline).unwrap()),
+                            ints(
+                                &part
+                                    .evaluate(selection, 3, &baseline)
+                                    .inspect(|out| assert_window(prepared.contract(), out))
+                                    .unwrap()
+                            ),
                             rows.map(|row| hand(name, true)[row])
                         );
                     }
                     2 => {
                         assert!(
                             part.evaluate(Selection::try_sparse(6, &[]).unwrap(), 0, &baseline)
+                                .inspect(|out| assert_window(prepared.contract(), out))
                                 .unwrap()
                                 .values()
                                 .is_empty()
@@ -1077,7 +1097,10 @@ fn wide_required_null_scan_and_selected_take_cross_real_quantum_with_sampled_cau
                 let mut part =
                     WindowEvaluationPartition::begin(prepared.clone(), input, &Control::default())
                         .unwrap();
-                let output = part.evaluate(Selection::all(320), 320, &baseline).unwrap();
+                let output = part
+                    .evaluate(Selection::all(320), 320, &baseline)
+                    .inspect(|out| assert_window(prepared.contract(), out))
+                    .unwrap();
                 let expected: Vec<_> = (0..320)
                     .map(|row| {
                         if name == "lead" {
@@ -1323,6 +1346,7 @@ fn installed_lead_lag_text_defaults_keep_bounds_nulls_and_existing_null_targets(
             };
             let out = part
                 .evaluate(Selection::all(4), 4, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert!(out.errors().is_empty());
             assert_eq!(
@@ -1341,6 +1365,7 @@ fn installed_lead_lag_text_defaults_keep_bounds_nulls_and_existing_null_targets(
                     2,
                     &Control::default(),
                 )
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert!(out.errors().is_empty());
             assert_eq!(
@@ -1402,6 +1427,7 @@ fn three_arguments_select_current_default_and_never_replace_existing_null_target
                 };
                 let all = part
                     .evaluate(Selection::all(4), 4, &Control::default())
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap();
                 assert_eq!(
                     all.values()
@@ -1418,6 +1444,7 @@ fn three_arguments_select_current_default_and_never_replace_existing_null_target
                         2,
                         &Control::default(),
                     )
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap();
                 assert_eq!(
                     sparse
@@ -1436,6 +1463,7 @@ fn three_arguments_select_current_default_and_never_replace_existing_null_target
                         0,
                         &Control::default()
                     )
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap()
                     .values()
                     .is_empty()
@@ -1479,6 +1507,7 @@ fn three_arguments_select_current_default_and_never_replace_existing_null_target
     .unwrap();
     let output = part
         .evaluate(Selection::all(4), 4, &Control::default())
+        .inspect(|out| assert_window(prepared.contract(), out))
         .unwrap();
     assert_eq!(
         output
@@ -1546,7 +1575,9 @@ fn default_complete_setup_and_selected_copy_preserve_every_original_control_pref
                     2 => Selection::try_sparse(3, &rows).unwrap(),
                     _ => Selection::try_sparse(3, &[]).unwrap(),
                 };
-                part.evaluate(selection, 3, &baseline).unwrap();
+                part.evaluate(selection, 3, &baseline)
+                    .inspect(|out| assert_window(prepared.contract(), out))
+                    .unwrap();
             }
             let trace = baseline.trace.lock().unwrap().clone();
             for at in 0..trace.len() {
@@ -1631,6 +1662,7 @@ fn complete_default_logical_addresses_and_required_child_errors_remain_original(
         .unwrap();
         let output = part
             .evaluate(Selection::all(4), 4, &Control::default())
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap();
         assert_eq!(
             output
@@ -1666,6 +1698,7 @@ fn complete_default_logical_addresses_and_required_child_errors_remain_original(
     .unwrap();
     let output = part
         .evaluate(Selection::all(4), 4, &Control::default())
+        .inspect(|out| assert_window(prepared.contract(), out))
         .unwrap();
     assert_eq!(
         output
@@ -1746,7 +1779,10 @@ fn three_argument_wide_required_setup_and_output_sample_real_quantum_without_typ
             let mut part =
                 WindowEvaluationPartition::begin(prepared.clone(), input, &Control::default())
                     .unwrap();
-            let output = part.evaluate(Selection::all(320), 320, &baseline).unwrap();
+            let output = part
+                .evaluate(Selection::all(320), 320, &baseline)
+                .inspect(|out| assert_window(prepared.contract(), out))
+                .unwrap();
             let strings = output
                 .values()
                 .as_any()
@@ -1764,6 +1800,7 @@ fn three_argument_wide_required_setup_and_output_sample_real_quantum_without_typ
                     3,
                     &Control::default(),
                 )
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert_eq!(
                 output
@@ -1849,6 +1886,7 @@ fn installed_numeric_defaults_keep_safe_nulls_float_bits_and_original_window_lat
                         .unwrap();
                 let out = partition
                     .evaluate(selection, 3, &Control::default())
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap();
                 if source.data_type() == &DataType::Int64 {
                     let array = out.values().as_any().downcast_ref::<Int64Array>().unwrap();
@@ -1895,7 +1933,9 @@ fn installed_numeric_defaults_keep_safe_nulls_float_bits_and_original_window_lat
                             &Control::default(),
                         )
                         .unwrap();
-                        part.evaluate(selection, 3, &baseline).unwrap();
+                        part.evaluate(selection, 3, &baseline)
+                            .inspect(|out| assert_window(prepared.contract(), out))
+                            .unwrap();
                     }
                     let trace = baseline.trace.lock().unwrap().clone();
                     for at in 0..trace.len() {
@@ -2020,6 +2060,7 @@ fn installed_three_argument_lag_lead_copy_array_and_decimal_domains() {
             };
             let all = partition
                 .evaluate(Selection::all(3), 3, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert_eq!(
                 all.values().as_any().downcast_ref::<ListArray>().unwrap(),
@@ -2031,6 +2072,7 @@ fn installed_three_argument_lag_lead_copy_array_and_decimal_domains() {
                     1,
                     &Control::default(),
                 )
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert_eq!(
                 one.values().as_any().downcast_ref::<ListArray>().unwrap(),
@@ -2073,6 +2115,7 @@ fn installed_three_argument_lag_lead_copy_array_and_decimal_domains() {
     .unwrap();
     let output = partition
         .evaluate(Selection::all(3), 3, &Control::default())
+        .inspect(|out| assert_window(prepared.contract(), out))
         .unwrap();
     let selected = output
         .values()
@@ -2270,6 +2313,7 @@ fn installed_lead_lag_select_json_defaults_and_preserve_sql_null() {
             };
             let all = partition
                 .evaluate(Selection::all(4), 4, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert!(all.errors().is_empty());
             assert_eq!(
@@ -2285,6 +2329,7 @@ fn installed_lead_lag_select_json_defaults_and_preserve_sql_null() {
                     2,
                     &Control::default(),
                 )
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert_eq!(
                 selected

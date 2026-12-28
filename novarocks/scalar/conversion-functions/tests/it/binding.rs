@@ -381,7 +381,7 @@ fn null_lift_retains_the_whole_target_only_for_empty_active_rows() {
         for mut execution in instances(&prepare(NullLift, &source, &target, ReportError)) {
             let control = EvaluationRecorder::new(false, None);
             let result = execution
-                .evaluate(Selection::try_sparse(2, &[]).unwrap(), &args, &control)
+                .evaluate_checked(Selection::try_sparse(2, &[]).unwrap(), &args, &control)
                 .unwrap();
             assert_eq!(result.values().data_type(), target.data_type());
             assert!(result.values().is_empty());
@@ -601,7 +601,9 @@ fn jsonpath_only_converts_valid_text_and_preserves_selected_errors() {
     for mut kernel in instances(&pair) {
         let args = [EvaluatedArgument::Column(&input)];
         let control = EvaluationRecorder::new(false, None);
-        let result = kernel.evaluate(Selection::all(5), &args, &control).unwrap();
+        let result = kernel
+            .evaluate_checked(Selection::all(5), &args, &control)
+            .unwrap();
         assert_eq!(result.errors().len(), 1);
         assert_eq!(result.values().to_data(), expected.to_data());
     }

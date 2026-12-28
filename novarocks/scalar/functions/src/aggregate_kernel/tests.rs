@@ -702,6 +702,7 @@ fn four_phases_emit_actual_intermediate_or_final_values_with_sparse_repeated_gro
         assert_eq!(state.sum, 60);
         assert_eq!(state.last_row, Some(3));
         let output = emit_aggregate(kernel.as_ref(), [&state].into_iter(), 1, &runtime).unwrap();
+        crate::testkit::output_contract::assert_aggregate(&kernel.contract, &output);
         if phase.produces_final_result() {
             assert_eq!(
                 output

@@ -25,6 +25,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     CanonicalConstantView, ConstantPool, ConstantValidation, DataFailureReason, EvaluatedArgument,
     FunctionArgumentType, FunctionBindingError, FunctionIntrinsicRowError, FunctionValueType,
@@ -308,7 +309,7 @@ fn strict_required_subscript_uses_a_nonzero_constant_and_drops_the_input() {
         ] {
             let args = [EvaluatedArgument::Column(&array), probe];
             let out = instance
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(2),
                     &args,
                     &EvaluationRecorder::new(false, None),
@@ -506,7 +507,7 @@ fn null_values_preserve_unknown_and_compact_probe_mapping() {
             ];
             if nullable {
                 let out = instance
-                    .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                    .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
                     .unwrap();
                 assert_eq!(out.values().logical_null_count(), 4);
                 assert!(out.values().to_data().nulls().is_none());
@@ -622,7 +623,7 @@ fn only_json_key_comparison_disables_broadcast() {
                 EvaluatedArgument::Column(probe),
             ];
             let out = instance
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(2),
                     &args,
                     &EvaluationRecorder::new(false, None),

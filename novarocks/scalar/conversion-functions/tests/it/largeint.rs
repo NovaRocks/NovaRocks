@@ -61,7 +61,7 @@ fn compose(
     )
     .unwrap();
     let arguments = [argument];
-    let narrowed = narrowing.evaluate(selection, &arguments, control)?;
+    let narrowed = narrowing.evaluate_checked(selection, &arguments, control)?;
     assert!(narrowed.errors().is_empty());
     let mut result = Vec::new();
     for (ordinal, row) in selection.iter().enumerate() {
@@ -276,7 +276,7 @@ fn evaluate_to_largeint(
     let mut execution = instance(&pair);
     let args = [EvaluatedArgument::Column(values)];
     let result = execution
-        .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+        .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
         .unwrap();
     let output = result
         .values()
@@ -578,7 +578,7 @@ fn largeint_decimal128_enforces_all_precision_and_frozen_overflow_policy_at_sele
     ] {
         let mut instance = instance(&prepare(LargeIntDecimal, &large_type(), &target, policy));
         let output = instance
-            .evaluate(selection, &arguments, &EvaluationRecorder::new(false, None))
+            .evaluate_checked(selection, &arguments, &EvaluationRecorder::new(false, None))
             .unwrap();
         let expected: ArrayRef = Arc::new(
             Decimal128Array::from(vec![
@@ -802,7 +802,7 @@ fn utf8_largeint_original_parse_grammar_and_full_i128_range_are_successful_null_
         let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
         let arguments = [EvaluatedArgument::Column(&input)];
         let result = instance
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(input.len()),
                 &arguments,
                 &EvaluationRecorder::new(false, None),

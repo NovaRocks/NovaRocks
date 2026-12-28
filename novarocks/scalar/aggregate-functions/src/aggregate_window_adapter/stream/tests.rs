@@ -19,6 +19,7 @@
 //! traversal can suspend after a single visit.
 
 use arrow_array::ArrayRef;
+use novarocks_functions::testkit::output_contract::{Stage, assert_values};
 use novarocks_functions::*;
 use novarocks_scalar_types::WindowFrameExclusion;
 
@@ -106,6 +107,72 @@ pub(crate) fn frame(
     }
 }
 
+/// The cursor of a prepared call. Every completed row it delivers is checked
+/// against the declaration. A source position is no array yet and is left to
+/// the test that reads it.
+struct CheckedCursor {
+    contract: std::sync::Arc<WindowCallContract>,
+    inner: Box<dyn WindowRowCursor>,
+}
+
+impl WindowRowCursor for CheckedCursor {
+    fn advance(
+        &mut self,
+        input: &dyn WindowInputView,
+        row: WindowRow,
+        work: &mut WindowWork<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<WindowProgress<WindowRowResult>, WindowEvaluationFailure> {
+        let progress = self.inner.advance(input, row, work, control)?;
+        if let WindowProgress::Complete(result) = &progress {
+            assert_row(&self.contract, result);
+        }
+        Ok(progress)
+    }
+    fn history(&self, channel: WindowArgument) -> WindowHistory {
+        self.inner.history(channel)
+    }
+}
+
+#[track_caller]
+fn assert_row(contract: &WindowCallContract, result: &WindowRowResult) {
+    let declared = contract.result_type();
+    let check = |values: &ArrayRef| {
+        assert_values(
+            Stage::Window,
+            contract.call().function_id(),
+            values,
+            declared,
+        )
+    };
+    match result {
+        WindowRowResult::Source { .. } => {}
+        WindowRowResult::Null => check(&arrow_array::new_null_array(declared.data_type(), 1)),
+        WindowRowResult::Int64(value) => {
+            check(&(std::sync::Arc::new(arrow_array::Int64Array::from(vec![*value])) as ArrayRef))
+        }
+        WindowRowResult::Float64(value) => {
+            check(&(std::sync::Arc::new(arrow_array::Float64Array::from(vec![*value])) as ArrayRef))
+        }
+        WindowRowResult::Value(values) => {
+            assert_eq!(values.len(), 1);
+            check(values);
+        }
+    }
+}
+
+pub(crate) fn start_checked(
+    kernel: std::sync::Arc<dyn PreparedWindowKernel>,
+    context: WindowInvocationContext,
+    class: WindowClass,
+    host: std::sync::Arc<dyn AggregateStateAllocator>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
+    let contract = kernel.contract().clone();
+    let inner = kernel.start_stream(context, class, host, control)?;
+    Ok(Box::new(CheckedCursor { contract, inner }))
+}
+
 pub(crate) fn controlled_step(
     cursor: &mut dyn WindowRowCursor,
     view: &Segments,
@@ -135,14 +202,14 @@ pub(crate) fn stream_snapshots(
     host: std::sync::Arc<dyn AggregateStateAllocator>,
     control: &dyn KernelEvaluationControl,
 ) -> Vec<ArrayRef> {
-    let mut cursor = kernel
-        .start_stream(
-            WindowInvocationContext::partition(0, 0),
-            WindowClass::Partition,
-            host,
-            control,
-        )
-        .unwrap();
+    let mut cursor = start_checked(
+        kernel,
+        WindowInvocationContext::partition(0, 0),
+        WindowClass::Partition,
+        host,
+        control,
+    )
+    .unwrap();
     let view = Segments::new(columns, &[], 1);
     let mut results = Vec::new();
     for (i, &(lower, end)) in ranges.iter().enumerate() {

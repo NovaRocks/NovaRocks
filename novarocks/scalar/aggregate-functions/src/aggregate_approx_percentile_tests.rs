@@ -17,6 +17,7 @@
 
 //! Actual approximate percentile full-data/host consumers; root runs after owner wiring.
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use arrow_array::{BinaryArray, Decimal128Array, Float64Array, Int64Array, ListArray};
 use arrow_schema::{Field, Fields};
 use novarocks_scalar_types::{
@@ -284,11 +285,9 @@ fn final_output(
         32,
         Some(&host),
     );
-    kernel.build_final_evaluation_with_context(
-        std::iter::once(state),
-        &context,
-        &Control::default(),
-    )
+    kernel
+        .build_final_evaluation_with_context(std::iter::once(state), &context, &Control::default())
+        .inspect(|out| assert_final(&kernel.contract, out))
 }
 fn intermediate_output(
     partial: &ApproxPercentileKernel,
@@ -310,6 +309,7 @@ fn intermediate_output(
             &context,
             &Control::default(),
         )
+        .inspect(|out| assert_state(&partial.contract, out))
         .unwrap()
 }
 
@@ -1041,8 +1041,9 @@ fn approximate_percentile_owner_final_callback_seven_causes_no_tail() {
             32,
             Some(&allocator),
         );
-        let output =
-            kernel.build_final_evaluation_with_context(std::iter::once(&state), &context, control);
+        let output = kernel
+            .build_final_evaluation_with_context(std::iter::once(&state), &context, control)
+            .inspect(|out| assert_final(&kernel.contract, out));
         drop(state);
         (output, host)
     };

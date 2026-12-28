@@ -21,6 +21,7 @@
 use super::*;
 use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
     PureCompileControl, SemanticParameters, WindowFrame,
@@ -253,7 +254,9 @@ fn run_window(
         partition.retained_bytes().unwrap(),
         partition.retained_upper_bound()
     );
-    let output = partition.evaluate(Selection::all(rows), rows, &control)?;
+    let output = partition
+        .evaluate(Selection::all(rows), rows, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))?;
     partition.finish(&control)?;
     let (_, values, errors) = output.into_parts();
     assert!(errors.is_empty());
@@ -411,6 +414,7 @@ fn basic_window_pairwise_moments_use_only_complete_pairs() {
         let mut partition = begin(&window, &arguments, &peers, &frames, &control).unwrap();
         let (_, output, errors) = partition
             .evaluate(Selection::all(4), 4, &control)
+            .inspect(|out| assert_window(window.contract(), out))
             .unwrap()
             .into_parts();
         assert!(errors.is_empty());
@@ -747,6 +751,7 @@ fn basic_window_every_numeric_overload_and_alias_has_independent_values() {
                 let mut p = begin(&kernel, &args, &peers, &frames, &control).unwrap();
                 let (_, out, errors) = p
                     .evaluate(Selection::all(3), 3, &control)
+                    .inspect(|out| assert_window(kernel.contract(), out))
                     .unwrap()
                     .into_parts();
                 assert!(errors.is_empty());

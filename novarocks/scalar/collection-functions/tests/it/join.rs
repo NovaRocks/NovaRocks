@@ -25,6 +25,7 @@ use arrow_array::{
     TimestampMicrosecondArray,
 };
 use arrow_schema::DataType;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, FunctionBindingError,
     FunctionValueType as Ty, KernelFailure, ScalarEvaluationInstance, Selection,
@@ -170,7 +171,7 @@ fn check_selected(
                 .unwrap();
         let selection = Selection::try_sparse(4, &[0, 2, 3]).unwrap();
         let out = call
-            .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+            .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
             .unwrap();
         assert_eq!(
             out.errors()
@@ -202,7 +203,7 @@ fn check_selected(
             Some(Arc::new(CountingAllocator::new(0))),
         )
         .and_then(|mut instance| {
-            instance.evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+            instance.evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
         });
         assert!(matches!(denied, Err(KernelFailure::ResourceExhausted)));
     }

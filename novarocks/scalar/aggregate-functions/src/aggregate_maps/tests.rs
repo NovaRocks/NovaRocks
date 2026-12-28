@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::aggregate_fold_tests::{prepare, run_columns};
+use novarocks_functions::testkit::output_contract::{assert_aggregate, assert_window};
 
 fn types(ty: DataType, arity: usize) -> Vec<FunctionValueType> {
     vec![FunctionValueType::new(ty, true); arity]
@@ -207,6 +208,7 @@ fn histogram_window_rebuilds_sliding_distinct_and_releases_its_partition() {
         .unwrap();
     let (_, out, _) = partition
         .evaluate(Selection::all(5), 5, &control)
+        .inspect(|out| assert_window(window.contract(), out))
         .unwrap()
         .into_parts();
     partition.finish(&control).unwrap();
@@ -275,7 +277,10 @@ fn ordered_collection(
                 .unwrap()
                 .run(&control)
                 .unwrap();
-            states.emit_evaluation(&[0], 1, &control).unwrap()
+            states
+                .emit_evaluation(&[0], 1, &control)
+                .inspect(|out| assert_aggregate(handle.contract(), out))
+                .unwrap()
         }
         PreparedPureKernel::Window(kernel) => {
             let full = FullPartitionWindowInput::try_new(
@@ -305,24 +310,24 @@ fn ordered_collection(
                 .unwrap();
             let output = partition
                 .evaluate(Selection::try_sparse(rows, &[0]).unwrap(), 1, &control)
+                .inspect(|out| assert_window(kernel.contract(), out))
                 .unwrap();
             partition.finish(&control).unwrap();
             let expected = output.into_parts().1;
             use crate::aggregate_window_adapter::stream::tests::{
-                Segments, controlled_step, frame,
+                Segments, controlled_step, frame, start_checked,
             };
             use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
             let (values, keys) = columns.split_at(columns.len() - 1);
             let view = Segments::new(values, keys, 2);
-            let mut cursor = kernel
-                .clone()
-                .start_stream(
-                    WindowInvocationContext::partition(0, 0),
-                    WindowClass::Partition,
-                    host.clone(),
-                    &control,
-                )
-                .unwrap();
+            let mut cursor = start_checked(
+                kernel.clone(),
+                WindowInvocationContext::partition(0, 0),
+                WindowClass::Partition,
+                host.clone(),
+                &control,
+            )
+            .unwrap();
             let WindowRowResult::Value(checked) = controlled_step(
                 cursor.as_mut(),
                 &view,
@@ -489,7 +494,9 @@ fn ordered_collections_retain_number_varbinary_and_fixed_array_keys_without_emit
 #[test]
 fn segmented_map_folds_append_only_new_contributions_and_rebuild_after_a_slide() {
     use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
-    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use crate::aggregate_window_adapter::stream::tests::{
+        Segments, controlled_step, frame, start_checked,
+    };
     use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
     let host = Arc::new(Host::default());
     let control = control(&host, None);
@@ -513,14 +520,14 @@ fn segmented_map_folds_append_only_new_contributions_and_rebuild_after_a_slide()
         let PreparedPureKernel::Window(kernel) = prepare(name, &args, false, true) else {
             panic!("missing MAP window")
         };
-        let mut cursor = kernel
-            .start_stream(
-                WindowInvocationContext::partition(0, 0),
-                WindowClass::Partition,
-                host.clone(),
-                &control,
-            )
-            .unwrap();
+        let mut cursor = start_checked(
+            kernel,
+            WindowInvocationContext::partition(0, 0),
+            WindowClass::Partition,
+            host.clone(),
+            &control,
+        )
+        .unwrap();
         let view = Segments::new(&columns, &[], 2);
         for (i, (lower, end, updates)) in [(0, 1, 1), (0, 3, 2), (0, 3, 0), (2, 4, 2)]
             .into_iter()

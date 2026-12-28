@@ -20,6 +20,7 @@ use super::*;
 use crate::aggregate_fold_tests::{self, Compile};
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
 use arrow_array::BinaryArray;
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_scalar_types::ValueLogicalType;
 
 fn prepare(name: &str, ty: FunctionValueType, distinct: bool, window: bool) -> PreparedPureKernel {
@@ -192,6 +193,7 @@ fn bitwise_distinct_window_reconsiders_keys_after_a_frame_moves() {
         .unwrap();
     let (_, out, _) = partition
         .evaluate(Selection::all(3), 3, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
         .unwrap()
         .into_parts();
     assert_eq!(

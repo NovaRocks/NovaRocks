@@ -20,6 +20,7 @@ use crate::aggregate_kernel::{
     AggregatePreparationOptions, AggregateSpecialization, PureAggregateImplementation,
     specialize_aggregate,
 };
+use crate::testkit::output_contract::assert_aggregate;
 use crate::{
     AggregateBindingSelection, AggregateStateFormatIdentity, FunctionArgument,
     FunctionBindingRequest, FunctionEffectOwnerError, FunctionId, FunctionKind, FunctionOverloadId,
@@ -108,6 +109,8 @@ fn typed_emission_with_optional_context_keeps_output_and_control_trace() {
             &contextual,
         )
         .unwrap();
+        assert_aggregate(&kernel.contract, &expected);
+        assert_aggregate(&kernel.contract, &actual);
         assert_eq!(actual.to_data(), expected.to_data());
         assert_eq!(
             *contextual.seen.lock().unwrap(),
@@ -149,6 +152,8 @@ fn protected_emission_reserves_both_observers_without_extra_control_callbacks() 
                     &control,
                 )
                 .unwrap();
+            assert_aggregate(protected.contract(), &output);
+            assert_aggregate(plain.contract(), &plain_output);
             assert_eq!(integers(&output), integers(&plain_output));
             assert_eq!(
                 *control.seen.lock().unwrap(),
@@ -1373,7 +1378,12 @@ fn cloned_handle_accepts_slots_but_rewrapped_same_kernel_and_foreign_kernel_do_n
     assert_eq!(frame.run(&runtime), Err(KernelFailure::InstanceFailed));
     drop(frame);
     assert_eq!(
-        integers(&cloned.emit(&slots, &[0], 1, &runtime).unwrap()),
+        integers(
+            &cloned
+                .emit(&slots, &[0], 1, &runtime)
+                .inspect(|out| assert_aggregate(cloned.contract(), out))
+                .unwrap()
+        ),
         [150]
     );
     // The merge ownership check uses an actual merge-phase contract.
@@ -1454,7 +1464,12 @@ fn sparse_repeated_group_mapping_and_emission_order_are_exact_without_aliases() 
         drop(frame);
         let scale = if phase.produces_final_result() { 10 } else { 1 };
         assert_eq!(
-            integers(&handle.emit(&slots, &[1, 0, 1], 3, &runtime).unwrap()),
+            integers(
+                &handle
+                    .emit(&slots, &[1, 0, 1], 3, &runtime)
+                    .inspect(|out| assert_aggregate(handle.contract(), out))
+                    .unwrap()
+            ),
             [50 * scale, 60 * scale, 50 * scale]
         );
     }
@@ -1512,7 +1527,12 @@ fn all_mapping_errors_including_foreign_suffix_preflight_before_private_work() {
             ));
         }
         assert_eq!(
-            integers(&handle.emit(&slots, &[0], 1, &runtime).unwrap()),
+            integers(
+                &handle
+                    .emit(&slots, &[0], 1, &runtime)
+                    .inspect(|out| assert_aggregate(handle.contract(), out))
+                    .unwrap()
+            ),
             [0]
         );
     }
@@ -1614,7 +1634,12 @@ fn typed_failures_after_success_prefix_consume_frame_and_cleanup_all_slots_once(
             drop(frame);
             let scale = if phase.produces_final_result() { 10 } else { 1 };
             assert_eq!(
-                integers(&handle.emit(&slots, &[0, 1], 2, &runtime).unwrap()),
+                integers(
+                    &handle
+                        .emit(&slots, &[0, 1], 2, &runtime)
+                        .inspect(|out| assert_aggregate(handle.contract(), out))
+                        .unwrap()
+                ),
                 [20 * scale, 0]
             );
             assert_eq!(
@@ -1854,7 +1879,12 @@ fn controls_preflight_large_mapping_before_dispatch_and_consume_interrupted_fram
                 }
             }
             assert_eq!(
-                integers(&handle.emit(&slots, &[0], 1, &runtime).unwrap()),
+                integers(
+                    &handle
+                        .emit(&slots, &[0], 1, &runtime)
+                        .inspect(|out| assert_aggregate(handle.contract(), out))
+                        .unwrap()
+                ),
                 [0]
             );
             drop(slots);
@@ -1939,7 +1969,12 @@ fn positive_control_after_first_success_preserves_prefix_and_whole_frame_drop() 
             drop(frame);
             let scale = if phase.produces_final_result() { 10 } else { 1 };
             assert_eq!(
-                integers(&handle.emit(&slots, &[0, 1], 2, &runtime).unwrap()),
+                integers(
+                    &handle
+                        .emit(&slots, &[0, 1], 2, &runtime)
+                        .inspect(|out| assert_aggregate(handle.contract(), out))
+                        .unwrap()
+                ),
                 [10 * scale, 0]
             );
             drop(slots);
@@ -2398,7 +2433,10 @@ fn owned_aggregate_state_moves_merges_selected_rows_and_destroys_before_release(
 
     let output = std::thread::spawn(move || {
         let runtime = RuntimeControl::default();
-        let output = moved[0].emit_evaluation(1, &runtime).unwrap();
+        let output = moved[0]
+            .emit_evaluation(1, &runtime)
+            .inspect(|out| assert_aggregate(handle.contract(), out))
+            .unwrap();
         drop(moved);
         output
     })
@@ -2521,7 +2559,12 @@ fn owned_state_column_grows_across_blocks_and_releases_after_destroying_states()
     frame.run(&runtime).unwrap();
     drop(frame);
     assert_eq!(
-        integers(&column.emit(&[2, 0, 1], 3, &runtime).unwrap()),
+        integers(
+            &column
+                .emit(&[2, 0, 1], 3, &runtime)
+                .inspect(|out| assert_aggregate(column.handle().contract(), out))
+                .unwrap()
+        ),
         [80, 50, 20]
     );
 

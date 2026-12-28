@@ -17,6 +17,7 @@
 
 use arrow_array::{ArrayRef, FixedSizeListArray, Int64Array, StringArray};
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_functions::*;
 use novarocks_scalar_types::WindowFrameExclusion;
 use novarocks_scalar_types::{
@@ -264,7 +265,7 @@ pub(super) fn check_repeated_source(
             control,
         )
         .unwrap();
-    let mut part = prepared.begin_partition(input, control).unwrap();
+    let mut part = prepared.clone().begin_partition(input, control).unwrap();
     let mut total = 0;
     for page in (0..ROWS).step_by(2) {
         let mut bytes = 0;
@@ -294,6 +295,7 @@ pub(super) fn check_repeated_source(
         if page == 0 || page + 2 == ROWS {
             let page = part
                 .evaluate(Selection::try_sparse(ROWS, &positions).unwrap(), 2, control)
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             let values = utf8_values(page.values());
             assert_eq!(values.value(0).len(), WIDTH);

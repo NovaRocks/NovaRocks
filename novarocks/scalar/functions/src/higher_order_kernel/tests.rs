@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::testkit::output_contract::{DeliveredOutput, assert_higher_order, check_output};
 use crate::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionBindingResolver,
     FunctionEffectOwner, FunctionEffectOwnerError, FunctionId, FunctionOverloadId, RowDataError,
@@ -837,6 +838,20 @@ impl From<KernelFailure> for StagedHostFailure {
     }
 }
 
+#[track_caller]
+fn assert_body(contract: &LambdaBodyContract, output: &SelectedValues<'_>) {
+    check_output(
+        DeliveredOutput {
+            values: output.values(),
+            errors: output.errors(),
+            original_rows: None,
+        },
+        contract.result_type(),
+        FunctionIntrinsicRowError::MayRaise,
+    )
+    .unwrap();
+}
+
 #[test]
 fn staged_high_order_uses_one_body_and_preserves_the_required_nominal_error() {
     use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, FailureReason};
@@ -891,6 +906,7 @@ fn staged_high_order_uses_one_body_and_preserves_the_required_nominal_error() {
                     Arc::new(Int64Array::from(vec![Some(11), None])),
                     Box::new([body_error.clone()]),
                 )?;
+                assert_body(body.contract(), &output);
                 demand.complete(body.contract(), output)
             })
             .unwrap();
@@ -900,6 +916,7 @@ fn staged_high_order_uses_one_body_and_preserves_the_required_nominal_error() {
             let HigherOrderEvaluationStep::Complete(output) = result.unwrap() else {
                 panic!("expected one final kernel result");
             };
+            assert_higher_order(body.contract().call(), &output);
             assert_eq!(output.selection().row(1), Some(3));
             assert!(same_row_error(&body_error, &output.errors()[0]));
         } else {
@@ -953,12 +970,14 @@ fn staged_higher_order_body_reads_outer_values_from_its_host() {
                 Arc::new(Int64Array::from(values)),
                 Box::new([]),
             )?;
+            assert_body(body.contract(), &output);
             demand.complete(body.contract(), output)
         })
         .unwrap();
     let HigherOrderEvaluationStep::Complete(output) = invocation.advance(&control).unwrap() else {
         panic!("expected one final kernel result");
     };
+    assert_higher_order(body.contract().call(), &output);
     assert_eq!(output.selection(), outer);
     assert!(output.errors().is_empty());
     assert_eq!(
@@ -1104,6 +1123,7 @@ fn real_sparse_collection_expansion_preserves_ordinary_order_and_independent_sta
         let output = instance
             .evaluate(selection, &args, body, &RuntimeControl::default())
             .unwrap();
+        assert_higher_order(instance.contract(), &output);
         assert_eq!(
             output
                 .values()
@@ -1241,13 +1261,11 @@ fn empty_outer_skips_owner_and_body_and_exact_input_shape_is_required() {
     let columns = columns(false);
     let args = values_args(&columns);
     let empty = Selection::try_sparse(5, &[]).unwrap();
-    assert!(
-        instance
-            .evaluate(empty, &args, &mut body, &RuntimeControl::default())
-            .unwrap()
-            .values()
-            .is_empty()
-    );
+    let output = instance
+        .evaluate(empty, &args, &mut body, &RuntimeControl::default())
+        .unwrap();
+    assert!(output.values().is_empty());
+    assert_higher_order(instance.contract(), &output);
     assert_eq!(body.calls, 0);
     assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 0);
     let rows = [1, 3];
@@ -1296,6 +1314,7 @@ fn required_body_error_survives_expansion_locals_and_never_failing_parent_nonnul
     let output = instance
         .evaluate(selection, &args, &mut body, &RuntimeControl::default())
         .unwrap();
+    assert_higher_order(instance.contract(), &output);
     assert_eq!(output.selection(), selection);
     assert_eq!(output.errors().len(), 1);
     assert_eq!(output.errors()[0].selected_ordinal(), 0);

@@ -172,7 +172,7 @@ fn ordinary_and_try_parse_and_render_selected_text_under_both_layouts() {
             let pair = prepare(op, &text, &target, ReportError);
             let mut execution = instance(&pair);
             let out = execution
-                .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
                 .unwrap();
             assert_eq!(out.values().to_data(), expected.to_data());
             if op == Temporal {
@@ -288,7 +288,7 @@ fn zone_and_clock_read_only_declared_statement_facts() {
             let pair = prepare(op, &text, &clock(kind), ReportError);
             let mut execution = instance(&pair);
             let output = execution
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(2),
                     &args,
                     &EvaluationRecorder::new(false, None),

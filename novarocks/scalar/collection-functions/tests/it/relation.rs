@@ -24,6 +24,7 @@ use arrow_array::{
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
 use novarocks_collection_functions::CollectionFunctions;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, FunctionArgumentType,
     FunctionBindingRequest,
@@ -414,7 +415,7 @@ fn first_hit_hides_later_indeterminate_comparisons_and_keeps_the_result_charged(
                     .unwrap();
             let args = [&input, &probe].map(EvaluatedArgument::Column);
             let rows = call
-                .evaluate(
+                .evaluate_checked(
                     Selection::try_sparse(3, &[0, 2]).unwrap(),
                     &args,
                     &EvaluationRecorder::new(false, None),
@@ -470,7 +471,7 @@ fn remove_rolls_back_an_adjacent_element_before_the_next_success() {
     for kernel in kernels(&report.pair) {
         let arguments = [&input, &probe].map(EvaluatedArgument::Column);
         let rows = instance(kernel)
-            .evaluate(
+            .evaluate_checked(
                 Selection::try_sparse(5, &[1, 2, 4]).unwrap(),
                 &arguments,
                 &EvaluationRecorder::new(false, None),
@@ -644,7 +645,7 @@ fn distinct_checks_identity_across_hash_collisions_and_map_permutations() {
             )
             .unwrap();
             let result = call
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(1),
                     &args,
                     &EvaluationRecorder::new(false, None),
@@ -773,7 +774,7 @@ fn json_comparison_uses_native_keys_and_disables_reuse_in_both_relations() {
                     assert!(!kernel.supports_scalar_broadcast(i), "{name} position {i}");
                 }
                 let rows = instance(kernel)
-                    .evaluate(
+                    .evaluate_checked(
                         Selection::all(1),
                         &inputs,
                         &EvaluationRecorder::new(false, None),
@@ -803,7 +804,7 @@ pub(super) fn cancel_long_row(name: &str, inputs: &[ArrayRef], after_units: usiz
     for kernel in kernels(&prepare(name, &types)) {
         let trace = EvaluationRecorder::new(false, None);
         let rows = instance(kernel.clone())
-            .evaluate(Selection::all(1), &args, &trace)
+            .evaluate_checked(Selection::all(1), &args, &trace)
             .unwrap();
         assert!(rows.errors().is_empty());
         let trace = trace.snapshot();
@@ -878,7 +879,7 @@ fn first_flat_hit_avoids_the_work_of_the_remaining_tail() {
         let trace = EvaluationRecorder::new(false, None);
         let arguments = args(&hit);
         let result = instance(kernel.clone())
-            .evaluate(Selection::all(1), &arguments, &trace)
+            .evaluate_checked(Selection::all(1), &arguments, &trace)
             .unwrap();
         assert_eq!(
             result.values().to_data(),
@@ -952,7 +953,7 @@ fn map_comparison_scratch_preserves_host_deadline_and_refunds_each_block() {
             )
             .unwrap();
             let arguments = [array, &probe].map(EvaluatedArgument::Column);
-            let result = call.evaluate(
+            let result = call.evaluate_checked(
                 Selection::all(1),
                 &arguments,
                 &EvaluationRecorder::new(false, None),
@@ -1135,7 +1136,7 @@ fn histogram_combines_json_canonicalization_and_variant_identity_in_one_row() {
         assert!(!kernel.permits_selected_row_reuse());
         assert!(!kernel.supports_scalar_broadcast(0));
         let output = instance(kernel)
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(1),
                 &args,
                 &EvaluationRecorder::new(false, None),
@@ -1160,7 +1161,7 @@ fn histogram_combines_json_canonicalization_and_variant_identity_in_one_row() {
             assert!(!lookup.permits_selected_row_reuse());
             let values = [output.values(), &probe].map(EvaluatedArgument::Column);
             let count = instance(lookup)
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(1),
                     &values,
                     &EvaluationRecorder::new(false, None),
@@ -1177,7 +1178,7 @@ fn histogram_combines_json_canonicalization_and_variant_identity_in_one_row() {
                 assert!(projection.permits_selected_row_reuse());
                 let values = [EvaluatedArgument::Column(output.values())];
                 let rows = instance(projection)
-                    .evaluate(
+                    .evaluate_checked(
                         Selection::all(1),
                         &values,
                         &EvaluationRecorder::new(false, None),

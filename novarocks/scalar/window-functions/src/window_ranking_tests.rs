@@ -19,6 +19,7 @@ use super::super::window_ranking_owner::effects;
 use super::*;
 use arrow_array::{Float64Array, Int64Array};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_functions::{
     CallEffectInput, EngineFunctionCatalog, EngineFunctionCatalogBuilder, FullPartitionWindowInput,
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind,
@@ -270,6 +271,7 @@ fn installed_five_rankings_preserve_independent_peer_values_and_exact_effects_un
                     .unwrap();
             let output = partition
                 .evaluate(Selection::all(6), 6, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert_values(&output, &expected(name));
             assert!(partition.retained_bytes().unwrap() <= partition.retained_upper_bound());
@@ -304,6 +306,7 @@ fn sparse_repeated_split_outputs_and_interleaved_partitions_use_original_geometr
             let partition = if turn == 1 { &mut b } else { &mut a };
             let out = partition
                 .evaluate(selected, 3, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert_eq!(out.selection().row(0), Some(1));
             assert_values(
@@ -319,6 +322,7 @@ fn sparse_repeated_split_outputs_and_interleaved_partitions_use_original_geometr
                 2,
                 &Control::default(),
             )
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap(),
             &[expected(name)[0], expected(name)[2]],
         );
@@ -328,6 +332,7 @@ fn sparse_repeated_split_outputs_and_interleaved_partitions_use_original_geometr
                 2,
                 &Control::default(),
             )
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap(),
             &[expected(name)[3], expected(name)[5]],
         );
@@ -352,6 +357,7 @@ fn empty_singleton_and_guarded_empty_outputs_complete_real_begin_and_finish_with
         assert_values(
             &partition
                 .evaluate(Selection::all(0), 0, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap(),
             &[],
         );
@@ -369,12 +375,14 @@ fn empty_singleton_and_guarded_empty_outputs_complete_real_begin_and_finish_with
                     0,
                     &Control::default(),
                 )
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap(),
             &[],
         );
         assert_values(
             &partition
                 .evaluate(Selection::all(1), 1, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap(),
             &[if name == "percent_rank" { 0. } else { 1. }],
         );
@@ -416,6 +424,7 @@ fn explicit_rows_range_groups_and_ignore_nulls_are_retained_while_ranking_ignore
                 assert_values(
                     &partition
                         .evaluate(Selection::all(6), 6, &Control::default())
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap(),
                     &expected(name),
                 );
@@ -655,7 +664,10 @@ fn actual_begin_selected_emission_ordinary_shape_and_finish_keep_all_seven_cause
                 match stage {
                     1 => {
                         assert_values(
-                            &part.evaluate(selection, 3, &baseline).unwrap(),
+                            &part
+                                .evaluate(selection, 3, &baseline)
+                                .inspect(|out| assert_window(prepared.contract(), out))
+                                .unwrap(),
                             &[expected(name)[1], expected(name)[4], expected(name)[5]],
                         );
                     }
@@ -738,7 +750,10 @@ fn genuine_wide_peer_arithmetic_and_selected_writes_cross_quantum_without_eager_
         .begin_partition(input, &Control::default())
         .unwrap();
     assert_values(
-        &partition.evaluate(selection, 2, &baseline).unwrap(),
+        &partition
+            .evaluate(selection, 2, &baseline)
+            .inspect(|out| assert_window(prepared.contract(), out))
+            .unwrap(),
         &[0., 1.],
     );
     let trace = baseline.trace.lock().unwrap().clone();

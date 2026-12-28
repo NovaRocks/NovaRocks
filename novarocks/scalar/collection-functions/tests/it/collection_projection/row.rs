@@ -103,7 +103,7 @@ fn row_constructor_requires_the_exact_non_null_root_and_all_child_declarations()
         assert!(!kernel.supports_scalar_broadcast(0));
         assert_eq!(kernel.contract().result_type(), &valid);
         let output = instance(kernel)
-            .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+            .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
             .unwrap();
         assert!(output.errors().is_empty());
         let row = output
@@ -174,7 +174,7 @@ fn identical_field_types_use_frozen_ordinals_and_parent_nulls_mask_hidden_childr
         for kernel in kernels(&pair) {
             let mut runtime = instance(kernel);
             let output = runtime
-                .evaluate(
+                .evaluate_checked(
                     Selection::try_sparse(3, &[0, 1]).unwrap(),
                     &inputs,
                     &EvaluationRecorder::new(false, None),
@@ -185,7 +185,7 @@ fn identical_field_types_use_frozen_ordinals_and_parent_nulls_mask_hidden_childr
                 Int32Array::from(vec![Some(expected), None]).to_data()
             );
             let empty = runtime
-                .evaluate(
+                .evaluate_checked(
                     Selection::try_sparse(3, &[]).unwrap(),
                     &inputs,
                     &EvaluationRecorder::new(false, None),
@@ -193,6 +193,42 @@ fn identical_field_types_use_frozen_ordinals_and_parent_nulls_mask_hidden_childr
                 .unwrap();
             assert!(empty.values().is_empty());
         }
+    }
+    let required = row(vec![field("a", false), field("b", false)], false);
+    let values: ArrayRef = Arc::new(StructArray::new(
+        vec![field("a", false), field("b", false)].into(),
+        vec![
+            Arc::new(Int32Array::from(vec![17, 19])),
+            Arc::new(Int32Array::from(vec![23, 29])),
+        ],
+        None,
+    ));
+    let types = [argument(required), ordinal(1)];
+    let FunctionArgument::Value {
+        constant: Some(index),
+        ..
+    } = &types[1]
+    else {
+        unreachable!()
+    };
+    for kernel in kernels(&trusted("__row_field", &types, None).unwrap()) {
+        assert_eq!(
+            kernel.contract().result_type(),
+            &FunctionValueType::new(DataType::Int32, false)
+        );
+        let output = instance(kernel)
+            .evaluate_checked(
+                Selection::all(2),
+                &[
+                    EvaluatedArgument::Column(&values),
+                    EvaluatedArgument::Constant(index),
+                ],
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap()
+            .values()
+            .clone();
+        assert_eq!(output.to_data(), Int32Array::from(vec![23, 29]).to_data());
     }
     for invalid in [
         ordinal(-1),

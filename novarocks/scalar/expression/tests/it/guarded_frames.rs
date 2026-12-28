@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::root_output::{assert_root, root_type};
 use arrow::array::{Array, Decimal128Array, Int64Array};
 use novarocks_expression::{
     CompiledExpressionInstance, EvaluationInput, ExprEvaluationFailure,
@@ -64,6 +65,7 @@ fn nested_if_coalesce_maps_sparse_original_rows_and_constant_versus_column_rng()
             &mut PassThroughCallHost,
         )
         .unwrap();
+    assert_root(&root_type(&program.unit, program.root), &output);
     assert_eq!(output.selection(), selection);
     assert!(output.errors().is_empty());
     let values = output
@@ -89,6 +91,7 @@ fn nested_if_coalesce_maps_sparse_original_rows_and_constant_versus_column_rng()
             &mut PassThroughCallHost,
         )
         .unwrap();
+    assert_root(&root_type(&program.unit, program.root), &output);
     let values = output
         .values()
         .as_any()
@@ -138,6 +141,7 @@ fn guarded_round_skips_inactive_overflow_and_remaps_required_error_without_null_
             &mut PassThroughCallHost,
         )
         .unwrap();
+    assert_root(&root_type(&program.unit, program.root), &output);
     let values = output
         .values()
         .as_any()
@@ -163,6 +167,7 @@ fn guarded_round_skips_inactive_overflow_and_remaps_required_error_without_null_
             &mut PassThroughCallHost,
         )
         .unwrap();
+    assert_root(&root_type(&program.unit, program.root), &output);
     assert!(output.errors().is_empty());
     assert_eq!(
         output
@@ -215,7 +220,7 @@ fn every_guarded_evaluation_callback_preserves_primary_failure_and_never_replays
         vec![Some(42); 320],
     );
     let recorder = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
-    let _ = instance(&program)
+    let output = instance(&program)
         .evaluate(
             EvaluationInput::Batch {
                 batch: &input,
@@ -227,6 +232,7 @@ fn every_guarded_evaluation_callback_preserves_primary_failure_and_never_replays
             &mut PassThroughCallHost,
         )
         .unwrap();
+    assert_root(&root_type(&program.unit, program.root), &output);
     let trace = recorder.trace();
     assert!(trace.contains(&256));
     assert!(trace.iter().all(|units| *units <= 256));

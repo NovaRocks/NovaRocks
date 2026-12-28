@@ -22,6 +22,7 @@ use arrow_array::{
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field};
 use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::testkit::output_contract::{Stage, assert_table, assert_values};
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
@@ -199,7 +200,53 @@ impl Fixture {
         else {
             panic!("actual table kernel required");
         };
-        kernel
+        Arc::new(CheckedKernel(kernel))
+    }
+}
+/// The installed kernel, with every delivered page and source cell checked
+/// against the declaration.
+#[derive(Debug)]
+struct CheckedKernel(Arc<dyn PreparedTableKernel>);
+impl PreparedTableKernel for CheckedKernel {
+    fn contract(&self) -> &Arc<TableCallContract> {
+        self.0.contract()
+    }
+    fn expansion_lengths(
+        &self,
+        arguments: &[ArrayRef],
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Vec<usize>, KernelFailure> {
+        self.0.expansion_lengths(arguments, control)
+    }
+    fn expansion_source<'a>(
+        &self,
+        arguments: &'a [ArrayRef],
+        result: usize,
+        parent: usize,
+        position: usize,
+    ) -> Result<Option<(&'a ArrayRef, usize)>, KernelFailure> {
+        self.0
+            .expansion_source(arguments, result, parent, position)
+            .inspect(|source| {
+                if let Some((values, index)) = source {
+                    assert_values(
+                        Stage::Table,
+                        self.contract().call().function_id(),
+                        &values.slice(*index, 1),
+                        &self.contract().result_types()[result],
+                    );
+                }
+            })
+    }
+    fn expand(
+        &self,
+        arguments: &[ArrayRef],
+        ranges: &[ExpansionRange],
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<[ArrayRef]>, KernelFailure> {
+        self.0
+            .expand(arguments, ranges, control)
+            .inspect(|columns| assert_table(self.contract(), columns))
     }
 }
 fn ty(array: &ArrayRef, nullable: bool) -> FunctionValueType {
@@ -1043,4 +1090,53 @@ fn row_unnest_masks_hidden_values_on_sliced_pages_at_every_width() {
             Err(KernelFailure::Cancelled)
         ));
     }
+}
+
+#[test]
+fn unnest_of_required_elements_pads_the_root_and_keeps_required_children() {
+    let ids: ArrayRef = Arc::new(Int32Array::from(vec![5, 6, 7]));
+    let payload: ArrayRef = Arc::new(StructArray::new(
+        vec![Field::new("id", DataType::Int32, false)].into(),
+        vec![ids.clone()],
+        None,
+    ));
+    let rows: ArrayRef = Arc::new(StructArray::new(
+        vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("payload", payload.data_type().clone(), false),
+        ]
+        .into(),
+        vec![ids.clone(), payload],
+        None,
+    ));
+    let offsets = OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 3]));
+    let list = |values: ArrayRef| -> ArrayRef {
+        Arc::new(ListArray::new(
+            Arc::new(Field::new("item", values.data_type().clone(), false)),
+            offsets.clone(),
+            values,
+            None,
+        ))
+    };
+    let (rows, ids) = (list(rows), list(ids));
+    let kernel = Fixture::new(&[ty(&rows, false), ty(&ids, false)]).kernel();
+    // The longest zip may pad any column, so no element declaration makes a
+    // result root required.
+    assert!(
+        kernel
+            .contract()
+            .result_types()
+            .iter()
+            .all(FunctionValueType::nullable)
+    );
+    let control = RuntimeControl::default();
+    let mut expansion = TableExpansion::begin(kernel, 2, vec![rows, ids], &control).unwrap();
+    assert_eq!(expansion.lengths(), [2, 1]);
+    let page = expansion
+        .expand(&[range(0, 0, 2), range(1, 0, 2)], &control)
+        .unwrap();
+    for column in [&page[0], &page[2]] {
+        assert_eq!(ints(column), [Some(5), Some(6), Some(7), None]);
+    }
+    assert!(page[1].is_null(3));
 }

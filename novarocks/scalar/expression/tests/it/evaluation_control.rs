@@ -18,6 +18,7 @@
 //! Constructor and evaluation interruption at the original typed roots.
 
 use crate::catalogue::{Collection, Numeric, Value, installed};
+use crate::root_output::assert_root;
 use arrow::{
     array::{ArrayRef, Int64Array, StringArray},
     datatypes::{DataType, Field, Schema},
@@ -899,6 +900,7 @@ fn evaluate_sparse_composite_guard(
         .collect::<Vec<_>>();
     let mut constants = ConstantPools::empty();
     let expr = author(&mut draft, &mut constants, &sources, &types);
+    let declared = draft.definition(expr).unwrap().ty.clone();
     let root = draft
         .root(expr, EvaluationDemand::Value, RootScope::Port(0))
         .unwrap();
@@ -947,6 +949,7 @@ fn evaluate_sparse_composite_guard(
         )
         .unwrap();
     assert_eq!(output.selection(), selection);
+    assert_root(&declared, &output);
     let (_, values, errors) = output.into_parts();
     (values, errors)
 }
@@ -1258,6 +1261,36 @@ fn inlist_composite_selected_rows_keep_true_over_unknown_and_report_later_demand
             );
         }
     }
+}
+
+#[test]
+fn inlist_with_required_candidates_delivers_required_membership() {
+    use arrow::array::{Array, BooleanArray, Int32Array};
+
+    let integers = |values: [i32; 4]| Arc::new(Int32Array::from(values.to_vec())) as ArrayRef;
+    let inputs = [
+        ("probe", integers([1, 2, 3, 4])),
+        ("first", integers([1, 0, 3, 0])),
+        ("second", integers([0, 2, 3, 0])),
+    ];
+    let (output, errors) =
+        evaluate_sparse_composite_guard(&inputs, &[0, 1, 3], |draft, pools, sources, _| {
+            let membership = add_catalogue_predicate(
+                &crate::catalogue::predicates(),
+                draft,
+                pools,
+                OperatorFunction::InList,
+                sources.to_vec(),
+            )
+            .unwrap();
+            assert!(!draft.definition(membership).unwrap().ty.nullable());
+            membership
+        });
+    assert!(errors.is_empty());
+    assert_eq!(
+        output.to_data(),
+        BooleanArray::from(vec![true, true, false]).to_data()
+    );
 }
 
 #[test]

@@ -19,6 +19,7 @@ use super::*;
 use arrow_array::*;
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_functions::ScopedRelationalEffects;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
@@ -291,7 +292,9 @@ fn update(
         }
         _ => panic!("Theta has variable retained state"),
     }
-    handle.emit(&states, &[0], 1, control)
+    handle
+        .emit(&states, &[0], 1, control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
 }
 fn merge(
     handle: &PreparedAggregateHandle,
@@ -310,7 +313,9 @@ fn merge(
         frame.run(control)?;
         assert_eq!(frame.rows_processed(), selection.len());
     }
-    handle.emit(&states, &[0], 1, control)
+    handle
+        .emit(&states, &[0], 1, control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
 }
 fn body(array: &ArrayRef) -> &[u8] {
     assert_eq!(array.data_type(), &DataType::Binary);
@@ -1181,7 +1186,10 @@ fn theta_pure_actual_erased_layout_owner_and_output_capacity_are_not_guessed() {
         handle.emit(&states, &[1], 1, &runtime),
         Err(KernelFailure::InvalidProgram(_))
     ));
-    let actual = handle.emit(&states, &[0, 0], 2, &runtime).unwrap();
+    let actual = handle
+        .emit(&states, &[0, 0], 2, &runtime)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
+        .unwrap();
     assert_eq!(actual.len(), 2);
     let actual = actual.as_any().downcast_ref::<BinaryArray>().unwrap();
     assert_eq!(actual.value(0), EMPTY);

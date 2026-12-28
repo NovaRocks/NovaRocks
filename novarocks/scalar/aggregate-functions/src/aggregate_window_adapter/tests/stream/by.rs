@@ -19,6 +19,7 @@
 //! repeats or the output position would otherwise look reusable.
 
 use super::*;
+use novarocks_functions::testkit::output_contract::{Stage, assert_values};
 use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
 
 #[test]
@@ -43,15 +44,15 @@ fn segmented_nan_keeps_the_best_key_in_its_partition() {
             &[],
             1,
         );
-        let mut cursor = kernel
-            .clone()
-            .start_stream(
-                WindowInvocationContext::partition(0, partition),
-                WindowClass::Partition,
-                host.clone(),
-                &control,
-            )
-            .unwrap();
+        let contract = kernel.contract().clone();
+        let mut cursor = start_checked(
+            kernel.clone(),
+            WindowInvocationContext::partition(0, partition),
+            WindowClass::Partition,
+            host.clone(),
+            &control,
+        )
+        .unwrap();
         for i in 0..2 {
             let WindowRowResult::Source { channel, position } = controlled_step(
                 cursor.as_mut(),
@@ -63,6 +64,12 @@ fn segmented_nan_keeps_the_best_key_in_its_partition() {
                 panic!("expected winning position")
             };
             let (array, index) = view.value(channel, position).unwrap();
+            assert_values(
+                Stage::Window,
+                contract.call().function_id(),
+                &array.slice(index, 1),
+                contract.result_type(),
+            );
             selected.push(
                 array
                     .as_any()
@@ -92,7 +99,8 @@ fn segmented_by_stops_at_the_first_callback_failure_and_keeps_it() {
     );
     let view = Segments::new(&[values, keys], &[], 1);
     let run = |control: &Control, host: &Arc<TrackedHost>| -> Result<(), WindowEvaluationFailure> {
-        let mut cursor = kernel.clone().start_stream(
+        let mut cursor = start_checked(
+            kernel.clone(),
             WindowInvocationContext::partition(0, 1),
             WindowClass::Partition,
             host.clone(),

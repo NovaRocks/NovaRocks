@@ -21,6 +21,7 @@ use arrow_array::{
     Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int64Array, StringArray,
 };
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::{assert_aggregate, assert_window};
 use novarocks_functions::{public_qdigest::PublicQDigest, *};
 use novarocks_scalar_types::ValueLogicalType;
 use std::{
@@ -161,7 +162,9 @@ fn inspect_run<T>(
                 groups.backing_bytes() + groups.retained_heap_bytes()
             );
         }
-        groups.emit_evaluation(&[0], 1, &control)
+        groups
+            .emit_evaluation(&[0], 1, &control)
+            .inspect(|out| assert_aggregate(kernel.contract(), out))
     })();
     // The emitted buffers retain their allocation grant until their last
     // reader drops them. Keep only a test-owned copy for the next stage.
@@ -385,6 +388,7 @@ fn ordered_decaying_window_reuses_measured_bytes_after_the_clock_advances() {
                 selected.len(),
                 &clock,
             )
+            .inspect(|out| assert_window(window.contract(), out))
             .unwrap()
             .into_parts();
         for bytes in binary(&out).iter().flatten() {
@@ -473,7 +477,9 @@ fn ordered_window(
             host.clone(),
             &control,
         )?;
-        let output = partition.evaluate(Selection::all(rows), rows, &control)?;
+        let output = partition
+            .evaluate(Selection::all(rows), rows, &control)
+            .inspect(|out| assert_window(window.contract(), out))?;
         partition.finish(&control)?;
         Ok(binary(output.values()).iter().collect())
     })()
@@ -548,7 +554,9 @@ fn qdigest_declared_float_order_selects_first_sample_and_first_decoder_error() {
 
 #[test]
 fn segmented_merge_reads_the_clock_only_for_real_joins_and_retains_each_snapshot() {
-    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use crate::aggregate_window_adapter::stream::tests::{
+        Segments, controlled_step, frame, start_checked,
+    };
     use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
     let PreparedPureKernel::Window(window) = ordered(
         "merge",
@@ -563,14 +571,14 @@ fn segmented_merge_reads_the_clock_only_for_real_joins_and_retains_each_snapshot
     clock.seconds.store(160, Ordering::SeqCst);
     let (input, order) = decaying_inputs(&host, &clock);
     let view = Segments::new(&[input], &[order], 1);
-    let mut cursor = window
-        .start_stream(
-            WindowInvocationContext::partition(0, 0),
-            WindowClass::Partition,
-            host.clone(),
-            &clock,
-        )
-        .unwrap();
+    let mut cursor = start_checked(
+        window,
+        WindowInvocationContext::partition(0, 0),
+        WindowClass::Partition,
+        host.clone(),
+        &clock,
+    )
+    .unwrap();
     let mut results = Vec::new();
     for (i, (lower, end)) in [(0, 2), (0, 3), (1, 3)].into_iter().enumerate() {
         let row = frame(i, lower, end, NoOthers);
@@ -610,7 +618,9 @@ fn segmented_merge_reads_the_clock_only_for_real_joins_and_retains_each_snapshot
 
 #[test]
 fn segmented_qdigest_distinct_uses_the_retained_order_tuple() {
-    use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+    use crate::aggregate_window_adapter::stream::tests::{
+        Segments, controlled_step, frame, start_checked,
+    };
     use novarocks_scalar_types::WindowFrameExclusion::NoOthers;
     let input: ArrayRef = Arc::new(Int64Array::from(vec![2, 2, 9]));
     let order: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
@@ -640,14 +650,14 @@ fn segmented_qdigest_distinct_uses_the_retained_order_tuple() {
         let PreparedPureKernel::Window(window) = prepared else {
             panic!("expected window")
         };
-        let mut cursor = window
-            .start_stream(
-                WindowInvocationContext::partition(0, 0),
-                WindowClass::Partition,
-                host.clone(),
-                &clock,
-            )
-            .unwrap();
+        let mut cursor = start_checked(
+            window,
+            WindowInvocationContext::partition(0, 0),
+            WindowClass::Partition,
+            host.clone(),
+            &clock,
+        )
+        .unwrap();
         let view = Segments::new(
             std::slice::from_ref(&input),
             std::slice::from_ref(&order),

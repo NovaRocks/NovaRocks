@@ -21,6 +21,7 @@ use arrow_array::Array as _;
 use arrow_array::StringArray;
 use arrow_schema::Field;
 use novarocks_functions::aggregate_scalar::AggScalarValue as V;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
@@ -270,6 +271,7 @@ fn emit(
     } else {
         kernel.build_intermediate_evaluation_with_context(std::iter::once(state), &context, control)
     }
+    .inspect(|out| assert_aggregate(&kernel.contract, out))
 }
 fn merge_selected(
     kernel: &MapKernel,

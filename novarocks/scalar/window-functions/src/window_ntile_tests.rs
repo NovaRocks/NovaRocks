@@ -19,6 +19,7 @@ use super::super::window_ntile_owner::effects;
 use super::*;
 use arrow_array::{Int32Array, Int64Array};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_functions::{
     CallEffectInput, ConstantPolicy, ConstantPool, ConstantValue, EngineFunctionCatalog,
     EngineFunctionCatalogBuilder, EvaluatedArgument, FullPartitionWindowInput, FunctionArgument,
@@ -319,6 +320,7 @@ fn ntile_independent_quotient_remainder_oracles_policies_and_exact_installed_con
                 values(
                     &part
                         .evaluate(Selection::all(hand.len()), hand.len(), &Control::default())
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap()
                 ),
                 hand
@@ -405,6 +407,7 @@ fn ntile_frozen_subset_keeps_actual_installed_attachment_and_selected_arc() {
         values(
             &part
                 .evaluate(Selection::all(6), 6, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap()
         ),
         [1, 1, 2, 2, 3, 3]
@@ -455,7 +458,10 @@ fn ntile_original_slice_scalar_compact_and_nonzero_cv_addresses_allow_split_repe
         let selected = Selection::try_sparse(6, &rows).unwrap();
         for turn in 0..3 {
             let part = if turn == 1 { &mut b } else { &mut a };
-            let out = part.evaluate(selected, 3, &Control::default()).unwrap();
+            let out = part
+                .evaluate(selected, 3, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
+                .unwrap();
             assert_eq!(out.selection().row(0), Some(1));
             assert_eq!(values(&out), [1, 3, 3]);
         }
@@ -467,6 +473,7 @@ fn ntile_original_slice_scalar_compact_and_nonzero_cv_addresses_allow_split_repe
                     2,
                     &Control::default()
                 )
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap()
             ),
             [1, 2]
@@ -479,6 +486,7 @@ fn ntile_original_slice_scalar_compact_and_nonzero_cv_addresses_allow_split_repe
                     2,
                     &Control::default()
                 )
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap()
             ),
             [2, 3]
@@ -516,6 +524,7 @@ fn ntile_empty_singleton_full_setup_and_frame_options_preserve_original_ignored_
                 values(
                     &part
                         .evaluate(Selection::all(0), 0, &Control::default())
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap()
                 ),
                 Vec::<i64>::new()
@@ -537,6 +546,7 @@ fn ntile_empty_singleton_full_setup_and_frame_options_preserve_original_ignored_
                             0,
                             &Control::default()
                         )
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap()
                 ),
                 Vec::<i64>::new()
@@ -545,6 +555,7 @@ fn ntile_empty_singleton_full_setup_and_frame_options_preserve_original_ignored_
                 values(
                     &part
                         .evaluate(Selection::all(1), 1, &Control::default())
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap()
                 ),
                 [1]

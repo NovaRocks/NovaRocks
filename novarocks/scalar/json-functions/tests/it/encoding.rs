@@ -91,6 +91,49 @@ fn byte_readers_and_writers_replay_actual_layouts_and_all_encodings() {
     }
 }
 
+/// Required inputs need a value in every row that succeeds.
+#[test]
+fn required_inputs_deliver_required_documents_text_and_bytes() {
+    let documents = [r#"{"a":[1,null]}"#, "null"];
+    let text = FunctionValueType::new(DataType::Utf8, false);
+    let written: ArrayRef = Arc::new(StringArray::from(vec![documents[0], "{]", documents[1]]));
+    let parsed = parse(documents.map(Some).to_vec());
+    for op in [
+        JsonFunction::Parse,
+        JsonFunction::ReadText {
+            null_on_error: false,
+        },
+    ] {
+        let (result, errors) = unary(op, text.clone(), &written);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].selected_ordinal(), 1);
+        assert_eq!(result.null_count(), 1);
+    }
+    let (result, errors) = unary(JsonFunction::Format, json(false), &parsed);
+    assert!(errors.is_empty());
+    assert_eq!(result.null_count(), 0);
+    for encoding in [Utf8, Utf16, Utf32] {
+        let (bytes, errors) = unary(
+            JsonFunction::SerializeBinary(encoding),
+            json(false),
+            &parsed,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(bytes.null_count(), 0);
+        let read = JsonFunction::ReadBinary {
+            encoding,
+            null_on_error: false,
+        };
+        let (result, errors) = unary(
+            read,
+            FunctionValueType::new(bytes.data_type().clone(), false),
+            &bytes,
+        );
+        assert!(errors.is_empty());
+        assert_eq!(result.to_data(), parsed.to_data());
+    }
+}
+
 #[test]
 fn malformed_utf8_is_replaced_before_checking_the_json_grammar() {
     let raw: ArrayRef = Arc::new(BinaryArray::from(vec![

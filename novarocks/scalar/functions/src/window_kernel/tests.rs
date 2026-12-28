@@ -616,6 +616,7 @@ fn sparse_first_value_reads_unselected_full_arguments_and_preserves_independent_
     let selection = Selection::try_sparse(5, &rows).unwrap();
     let output = partition
         .evaluate(selection, 2, &RuntimeControl::default())
+        .inspect(|out| crate::testkit::output_contract::assert_window(kernel.contract(), out))
         .unwrap();
     assert_eq!(output.selection(), selection);
     assert_eq!(

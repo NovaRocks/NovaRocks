@@ -37,6 +37,7 @@ mod nary;
 mod nary_filter_conjunction;
 mod ordered_comparison;
 mod rng;
+mod root_output;
 mod row_errors;
 mod scalar_call_protocol;
 mod stateful_call_fixtures;

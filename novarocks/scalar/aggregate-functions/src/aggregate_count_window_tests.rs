@@ -22,6 +22,7 @@ use arrow_array::{
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
@@ -359,6 +360,7 @@ fn installed_star_and_value_frames_have_hand_counts_in_all_frame_units_and_both_
                         ints(
                             &part
                                 .evaluate(Selection::all(6), 6, &Control::default())
+                                .inspect(|out| assert_window(prepared.contract(), out))
                                 .unwrap()
                         ),
                         hand
@@ -367,7 +369,12 @@ fn installed_star_and_value_frames_have_hand_counts_in_all_frame_units_and_both_
                     let selected = Selection::try_sparse(6, &rows).unwrap();
                     for _ in 0..2 {
                         assert_eq!(
-                            ints(&part.evaluate(selected, 3, &Control::default()).unwrap()),
+                            ints(
+                                &part
+                                    .evaluate(selected, 3, &Control::default())
+                                    .inspect(|out| assert_window(prepared.contract(), out))
+                                    .unwrap()
+                            ),
                             rows.map(|r| hand[r])
                         );
                     }
@@ -377,6 +384,7 @@ fn installed_star_and_value_frames_have_hand_counts_in_all_frame_units_and_both_
                             0,
                             &Control::default()
                         )
+                        .inspect(|out| assert_window(prepared.contract(), out))
                         .unwrap()
                         .values()
                         .is_empty()
@@ -440,6 +448,7 @@ fn complete_selected_source_addresses_include_slices_scalars_nonzero_cv_and_comp
             ints(
                 &part
                     .evaluate(Selection::all(3), 3, &Control::default())
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap()
             ),
             vec![hand; 3]
@@ -547,6 +556,7 @@ fn original_nested_metadata_and_child_encoded_nulls_preserve_root_contribution_a
         ints(
             &part
                 .evaluate(Selection::all(3), 3, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap()
         ),
         vec![2; 3]
@@ -600,6 +610,7 @@ fn encoded_plain_ingress_and_bare_null_follow_logical_counts_and_generic_profile
             ints(
                 &partition
                     .evaluate(Selection::all(5), 5, &Control::default())
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap()
             ),
             vec![expected; 5]
@@ -700,7 +711,9 @@ fn every_actual_window_lifecycle_callback_preserves_seven_causes_and_poison_with
                     .unwrap();
             match stage {
                 1 => {
-                    part.evaluate(selected, 2, &baseline).unwrap();
+                    part.evaluate(selected, 2, &baseline)
+                        .inspect(|out| assert_window(prepared.contract(), out))
+                        .unwrap();
                 }
                 2 => {
                     assert_eq!(
@@ -820,7 +833,12 @@ fn wide_complete_prefix_and_selected_emitter_cross_true_quantum_with_sampled_pri
                 WindowEvaluationPartition::begin(prepared.clone(), input, &Control::default())
                     .unwrap();
             assert_eq!(
-                ints(&part.evaluate(Selection::all(320), 320, &baseline).unwrap()),
+                ints(
+                    &part
+                        .evaluate(Selection::all(320), 320, &baseline)
+                        .inspect(|out| assert_window(prepared.contract(), out))
+                        .unwrap()
+                ),
                 vec![160; 320]
             );
         }
@@ -870,6 +888,7 @@ fn zero_partition_and_retained_representation_bound_keep_typed_nonnull_empty_out
         WindowEvaluationPartition::begin(prepared.clone(), input, &Control::default()).unwrap();
     assert!(
         part.evaluate(Selection::all(0), 0, &Control::default())
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap()
             .values()
             .is_empty()
@@ -921,7 +940,12 @@ fn moving_count_uses_one_prefix_read_per_input_position_and_none_for_star() {
                 let control = Control::default();
                 let mut part =
                     WindowEvaluationPartition::begin(kernel.clone(), input, &control).unwrap();
-                let counts = ints(&part.evaluate(Selection::all(rows), rows, &control).unwrap());
+                let counts = ints(
+                    &part
+                        .evaluate(Selection::all(rows), rows, &control)
+                        .inspect(|out| assert_window(kernel.contract(), out))
+                        .unwrap(),
+                );
                 part.finish(&control).unwrap();
                 for (frame, actual) in frames.iter().zip(&counts) {
                     let expected = (frame.start..frame.end)
@@ -1015,7 +1039,12 @@ fn count_over_sums_only_retained_segments_with_and_without_nulls() {
             let mut partition =
                 WindowEvaluationPartition::begin(kernel.clone(), input, &control).unwrap();
             assert_eq!(
-                ints(&partition.evaluate(Selection::all(4), 4, &control).unwrap()),
+                ints(
+                    &partition
+                        .evaluate(Selection::all(4), 4, &control)
+                        .inspect(|out| assert_window(kernel.contract(), out))
+                        .unwrap()
+                ),
                 if star { rows } else { non_nulls }
             );
             partition.finish(&control).unwrap();

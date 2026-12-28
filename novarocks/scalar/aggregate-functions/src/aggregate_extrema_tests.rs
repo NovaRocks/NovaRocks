@@ -17,10 +17,12 @@
 
 use super::super::aggregate_extrema_dispatch::ExtremaState as InstalledExtremaState;
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use arrow_array::*;
 use arrow_buffer::i256;
 use arrow_schema::TimeUnit;
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_scalar_types::TemporalValue;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -284,6 +286,7 @@ fn apply(
 fn emitted(kernel: &ExtremaKernel, state: &Option<ExtremaValue>) -> ArrayRef {
     kernel
         .build_final([state].into_iter(), &RuntimeControl::default())
+        .inspect(|out| assert_final(kernel.contract(), out))
         .unwrap()
 }
 fn i64_value(array: &ArrayRef) -> Option<i64> {
@@ -859,6 +862,7 @@ fn aggregate_extrema_split_phases_distinct_idempotence_and_unsupported_options()
         );
         let states = partial
             .build_intermediate([&a, &b].into_iter(), &RuntimeControl::default())
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         for phase in [
             AggregateKernelPhase::Intermediate,
@@ -880,7 +884,11 @@ fn aggregate_extrema_split_phases_distinct_idempotence_and_unsupported_options()
             }
             assert_eq!(i64_value(&emitted(&kernel, &state)), Some(expected));
             assert_eq!(
-                kernel.build_final(std::iter::empty(), &ctrl).unwrap().len(),
+                kernel
+                    .build_final(std::iter::empty(), &ctrl)
+                    .inspect(|out| assert_final(kernel.contract(), out))
+                    .unwrap()
+                    .len(),
                 0
             );
         }
@@ -1141,6 +1149,7 @@ fn aggregate_extrema_uuid_and_varbinary_keep_unsigned_order_across_all_phases() 
                 let groups: Vec<_> = (0..expected.len()).collect();
                 let output = handle
                     .emit(&states, &groups, groups.len(), &control)
+                    .inspect(|out| assert_aggregate(handle.contract(), out))
                     .unwrap();
                 read(&output, expected);
                 if phase != AggregateKernelPhase::Single {
@@ -1306,7 +1315,10 @@ fn aggregate_extrema_temporal_partial_merge_keeps_the_actual_zoned_winner() {
         .unwrap()
         .run(&ctrl)
         .unwrap();
-    let mut carried = handle.emit(&states, &[0, 1, 2], 3, &ctrl).unwrap();
+    let mut carried = handle
+        .emit(&states, &[0, 1, 2], 3, &ctrl)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
+        .unwrap();
     let read = |array: &ArrayRef, expected: &[Option<TemporalValue>]| {
         let decoded = PreparedTemporalArray::bind(declaration, array.as_ref(), true).unwrap();
         assert_eq!(array.len(), expected.len());
@@ -1343,7 +1355,10 @@ fn aggregate_extrema_temporal_partial_merge_keeps_the_actual_zoned_winner() {
             .unwrap()
             .run(&ctrl)
             .unwrap();
-        carried = handle.emit(&states, &[0, 1], 2, &ctrl).unwrap();
+        carried = handle
+            .emit(&states, &[0, 1], 2, &ctrl)
+            .inspect(|out| assert_aggregate(handle.contract(), out))
+            .unwrap();
         read(&carried, &[Some(winner), None]);
     }
 }
@@ -1392,7 +1407,10 @@ fn aggregate_extrema_actual_erased_group_mapping_and_all_emission_first_causes()
             call.run(&setup).unwrap();
             assert_eq!(call.rows_processed(), 3);
         }
-        let out = handle.emit(&states, &[1, 0, 0], 3, &setup).unwrap();
+        let out = handle
+            .emit(&states, &[1, 0, 0], 3, &setup)
+            .inspect(|out| assert_aggregate(handle.contract(), out))
+            .unwrap();
         let out = out.as_any().downcast_ref::<Int64Array>().unwrap();
         assert!(out.is_null(0));
         assert_eq!(out.value(1), if name == "min" { -3 } else { 7 });
@@ -1428,7 +1446,12 @@ fn aggregate_extrema_actual_erased_group_mapping_and_all_emission_first_causes()
             assert_eq!(call.rows_processed(), 3);
         }
         assert_eq!(
-            i64_value(&final_handle.emit(&merged, &[0], 1, &setup).unwrap()),
+            i64_value(
+                &final_handle
+                    .emit(&merged, &[0], 1, &setup)
+                    .inspect(|out| assert_aggregate(final_handle.contract(), out))
+                    .unwrap()
+            ),
             Some(if name == "min" { -3 } else { 7 })
         );
         for phase in [
@@ -1712,7 +1735,10 @@ fn aggregate_extrema_runtime_every_callback_update_merge_latch_and_wide_output()
     }
     let states = [Some(ExtremaValue::I64(7)); 320];
     let base = RuntimeControl::default();
-    let out = kernel.build_final(states.iter(), &base).unwrap();
+    let out = kernel
+        .build_final(states.iter(), &base)
+        .inspect(|out| assert_final(kernel.contract(), out))
+        .unwrap();
     assert_eq!(out.len(), 320);
     assert_eq!(out.null_count(), 0);
     assert!(
@@ -1822,7 +1848,10 @@ fn installed_extrema_dispatch_borrowed_output_keeps_actual_prefix_and_typed_iter
         ExtremaState::Fixed(Some(ExtremaValue::I64(7))),
     ];
     let baseline = RuntimeControl::default();
-    let output = kernel.build_final(states.iter(), &baseline).unwrap();
+    let output = kernel
+        .build_final(states.iter(), &baseline)
+        .inspect(|out| assert_final(kernel.contract(), out))
+        .unwrap();
     assert_eq!(
         output
             .as_any()

@@ -20,6 +20,7 @@ use arrow_array::{
     Array, ArrayRef, BooleanArray, Decimal128Array, Float64Array, Int64Array, StructArray,
 };
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     testkit::{
         CallBinding, CallCase, CompileRecorder, CountingAllocator, EvaluationRecorder,
@@ -102,7 +103,7 @@ fn run_scalar(
             .collect::<Vec<_>>();
         let evaluation = EvaluationRecorder::new(false, None);
         let result = instance
-            .evaluate(Selection::all(1), &args, &evaluation)
+            .evaluate_checked(Selection::all(1), &args, &evaluation)
             .map(|output| {
                 assert!(output.errors().is_empty());
                 output.values().clone()
@@ -643,7 +644,9 @@ fn checked_group_transition_releases_its_host_and_never_returns_a_prefix() {
     let first = Selection::try_sparse(2, &[0]).unwrap();
     let accepted = EvaluationRecorder::new(false, None);
     let mut instance = instantiate();
-    let output = instance.evaluate(first, &values, &accepted).unwrap();
+    let output = instance
+        .evaluate_checked(first, &values, &accepted)
+        .unwrap();
     assert_eq!(
         output
             .values()

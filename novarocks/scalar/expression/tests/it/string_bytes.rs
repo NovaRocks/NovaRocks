@@ -17,6 +17,7 @@
 //! Selected expression execution for the installed byte, URI and regexp functions.
 
 use crate::catalogue::{Text, Value, installed};
+use crate::root_output::{assert_root, root_type};
 use arrow::{
     array::{
         Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray, StringViewArray,
@@ -117,26 +118,32 @@ fn text_program_with(
     Ok((program, result))
 }
 
-fn instance(
-    program: &Arc<CompiledExprSet>,
-    allocation: &Arc<CountingAllocator>,
-) -> CompiledExpressionInstance {
-    CompiledExpressionInstance::try_new_with_allocator(
+struct Evaluator {
+    instance: CompiledExpressionInstance,
+    declared: FunctionValueType,
+}
+
+fn instance(program: &Arc<CompiledExprSet>, allocation: &Arc<CountingAllocator>) -> Evaluator {
+    let instance = CompiledExpressionInstance::try_new_with_allocator(
         Arc::clone(program),
         ROOT,
         &HarnessControl,
         Some(allocation.clone()),
     )
-    .unwrap()
+    .unwrap();
+    Evaluator {
+        instance,
+        declared: root_type(program, ROOT),
+    }
 }
 
 fn evaluate<'a>(
-    instance: &mut CompiledExpressionInstance,
+    evaluator: &mut Evaluator,
     batch: &RecordBatch,
     selection: Selection<'a>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<SelectedValues<'a>, ExprEvaluationFailure<Infallible>> {
-    instance.evaluate(
+    let output = evaluator.instance.evaluate(
         EvaluationInput::Batch {
             batch,
             source: None,
@@ -145,7 +152,9 @@ fn evaluate<'a>(
         ScalarInvocationActivation::Activated,
         control,
         &mut PassThroughCallHost,
-    )
+    )?;
+    assert_root(&evaluator.declared, &output);
+    Ok(output)
 }
 
 fn view_strings(out: &SelectedValues<'_>) -> Vec<Option<String>> {

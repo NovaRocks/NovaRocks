@@ -18,6 +18,7 @@
 use super::*;
 use crate::aggregate_fold_tests::prepare;
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+use novarocks_functions::testkit::output_contract::{assert_aggregate, assert_window};
 use std::num::NonZeroUsize;
 
 fn digest() -> FunctionValueType {
@@ -93,7 +94,9 @@ fn run(
                 allocated
             );
         }
-        let output = groups.emit_evaluation(&[0], 1, &control)?;
+        let output = groups
+            .emit_evaluation(&[0], 1, &control)
+            .inspect(|out| assert_aggregate(kernel.contract(), out))?;
         let values = read::<BinaryArray>(&output)?;
         Ok((!values.is_null(0)).then(|| values.value(0).to_vec()))
     })();
@@ -143,6 +146,7 @@ fn window(
     for i in 0..rows {
         let (_, out, _) = partition
             .evaluate(Selection::try_sparse(rows, &[i]).unwrap(), 1, &control)
+            .inspect(|out| assert_window(kernel.contract(), out))
             .unwrap()
             .into_parts();
         let bytes = read::<BinaryArray>(&out).unwrap();

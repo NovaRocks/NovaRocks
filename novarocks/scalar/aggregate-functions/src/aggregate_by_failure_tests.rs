@@ -17,6 +17,7 @@
 
 //! Actual selected BY refusal behavior; register as a cfg(test) aggregate_by child.
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use arrow_array::StringArray;
 use arrow_schema::{Field, Fields};
 use novarocks_functions::aggregate_scalar::AggScalarValue as V;
@@ -414,6 +415,7 @@ fn by_losing_and_tied_keys_still_allocate_full_value_before_comparison() {
             assert_eq!(kernel.retained_bytes(&state), metadata + 4);
             let out = kernel
                 .build_final(std::iter::once(&state), &Control::default())
+                .inspect(|out| assert_final(kernel.contract(), out))
                 .unwrap();
             assert_eq!(
                 out.as_any().downcast_ref::<StringArray>().unwrap().value(0),
@@ -493,6 +495,7 @@ fn nested_wire(name: &str) -> (FunctionValueType, ArrayRef) {
     .unwrap();
     let wire = partial
         .build_intermediate(std::iter::once(&state), &Control::default())
+        .inspect(|out| assert_state(partial.contract(), out))
         .unwrap();
     drop(state);
     assert_released(&host);
@@ -565,6 +568,7 @@ fn by_every_serialization_temporary_allocation_refusal_releases_only_the_temp() 
         let stable = host.ledger.lock().unwrap().bytes;
         kernel
             .build_intermediate(std::iter::once(&state), &Control::default())
+            .inspect(|out| assert_state(kernel.contract(), out))
             .unwrap();
         let allocations = host.ledger.lock().unwrap().attempts - initial;
         assert!(allocations > 0);
@@ -616,12 +620,14 @@ fn by_every_update_merge_serialize_and_final_checkpoint_preserves_original_cause
         let control = Control::default();
         let wire = partial
             .build_intermediate(std::iter::once(&first), &control)
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         let serialize_steps = control.trace.lock().unwrap().len();
         assert!(control.trace.lock().unwrap().contains(&256));
         let control = Control::default();
         partial
             .build_final(std::iter::once(&first), &control)
+            .inspect(|out| assert_final(partial.contract(), out))
             .unwrap();
         let final_steps = control.trace.lock().unwrap().len();
         assert!(control.trace.lock().unwrap().contains(&256));

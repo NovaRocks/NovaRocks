@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, Int32Array, StringArray};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     ConstantPool, ConstantValidation, EvaluatedArgument, FunctionValueType, Selection,
     testkit::{CompileRecorder, EvaluationRecorder},
@@ -84,7 +85,7 @@ fn evaluate<'a>(
         let control = EvaluationRecorder::new(false, None);
         let args = [argument];
         let output = instance(kernel)
-            .evaluate(selection, &args, &control)
+            .evaluate_checked(selection, &args, &control)
             .unwrap();
         assert!(control.snapshot().violation.is_none());
         assert!(output.errors().is_empty());

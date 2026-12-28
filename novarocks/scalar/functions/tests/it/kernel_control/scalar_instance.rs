@@ -23,6 +23,7 @@ use std::sync::{
 use super::{Control, RecordingControl};
 use arrow_array::{Array, ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     AggregateStateAllocator, EvaluatedArgument, FunctionArgument, FunctionVisibility,
     KernelDiagnostic, KernelEvaluationControl, KernelFailure, PreparedPureKernel,
@@ -198,7 +199,9 @@ fn scalar_instance_observes_each_outer_stage_and_latches_at_each_refusal() {
     let expected = [0, 0, 11, BODY_WORK, 1, 3, 0];
     let mut instance = instantiate(prepared.clone()).unwrap();
     let control = RecordingControl::default();
-    let output = instance.evaluate(selection, &arguments, &control).unwrap();
+    let output = instance
+        .evaluate_checked(selection, &arguments, &control)
+        .unwrap();
     assert_eq!(
         output
             .values()
@@ -247,7 +250,9 @@ fn empty_selection_validates_arguments_before_returning_typed_empty_output() {
     let input: ArrayRef = Arc::new(Int64Array::from(vec![1; 10]));
     let arguments = [EvaluatedArgument::Column(&input)];
     let control = RecordingControl::default();
-    let output = instance.evaluate(selection, &arguments, &control).unwrap();
+    let output = instance
+        .evaluate_checked(selection, &arguments, &control)
+        .unwrap();
     assert_eq!(output.selection(), selection);
     assert_eq!(output.values().data_type(), &DataType::Int64);
     assert!(output.values().is_empty());
@@ -321,7 +326,7 @@ fn declared_row_errors_preserve_non_null_success_contract_and_allow_reuse() {
     let arguments = [EvaluatedArgument::Column(&input)];
     for _ in 0..2 {
         let output = instance
-            .evaluate(selection, &arguments, &RecordingControl::default())
+            .evaluate_checked(selection, &arguments, &RecordingControl::default())
             .unwrap();
         assert_eq!(output.selection(), selection);
         assert_eq!(output.values().null_count(), 3);

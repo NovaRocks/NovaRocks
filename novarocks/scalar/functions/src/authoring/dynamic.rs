@@ -152,6 +152,13 @@ fn bind_dynamic_scalar_result_with_creation<H>(
         if request.arguments.is_empty() || boolean && result.data_type() != &DataType::Boolean {
             return Err(FunctionBindingError::NoMatchingOverload.into());
         }
+        // An absent item and the NULL behaviors both deliver NULL.
+        if !result.nullable() {
+            return Err(FunctionBindingError::InvalidBinding(
+                "SQL/JSON path result cannot be declared non-NULL".into(),
+            )
+            .into());
+        }
         binding_control::value_type(result, work)?;
         return Ok(result.clone());
     }
