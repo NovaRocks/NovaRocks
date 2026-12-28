@@ -475,6 +475,7 @@ fn push_down_apply_filter_no_match_aggregate_shape() {
             }],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![filter],
         None,
