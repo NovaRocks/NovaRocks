@@ -93,6 +93,7 @@ sql.admit.use_schema_not_found	Admit
 sql.analyze.ambiguous_function_call	Analyze
 sql.analyze.ambiguous_name	Analyze
 sql.analyze.duplicate_column_name	Analyze
+sql.analyze.duplicate_column_or_path_name	Analyze
 sql.analyze.duplicate_parameter_name	Analyze
 sql.analyze.duplicate_range_variable	Analyze
 sql.analyze.expression_not_aggregate	Analyze
@@ -105,6 +106,7 @@ sql.analyze.internal	Analyze
 sql.analyze.invalid_analyze_property	Analyze
 sql.analyze.invalid_argument	Analyze
 sql.analyze.invalid_column_mask	Analyze
+sql.analyze.invalid_column_reference	Analyze
 sql.analyze.invalid_copartitioning	Analyze
 sql.analyze.invalid_function_argument	Analyze
 sql.analyze.invalid_grace_period	Analyze
