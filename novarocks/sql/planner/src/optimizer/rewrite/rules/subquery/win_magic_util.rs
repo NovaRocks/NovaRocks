@@ -47,12 +47,17 @@ pub(super) enum TableIdentity {
         binding: SqlTableBindingId,
         table_uuid: Option<String>,
     },
+    /// Each sampled read keeps its own rows. Its first column names it.
+    Sampled(Option<ColumnId>),
 }
 
 impl TableIdentity {
     #[allow(dead_code)]
     pub(super) fn from_scan(scan: &ScanOp) -> Self {
         match &scan.table.source {
+            ScanSource::Sql(source) if !source.system_samples().is_empty() => {
+                TableIdentity::Sampled(scan.columns.first().map(|column| column.column_id))
+            }
             ScanSource::Sql(source) => match &source.kind {
                 SqlScanKind::MvTargetState { .. } => TableIdentity::Iceberg {
                     catalog: format!("__mv__{}", source.table.catalog),

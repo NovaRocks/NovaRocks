@@ -1239,6 +1239,11 @@ impl TreeContext<'_> {
                     "{pad}     TABLE: {}",
                     relation_table(relation)
                 ))?;
+                if let Some(samples) =
+                    self.node_annotation(fragment.id(), node.id, "sql.split_samples")
+                {
+                    out.push(format_args!("{pad}     sample: {samples}"))?;
+                }
                 super::completed::render_connector_filter(
                     self.connector_filters,
                     *occurrence,

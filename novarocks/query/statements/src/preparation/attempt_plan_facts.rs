@@ -105,6 +105,7 @@ pub struct AttemptScanFacts {
     /// resolved against the assignments.
     pub dynamic_filters: Vec<(u32, ConnectorReadColumnHandle)>,
     pub constraint: ConnectorReadConstraint,
+    pub split_samples: Box<[f64]>,
 }
 
 /// One exchange edge, as the pieces that place and connect tasks read it.

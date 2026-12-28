@@ -59,8 +59,18 @@ SELECT count(*) FROM (VALUES 7, 7) AS t(x) TABLESAMPLE BERNOULLI (100);
 - 比例是 0 到 100 的常量，可以写算式或用 `?` 传参，不能读列或包含子查询。读列返回 `EXPRESSION_NOT_CONSTANT`，NULL 返回 `INVALID_ARGUMENTS`，超出范围返回 `NUMERIC_VALUE_OUT_OF_RANGE`。
 - 抽样只作用于紧挨着它的关系。写在 JOIN 的一个输入后面，留下的行仍保留全部匹配。要对连接结果抽样，先给 JOIN 加括号。
 - 别名写在 TABLESAMPLE 前面，例如 `orders AS o TABLESAMPLE BERNOULLI (10)`。
-- 抽样不减少读取量，每一行仍会读出来再决定。`TABLESAMPLE SYSTEM` 尚不支持，返回 `NOT_SUPPORTED`。
+- BERNOULLI 不减少读取量，每一行仍会读出来再决定。
 - 在 WITH 里抽样并多次引用时，各处看到同一批行。Trino 会按引用各抽一次。需要各自独立的样本时，把 TABLESAMPLE 写在每个引用后面。
+
+表很大、又不要求逐行随机时，改用 `TABLESAMPLE SYSTEM (p)`。它按数据段决定，一段是读表时切出的一个文件或文件中的一段范围，留下就读全段，舍弃就不读。
+
+```sql
+SELECT count(*) FROM lakehouse.sales.orders TABLESAMPLE SYSTEM (10);
+```
+
+- 同一段里的行一起留下或一起消失，返回的行数可能离 10% 很远。表只有一个小文件时，结果要么是整张表，要么为空。
+- 比例大于 0 且小于 100 时，只能用在一张基表上，中间可以有筛选、投影或另一层抽样。用在 JOIN、聚合、DISTINCT、LIMIT、VALUES、WITH 引用或元数据表上返回 `NOT_SUPPORTED`，改用 BERNOULLI，或把 SYSTEM 写到里面的表上。Trino 遇到这类关系时可能不抽样就返回全部行。
+- EXPLAIN 在对应的 SCAN 下显示 `sample: SYSTEM (10) percent`。
 
 ### 按名称排除输入列
 

@@ -875,6 +875,7 @@ Iceberg scan results, lineage, and data decoding
 - `sql-case:iceberg/iceberg_read_semantics_row_lineage_evolution`
 - `sql-case:iceberg/iceberg_rest_cardinality`
 - `sql-case:iceberg/iceberg_v3_row_lineage_uniqueness`
+- `sql-case:iceberg/tablesample_system`
 - `sql-case:iceberg/temporal_predicate_pruning`
 - `sql-case:iceberg/two_part_name_select`
 - `sql-case:iceberg/variant_get`

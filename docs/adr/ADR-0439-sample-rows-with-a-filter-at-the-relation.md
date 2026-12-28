@@ -47,4 +47,4 @@ code-anchors:
 
 ## 何时重新评估
 
-- `TABLESAMPLE SYSTEM` 按数据分段取舍，需要连接器参与，不沿用这种过滤。
+- `TABLESAMPLE SYSTEM` 按数据段取舍，不沿用这种过滤，见 [ADR-0440](ADR-0440-sample-data-splits-before-assignment.md)。

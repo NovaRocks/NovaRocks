@@ -2313,6 +2313,16 @@ impl<'a> ContractLoweringVisitor<'a> {
                 key: "sql.relation".into(),
                 value: relation.into_boxed_str(),
             });
+            let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
+            if !source.system_samples().is_empty() {
+                let samples = source.system_samples().iter();
+                let samples: Vec<_> = samples.map(|ratio| (ratio * 100.).to_string()).collect();
+                self.plan_builder.add_annotation(PlanAnnotation {
+                    subject,
+                    key: "sql.split_samples".into(),
+                    value: format!("SYSTEM ({}) percent", samples.join(", ")).into_boxed_str(),
+                });
+            }
             if let Some(materialized_view) = &scan.mv_rewritten_from {
                 // Two facts, two annotations. `rewritten with mv:` promises
                 // the view the scan reads, and a reader who wants to know

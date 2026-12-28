@@ -1593,6 +1593,7 @@ fn finish_read_from_opened(
                         columns: named_columns,
                         assignments: assignments.clone(),
                         offered_constraint: offered_constraint(&offer),
+                        split_samples: need.split_samples().into(),
                         enforced_predicate,
                         unenforced_predicate,
                         remaining_expression,

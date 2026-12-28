@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! TABLESAMPLE BERNOULLI keeps each row of one FROM relation on its own.
+//! TABLESAMPLE keeps each row, or each data split, of one FROM relation.
 
 use novarocks_expression::typing::NodeShape;
 use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
@@ -23,9 +23,10 @@ use novarocks_sql_parser::ast;
 
 use super::resolve_from::RelationAlias;
 use super::scope::AnalyzerScope;
-use crate::analysis::{ExprKind, Relation, SampledRelation, TypedExpr};
+use crate::analysis::{ExprKind, QueryBody, Relation, SampledRelation, TypedExpr};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::common::LiteralValue;
+use crate::planner::table::ScanSource;
 
 impl super::AnalyzerContext<'_> {
     // Design: ADR-0439 (docs/adr/ADR-0439-sample-rows-with-a-filter-at-the-relation.md)
@@ -36,7 +37,7 @@ impl super::AnalyzerContext<'_> {
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         let percentage = self.bind_sample_percentage(&node.sample_percentage)?;
         // A sampled relation does not see the left side of its join.
-        let (input, scope) = self.analyze_relation_with_alias(&node.relation, None, alias)?;
+        let (mut input, scope) = self.analyze_relation_with_alias(&node.relation, None, alias)?;
         let base = match node.relation.as_ref() {
             ast::Relation::Aliased(aliased) => aliased.relation.as_ref(),
             relation => relation,
@@ -73,6 +74,16 @@ impl super::AnalyzerContext<'_> {
                 arrow::datatypes::DataType::Boolean,
             ),
             // The value of a schema-only pass is never executed.
+            _ if node.kind == ast::SamplingType::System => {
+                if !sample_splits(&mut input, percentage.unwrap_or(50.0) / 100.0) {
+                    return Err(AnalyzeError::unsupported_expression(
+                        "TABLESAMPLE SYSTEM applies only to the rows of one base table. \
+                         Use TABLESAMPLE BERNOULLI to sample other relations",
+                        span,
+                    ));
+                }
+                return Ok((input, scope));
+            }
             _ => {
                 let random = TypedExpr {
                     value_type: random.value_type().clone(),
@@ -96,4 +107,45 @@ impl super::AnalyzerContext<'_> {
             scope,
         ))
     }
+}
+
+/// Samples the splits of the one table whose rows `relation` filters and
+/// projects one by one.
+// Design: ADR-0440 (docs/adr/ADR-0440-sample-data-splits-before-assignment.md)
+fn sample_splits(relation: &mut Relation, ratio: f64) -> bool {
+    match relation {
+        Relation::Scan(scan) => {
+            let ScanSource::Sql(source) = &mut scan.table.source;
+            source.add_system_sample(ratio)
+        }
+        Relation::Sampled(sampled) => sample_splits(&mut sampled.input, ratio),
+        Relation::Subquery { query, .. } => {
+            let limited = query.limit.is_some() || query.offset.is_some();
+            let QueryBody::Select(select) = &mut query.body else {
+                return false;
+            };
+            let by_row = !limited
+                && select.group_by.is_empty()
+                && select.having.is_none()
+                && !select.has_aggregation
+                && !select.distinct
+                && select.repeat.is_none()
+                && select.apply_specs.is_empty()
+                && select.predicate_apply_specs.is_empty()
+                && !select
+                    .projection
+                    .iter()
+                    .any(|item| crate::analysis::any_expression(&item.expr, &is_window));
+            by_row
+                && select
+                    .from
+                    .as_mut()
+                    .is_some_and(|from| sample_splits(from, ratio))
+        }
+        _ => false,
+    }
+}
+
+fn is_window(expression: &TypedExpr) -> bool {
+    matches!(expression.kind, ExprKind::WindowCall { .. })
 }

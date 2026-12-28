@@ -386,12 +386,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.analyze_join_after_left(join, left, scope)
             }
             ast::Relation::Table(node) => self.analyze_table_relation(node, alias),
-            ast::Relation::TableSubquery(node) => {
-                self.analyze_derived_relation(&node.query, alias, node.span)
-            }
-            ast::Relation::Lateral(node) => {
-                self.analyze_derived_relation(&node.query, alias, node.span)
-            }
+            ast::Relation::TableSubquery(node) => self.analyze_derived_relation(&node.query, alias),
+            ast::Relation::Lateral(node) => self.analyze_derived_relation(&node.query, alias),
             ast::Relation::Unnest(node) => self.analyze_unnest(
                 &node.expressions,
                 alias,
@@ -1062,14 +1058,9 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         subquery: &ast::Query,
         alias: Option<RelationAlias<'_>>,
-        span: novarocks_sql_parser::Span,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        let alias_name = alias
-            .as_ref()
-            .map(|a| a.name.value.clone())
-            .ok_or_else(|| {
-                AnalyzeError::invalid_query_shape("subquery in FROM requires an alias", span)
-            })?;
+        // Without an alias, the columns answer to their own names only.
+        let alias_name = alias.as_ref().map(|a| a.name.value.clone());
 
         let resolved_query = self.analyze_query(subquery)?;
         let output_columns = derived_table_output_columns(&resolved_query.output_columns, alias)?;
@@ -1080,12 +1071,12 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut scope = self.new_scope();
         for col in &output_columns {
             self.check_control()?;
-            scope.add_field(Some(&alias_name), col);
+            scope.add_field(alias_name.as_deref(), col);
         }
 
         let relation = Relation::Subquery {
             query: novarocks_sql_parser::ast::AstBox::new(resolved_query),
-            alias: alias_name,
+            alias: alias_name.unwrap_or_default(),
             output_columns,
         };
 
