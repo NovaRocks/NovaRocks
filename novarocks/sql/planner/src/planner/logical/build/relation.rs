@@ -172,21 +172,7 @@ pub(super) fn plan_relation_scoped(
                         );
                     }
                     let left = plan_relation_scoped(left, cte_registry, factory, control)?;
-                    Ok(LogicalPlanNode::new(
-                        LogicalPlanKind::TableFunction(PlanTableFunctionNode {
-                            function_name: "unnest".to_string(),
-                            args: unnest.args,
-                            binding: unnest.binding,
-                            output_columns: crate::analysis::schema::planner_columns(
-                                &unnest.output_columns,
-                            ),
-                            alias: unnest.alias,
-                            ordinality: unnest.ordinality,
-                            is_left_join,
-                        }),
-                        vec![left],
-                        None,
-                    ))
+                    plan_unnest(unnest, left, is_left_join, cte_registry, factory, control)
                 }
                 right => {
                     let left = plan_relation_scoped(left, cte_registry, factory, control)?;
@@ -236,7 +222,14 @@ pub(super) fn plan_relation_scoped(
             vec![],
             None,
         )),
-        Relation::Unnest(_) => Err("UNNEST is currently supported only in LATERAL JOIN".into()),
+        Relation::Unnest(unnest) => plan_unnest(
+            unnest,
+            unit_relation(),
+            false,
+            cte_registry,
+            factory,
+            control,
+        ),
         Relation::CTEConsume {
             cte_id,
             alias,
@@ -278,6 +271,50 @@ pub(super) fn plan_relation_scoped(
             plan_iceberg_delta_scan(rel, factory).map_err(SqlCompileError::Compilation)
         }
     }
+}
+
+/// A FROM-less SELECT and a standalone UNNEST each evaluate once.
+pub(super) fn unit_relation() -> LogicalPlanNode {
+    LogicalPlanNode::new(
+        LogicalPlanKind::Values(PlanValuesNode {
+            rows: vec![vec![]],
+            columns: vec![],
+        }),
+        vec![],
+        None,
+    )
+}
+
+fn plan_unnest(
+    unnest: UnnestRelation,
+    input: LogicalPlanNode,
+    is_left_join: bool,
+    cte_registry: &CTERegistry,
+    factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    let input = super::subquery::wrap_scalar_applies(
+        input,
+        &mut unnest.input_applies.into_inner(),
+        &mut Vec::new(),
+        ApplyClause::UnnestInput,
+        cte_registry,
+        factory,
+        control,
+    )?;
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::TableFunction(PlanTableFunctionNode {
+            function_name: "unnest".to_string(),
+            args: unnest.args,
+            binding: unnest.binding,
+            output_columns: crate::analysis::schema::planner_columns(&unnest.output_columns),
+            alias: unnest.alias,
+            ordinality: unnest.ordinality,
+            is_left_join,
+        }),
+        vec![input],
+        None,
+    ))
 }
 
 fn is_lateral_unnest_condition_supported(condition: &Option<TypedExpr>) -> bool {

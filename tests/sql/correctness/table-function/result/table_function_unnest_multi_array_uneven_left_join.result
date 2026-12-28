@@ -38,3 +38,13 @@ pos
 -- types	bigint
 rows_out
 10
+
+-- query 8
+-- types	bigint
+item
+101
+101
+102
+103
+104
+105

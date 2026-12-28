@@ -93,7 +93,18 @@ SELECT element_at(map_concat(a,b),'x'),
 
 ## 按位置展开和保留空订单
 
-`UNNEST` 需要左侧关系提供数组。一次传两个数组时按位置对齐，短的一边补 NULL。两个独立的 CROSS JOIN 会改变行数。
+数组表达式可以直接在 FROM 中展开。例如把商品编码和标签按位置配对。
+
+```sql
+SELECT code, label, pos
+FROM UNNEST(ARRAY[7,7,9], ARRAY['ok','retry'])
+     WITH ORDINALITY AS u(code,label,pos)
+ORDER BY pos;
+```
+
+两次出现的 7 分别对应 ok 和 retry，位置是 1 和 2。第三行的编码是 9，标签为 NULL，位置是 3。这里的数组只求值一次。换成 `SELECT * FROM UNNEST((SELECT ARRAY[1,2]))` 会得到两行。标量子查询返回零行时等价于 NULL 数组，返回多行会报错。
+
+要展开每笔订单自己的数组，将订单放在 JOIN 左侧。一次传两个数组时按位置对齐，短的一边补 NULL。两个独立的 CROSS JOIN 会改变行数。
 
 ```sql
 SELECT x,y FROM (VALUES (ARRAY[1,2],ARRAY['a'])) AS t(a,b)
@@ -833,7 +844,7 @@ MAP 的键唯一且非空，值可为空。下面的例子按键或按总数检�
 
 ## 在 FROM 中展开数组
 
-先提供左侧关系，再写 `CROSS JOIN UNNEST(...) AS u(...)`。普通交叉展开会丢掉只有空数组的左行，要保留左行用 `LEFT JOIN UNNEST(...) AS u(...) ON TRUE`。用 `UNNEST(a,b) WITH ORDINALITY AS u(x,y,pos)` 同时取得两个数组的元素及位置。单独 FROM UNNEST 与直接展开 MAP 当前不支持。见[连接语句](../sql-statements/join.md)。
+不引用其他表时可以直接写 `FROM UNNEST(ARRAY[1,2]) AS u(x)`。引用左表字段时写 `CROSS JOIN UNNEST(t.items) AS u(x)`。普通交叉展开会丢掉只有空数组的左行，要保留左行用 `LEFT JOIN UNNEST(...) AS u(...) ON TRUE`。用 `UNNEST(a,b) WITH ORDINALITY AS u(x,y,pos)` 同时取得两个数组的元素及位置。当前不能直接展开 MAP，可以先取 `map_entries`。见[连接语句](../sql-statements/join.md)。
 
 ### `unnest`
 

@@ -112,14 +112,7 @@ pub(super) fn plan_select_scoped(
         Some(source) => source,
         None => match select.from.take() {
             Some(relation) => plan_relation_scoped(relation, cte_registry, factory, control)?,
-            None => LogicalPlanNode::new(
-                LogicalPlanKind::Values(PlanValuesNode {
-                    rows: vec![vec![]],
-                    columns: vec![],
-                }),
-                vec![],
-                None,
-            ),
+            None => super::relation::unit_relation(),
         },
     };
 

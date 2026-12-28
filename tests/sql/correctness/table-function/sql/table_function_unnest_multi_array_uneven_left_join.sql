@@ -89,5 +89,12 @@ FROM ${case_db}.zip_orders
 LEFT JOIN UNNEST(items, qty) WITH ORDINALITY AS u(item, n, pos) ON TRUE;
 
 -- query 8
+-- @explain_contains=EXCHANGE
+-- @explain_contains=TABLE_FUNCTION [CROSS UNNEST]
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT item FROM UNNEST((SELECT array_agg(id) FROM ${case_db}.zip_orders)) AS u(item)
+ORDER BY item;
+
+-- query 9
 -- @skip_result_check=true
 DROP TABLE ${case_db}.zip_orders;

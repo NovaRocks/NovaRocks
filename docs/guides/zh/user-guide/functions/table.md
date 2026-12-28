@@ -62,7 +62,7 @@ ORDER BY x;
 
 ## 用哪种方式改变行数
 
-展开订单商品时，一张订单对应多少行取决于数组内容。目标要求 `UNNEST` 左侧有输入关系。一个调用可按位置对齐多个数组，短数组补 NULL。两次独立的交叉展开会形成组合。空数组需要保留订单时，使用 `LEFT JOIN UNNEST(items) AS u(item) ON TRUE`。见[展开对照](collections.md#unnest)。
+展开订单商品时，一张订单对应多少行取决于数组内容。订单字段由 JOIN 左侧提供，固定数组可直接写 `FROM UNNEST(ARRAY[1,2]) AS u(item)`。一个调用可按位置对齐多个数组，短数组补 NULL。两次独立的交叉展开会形成组合。空数组需要保留订单时，使用 `LEFT JOIN UNNEST(items) AS u(item) ON TRUE`。见[展开对照](collections.md#unnest)。
 
 按名字去掉输入列时，调用 [exclude_columns](../sql-statements/select.md#按名称排除输入列)。把 `(1,'first',100)` 和 `(1,'second',100)` 的中间列去掉后，应得到两条 `(1,100)`。可用下面的计数检查是否误用了 DISTINCT。
 

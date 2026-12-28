@@ -144,6 +144,6 @@ SELECT * FROM (VALUES 1,2) t(x) LEFT JOIN (VALUES 2,3) u(x) USING (x) ORDER BY 1
 SELECT * FROM (VALUES 1) t(x) CROSS JOIN UNNEST(ARRAY[x,2]) AS u(k) ORDER BY k;
 ```
 
-依次得到 (1,NULL)、(2,2)、(NULL,3)，单列 1、2，以及 (1,1)、(1,2)。[UNNEST](../functions/collections.md#按位置展开和保留空订单) 需要左侧输入，单独 `FROM UNNEST(ARRAY[1,2])` 返回 `NOT_SUPPORTED`。
+依次得到 (1,NULL)、(2,2)、(NULL,3)，单列 1、2，以及 (1,1)、(1,2)。[UNNEST](../functions/collections.md#按位置展开和保留空订单) 可直接接收数组表达式。单独执行 `SELECT x FROM UNNEST(ARRAY[1,2]) AS u(x) ORDER BY x` 得到 1 和 2。引用左表时把展开写在 JOIN 右侧。
 
 不要把这种展开推广到任意相关 LATERAL 子查询。`CROSS JOIN LATERAL (SELECT 3 AS y)` 可以接在 `(VALUES 1,2) t(x)` 后面，在同一位置改成 `SELECT t.x AS y` 会出现 `COLUMN_NOT_FOUND`。只给每行增加一个计算值时直接写在投影中。

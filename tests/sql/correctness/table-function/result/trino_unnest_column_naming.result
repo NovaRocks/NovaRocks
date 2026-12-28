@@ -7,3 +7,36 @@ a	_col1
 -- types	integer
 x
 1
+
+-- query 3
+-- types	integer
+_col0
+1
+2
+
+-- query 4
+-- types	integer	integer	bigint
+_col0	_col1	_col2
+7	8	1
+
+-- query 5
+-- types	bigint
+rows_out
+0
+
+-- query 6
+-- types	integer	integer	bigint
+id	x	p
+1	NULL	NULL
+1	NULL	NULL
+
+-- query 7
+-- types	bigint
+rows_out
+0
+
+-- query 8
+-- types	integer	integer	bigint
+x	y	p
+NULL	8	1
+NULL	9	2

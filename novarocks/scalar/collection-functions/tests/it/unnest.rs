@@ -801,3 +801,61 @@ fn unnest_view_children_keep_bounded_pages_and_null_padding_for_selected_parents
     assert!(third[0].is_null(0));
     assert_eq!(ints(&third[1]), [None]);
 }
+
+#[test]
+fn standalone_unnest_reuses_one_argument_across_output_pages() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct Counted {
+        inner: Arc<dyn PreparedTableKernel>,
+        lengths: AtomicUsize,
+        emitted: AtomicUsize,
+        input: ArrayRef,
+    }
+    impl PreparedTableKernel for Counted {
+        fn contract(&self) -> &Arc<TableCallContract> {
+            self.inner.contract()
+        }
+
+        fn expansion_lengths(
+            &self,
+            args: &[ArrayRef],
+            control: &dyn KernelEvaluationControl,
+        ) -> Result<Vec<usize>, KernelFailure> {
+            assert!(Arc::ptr_eq(&self.input, &args[0]));
+            self.lengths.fetch_add(1, Ordering::Relaxed);
+            self.inner.expansion_lengths(args, control)
+        }
+
+        fn expand(
+            &self,
+            args: &[ArrayRef],
+            ranges: &[ExpansionRange],
+            control: &dyn KernelEvaluationControl,
+        ) -> Result<Box<[ArrayRef]>, KernelFailure> {
+            assert!(Arc::ptr_eq(&self.input, &args[0]));
+            let columns = self.inner.expand(args, ranges, control)?;
+            self.emitted.fetch_add(columns[0].len(), Ordering::Relaxed);
+            Ok(columns)
+        }
+    }
+
+    let input = lists(vec![0, 4097], (0..4097).map(Some).collect(), None);
+    let kernel = Arc::new(Counted {
+        inner: Fixture::new(&[ty(&input, true)]).kernel(),
+        lengths: AtomicUsize::new(0),
+        emitted: AtomicUsize::new(0),
+        input: input.clone(),
+    });
+    let control = RuntimeControl::default();
+    let mut expansion = TableExpansion::begin(kernel.clone(), 1, vec![input], &control).unwrap();
+    assert_eq!(expansion.lengths(), [4097]);
+    for start in [0, 2] {
+        let page = expansion.expand(&[range(0, start, 2)], &control).unwrap();
+        assert_eq!(ints(&page[0]), [Some(start as i32), Some(start as i32 + 1)]);
+    }
+    drop(expansion);
+    assert_eq!(kernel.lengths.load(Ordering::Relaxed), 1);
+    assert_eq!(kernel.emitted.load(Ordering::Relaxed), 4);
+}

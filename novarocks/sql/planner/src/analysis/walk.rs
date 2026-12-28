@@ -302,6 +302,11 @@ fn try_for_each_relation_expression<E>(
                 && try_for_each_relation_expression(&join.right, each)?)
         }
         Relation::Unnest(unnest) => {
+            for apply in &unnest.input_applies {
+                if !try_for_each_query_expression(&apply.inner, each)? {
+                    return Ok(false);
+                }
+            }
             for expr in &unnest.args {
                 if !each(expr)? {
                     return Ok(false);

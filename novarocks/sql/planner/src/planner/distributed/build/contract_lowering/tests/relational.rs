@@ -631,3 +631,61 @@ fn relational_nodes_reject_inexact_identity_and_mapping_facts() {
         Err(ContractLoweringError::InvalidWindow { .. })
     ));
 }
+
+#[test]
+fn standalone_unnest_preserves_unit_input_and_argument_occurrences() {
+    use novarocks_physical_plan::StagePlacementPolicy;
+    for (sql, expected) in [
+        (
+            "SELECT pos FROM UNNEST(ARRAY[7,7,9],ARRAY[1,2]) WITH ORDINALITY AS u(x,y,pos)",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM UNNEST(ARRAY[7,7,9],ARRAY[1,2]) AS u(x,y)",
+            1,
+        ),
+        ("SELECT * FROM UNNEST(ARRAY[random()]) AS u(x)", 1),
+        (
+            "SELECT * FROM UNNEST(ARRAY[1,2]) u(x) CROSS JOIN (SELECT * FROM UNNEST(ARRAY[3,4]) v(y)) t",
+            2,
+        ),
+    ] {
+        use crate::compiler::{SqlCompileControl, SqlCompileIntent, SqlCompiler};
+        let request = crate::testkit::completion::request(
+            installed![Collection, Numeric, Aggregate, Value],
+            sql,
+            SqlCompileIntent::Query,
+        );
+        let owner = SqlCompiler::start(
+            request.try_into_completion().unwrap(),
+            &SqlCompileControl::unbounded(),
+        )
+        .and_then(|progress| progress.into_complete())
+        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        let mut units = 0;
+        let mut calls = 0;
+        for fragment in owner.plan().fragments().values() {
+            for node in fragment.nodes().values() {
+                match &node.kind {
+                    NodeKind::Values { rows } => {
+                        assert_eq!(rows.len(), 1, "{sql}");
+                        assert!(rows[0].is_empty(), "{sql}");
+                        assert!(
+                            matches!(fragment.stage_placement(), StagePlacementPolicy::Singleton),
+                            "{sql}"
+                        );
+                        units += 1;
+                    }
+                    NodeKind::TableFunction { arguments, .. } => {
+                        calls += 1;
+                        if sql.contains("7,7,9") {
+                            assert_eq!(arguments.len(), 2);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!((units, calls), (expected, expected), "{sql}");
+    }
+}
