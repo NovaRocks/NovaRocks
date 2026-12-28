@@ -80,8 +80,8 @@ code-anchors:
 
 领域哲学：SQL 期望分离精确类型、规范表示与答案来源；协议解码保持值，golden 只规定可逆文本，比较政策由测试领域显式拥有。行答案默认来自 Trino，脚本逐步声明例外；迁移须证明旧期望等价，目标端补出的类型和消歧仍是 snapshot；失败、临时旧块与原生验证缺口各自保留，不能通过重录制造通过。
 
-- [ADR-0210](ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md) — SQL golden 为何保存 Trino 类型化值的可逆规范文本、以旧期望证明迁移，并分离 snapshot 来源、临时旧块与客户端会话（active；文件格式与规范渲染继续有效，答案来源、旧块退出安排、默认行序与容差由 [ADR-0432](ADR-0432-record-sql-expectations-from-the-engine-that-owns-each-step.md) 替代）
-- [ADR-0432](ADR-0432-record-sql-expectations-from-the-engine-that-owns-each-step.md) — SQL 答案由哪个引擎给出，录制和差分在出现分歧后怎样继续，行序与容差怎样决定（active，部分替代 ADR-0210 和 ADR-0231）
+- [ADR-0210](ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md) — SQL golden 为何保存 Trino 类型化值的可逆规范文本、以旧期望证明迁移，并分离 snapshot 来源、临时旧块与客户端会话（active；文件格式与规范渲染继续有效，答案来源、旧块退出安排、默认行序与容差由 [ADR-0433](ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md) 替代）
+- [ADR-0433](ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md) — SQL 答案由哪个引擎给出，录制和差分在出现分歧后怎样继续，行序与容差怎样决定（active，部分替代 ADR-0210 和 ADR-0231）
 - [ADR-0312](ADR-0312-observe-query-details-from-the-original-statement.md) — 原语句详情、实际停止版本的 Task 摘要和可收缩的查询历史（active，部分替代 ADR-0217 的历史策略）（ADR-0335 部分替代，保留原查询历史和淘汰规则）（EXPLAIN ANALYZE 的统计期限由 [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) 替代，同一次停止只有一份内容的规则保留）
 - [ADR-0311](ADR-0311-assert-sql-stats-on-the-original-statement.md) — SQL 用例怎样按 query id 断言终页统计、核对迁移等价性并保留进程范围的取证条件（active，部分替代 ADR-0306 的语句取证规则）
 

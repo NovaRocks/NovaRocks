@@ -161,7 +161,7 @@ Trino 执行时略过 `novarocks_` 开头的会话属性，其余设置与查询
 
 `--verify-profile global-runtime-filter-off` 对 `suite.toml` 中 `[profiles.global-runtime-filter-off]` 声明的成员各验证两次，一次使用普通设置，一次关闭动态过滤，两次核对同一份答案。一条专门用例核对基线创建了过滤通道、关闭侧没有创建。`--results-file X.jsonl` 写入汇总，两侧的完整记录在 `X.baseline.jsonl` 和 `X.global-runtime-filter-off.jsonl`。它不属于普通回归。
 
-来源、停写与比较规则见 [ADR-0432](../../docs/adr/ADR-0432-record-sql-expectations-from-the-engine-that-owns-each-step.md)。
+来源、停写与比较规则见 [ADR-0433](../../docs/adr/ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md)。
 
 ## Trino 错误断言
 
