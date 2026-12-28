@@ -19,15 +19,15 @@
 //! Execution owns group mapping, state arena/type erasure and destruction.
 
 use crate::kernel_control::{internal, invalid};
-use crate::kernel_input::{EvaluationCheckpoints, validate_argument_observed};
+use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
     AggregateCallContract, AggregateKernelPhase, AggregateOrderKey, AggregateStateMemoryPolicy,
-    CallEffectInput, EvaluatedArgument, FunctionBindingError, FunctionBindingResolver,
-    FunctionBindingSelection, FunctionCallContract, FunctionEffectOwner,
-    FunctionSpecializationFailure, KernelEvaluationControl, KernelFailure, ScopedRelationalEffects,
-    SelectedAggregateMergeInput, SelectedAggregateUpdateInput, Selection,
+    CallEffectInput, FunctionBindingError, FunctionBindingResolver, FunctionBindingSelection,
+    FunctionCallContract, FunctionEffectOwner, FunctionSpecializationFailure,
+    KernelEvaluationControl, KernelFailure, ScopedRelationalEffects, SelectedAggregateMergeInput,
+    SelectedAggregateUpdateInput, Selection,
 };
-use arrow_array::ArrayRef;
+use arrow_array::{Array, ArrayRef};
 use novarocks_scalar_types::{CallEffects, CompilePhase, FunctionValueType, PureCompileControl};
 use std::{alloc::Layout, fmt, sync::Arc};
 
@@ -1093,15 +1093,8 @@ where
     match result {
         Err(data @ crate::EvaluationFailure::InvocationData(_)) => Err(data),
         Ok(value) => observed.finish(Ok(value)).map_err(Into::into),
-        // The lossless operation already returned its originating failure.
-        // Its error exit has no optional observation or lifecycle footer.
-        Err(crate::EvaluationFailure::Kernel(cause)) if kernel.has_invocation_data() => {
-            // Query the already-borrowed journal only: output validation may
-            // translate InvalidProgram structural failures, but a recorded
-            // control refusal retains its originating class and full cause.
-            // finish performs no callback, state traversal or optional footer.
-            observed.finish(Err(cause)).map_err(Into::into)
-        }
+        // A recorded control refusal retains its originating class and full
+        // cause. finish performs no callback, state traversal or footer.
         Err(crate::EvaluationFailure::Kernel(cause)) => {
             observed.finish(Err(cause)).map_err(Into::into)
         }
@@ -1140,29 +1133,16 @@ where
         (true, None) => kernel.build_final_evaluation(states.clone(), control),
         (false, None) => kernel.build_intermediate_evaluation(states.clone(), control),
     };
-    // Successful output must satisfy the retained contract, including
-    // interior mutation. Failed output starts no new fallible traversal;
-    // actual resource settlement and destruction remain with their owners.
+    // A successful emission can still have grown its states. Failed output
+    // starts no new fallible traversal; actual resource settlement and
+    // destruction remain with their owners.
     let output = crate::evaluation_failure::finish_evaluation_lifecycle(result, || {
         validate_emission_states(kernel, states, control)
     })?;
-    let value_type = if kernel.contract().phase().produces_final_result() {
-        kernel.contract().final_type()
-    } else {
-        kernel.contract().intermediate_type()
-    };
-    validate_argument_observed(
-        EvaluatedArgument::Column(&output),
-        Selection::all(rows),
-        value_type,
-        control,
-    )
-    .map_err(|error| match error {
-        KernelFailure::InvalidProgram(_) => {
-            internal("aggregate emission differs from exact result type, rows or NULL contract")
-        }
-        other => other,
-    })?;
+    // This bare array has no SelectedValues construction to bind its length.
+    if output.len() != rows {
+        return Err(internal("aggregate emission differs from its requested row count").into());
+    }
     Ok(output)
 }
 

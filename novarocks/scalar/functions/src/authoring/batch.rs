@@ -330,16 +330,6 @@ impl BatchAlgorithm for EmptyDomain {
         let [argument] = input.arguments() else {
             return Err(invalid("NULL lift requires a single input"));
         };
-        crate::kernel_input::validate_argument_observed(
-            *argument,
-            input.selection(),
-            input
-                .contract()
-                .value_argument_types()
-                .next()
-                .ok_or_else(|| invalid("NULL lift lost its input"))?,
-            control,
-        )?;
         if !input.selection().is_empty()
             || !argument.array().as_any().is::<arrow_array::NullArray>()
         {

@@ -35,13 +35,11 @@ pub enum WindowInvocationPhase {
     FrameScalarRead,
     PartitionAssembly,
     OutputEmission,
-    OutputValidation,
 }
 struct OriginalData {
     phase: WindowInvocationPhase,
     frame_ordinal: Option<usize>,
     input_row: Option<usize>,
-    output_ordinal: Option<usize>,
     frame_origin: Option<crate::WindowFrameOrigin>,
     message: String,
     source: Option<KernelFailure>,
@@ -116,9 +114,6 @@ impl WindowInvocationData {
     pub fn frame_ordinal(&self) -> Option<usize> {
         self.data().frame_ordinal
     }
-    pub fn output_ordinal(&self) -> Option<usize> {
-        self.data().output_ordinal
-    }
     pub fn input_row(&self) -> Option<usize> {
         self.data().input_row
     }
@@ -169,7 +164,6 @@ impl fmt::Debug for WindowInvocationData {
             .field("phase", &self.phase())
             .field("frame_ordinal", &self.frame_ordinal())
             .field("input_row", &self.input_row())
-            .field("output_ordinal", &self.output_ordinal())
             .field("message", &self.message())
             .finish()
     }
@@ -221,26 +215,6 @@ impl WindowDataSlot {
                 .get()
                 .map_or(0, |data| data.reservation.remaining_bytes())
     }
-    pub fn publish_at_output(
-        &self,
-        phase: WindowInvocationPhase,
-        frame_ordinal: Option<usize>,
-        input_row: Option<usize>,
-        output_ordinal: Option<usize>,
-        message: String,
-        reservation: OpaqueReservation,
-    ) -> WindowInvocationData {
-        self.publish_with_origin(
-            phase,
-            frame_ordinal,
-            input_row,
-            output_ordinal,
-            None,
-            message,
-            None,
-            reservation,
-        )
-    }
     pub fn publish_frame_source(
         &self,
         phase: WindowInvocationPhase,
@@ -253,36 +227,10 @@ impl WindowDataSlot {
             return WindowInvocationData(self.0.clone());
         }
         let message = source.to_string();
-        self.publish_with_origin(
-            phase,
-            Some(origin.output_row),
-            input_row,
-            None,
-            Some(origin),
-            message,
-            Some(source),
-            reservation,
-        )
-    }
-    fn publish_with_origin(
-        &self,
-        phase: WindowInvocationPhase,
-        frame_ordinal: Option<usize>,
-        input_row: Option<usize>,
-        output_ordinal: Option<usize>,
-        frame_origin: Option<crate::WindowFrameOrigin>,
-        message: String,
-        source: Option<KernelFailure>,
-        reservation: OpaqueReservation,
-    ) -> WindowInvocationData {
-        if self.0.data.get().is_some() {
-            return WindowInvocationData(self.0.clone());
-        }
-        // The original analytic formatter runs under this already-granted
+        // The original formatter runs under this already-granted
         // operation reservation, not through a new fallible host request.
         // Stage and call ordinal come from the actual invoking host/context.
         let message = match phase {
-            WindowInvocationPhase::OutputValidation => message,
             WindowInvocationPhase::FrameUpdate => crate::window_format::window_failure_message(
                 self.0.context.call_ordinal(),
                 &crate::aggregate_format::AggregateFailureStage::Update.message(&message),
@@ -304,12 +252,11 @@ impl WindowDataSlot {
         // operation; an accidental repeated projection keeps original Data.
         let _ = self.0.data.set(OriginalData {
             phase,
-            frame_ordinal,
+            frame_ordinal: Some(origin.output_row),
             input_row,
-            output_ordinal,
-            frame_origin,
+            frame_origin: Some(origin),
             message,
-            source,
+            source: Some(source),
             reservation,
         });
         WindowInvocationData(self.0.clone())

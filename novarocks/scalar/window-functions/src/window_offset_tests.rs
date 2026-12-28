@@ -1195,17 +1195,6 @@ fn original_contract_full_input_capacity_and_unsupported_copy_refuse_without_fal
         )
         .is_err()
     );
-    let null: ArrayRef = Arc::new(Int32Array::from(vec![None, Some(1)]));
-    assert!(
-        FullPartitionWindowInput::try_new(
-            a.contract(),
-            2,
-            &[EvaluatedArgument::Column(&null)],
-            &[],
-            &Control::default()
-        )
-        .is_err()
-    );
     let error_values: ArrayRef = Arc::new(Int32Array::from(vec![None, Some(1)]));
     let child = SelectedValues::try_new(
         Selection::all(2),

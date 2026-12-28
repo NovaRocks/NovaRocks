@@ -441,8 +441,7 @@ impl DictionaryCache {
         if allow_dictionary
             && let Some(values) = &state.frozen
             && errors.is_empty()
-            && let Some(array) =
-                probe.try_publish(values, &computed, result_type.nullable(), allocator, work)?
+            && let Some(array) = probe.try_publish(values, &computed, allocator, work)?
         {
             return Ok(Completed::Dictionary(array));
         }
@@ -745,7 +744,6 @@ impl Probe {
         &self,
         values: &ArrayRef,
         computed: &ScalarValues<'_>,
-        nullable: bool,
         allocator: &Arc<dyn ScalarRetentionAllocator>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Option<ArrayRef>, KernelFailure> {
@@ -758,11 +756,6 @@ impl Probe {
                     .is_some()
             {
                 return Ok(None);
-            }
-            if !nullable && key.is_none_or(|key| values.is_null(key)) {
-                return Err(internal(
-                    "non-null compiled root returned a successful SQL NULL",
-                ));
             }
             nulls += usize::from(key.is_none());
             work.step()?;

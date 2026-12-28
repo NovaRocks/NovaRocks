@@ -365,7 +365,7 @@ fn protected_frame_host_refusal_keeps_all_seven_causes_before_preparation() {
 }
 
 #[test]
-fn protected_frame_missing_host_and_changed_declaration_reject_before_preparation() {
+fn protected_frame_missing_host_rejects_before_preparation() {
     let mut owner = Owner::new(1, false);
     owner.behavior.helper_memory = true;
     let handle = prepared_handle(&owner, AggregateKernelPhase::Partial);
@@ -388,20 +388,6 @@ fn protected_frame_missing_host_and_changed_declaration_reject_before_preparatio
         handle.prepare_update_batch_evaluation(&mut slots, &[0; 5], input(), None, &runtime),
         Err(EvaluationFailure::Kernel(KernelFailure::InvalidProgram(_)))
     ));
-    owner.counts.helper_drift.store(1, Ordering::Relaxed);
-    let host = Arc::new(HelperHost::default());
-    let allocator: Arc<dyn crate::AggregateStateAllocator> = host.clone();
-    assert!(matches!(
-        handle.prepare_update_batch_evaluation(
-            &mut slots,
-            &[0; 5],
-            input(),
-            Some(allocator),
-            &runtime
-        ),
-        Err(EvaluationFailure::Kernel(KernelFailure::Internal(_)))
-    ));
-    assert_eq!(host.live.load(Ordering::Relaxed), 0);
     assert_eq!(owner.counts.batches.load(Ordering::Relaxed), 0);
 }
 
@@ -617,8 +603,6 @@ struct Counts {
     prepare: AtomicUsize,
     create: AtomicUsize,
     drop: AtomicUsize,
-    policy_drift: AtomicUsize,
-    helper_drift: AtomicUsize,
     kernel_drop: AtomicUsize,
     drop_saw_live_owner: AtomicUsize,
     update: AtomicUsize,
@@ -634,8 +618,6 @@ enum Emit {
     #[default]
     Good,
     WrongRows,
-    WrongType,
-    Null,
     Grow(Option<KernelFailure>),
     Failure(KernelFailure),
     Data,
@@ -650,8 +632,6 @@ struct Behavior {
     create_failure: Option<KernelFailure>,
     create_unwind: bool,
     create_growth: bool,
-    create_drift: bool,
-    row_drift: bool,
     row_failure: Option<(usize, KernelFailure)>,
     row_growth: bool,
     emit: Emit,
@@ -667,8 +647,6 @@ impl Default for Behavior {
             create_failure: None,
             create_unwind: false,
             create_growth: false,
-            create_drift: false,
-            row_drift: false,
             row_failure: None,
             row_growth: false,
             emit: Emit::Good,
@@ -998,9 +976,6 @@ impl Kernel {
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
         control.checkpoint(256)?;
-        if self.behavior.row_drift {
-            self.counts.policy_drift.store(1, Ordering::Relaxed);
-        }
         if self.behavior.row_growth {
             state.heap.lock().unwrap().push(1);
         }
@@ -1039,19 +1014,6 @@ impl Kernel {
                 return Err(error.clone());
             }
             Emit::WrongRows => values.push(0),
-            Emit::WrongType => {
-                return Ok(Arc::new(arrow_array::BooleanArray::from(vec![
-                    true;
-                    values.len()
-                ])));
-            }
-            Emit::Null => {
-                return Ok(if final_result {
-                    Arc::new(Int32Array::from(vec![None; values.len()]))
-                } else {
-                    Arc::new(Int64Array::from(vec![None; values.len()]))
-                });
-            }
             _ => {}
         }
         Ok(if final_result {
@@ -1092,14 +1054,11 @@ impl PreparedAggregateKernel for Kernel {
         self.behavior.lossless
     }
     fn requires_helper_memory(&self) -> bool {
-        self.behavior.helper_memory ^ (self.counts.helper_drift.load(Ordering::Relaxed) != 0)
+        self.behavior.helper_memory
     }
     fn memory_policy(&self) -> AggregateStateMemoryPolicy {
         AggregateStateMemoryPolicy::BoundedRetained {
-            max_retained_bytes_per_state: self
-                .behavior
-                .bound
-                .saturating_add(self.counts.policy_drift.load(Ordering::Relaxed)),
+            max_retained_bytes_per_state: self.behavior.bound,
         }
     }
     fn create_state(&self, control: &dyn KernelEvaluationControl) -> Result<State, KernelFailure> {
@@ -1116,9 +1075,6 @@ impl PreparedAggregateKernel for Kernel {
             }),
             counts: self.counts.clone(),
         };
-        if self.behavior.create_drift {
-            self.counts.policy_drift.store(1, Ordering::Relaxed);
-        }
         assert!(
             !self.behavior.create_unwind,
             "fixture unwind after constructing the unpublished state"
@@ -1726,29 +1682,27 @@ fn retained_growth_checks_success_and_drops_slots_without_masking_any_outer_erro
 }
 
 #[test]
-fn emission_capacity_and_carrier_faults_are_checked_on_actual_erased_results() {
+fn emission_capacity_and_row_count_are_checked_on_actual_erased_results() {
     let runtime = RuntimeControl::default();
     for phase in [AggregateKernelPhase::Partial, AggregateKernelPhase::Final] {
-        for emit in [Emit::WrongRows, Emit::WrongType, Emit::Null] {
-            let mut owner = Owner::new(0, false);
-            owner.behavior.emit = emit;
-            let handle = prepared_handle(&owner, phase);
-            let mut storage = Storage::new();
-            let slots = [handle.initialize_in(&mut storage.0, &runtime).unwrap()];
-            assert_eq!(
-                handle.emit(&slots, &[0], 0, &runtime).unwrap_err(),
-                KernelFailure::ResourceExhausted
-            );
-            assert_eq!(
-                owner.counts.intermediate.load(Ordering::Relaxed)
-                    + owner.counts.final_emit.load(Ordering::Relaxed),
-                0
-            );
-            assert!(matches!(
-                handle.emit(&slots, &[0], 1, &runtime),
-                Err(ref cause) if crate::kernel_control::test_contract::output(cause)
-            ));
-        }
+        let mut owner = Owner::new(0, false);
+        owner.behavior.emit = Emit::WrongRows;
+        let handle = prepared_handle(&owner, phase);
+        let mut storage = Storage::new();
+        let slots = [handle.initialize_in(&mut storage.0, &runtime).unwrap()];
+        assert_eq!(
+            handle.emit(&slots, &[0], 0, &runtime).unwrap_err(),
+            KernelFailure::ResourceExhausted
+        );
+        assert_eq!(
+            owner.counts.intermediate.load(Ordering::Relaxed)
+                + owner.counts.final_emit.load(Ordering::Relaxed),
+            0
+        );
+        assert!(matches!(
+            handle.emit(&slots, &[0], 1, &runtime),
+            Err(ref cause) if crate::kernel_control::test_contract::output(cause)
+        ));
         for failure in failures() {
             let mut owner = Owner::new(0, false);
             owner.behavior.emit = Emit::Failure(failure.clone());
@@ -2140,73 +2094,6 @@ fn empty_frames_skip_private_preparation_are_one_shot_and_phase_mismatch_rejects
         owner.counts.update.load(Ordering::Relaxed) + owner.counts.merge.load(Ordering::Relaxed),
         0
     );
-}
-
-#[test]
-fn immutable_policy_drift_checks_success_and_preserves_every_originating_error() {
-    let runtime = RuntimeControl::default();
-    let mut storage = Storage::new();
-    let mut owner = Owner::new(0, false);
-    owner.behavior.create_drift = true;
-    let handle = prepared_handle(&owner, AggregateKernelPhase::Single);
-    assert!(matches!(
-        handle.initialize_in(&mut storage.0, &runtime),
-        Err(KernelFailure::Internal(_))
-    ));
-    assert_eq!(owner.counts.drop.load(Ordering::Relaxed), 1);
-    let values = value_array();
-    let args = [EvaluatedArgument::Column(&values)];
-    for phase in [AggregateKernelPhase::Partial, AggregateKernelPhase::Final] {
-        for failure in [
-            None,
-            Some(operational()),
-            Some(actual_aggregate_scalar_source()),
-            Some(KernelFailure::Cancelled),
-            Some(KernelFailure::DeadlineExceeded),
-            Some(KernelFailure::ResourceExhausted),
-        ] {
-            let mut owner = Owner::new(1, false);
-            owner.behavior.row_drift = true;
-            owner.behavior.row_failure = failure.clone().map(|error| (0, error));
-            let handle = prepared_handle(&owner, phase);
-            let mut slots = [handle.initialize_in(&mut storage.0, &runtime).unwrap()];
-            let mut frame = if phase.consumes_logical_arguments() {
-                let input = SelectedAggregateUpdateInput::try_new(
-                    handle.contract(),
-                    Selection::all(5),
-                    &args,
-                    &[],
-                    &runtime,
-                )
-                .unwrap();
-                handle
-                    .prepare_update_batch(&mut slots, &[0; 5], input, &runtime)
-                    .unwrap()
-            } else {
-                let input = SelectedAggregateMergeInput::try_new(
-                    handle.contract(),
-                    Selection::all(5),
-                    args[0],
-                    &runtime,
-                )
-                .unwrap();
-                handle
-                    .prepare_merge_batch(&mut slots, &[0; 5], input, &runtime)
-                    .unwrap()
-            };
-            let result = frame.run(&runtime);
-            if let Some(error) = failure {
-                assert_eq!(result, Err(error));
-            } else {
-                assert!(matches!(result, Err(KernelFailure::Internal(_))));
-            }
-            assert_eq!(frame.run(&runtime), Err(KernelFailure::InstanceFailed));
-            drop(frame);
-            assert_eq!(owner.counts.policy_drift.load(Ordering::Relaxed), 1);
-            drop(slots);
-            assert_eq!(owner.counts.drop.load(Ordering::Relaxed), 1);
-        }
-    }
 }
 
 #[repr(align(64))]

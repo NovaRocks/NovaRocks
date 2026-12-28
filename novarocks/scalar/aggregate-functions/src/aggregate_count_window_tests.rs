@@ -776,7 +776,7 @@ fn every_actual_window_lifecycle_callback_preserves_seven_causes_and_poison_with
 }
 
 #[test]
-fn required_complete_input_refuses_child_errors_and_false_nonnull_promises_before_any_output() {
+fn required_complete_input_refuses_child_errors_before_any_output() {
     let values: ArrayRef = Arc::new(Int32Array::from(vec![None, Some(2)]));
     let fixture = Fixture::new(Some(ty(&values, true)), DecimalOverflowPolicy::OutputNull);
     let prepared = fixture.prepare(false, &CompileControl::default()).unwrap();
@@ -792,18 +792,6 @@ fn required_complete_input_refuses_child_errors_and_false_nonnull_promises_befor
             prepared.contract(),
             2,
             &[EvaluatedArgument::SelectedColumn(&failed)],
-            &[],
-            &Control::default()
-        )
-        .is_err()
-    );
-    let strict = Fixture::new(Some(ty(&values, false)), DecimalOverflowPolicy::OutputNull);
-    let prepared = strict.prepare(false, &CompileControl::default()).unwrap();
-    assert!(
-        FullPartitionWindowInput::try_new(
-            prepared.contract(),
-            2,
-            &[EvaluatedArgument::Column(&values)],
             &[],
             &Control::default()
         )

@@ -678,7 +678,7 @@ fn by_window_tracked_actual_empty_struct_preserves_actual_rows_nulls_and_release
     }
 }
 #[test]
-fn by_window_tracked_actual_complete_carrier_and_nominal_final_validation_ordinals() {
+fn by_window_tracked_actual_complete_carrier_owns_its_grant_until_drop() {
     let prepared = prepared(
         "max_by",
         FunctionValueType::new(DataType::Int32, true),
@@ -709,30 +709,7 @@ fn by_window_tracked_actual_complete_carrier_and_nominal_final_validation_ordina
         host.gate.lock().unwrap().opaque > 0,
         "actual completed output still owns grant"
     );
-    // Projection contract only: the Execution test invokes the ONE actual
-    // validator. This names a real output column separately from a frame.
-    let message =
-        "analytic output length mismatch at column 3: expected_rows=2 actual=1".to_owned();
-    let charge =
-        novarocks_functions::opaque_memory::OpaqueRetainedCharge::try_new(host.clone()).unwrap();
-    let reservation = charge.reserve_operation(message.capacity()).unwrap();
-    let data = carrier.original_output_validation_data(3, message, reservation);
-    assert_eq!(data.phase(), WindowInvocationPhase::OutputValidation);
-    assert_eq!(data.call_ordinal(), 0);
-    assert_eq!(data.output_ordinal(), Some(3));
-    assert_eq!(data.frame_ordinal(), None);
-    assert_eq!(data.input_row(), None);
-    assert_eq!(
-        data.message(),
-        "analytic output length mismatch at column 3: expected_rows=2 actual=1"
-    );
     drop(carrier);
-    assert!(
-        host.gate.lock().unwrap().opaque > 0,
-        "nominal complete Data owns its full string admission"
-    );
-    drop(data);
-    drop(charge);
     host.zero();
 }
 

@@ -851,17 +851,6 @@ fn ntile_complete_required_inputs_foreign_contract_and_host_capacity_fail_before
         Err(KernelFailure::InvalidProgram(_))
     ));
     let nulls: ArrayRef = Arc::new(Int64Array::from(vec![Some(3), Some(3), None]));
-    let arguments = [EvaluatedArgument::Column(&nulls)];
-    assert!(matches!(
-        FullPartitionWindowInput::try_new(
-            prepared.contract(),
-            3,
-            &arguments,
-            &[],
-            &Control::default()
-        ),
-        Err(KernelFailure::InvalidProgram(_))
-    ));
     let errors = SelectedValues::try_new(
         Selection::all(3),
         nulls.data_type(),

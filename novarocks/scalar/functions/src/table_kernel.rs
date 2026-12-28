@@ -320,25 +320,6 @@ impl TableExpansion {
             work.step()?;
         }
         work.flush()?;
-        let columns = self.kernel.expand(&self.arguments, ranges, control)?;
-        let expected = self.kernel.contract().result_types();
-        if columns.len() != expected.len() {
-            return Err(internal("table expansion returned the wrong column count"));
-        }
-        for (column, value) in columns.iter().zip(expected) {
-            if column.len() != rows {
-                return Err(internal("table expansion returned the wrong row count"));
-            }
-            if !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
-                column.data_type(),
-                value.data_type(),
-                || work.step(),
-            )? {
-                return Err(internal("table expansion returned the wrong column type"));
-            }
-            work.step()?;
-        }
-        work.finish()?;
-        Ok(columns)
+        self.kernel.expand(&self.arguments, ranges, control)
     }
 }

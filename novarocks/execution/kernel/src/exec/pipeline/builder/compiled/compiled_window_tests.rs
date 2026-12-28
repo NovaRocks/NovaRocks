@@ -1410,19 +1410,6 @@ fn mixed_program(rows: &[Row], calls: Vec<Call>, limit: Option<u64>) -> Arc<Loca
     )
 }
 
-fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, Chunk) {
-    let shape = Shape {
-        partition: vec![P],
-        order: vec![key(O, true, false)],
-        calls: calls.clone(),
-    };
-    let program = mixed_program(rows, calls, None);
-    let (_, schema) = analytic(&program);
-    let batch = sorted_input(rows, &shape, schema);
-    let input = Chunk::try_new_with_chunk_schema(batch, window_input_schema(&program)).unwrap();
-    (program, input)
-}
-
 #[test]
 fn compiled_window_required_project_failure_precedes_either_call_order() {
     let rows = [
@@ -1451,118 +1438,6 @@ fn compiled_window_required_project_failure_precedes_either_call_order() {
         let program = mixed_program(&later, calls, Some(1));
         let failure = try_run(&program).unwrap_err();
         assert!(failure.to_lowercase().contains("overflow"), "{failure}");
-    }
-}
-
-#[test]
-fn compiled_window_mixed_layout_failure_keeps_actual_by_output_ordinal() {
-    use crate::exec::chunk::ChunkSlotSchema;
-    use crate::exec::pipeline::operator::{
-        ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
-    };
-    use crate::runtime::task::ExecutionFailureCause;
-    use arrow::datatypes::{DataType, Field};
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_functions::WindowInvocationPhase;
-    use novarocks_local_program::StaticLayout;
-
-    // A test-only bad output declaration. The original typed input,
-    // LocalProgram, BY carrier producer and output validator still execute.
-    struct OutputSchemaFixture {
-        original: Arc<dyn InputConstructionFactory>,
-        schema: ChunkSchemaRef,
-    }
-    impl InputConstructionFactory for OutputSchemaFixture {
-        fn observe_input_work(&self, units: usize) -> Result<(), ConstructionFailure> {
-            self.original.observe_input_work(units)
-        }
-        fn begin_typed_construction(
-            &self,
-            schema: &ChunkSchema,
-        ) -> Result<Box<dyn InputConstructionOwner>, ConstructionFailure> {
-            self.original.begin_typed_construction(schema)
-        }
-        fn begin_compiled_layout_construction(
-            &self,
-            layout: &StaticLayout,
-        ) -> Result<Box<dyn InputConstructionOwner>, ConstructionFailure> {
-            self.original.begin_compiled_layout_construction(layout)
-        }
-        fn create_compiled_chunk_schema(
-            &self,
-            _: &StaticLayout,
-        ) -> Result<ChunkSchemaRef, ConstructionFailure> {
-            Ok(Arc::clone(&self.schema))
-        }
-    }
-
-    let rows = [
-        vec![Some(1), Some(1), Some(31)],
-        vec![Some(1), Some(2), Some(32)],
-    ];
-    for by_first in [true, false] {
-        let by = Call::aggregate("min_by", &[Arg::Column(X), Arg::Column(O)]);
-        let offset = Call::window(
-            "lag",
-            &[Arg::Column(X), Arg::Constant(1), Arg::Constant(99)],
-        );
-        let calls = if by_first {
-            vec![by, offset]
-        } else {
-            vec![offset, by]
-        };
-        let call_ordinal = usize::from(!by_first);
-        let output_ordinal = 3 + call_ordinal;
-        let (program, input) = failing_mixed_windows(&rows, calls);
-        let (node, _) = analytic(&program);
-        let declared = ChunkSchema::from_compiled_layout(
-            program.graph().nodes()[node.index()].output_layout(),
-        )
-        .unwrap();
-        let mut slots = declared.slots().to_vec();
-        let slot = &slots[output_ordinal];
-        slots[output_ordinal] = ChunkSlotSchema::new_with_field(
-            slot.slot_id(),
-            Field::new(slot.name(), DataType::Int32, slot.nullable()),
-            None,
-            None,
-        );
-        let state = RuntimeState::default();
-        let tracker = LayoutProbe::new("original BY output layout fixture");
-        tracker.reject_above(64 * 1024 * 1024);
-        let original = super::aggregate_fixture::runtime_construction_factory(
-            Arc::clone(&tracker),
-            state.error_state(),
-        );
-        let mut operator =
-            unprepared_window_operator(&program, NonZeroU32::new(1).unwrap(), tracker, &state);
-        operator.set_construction_factory(Arc::new(OutputSchemaFixture {
-            original,
-            schema: Arc::new(ChunkSchema::try_new(slots).unwrap()),
-        }));
-        operator.prepare().unwrap();
-        let mut driver = TestDriver::with_pages(
-            operator.as_mut(),
-            state.error_state(),
-            pages(NonZeroU32::MIN),
-        );
-        driver.input_without_output(input).unwrap();
-        driver.signal_eos().unwrap();
-        let failure = driver.advance_to_boundary().unwrap_err();
-        assert_eq!(failure.failure_fact().class(), FailureClass::Data);
-        let ExecutionFailureCause::WindowInvocationData(cause) = failure.cause() else {
-            panic!("expected original BY output validation failure: {failure}");
-        };
-        assert_eq!(cause.phase(), WindowInvocationPhase::OutputValidation);
-        assert_eq!(cause.partition_ordinal(), 0);
-        assert_eq!(cause.call_ordinal(), call_ordinal);
-        assert_eq!(cause.output_ordinal(), Some(output_ordinal));
-        assert_eq!(cause.frame_ordinal(), Some(0));
-        assert_eq!(cause.invocation_rows(), rows.len());
-        assert_eq!(
-            cause.window_contract().call().function_id().as_str(),
-            "builtin.aggregate/min_by/v1",
-        );
     }
 }
 

@@ -18,7 +18,7 @@
 //! Local installed aggregate input encoding facts. No FE or allocation authority.
 use super::{AggregateCallContract, AggregateKernelPhase};
 use crate::kernel_control::invalid;
-use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
+use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
     EvaluatedArgument, FunctionValueType, KernelEvaluationControl, KernelFailure, Selection,
 };
@@ -168,21 +168,10 @@ pub(super) fn validate_typed_argument(
                         "aggregate dictionary values differ from caller's exact normalized layout",
                     ));
                 }
-                // Selected key addressing is checked under the original observer.
-                // Nullable input still checks keys: a bad key is not a SQL NULL.
-                for (ordinal, row) in selection.iter().enumerate() {
-                    let address = argument.value_row(ordinal, row);
-                    let null = logical_is_null(actual.as_ref(), address, 1, &mut work)?;
-                    if null && !expected.nullable() {
-                        return Err(invalid(
-                            "non-null aggregate dictionary source contains a selected NULL",
-                        ));
-                    }
-                }
             }
             _ => {
                 // The existing exact plain boundary remains the sole plain author.
-                crate::kernel_input::validate_argument_observed(
+                crate::kernel_input::validate_argument_carrier_observed(
                     argument, selection, expected, control,
                 )?;
             }

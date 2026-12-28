@@ -441,12 +441,7 @@ impl InvocationScalarEvaluationInstance {
                     internal("scalar instance exceeded its lifetime retained bound").into(),
                 );
             }
-            crate::scalar_kernel::validate_scalar_output_observed(
-                &output,
-                scope.demand(),
-                &self.contract,
-                control,
-            )?;
+            crate::scalar_kernel::refuse_undeclared_row_errors(&output, &self.contract)?;
             control.checkpoint(0)?;
             Ok(output)
         })();

@@ -317,9 +317,6 @@ impl FunctionBindingResolver for Owner {
 enum BodyMode {
     #[default]
     Good,
-    ForeignSelection,
-    WrongType,
-    SuccessNull,
     Drift(Option<KernelFailure>),
     Failure(KernelFailure),
 }
@@ -408,16 +405,8 @@ impl BoundLambdaBodyEvaluator for BodyEvaluator {
             work.step()?;
         }
         work.finish()?;
-        let selection = if matches!(self.mode, BodyMode::ForeignSelection) {
-            Selection::try_sparse(input.selection().batch_rows() + 1, &[0, 1, 2, 4]).unwrap()
-        } else {
-            input.selection()
-        };
-        let array: ArrayRef = if matches!(self.mode, BodyMode::WrongType) {
-            Arc::new(Int32Array::from(vec![0; selection.len()]))
-        } else if matches!(self.mode, BodyMode::SuccessNull) {
-            Arc::new(Int64Array::from(vec![None; selection.len()]))
-        } else if self.contract.result_type().data_type() == &DataType::Boolean {
+        let selection = input.selection();
+        let array: ArrayRef = if self.contract.result_type().data_type() == &DataType::Boolean {
             Arc::new(BooleanArray::from(
                 values
                     .iter()
@@ -447,11 +436,8 @@ enum Mode {
     WrongDiagnostic,
     Duplicate,
     Unused,
-    Null,
-    WrongType,
     Swallow(bool),
     Grow(Option<KernelFailure>),
-    Drift(Option<KernelFailure>),
     Failure(KernelFailure),
 }
 #[derive(Clone, Debug, Default)]
@@ -613,12 +599,6 @@ impl HigherOrderKernelInstance for Instance {
                 return Err(error.clone());
             }
         }
-        if let Mode::Drift(error) = &self.config.mode {
-            self.config.bound.fetch_add(1, Ordering::Relaxed);
-            if let Some(error) = error {
-                return Err(error.clone());
-            }
-        }
         let mut local_outer_rows = input.selection().iter().collect::<Vec<_>>();
         if matches!(self.config.mode, Mode::WrongOuter) {
             local_outer_rows[0] = 0;
@@ -752,14 +732,7 @@ impl HigherOrderKernelInstance for Instance {
             errors.push(RowDataError::new(0, "forged own error"));
             values[0] = None;
         }
-        if matches!(self.config.mode, Mode::Null) {
-            values[0] = None;
-        }
-        let array: ArrayRef = if matches!(self.config.mode, Mode::WrongType) {
-            Arc::new(Int32Array::from(vec![0; values.len()]))
-        } else {
-            Arc::new(Int64Array::from(values))
-        };
+        let array: ArrayRef = Arc::new(Int64Array::from(values));
         let values = SelectedValues::try_new(
             input.selection(),
             array.data_type(),
@@ -1341,8 +1314,6 @@ fn forged_own_errors_and_unrelated_duplicate_or_unused_child_evidence_are_intern
         Mode::WrongDiagnostic,
         Mode::Duplicate,
         Mode::Unused,
-        Mode::Null,
-        Mode::WrongType,
     ] {
         let negative = matches!(
             mode,
@@ -1408,11 +1379,8 @@ fn private_owner_cannot_swallow_body_originating_failures_or_replace_them_with_u
     }
 }
 #[test]
-fn body_output_and_immutable_identity_failure_latch_entire_owner_instance() {
+fn body_identity_failure_latches_entire_owner_instance() {
     for mode in [
-        BodyMode::ForeignSelection,
-        BodyMode::WrongType,
-        BodyMode::SuccessNull,
         BodyMode::Drift(None),
         BodyMode::Drift(Some(KernelFailure::Cancelled)),
     ] {
@@ -1475,15 +1443,12 @@ fn initialization_cleanup_retained_limits_metadata_and_overflow_are_checked_befo
     assert_eq!(owner.config.creates.load(Ordering::Relaxed), 0);
 }
 #[test]
-fn retained_success_error_growth_and_immutable_bound_drift_preserve_primary_controls() {
+fn retained_success_error_growth_preserves_primary_controls() {
     for mode in [
         Mode::Grow(None),
         Mode::Grow(Some(kernel_error())),
-        Mode::Drift(None),
-        Mode::Drift(Some(kernel_error())),
         Mode::Failure(kernel_error()),
         Mode::Grow(Some(actual_lifecycle_source())),
-        Mode::Drift(Some(actual_lifecycle_source())),
     ] {
         let owner = owner_with(mode.clone(), Init::Good);
         let (mut instance, mut body) = instantiate(&owner);
@@ -1495,7 +1460,7 @@ fn retained_success_error_growth_and_immutable_bound_drift_preserve_primary_cont
             .evaluate(selection, &args, &mut body, &RuntimeControl::default())
             .unwrap_err();
         match &mode {
-            Mode::Failure(original) | Mode::Grow(Some(original)) | Mode::Drift(Some(original)) => {
+            Mode::Failure(original) | Mode::Grow(Some(original)) => {
                 assert_eq!(&error, original)
             }
             _ => assert!(matches!(error, KernelFailure::Internal(_))),
@@ -1514,25 +1479,20 @@ fn retained_success_error_growth_and_immutable_bound_drift_preserve_primary_cont
         KernelFailure::DeadlineExceeded,
         KernelFailure::ResourceExhausted,
     ] {
-        for mode in [
-            Mode::Grow(Some(failure.clone())),
-            Mode::Drift(Some(failure.clone())),
-        ] {
-            let owner = owner_with(mode, Init::Good);
-            let (mut instance, mut body) = instantiate(&owner);
-            let columns = columns(false);
-            let args = values_args(&columns);
-            let rows = [1, 3];
-            let selection = Selection::try_sparse(5, &rows).unwrap();
-            assert_eq!(
-                instance
-                    .evaluate(selection, &args, &mut body, &RuntimeControl::default())
-                    .unwrap_err(),
-                failure
-            );
-            drop(instance);
-            assert_eq!(owner.config.drops.load(Ordering::Relaxed), 1);
-        }
+        let owner = owner_with(Mode::Grow(Some(failure.clone())), Init::Good);
+        let (mut instance, mut body) = instantiate(&owner);
+        let columns = columns(false);
+        let args = values_args(&columns);
+        let rows = [1, 3];
+        let selection = Selection::try_sparse(5, &rows).unwrap();
+        assert_eq!(
+            instance
+                .evaluate(selection, &args, &mut body, &RuntimeControl::default())
+                .unwrap_err(),
+            failure
+        );
+        drop(instance);
+        assert_eq!(owner.config.drops.load(Ordering::Relaxed), 1);
     }
 }
 
@@ -1646,18 +1606,11 @@ fn positive_private_body_quantum_control_survives_owner_swallow_and_latches_whol
     }
 }
 #[test]
-fn selected_argument_null_and_full_argument_quantum_fail_before_owner_private_work() {
+fn wrong_argument_type_and_control_fail_before_owner_private_work() {
     let columns = columns(false);
-    let null: ArrayRef = Arc::new(Int32Array::from(vec![
-        Some(0),
-        None,
-        Some(0),
-        Some(20),
-        Some(0),
-    ]));
     let args = [
         EvaluatedArgument::Column(&columns[0]),
-        EvaluatedArgument::Column(&null),
+        EvaluatedArgument::Column(&columns[0]),
     ];
     let rows = [1, 3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
@@ -1696,7 +1649,11 @@ fn selected_argument_null_and_full_argument_quantum_fail_before_owner_private_wo
             assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 0);
             assert_eq!(body.calls, 0);
             if positive_only {
-                assert!(control.work.lock().unwrap().contains(&256));
+                // The first carrier comparison, whatever the row count.
+                let work = control.work.lock().unwrap();
+                let (last, entries) = work.split_last().unwrap();
+                assert_eq!(*last, 2);
+                assert!(entries.iter().all(|units| *units == 0));
             } else {
                 assert_eq!(*control.work.lock().unwrap(), [0]);
             }

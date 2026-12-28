@@ -645,12 +645,11 @@ fn union_padding_preserves_the_result_type_while_run_encoded_input_is_refused() 
 }
 
 #[test]
-fn source_class_metadata_and_nullability_mismatches_are_refused() {
+fn source_class_and_metadata_mismatches_are_refused() {
     let original = lists(vec![0, 0, 1], vec![Some(7)], Some(vec![false, true]));
     let fixture = Fixture::new(&[ty(&original, false)]);
     let kernel = fixture.kernel();
     let control = RuntimeControl::default();
-    assert!(TableExpansion::begin(kernel.clone(), 2, vec![original.clone()], &control).is_err());
     assert!(TableExpansion::begin(kernel.clone(), 1, vec![original.slice(1, 1)], &control).is_ok());
     let wrong: ArrayRef = Arc::new(Int32Array::from(vec![1, 2]));
     assert!(TableExpansion::begin(kernel.clone(), 2, vec![wrong], &control).is_err());

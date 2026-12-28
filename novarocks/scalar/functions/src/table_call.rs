@@ -18,7 +18,7 @@
 //! Exact table calls and dense argument validation.
 
 use crate::kernel_control::{compile_failure, invalid};
-use crate::kernel_input::validate_argument_observed;
+use crate::kernel_input::validate_argument_carrier_observed;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, FunctionCallContract, FunctionResultType,
     KernelEvaluationControl, KernelFailure, Selection,
@@ -94,7 +94,7 @@ pub(crate) fn validate_arguments(
         ));
     }
     for (argument, value_type) in arguments.iter().zip(contract.argument_types()) {
-        validate_argument_observed(
+        validate_argument_carrier_observed(
             EvaluatedArgument::Column(argument),
             Selection::all(parents),
             value_type,

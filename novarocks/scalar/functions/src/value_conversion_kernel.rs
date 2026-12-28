@@ -32,7 +32,7 @@ use crate::{
     EvaluatedArgument, FunctionArgumentType, FunctionBindingSelection, KernelEvaluationControl,
     KernelFailure, ScalarCallContract, ScalarCallInput, SelectedValues, Selection,
     kernel_control::{compile_failure, internal, invalid},
-    kernel_input::{EvaluationCheckpoints, validate_argument_observed, validate_type_observed},
+    kernel_input::{EvaluationCheckpoints, validate_type_observed},
     selected_copy::{self, CopyError},
 };
 use arrow_array::{
@@ -303,18 +303,11 @@ impl ConversionRecipe {
                 "conversion input belongs to a different canonical contract",
             ));
         }
-        let [FunctionArgumentType::Value(source)] = self.selected.argument_types.as_ref() else {
-            work.finish()?;
-            return Err(invalid("conversion lost its canonical value source"));
-        };
         let [argument] = input.arguments() else {
             work.finish()?;
             return Err(invalid("conversion requires one evaluated argument"));
         };
-        // This shared owner flushes its own ordinary exits and returns callback
-        // refusal directly; never add a tail callback after its error.
         work.flush()?;
-        validate_argument_observed(*argument, input.selection(), source, control)?;
         let outcome = (|| {
             let target = input.contract().result_type();
             let selection = input.selection();

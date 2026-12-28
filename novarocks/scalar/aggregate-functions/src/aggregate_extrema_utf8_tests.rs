@@ -742,23 +742,10 @@ fn utf8_extrema_distinct_is_idempotent_order_and_foreign_sources_refuse() {
             )
             .is_err()
         );
-        let nullable = text(&[None]);
-        let strict = Fixture::new(name, ty(false), DecimalOverflowPolicy::OutputNull)
-            .kernel(AggregateKernelPhase::Single);
-        assert!(
-            SelectedAggregateUpdateInput::try_new(
-                &strict.contract,
-                Selection::all(1),
-                &[EvaluatedArgument::Column(&nullable)],
-                &[],
-                &RuntimeControl::default()
-            )
-            .is_err()
-        );
         let errors = SelectedValues::try_new(
             Selection::all(1),
             &DataType::Utf8,
-            nullable.clone(),
+            text(&[None]),
             vec![RowDataError::new(0, "required child")].into(),
         )
         .unwrap();

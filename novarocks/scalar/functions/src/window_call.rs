@@ -19,7 +19,7 @@
 //! gathering, peers, frame membership, state, lifecycle and output selection.
 
 use crate::kernel_control::{compile_failure, internal, invalid};
-use crate::kernel_input::validate_argument_observed;
+use crate::kernel_input::validate_argument_carrier_observed;
 use crate::{
     AggregateCallContract, AggregateKernelPhase, AggregateOrderKey, EvaluatedArgument,
     FunctionArgumentType, FunctionCallContract, FunctionResultType, KernelEvaluationControl,
@@ -277,80 +277,24 @@ pub(crate) fn validate_full_window_arguments(
         .zip(contract.logical_argument_types())
         .chain(order_arguments.iter().zip(contract.order_argument_types()))
     {
-        validate_argument_observed(*argument, selection, value_type, control)?;
+        validate_argument_carrier_observed(*argument, selection, value_type, control)?;
     }
     Ok(())
 }
 
-/// An output projection bound to one complete partition input borrow. Sparse
-/// or empty output never reduces the input/setup/state/error responsibility.
-/// This view does not prove that peer/frame or instance facts came from that
-/// partition; the host must bind those exact owners before invoking a kernel.
-#[derive(Clone, Copy, Debug)]
-pub struct WindowOutputProjection<'input, 'call, 'a, 'selection> {
-    input: &'input FullPartitionWindowInput<'call, 'a>,
-    selection: Selection<'selection>,
-}
-impl<'input, 'call, 'a, 'selection> WindowOutputProjection<'input, 'call, 'a, 'selection> {
-    pub fn try_new(
-        input: &'input FullPartitionWindowInput<'call, 'a>,
-        selection: Selection<'selection>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<Self, KernelFailure> {
-        control.checkpoint(0)?;
-        input.validate_output_selection(selection)?;
-        Ok(Self { input, selection })
-    }
-    pub const fn input(self) -> &'input FullPartitionWindowInput<'call, 'a> {
-        self.input
-    }
-    pub const fn selection(self) -> Selection<'selection> {
-        self.selection
-    }
-    /// Check produced values before exposing them. Capacity is an actual host
-    /// row grant, not a memory allowance or protection for prior allocation.
-    /// Window/aggregate failures have no scalar row-error masking channel.
-    /// Exact logical identity belongs to the checked result contract; Arrow
-    /// carrier equality cannot authenticate an independent logical type tag.
-    pub fn validate_result(
-        self,
-        result: &SelectedValues<'_>,
-        capacity: usize,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<(), KernelFailure> {
-        validate_window_result(
-            self.input.contract,
-            self.selection,
-            result,
-            capacity,
-            control,
-        )
-    }
-}
-
-pub(crate) fn validate_window_result(
-    contract: &WindowCallContract,
-    selection: Selection<'_>,
-    result: &SelectedValues<'_>,
-    capacity: usize,
-    control: &dyn KernelEvaluationControl,
+/// The host granted these output rows, and windows have no scalar row-error
+/// channel. An error that was really received never becomes a NULL value.
+pub(crate) fn refuse_unusable_window_output(
+    output: &SelectedValues<'_>,
+    row_capacity: usize,
 ) -> Result<(), KernelFailure> {
-    let observation = crate::kernel_control::KernelControlObservation::new(control);
-    observation.checkpoint(0)?;
-    if result.values().len() > capacity {
+    if output.values().len() > row_capacity {
         return Err(internal("window output exceeds its host row grant"));
     }
-    let validated = validate_argument_observed(
-        EvaluatedArgument::SelectedColumn(result),
-        selection,
-        contract.result_type(),
-        &observation,
-    )
-    .map_err(|failure| match failure {
-        KernelFailure::InvalidProgram(diagnostic) => KernelFailure::Internal(diagnostic),
-        failure => failure,
-    });
-    observation.finish(validated)
+    if !output.errors().is_empty() {
+        return Err(crate::EvaluationContractError::ArgumentRowErrors.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

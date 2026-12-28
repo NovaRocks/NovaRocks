@@ -256,8 +256,6 @@ fn checked_body(call: Arc<HigherOrderCallContract>, may_raise: bool) -> Arc<Lamb
 enum Mode {
     #[default]
     Good,
-    ForeignSelection,
-    WrongType,
     SuccessNull,
     Drift(Option<KernelFailure>),
     Failure(KernelFailure),
@@ -344,14 +342,8 @@ impl BoundLambdaBodyEvaluator for Evaluator {
             work.step()?;
         }
         work.finish()?;
-        let selection = if matches!(self.mode, Mode::ForeignSelection) {
-            Selection::try_sparse(input.selection().batch_rows(), &[0, 4]).unwrap()
-        } else {
-            input.selection()
-        };
-        let array: ArrayRef = if matches!(self.mode, Mode::WrongType) {
-            Arc::new(Int32Array::from(vec![0; selection.len()]))
-        } else if matches!(self.mode, Mode::SuccessNull) {
+        let selection = input.selection();
+        let array: ArrayRef = if matches!(self.mode, Mode::SuccessNull) {
             Arc::new(Int64Array::from(vec![None; selection.len()]))
         } else if self.contract.result_type().data_type() == &DataType::Boolean {
             Arc::new(BooleanArray::from(
@@ -486,7 +478,7 @@ fn body_input<'a>(
     LambdaBodyInput::try_new(body, map, selection, parameters, &RuntimeControl::default()).unwrap()
 }
 #[test]
-fn never_failing_body_error_and_successful_nonnull_null_are_internal_but_error_null_is_legal() {
+fn never_failing_body_error_is_internal_but_declared_error_null_is_legal() {
     let columns = carriers();
     let parameters = [
         EvaluatedArgument::Column(&columns[0]),
@@ -496,28 +488,20 @@ fn never_failing_body_error_and_successful_nonnull_null_are_internal_but_error_n
     let rows = [1, 3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
     let runtime = RuntimeControl::default();
-    for (may_raise, mode) in [
-        (false, Mode::Good),
-        (true, Mode::SuccessNull),
-        (true, Mode::WrongType),
-        (true, Mode::ForeignSelection),
-    ] {
-        let owner = Owner::new(EvaluationDemand::Value);
-        let body = checked_body(owner.call(), may_raise);
-        let input = body_input(&body, selection, &parents, &parameters);
-        let mut evaluator = Evaluator::new(body.clone());
-        evaluator.mode = mode;
-        let mut invocation = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
-        assert!(matches!(
-            invocation.run(&runtime),
-            Err(KernelFailure::Internal(_))
-        ));
-        assert_eq!(
-            invocation.run(&runtime).unwrap_err(),
-            KernelFailure::InstanceFailed
-        );
-        assert_eq!(evaluator.calls, 1);
-    }
+    let owner = Owner::new(EvaluationDemand::Value);
+    let body = checked_body(owner.call(), false);
+    let input = body_input(&body, selection, &parents, &parameters);
+    let mut evaluator = Evaluator::new(body.clone());
+    let mut invocation = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
+    assert!(matches!(
+        invocation.run(&runtime),
+        Err(KernelFailure::Internal(_))
+    ));
+    assert_eq!(
+        invocation.run(&runtime).unwrap_err(),
+        KernelFailure::InstanceFailed
+    );
+    assert_eq!(evaluator.calls, 1);
     let owner = Owner::new(EvaluationDemand::Value);
     let body = checked_body(owner.call(), true);
     let input = body_input(&body, selection, &parents, &parameters);
@@ -715,7 +699,7 @@ fn zero_selection_skips_callback_and_success_error_cancel_consume_each_frame_onc
 }
 
 #[test]
-fn invocation_shape_ordered_types_and_selected_nonnull_are_checked_before_callback() {
+fn invocation_shape_and_ordered_types_are_checked_before_callback() {
     let owner = Owner::new(EvaluationDemand::Value);
     let body = checked_body(owner.call(), true);
     let columns = carriers();
@@ -737,29 +721,6 @@ fn invocation_shape_ordered_types_and_selected_nonnull_are_checked_before_callba
         LambdaBodyInput::try_new(&body, map, selection, &reversed_params, &runtime),
         Err(KernelFailure::InvalidProgram(_))
     ));
-    let null: ArrayRef = Arc::new(Int64Array::from(vec![
-        Some(1),
-        None,
-        Some(1),
-        Some(1),
-        Some(1),
-    ]));
-    let null_parameters = [EvaluatedArgument::Column(&null), parameters[1]];
-    assert!(matches!(
-        LambdaBodyInput::try_new(&body, map, selection, &null_parameters, &runtime),
-        Err(KernelFailure::InvalidProgram(_))
-    ));
-    let rows = [3];
-    assert!(
-        LambdaBodyInput::try_new(
-            &body,
-            map,
-            Selection::try_sparse(5, &rows).unwrap(),
-            &null_parameters,
-            &runtime
-        )
-        .is_ok()
-    );
     assert!(matches!(
         LambdaBodyInput::try_new(&body, map, Selection::all(6), &parameters, &runtime),
         Err(KernelFailure::InvalidProgram(_))
@@ -913,7 +874,7 @@ fn higher_order_entry_control_precedes_wrong_kind_or_non_higher_order_rejection(
 }
 
 #[test]
-fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_without_replay() {
+fn argument_carriers_and_private_body_work_stop_at_positive_work_without_replay() {
     let owner = Owner::new(EvaluationDemand::Value);
     let body = checked_body(owner.call(), true);
     let columns: [ArrayRef; 2] = [
@@ -942,7 +903,8 @@ fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_withou
             LambdaBodyInput::try_new(&body, map, selection, &parameters, &control).unwrap_err(),
             failure
         );
-        assert!(control.work.lock().unwrap().contains(&256));
+        // Only the first carrier was compared, whatever the row count.
+        assert_eq!(*control.work.lock().unwrap(), [0, 0, 2]);
 
         let input = LambdaBodyInput::try_new(
             &body,

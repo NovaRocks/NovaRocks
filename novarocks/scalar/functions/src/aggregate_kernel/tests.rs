@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    AggregateBindingSelection, AggregateStateFormatIdentity, FunctionArgument,
+    AggregateBindingSelection, AggregateStateFormatIdentity, EvaluatedArgument, FunctionArgument,
     FunctionBindingRequest, FunctionEffectOwnerError, FunctionId, FunctionKind, FunctionOverloadId,
     FunctionResultType, KernelDiagnostic,
 };
@@ -55,8 +55,6 @@ enum Emit {
     #[default]
     Good,
     WrongRows,
-    WrongType,
-    Null,
     Grow(Option<KernelFailure>),
     Failure(KernelFailure),
 }
@@ -426,19 +424,6 @@ impl Kernel {
         match &self.behavior.emit {
             Emit::Grow(Some(error)) | Emit::Failure(error) => return Err(error.clone()),
             Emit::WrongRows => values.push(0),
-            Emit::WrongType => {
-                return Ok(Arc::new(arrow_array::BooleanArray::from(vec![
-                    true;
-                    values.len()
-                ])));
-            }
-            Emit::Null => {
-                return Ok(if final_result {
-                    Arc::new(Int32Array::from(vec![None; values.len()]))
-                } else {
-                    Arc::new(Int64Array::from(vec![None; values.len()]))
-                });
-            }
             _ => {}
         }
         Ok(if final_result {
@@ -1023,28 +1008,26 @@ fn lifetime_bound_checks_success_and_preserves_every_originating_error_and_clean
 }
 
 #[test]
-fn emission_carrier_faults_are_internal_and_capacity_precedes_emitter() {
+fn emission_row_count_is_refused_and_capacity_precedes_emitter() {
     let runtime = RuntimeControl::default();
     for phase in [AggregateKernelPhase::Partial, AggregateKernelPhase::Final] {
-        for emit in [Emit::WrongRows, Emit::WrongType, Emit::Null] {
-            let mut owner = Owner::new(0, false);
-            owner.behavior.emit = emit;
-            let kernel = owner.specialize(phase).into_prepared();
-            let state = create_aggregate_state(kernel.as_ref(), &runtime).unwrap();
-            assert_eq!(
-                emit_aggregate(kernel.as_ref(), [&state].into_iter(), 0, &runtime).unwrap_err(),
-                KernelFailure::ResourceExhausted
-            );
-            assert_eq!(
-                owner.counts.intermediate.load(Ordering::Relaxed)
-                    + owner.counts.final_emit.load(Ordering::Relaxed),
-                0
-            );
-            assert!(matches!(
-                emit_aggregate(kernel.as_ref(), [&state].into_iter(), 1, &runtime),
-                Err(ref cause) if crate::kernel_control::test_contract::output(cause)
-            ));
-        }
+        let mut owner = Owner::new(0, false);
+        owner.behavior.emit = Emit::WrongRows;
+        let kernel = owner.specialize(phase).into_prepared();
+        let state = create_aggregate_state(kernel.as_ref(), &runtime).unwrap();
+        assert_eq!(
+            emit_aggregate(kernel.as_ref(), [&state].into_iter(), 0, &runtime).unwrap_err(),
+            KernelFailure::ResourceExhausted
+        );
+        assert_eq!(
+            owner.counts.intermediate.load(Ordering::Relaxed)
+                + owner.counts.final_emit.load(Ordering::Relaxed),
+            0
+        );
+        assert!(matches!(
+            emit_aggregate(kernel.as_ref(), [&state].into_iter(), 1, &runtime),
+            Err(ref cause) if crate::kernel_control::test_contract::output(cause)
+        ));
         for failure in failures() {
             let mut owner = Owner::new(0, false);
             owner.behavior.emit = Emit::Failure(failure.clone());

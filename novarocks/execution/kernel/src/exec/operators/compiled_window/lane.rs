@@ -152,7 +152,6 @@ impl Lane {
         &mut self,
         plan: &WindowPlan,
         program: &Arc<LocalProgram>,
-        schema: &ChunkSchemaRef,
         work: &mut WindowWork<'_>,
         control: &RuntimeKernelControl,
     ) -> ExecutionResult<bool> {
@@ -224,16 +223,6 @@ impl Lane {
             Ok(Pending) => return Ok(false),
             Ok(Complete(value)) => value,
         };
-        check_result(
-            call,
-            context,
-            part.store.len(),
-            self.row,
-            &value,
-            schema,
-            control,
-        )
-        .map_err(|error| error.at_window_row(context, row, None))?;
         state.current = None;
         self.results.push(value);
         Ok(true)
@@ -304,7 +293,7 @@ impl Lane {
                 self.active = true;
             }
             while self.results.len() < self.calls.len() {
-                if !self.call(plan, program, schema, work, control)? {
+                if !self.call(plan, program, work, control)? {
                     break;
                 }
             }
@@ -342,83 +331,4 @@ impl Lane {
         }
         Ok(result)
     }
-}
-
-/// Preserve the producer, output slot and row on a failed required value.
-/// The output schema was bound before this advance. Verify the produced
-/// value here before any later function has the opportunity to fail.
-fn check_result(
-    call: &CallPlan,
-    context: WindowInvocationContext,
-    partition_rows: usize,
-    position: usize,
-    value: &WindowRowResult,
-    schema: &ChunkSchemaRef,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<()> {
-    use super::super::analytic_shared::validate_analytic_output_column_typed;
-    use novarocks_functions::{
-        WindowDataSlot, WindowEvaluationFailure, WindowInvocationPhase,
-        aggregate_host_allocator::HostAggregateAllocator, opaque_memory::OpaqueRetainedCharge,
-    };
-    use std::fmt::Write;
-    let Some(output) = call.output else {
-        return Ok(());
-    };
-    let expected = schema.slots()[output].field().data_type();
-    let (actual, len) = match value {
-        WindowRowResult::Value(array) => (array.data_type(), array.len()),
-        WindowRowResult::Int64(_) => (&arrow::datatypes::DataType::Int64, 1),
-        WindowRowResult::Float64(_) => (&arrow::datatypes::DataType::Float64, 1),
-        WindowRowResult::Source { .. } | WindowRowResult::Null => {
-            (call.kernel.contract().result_type().data_type(), 1)
-        }
-    };
-    let Err(error) = validate_analytic_output_column_typed(output, actual, len, expected, 1) else {
-        return Ok(());
-    };
-    let host = control.state_host();
-    let mut work = EvaluationCheckpoints::new(control);
-    let slot = WindowDataSlot::prepare(
-        call.kernel.contract().clone(),
-        context,
-        partition_rows,
-        HostAggregateAllocator::try_new(host.clone())?,
-        &mut work,
-    )?;
-    work.finish()?;
-    let bytes = validation_message_bytes(&error)?;
-    let charge = OpaqueRetainedCharge::try_new(host)?;
-    let reservation = charge.reserve_operation(bytes)?;
-    let mut message = String::new();
-    message
-        .try_reserve_exact(bytes)
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    write!(&mut message, "{error}").expect("measured window diagnostic");
-    Err(
-        WindowEvaluationFailure::InvocationData(slot.publish_at_output(
-            WindowInvocationPhase::OutputValidation,
-            Some(position),
-            None,
-            Some(output),
-            message,
-            reservation,
-        ))
-        .into(),
-    )
-}
-fn validation_message_bytes(
-    error: &super::super::analytic_shared::AnalyticOutputValidationFailure<'_>,
-) -> Result<usize, KernelFailure> {
-    struct Count(usize);
-    impl std::fmt::Write for Count {
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            self.0 = self.0.checked_add(text.len()).ok_or(std::fmt::Error)?;
-            Ok(())
-        }
-    }
-    use std::fmt::Write;
-    let mut count = Count(0);
-    write!(&mut count, "{error}").map_err(|_| KernelFailure::ResourceExhausted)?;
-    Ok(count.0)
 }

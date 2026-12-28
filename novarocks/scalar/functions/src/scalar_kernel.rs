@@ -35,7 +35,7 @@ use crate::{
 };
 
 use crate::kernel_control::{internal, invalid};
-use crate::kernel_input::{EvaluationCheckpoints, logical_is_null, validate_argument_observed};
+use crate::kernel_input::validate_argument_carrier_observed;
 
 /// Ordinary scalar preparation retains the same checked call authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -497,7 +497,7 @@ impl ScalarEvaluationInstance {
     }
 }
 
-/// ONE original scalar argument/output validation and lifecycle traversal.
+/// ONE original scalar argument validation and lifecycle traversal.
 /// Every originating outer failure ends fallible validation. The owning
 /// runtime still settles its resource scope after this call returns.
 pub(crate) trait ScalarInvocationRuntime<E> {
@@ -537,7 +537,7 @@ pub(crate) fn evaluate_scalar_once<'a, E: From<KernelFailure>>(
         )));
     }
     for (argument, ty) in arguments.iter().zip(expected) {
-        validate_argument_observed(*argument, selection, ty, control)?;
+        validate_argument_carrier_observed(*argument, selection, ty, control)?;
     }
     if selection.is_empty() && !invoke_empty {
         return SelectedValues::try_new(
@@ -561,18 +561,16 @@ pub(crate) fn evaluate_scalar_once<'a, E: From<KernelFailure>>(
             "scalar instance exceeded its lifetime retained bound",
         )));
     }
-    validate_scalar_output_observed(&output, selection, contract, control)?;
+    refuse_undeclared_row_errors(&output, contract)?;
     control.checkpoint(0)?;
     Ok(output)
 }
 
-/// The one successful scalar output validator, shared by both explicit
-/// invocation entries. Failure transport is decided before this author runs.
-pub(crate) fn validate_scalar_output_observed(
+/// A row error that the declaration excludes is still a real error. Its NULL
+/// placeholder must not reach a consumer as a value.
+pub(crate) fn refuse_undeclared_row_errors(
     output: &SelectedValues<'_>,
-    selection: Selection<'_>,
     contract: &ScalarCallContract,
-    control: &dyn KernelEvaluationControl,
 ) -> Result<(), KernelFailure> {
     if !output.errors().is_empty()
         && contract.effects().own_row_error != FunctionIntrinsicRowError::MayRaise
@@ -580,39 +578,6 @@ pub(crate) fn validate_scalar_output_observed(
         return Err(internal(
             "never-failing scalar implementation returned a row data error",
         ));
-    }
-    let mut work = EvaluationCheckpoints::new(control);
-    if !output
-        .selection()
-        .same_rows_observed(selection, || work.step())?
-        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
-            output.values().data_type(),
-            contract.result_type().data_type(),
-            || work.step(),
-        )?
-    {
-        return Err(internal(
-            "scalar implementation returned an unrelated selection or type",
-        ));
-    }
-    work.finish()?;
-    if !contract.result_type().nullable() {
-        let mut work = EvaluationCheckpoints::new(control);
-        let mut errors = output.errors().iter().peekable();
-        for row in 0..output.values().len() {
-            if errors
-                .peek()
-                .is_some_and(|error| error.selected_ordinal() == row)
-            {
-                errors.next();
-                work.step()?;
-            } else if logical_is_null(output.values().as_ref(), row, 1, &mut work)? {
-                return Err(internal(
-                    "non-null scalar implementation returned a successful SQL NULL",
-                ));
-            }
-        }
-        work.finish()?;
     }
     Ok(())
 }

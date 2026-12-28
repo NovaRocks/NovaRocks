@@ -1217,30 +1217,8 @@ fn finish_root_value<'a>(
     let result = result.materialize(selection, ty.data_type(), work)?;
     let (_, array, errors) = result.into_parts();
     let array = input_source::retain_result_type(array, ty, allocator, work.control)?;
-    let result = materialized_source_values(selection, ty.data_type(), array, errors, work)?;
-    if !ty.nullable() {
-        let mut errors = result.errors().iter().peekable();
-        work.flush()?;
-        visit_selected_nulls(
-            EvaluatedArgument::SelectedColumn(&result),
-            selection,
-            work.control,
-            |ordinal, _, is_null| {
-                if errors
-                    .peek()
-                    .is_some_and(|error| error.selected_ordinal() == ordinal)
-                {
-                    errors.next();
-                } else if is_null {
-                    return Err(internal(
-                        "non-null compiled root returned a successful SQL NULL",
-                    ));
-                }
-                Ok(())
-            },
-        )?;
-    }
-    Ok(result)
+    let actual = array.data_type().clone();
+    SelectedValues::try_new_observed(selection, &actual, array, errors, || work.step())
 }
 
 fn evaluate_scalar<'a, R, K: Ord + Clone>(
