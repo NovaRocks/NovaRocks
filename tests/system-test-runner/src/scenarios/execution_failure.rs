@@ -45,6 +45,7 @@ mod cluster_memory_limits;
 mod cluster_memory_pressure;
 mod heterogeneous;
 mod join_budget;
+mod window;
 
 const BACKENDS: usize = 3;
 // The finite UNION ALL uses real compiled Preparation. The hint is
@@ -108,6 +109,7 @@ impl JoinCase {
 pub(super) fn scenarios(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(ResourceRecoveryPolicy::default()),
+        Box::new(window::WindowRetention::default()),
         Box::new(LastDriverFailure::default()),
         Box::new(heterogeneous::QueryMemoryLimitsPerNode::default()),
         Box::new(cluster_memory::ClusterMemory::new(true)),

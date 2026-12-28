@@ -19,7 +19,7 @@ use allocator_api2::vec::Vec as HostVec;
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::{
-    KernelFailure,
+    KernelFailure, WindowProgress, WindowWork,
     authoring::row::{RowFailure, RowWork},
     kernel_input::EvaluationCheckpoints,
     selected_copy::ExtendSegment,
@@ -130,42 +130,120 @@ fn merge_positions<W, E>(
     mut step: impl FnMut(&mut W) -> Result<(), E>,
     mut compare: impl FnMut(usize, usize, &mut W) -> Result<Ordering, E>,
 ) -> Result<(), E> {
-    let mut width = 1usize;
-    let mut primary_source = true;
-    while width < positions.len() {
-        let (source, target) = if primary_source {
-            (&*positions, &mut *temporary)
-        } else {
-            (&*temporary, &mut *positions)
-        };
-        let mut start = 0;
-        while start < source.len() {
-            let middle = start.saturating_add(width).min(source.len());
-            let end = middle.saturating_add(width).min(source.len());
-            let (mut left, mut right) = (start, middle);
-            for position in &mut target[start..end] {
-                step(work)?;
-                if left < middle
-                    && (right == end
-                        || compare(source[left], source[right], work)? != Ordering::Greater)
-                {
-                    *position = source[left];
-                    left += 1;
-                } else {
-                    *position = source[right];
-                    right += 1;
-                }
-            }
-            start = end;
-        }
-        width = width.saturating_mul(2);
-        primary_source = !primary_source;
-    }
-    if !primary_source {
-        for (target, source) in positions.iter_mut().zip(temporary) {
-            step(work)?;
-            *target = *source;
-        }
-    }
+    let mut unlimited = |n| n;
+    let result = PositionMerge::default().merge(
+        positions,
+        temporary,
+        &mut WindowWork::new(&mut unlimited),
+        work,
+        &mut step,
+        &mut compare,
+    )?;
+    debug_assert!(matches!(result, WindowProgress::Complete(())));
     Ok(())
 }
+
+/// Bottom-up stable merge cursor. Keep both buffers (in the same order)
+/// across calls. A visit writes one position, including the final copy back.
+#[derive(Debug)]
+pub struct PositionMerge {
+    width: usize,
+    primary_source: bool,
+    middle: usize,
+    end: usize,
+    left: usize,
+    right: usize,
+    write: usize,
+}
+
+impl Default for PositionMerge {
+    fn default() -> Self {
+        Self {
+            width: 1,
+            primary_source: true,
+            middle: 0,
+            end: 0,
+            left: 0,
+            right: 0,
+            write: 0,
+        }
+    }
+}
+
+impl PositionMerge {
+    pub fn advance(
+        &mut self,
+        positions: &mut [usize],
+        temporary: &mut [usize],
+        visits: &mut WindowWork<'_>,
+        work: &mut EvaluationCheckpoints<'_>,
+        compare: impl FnMut(
+            usize,
+            usize,
+            &mut EvaluationCheckpoints<'_>,
+        ) -> Result<Ordering, KernelFailure>,
+    ) -> Result<WindowProgress<()>, KernelFailure> {
+        self.merge(positions, temporary, visits, work, |w| w.step(), compare)
+    }
+
+    fn merge<W, E>(
+        &mut self,
+        positions: &mut [usize],
+        temporary: &mut [usize],
+        visits: &mut WindowWork<'_>,
+        work: &mut W,
+        mut step: impl FnMut(&mut W) -> Result<(), E>,
+        mut compare: impl FnMut(usize, usize, &mut W) -> Result<Ordering, E>,
+    ) -> Result<WindowProgress<()>, E> {
+        let len = positions.len();
+        while self.width < len {
+            let (source, target) = if self.primary_source {
+                (&*positions, &mut *temporary)
+            } else {
+                (&*temporary, &mut *positions)
+            };
+            while self.write < len {
+                if !visits.visit() {
+                    return Ok(WindowProgress::Pending);
+                }
+                if self.write == self.end {
+                    self.middle = self.write.saturating_add(self.width).min(len);
+                    self.end = self.middle.saturating_add(self.width).min(len);
+                    self.left = self.write;
+                    self.right = self.middle;
+                }
+                step(work)?;
+                let index = if self.left < self.middle
+                    && (self.right == self.end
+                        || compare(source[self.left], source[self.right], work)?
+                            != Ordering::Greater)
+                {
+                    &mut self.left
+                } else {
+                    &mut self.right
+                };
+                target[self.write] = source[*index];
+                *index += 1;
+                self.write += 1;
+            }
+            self.width = self.width.saturating_mul(2);
+            self.primary_source = !self.primary_source;
+            self.write = 0;
+            self.end = 0;
+        }
+        if !self.primary_source {
+            while self.write < len {
+                if !visits.visit() {
+                    return Ok(WindowProgress::Pending);
+                }
+                step(work)?;
+                positions[self.write] = temporary[self.write];
+                self.write += 1;
+            }
+        }
+        Ok(WindowProgress::Complete(()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

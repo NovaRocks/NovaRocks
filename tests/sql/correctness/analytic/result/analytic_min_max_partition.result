@@ -6,3 +6,11 @@ A	2	3	3	9
 A	3	7	3	9
 B	4	NULL	8	8
 B	5	8	8	8
+
+-- query 4
+-- types	integer	row(a integer, b integer)	row(a integer, b integer)	integer	integer
+i	lo	hi	low_key	high_payload
+1	[2,9]	[2,9]	2	9
+2	[1,8]	[2,9]	1	9
+3	[1,8]	[2,3]	1	3
+4	[2,3]	[2,3]	2	3

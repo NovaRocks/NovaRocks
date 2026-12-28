@@ -38,7 +38,7 @@ use novarocks_functions::{
     PureWindowImplementation, WindowCallContract,
 };
 
-/// Value windows inspect complete partitions, including SQL NULL inputs.
+/// Value windows apply their own NULL rule to the retained frame positions.
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,

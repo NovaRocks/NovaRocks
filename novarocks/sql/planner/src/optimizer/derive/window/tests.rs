@@ -82,6 +82,7 @@ fn window_op(scalars: &mut ScalarArena, exprs: Vec<WindowExpr>) -> WindowOp {
     let window_exprs =
         intern_window_exprs(scalars, &exprs, crate::optimizer::test_optimizer_control()).unwrap();
     WindowOp {
+        owns_sort: false,
         window_exprs,
         output_columns,
     }

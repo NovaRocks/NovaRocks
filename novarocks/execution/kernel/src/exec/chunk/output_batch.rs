@@ -53,7 +53,9 @@ mod size;
 #[path = "output_batch/sparse.rs"]
 mod sparse;
 use size::{BatchSize, RowSizer, SelectedDictionaryValues, reserve_dictionary_values};
-pub(crate) use size::{OutputExtent, fixed_width, output_row_bytes, physical_row_bytes};
+pub(crate) use size::{
+    OutputExtent, fixed_width, indexed_row_bytes, output_row_bytes, physical_row_bytes,
+};
 use sparse::SparseBatch;
 
 /// The remaining caller-owned row selection. The returned append count

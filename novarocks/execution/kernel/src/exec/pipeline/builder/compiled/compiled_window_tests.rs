@@ -636,6 +636,14 @@ fn drive(
     )
 }
 
+use crate::exec::pipeline::driver_step::WorkPages;
+
+fn pages(rows: NonZeroU32) -> WorkPages {
+    let mut policy = WorkPages::ENGINE.output_policy();
+    policy.max_rows = rows;
+    WorkPages::new(policy)
+}
+
 fn unprepared_window_operator(
     program: &Arc<LocalProgram>,
     output_rows: NonZeroU32,
@@ -644,11 +652,11 @@ fn unprepared_window_operator(
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
     let (node, _) = analytic(program);
     let error = state.error_state();
-    let factory = WindowOperatorFactory::try_new_with_output_batch_rows(
+    let factory = WindowOperatorFactory::try_new_with_pages(
         Arc::clone(program),
         node,
         Arc::clone(&error),
-        output_rows,
+        pages(output_rows),
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
@@ -691,7 +699,8 @@ fn drive_with_output_rows(
     let schema = window_input_schema(program);
     let state = RuntimeState::default();
     let mut operator = tracked_operator(program, output_rows, &state);
-    let mut processor = TestDriver::new(operator.as_mut(), &state);
+    let mut processor =
+        TestDriver::with_pages(operator.as_mut(), state.error_state(), pages(output_rows));
     let mut output = Vec::new();
     let mut offset = 0;
     while offset < batch.num_rows() {
@@ -702,19 +711,15 @@ fn drive_with_output_rows(
             )
             .unwrap();
         let len = step.min(batch.num_rows() - offset);
-        processor
-            .accept_without_output(
-                Chunk::try_new_with_chunk_schema(batch.slice(offset, len), Arc::clone(&schema))
-                    .unwrap(),
-            )
-            .unwrap();
-        while let Some(chunk) = processor
-            .advance_to_boundary()
-            .map(|step| step.output)
-            .unwrap()
-        {
-            output.push(chunk.into_batch_projection());
-        }
+        let accepted =
+            Chunk::try_new_with_chunk_schema(batch.slice(offset, len), schema.clone()).unwrap();
+        output.extend(
+            processor
+                .input_and_collect(accepted)
+                .unwrap()
+                .into_iter()
+                .map(Chunk::into_batch_projection),
+        );
         offset += len;
     }
     processor.signal_eos().unwrap();
@@ -908,7 +913,7 @@ fn a_row_error_of_an_argument_root_fails_the_query() {
     let max = Some(i64::MAX.to_string());
     let output = table(&run(&program))
         .into_iter()
-        .map(|row| row[3].clone())
+        .map(|row| row.last().unwrap().clone())
         .collect::<Vec<_>>();
     assert_eq!(
         output,
@@ -1082,15 +1087,11 @@ fn sum_over_fails_the_query_only_for_a_frame_whose_result_overflows_bigint() {
     }
 }
 
-#[path = "compiled_window_crosscall_order_probe.rs"]
 mod compiled_window_crosscall_order_probe;
 
-#[path = "compiled_window_tracked_by_tests.rs"]
 mod compiled_window_tracked_by_tests;
-#[path = "compiled_window_whole_invocation_order_tests.rs"]
-mod compiled_window_whole_invocation_order_tests;
+mod project;
 
-#[path = "compiled_window_memory_binding_tests.rs"]
 mod memory_binding_tests;
 
 #[test]
@@ -1145,7 +1146,11 @@ fn compiled_window_nth_value_checks_the_open_partition_only_when_consumed() {
     for stop in [true, false] {
         let state = RuntimeState::default();
         let mut operator = tracked_operator(&program, NonZeroU32::MIN, &state);
-        let mut driver = TestDriver::new(operator.as_mut(), &state);
+        let mut driver = TestDriver::with_pages(
+            operator.as_mut(),
+            state.error_state(),
+            pages(NonZeroU32::MIN),
+        );
         let input =
             Chunk::try_new_with_chunk_schema(batch.clone(), window_input_schema(&program)).unwrap();
         let output = driver.input_and_collect(input).unwrap();
@@ -1187,8 +1192,11 @@ fn late_failure() -> (Vec<Row>, Shape) {
     (rows, shape)
 }
 
-pub(super) fn ordered_lag_program(limit: Option<u64>) -> Arc<LocalProgram> {
-    let (rows, shape) = late_failure();
+pub(super) fn ordered_lag_program(limit: Option<u64>, mixed: bool) -> Arc<LocalProgram> {
+    let (rows, mut shape) = late_failure();
+    if mixed {
+        shape.calls.push(Call::aggregate("count", &[]));
+    }
     let catalogue = installed_catalog();
     compile(
         super::window_fixture::package_with_limit(&rows, 3, &shape, &catalogue, 1, limit),
@@ -1208,7 +1216,7 @@ fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() 
     let input = sorted_input(&rows, &shape, schema);
     let input = Chunk::try_new_with_chunk_schema(input, window_input_schema(&program)).unwrap();
     let state = RuntimeState::default();
-    let mut operator = tracked_operator(&program, NonZeroU32::new(1).unwrap(), &state);
+    let mut operator = tracked_operator(&program, WorkPages::ENGINE.output_rows(), &state);
     let mut processor = TestDriver::new(operator.as_mut(), &state);
     let error = processor.input_without_output(input).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Data, "{error}");
@@ -1280,7 +1288,7 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
 }
 
 #[test]
-fn compiled_window_whole_invocation_tracks_peers_and_frame_offsets_across_empty_batches() {
+fn compiled_window_mixed_calls_track_peers_and_frame_offsets_across_empty_batches() {
     use novarocks_functions::FunctionKind;
     let rows = [
         (1, 1, 10),
@@ -1334,7 +1342,7 @@ fn compiled_window_whole_invocation_tracks_peers_and_frame_offsets_across_empty_
     }
 }
 
-fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, Chunk) {
+fn mixed_program(rows: &[Row], calls: Vec<Call>, limit: Option<u64>) -> Arc<LocalProgram> {
     use novarocks_functions::FunctionKind;
     use novarocks_scalar_types::OperatorFunction;
     let shape = Shape {
@@ -1358,7 +1366,20 @@ fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, 
         ],
         &actual,
     );
-    let program = compile(package(rows, 3, &shape, &catalogue, 1), &catalogue, 1);
+    compile(
+        super::window_fixture::package_with_limit(rows, 3, &shape, &catalogue, 1, limit),
+        &catalogue,
+        1,
+    )
+}
+
+fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, Chunk) {
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: calls.clone(),
+    };
+    let program = mixed_program(rows, calls, None);
     let (_, schema) = analytic(&program);
     let batch = sorted_input(rows, &shape, schema);
     let input = Chunk::try_new_with_chunk_schema(batch, window_input_schema(&program)).unwrap();
@@ -1366,11 +1387,7 @@ fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, 
 }
 
 #[test]
-fn compiled_window_mixed_required_faults_follow_original_call_order() {
-    use crate::runtime::task::ExecutionFailureCause;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_functions::KernelFailure;
-
+fn compiled_window_required_project_failure_precedes_either_call_order() {
     let rows = [
         vec![Some(1), Some(1), Some(-2)],
         vec![Some(1), Some(2), Some(1)],
@@ -1383,31 +1400,20 @@ fn compiled_window_mixed_required_faults_follow_original_call_order() {
         } else {
             vec![offset, by]
         };
-        let (program, input) = failing_mixed_windows(&rows, calls);
-        let state = RuntimeState::default().with_test_query_memory();
-        let mut operator = tracked_operator(&program, NonZeroU32::new(1).unwrap(), &state);
-        let mut driver = TestDriver::new(operator.as_mut(), &state);
-        driver.input_without_output(input).unwrap();
-        driver.signal_eos().unwrap();
-        let failure = driver.advance_to_boundary().unwrap_err();
-        assert_eq!(failure.failure_fact().class(), FailureClass::Data);
-        match (by_first, failure.cause()) {
-            (true, ExecutionFailureCause::RequiredRow(row)) => {
-                assert_eq!(row.batch_row(), 0);
-                assert!(
-                    row.error()
-                        .message()
-                        .to_string()
-                        .contains("Arithmetic overflow")
-                );
-            }
-            (false, ExecutionFailureCause::Kernel(KernelFailure::Source(_))) => {
-                assert!(failure.to_string().contains("offset must be non-negative"));
-            }
-            (_, cause) => panic!("unexpected mixed window failure: {cause:?}"),
+        for limit in [None, Some(1)] {
+            let program = mixed_program(&rows, calls.clone(), limit);
+            let failure = try_run(&program).unwrap_err();
+            assert!(failure.to_lowercase().contains("overflow"), "{failure}");
         }
-        assert_eq!(driver.advance_to_boundary().unwrap_err(), failure);
-        assert_eq!(state.error(), Some(failure));
+        // The first row alone could satisfy LIMIT. Sorting still consumes
+        // the argument Project's later overflow before LAG can emit a row.
+        let later = [
+            vec![Some(1), Some(1), Some(1)],
+            vec![Some(1), Some(2), Some(-2)],
+        ];
+        let program = mixed_program(&later, calls, Some(1));
+        let failure = try_run(&program).unwrap_err();
+        assert!(failure.to_lowercase().contains("overflow"), "{failure}");
     }
 }
 
@@ -1420,7 +1426,7 @@ fn compiled_window_mixed_layout_failure_keeps_actual_by_output_ordinal() {
     use crate::runtime::task::ExecutionFailureCause;
     use arrow::datatypes::{DataType, Field};
     use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_functions::{WindowInvocationPhase, WindowInvocationScope};
+    use novarocks_functions::WindowInvocationPhase;
     use novarocks_local_program::StaticLayout;
 
     // A test-only bad output declaration. The original typed input,
@@ -1498,7 +1504,11 @@ fn compiled_window_mixed_layout_failure_keeps_actual_by_output_ordinal() {
             schema: Arc::new(ChunkSchema::try_new(slots).unwrap()),
         }));
         operator.prepare().unwrap();
-        let mut driver = TestDriver::new(operator.as_mut(), &state);
+        let mut driver = TestDriver::with_pages(
+            operator.as_mut(),
+            state.error_state(),
+            pages(NonZeroU32::MIN),
+        );
         driver.input_without_output(input).unwrap();
         driver.signal_eos().unwrap();
         let failure = driver.advance_to_boundary().unwrap_err();
@@ -1507,10 +1517,10 @@ fn compiled_window_mixed_layout_failure_keeps_actual_by_output_ordinal() {
             panic!("expected original BY output validation failure: {failure}");
         };
         assert_eq!(cause.phase(), WindowInvocationPhase::OutputValidation);
-        assert_eq!(cause.scope(), WindowInvocationScope::CompleteInvocation);
+        assert_eq!(cause.partition_ordinal(), 0);
         assert_eq!(cause.call_ordinal(), call_ordinal);
         assert_eq!(cause.output_ordinal(), Some(output_ordinal));
-        assert_eq!(cause.frame_ordinal(), None);
+        assert_eq!(cause.frame_ordinal(), Some(0));
         assert_eq!(cause.invocation_rows(), rows.len());
         assert_eq!(
             cause.window_contract().call().function_id().as_str(),
@@ -1554,14 +1564,22 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
             &state,
         );
         operator.prepare().unwrap();
-        let mut driver = TestDriver::new(operator.as_mut(), &state);
-        driver
-            .input_without_output(
-                Chunk::try_new_with_chunk_schema(batch.clone(), Arc::clone(&input_schema)).unwrap(),
-            )
-            .unwrap();
-        driver.signal_eos().unwrap();
-        let first = driver.advance_to_boundary().unwrap();
+        let mut driver = TestDriver::with_pages(
+            operator.as_mut(),
+            state.error_state(),
+            pages(NonZeroU32::new(2).unwrap()),
+        );
+        let input =
+            Chunk::try_new_with_chunk_schema(batch.clone(), Arc::clone(&input_schema)).unwrap();
+        let crate::exec::pipeline::step::InputResult::Accepted(first) =
+            driver.try_push(crate::exec::pipeline::input::RawInput::new(input))
+        else {
+            panic!("a ready window must accept a fresh input")
+        };
+        let mut first = first.unwrap();
+        if first.output.is_none() {
+            first = driver.advance_to_boundary().unwrap();
+        }
         assert!(matches!(first.next, NextStep::Runnable));
         let first = first.output.unwrap();
         assert_eq!(first.len(), 2);
@@ -1647,7 +1665,12 @@ fn compiled_window_retains_only_selected_view_bodies_across_one_partition() {
     let input_schema = window_input_schema(&program);
     let state = RuntimeState::default();
     let mut operator = tracked_operator(&program, NonZeroU32::MIN, &state);
-    let mut driver = TestDriver::new(operator.as_mut(), &state);
+    let mut driver = TestDriver::with_pages(
+        operator.as_mut(),
+        state.error_state(),
+        pages(NonZeroU32::MIN),
+    );
+    let mut output_pages = Vec::new();
     for (label, rows) in [(b'a', [1, 2]), (b'b', [3, 4])] {
         let mut bytes = vec![b'z'; 65_536];
         bytes[2048..3072].fill(label);
@@ -1670,16 +1693,19 @@ fn compiled_window_retains_only_selected_view_bodies_across_one_partition() {
             ],
         )
         .unwrap();
-        driver
-            .input_without_output(
-                Chunk::try_new_with_chunk_schema(batch, input_schema.clone()).unwrap(),
-            )
-            .unwrap();
+        output_pages.extend(
+            driver
+                .input_and_collect(
+                    Chunk::try_new_with_chunk_schema(batch, input_schema.clone()).unwrap(),
+                )
+                .unwrap(),
+        );
         assert!(lifetime.upgrade().is_none());
     }
     driver.signal_eos().unwrap();
+    output_pages.extend(driver.collect_until_finished().unwrap());
     let mut actual_rows = Vec::new();
-    while let Some(output) = driver.advance_to_boundary().unwrap().output {
+    for output in output_pages {
         let payload = output.columns()[3]
             .as_any()
             .downcast_ref::<StringViewArray>()
@@ -1705,3 +1731,4 @@ fn compiled_window_retains_only_selected_view_bodies_across_one_partition() {
     );
     assert!(matches!(driver.next(), NextStep::Finished));
 }
+mod stream;

@@ -253,6 +253,29 @@ impl Kernel {
         Ok(Some((limit, value, weight)))
     }
 
+    fn add<'a>(
+        &self,
+        state: &mut State,
+        logical: impl Iterator<Item = (&'a ArrayRef, usize)>,
+        distinct: bool,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        let Some((limit, value, weight)) = self.contribution(logical)? else {
+            return Ok(());
+        };
+        if distinct && !state.admit(limit, value, weight, control)? {
+            return Ok(());
+        }
+        let histogram = match &mut state.value {
+            Some(histogram) => histogram,
+            slot => slot.insert(Histogram::new(
+                limit,
+                &Allocator::try_new(Arc::clone(&state.owner))?,
+            )?),
+        };
+        histogram.add(value, weight, control)
+    }
+
     fn combine(
         &self,
         state: &mut State,
@@ -412,20 +435,7 @@ impl PreparedAggregateKernel for Kernel {
             .logical_arguments()
             .iter()
             .map(|a| (a.array(), a.value_row(ordinal, row)));
-        let Some((limit, value, weight)) = self.contribution(logical)? else {
-            return Ok(());
-        };
-        if self.contract.distinct() && !state.admit(limit, value, weight, control)? {
-            return Ok(());
-        }
-        let histogram = match &mut state.value {
-            Some(histogram) => histogram,
-            slot => slot.insert(Histogram::new(
-                limit,
-                &Allocator::try_new(Arc::clone(&state.owner))?,
-            )?),
-        };
-        histogram.add(value, weight, control)
+        self.add(state, logical, self.contract.distinct(), control)
     }
 
     fn prepare_merge<'batch>(

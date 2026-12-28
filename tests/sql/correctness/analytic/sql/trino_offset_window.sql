@@ -39,3 +39,17 @@ SELECT lag(x, CAST(NULL AS BIGINT)) OVER (ORDER BY x) FROM (VALUES 1, 2) t(x);
 -- query 5
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT lead(x, BIGINT '-1') OVER (ORDER BY x) FROM (VALUES 1, 2) t(x);
+
+-- query 6
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT lag(x,d) OVER (ORDER BY x)
+FROM (VALUES (10,1),(20,-1)) t(x,d);
+
+-- query 7
+SELECT lag(x,d,99) OVER (ORDER BY x) AS prior
+FROM (VALUES (10,3),(20,4)) t(x,d) LIMIT 1;
+
+-- query 8
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT lag(x,a) OVER (ORDER BY x), lead(x,b) OVER (ORDER BY x)
+FROM (VALUES (1,1,NULL),(2,-1,1)) t(x,a,b);

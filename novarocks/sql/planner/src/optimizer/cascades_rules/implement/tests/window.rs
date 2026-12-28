@@ -85,6 +85,7 @@ fn window_to_physical_skips_sort_when_empty_signature() {
     let logical_window_mexpr = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalWindow(WindowOp {
+            owns_sort: false,
             window_exprs,
             output_columns: vec![window_output_column("w1")],
         }),

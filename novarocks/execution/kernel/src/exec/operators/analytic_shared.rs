@@ -14,27 +14,14 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Shared analytic input gathering, output validation and RANGE ordering.
-//! Window function evaluation belongs to
-//! the compiled owners; this module contains no expression/aggregate evaluator.
+//! Layout checks for a single window row and RANGE ordering.
 
-#[path = "analytic_failure.rs"]
-mod analytic_failure;
-#[path = "analytic_input_stages.rs"]
-mod analytic_input_stages;
-
-use crate::exec::chunk::{Chunk, ChunkSchemaRef};
-use crate::runtime::task::ExecutionResult;
 #[cfg(test)]
-use analytic_failure::contract as analytic_contract;
+use crate::exec::chunk::{Chunk, ChunkSchemaRef};
+#[cfg(test)]
 use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
-#[cfg(test)]
-use std::collections::VecDeque;
 
-/// Borrowed result of the ONE original analytic output-layout validator.
-/// The complete carrier handoff uses the exact output column ordinal; it never
-/// parses diagnostics or substitutes a function's source for an input column.
 #[derive(Debug)]
 pub(crate) enum AnalyticOutputValidationFailure<'a> {
     ColumnCount {
@@ -52,6 +39,7 @@ pub(crate) enum AnalyticOutputValidationFailure<'a> {
         actual: &'a DataType,
     },
 }
+#[cfg(test)]
 impl AnalyticOutputValidationFailure<'_> {
     pub(crate) fn output_ordinal(&self) -> Option<usize> {
         match self {
@@ -86,24 +74,7 @@ impl std::fmt::Display for AnalyticOutputValidationFailure<'_> {
         }
     }
 }
-/// ONE original analytic input gathering. The nonempty source proof belongs
-/// to each caller; this helper changes neither Arrow order nor original Data.
-pub(crate) fn concat_original_analytic_input(input: &[Chunk]) -> ExecutionResult<Chunk> {
-    analytic_input_stages::unscoped(analytic_input_stages::gather(
-        input,
-        &mut analytic_input_stages::UnscopedWork,
-    ))
-}
-
 #[cfg(test)]
-fn validate_analytic_output_columns(
-    columns: &[ArrayRef],
-    output_chunk_schema: &crate::exec::chunk::ChunkSchemaRef,
-    total_rows: usize,
-) -> ExecutionResult<()> {
-    validate_analytic_output_columns_typed(columns, output_chunk_schema, total_rows)
-        .map_err(analytic_contract)
-}
 pub(crate) fn validate_analytic_output_columns_typed<'a>(
     columns: &'a [ArrayRef],
     output_chunk_schema: &'a crate::exec::chunk::ChunkSchemaRef,
@@ -117,46 +88,39 @@ pub(crate) fn validate_analytic_output_columns_typed<'a>(
         });
     }
     for (idx, (col, slot)) in columns.iter().zip(output_chunk_schema.slots()).enumerate() {
-        validate_analytic_output_column_typed(idx, col, slot.field().data_type(), total_rows)?;
+        validate_analytic_output_column_typed(
+            idx,
+            col.data_type(),
+            col.len(),
+            slot.field().data_type(),
+            total_rows,
+        )?;
     }
     Ok(())
 }
 
 pub(crate) fn validate_analytic_output_column_typed<'a>(
     column: usize,
-    array: &'a arrow::array::ArrayRef,
+    actual: &'a DataType,
+    len: usize,
     expected: &'a arrow::datatypes::DataType,
     total_rows: usize,
 ) -> Result<(), AnalyticOutputValidationFailure<'a>> {
-    if array.len() != total_rows {
+    if len != total_rows {
         return Err(AnalyticOutputValidationFailure::Length {
             column,
             expected_rows: total_rows,
-            actual: array.len(),
+            actual: len,
         });
     }
-    if array.data_type() != expected {
+    if actual != expected {
         return Err(AnalyticOutputValidationFailure::Type {
             column,
             expected,
-            actual: array.data_type(),
+            actual,
         });
     }
     Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn split_analytic_output_chunks(
-    output_chunk_schema: ChunkSchemaRef,
-    columns: &[ArrayRef],
-    input: &[Chunk],
-) -> ExecutionResult<VecDeque<Chunk>> {
-    analytic_input_stages::unscoped(analytic_input_stages::split(
-        output_chunk_schema,
-        columns,
-        input,
-        &mut analytic_input_stages::UnscopedWork,
-    ))
 }
 
 /// RANGE arithmetic always places NaN last before applying the search
@@ -189,14 +153,6 @@ mod tests {
             )])
             .unwrap(),
         )
-    }
-
-    fn int32_chunk(values: Vec<Option<i32>>) -> Chunk {
-        Chunk::try_new_with_columns(
-            int32_chunk_schema(),
-            vec![Arc::new(Int32Array::from(values)) as ArrayRef],
-        )
-        .unwrap()
     }
 
     fn int64_chunk_schema() -> ChunkSchemaRef {
@@ -282,8 +238,6 @@ mod tests {
     fn analytic_output_rejects_column_count_mismatch() {
         let columns = vec![Arc::new(Int32Array::from(vec![Some(1), Some(2)])) as ArrayRef];
 
-        let err = validate_analytic_output_columns(&columns, &two_int32_chunk_schema(), 2)
-            .expect_err("column count mismatch should be rejected");
         let schema = two_int32_chunk_schema();
         let typed = validate_analytic_output_columns_typed(&columns, &schema, 2).unwrap_err();
         assert!(matches!(
@@ -296,9 +250,10 @@ mod tests {
         assert_eq!(typed.output_ordinal(), None);
 
         assert!(
-            err.to_string()
+            typed
+                .to_string()
                 .contains("analytic output column count mismatch"),
-            "unexpected error: {err}"
+            "unexpected error: {typed}"
         );
     }
 
@@ -306,8 +261,6 @@ mod tests {
     fn analytic_output_rejects_length_mismatch() {
         let columns = vec![Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef];
 
-        let err = validate_analytic_output_columns(&columns, &int32_chunk_schema(), 2)
-            .expect_err("column length mismatch should be rejected");
         let schema = int32_chunk_schema();
         let typed = validate_analytic_output_columns_typed(&columns, &schema, 2).unwrap_err();
         assert!(matches!(
@@ -321,35 +274,10 @@ mod tests {
         assert_eq!(typed.output_ordinal(), Some(0));
 
         assert!(
-            err.to_string().contains("analytic output length mismatch"),
-            "unexpected error: {err}"
+            typed
+                .to_string()
+                .contains("analytic output length mismatch"),
+            "unexpected error: {typed}"
         );
-    }
-
-    #[test]
-    fn analytic_output_preserves_input_chunk_boundaries() {
-        let input = vec![
-            int32_chunk(vec![Some(1), Some(2)]),
-            int32_chunk(vec![Some(3), Some(4), Some(5)]),
-        ];
-        let gathered = concat_original_analytic_input(&input).unwrap();
-        let columns = gathered.columns().to_vec();
-        let schema = int32_chunk_schema();
-        validate_analytic_output_columns_typed(&columns, &schema, 5).unwrap();
-        let output = split_analytic_output_chunks(schema, &columns, &input).unwrap();
-        assert_eq!(
-            output.iter().map(Chunk::len).collect::<Vec<_>>(),
-            vec![2, 3]
-        );
-        for (actual, expected) in output.iter().zip(&input) {
-            assert_eq!(
-                actual.columns()[0].to_data(),
-                expected.columns()[0].to_data()
-            );
-        }
     }
 }
-
-#[cfg(test)]
-#[path = "analytic_input_stage_tests.rs"]
-mod analytic_input_stage_tests;

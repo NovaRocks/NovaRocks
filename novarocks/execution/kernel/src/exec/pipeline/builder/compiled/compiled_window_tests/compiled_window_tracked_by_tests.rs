@@ -16,7 +16,6 @@
 // under the License.
 
 //! Actual LocalCompiler window binding, runtime allocator, and output custody.
-//! The old FixedZero driver helper and its oracle remain untouched.
 use super::super::window_fixture::window_catalog_from_actual;
 use super::*;
 use crate::exec::pipeline::test_driver::TestDriver;
@@ -102,74 +101,87 @@ fn by_window_compiled_actual_owner_frame_null_winner_and_last_array_drop() {
     for running in [false, true] {
         let (program, batch) = source(&rows, running);
         for step in [1, 2, 3] {
-            let tracker = LayoutProbe::new("actual tracked BY window");
-            tracker.reject_above(64 * 1024 * 1024);
-            let mut operator = operator(&program, Some(Arc::clone(&tracker)));
-            operator.prepare().unwrap();
-            let state = RuntimeState::default();
-            let mut processor = TestDriver::new(operator.as_mut(), &state);
-            for offset in (0..3).step_by(step) {
-                processor
-                    .input_without_output(chunk(
-                        &program,
-                        batch.slice(offset, step.min(3 - offset)),
-                    ))
-                    .unwrap();
-            }
-            processor.signal_eos().unwrap();
-            let mut outputs = Vec::new();
-            while let Some(output) = processor
-                .advance_to_boundary()
-                .map(|step| step.output)
-                .unwrap()
-            {
-                outputs.push(output);
-            }
-            assert_eq!(
-                outputs.iter().map(Chunk::len).collect::<Vec<_>>(),
-                (0..3)
-                    .step_by(step)
-                    .map(|offset| step.min(3 - offset))
-                    .collect::<Vec<_>>()
-            );
-            let values = |column: usize| {
-                outputs
-                    .iter()
-                    .flat_map(|output| {
-                        output
-                            .record_batch()
-                            .column(column)
-                            .as_any()
-                            .downcast_ref::<Int64Array>()
-                            .unwrap()
-                            .iter()
-                    })
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(
-                values(3),
-                if running {
-                    vec![Some(4), None, Some(9)]
-                } else {
-                    vec![Some(9); 3]
+            for limit in [WorkPages::ENGINE.output_rows(), NonZeroU32::MIN] {
+                let tracker = LayoutProbe::new("actual tracked BY window");
+                let inputs = LayoutProbe::new("original BY input");
+                tracker.reject_above(64 * 1024 * 1024);
+                let state = RuntimeState::default();
+                let mut operator =
+                    unprepared_window_operator(&program, limit, tracker.clone(), &state);
+                operator.prepare().unwrap();
+                let mut processor =
+                    TestDriver::with_pages(operator.as_mut(), state.error_state(), pages(limit));
+                for offset in (0..3).step_by(step) {
+                    let mut input = chunk(&program, batch.slice(offset, step.min(3 - offset)));
+                    input.attach_test_source(&inputs);
+                    processor.input_without_output(input).unwrap();
                 }
-            );
-            assert_eq!(values(4), vec![Some(4); 3]);
-            let output = outputs.pop().unwrap();
-            drop(outputs);
-            let data = output.record_batch().column(3).to_data();
-            let payload = data.buffers()[0].clone();
-            drop(processor);
-            drop(operator);
-            drop(output);
-            drop(data);
-            assert!(
-                tracker.current() > 0,
-                "actual Arrow buffer loan retains admitted payload"
-            );
-            drop(payload);
-            assert_eq!(tracker.current(), 0);
-            assert!(tracker.peak() > 0);
+                assert!(inputs.current() > 0);
+                processor.signal_eos().unwrap();
+                // Short source runs share an engine page. At the one-row
+                // limit each run transfers directly, even for split inputs.
+                let mut outputs = processor.collect_until_finished().unwrap();
+                let lengths: &[usize] = if limit == NonZeroU32::MIN {
+                    &[1, 1, 1]
+                } else {
+                    &[3]
+                };
+                assert_eq!(outputs.iter().map(Chunk::len).collect::<Vec<_>>(), lengths);
+                let values = |column: usize| {
+                    outputs
+                        .iter()
+                        .flat_map(|output| {
+                            output
+                                .record_batch()
+                                .column(column)
+                                .as_any()
+                                .downcast_ref::<Int64Array>()
+                                .unwrap()
+                                .iter()
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(values(O), [Some(1), Some(2), Some(3)]);
+                assert_eq!(
+                    values(3),
+                    if running {
+                        vec![Some(4), None, Some(9)]
+                    } else {
+                        vec![Some(9); 3]
+                    }
+                );
+                assert_eq!(values(4), vec![Some(4); 3]);
+                let output = outputs.pop().unwrap();
+                drop(outputs);
+                let copied = step < 3 && limit != NonZeroU32::MIN;
+                let original = batch.column(O).to_data().buffers()[0].data_ptr();
+                let order = output.columns()[O].to_data().buffers()[0].clone();
+                assert_eq!(order.data_ptr() != original, copied);
+                let data = output.record_batch().column(3).to_data();
+                let payload = data.buffers()[0].clone();
+                drop(processor);
+                drop(operator);
+                assert!(tracker.current() > 0);
+                drop(output);
+                drop(data);
+                assert_eq!(inputs.current() > 0, !copied);
+                drop(order);
+                if copied {
+                    // Arrow concat made an independent allocation. The original
+                    // source and construction loans must already be gone.
+                    assert_eq!(tracker.current(), 0);
+                } else {
+                    assert!(
+                        tracker.current() > 0,
+                        "last BY buffer retains its admitted payload"
+                    );
+                }
+                assert_eq!(payload.typed_data::<i64>().last(), Some(&9));
+                drop(payload);
+                assert_eq!(inputs.current(), 0);
+                assert_eq!(tracker.current(), 0);
+                assert!(tracker.peak() > 0);
+            }
         }
     }
 }
@@ -292,8 +304,6 @@ fn by_window_compiled_original_output_validator_keeps_full_text_and_check_order(
     );
 }
 
-#[path = "compiled_window_source_custody_tests.rs"]
 mod source_custody_tests;
 
-#[path = "compiled_window_tests/output_boundaries.rs"]
 mod output_boundaries_tests;

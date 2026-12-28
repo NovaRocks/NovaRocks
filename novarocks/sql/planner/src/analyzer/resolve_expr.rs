@@ -3365,6 +3365,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 ast::WindowFrameExclusion::Ties => Exclusion::Ties,
             };
             window.frame = Some(WindowFrame {
+                source: definition.then(Default::default),
                 frame_type,
                 start,
                 end,

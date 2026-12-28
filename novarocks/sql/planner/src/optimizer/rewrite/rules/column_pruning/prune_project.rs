@@ -86,7 +86,7 @@ impl LogicalRewriteRule for PruneProjectColumns {
         };
 
         // None means Phase 1 hasn't tagged this node — no-op.
-        let Some(needed) = required_output_columns.clone() else {
+        let Some(mut needed) = required_output_columns else {
             return Ok(RewriteResult::Unchanged);
         };
 
@@ -117,6 +117,9 @@ impl LogicalRewriteRule for PruneProjectColumns {
         let was_auto_filled = new_items.is_empty();
         if was_auto_filled {
             let fill_id = auto_fill_column_id(ctx).unwrap_or(ColumnId::UNSET);
+            // The placeholder is needed to preserve the row count. Mark
+            // it once so a later pruning iteration keeps this same column.
+            needed.insert(fill_id);
             let fill_name = format!("auto_fill_{}", fill_id.0);
             let arena_rc = ctx.scalar_arena();
             let const_id = intern_const_one(&mut arena_rc.borrow_mut(), &ctx.control_view())?;
@@ -140,7 +143,7 @@ impl LogicalRewriteRule for PruneProjectColumns {
         Ok(RewriteResult::Changed(OptExpr {
             op: Operator::LogicalProject(node),
             children,
-            required_output_columns,
+            required_output_columns: Some(needed),
         }))
     }
 }

@@ -389,6 +389,7 @@ fn to_optimizer_expr_unchecked(
         LogicalPlanKind::Window(node) => {
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
             let op = Operator::LogicalWindow(WindowOp {
+                owns_sort: node.owns_sort,
                 window_exprs: intern_window_exprs(scalars, &node.window_exprs, control)?,
                 output_columns: node.output_columns.clone(),
             });
@@ -735,6 +736,7 @@ pub(crate) fn to_logical_plan(
             let window_exprs =
                 materialize_window_exprs(arena, &op.window_exprs, &op.output_columns, control)?;
             LogicalPlanKind::Window(PlanWindowNode {
+                owns_sort: op.owns_sort,
                 window_exprs,
                 output_columns: op.output_columns,
             })

@@ -19,6 +19,32 @@ use super::*;
 use crate::aggregate_window_adapter::tracked::{FrameFold, WindowChannel};
 
 impl FrameFold for Kernel {
+    fn window_add(
+        &self,
+        state: &mut Self::State,
+        logical: &[(&ArrayRef, usize)],
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        if let Some(sample) = self.contribution(logical.iter().copied())? {
+            sample.apply(&mut state.value, &state.owner, work.control())?;
+        }
+        Ok(())
+    }
+    fn window_result(
+        &self,
+        state: &mut Self::State,
+        allocator: &Allocator,
+        host: &Arc<dyn AggregateStateAllocator>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let value = state
+            .value
+            .as_ref()
+            .map(|value| value.serialize_in(allocator, work.control()))
+            .transpose()?;
+        self.output(std::iter::once(&value), host, work)
+    }
+
     type Frame = Option<PublicQDigestBytes>;
     type Prefix = Option<PublicQDigest>;
 

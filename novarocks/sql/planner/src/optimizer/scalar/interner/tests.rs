@@ -307,7 +307,7 @@ fn ordered_children_and_display_and_frame_facts_participate_in_exact_interning()
         false,
         super::super::FunctionVolatility::Immutable,
     );
-    let window = |display: &str, frame| ScalarNode::WindowCall {
+    let window = |display: &str, frame, source| ScalarNode::WindowCall {
         name: "window_fixture".into(),
         args: vec![],
         distinct: false,
@@ -322,6 +322,7 @@ fn ordered_children_and_display_and_frame_facts_participate_in_exact_interning()
         partition_by: vec![a],
         order_by: vec![],
         window_frame: Some(WindowFrame {
+            source,
             frame_type: crate::common::WindowFrameType::Rows,
             start: WindowBound::Preceding(novarocks_scalar_types::WindowFrameOffset::Count(
                 ScalarId(frame),
@@ -331,14 +332,28 @@ fn ordered_children_and_display_and_frame_facts_participate_in_exact_interning()
         }),
         ignore_nulls: false,
     };
-    let w = forced(&mut arena, window("a", 1), ty(), &control).unwrap();
+    let w = forced(&mut arena, window("a", 1, None), ty(), &control).unwrap();
     assert_ne!(
-        forced(&mut arena, window("renamed", 1), ty(), &control).unwrap(),
+        forced(&mut arena, window("renamed", 1, None), ty(), &control).unwrap(),
         w
     );
     assert_ne!(
-        forced(&mut arena, window("a", 2), ty(), &control).unwrap(),
+        forced(&mut arena, window("a", 2, None), ty(), &control).unwrap(),
         w
+    );
+    let named = window("a", 1, Some(Default::default()));
+    let first = forced(&mut arena, named.clone(), ty(), &control).unwrap();
+    assert_ne!(first, w);
+    assert_eq!(forced(&mut arena, named, ty(), &control).unwrap(), first);
+    assert_ne!(
+        forced(
+            &mut arena,
+            window("a", 1, Some(Default::default())),
+            ty(),
+            &control
+        )
+        .unwrap(),
+        first
     );
 }
 

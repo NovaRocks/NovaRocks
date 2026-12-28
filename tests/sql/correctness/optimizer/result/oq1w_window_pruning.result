@@ -13,3 +13,19 @@ A
 A
 B
 B
+
+-- query 7
+-- types	bigint
+rn
+1
+
+-- query 8
+-- types	integer
+i
+1
+
+-- query 10
+-- types	integer
+i
+1
+1
