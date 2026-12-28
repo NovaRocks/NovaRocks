@@ -1,0 +1,142 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! LATERAL queries become joins, and their left columns resolve by scope.
+
+use arrow::datatypes::{DataType, Field};
+use novarocks_functions::testkit::bundle_metadata;
+use novarocks_physical_plan::{JoinKind, NodeKind};
+use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
+use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
+use novarocks_sql::testkit::EmptyCatalog;
+use novarocks_sql_parser::parser::parse_query;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
+
+use crate::fixtures::analyze_query;
+use crate::fixtures::authors::{Conversion, Numeric, Value};
+
+/// The scans and joins of a plan. A hash join has keys.
+#[track_caller]
+fn joins(sql: &str) -> (usize, Vec<(&'static str, JoinKind)>) {
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Numeric, Value, Conversion],
+        sql,
+        &[
+            Field::new("a", DataType::Int64, true),
+            Field::new("b", DataType::Int64, true),
+        ],
+    );
+    let (mut scans, mut joins) = (0, Vec::new());
+    for fragment in compiled.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            match &node.kind {
+                NodeKind::Scan { .. } => scans += 1,
+                NodeKind::HashJoin { kind, .. } => joins.push(("hash", *kind)),
+                NodeKind::NestLoopJoin { kind, .. } => joins.push(("loop", *kind)),
+                _ => {}
+            }
+        }
+    }
+    (scans, joins)
+}
+
+#[test]
+fn a_lateral_query_costs_the_joins_of_its_flat_form() {
+    for (lateral, flat) in [
+        (
+            "SELECT o.a, u.b FROM t o, LATERAL (SELECT r.b FROM t r WHERE r.a = o.a) u",
+            "SELECT o.a, r.b FROM t o JOIN t r ON r.a = o.a",
+        ),
+        (
+            "SELECT o.a, u.s FROM t o, LATERAL (SELECT o.a + o.b AS s) u",
+            "SELECT o.a, o.a + o.b AS s FROM t o",
+        ),
+        (
+            "SELECT o.a, u.b FROM t o LEFT JOIN LATERAL (SELECT r.b FROM t r WHERE r.a = o.a) u ON u.b > 5",
+            "SELECT o.a, r.b FROM t o LEFT JOIN t r ON r.a = o.a AND r.b > 5",
+        ),
+        (
+            "SELECT o.a, u.s FROM t o LEFT JOIN LATERAL (SELECT r.b + o.b AS s FROM t r WHERE r.a = o.a) u ON TRUE",
+            "SELECT o.a, r.b + o.b FROM t o LEFT JOIN t r ON r.a = o.a",
+        ),
+        (
+            "SELECT o.a, u.s FROM t o LEFT JOIN LATERAL (SELECT o.a + 1 AS s) u ON TRUE",
+            "SELECT o.a, o.a + 1 FROM t o",
+        ),
+    ] {
+        assert_eq!(joins(lateral), joins(flat), "{lateral}");
+    }
+}
+
+#[track_caller]
+fn rejection(sql: &str) -> AnalyzeError {
+    match analyze_query(
+        parse_query(sql).unwrap(),
+        &SqlPlannerTableSnapshot::new(&EmptyCatalog),
+        &bundle_metadata(&[&Numeric, &Value, &Conversion]),
+        SqlCompileControl::unbounded(),
+    ) {
+        Err(SqlCompileError::Analyze(error)) => error,
+        Err(error) => panic!("{sql}: {error}"),
+        Ok(_) => panic!("{sql}: analysis succeeded"),
+    }
+}
+
+#[test]
+fn only_a_lateral_query_after_the_relation_reads_it() {
+    use AnalyzeErrorKind as Kind;
+    let relations = "FROM (VALUES (1, 2)) o(k, j)";
+    for (from, kind, text) in [
+        (", (SELECT o.k) u", Kind::UnknownColumn, "o.k"),
+        (
+            " CROSS JOIN ((VALUES 1) p(i) CROSS JOIN LATERAL (SELECT o.k) u)",
+            Kind::UnknownColumn,
+            "o.k",
+        ),
+        (
+            ", LATERAL (SELECT k, o.missing) u",
+            Kind::UnknownColumn,
+            "o.missing",
+        ),
+        (
+            ", (VALUES 1) p(k), LATERAL (SELECT k) u",
+            Kind::AmbiguousName,
+            "k) u",
+        ),
+        (
+            " RIGHT JOIN LATERAL (SELECT o.k) u ON TRUE",
+            Kind::InvalidColumnReference,
+            "o.k",
+        ),
+        (
+            " FULL JOIN LATERAL (SELECT 1 WHERE j = 2) u ON TRUE",
+            Kind::InvalidColumnReference,
+            "j",
+        ),
+        (
+            ", LATERAL (SELECT k, 2) u(a)",
+            Kind::MismatchedColumnAliases,
+            "LATERAL",
+        ),
+    ] {
+        let sql = format!("SELECT 1 {relations}{from}");
+        let error = rejection(&sql);
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        let start = error.span().unwrap().start();
+        assert!(sql[start..].starts_with(text), "{sql}: {start}");
+    }
+}

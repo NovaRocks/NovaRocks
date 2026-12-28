@@ -716,6 +716,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         next_subquery_id: std::cell::Cell::new(0),
         collected_subqueries: std::cell::RefCell::new(Vec::new()),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     };
     let resolved = ctx.analyze_query(&query)?;
     let resolved = match assignments {
@@ -909,6 +910,10 @@ pub(super) struct AnalyzerContext<'a> {
     pub(super) collected_subqueries: std::cell::RefCell<Vec<SubqueryInfo>>,
     /// Accumulated CTE registry for the current query analysis.
     pub(super) cte_registry: std::cell::RefCell<crate::analysis::cte::CTERegistry>,
+    /// The columns that every query block of this context can read from outside:
+    /// the left side of the LATERAL that holds it, then that side's own outer
+    /// columns.
+    enclosing: Option<std::rc::Rc<scope::AnalyzerScope>>,
 }
 
 impl<'a> AnalyzerContext<'a> {
@@ -1215,6 +1220,111 @@ impl<'a> AnalyzerContext<'a> {
         *self.cte_registry.borrow_mut() = child.cte_registry.borrow().clone();
     }
 
+    /// A context for a query block nested in this one. The caller absorbs what
+    /// the block registers, unless it only inspects the result.
+    fn nested_context(
+        &self,
+        enclosing: Option<std::rc::Rc<scope::AnalyzerScope>>,
+    ) -> AnalyzerContext<'a> {
+        AnalyzerContext {
+            grouping_scope: std::cell::RefCell::new(None),
+            purpose: self.purpose,
+            effects: self.effects.clone(),
+            control: self.control,
+            constant_policy: self.constant_policy,
+            materialized_values: self.materialized_values,
+            statement_relation: self.statement_relation,
+            prepared_parameters: self.prepared_parameters,
+            relation_arguments: self.relation_arguments,
+            catalog: self.catalog,
+            current_database: self.current_database,
+            function_catalog: self.function_catalog,
+            sql_semantics: self.sql_semantics.clone(),
+            factory: self.factory.clone(),
+            view_stack: self.view_stack.clone(),
+            ctes: self.ctes.clone(),
+            pending_ctes: self.pending_ctes.clone(),
+            next_subquery_id: std::cell::Cell::new(self.next_subquery_id.get()),
+            collected_subqueries: std::cell::RefCell::new(Vec::new()),
+            cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
+            enclosing,
+        }
+    }
+
+    /// Whether this column belongs to a relation outside the current LATERAL.
+    fn is_enclosing_column(&self, column_id: crate::column_id::ColumnId) -> bool {
+        self.enclosing
+            .as_ref()
+            .is_some_and(|scope| scope.contains_column_id(column_id))
+    }
+
+    /// The enclosing columns that `query` reads itself. Columns read through
+    /// a WITH query are recorded where that query is referenced.
+    fn enclosing_reads(&self, query: &ResolvedQuery) -> Vec<crate::column_id::ColumnId> {
+        use crate::analysis::walk;
+        let Some(enclosing) = &self.enclosing else {
+            return Vec::new();
+        };
+        let mut reads = Vec::new();
+        let walked =
+            walk::try_for_each_query_expression::<std::convert::Infallible>(query, &mut |expr| {
+                Ok(walk::walk_expression(expr, &mut |expr| {
+                    if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                        && enclosing.contains_column_id(*column_id)
+                    {
+                        reads.push(*column_id);
+                    }
+                    walk::Visit::Continue
+                }))
+            });
+        debug_assert!(matches!(walked, Ok(true)));
+        reads
+    }
+
+    /// The names that a relation may read when it follows `siblings` in FROM.
+    fn visible_to_relation(
+        &self,
+        siblings: Option<&scope::AnalyzerScope>,
+    ) -> Option<scope::AnalyzerScope> {
+        match (siblings, self.enclosing.as_deref()) {
+            (None, None) => None,
+            (Some(scope), None) | (None, Some(scope)) => Some(scope.clone()),
+            (Some(siblings), Some(enclosing)) => {
+                let mut scope = siblings.clone();
+                scope.include_outer(enclosing);
+                Some(scope)
+            }
+        }
+    }
+
+    /// Add the enclosing names to a query level. Its own names hide them, and
+    /// star expansion keeps to its own fields.
+    fn with_enclosing(&self, mut scope: scope::AnalyzerScope) -> scope::AnalyzerScope {
+        if let Some(enclosing) = &self.enclosing {
+            scope.bind_enclosing(enclosing);
+        }
+        scope
+    }
+
+    /// A column that a query block exposes under a new identity when the value
+    /// comes from outside the block. A LEFT join can then clear one side only.
+    fn projected_column_id(
+        &self,
+        column_id: crate::column_id::ColumnId,
+        name: &str,
+        value_type: &novarocks_scalar_types::FunctionValueType,
+    ) -> Result<crate::column_id::ColumnId, AnalyzeError> {
+        if !self.is_enclosing_column(column_id) {
+            return Ok(column_id);
+        }
+        let id = self.alloc_column_id(None, name.to_string(), value_type.clone());
+        self.factory
+            .borrow_mut()
+            .transfer_value_provenance(column_id, id)
+            .map_err(AnalyzeError::internal)?;
+        Ok(id)
+    }
+
     /// Create a new empty AnalyzerScope sharing this context's factory.
     #[expect(
         private_interfaces,
@@ -1254,28 +1364,7 @@ impl<'a> AnalyzerContext<'a> {
             pending_ctes.insert(cte.name.value.to_lowercase());
         }
 
-        let mut child_ctx = AnalyzerContext {
-            grouping_scope: std::cell::RefCell::new(None),
-            purpose: self.purpose,
-            effects: self.effects.clone(),
-            control: self.control,
-            constant_policy: self.constant_policy,
-            materialized_values: self.materialized_values,
-            statement_relation: self.statement_relation,
-            prepared_parameters: self.prepared_parameters,
-            relation_arguments: self.relation_arguments,
-            catalog: self.catalog,
-            current_database: self.current_database,
-            function_catalog: self.function_catalog,
-            sql_semantics: self.sql_semantics.clone(),
-            factory: self.factory.clone(),
-            view_stack: self.view_stack.clone(),
-            ctes: self.ctes.clone(),
-            pending_ctes: pending_ctes.clone(),
-            next_subquery_id: std::cell::Cell::new(self.next_subquery_id.get()),
-            collected_subqueries: std::cell::RefCell::new(Vec::new()),
-            cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
-        };
+        let mut child_ctx = self.nested_context(self.enclosing.clone());
         let mut local_cte_ids = Vec::with_capacity(with_clause.ctes.len());
 
         for (index, cte) in with_clause.ctes.iter().enumerate() {
@@ -1295,6 +1384,8 @@ impl<'a> AnalyzerContext<'a> {
             } else {
                 None
             };
+            let reads_before = child_ctx.cte_registry.borrow().correlated_reads.len();
+            let recursive = definition.is_some();
             let mut resolved_cte = match definition {
                 Some(definition) => child_ctx.analyze_recursive_cte(
                     cte,
@@ -1310,14 +1401,28 @@ impl<'a> AnalyzerContext<'a> {
             )?;
 
             let output_columns = resolved_cte.output_columns.clone();
-            let cte_id = child_ctx.cte_registry.borrow_mut().register(
-                name.clone(),
-                resolved_cte,
-                output_columns,
-            )?;
+            let mut reads = child_ctx.enclosing_reads(&resolved_cte);
+            let mut registry = child_ctx.cte_registry.borrow_mut();
+            reads.extend(registry.correlated_reads.drain(reads_before..));
+            let correlated = !reads.is_empty();
+            if correlated && recursive {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    "Recursive WITH query cannot read columns outside its LATERAL subquery",
+                    cte.span,
+                ));
+            }
+            let cte_id = if correlated {
+                registry.register_correlated(name.clone(), resolved_cte, output_columns, reads)?
+            } else {
+                registry.register(name.clone(), resolved_cte, output_columns)?
+            };
+            drop(registry);
 
             child_ctx.ctes.insert(name, cte_id);
-            local_cte_ids.push(cte_id);
+            // A correlated definition is planned where the query reads it.
+            if !correlated {
+                local_cte_ids.push(cte_id);
+            }
         }
 
         Ok((child_ctx, local_cte_ids))
@@ -1664,7 +1769,7 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         values: &ast::Values,
     ) -> Result<(ResolvedValues, Vec<OutputColumn>), AnalyzeError> {
-        let scope = self.new_scope();
+        let scope = self.with_enclosing(self.new_scope());
         if values.rows.is_empty() {
             return Err(AnalyzeError::unsupported_expression(
                 "empty VALUES rows are not supported",
@@ -1809,6 +1914,7 @@ impl<'a> AnalyzerContext<'a> {
         } else {
             (None, self.new_scope())
         };
+        let scope = self.with_enclosing(scope);
 
         // Finish FROM recursion before allocating the SELECT analysis frame.
         // Nested derived tables must not retain every outer projection,
@@ -2252,7 +2358,7 @@ impl<'a> AnalyzerContext<'a> {
                                     && !matches!(expr, ast::Expr::Cast(_))
                                     && !is_grouping_call(expr) =>
                             {
-                                *column_id
+                                self.projected_column_id(*column_id, &name, &typed.value_type)?
                             }
                             _ => self.alloc_column_id(None, name.clone(), typed.value_type.clone()),
                         };
@@ -2295,7 +2401,12 @@ impl<'a> AnalyzerContext<'a> {
                                 && !matches!(expr, ast::Expr::Cast(_))
                                 && !is_grouping_call(expr) =>
                             {
-                                (column.clone(), *column_id)
+                                let id = self.projected_column_id(
+                                    *column_id,
+                                    column,
+                                    &typed.value_type,
+                                )?;
+                                (column.clone(), id)
                             }
                             _ => {
                                 let n = self.grouping_display_name(expr)?;
@@ -2377,6 +2488,17 @@ impl<'a> AnalyzerContext<'a> {
                         .unwrap_or(&qualifier_str)
                         .to_string();
                     let mut found = false;
+                    let scope =
+                        match self.enclosing.as_deref() {
+                            Some(enclosing)
+                                if [&qualifier_str, &fallback_qualifier].into_iter().all(
+                                    |name| scope.iter_qualified_columns(name).next().is_none(),
+                                ) =>
+                            {
+                                enclosing
+                            }
+                            _ => scope,
+                        };
                     for (qualifier, col_name, col_id, value_type, field_name) in
                         scope.iter_qualified_columns(&qualifier_str).chain(
                             if fallback_qualifier != qualifier_str {
@@ -2402,10 +2524,11 @@ impl<'a> AnalyzerContext<'a> {
                             },
                             value_type: value_type.clone(),
                         };
+                        let output_id = self.projected_column_id(*col_id, col_name, value_type)?;
                         output_columns.push(OutputColumn {
                             aliased: false,
                             field_name: field_name.clone(),
-                            column_id: *col_id,
+                            column_id: output_id,
                             name: col_name.clone(),
                             value_type: value_type.clone(),
 
@@ -2414,7 +2537,7 @@ impl<'a> AnalyzerContext<'a> {
                         projection.push(ProjectItem {
                             expr: typed,
                             output_name: col_name.clone(),
-                            output_column_id: *col_id,
+                            output_column_id: output_id,
                         });
                     }
                     if !found {
