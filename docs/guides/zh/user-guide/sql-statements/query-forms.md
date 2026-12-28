@@ -94,6 +94,21 @@ ORDER BY region NULLS LAST, item NULLS LAST;
 | 上面三层再加跨地区的商品合计 | `CUBE(region, item)` |
 | 只要两个独立的小计和总计 | `GROUPING SETS ((region), (item), ())` |
 
+## 让分组键跟随输出列
+
+```sql
+SELECT region, item, sum(n) AS units
+FROM (VALUES ('A','x',2), ('A','x',3), ('B','x',4)) t(region, item, n)
+GROUP BY AUTO
+ORDER BY region;
+```
+
+`GROUP BY AUTO` 把每个不含聚合调用的输出表达式当作分组键，这里等同于 `GROUP BY region, item`，返回 A 的 5 和 B 的 4。所有输出都含聚合时按全表汇总，空表也返回一行。
+
+判断以整个输出表达式为准。`SELECT a, a + sum(b)` 可以执行，因为 a 自己也是输出。只写 `SELECT a + sum(b)` 时没有以 a 分组，会报 `EXPRESSION_NOT_AGGREGATE`。HAVING 和 ORDER BY 也只能引用这些分组键或聚合。需要按未输出的列分组时，写明普通 GROUP BY。
+
+输出中的常量和 `*` 展开的列都会成为分组键。`random()` 这类函数每写一次就是一个独立的键。标量子查询不能作为分组键，AUTO 也不能与其他分组元素一起写，两种情况都返回 `NOT_SUPPORTED`。
+
 ## 控制递归与分页
 
 ```sql

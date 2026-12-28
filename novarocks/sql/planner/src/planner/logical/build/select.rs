@@ -28,7 +28,8 @@ use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
     collect_non_agg_column_refs, contains_aggregate, dedup_group_by_exprs, prepare_repeat_input,
-    project_aggregate_inputs, project_raw_aggregate_group_keys, split_projection_for_aggregate,
+    project_aggregate_inputs, project_raw_aggregate_group_keys, separate_volatile_group_keys,
+    split_projection_for_aggregate,
 };
 use super::output::{column_ref, plan_output_columns};
 use super::relation::plan_relation_scoped;
@@ -180,6 +181,7 @@ pub(super) fn plan_select_scoped(
             virtual_tuple_id: None,
         })
     } else {
+        current = separate_volatile_group_keys(current, &mut select, factory, control)?;
         None
     };
 

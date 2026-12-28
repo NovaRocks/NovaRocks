@@ -3191,7 +3191,10 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
 
-        let group_by_exprs =
+        let auto = super::is_auto_group_by(&select.group_by);
+        let group_by_exprs = if auto {
+            Vec::new()
+        } else {
             super::simple_group_by_expressions(&select.group_by).ok_or_else(|| {
                 AnalyzeError::unsupported_query_shape(
                     "GROUP BY ALL is not supported",
@@ -3200,19 +3203,19 @@ impl<'a> AnalyzerContext<'a> {
                         .as_ref()
                         .map_or(select.span, |group| group.span),
                 )
-            })?;
+            })?
+        };
         let has_aggregation =
-            self.analyze_select_inputs(select, &merged_scope, !group_by_exprs.is_empty())?;
+            self.analyze_select_inputs(select, &merged_scope, auto || !group_by_exprs.is_empty())?;
         // --- SELECT list ---
         // Use inner_scope for wildcard expansion (SELECT * should only produce
         // the subquery's own columns, not outer scope columns) but use
         // merged_scope for column/expression resolution so that correlated
         // references can resolve against the outer scope.
-        let (mut projection, output_columns) = self.analyze_projection_with_wildcard_scope(
-            &select.projection,
-            &merged_scope,
-            &inner_scope,
-        )?;
+        let (mut projection, output_columns, output_spans) = self
+            .analyze_spanned_projection(&select.projection, |items| {
+                self.analyze_projection_with_wildcard_scope(items, &merged_scope, &inner_scope)
+            })?;
         for item in &mut projection {
             self.check_control()?;
             item.expr =
@@ -3231,6 +3234,10 @@ impl<'a> AnalyzerContext<'a> {
                 &inner_scope,
                 outer_scope,
             ));
+        }
+        if auto {
+            group_by =
+                self.derive_auto_group_keys(&projection, &output_spans, Some(outer_scope))?;
         }
 
         if has_aggregation {
@@ -3256,6 +3263,9 @@ impl<'a> AnalyzerContext<'a> {
             )),
             None => None,
         };
+        if let (Some(having), Some(syntax)) = (&having, &select.having) {
+            self.check_auto_grouped(having, syntax.span())?;
+        }
 
         self.validate_grouping_calls(&group_by)?;
 
@@ -3295,6 +3305,7 @@ impl<'a> AnalyzerContext<'a> {
                 }
                 self.rewrite_single_subquery(&mut resolved_select, &mut mutable_inner, sq_info)?;
             }
+            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
         }
 
         Ok((resolved_select, output_columns, inner_scope))

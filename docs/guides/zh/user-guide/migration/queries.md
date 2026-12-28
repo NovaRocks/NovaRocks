@@ -69,7 +69,7 @@ FROM (VALUES 1,NULL) t(x);
 
 ## GROUP BY、多级汇总和转列
 
-`GROUP BY AUTO` 不支持。把每个非聚合投影表达式列入普通 GROUP BY，并在新增投影时同步更新。固定列的小计可用单个 [GROUPING SETS、ROLLUP 或 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)。目标不接受 `GROUP BY DISTINCT`，也不接受普通列与复杂分组元素混用。
+[`GROUP BY AUTO`](../sql-statements/query-forms.md#让分组键跟随输出列) 可单独使用。它与其他分组元素混用时，或不含聚合的输出中有标量子查询时，目标返回 `NOT_SUPPORTED`，改为在普通 GROUP BY 中列出各键，标量子查询先放进派生表。固定列的小计可用单个 [GROUPING SETS、ROLLUP 或 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)。目标不接受 `GROUP BY DISTINCT`，也不接受普通列与复杂分组元素混用。
 
 源端的 `GROUP BY region, ROLLUP(item)` 产生两层结果。显式写出完整分组集合，注意每一层都保留 region。
 
