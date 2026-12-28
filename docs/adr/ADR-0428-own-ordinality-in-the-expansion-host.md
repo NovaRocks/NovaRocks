@@ -1,5 +1,5 @@
 ---
-id: ADR-0427
+id: ADR-0428
 title: "Own ordinality in the expansion host"
 domain: [sql-language]
 status: active

@@ -307,7 +307,7 @@ struct TableFunctionOperator {
     failed: bool,
 }
 
-// Design: ADR-0427 (docs/adr/ADR-0427-own-ordinality-in-the-expansion-host.md)
+// Design: ADR-0428 (docs/adr/ADR-0428-own-ordinality-in-the-expansion-host.md)
 /// Ranges selected so far survive a work-page yield without copying data.
 struct ExpansionProgress {
     input: Chunk,
