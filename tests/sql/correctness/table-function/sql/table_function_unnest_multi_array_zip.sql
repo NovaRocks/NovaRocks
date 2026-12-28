@@ -41,3 +41,24 @@ CROSS JOIN UNNEST(t.a) AS u(m);
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 -- @statement_stats=nodes=0
 SELECT * FROM (VALUES (MAP(ARRAY[1], ARRAY[2]))) AS t(m) CROSS JOIN UNNEST(t.m) AS u;
+
+-- One unit input, padded by the longest argument.
+-- @explain_contains=STAGE PLACEMENT: singleton
+SELECT code,label,pos
+FROM UNNEST(ARRAY[7,7,9],ARRAY['ok','retry']) WITH ORDINALITY AS u(code,label,pos)
+ORDER BY pos;
+
+SELECT pos FROM UNNEST(ARRAY[7,7,9], ARRAY['ok','retry'])
+WITH ORDINALITY AS u(code,label,pos) ORDER BY pos;
+
+SELECT count(*) AS rows_out FROM UNNEST(ARRAY[7,7,9], ARRAY['ok','retry']);
+
+SELECT count(*) AS rows_out FROM UNNEST(CAST(ARRAY[] AS ARRAY(INTEGER)));
+
+SELECT count(*) AS rows_out FROM UNNEST(ARRAY[7,7,9]) AS u(x)
+CROSS JOIN (SELECT * FROM UNNEST(ARRAY['ok','retry']) AS v(y)) t;
+
+SELECT u.id,v.x,v.pos FROM UNNEST(ARRAY[1,1]) AS u(id)
+CROSS JOIN UNNEST(ARRAY[u.id,2]) WITH ORDINALITY AS v(x,pos) ORDER BY v.pos;
+
+SELECT x,p FROM UNNEST(sequence(1,4097)) WITH ORDINALITY AS u(x,p) LIMIT 2;

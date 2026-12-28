@@ -650,10 +650,18 @@ fn standalone_unnest_preserves_unit_input_and_argument_occurrences() {
             2,
         ),
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(
+        use crate::compiler::{SqlCompileControl, SqlCompileIntent, SqlCompiler};
+        let request = crate::testkit::completion::request(
             installed![Collection, Numeric, Aggregate, Value],
             sql,
+            SqlCompileIntent::Query,
         );
+        let owner = SqlCompiler::start(
+            request.try_into_completion().unwrap(),
+            &SqlCompileControl::unbounded(),
+        )
+        .and_then(|progress| progress.into_complete())
+        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
         let mut units = 0;
         let mut calls = 0;
         for fragment in owner.plan().fragments().values() {

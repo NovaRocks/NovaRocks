@@ -406,6 +406,16 @@ impl<'a> AnalyzerContext<'a> {
         // normalization.
         let corr_ids = collect_correlation_column_ids(&resolved_sub, &inner_scope, scope);
 
+        if clause == ApplyClause::UnnestInput {
+            let references = collect_subquery_outer_ref_usage(&resolved_sub, &inner_scope, scope);
+            if references.outside_filter || (references.filter && corr_ids.is_empty()) {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    "correlated scalar UNNEST arguments require supported filter comparisons",
+                    sq_info.subquery.span,
+                ));
+            }
+        }
+
         // Mint an output column representing the subquery's scalar value in
         // the outer expressions. Always nullable (the inner may produce NULL
         // for non-matching rows).

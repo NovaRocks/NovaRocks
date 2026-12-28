@@ -1169,6 +1169,7 @@ fn collection_expression_two_collections_bind_before_the_lexical_body() {
 fn standalone_unnest_binds_subqueries_on_its_own_input() {
     use crate::analysis::{ApplyClause, QueryBody, Relation};
     use crate::analyze_error::AnalyzeErrorKind;
+    assert!(novarocks_sql_parser::parser::parse_query("SELECT * FROM UNNEST()").is_err());
     let control = SqlCompileControl::unbounded();
     let authors = sql_catalog![Collection, Numeric, Value, Conversion];
     let ctx = context(authors, &control);
@@ -1198,6 +1199,14 @@ fn standalone_unnest_binds_subqueries_on_its_own_input() {
         (
             "SELECT * FROM UNNEST(missing_array)",
             AnalyzeErrorKind::UnknownColumn,
+        ),
+        (
+            "SELECT * FROM UNNEST(NULL)",
+            AnalyzeErrorKind::InvalidArgument,
+        ),
+        (
+            "SELECT u.x FROM UNNEST(ARRAY[1]) WITH ORDINALITY AS u(x,x)",
+            AnalyzeErrorKind::AmbiguousName,
         ),
         (
             "SELECT * FROM UNNEST(42)",

@@ -23,3 +23,35 @@ SELECT * FROM (VALUES ROW([CAST(1 AS integer)])) AS t (a) CROSS JOIN UNNEST(a);
 
 -- query 2
 SELECT x FROM (VALUES ROW([CAST(1 AS integer)])) AS t (a) CROSS JOIN UNNEST(a) AS u (x);
+
+-- query 3
+SELECT * FROM UNNEST((SELECT ARRAY[1,2]));
+
+-- query 4
+SELECT * FROM UNNEST(ARRAY[7], ARRAY[8]) WITH ORDINALITY;
+
+-- query 5
+SELECT count(*) AS rows_out FROM UNNEST((SELECT ARRAY[1,2] WHERE false)) AS u(x);
+
+-- query 6
+SELECT * FROM (VALUES 1,1) AS t(id)
+LEFT JOIN UNNEST((SELECT ARRAY[1,2] WHERE false)) WITH ORDINALITY AS u(x,p) ON TRUE;
+
+-- query 7
+SELECT count(*) AS rows_out FROM UNNEST((SELECT CAST(NULL AS ARRAY(INTEGER)))) AS u(x);
+
+-- query 8
+-- @expect_error=[query.execution.invalid_data] Data failure (reason 7:316)
+SELECT * FROM UNNEST((SELECT a FROM (VALUES (ARRAY[1]),(ARRAY[2])) AS t(a))) AS u(x);
+
+-- query 9
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+SELECT * FROM UNNEST(missing_array) AS u(x);
+
+-- query 10
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+SELECT (SELECT x FROM UNNEST(t.a) AS u(x)) FROM (VALUES (ARRAY[1])) AS t(a);
+
+-- query 11
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+SELECT * FROM UNNEST(42) AS u(x);

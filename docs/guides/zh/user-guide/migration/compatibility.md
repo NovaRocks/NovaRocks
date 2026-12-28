@@ -43,7 +43,7 @@ under the License.
 | [SELECT、VALUES、JOIN](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md) | 示例用法相同 | 从 [SELECT](../sql-statements/select.md) 找到对应子句。按[连接键重复与 NULL](../sql-statements/join.md)先算行数 |
 | `ORDER BY ASC`、`ORDER BY DESC`、`LIMIT` | 两端均默认 NULLS LAST | 对照[分页入选值](results.md#先确定哪几行会入选)，并列行还要约定取舍。旧版行为见[升级说明](README.md#升级后核对依赖排序的结果) |
 | `FETCH FIRST ... WITH TIES`、`INTERSECT ALL`、`EXCEPT ALL` | 不支持原写法 | [保留并列和重复次数](queries.md#窗口分页和集合)。去掉 ALL 可能改变收入或计费 |
-| 关联数组 `UNNEST … WITH ORDINALITY` | 支持 | [位置与空数组](results.md#窗口与数组序号) |
+| 独立或关联数组 `UNNEST … WITH ORDINALITY` | 支持 | [位置与空数组](results.md#窗口与数组序号) |
 | `= ANY` | 不支持且有替代（限所列输入） | [按输入限制改写](results.md#量词与空值)。只有能保持空值和行数的场景才能切换 |
 | 窗口 `FILTER` | 两端共同限制 | [条件求和](results.md#窗口与数组序号)可在聚合参数中用 CASE |
 | `COUNT(DISTINCT x) OVER (...)` | 两端均支持单实参 | 保留原窗口帧，按[累计与滚动去重计数](../functions/window-frame.md#累计与滚动去重计数)核对重复值和 NULL |

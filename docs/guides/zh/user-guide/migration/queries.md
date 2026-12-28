@@ -27,9 +27,9 @@ under the License.
 
 | 原写法 | 在 NovaRocks 上怎么处理 | 容易丢失的结果 |
 |---|---|---|
-| `FROM UNNEST(ARRAY[1,2])` | 不支持独立输入。用 `FROM (VALUES ARRAY[1,2]) AS t(a) CROSS JOIN UNNEST(a) AS u(x)` | 空数组展开后没有行。要保留订单，用 [LEFT JOIN … ON TRUE](../functions/collections.md#按位置展开和保留空订单) |
+| `FROM UNNEST(ARRAY[1,2])` | 支持独立输入。用 `FROM UNNEST(ARRAY[1,2]) AS u(x)` 得到两行 | 空数组展开后没有行。要保留订单，用 [LEFT JOIN … ON TRUE](../functions/collections.md#按位置展开和保留空订单) |
 | `UNNEST(m)`，m 是 MAP | 不支持直接展开 MAP。用 `UNNEST(map_entries(m)) AS u(entry)`，再按字段取键和值 | Trino 将键、值分为两列。目标展开 ROW 数组时每个键值对仍是一列 ROW，不能沿用两个列别名。也不要依赖 MAP 的显示顺序 |
-| `UNNEST(a,b) WITH ORDINALITY` | 关联数组按最长数组展开，短数组补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
+| `UNNEST(a,b) WITH ORDINALITY` | 独立或关联调用都按最长数组展开，短数组补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
 | `CROSS JOIN LATERAL (SELECT t.x AS y)` | 这个相关引用不可用。只计算一列就直接投影 `t.x AS y`。[不引用左边的子查询](../sql-statements/join.md#选择连接形式)可独立验证 | 如果子查询可能返回零行或多行，改成投影会改变行数 |
 | `NEAREST` | 不支持。可以先按匹配条件连接候选，再按左行唯一标识分区，按离边界最近的方向排序取 `row_number() = 1` | 保留无匹配行时用 LEFT JOIN，候选条件放在 ON 中。并列时需要业务认可的决胜规则。重复左行缺少唯一标识时不要按业务键合并 |
 | `row_expression.* AS (a,b)` | 不支持计算出的 ROW 星号展开。先给 ROW 字段命名，再逐列投影。`t.*` 仍可展开关系 | 按字段位置核对列顺序和类型，不能把一个结构列直接交给期待两列的客户端 |

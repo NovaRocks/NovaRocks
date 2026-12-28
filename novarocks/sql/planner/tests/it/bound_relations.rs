@@ -303,9 +303,19 @@ fn a_worker_count_is_refused_once_planning_has_started() {
 
 #[test]
 fn standalone_unnest_preserves_scalar_input_access_and_cardinality() {
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(denial))) = bind(
+        "SELECT * FROM UNNEST((SELECT ARRAY[x] FROM refused_view)) u(v)",
+        Default::default(),
+    ) else {
+        panic!("a scalar argument must not bypass view access checks")
+    };
+    assert_eq!(denial.kind(), AnalyzeErrorKind::PermissionDenied);
     let compilation = bind(
         "SELECT * FROM UNNEST((SELECT ARRAY[x] FROM orders)) u(v)",
-        Default::default(),
+        SessionOptimizerSettings {
+            enable_materialized_view_rewrite: Some(false),
+            ..Default::default()
+        },
     )
     .unwrap();
     let SqlNeedBatch::RelationAccess { relations, .. } = compilation.needs() else {
