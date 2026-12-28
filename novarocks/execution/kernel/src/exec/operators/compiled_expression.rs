@@ -53,7 +53,9 @@ use crate::exec::pipeline::{
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
-use novarocks_expression::{EvaluationInput, InputColumnProjection, RequiredExpressionRowError};
+use novarocks_expression::{
+    EvaluationBatch, EvaluationInput, InputColumnProjection, RequiredExpressionRowError,
+};
 #[cfg(novarocks_dev_controls)]
 use novarocks_functions::RegexpPhase;
 use novarocks_functions::ScalarInvocationScope;
@@ -452,6 +454,24 @@ fn adapt_projected_chunk<'a>(
     Ok(input)
 }
 
+/// One operator input, borrowed by every root evaluated over it. The roots share
+/// its structure check; each root still checks the values it reads.
+pub(crate) fn chunk_evaluation_batch<'a>(
+    chunk: &'a Chunk,
+    control: &RuntimeKernelControl,
+) -> EvaluationBatch<'a> {
+    EvaluationBatch::new(chunk_evaluation_input(chunk, control))
+}
+
+/// The same input when the caller keeps the source itself for as long as it
+/// uses the values.
+pub(crate) fn record_evaluation_batch(batch: &RecordBatch) -> EvaluationBatch<'_> {
+    EvaluationBatch::new(EvaluationInput::Batch {
+        batch,
+        source: None,
+    })
+}
+
 /// Evaluate one root over every row of `input` and return the full column.
 /// A row data error of the root is a required error and is returned typed.
 pub(crate) fn evaluate_all(
@@ -460,150 +480,59 @@ pub(crate) fn evaluate_all(
     input: &RecordBatch,
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
-    evaluate_selection(
+    evaluate_rows(
         instance,
         site,
-        EvaluationInput::Batch {
-            batch: input,
-            source: None,
-        },
+        &record_evaluation_batch(input),
         Selection::all(input.num_rows()),
-        if input.num_rows() == 0 {
-            novarocks_functions::ScalarInvocationActivation::ValidateOnly
-        } else {
-            novarocks_functions::ScalarInvocationActivation::Activated
-        },
         control,
     )
 }
 
-/// The actual Chunk callers borrow its original attached authority. No
-/// authority is retained after this synchronous evaluation returns.
-pub(crate) fn evaluate_chunk_all(
-    instance: &mut CompiledExpressionInstance,
-    site: ProgramRootRef,
-    input: &Chunk,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<ArrayRef> {
-    evaluate_selection(
-        instance,
-        site,
-        chunk_evaluation_input(input, control),
-        Selection::all(input.record_batch().num_rows()),
-        if input.record_batch().num_rows() == 0 {
-            novarocks_functions::ScalarInvocationActivation::ValidateOnly
-        } else {
-            novarocks_functions::ScalarInvocationActivation::Activated
-        },
-        control,
-    )
-}
-
-/// The same root evaluator over an explicitly mapped, physically compact port.
-/// The complete frozen declaration remains independent of its materialized
+/// Evaluate one root over an explicitly mapped, physically compact port. The
+/// complete frozen declaration remains independent of its materialized
 /// columns. No placeholder Array is constructed for an unreferenced channel.
-pub(crate) fn evaluate_projected_chunk_all(
-    instance: &mut CompiledExpressionInstance,
-    site: ProgramRootRef,
-    input: &Chunk,
-    declared: &ChunkSchema,
-    projection: &Arc<InputColumnProjection>,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<ArrayRef> {
-    let loan = adapt_projected_chunk(input, declared, projection, control)?;
-    evaluate_selection(
-        instance,
-        site,
-        loan,
-        Selection::all(input.len()),
-        if input.is_empty() {
-            novarocks_functions::ScalarInvocationActivation::ValidateOnly
-        } else {
-            novarocks_functions::ScalarInvocationActivation::Activated
-        },
-        control,
-    )
-}
-
-/// Evaluate one root over exactly the strictly increasing batch rows `rows`
-/// and return one value per selected row, in selection order. Unselected rows
-/// are never evaluated, so they raise no row error; a selected row's error is
-/// a required error reported at its batch row.
 pub(crate) fn evaluate_projected_chunk_rows(
     instance: &mut CompiledExpressionInstance,
     site: ProgramRootRef,
     input: &Chunk,
     declared: &ChunkSchema,
     projection: &Arc<InputColumnProjection>,
-    rows: &[usize],
+    selection: Selection<'_>,
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
-    let selection = Selection::try_sparse(input.len(), rows).map_err(|_| {
-        ExecutionFailure::from(KernelFailure::Internal(KernelDiagnostic::new(
-            "compiled root selection is not ordered within its batch",
-        )))
-    })?;
     let loan = adapt_projected_chunk(input, declared, projection, control)?;
-    evaluate_selection(
+    evaluate_rows(
         instance,
         site,
-        loan,
+        &EvaluationBatch::new(loan),
         selection,
-        if rows.is_empty() {
-            novarocks_functions::ScalarInvocationActivation::ValidateOnly
-        } else {
-            novarocks_functions::ScalarInvocationActivation::Activated
-        },
         control,
     )
 }
 
-/// The same original sparse selection author for a complete RecordBatch port.
-pub(crate) fn evaluate_selected(
+/// Evaluate one root over exactly the selected batch rows and return one value
+/// per selected row, in selection order. Unselected rows are never evaluated,
+/// so they raise no row error; a selected row's error is a required error
+/// reported at its batch row.
+pub(crate) fn evaluate_rows(
     instance: &mut CompiledExpressionInstance,
     site: ProgramRootRef,
-    input: &RecordBatch,
-    rows: &[usize],
+    input: &EvaluationBatch<'_>,
+    selection: Selection<'_>,
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
-    let selection = Selection::try_sparse(input.num_rows(), rows).map_err(|_| {
-        ExecutionFailure::from(KernelFailure::Internal(KernelDiagnostic::new(
-            "compiled root selection is not ordered within its batch",
-        )))
-    })?;
-    let activation = if rows.is_empty() {
+    // Required callers supply their actual row-demand policy. Direct Frame
+    // callers may activate an empty invocation (e.g. the original IF else).
+    let activation = if selection.is_empty() {
         novarocks_functions::ScalarInvocationActivation::ValidateOnly
     } else {
         novarocks_functions::ScalarInvocationActivation::Activated
     };
-    evaluate_selection(
-        instance,
-        site,
-        EvaluationInput::Batch {
-            batch: input,
-            source: None,
-        },
-        selection,
-        activation,
-        control,
-    )
-}
-
-fn evaluate_selection(
-    instance: &mut CompiledExpressionInstance,
-    site: ProgramRootRef,
-    input: EvaluationInput<'_>,
-    selection: Selection<'_>,
-    activation: novarocks_functions::ScalarInvocationActivation,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<ArrayRef> {
-    let batch = novarocks_expression::EvaluationBatch::new(input);
-    // Required callers supply their actual row-demand policy. Direct Frame
-    // callers may activate an empty invocation (e.g. the original IF else).
     let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
     let invocation = ScalarInvocationScope::new(selection, selection);
     let result = instance
-        .evaluate_on_batch(&batch, invocation, activation, control, &mut scope)
+        .evaluate_on_batch(input, invocation, activation, control, &mut scope)
         .map(novarocks_expression::EvaluatedProjection::Ordinary);
     finish_projection(result, site, control).map(|(array, _)| array)
 }

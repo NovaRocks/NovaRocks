@@ -40,7 +40,7 @@ use novarocks_functions::{
     control_values::{
         indexed_value_offset_count, visit_indexed_value_offsets, window_i32_offset_failure,
     },
-    selected_copy,
+    selected_copy::{self, CopyError, InterleaveRows},
 };
 use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
 use std::{collections::HashMap, sync::Arc};
@@ -91,9 +91,21 @@ pub(super) fn copy_error(
         selected_copy::CopyConstructionError::Copy(cause) => copy_failure(cause),
     }
 }
+/// Prove the addresses once for every column gathered from these sources.
+pub(super) fn check_rows<'a>(
+    choices: &'a [(usize, usize)],
+    lengths: &'a [usize],
+    control: &dyn KernelEvaluationControl,
+) -> Result<InterleaveRows<'a>, RowGatherError> {
+    InterleaveRows::try_new_observed(choices, lengths, || {
+        control.checkpoint(1).map_err(CopyError::Control)
+    })
+    .map_err(copy_failure)
+}
+
 pub(super) fn copy_column(
     sources: &[ArrayRef],
-    choices: &[(usize, usize)],
+    rows: InterleaveRows<'_>,
     target: &ChunkSlotSchema,
     owner: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
@@ -104,6 +116,7 @@ pub(super) fn copy_column(
     let mut creation =
         ValueSchemaCreation::new(owner.storage_lifetime(), &mut request, &mut opaque);
     control.checkpoint(0).map_err(RowGatherError::Kernel)?;
+    let choices = rows.choices();
     if choices.is_empty() {
         selected_copy::preflight_empty_construction(
             target.typed_binding().layout(),
@@ -123,11 +136,11 @@ pub(super) fn copy_column(
     .map_err(copy_failure)?;
     let result = match kind {
         selected_copy::ValuesCopyKind::Interleave => {
-            selected_copy::preflight_interleave_for_layout_construction(
+            selected_copy::preflight_interleave_rows_for_layout_construction(
                 target.typed_binding().layout(),
                 target.data_type(),
                 sources,
-                choices,
+                rows,
                 &mut creation,
                 control,
             )
@@ -484,6 +497,9 @@ impl PageGather {
         let schema = first.chunk_schema();
         let mut columns = funded_vec(owner.as_ref(), schema.slots().len())?;
         let mut arrays = funded_vec(page.owner.as_ref(), page.sources.len())?;
+        let mut lengths = funded_vec(page.owner.as_ref(), page.sources.len())?;
+        lengths.extend(page.sources.iter().map(|chunk| chunk.len()));
+        let selected = check_rows(&page.choices, &lengths, control)?;
         for (ordinal, slot) in schema.slots().iter().enumerate() {
             arrays.clear();
             for chunk in &page.sources {
@@ -492,7 +508,7 @@ impl PageGather {
             }
             columns.push(copy_column(
                 &arrays,
-                &page.choices,
+                selected,
                 slot,
                 owner.as_ref(),
                 control,

@@ -43,9 +43,10 @@ pub use construction::{
     preflight_empty_construction, preflight_empty_construction_observed,
     preflight_flat_array_structure_construction, preflight_flat_arrow_structure_construction,
     preflight_interleave_construction, preflight_interleave_for_layout_construction,
-    preflight_null_arrow_structure_observed, preflight_null_construction,
-    preflight_null_structure_construction, preflight_null_structure_construction_observed,
-    values_copy_kind_for_layout_observed, values_copy_kind_observed,
+    preflight_interleave_rows_for_layout_construction, preflight_null_arrow_structure_observed,
+    preflight_null_construction, preflight_null_structure_construction,
+    preflight_null_structure_construction_observed, values_copy_kind_for_layout_observed,
+    values_copy_kind_observed,
 };
 #[cfg(test)]
 mod builder_custody_tests;
@@ -2516,10 +2517,73 @@ fn interleave_byte_payload<T: ByteArrayType, E: From<CopyError>>(
     Ok(())
 }
 
+/// Row choices proved against the row counts of one ordered source list. Every
+/// column gathered from sources of these lengths can share the proof.
+#[derive(Clone, Copy, Debug)]
+pub struct InterleaveRows<'a> {
+    choices: &'a [(usize, usize)],
+    lengths: &'a [usize],
+}
+
+impl<'a> InterleaveRows<'a> {
+    pub fn try_new_observed<E: From<CopyError>>(
+        choices: &'a [(usize, usize)],
+        lengths: &'a [usize],
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        for &(source, row) in choices {
+            observe()?;
+            if lengths.get(source).is_none_or(|length| row >= *length) {
+                return Err(INVALID_CHOICE.into());
+            }
+        }
+        Ok(Self { choices, lengths })
+    }
+
+    pub fn choices(self) -> &'a [(usize, usize)] {
+        self.choices
+    }
+
+    /// The proof holds for these arrays only in the same order and lengths.
+    fn check_sources(self, sources: &[ArrayRef]) -> Result<(), CopyError> {
+        if sources.len() == self.lengths.len()
+            && sources
+                .iter()
+                .zip(self.lengths)
+                .all(|(source, length)| source.len() == *length)
+        {
+            Ok(())
+        } else {
+            Err(CopyError::Invalid(
+                "interleave sources differ from their checked row counts",
+            ))
+        }
+    }
+}
+
+const INVALID_CHOICE: CopyError =
+    CopyError::Invalid("interleave choice has an invalid source or row");
+
 fn validate_interleave_plan<E: From<CopyError>>(
     ty: &DataType,
     sources: &[ArrayRef],
     choices: &[(usize, usize)],
+    work: &mut CopyObservation<'_, E>,
+) -> Result<(), E> {
+    validate_interleave_sources(ty, sources, work)?;
+    for &(source, row) in choices {
+        let valid = sources.get(source).is_some_and(|array| row < array.len());
+        work.step()?;
+        if !valid {
+            return Err(INVALID_CHOICE.into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_interleave_sources<E: From<CopyError>>(
+    ty: &DataType,
+    sources: &[ArrayRef],
     work: &mut CopyObservation<'_, E>,
 ) -> Result<(), E> {
     if sources.is_empty() {
@@ -2533,15 +2597,6 @@ fn validate_interleave_plan<E: From<CopyError>>(
                 "interleave source differs from its exact frozen carrier",
             ))
             .into());
-        }
-    }
-    for &(source, row) in choices {
-        let valid = sources.get(source).is_some_and(|array| row < array.len());
-        work.step()?;
-        if !valid {
-            return Err(
-                (CopyError::Invalid("interleave choice has an invalid source or row")).into(),
-            );
         }
     }
     Ok(())

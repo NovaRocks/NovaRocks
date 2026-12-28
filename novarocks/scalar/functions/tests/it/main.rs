@@ -29,6 +29,7 @@ mod registration;
 mod row_adapter;
 mod scalar_rows;
 mod selected_copy;
+mod selected_rows;
 mod source_custody;
 mod table_expansion;
 mod time_text_cast;

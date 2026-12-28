@@ -41,9 +41,18 @@ fn typed_slot(
     value: ValueTypeRef,
     storage: ValueTypeStorageLifetime,
 ) -> ChunkSlotSchema {
+    typed_slot_at(91, field, value, storage)
+}
+
+fn typed_slot_at(
+    slot: u32,
+    field: Field,
+    value: ValueTypeRef,
+    storage: ValueTypeStorageLifetime,
+) -> ChunkSlotSchema {
     let layout = ValueLayout::try_new(field.data_type(), storage.clone()).unwrap();
     let binding = TypedValueBinding::try_new(value, layout).unwrap();
-    ChunkSlotSchema::try_new_typed(SlotId::new(91), Arc::new(field), binding, None, storage)
+    ChunkSlotSchema::try_new_typed(SlotId::new(slot), Arc::new(field), binding, None, storage)
         .unwrap()
 }
 

@@ -150,7 +150,6 @@ fn adopt_ordered_output<R: OrderedRawBatch + Send + Sync + 'static, C: Send + Sy
     control: &dyn KernelEvaluationControl,
     construction: &dyn InputConstructionOwner,
 ) -> ExecutionResult<Chunk> {
-    let schema = body._input.chunk_schema_ref();
     let ledger = body._ledger.clone();
     let backing = SourceBackingOwner::try_from_owned_direct(body, Arc::clone(&host), work)?;
     let metadata = OutputColumnMetadata::try_new(
@@ -186,17 +185,15 @@ fn adopt_ordered_output<R: OrderedRawBatch + Send + Sync + 'static, C: Send + Sy
             .columns
             .push(prepared.retain(&backing, &mut reservation, work)?);
     }
-    let options = RecordBatchOptions::new()
-        .with_row_count(Some(backing.borrowed().raw.record_batch().num_rows()));
-    let batch =
-        RecordBatch::try_new_with_options(schema.arrow_schema_ref(), wrapped.columns, &options)
-            .map_err(|error| {
-                ExecutionFailure::from_domain(super::construction_failure::ChunkRecordBatchFailure(
-                    error,
-                ))
-            })?;
-    let mut output =
-        Chunk::try_new_with_output_column_metadata(batch, schema, wrapped.metadata, construction)?;
+    let original = backing.borrowed();
+    let mut output = Chunk::try_from_source_rows::<ExecutionFailure, _>(
+        &original._input,
+        wrapped.columns,
+        original.raw.record_batch().num_rows(),
+        construction.storage_lifetime(),
+        |step| Ok(construction.observe(0, &[], step)?),
+    )?;
+    output.set_output_column_metadata(wrapped.metadata);
     output.attach_additional_buffers(ledger)?;
     Ok(output)
 }

@@ -53,7 +53,7 @@ use crate::exec::node::table_write_relation::{
 };
 use crate::exec::node::table_writer::TableWriterRuntimeBinding;
 use crate::exec::operators::compiled_expression::{
-    RuntimeKernelControl, evaluate_chunk_all, instances,
+    RuntimeKernelControl, chunk_evaluation_batch, evaluate_rows, instances,
 };
 use crate::exec::operators::compiled_writer_statistics::{
     CompiledFinishStatistics, WriterPartialOperatorFactory,
@@ -481,13 +481,20 @@ impl WriterPageProjection for CompiledWriterProjector {
         // previous source aliases after their original funding has exited.
         let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.sites.len());
+        let batch = chunk_evaluation_batch(chunk, &self.control);
         for (ordinal, ((instance, site), value_types)) in instances
             .iter_mut()
             .zip(self.sites.iter())
             .zip(self.value_types.iter())
             .enumerate()
         {
-            let array = evaluate_chunk_all(instance, *site, chunk, &self.control)?;
+            let array = evaluate_rows(
+                instance,
+                *site,
+                &batch,
+                novarocks_functions::Selection::all(chunk.len()),
+                &self.control,
+            )?;
             let output = self
                 .layout
                 .value_binding_at(ordinal)

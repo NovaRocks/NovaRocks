@@ -21,7 +21,7 @@ use arrow::{
     array::BooleanArray,
     buffer::{BooleanBuffer, Buffer, NullBuffer},
 };
-use novarocks_functions::kernel_input::required_input_null;
+use novarocks_functions::{SelectedRows, kernel_input::required_input_null};
 
 pub(super) struct LiveRows<'a> {
     initial: Selection<'a>,
@@ -31,7 +31,7 @@ pub(super) struct LiveRows<'a> {
 }
 
 pub(super) struct Demand {
-    pub rows: Vec<usize>,
+    pub rows: SelectedRows,
     pub parents: Vec<usize>,
 }
 
@@ -147,23 +147,17 @@ impl<'a> LiveRows<'a> {
         let Some(words) = &self.words else {
             return Ok(None);
         };
-        let mut rows = Vec::with_capacity(self.count);
         let mut parents = Vec::with_capacity(self.count);
-        for (i, &word) in words.iter().enumerate() {
-            let mut live = u64::from_le(word);
-            work.step()?;
-            while live != 0 {
-                let parent = i * 64 + live.trailing_zeros() as usize;
+        let work = std::cell::RefCell::new(work);
+        let rows = self.initial.retain_bits_observed(
+            words.iter().map(|word| u64::from_le(*word)),
+            Vec::with_capacity(self.count),
+            || work.borrow_mut().step(),
+            |parent| {
                 parents.push(parent);
-                rows.push(
-                    self.initial
-                        .row(parent)
-                        .ok_or_else(|| internal("Filter surviving ordinal has no batch row"))?,
-                );
-                live &= live - 1;
-                work.step()?;
-            }
-        }
+                work.borrow_mut().step()
+            },
+        )?;
         Ok(Some(Demand { rows, parents }))
     }
 

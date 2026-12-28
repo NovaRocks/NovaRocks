@@ -214,7 +214,7 @@ pub fn validate_argument_observed(
         } else {
             selection.len()
         };
-        if !value_type.nullable() {
+        if !value_type.nullable() && may_have_null(argument.array()) {
             for (ordinal, row) in selection.iter().take(rows_to_validate).enumerate() {
                 if logical_is_null(
                     argument.array().as_ref(),
@@ -226,8 +226,12 @@ pub fn validate_argument_observed(
                 }
             }
         }
-        if argument.constant_value().is_none() {
-            let shared = std::cell::RefCell::new(&mut work);
+        // The root was decided above. Rows are visited again only for values
+        // that the declaration requires below the root.
+        if argument.constant_value().is_none()
+            && required_value_check(argument.array(), value_type.typed_binding())
+                == RequiredValueCheck::Complete
+        {
             // Scalar demand broadcasts one immutable physical row. Validate
             // that row once while preserving the kernel's full output demand.
             let rows = selection
@@ -235,18 +239,16 @@ pub fn validate_argument_observed(
                 .take(rows_to_validate)
                 .enumerate()
                 .map(|(ordinal, row)| argument.value_row(ordinal, row));
-            novarocks_value_arrays::hydrate::validate_required_rows_observed(
+            novarocks_value_arrays::hydrate::validate_required_rows_in_proven_carrier_observed(
                 argument.array(),
                 value_type.typed_binding(),
-                novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
                 rows,
                 &mut |units| {
                     for _ in 0..units {
-                        shared.borrow_mut().step()?;
+                        work.step()?;
                     }
                     Ok(())
                 },
-                &mut |_| shared.borrow_mut().step(),
             )
             .map_err(|error| match error {
                 novarocks_value_arrays::ValueFailure::Caller(error) => error,
@@ -266,11 +268,26 @@ pub fn required_input_null() -> KernelFailure {
     invalid("non-null argument contains a selected SQL NULL")
 }
 
+/// Encoded, union and Null carriers hold logical NULLs that their own validity
+/// bitmap does not show. Every other carrier answers from its NULL count.
+fn may_have_null(array: &ArrayRef) -> bool {
+    matches!(
+        array.data_type(),
+        DataType::Null
+            | DataType::Union(..)
+            | DataType::RunEndEncoded(..)
+            | DataType::Dictionary(..)
+    ) || array.null_count() != 0
+}
+
 fn check_top_level(
     array: &ArrayRef,
     selection: Selection<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
+    if !may_have_null(array) {
+        return Ok(());
+    }
     for row in selection.iter() {
         if logical_is_null(array.as_ref(), row, 1, work)? {
             return Err(required_input_null());
@@ -304,6 +321,9 @@ pub fn validate_required_input_rows_observed(
     let result = (|| {
         if !ty.nullable() {
             check_top_level(array, selection, &mut work)?;
+        }
+        if required_value_check(array, ty.typed_binding()) != RequiredValueCheck::Complete {
+            return Ok(());
         }
         novarocks_value_arrays::hydrate::validate_required_rows_in_proven_carrier_observed(
             array,

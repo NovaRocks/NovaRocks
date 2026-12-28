@@ -28,7 +28,7 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 use arrow::array::{ArrayRef, BooleanArray};
-use arrow::compute::{filter, filter_record_batch};
+use arrow::compute::filter;
 
 use crate::exec::chunk::Chunk;
 use novarocks_local_program::SlotId;
@@ -259,14 +259,13 @@ impl RuntimeMembershipFilter {
         }
         if !keep.iter().all(|v| *v) {
             let mask = BooleanArray::from(keep);
-            let filtered_batch =
-                filter_record_batch(current_chunk.record_batch(), &mask).map_err(|source| {
-                    crate::exec::runtime_filter::failure::arrow("membership selection", source)
-                })?;
+            let filtered = current_chunk.filter_rows(&mask).map_err(|source| {
+                crate::exec::runtime_filter::failure::arrow("membership selection", source)
+            })?;
             let filtered_array = filter(&current_array, &mask).map_err(|source| {
                 crate::exec::runtime_filter::failure::arrow("membership selection", source)
             })?;
-            current_chunk = Chunk::new_like(filtered_batch, &current_chunk);
+            current_chunk = filtered;
             current_array = filtered_array;
         }
         match self {

@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::exec::chunk::output_batch::{OutputExtent, fixed_width, output_row_bytes};
-use crate::exec::operators::row_gather::{copy_column, copy_error, project_source};
+use crate::exec::operators::row_gather::{check_rows, copy_column, copy_error, project_source};
 use crate::exec::{
     chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema},
     operators::hashjoin::{
@@ -86,6 +86,23 @@ fn binding(
         );
     }
     Ok(())
+}
+
+/// Fill the addresses of one side. A pair without a row on that side reads the
+/// appended null source.
+fn side_choices(
+    pairs: usize,
+    null_source: usize,
+    mut address: impl FnMut(usize) -> Option<(usize, usize)>,
+    owner: &dyn InputConstructionOwner,
+    control: &dyn KernelEvaluationControl,
+) -> Result<Vec<(usize, usize)>, JoinGatherError> {
+    let mut choices = funded_vec(owner, pairs)?;
+    for ordinal in 0..pairs {
+        control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
+        choices.push(address(ordinal).unwrap_or((null_source, 0)));
+    }
+    Ok(choices)
 }
 
 fn null_source(
@@ -426,17 +443,61 @@ impl PagedJoinGather {
         .map_err(JoinGatherError::Kernel)?;
         source_work.finish().map_err(JoinGatherError::Kernel)?;
         let mut output = funded_vec(owner, self.columns.len())?;
-        let mut choices = Vec::new();
+        // Every column of one side reads the same source rows.
+        let mut probe_rows = funded_vec(owner, 2)?;
+        probe_rows.extend(probe.map(|probe| probe.len()));
+        let mut build_rows = funded_vec(
+            owner,
+            pages
+                .len()
+                .checked_add(1)
+                .ok_or_else(|| gather_contract("join source table overflows usize"))?,
+        )?;
+        build_rows.extend(pages.iter().map(|page| page.rows()));
+        let probe_choices = if needs_probe {
+            side_choices(
+                pairs.len(),
+                probe_rows.len(),
+                |ordinal| pairs[ordinal].probe.map(|row| (0, row)),
+                owner,
+                control,
+            )?
+        } else {
+            Vec::new()
+        };
+        let build_choices = if self.needs_build {
+            side_choices(
+                pairs.len(),
+                build_rows.len(),
+                |ordinal| {
+                    addresses[ordinal].map(|address| {
+                        let source = keys
+                            .binary_search(&(address.run().index(), address.page()))
+                            .expect("resolved source page");
+                        (source, address.row_in_page())
+                    })
+                },
+                owner,
+                control,
+            )?
+        } else {
+            Vec::new()
+        };
+        if needs_probe_null {
+            probe_rows.push(1);
+        }
+        if needs_build_null {
+            build_rows.push(1);
+        }
+        let probe_side = check_rows(&probe_choices, &probe_rows, control)?;
+        let build_side = check_rows(&build_choices, &build_rows, control)?;
         for (column, target) in self.columns.iter().zip(self.schema.slots()) {
             let mut sources = funded_vec(
                 owner,
                 match column {
                     Column::Probe(_) => 2,
                     Column::Mark => 1,
-                    Column::Build(_) => pages
-                        .len()
-                        .checked_add(1)
-                        .ok_or_else(|| gather_contract("join source table overflows usize"))?,
+                    Column::Build(_) => pages.len() + 1,
                 },
             )?;
             match column {
@@ -500,36 +561,35 @@ impl PagedJoinGather {
                 Column::Mark => false,
                 Column::Build(_) => needs_build_null,
             };
-            let null_index = sources.len();
             if nulls {
                 sources.push(null_source(target, owner, control)?);
             }
-            if choices.capacity() == 0 {
-                choices = funded_vec(owner, pairs.len())?;
-            }
-            for (ordinal, pair) in pairs.iter().enumerate() {
-                control.checkpoint(1).map_err(JoinGatherError::Kernel)?;
-                let choice = match column {
-                    Column::Probe(_) => pair.probe.map(|row| (0, row)),
-                    Column::Mark => Some((
+            let mark_choices;
+            let rows = match column {
+                Column::Probe(_) => probe_side,
+                Column::Build(_) => build_side,
+                Column::Mark => {
+                    let marks = marks.expect("validated complete marks");
+                    mark_choices = side_choices(
+                        pairs.len(),
                         0,
-                        match marks.expect("validated complete marks")[ordinal] {
-                            Some(false) => 0,
-                            None => 1,
-                            Some(true) => 2,
+                        |ordinal| {
+                            Some((
+                                0,
+                                match marks[ordinal] {
+                                    Some(false) => 0,
+                                    None => 1,
+                                    Some(true) => 2,
+                                },
+                            ))
                         },
-                    )),
-                    Column::Build(_) => addresses[ordinal].map(|address| {
-                        let source = keys
-                            .binary_search(&(address.run().index(), address.page()))
-                            .expect("resolved source page");
-                        (source, address.row_in_page())
-                    }),
-                };
-                choices.push(choice.unwrap_or((null_index, 0)));
-            }
-            let array = copy_column(&sources, &choices, target, owner, control, gather_kernel)?;
-            choices.clear();
+                        owner,
+                        control,
+                    )?;
+                    check_rows(&mark_choices, &[3], control)?
+                }
+            };
+            let array = copy_column(&sources, rows, target, owner, control, gather_kernel)?;
             output.push(
                 novarocks_functions::retain_source_backing(array, &creator, control)
                     .map_err(JoinGatherError::Kernel)?,
@@ -560,8 +620,6 @@ impl ProjectedJoinGather {
             work(owner, 1)?;
             ordinals.push(ordinal);
         }
-        ordinals.sort_unstable();
-        ordinals.dedup();
         let storage = owner
             .storage_lifetime()
             .retaining_observed(&declared.storage_lifetime(), |layout| owner.request(layout))?;

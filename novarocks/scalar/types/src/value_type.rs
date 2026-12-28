@@ -498,6 +498,9 @@ struct ValueType {
     depth: usize,
     nodes: usize,
     comparison_work: usize,
+    /// Some descendant excludes NULL. The root flag is not part of this fact,
+    /// so a copy of this node with another root flag keeps it unchanged.
+    required_below: bool,
     _storage: ValueTypeStorageLifetime,
 }
 
@@ -579,6 +582,7 @@ impl ValueTypeRef {
         let mut comparison_work = crate::value_identity::semantic_comparison_node_work(&kind)?;
         let mut depth = 1;
         let mut nodes: usize = 1;
+        let mut required_below = false;
         let mut child =
             |value: &Self, field_work: usize| -> Result<(), crate::ValueConstructionFailure<E>> {
                 observe(3).map_err(crate::ValueConstructionFailure::Observer)?;
@@ -589,6 +593,7 @@ impl ValueTypeRef {
                 nodes = nodes
                     .checked_add(value.0.nodes)
                     .ok_or(ExecutionValueTypeError::Nodes)?;
+                required_below |= value.requires_values();
                 Ok(())
             };
         match &kind {
@@ -681,6 +686,7 @@ impl ValueTypeRef {
             depth,
             nodes,
             comparison_work,
+            required_below,
             _storage: storage,
         })))
     }
@@ -690,6 +696,11 @@ impl ValueTypeRef {
     }
     pub fn kind(&self) -> &ValueKind {
         &self.0.kind
+    }
+    /// Whether this node or a descendant excludes NULL. A type without such a
+    /// position accepts every value of its carrier.
+    pub fn requires_values(&self) -> bool {
+        !self.nullable() || self.0.required_below
     }
     /// Named logical domain, when this node is nominal. A container or ordinary
     /// scalar has no extra domain that must be reconstructed from annotations.
@@ -891,6 +902,7 @@ impl ValueTypeRef {
             depth: self.0.depth,
             nodes: self.0.nodes,
             comparison_work: self.0.comparison_work,
+            required_below: self.0.required_below,
             _storage: storage,
         })))
     }

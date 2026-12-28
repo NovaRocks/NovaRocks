@@ -76,32 +76,7 @@ where
     .map_err(|failure| match failure {
         ValueFailure::Caller(error) => error,
         ValueFailure::Value(error) => E::from(ChunkConstructionFailure::source(error)),
-    })?;
-
-    // Neither Null nor Union carries a physical validity bitmap. The active
-    // union child can be nullable even when the column itself is required.
-    use arrow::datatypes::DataType;
-    use novarocks_functions::logical_null::{NullVisitError, logical_is_null_observed};
-    use novarocks_value_arrays::{ValueError, ValueViolation};
-    if !binding.nullable() && matches!(array.data_type(), DataType::Null | DataType::Union(..)) {
-        let observe = observe.into_inner();
-        for row in 0..array.len() {
-            let missing = logical_is_null_observed(array.as_ref(), row, 1, &mut || {
-                observe(ArrayNormalizationStep::ValueWork { units: 1 })
-            })
-            .map_err(|failure| match failure {
-                NullVisitError::Control(error) => error,
-                NullVisitError::Invalid(error) => E::from(ChunkConstructionFailure::source(error)),
-            })?;
-            if missing {
-                return Err(ChunkConstructionFailure::source(ValueError::Invariant(
-                    ValueViolation::RequiredNull,
-                ))
-                .into());
-            }
-        }
-    }
-    Ok(())
+    })
 }
 
 #[cfg(test)]

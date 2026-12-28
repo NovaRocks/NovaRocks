@@ -44,7 +44,7 @@ use novarocks_local_program::{
 use novarocks_value_arrays::ordered::Order;
 
 use super::compiled_expression::{
-    RuntimeKernelControl, evaluate_chunk_all, instances, root_value_type,
+    RuntimeKernelControl, chunk_evaluation_batch, evaluate_rows, instances, root_value_type,
 };
 use super::compiled_grouped_topn_resources::{
     ArrowOperationBudget, ArrowOperationShape, retain_new_key_array,
@@ -343,8 +343,15 @@ impl GroupedTopNOperator {
 
         let mut values = AggregateVec::new_in(AggregateAllocator(self.control.state_host()));
         reserve(&mut values, needed)?;
+        let batch = chunk_evaluation_batch(input, &self.control);
         for (instance, site) in instances.iter_mut().zip(&self.plan.sites).take(needed) {
-            values.push(evaluate_chunk_all(instance, *site, input, &self.control)?);
+            values.push(evaluate_rows(
+                instance,
+                *site,
+                &batch,
+                Selection::all(input.len()),
+                &self.control,
+            )?);
         }
         if self.plan.limit == 0 {
             return Ok(());

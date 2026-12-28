@@ -1517,6 +1517,10 @@ fn selected_value_checks_distinguish_flat_carriers_from_encoded_and_nested_value
     let encoded = dictionary(vec![Some("unused"), None], vec![None, Some(1)]);
     assert_eq!(
         required_value_check(&encoded, &binding(DataType::Utf8View, true)),
+        RequiredValueCheck::None
+    );
+    assert_eq!(
+        required_value_check(&encoded, &binding(DataType::Utf8View, false)),
         RequiredValueCheck::Complete
     );
     let fields = vec![Field::new("item", DataType::Int32, true)];

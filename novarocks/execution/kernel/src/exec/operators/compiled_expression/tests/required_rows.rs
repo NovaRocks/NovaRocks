@@ -171,7 +171,7 @@ fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
 // selected row's overflow is a required error reported at its batch row.
 #[test]
 fn operator_selected_evaluation_skips_unselected_row_errors_and_reports_batch_rows() {
-    use crate::exec::operators::compiled_expression::evaluate_selected;
+    use crate::exec::operators::compiled_expression::{evaluate_rows, record_evaluation_batch};
     let functions = crate::test_catalogue::scalars(
         &[&novarocks_numeric_functions::NumericFunctions],
         &["round", "rand"],
@@ -197,14 +197,22 @@ fn operator_selected_evaluation_skips_unselected_row_errors_and_reports_batch_ro
         CompiledExpressionInstance::try_new(unit.clone(), site.root, &Control).unwrap();
     let control =
         crate::exec::operators::compiled_expression::RuntimeKernelControl::new(Arc::default());
-    let values = evaluate_selected(&mut evaluator, site, &input, &[0, 2], &control)
+    let select = |rows| novarocks_functions::Selection::try_sparse(3, rows).unwrap();
+    let batch = record_evaluation_batch(&input);
+    let values = evaluate_rows(&mut evaluator, site, &batch, select(&[0, 2]), &control)
         .map_err(|cause| cause.at_expression_node(actual_node))
         .unwrap();
     let values = values.as_any().downcast_ref::<Decimal128Array>().unwrap();
     assert_eq!(values.len(), 2);
     assert_eq!((values.value(0), values.value(1)), (20, 30));
-    let original = evaluate_selected(&mut instance(&program, 0), site, &input, &[1, 2], &control)
-        .expect_err("the selected overflow row is required");
+    let original = evaluate_rows(
+        &mut instance(&program, 0),
+        site,
+        &batch,
+        select(&[1, 2]),
+        &control,
+    )
+    .expect_err("the selected overflow row is required");
     let error = original.clone().at_expression_node(actual_node);
     assert!(error.same_occurrence(&original));
     assert_eq!(
@@ -234,9 +242,4 @@ fn operator_selected_evaluation_skips_unselected_row_errors_and_reports_batch_ro
         "{message}"
     );
     assert!(message.contains("overflow"), "{message}");
-    let unordered = evaluate_selected(&mut instance(&program, 0), site, &input, &[2, 0], &control)
-        .map_err(|cause| cause.at_expression_node(actual_node))
-        .expect_err("rows must be strictly increasing");
-    assert_eq!(unordered.expression_node(), None);
-    assert!(unordered.to_string().contains("not ordered"), "{unordered}");
 }

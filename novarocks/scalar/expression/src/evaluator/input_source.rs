@@ -25,12 +25,9 @@ use crate::{EvaluationInput, InputColumnProjection, InputSourceStorage, InputSto
 #[derive(Clone, Copy)]
 pub(super) struct FrameInput<'a> {
     input: EvaluationInput<'a>,
-    pub(super) project: Option<(
-        &'a super::input::BoundProjectChild<'a>,
-        &'a std::sync::Arc<InputColumnProjection>,
-    )>,
-    /// The current predicate's original input ordinals. The source remains intact.
-    pub(super) filter_columns: Option<&'a std::sync::Arc<InputColumnProjection>>,
+    pub(super) project: Option<&'a super::input::BoundProjectChild<'a>>,
+    /// The original ordinals the current root reads. The source remains intact.
+    pub(super) columns: Option<&'a std::sync::Arc<InputColumnProjection>>,
     shared: Option<&'a super::input::EvaluationBatch<'a>>,
     #[cfg(test)]
     observer: Option<&'a SlotSourceObserver>,
@@ -42,7 +39,7 @@ impl<'a> FrameInput<'a> {
             input,
             shared: None,
             project: None,
-            filter_columns: None,
+            columns: None,
             #[cfg(test)]
             observer: None,
         }
@@ -53,25 +50,22 @@ impl<'a> FrameInput<'a> {
             input: batch.input,
             shared: Some(batch),
             project: None,
-            filter_columns: None,
+            columns: None,
             #[cfg(test)]
             observer: None,
         }
     }
 
-    pub(super) fn project(
-        batch: &'a super::ProjectBatch<'a>,
-        columns: &'a std::sync::Arc<InputColumnProjection>,
-    ) -> Self {
+    pub(super) fn project(batch: &'a super::ProjectBatch<'a>) -> Self {
         Self {
-            project: batch.bound.as_ref().map(|child| (child, columns)),
+            project: batch.bound.as_ref(),
             ..Self::shared(&batch.shared)
         }
     }
 
-    pub(super) fn for_filter(self, columns: &'a std::sync::Arc<InputColumnProjection>) -> Self {
+    pub(super) fn with_columns(self, columns: &'a std::sync::Arc<InputColumnProjection>) -> Self {
         Self {
-            filter_columns: Some(columns),
+            columns: Some(columns),
             ..self
         }
     }
@@ -89,7 +83,7 @@ impl<'a> FrameInput<'a> {
             input: self.input,
             shared: self.shared,
             project: self.project,
-            filter_columns: self.filter_columns,
+            columns: self.columns,
             observer: Some(observer),
         }
     }
@@ -194,14 +188,6 @@ impl<'a> FrameInput<'a> {
             None => ordinal < self.batch().num_columns(),
         }
     }
-    pub(crate) fn columns_with_ordinals(self) -> impl Iterator<Item = (usize, &'a ArrayRef)> {
-        let ordinals = self.projected_ordinals();
-        self.batch()
-            .columns()
-            .iter()
-            .enumerate()
-            .map(move |(physical, array)| (ordinals.map_or(physical, |map| map[physical]), array))
-    }
 
     /// Called only after the original Frame has checked the lexical input
     /// node/role. An absent ordinal remains the original Slot error.
@@ -238,12 +224,9 @@ impl<'a> FrameInput<'a> {
         self,
         work: &mut novarocks_functions::EvaluationCheckpoints<'_>,
     ) -> Result<RecordBatch, novarocks_functions::KernelFailure> {
-        let Some(columns) = self.filter_columns else {
+        let Some(columns) = self.columns else {
             return Ok(self.batch().clone());
         };
-        if columns.ordinals().len() == self.batch().num_columns() {
-            return Ok(self.batch().clone());
-        }
         let mut indices = Vec::with_capacity(columns.ordinals().len());
         for &ordinal in columns.ordinals() {
             work.step()?;
@@ -253,6 +236,9 @@ impl<'a> FrameInput<'a> {
             );
         }
         work.flush()?;
+        if indices.iter().copied().eq(0..self.batch().num_columns()) {
+            return Ok(self.batch().clone());
+        }
         let projected = self
             .batch()
             .project(&indices)
@@ -538,13 +524,13 @@ impl ActualInvocationDomain {
         }
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
         let rows = Positions::from_selection(actual, || work.step())?;
-        if let Some((_, columns)) = input.project {
+        if input.project.is_some() {
             work.finish()?;
             return Ok(Self {
                 batch: DomainBatch::Original,
                 batch_rows: actual.batch_rows(),
                 rows,
-                projection: Some(columns.clone()),
+                projection: input.columns.cloned(),
                 element_allocator: None,
                 _element_rows: None,
             });
@@ -567,7 +553,7 @@ impl ActualInvocationDomain {
             batch: DomainBatch::Materialized(batch),
             batch_rows: actual.batch_rows(),
             rows,
-            projection: input.filter_columns.or_else(|| input.projection()).cloned(),
+            projection: input.columns.or_else(|| input.projection()).cloned(),
             element_allocator: None,
             _element_rows: None,
         })

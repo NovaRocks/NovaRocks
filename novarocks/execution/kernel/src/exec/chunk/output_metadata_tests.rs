@@ -131,7 +131,8 @@ fn original_column_charge_is_shared_until_the_last_chunk_alias_exits() {
         )
         .unwrap();
     drop(slice_owner);
-    let like = Chunk::try_new_like(chunk.record_batch().slice(0, 1), &chunk).unwrap();
+    let first = arrow::array::BooleanArray::from_iter((0..chunk.len()).map(|row| Some(row == 0)));
+    let like = chunk.filter_rows(&first).unwrap();
     assert_eq!(tracker.current(), charged, "sharing creates no new grant");
     drop(chunk);
     drop(clone);

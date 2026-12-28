@@ -374,9 +374,6 @@ impl InputConstructionOwner for Scope {
         path: &[ArrayPathStep],
         step: ArrayNormalizationStep<'_>,
     ) -> Result<(), ConstructionFailure> {
-        if let ArrayNormalizationStep::InspectDictionaryRows { row_count, .. } = step {
-            return self.control.checkpoint(row_count);
-        }
         if let ArrayNormalizationStep::ValueWork { units } = step {
             return self.control.checkpoint(units);
         }

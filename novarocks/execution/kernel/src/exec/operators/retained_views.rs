@@ -375,13 +375,10 @@ pub(super) fn compact_growing_chunk_with_owners(
             |layout| owner.request(layout),
         )?
     };
-    let mut compacted = Chunk::try_new_typed_with_columns_owned_observed(
-        source.chunk_schema_ref(),
-        columns,
-        source.len(),
-        storage,
-        |step| owner.observe(0, &[], step).map_err(ExecutionFailure::from),
-    )?;
+    let mut compacted =
+        Chunk::try_from_source_rows(&source, columns, source.len(), storage, |step| {
+            owner.observe(0, &[], step).map_err(ExecutionFailure::from)
+        })?;
     if let Some(shard) = source.position_shard_source() {
         compacted.set_position_shard_source(shard.clone());
     }

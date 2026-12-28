@@ -51,15 +51,6 @@ pub fn observe_value_hydration<E>(
         }
     };
     match event {
-        HydrateEvent::InspectDictionaryRows {
-            source,
-            row_start,
-            row_count,
-        } => observe(ArrayNormalizationStep::InspectDictionaryRows {
-            source,
-            row_start,
-            row_count,
-        }),
         HydrateEvent::InspectType(ty) => observe(ArrayNormalizationStep::InspectType(ty)),
         HydrateEvent::InspectField(field) => observe(ArrayNormalizationStep::InspectField {
             source: field,

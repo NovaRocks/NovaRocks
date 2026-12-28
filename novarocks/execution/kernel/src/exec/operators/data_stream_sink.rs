@@ -189,9 +189,8 @@ fn check_partition_row_extent(rows: usize) -> ExecutionResult<()> {
 use crate::exec::chunk::Chunk;
 use crate::exec::fragment::sink::{DataStreamPartitionType, DataStreamSinkOperatorFactoryInput};
 use crate::exec::operators::compiled_expression::{
-    RuntimeKernelControl, evaluate_all, evaluate_projected_chunk_all,
-    evaluate_projected_chunk_rows, evaluate_selected, instances as compiled_instances,
-    root_value_type,
+    RuntimeKernelControl, evaluate_projected_chunk_rows, evaluate_rows,
+    instances as compiled_instances, record_evaluation_batch, root_value_type,
 };
 use crate::runtime::endpoint::TaskDestination;
 use crate::runtime::task::io::exchange_retained_payload::{
@@ -208,6 +207,7 @@ use arrow::array::{Array, ArrayRef, BooleanArray};
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::{UniqueId, format_uuid};
 use novarocks_expression::{CompiledExpressionInstance, InputColumnProjection};
+use novarocks_functions::{SelectedRows, Selection};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use std::collections::VecDeque;
@@ -1081,11 +1081,8 @@ mod data_stream_sink_hash_partition {
                     owner.storage_lifetime(),
                     |layout| owner.request(layout),
                 )?;
-                Ok(Chunk::try_new_typed_with_columns_owned_observed::<
-                    ConstructionFailure,
-                    _,
-                >(
-                    source.chunk_schema_ref(),
+                Ok(Chunk::try_from_source_rows::<ConstructionFailure, _>(
+                    source,
                     columns,
                     row_count,
                     storage,
@@ -1679,7 +1676,7 @@ struct CompiledPartitionState {
 struct CompiledPartitionBatch {
     arrays: Vec<ArrayRef>,
     types: Vec<novarocks_scalar_types::FunctionValueType>,
-    selected_rows: Option<Vec<usize>>,
+    selected_rows: Option<SelectedRows>,
     route: CompiledPartitionRoute,
     owner: Box<dyn crate::exec::pipeline::operator::InputConstructionOwner>,
 }
@@ -1712,20 +1709,18 @@ impl PartitionExpressionInput<'_> {
         &self,
         instance: &mut CompiledExpressionInstance,
         site: ProgramRootRef,
-        rows: Option<&[usize]>,
+        rows: Option<Selection<'_>>,
         conversions: &mut novarocks_value_arrays::decode::ValueConversionContext,
     ) -> ExecutionResult<ArrayRef> {
+        let rows = rows.unwrap_or(Selection::all(self.source.len()));
         let Some(declared) = self.projection_schema else {
-            return match rows {
-                Some(rows) => evaluate_selected(
-                    instance,
-                    site,
-                    self.source.record_batch(),
-                    rows,
-                    self.control,
-                ),
-                None => evaluate_all(instance, site, self.source.record_batch(), self.control),
-            };
+            return evaluate_rows(
+                instance,
+                site,
+                &record_evaluation_batch(self.source.record_batch()),
+                rows,
+                self.control,
+            );
         };
 
         let count = instance.required_input_columns().count();
@@ -1735,8 +1730,6 @@ impl PartitionExpressionInput<'_> {
             self.factory.observe_input_work(1)?;
             ordinals.push(ordinal);
         }
-        ordinals.sort_unstable();
-        ordinals.dedup();
         let compact = if ordinals.is_empty() {
             let schema = empty_projection_schema(declared, self.factory)?;
             project_empty_chunk(self.source.len(), &schema, self.factory)?
@@ -1767,25 +1760,15 @@ impl PartitionExpressionInput<'_> {
             ordinals,
             self.owner.storage_lifetime(),
         ));
-        match rows {
-            Some(rows) => evaluate_projected_chunk_rows(
-                instance,
-                site,
-                &compact,
-                declared,
-                &projection,
-                rows,
-                self.control,
-            ),
-            None => evaluate_projected_chunk_all(
-                instance,
-                site,
-                &compact,
-                declared,
-                &projection,
-                self.control,
-            ),
-        }
+        evaluate_projected_chunk_rows(
+            instance,
+            site,
+            &compact,
+            declared,
+            &projection,
+            rows,
+            self.control,
+        )
     }
 }
 
@@ -1802,23 +1785,19 @@ fn selected_partition_rows(
     payload_rows: usize,
     owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
     ctx: &DriverStep<'_>,
-) -> ExecutionResult<Vec<usize>> {
+) -> ExecutionResult<SelectedRows> {
     if mask.len() != payload_rows {
         return Err(stream_contract(
             "conditional exchange applicability row count differs from payload",
         ));
     }
     request_partition_vector::<usize>(owner, payload_rows)?;
-    let mut rows = Vec::with_capacity(payload_rows);
-    for row in 0..payload_rows {
+    Selection::all(payload_rows).retain_observed(Vec::with_capacity(payload_rows), |_, row| {
         if row.is_multiple_of(256) {
             ctx.checkpoint()?;
         }
-        if !mask.is_null(row) && mask.value(row) {
-            rows.push(row);
-        }
-    }
-    Ok(rows)
+        Ok(mask.is_valid(row) && mask.value(row))
+    })
 }
 
 /// Form disjoint original-row selections using the shared canonical tuple
@@ -1857,15 +1836,16 @@ fn instance_partition_rows(
             "conditional exchange selection differs from its route",
         ));
     }
-    if let Some(rows) = &keys.selected_rows
-        && (rows.last().is_some_and(|row| *row >= input_rows)
-            || rows.windows(2).any(|pair| pair[0] >= pair[1]))
-    {
+    let selection = keys
+        .selected_rows
+        .as_ref()
+        .map_or(Selection::all(input_rows), SelectedRows::selection);
+    if selection.batch_rows() != input_rows {
         return Err(stream_contract(
-            "conditional exchange rows must be ordered within the payload",
+            "conditional exchange selection differs from its payload",
         ));
     }
-    let active_rows = keys.selected_rows.as_ref().map_or(input_rows, Vec::len);
+    let active_rows = selection.len();
     if keys.arrays.len() != keys.types.len()
         || (active_rows != 0 && keys.arrays.is_empty())
         || keys.arrays.iter().any(|array| array.len() != active_rows)
@@ -1918,7 +1898,7 @@ fn instance_partition_rows(
         }
         let selected_index = match &keys.selected_rows {
             None => Some(row),
-            Some(rows) if rows.get(next_selected) == Some(&row) => {
+            Some(rows) if rows.as_slice().get(next_selected) == Some(&row) => {
                 let selected = next_selected;
                 next_selected += 1;
                 Some(selected)
@@ -2832,11 +2812,12 @@ impl DataStreamSinkOperator {
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let owner = factory.begin_input_construction(chunk)?;
         let has_nested_dictionary = chunk.chunk_schema().is_typed()
-            && crate::exec::chunk::dictionary_hydration_required_observed::<ExecutionFailure, _, _>(
+            && crate::exec::chunk::first_dictionary_hydration_observed::<ExecutionFailure, _, _>(
                 chunk,
                 |_, _, path, _| path.is_empty(),
                 |_, path, _| Ok(factory.observe_input_work(1 + path.len())?),
-            )?;
+            )?
+            .is_some();
         let projection_schema = if has_nested_dictionary {
             Some(state.input_schema.as_ref().ok_or_else(|| {
                 stream_contract("compiled partition key input declaration is absent")
@@ -2905,7 +2886,7 @@ impl DataStreamSinkOperator {
                 let array = input.evaluate(
                     instance,
                     *site,
-                    selected_rows.as_deref(),
+                    selected_rows.as_ref().map(SelectedRows::selection),
                     ctx.value_conversions(),
                 )?;
                 if !state.keys.route.admits_key(array.data_type(), &ty) {

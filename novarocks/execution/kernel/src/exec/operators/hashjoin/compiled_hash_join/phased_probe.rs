@@ -38,7 +38,7 @@ use crate::exec::{
         PreparedKeyBatch,
     },
     operators::compiled_expression::{
-        evaluate_chunk_all, evaluate_projected_chunk_all, evaluate_projected_chunk_rows,
+        chunk_evaluation_batch, evaluate_projected_chunk_rows, evaluate_rows,
     },
     pipeline::{
         driver_step::StepWork,
@@ -49,7 +49,7 @@ use crate::exec::{
         shape::ControlStep,
     },
 };
-use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::{KernelEvaluationControl, Selection};
 use novarocks_value_arrays::reachability::ReachableRows;
 use std::{alloc::Layout, ops::Range};
 
@@ -943,13 +943,20 @@ fn prepare_lookup(
     if definition.payload_only {
         return Ok(ProbeLookup::PayloadOnly);
     }
+    let batch = chunk_evaluation_batch(input, control);
     let mut arrays = funded_vec(work.owner, definition.key_count)?;
     for (instance, &site) in roots
         .iter_mut()
         .zip(&definition.sites)
         .take(definition.key_count)
     {
-        arrays.push(evaluate_chunk_all(instance, site, input, control)?);
+        arrays.push(evaluate_rows(
+            instance,
+            site,
+            &batch,
+            Selection::all(input.len()),
+            control,
+        )?);
     }
     match &loaded.lookup {
         LoadedLookup::PayloadOnly => Err(build_contract("hash probe has payload-only lookup")),
@@ -1187,12 +1194,10 @@ fn advance_probe(
             .iter()
             .filter(|&&value| value != Some(false))
             .count();
-        let mut eligible = funded_vec(work.owner, eligible_count)?;
-        for (position, &c) in comparison.iter().enumerate() {
-            if c != Some(false) {
-                eligible.push(position);
-            }
-        }
+        let eligible = Selection::all(comparison.len())
+            .retain_observed(funded_vec(work.owner, eligible_count)?, |position, _| {
+                Ok::<_, ExecutionFailure>(comparison[position] != Some(false))
+            })?;
         Some((comparison, eligible))
     } else {
         None
@@ -1222,27 +1227,20 @@ fn advance_probe(
             let instance = roots
                 .last_mut()
                 .ok_or_else(|| build_contract("join predicate has no original root instance"))?;
-            Some(match &naa_selection {
-                Some((_, eligible)) if eligible_count != pairs.len() => {
-                    evaluate_projected_chunk_rows(
-                        instance,
-                        site,
-                        &input,
-                        gather.declared(),
-                        gather.projection(),
-                        eligible,
-                        control,
-                    )?
-                }
-                _ => evaluate_projected_chunk_all(
-                    instance,
-                    site,
-                    &input,
-                    gather.declared(),
-                    gather.projection(),
-                    control,
-                )?,
-            })
+            let rows = naa_selection
+                .as_ref()
+                .map_or(Selection::all(pairs.len()), |(_, eligible)| {
+                    eligible.selection()
+                });
+            Some(evaluate_projected_chunk_rows(
+                instance,
+                site,
+                &input,
+                gather.declared(),
+                gather.projection(),
+                rows,
+                control,
+            )?)
         }
     } else {
         None
@@ -1260,7 +1258,7 @@ fn advance_probe(
         control.checkpoint(1)?;
         let (position, c) = match &naa_selection {
             Some((comparison, eligible)) => {
-                let position = eligible[ordinal];
+                let position = eligible.as_slice()[ordinal];
                 (position, comparison[position])
             }
             None => (ordinal, Some(true)),

@@ -29,7 +29,6 @@ pub struct CompiledFilterConjunctionInstance {
 }
 struct FilterRoot {
     instance: CompiledExpressionInstance,
-    columns: Arc<InputColumnProjection>,
     direct: Option<usize>,
 }
 
@@ -81,7 +80,7 @@ impl FilterRoot {
             .scope(self.instance.input)
             .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
         check_structure(input, layout, work)?;
-        check_columns(input, self.columns.ordinals().iter().copied(), work)?;
+        check_columns(input, self.instance.required_input_columns(), work)?;
         let array = input
             .original_column(ordinal)
             .ok_or_else(|| invalid("slot source ordinal is absent"))?;
@@ -183,23 +182,9 @@ impl CompiledFilterConjunctionInstance {
                         "Filter predicate is not its original physical Boolean",
                     ));
                 }
-                let mut referenced = BTreeSet::new();
-                let mut instance = CompiledExpressionInstance::prepare(
-                    Arc::clone(program),
-                    site,
-                    Some(&mut referenced),
-                    &mut work,
-                )?;
+                let mut instance =
+                    CompiledExpressionInstance::prepare(Arc::clone(program), site, &mut work)?;
                 instance.allocator = allocator.clone();
-                let mut ordinals = Vec::with_capacity(referenced.len());
-                for ordinal in referenced {
-                    work.step()?;
-                    ordinals.push(ordinal);
-                }
-                let columns = Arc::new(InputColumnProjection::from_owned(
-                    ordinals,
-                    novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-                ));
                 if program.scopes().is_empty() {
                     return Err(invalid("Filter predicate has no original input port"));
                 }
@@ -217,7 +202,6 @@ impl CompiledFilterConjunctionInstance {
                 }
                 roots.push(FilterRoot {
                     instance,
-                    columns,
                     direct: direct_presence(program, root),
                 });
                 work.step()?;
@@ -240,7 +224,7 @@ impl CompiledFilterConjunctionInstance {
     }
     #[cfg(test)]
     pub(super) fn root_columns(&self, predicate: usize) -> &[usize] {
-        self.roots[predicate].columns.ordinals()
+        self.roots[predicate].instance.columns.ordinals()
     }
     #[cfg(test)]
     pub(crate) fn constructed_root_call_instances(&self, predicate: usize) -> usize {
@@ -269,7 +253,7 @@ impl CompiledFilterConjunctionInstance {
                     .scope(root.instance.input)
                     .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
                 check_structure(input, layout, work)?;
-                check_columns(input, root.columns.ordinals().iter().copied(), work)?;
+                check_columns(input, root.instance.required_input_columns(), work)?;
                 work.step()?;
                 continue;
             }
@@ -277,17 +261,12 @@ impl CompiledFilterConjunctionInstance {
                 continue;
             }
             let map = live.demand(work)?;
-            let demand = match &map {
-                None => selection,
-                Some(map) => {
-                    Selection::try_sparse_observed(input.num_rows(), &map.rows, || work.step())?
-                }
-            };
+            let demand = map.as_ref().map_or(selection, |map| map.rows.selection());
             work.flush()?;
             let output = root
                 .instance
                 .evaluate_input_controlled::<R>(
-                    input.for_filter(&root.columns),
+                    input,
                     selection,
                     demand,
                     novarocks_functions::ScalarInvocationActivation::Activated,

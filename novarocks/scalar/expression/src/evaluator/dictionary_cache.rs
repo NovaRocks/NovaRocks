@@ -775,8 +775,10 @@ impl Probe {
         } else {
             return Ok(None);
         };
-        // SAFETY: these are the validated original Int32 keys, possibly
-        // selected or reordered, into a bottom that covers the same domain.
+        // SAFETY: the keys come from the source dictionary, whose checked
+        // constructor bound them to the domain of its values. Selection and
+        // reordering keep each key, and `values` has one result for every
+        // position of that domain. A NULL slot is never followed.
         let result = unsafe { DictionaryArray::new_unchecked(keys, values.clone()) };
         Ok(Some(Arc::new(result)))
     }

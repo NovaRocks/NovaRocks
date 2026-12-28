@@ -32,7 +32,6 @@ use arrow::array::{
     Int8Array, Int16Array, Int32Array, Int64Array, StringArray, TimestampMicrosecondArray,
     TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
 };
-use arrow::compute::filter_record_batch;
 use arrow::datatypes::DataType;
 
 use crate::exec::chunk::Chunk;
@@ -328,11 +327,10 @@ impl RuntimeBloomFilter {
             return Ok(None);
         }
         let mask = BooleanArray::from(keep);
-        let filtered_batch =
-            filter_record_batch(chunk.record_batch(), &mask).map_err(|source| {
-                crate::exec::runtime_filter::failure::arrow("filter batch", source)
-            })?;
-        Ok(Some(Chunk::new_like(filtered_batch, &chunk)))
+        let filtered = chunk.filter_rows(&mask).map_err(|source| {
+            crate::exec::runtime_filter::failure::arrow("filter batch", source)
+        })?;
+        Ok(Some(filtered))
     }
 
     pub fn filter_chunk_with_array(
@@ -363,11 +361,10 @@ impl RuntimeBloomFilter {
             return Ok(None);
         }
         let mask = BooleanArray::from(keep);
-        let filtered_batch =
-            filter_record_batch(chunk.record_batch(), &mask).map_err(|source| {
-                crate::exec::runtime_filter::failure::arrow("filter batch", source)
-            })?;
-        Ok(Some(Chunk::new_like(filtered_batch, &chunk)))
+        let filtered = chunk.filter_rows(&mask).map_err(|source| {
+            crate::exec::runtime_filter::failure::arrow("filter batch", source)
+        })?;
+        Ok(Some(filtered))
     }
 
     pub(in crate::exec::runtime_filter) fn apply_to_selection(

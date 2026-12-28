@@ -21,7 +21,8 @@ use arrow_array::{
 use arrow_schema::DataType;
 use novarocks_functions::KernelFailure;
 use novarocks_functions::selected_copy::{
-    CopyError, fixed_interleave_extent, preflight_fixed_interleave, preflight_guarded_interleave,
+    CopyError, InterleaveRows, fixed_interleave_extent, preflight_fixed_interleave,
+    preflight_guarded_interleave,
 };
 use std::sync::Arc;
 
@@ -125,6 +126,39 @@ fn exact_fixed_type_and_all_source_bounds_are_checked_even_for_empty_choices() {
     assert!(matches!(
         preflight_fixed_interleave(&wrong_zone, &timestamp, &[], |_| Ok(())),
         Err(CopyError::Invalid(_))
+    ));
+}
+
+#[test]
+fn one_row_proof_accepts_every_choice_order_and_rejects_rows_outside_a_source() {
+    let lengths = [3, 0, 2];
+    let accepted: [&[(usize, usize)]; 5] = [
+        &[],
+        &[(0, 0), (0, 1), (0, 2), (2, 0), (2, 1)],
+        &[(0, 1), (0, 2)],
+        &[(2, 1), (0, 0), (2, 0)],
+        &[(0, 2), (2, 1), (0, 2), (0, 2)],
+    ];
+    for choices in accepted {
+        let mut observed = 0;
+        let rows = InterleaveRows::try_new_observed::<CopyError>(choices, &lengths, || {
+            observed += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((rows.choices(), observed), (choices, choices.len()));
+    }
+    for choices in [[(0, 0), (0, 3)], [(1, 0), (0, 0)], [(0, 0), (3, 0)]] {
+        assert!(matches!(
+            InterleaveRows::try_new_observed::<CopyError>(&choices, &lengths, || Ok(())),
+            Err(CopyError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        InterleaveRows::try_new_observed::<CopyError>(&[(0, 0)], &lengths, || Err(
+            CopyError::Control(KernelFailure::Cancelled)
+        )),
+        Err(CopyError::Control(KernelFailure::Cancelled))
     ));
 }
 

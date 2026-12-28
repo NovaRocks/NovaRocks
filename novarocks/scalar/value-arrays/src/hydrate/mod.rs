@@ -57,11 +57,6 @@ pub enum HydratePathStep {
 #[derive(Clone, Copy, Debug)]
 pub enum HydrateEvent<'a> {
     InspectType(&'a DataType),
-    InspectDictionaryRows {
-        source: &'a ArrayRef,
-        row_start: usize,
-        row_count: usize,
-    },
     ValueStructure {
         path: &'a [HydratePathStep],
         event: crate::control::ValueStructure,

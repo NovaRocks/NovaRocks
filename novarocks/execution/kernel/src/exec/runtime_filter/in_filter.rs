@@ -33,7 +33,6 @@ use arrow::array::{
     TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray,
 };
-use arrow::compute::filter_record_batch;
 use arrow::datatypes::DataType;
 use hashbrown::HashSet;
 
@@ -1276,11 +1275,10 @@ impl RuntimeInFilter {
             return Ok(None);
         }
         let mask = BooleanArray::from(keep);
-        let filtered_batch =
-            filter_record_batch(chunk.record_batch(), &mask).map_err(|source| {
-                crate::exec::runtime_filter::failure::arrow("filter batch", source)
-            })?;
-        Ok(Some(Chunk::new_like(filtered_batch, &chunk)))
+        let filtered = chunk.filter_rows(&mask).map_err(|source| {
+            crate::exec::runtime_filter::failure::arrow("filter batch", source)
+        })?;
+        Ok(Some(filtered))
     }
 }
 

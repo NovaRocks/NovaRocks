@@ -20,11 +20,12 @@ use arrow_schema::DataType;
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure,
     selected_copy::{
-        CopyConstructionError, CopyIndexView, CopyOperationFacts, ExtendSegment,
-        preflight_empty_construction, preflight_empty_construction_observed,
+        CopyConstructionError, CopyError, CopyIndexView, CopyOperationFacts, ExtendSegment,
+        InterleaveRows, preflight_empty_construction, preflight_empty_construction_observed,
         preflight_extend_multi_construction, preflight_extend_multi_structure_construction,
-        preflight_interleave_construction, preflight_null_arrow_structure_observed,
-        preflight_take_construction, preflight_take_structure_construction,
+        preflight_interleave_construction, preflight_interleave_rows_for_layout_construction,
+        preflight_null_arrow_structure_observed, preflight_take_construction,
+        preflight_take_structure_construction,
     },
 };
 use novarocks_scalar_types::{ValueLayout, ValueSchemaCreation, ValueTypeStorageLifetime};
@@ -65,6 +66,48 @@ fn facts(ty: &DataType, sources: &[ArrayRef], choices: &[(usize, usize)]) -> Cop
         &Control(AtomicBool::new(false)),
     )
     .unwrap()
+}
+
+#[test]
+fn a_shared_row_proof_only_covers_sources_of_the_same_order_and_lengths() {
+    let short: ArrayRef = Arc::new(Int64Array::from(vec![1, 2]));
+    let long: ArrayRef = Arc::new(Int64Array::from(vec![3, 4, 5]));
+    let text: [ArrayRef; 2] = [
+        Arc::new(StringArray::from(vec!["a", "bcd"])),
+        Arc::new(StringArray::from(vec!["e", "f", "gh"])),
+    ];
+    let choices = [(1, 2), (0, 1), (1, 2)];
+    let rows = InterleaveRows::try_new_observed::<CopyError>(&choices, &[2, 3], || Ok(())).unwrap();
+    let run = |sources: &[ArrayRef]| {
+        let ty = sources[0].data_type();
+        let layout = ValueLayout::try_new(ty, ValueTypeStorageLifetime::pure()).unwrap();
+        let mut exact = |_: Layout| Ok::<_, std::convert::Infallible>(());
+        let mut opaque = |_: usize| Ok::<_, std::convert::Infallible>(());
+        let mut creation =
+            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut exact, &mut opaque);
+        preflight_interleave_rows_for_layout_construction(
+            &layout,
+            ty,
+            sources,
+            rows,
+            &mut creation,
+            &Control(AtomicBool::new(false)),
+        )
+    };
+    // Every column of the same sources reuses the proof.
+    run(&[short.clone(), long.clone()]).unwrap();
+    run(&text).unwrap();
+    for sources in [
+        vec![long.clone(), short.clone()],
+        vec![short.clone()],
+        vec![short.clone(), long.clone(), short.clone()],
+        vec![short, long.slice(0, 2)],
+    ] {
+        assert!(matches!(
+            run(&sources),
+            Err(CopyConstructionError::Copy(CopyError::Invalid(_)))
+        ));
+    }
 }
 
 #[test]

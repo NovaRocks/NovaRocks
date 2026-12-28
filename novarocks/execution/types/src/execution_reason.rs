@@ -75,7 +75,7 @@ pub enum ExecutionReason {
     DriverMissingOperator = 131,
     DriverTerminalOutput = 132,
     SourcePageChannels = 133,
-    SourcePagePositions = 134,
+    // 134 retired with the repeated page length check and must not be reused.
     SourcePageBinding = 135,
     ExecutionRuntimeMissing = 136,
     DriverExecutorShutdown = 137,

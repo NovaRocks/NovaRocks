@@ -460,7 +460,7 @@ fn compiled_aggregate_k_groups_permuted_maps_and_emits_the_first_actual_key() {
     let state = RuntimeState::default();
     for maps in [maps.slice(0, 1), maps.slice(1, 3)] {
         let batch = RecordBatch::try_new(layout.record_batch().schema(), vec![maps]).unwrap();
-        let chunk = Chunk::new_like(batch, &layout);
+        let chunk = Chunk::new_with_chunk_schema(batch, layout.chunk_schema_ref());
         operator.apply_for_test(&state, chunk).unwrap();
     }
     let output = operator.finalize_for_test(&state).unwrap().output.unwrap();

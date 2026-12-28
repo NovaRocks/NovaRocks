@@ -165,9 +165,23 @@ fn only_reached_predicates_validate_required_input_values() {
             bits(&run(2, Selection::try_sparse(3, &[1, 2]).unwrap()).unwrap()),
             [Some(true); 2]
         );
-        let mut standalone =
-            CompiledExpressionInstance::try_new(roots[0].0.clone(), roots[0].1, &Control).unwrap();
-        let ExprEvaluationFailure::Kernel(cause) = standalone
+        // An independent root checks only the columns it reads, whether or not
+        // its batch is shared with a root that reads the bad row.
+        let shared = novarocks_expression::EvaluationBatch::new(input);
+        let root = |n: usize| {
+            CompiledExpressionInstance::try_new(roots[n].0.clone(), roots[n].1, &Control).unwrap()
+        };
+        let on_batch = |instance: &mut CompiledExpressionInstance, rows| {
+            instance.evaluate_on_batch(
+                &shared,
+                ScalarInvocationScope::new(rows, rows),
+                ScalarInvocationActivation::Activated,
+                &Control,
+                &mut PassThroughCallHost,
+            )
+        };
+        let expected = [Some(date.is_some()), Some(true), Some(true)];
+        let alone = root(0)
             .evaluate(
                 input,
                 ScalarInvocationScope::new(selected, selected),
@@ -175,35 +189,24 @@ fn only_reached_predicates_validate_required_input_values() {
                 &Control,
                 &mut PassThroughCallHost,
             )
-            .err()
-            .unwrap()
-        else {
+            .unwrap();
+        assert_eq!(bits(&alone.into_parts().1), expected);
+        assert_eq!(
+            bits(&on_batch(&mut root(0), selected).unwrap().into_parts().1),
+            expected
+        );
+        let rows = Selection::try_sparse(3, &[1, 2]).unwrap();
+        assert_eq!(
+            bits(&on_batch(&mut root(1), rows).unwrap().into_parts().1),
+            [Some(true); 2]
+        );
+        let mut reading = root(1);
+        let Err(ExprEvaluationFailure::Kernel(cause)) = on_batch(&mut reading, selected) else {
             panic!("expected required slot failure")
         };
         assert!(matches!(cause, KernelFailure::InvalidProgram(_)));
-        // A shared batch and dictionary permission cannot grant Project's
-        // construction guarantee to an independent caller.
-        let shared = novarocks_expression::EvaluationBatch::new(input);
-        let mut independent =
-            CompiledExpressionInstance::try_new(roots[0].0.clone(), roots[0].1, &Control).unwrap();
-        let original = independent.evaluate_projection_on_batch(
-            &shared,
-            ScalarInvocationScope::new(selected, selected),
-            ScalarInvocationActivation::Activated,
-            &Control,
-            &mut PassThroughCallHost,
-        );
-        assert!(
-            matches!(original, Err(ExprEvaluationFailure::Kernel(ref actual)) if *actual == cause)
-        );
         assert!(matches!(
-            independent.evaluate_on_batch(
-                &shared,
-                ScalarInvocationScope::new(selected, selected),
-                ScalarInvocationActivation::Activated,
-                &Control,
-                &mut PassThroughCallHost,
-            ),
+            on_batch(&mut reading, rows),
             Err(ExprEvaluationFailure::Kernel(KernelFailure::InstanceFailed))
         ));
         if date.is_some() {

@@ -30,7 +30,7 @@ use super::super::{
 use super::frame::CompiledJoinFrame;
 use super::*;
 use crate::exec::{
-    operators::compiled_expression::evaluate_chunk_all,
+    operators::compiled_expression::{chunk_evaluation_batch, evaluate_rows},
     pipeline::{
         operator::{ExitReason, OperatorLifecycle},
         shape::{ControlStep, SinkKernel, SinkStep},
@@ -551,6 +551,8 @@ impl SinkKernel for JoinInputSinkOperator {
                 &plan.build_sites,
                 &self.control,
             )?;
+            let batch = chunk_evaluation_batch(&chunk, &self.control);
+            let rows = novarocks_functions::Selection::all(chunk.len());
             let mut values = funded_vec(owner.as_ref(), plan.build_sites.len())?;
             for (instance, site) in self
                 .values
@@ -559,7 +561,7 @@ impl SinkKernel for JoinInputSinkOperator {
                 .iter_mut()
                 .zip(&plan.build_sites)
             {
-                values.push(evaluate_chunk_all(instance, *site, &chunk, &self.control)?);
+                values.push(evaluate_rows(instance, *site, &batch, rows, &self.control)?);
             }
             instances(
                 &mut self.scopes,
@@ -575,7 +577,7 @@ impl SinkKernel for JoinInputSinkOperator {
                 .iter_mut()
                 .zip(&self.scope_sites)
             {
-                scopes.push(evaluate_chunk_all(instance, *site, &chunk, &self.control)?);
+                scopes.push(evaluate_rows(instance, *site, &batch, rows, &self.control)?);
             }
             if self.writer.is_none() {
                 self.writer = Some(InputRunWriter::new(

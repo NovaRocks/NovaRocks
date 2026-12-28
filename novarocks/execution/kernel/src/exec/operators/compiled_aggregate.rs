@@ -64,7 +64,9 @@ use novarocks_local_program::{
 };
 
 use super::compiled_aggregate_topn::{CompiledAggregateTopN, CompiledAggregateTopNFactory};
-use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, root_value_type};
+use super::compiled_expression::{
+    RuntimeKernelControl, evaluate_rows, instances, record_evaluation_batch, root_value_type,
+};
 use crate::exec::chunk::output_batch::{OutputExtent, fixed_width};
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef};
 use crate::exec::hash_table::allocation::AggregateAllocator;
@@ -1078,12 +1080,14 @@ impl AggregationOperator {
             self.ensure_state()?;
             // Keys first, then each call's original roots in call order.
             let instances = self.instances.as_mut().expect("instances were created");
+            let batch = record_evaluation_batch(chunk.record_batch());
             let mut values = Vec::with_capacity(self.sites.len());
             for (instance, site) in instances.iter_mut().zip(&self.sites) {
-                values.push(evaluate_all(
+                values.push(evaluate_rows(
                     instance,
                     *site,
-                    chunk.record_batch(),
+                    &batch,
+                    Selection::all(chunk.len()),
                     &self.control,
                 )?);
             }

@@ -23,7 +23,7 @@ use super::live_cursor::{LiveCursorDisposition, LiveCursorViolation, apply_poll_
 use crate::exec::chunk::Chunk;
 use crate::exec::hash_table::allocation::AggregateVec;
 use crate::exec::operators::compiled_expression::{
-    RuntimeKernelControl, evaluate_chunk_all, root_value_type,
+    RuntimeKernelControl, chunk_evaluation_batch, evaluate_rows, root_value_type,
 };
 use crate::exec::pipeline::operator::InputConstructionFactory;
 use crate::runtime::runtime_state::RuntimeState;
@@ -434,10 +434,11 @@ impl CompiledOrderedScanEvaluator {
                     self.control.allocator(),
                 )?);
             }
-            let value = evaluate_chunk_all(
+            let value = evaluate_rows(
                 binding.instance.as_mut().expect("active ordered key"),
                 specification.site,
-                &input,
+                &chunk_evaluation_batch(&input, &self.control),
+                novarocks_functions::Selection::all(input.len()),
                 &self.control,
             )?;
             let outcome = execution::evaluator::evaluate_rows_controlled(

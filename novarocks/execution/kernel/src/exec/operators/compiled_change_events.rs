@@ -43,7 +43,7 @@ use arrow::datatypes::DataType;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef};
 
 use super::compiled_expression::{
-    RuntimeKernelControl, evaluate_all, evaluate_selected, instances,
+    RuntimeKernelControl, evaluate_rows, instances, record_evaluation_batch,
 };
 use crate::exec::chunk::{Chunk, ChunkBatchProjection, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{
@@ -59,6 +59,7 @@ use crate::exec::pipeline::{
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
+use novarocks_functions::Selection;
 
 /// One event's frozen facts, resolved to root indices and output ordinals.
 #[derive(Clone)]
@@ -347,22 +348,29 @@ impl ChangeEventOperator {
         )?;
         let instances = self.instances.as_mut().expect("instances were created");
         let schema = output.arrow_schema_ref();
+        let batch = record_evaluation_batch(input);
         let event = &self.events[event_ordinal];
-        let rows: Vec<usize> = match event.predicate {
+        let rows = match event.predicate {
             Some(root) => {
-                let truth =
-                    evaluate_all(&mut instances[root], self.sites[root], input, &self.control)?;
+                let truth = evaluate_rows(
+                    &mut instances[root],
+                    self.sites[root],
+                    &batch,
+                    Selection::all(input.num_rows()),
+                    &self.control,
+                )?;
                 let truth = truth.as_any().downcast_ref::<BooleanArray>().ok_or(
                     ChangeEventFailure::PredicateType {
                         event: event_ordinal,
                     },
                 )?;
                 // TruthOnly: FALSE and NULL both leave the row unselected.
-                (0..truth.len())
-                    .filter(|&row| truth.is_valid(row) && truth.value(row))
-                    .collect()
+                Selection::all(truth.len()).retain_observed(Vec::new(), |_, row| {
+                    Ok::<_, ExecutionFailure>(truth.is_valid(row) && truth.value(row))
+                })?
             }
-            None => (0..input.num_rows()).collect(),
+            None => Selection::all(input.num_rows())
+                .retain_observed(Vec::new(), |_, _| Ok::<_, ExecutionFailure>(true))?,
         };
         if rows.is_empty() {
             return Ok(None);
@@ -386,11 +394,11 @@ impl ChangeEventOperator {
                 Arc::new(Int8Array::from_value(event.effect, rows.len())) as ArrayRef
             } else if let Some(assignment) = event.assigned[ordinal].as_ref() {
                 let root = assignment.root;
-                let values = evaluate_selected(
+                let values = evaluate_rows(
                     &mut instances[root],
                     self.sites[root],
-                    input,
-                    &rows,
+                    &batch,
+                    rows.selection(),
                     &self.control,
                 )?;
                 let Some(source_type) = super::compiled_expression::root_value_type_ref(
@@ -424,7 +432,7 @@ impl ChangeEventOperator {
                         requirement,
                         storage,
                         output: target,
-                        input_rows: Some(&rows),
+                        input_rows: Some(rows.as_slice()),
                     },
                     &mut conversions,
                     owner.as_ref(),

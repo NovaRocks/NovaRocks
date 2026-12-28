@@ -386,7 +386,7 @@ fn required(
             let array: &FixedSizeListArray = array.as_fixed_size_list();
             let width = array.value_length() as usize;
             let rows = ranges(&present, |row| {
-                let start = array.value_offset(row) as usize;
+                let start = array.value_offset_at(row);
                 start..start + width
             });
             required(array.values().as_ref(), child(0), &rows, &element)

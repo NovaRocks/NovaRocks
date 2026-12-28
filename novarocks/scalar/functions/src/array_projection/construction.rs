@@ -146,7 +146,6 @@ pub fn observe_array_normalization_construction<E: From<ArrayProjectionFailure>>
         ArrayNormalizationStep::InspectField { source, name } => {
             work(add(add(source.name().len(), name.len())?, 1)?)
         }
-        ArrayNormalizationStep::InspectDictionaryRows { row_count, .. } => work(row_count),
         ArrayNormalizationStep::RebuildChunkScaffolds { channels } => work(channels),
         ArrayNormalizationStep::CreateRecordBatchWrapper => {
             arc::<arrow_array::RecordBatch, E>(request)
