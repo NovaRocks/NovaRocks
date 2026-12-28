@@ -47,6 +47,7 @@ mod aggregate_count_distinct_kernel;
 mod aggregate_count_distinct_owner;
 mod aggregate_count_owner;
 mod aggregate_count_window;
+mod aggregate_distinct_key;
 pub mod aggregate_distinct_numeric;
 mod aggregate_distinct_numeric_kernel;
 mod aggregate_distinct_numeric_owner;
@@ -72,6 +73,7 @@ pub(crate) mod aggregate_statistics;
 mod aggregate_sum;
 mod aggregate_sum_owner;
 mod aggregate_window_adapter;
+mod aggregate_window_distinct;
 pub(crate) mod approx_distinct_kernel;
 
 mod approx_histogram_kernel;

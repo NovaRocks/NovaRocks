@@ -1480,6 +1480,54 @@ fn typeof_keeps_original_window_resolution() {
 }
 
 #[test]
+fn distinct_count_resolves_the_public_signature_before_order_and_checks_pruned_columns() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Window, Aggregate, Value, Numeric, Conversion];
+    use AnalyzeErrorKind::*;
+    for (expr, kind) in [
+        (
+            "count(DISTINCT v, off ORDER BY missing) OVER ()",
+            UnknownFunction,
+        ),
+        ("count_if(DISTINCT v) OVER ()", UnknownFunction),
+        ("count(DISTINCT v ORDER BY missing) OVER ()", UnknownColumn),
+        ("count(DISTINCT v ORDER BY j) OVER ()", TypeMismatch),
+        (
+            "count(DISTINCT v ORDER BY off) OVER () GROUP BY v",
+            ExpressionNotAggregate,
+        ),
+        ("count(DISTINCT v ORDER BY off)", ExpressionNotInDistinct),
+        (
+            "count(DISTINCT v) IGNORE NULLS OVER ()",
+            NullTreatmentNotAllowed,
+        ),
+        (
+            "count(DISTINCT v) FILTER (WHERE true) OVER ()",
+            UnsupportedExpression,
+        ),
+        ("count(DISTINCT row_number() OVER ()) OVER ()", NestedWindow),
+    ] {
+        let (expr, group) = expr
+            .split_once(" GROUP BY ")
+            .map_or((expr, String::new()), |(call, keys)| {
+                (call, format!(" GROUP BY {keys}"))
+            });
+        let sql = format!("SELECT {expr} FROM source{group}");
+        let error = analyze(&sql, &source, functions).unwrap_err();
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+    }
+    for sql in [
+        "SELECT count(DISTINCT v ORDER BY max(off)) OVER () FROM source GROUP BY v",
+        "SELECT count(DISTINCT v ORDER BY v) FROM source",
+        "SELECT count(DISTINCT v ORDER BY off) OVER () FROM source",
+    ] {
+        analyze(sql, &source, functions).unwrap();
+    }
+}
+
+#[test]
 fn bitwise_window_modifiers_are_validated_before_pruning() {
     let source = SourceCatalog {
         offset_nullable: false,

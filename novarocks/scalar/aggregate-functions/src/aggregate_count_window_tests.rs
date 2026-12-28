@@ -675,7 +675,7 @@ fn compile_callbacks_keep_original_three_causes_before_success_or_semantic_refus
                 opts,
                 &CompileControl::default()
             )
-            .is_err()
+            .is_ok()
     );
 }
 
@@ -1182,8 +1182,8 @@ fn count_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
     let run = |control: &dyn PureCompileControl| {
         let mut options = fixture.preparation(false);
         if let PureCallPreparation::AggregateWindow { options, .. } = &mut options {
-            // The installed COUNT owner requires a separate DISTINCT implementation.
-            options.aggregate.distinct = true;
+            // A window cannot consume an intermediate aggregate state.
+            options.aggregate.phase = AggregateKernelPhase::Intermediate;
         }
         fixture.catalog.prepare_fresh_selected(
             fixture.input(),

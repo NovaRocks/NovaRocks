@@ -225,6 +225,42 @@ fn by_window_actual_compiler_required_nonnull_int_expression_key() {
 }
 
 #[test]
+fn count_windows_keep_distinct_separate_from_input_order() {
+    use novarocks_local_program::{ProgramNodeKind, WindowFunctionKind};
+
+    let source = novarocks_sql_testkit::sql_source_with_folding_in(
+        crate::fixtures::product_functions(),
+        "SELECT count(k) OVER w, count(DISTINCT k ORDER BY k + 1) OVER w,
+                count_if(DISTINCT k > 0) OVER w
+         FROM fixture.source WINDOW w AS (ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        DataType::Int64,
+    );
+    let catalog = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let programs = crate::programs::programs_with_checked_catalogue(&source, &catalog);
+    let mut distinct = Vec::new();
+    for program in programs.values() {
+        for node in program.graph().nodes() {
+            if let ProgramNodeKind::Analytic { functions, .. } = node.kind() {
+                for function in functions {
+                    let WindowFunctionKind::Prepared {
+                        aggregate_order: Some(order),
+                    } = &function.kind
+                    else {
+                        panic!("expected a prepared aggregate window");
+                    };
+                    assert!(function.function_order_by.is_empty());
+                    assert_eq!(function.return_type, DataType::Int64);
+                    assert_eq!(function.args.len(), 1);
+                    distinct.push(order.is_distinct);
+                }
+            }
+        }
+    }
+    distinct.sort_unstable();
+    assert_eq!(distinct, [false, true, true]);
+}
+
+#[test]
 fn row_extrema_admit_the_window_carrier_only_with_over() {
     use novarocks_local_program::ProgramNodeKind;
     use novarocks_sql::analyze_error::AnalyzeErrorKind;

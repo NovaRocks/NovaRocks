@@ -1091,7 +1091,11 @@ impl AggregateSemantics {
     pub fn ignores_input_order(self) -> bool {
         matches!(
             self,
-            Self::BitwiseAnd
+            Self::Count
+                | Self::CountIf
+                | Self::DistinctCount
+                | Self::VariantDistinctCount
+                | Self::BitwiseAnd
                 | Self::BitwiseOr
                 | Self::BitwiseXor
                 | Self::Checksum
