@@ -205,6 +205,9 @@ pub(super) trait Fold: Copy + Send + Sync + 'static {
         arity == self.arity()
     }
     fn supports_distinct(self) -> bool;
+    fn supports_window_distinct(self) -> bool {
+        self.supports_distinct()
+    }
     fn supports_order(self) -> bool {
         false
     }
@@ -229,6 +232,9 @@ impl Fold for BasicOperation {
     fn supports_distinct(self) -> bool {
         false
     }
+    fn supports_window_distinct(self) -> bool {
+        self == Self::CountIf
+    }
     fn prepare(
         self,
         contract: Arc<AggregateCallContract>,
@@ -247,6 +253,14 @@ impl Fold for BasicOperation {
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
+        if aggregate.operation == BasicOperation::CountIf && aggregate.contract.distinct() {
+            return super::aggregate_count_window::distinct::prepare(
+                &aggregate.contract,
+                contract,
+                true,
+                control,
+            );
+        }
         super::aggregate_window_adapter::prepare(aggregate, contract, control)
     }
 }
@@ -333,6 +347,29 @@ impl<O: Fold> BasicOwner<O> {
 }
 
 impl<O: Fold> PureAggregateWindowImplementation for BasicOwner<O> {
+    fn prepare_aggregate_for_window(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<O::Kernel>, KernelFailure> {
+        self.prepare_core(input, contract, control, true, || {
+            self.validate_selected(input.selected, input.request, control)
+        })
+    }
+    fn prepare_aggregate_for_window_checked(
+        &self,
+        input: CallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
+        self.prepare_core(input, contract, control, true, || {
+            checked.require_binding_author(self.resolver.as_ref(), input)
+        })
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
+    }
+
     fn prepare_aggregate_window(
         &self,
         aggregate: Arc<O::Kernel>,
@@ -414,7 +451,7 @@ impl<O: Fold> PureFunctionMetadataOwner for BasicOwner<O> {
     ) -> Result<(), FunctionBindingError> {
         if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle
             && ((ordered && !self.operation.supports_order())
-                || (distinct && !self.operation.supports_distinct()))
+                || (distinct && !self.operation.supports_window_distinct()))
         {
             return Err(FunctionBindingError::UnavailableImplementation(
                 selected.overload.clone(),
@@ -494,7 +531,7 @@ impl<O: Fold> PureAggregateImplementation for BasicOwner<O> {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<O::Kernel>, KernelFailure> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             self.validate_selected(input.selected, input.request, control)
         })
     }
@@ -505,7 +542,7 @@ impl<O: Fold> PureAggregateImplementation for BasicOwner<O> {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
@@ -552,6 +589,7 @@ impl<O: Fold> BasicOwner<O> {
         input: CallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
+        window: bool,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<O::Kernel>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
@@ -572,7 +610,12 @@ impl<O: Fold> BasicOwner<O> {
                     "basic aggregate preparation differs from its exact checked call",
                 ));
             }
-            let supported = (!contract.distinct() || self.operation.supports_distinct())
+            let distinct_supported = if window {
+                self.operation.supports_window_distinct()
+            } else {
+                self.operation.supports_distinct()
+            };
+            let supported = (!contract.distinct() || distinct_supported)
                 && (contract.order_keys().is_empty() || self.operation.supports_order())
                 && self
                     .operation

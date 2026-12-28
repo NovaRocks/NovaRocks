@@ -165,6 +165,7 @@ code-anchors:
 
 - [ADR-0422](ADR-0422-seal-unordered-gather-inputs-per-driver.md) — 普通无序 Gather 为何按 driver 封出非空输入，发送组何时可以结束（active，部分替代 ADR-0319）
 - [ADR-0420](ADR-0420-merge-stable-segments-and-gather-ordered-pages.md) — 本地排序怎样分段、增量保留排名候选并按已确认的行地址交付有序页（active，部分替代 ADR-0236 的排名实现）
+- [ADR-0428](ADR-0428-count-distinct-values-in-retained-window-frames.md) — 窗口去重计数如何按活跃键次数撤回、处理排除并释放历史（active）
 - [ADR-0427](ADR-0427-advance-windows-by-row-and-frame-readiness.md) — 按窗口组预投影，按行及帧就绪推进、按列释放和按页交付（active，部分替代 ADR-0274、窗口帧版 ADR-0401、排序版 ADR-0406 和数值直方图版 ADR-0417）
 - [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401，第 6 条的排除更新见 ADR-0427）
 - [ADR-0401](ADR-0401-evaluate-typed-window-frame-inputs-once.md) — 窗口如何共享逐行边界、同伴与排除后的保留位置（active，规则 4 的连续帧更新由 ADR-0406 扩展，第 4 条的排除更新见 ADR-0427）
@@ -492,6 +493,7 @@ code-anchors:
 - [ADR-0425](ADR-0425-request-planning-statistics-by-bound-input.md) — 怎样从可能的计划选择追溯表绑定，区分未请求的统计、缺失指标与可展示的估算（active）
 - [ADR-0420](ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md) — 行过滤和列掩码在哪一层求值，受影响的物化结果何时能复用（active，部分替代 ADR-0398 裁决 6）
 - [ADR-0407](ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md) — 刷新物化视图从谁的权限开始，经过嵌套视图时检查到哪一层（active，部分替代 ADR-0398）
+- [ADR-0428](ADR-0428-count-distinct-values-in-retained-window-frames.md) — 窗口去重计数如何按活跃键次数撤回、处理排除并释放历史（active）
 - [ADR-0427](ADR-0427-advance-windows-by-row-and-frame-readiness.md) — 按窗口组预投影，按行及帧就绪推进、按列释放和按页交付（active，部分替代 ADR-0274、窗口帧版 ADR-0401、排序版 ADR-0406 和数值直方图版 ADR-0417）
 - [ADR-0406](ADR-0406-share-typed-ordering-and-preserve-window-frames.md) — 排序、窗口和聚合怎样共用类型化顺序，交换后怎样补排，哪些移动帧可以撤回（active，部分替代 ADR-0364 和窗口帧版 ADR-0401，第 6 条的排除更新见 ADR-0427）
 - [ADR-0398](ADR-0398-compute-materialized-views-as-their-owners.md) — 物化视图如何授权创建、读取、转让、私有表和改写（active，部分替代 ADR-0362 和 ADR-0369，裁决 1 的刷新身份与裁决 2 由 ADR-0407 替代，裁决 6 的候选资格由 ADR-0420 替代）

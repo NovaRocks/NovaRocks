@@ -329,8 +329,9 @@ mod tests {
         }
 
         let samples: &[(&str, &[DataType], usize, bool, bool)] = &[
+            ("count", &[DataType::Int64], 1, true, true),
             ("count_if", &[DataType::Boolean], 1, false, true),
-            ("count_if", &[DataType::Boolean], 1, true, false),
+            ("count_if", &[DataType::Boolean], 1, true, true),
             ("bool_and", &[DataType::Boolean], 1, false, true),
             ("var_pop", &[DataType::Float64], 1, false, true),
             ("stddev_pop", &[DataType::Float64], 1, false, true),

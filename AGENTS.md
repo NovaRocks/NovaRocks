@@ -592,6 +592,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `novarocks/sql/planner/src/optimizer/window_inputs.rs` 为存活组投影实参和帧端点。
   `novarocks/execution/kernel/src/exec/operators/compiled_window/lane.rs` 按行和物理调用推进，
   同目录 `history.rs` 保管分段历史，`../compiled_window_batch.rs` 在展开前选段。见 [ADR-0427](docs/adr/ADR-0427-advance-windows-by-row-and-frame-readiness.md)。
+  窗口 COUNT 与 COUNT_IF 的 DISTINCT 由 `novarocks/scalar/aggregate-functions/src/aggregate_count_window/distinct.rs`
+  按当前帧维护。共享键写入和可删除次数表分别在 `aggregate_distinct_key.rs` 与 `aggregate_window_distinct.rs`。
+  见 [ADR-0428](docs/adr/ADR-0428-count-distinct-values-in-retained-window-frames.md)。
   `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
   见 [ADR-0406](docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)。
 

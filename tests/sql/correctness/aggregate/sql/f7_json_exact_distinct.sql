@@ -50,9 +50,9 @@ SELECT array_agg(DISTINCT json_parse(doc)) FILTER (WHERE participate)
 FROM (VALUES ('1', true), ('invalid JSON', false)) t(doc, participate);
 
 -- query 5
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT count(DISTINCT j) OVER (ORDER BY seq)
-FROM (VALUES (1, JSON '1'), (2, JSON '1.00')) t(seq, j);
+SELECT count(DISTINCT j) OVER (ORDER BY seq) AS n
+FROM (VALUES (1, JSON '1'), (2, JSON '1.00')) t(seq, j)
+ORDER BY seq;
 
 -- query 6
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
