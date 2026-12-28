@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg-backed MV repartition supports projection/filter,
 -- aggregate, and join full rebuild shapes while preserving post-repartition refresh.

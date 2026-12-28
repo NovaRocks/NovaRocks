@@ -21,9 +21,6 @@ selection_groups = ["targeted", "cross-process-core"]
 explicit_only = false
 catalogs = ["ice_rest"]
 
-[case_conditions.agg_test_agg_with_limit_seq]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
 [fixture_case_local_views]
 group_concat_persisted_semantics = [
     { schema = "${case_db}", view = "v_persisted_mode" },

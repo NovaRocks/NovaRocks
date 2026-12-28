@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Iceberg-backed join aggregate IMV supports two-sided base retract changes.
 -- Method: Create fact/dim v3 row-lineage tables, refresh join aggregate MV, mutate both bases, and compare MV with base query.

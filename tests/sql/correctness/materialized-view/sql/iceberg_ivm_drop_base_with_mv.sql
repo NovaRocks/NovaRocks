@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- DDL uses the current catalog. Each MV continues to use its saved definition
 -- and publication when the affected relation is read, rewritten, or refreshed.

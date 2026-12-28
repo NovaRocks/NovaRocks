@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Objective:
 -- 1. AVG over Int and Decimal inputs (output type follows analyzer).

@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Trino 484's JDBC table and column projections over one Iceberg v3
 -- relation and one view. The visible ordinal is assigned before column filters.

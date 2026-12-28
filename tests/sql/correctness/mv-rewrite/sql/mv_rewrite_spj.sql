@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Objective: rewrite against a non-aggregated (SPJ) MV.
 -- 1. SPJ query, exact predicate match -> rewritten to scan the MV.

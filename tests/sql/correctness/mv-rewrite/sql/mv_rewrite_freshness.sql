@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Objective: strict-freshness lifecycle of the rewrite.
 -- 1. Fresh after REFRESH -> rewrite hits.

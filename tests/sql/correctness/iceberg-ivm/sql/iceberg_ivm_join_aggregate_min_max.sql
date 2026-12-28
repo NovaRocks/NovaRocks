@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: Two-base inner-join aggregate IMV with MIN/MAX detail state.
 -- Verifies the Phase 4 join-aggregate path correctly maintains MIN/MAX on

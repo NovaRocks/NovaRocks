@@ -24,7 +24,6 @@ rest_isolation = "mv"
 env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_backed_mv_basic_lifecycle]
 catalogs = ["ice_rest"]
@@ -34,17 +33,14 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 [case_conditions.iceberg_backed_mv_pk_invalid]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_drop_base_with_mv]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_full_join_shapes]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_mv_dependency_graph]
 catalogs = ["ice_rest"]
@@ -54,25 +50,20 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 [case_conditions.mv_source_format_admission]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_ivm_source_v2_admission]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_full_union_shapes]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_rest_mv_ddl_errors]
 catalogs = ["ice_rest", "ice_rest_mv", "ice_rest_stock"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_rest_mv_storage_capability_required]
 catalogs = ["ice_rest", "ice_rest_stock"]
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.lake_native_mv_smoke]
 catalogs = ["ice_rest"]
@@ -88,7 +79,6 @@ rest_isolation = "mv"
 env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_inventory_cross_namespace]
 catalogs = ["ice_rest"]
@@ -104,7 +94,6 @@ rest_isolation = "mv"
 env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_public_view_lifecycle]
 catalogs = ["ice_rest"]
@@ -128,7 +117,6 @@ rest_isolation = "mv"
 env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_view_non_current_read_rejected]
 catalogs = ["ice_rest"]
@@ -144,7 +132,6 @@ rest_isolation = "mv"
 env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trino_mv_aggregate_admission]
 catalogs = ["ice_rest"]

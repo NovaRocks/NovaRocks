@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: aggregate over a direct CROSS JOIN refreshes incrementally.
 -- Method: regions CROSS JOIN amounts, GROUP BY region. Initial REFRESH,

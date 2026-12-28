@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Objective (migrated from materialized-view/test_single_table_mv_rewrite):
 -- Single-table aggregate rewrite across several rollup-shaped MVs:

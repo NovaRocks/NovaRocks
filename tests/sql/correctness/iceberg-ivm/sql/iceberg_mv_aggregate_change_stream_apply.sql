@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: aggregate IMV change streams are consumed by the existing Iceberg MV merge sink.
 -- Method: Refresh aggregate, join-aggregate, and branch-union aggregate MVs through incremental changes,

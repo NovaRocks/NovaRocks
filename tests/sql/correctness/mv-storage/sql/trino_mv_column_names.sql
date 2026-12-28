@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=false
 -- Test Objective: Reject anonymous and duplicate MV output declarations before publication using the current MV syntax.
 
