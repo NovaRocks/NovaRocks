@@ -64,11 +64,6 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) storage_target: MvTargetBinding,
     pub(crate) full_overwrite: bool,
     pub(crate) refresh_start_ms: u64,
-    pub(crate) view_sources: Vec<(
-        novarocks_connector_api::connector::ConnectorMvSourceName,
-        i32,
-    )>,
-
     pub(crate) can_incrementally_refresh: bool,
 
     /// The documents derived from this request's named Current. Private
@@ -475,12 +470,10 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         .view
         .as_ref()
         .ok_or_else(|| RefreshError::user("Refresh binding has no view definition evidence"))?;
-    let nested = bindings.mv.mv_nested_view_reads();
     let mut observed = observe_mv_view_binding(
         source.storage_observation(),
         &sql,
         &bindings,
-        true,
         context.clone(),
         MvViewBindingInput {
             catalog: public.identity.catalog_name.as_str(),
@@ -488,7 +481,6 @@ pub(crate) async fn prepare_refresh_binding_candidate(
                 view_uuid: Some(public.version.uuid),
                 reset_operation_id: prior_view.reset_operation_id,
             },
-            nested: &nested,
         },
     )
     .map_err(|error| definition_error(error.into()))?;
@@ -866,7 +858,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             ),
             canonical_query: Arc::clone(&candidate.query),
             refresh_start_ms: candidate.refresh_start_ms,
-            view_sources: candidate.observed.view_sources.clone(),
             target_binding: target_binding_key,
             storage_target: target_binding.clone(),
             full_overwrite: true,
@@ -896,7 +887,6 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         plan,
         canonical_query: Arc::clone(&canonical_select_query),
         refresh_start_ms: candidate.refresh_start_ms,
-        view_sources: candidate.observed.view_sources.clone(),
         target_binding: target_binding_key.clone(),
         storage_target: target_binding.clone(),
         full_overwrite,

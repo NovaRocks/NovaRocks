@@ -225,7 +225,6 @@ async fn prepare_create_inner(
             )
             .await?,
     );
-    let nested = captured.bindings.mv.mv_nested_view_reads();
     use crate::domain::persistence::source_bindings::{
         MvViewBindingInput, MvViewBindingTarget, observe_mv_view_binding,
     };
@@ -233,7 +232,6 @@ async fn prepare_create_inner(
         input.ports.storage_observation(),
         &persistence,
         &captured.bindings,
-        false,
         input.context.clone(),
         MvViewBindingInput {
             catalog: lease.binding().descriptor().catalog_name.as_str(),
@@ -243,7 +241,6 @@ async fn prepare_create_inner(
                     .map(|replacement| replacement.public.version.uuid),
                 reset_operation_id: replacement.as_ref().map(|_| input.operation.to_bytes()),
             },
-            nested: &nested,
         },
     )?;
     analysis.resolved_refs = observed
@@ -256,24 +253,7 @@ async fn prepare_create_inner(
             table: item.relation_at_binding.clone(),
         })
         .collect();
-    let mut shape = prepare_mv_create_shape(target, analysis)?;
-    use crate::{
-        dependency::{MvDependencyObjectType, MvDependencyStorageEngine},
-        persistence::codec::BindingDependency,
-    };
-    for (dependency, occurrence) in shape
-        .resolved_dependencies
-        .dependencies
-        .iter_mut()
-        .zip(&observed.document.occurrences)
-    {
-        if observed.document.dependencies.iter().any(|fact| {
-            matches!(fact, BindingDependency::NestedMv { object_id, .. } if object_id == &occurrence.object_id)
-        }) {
-            dependency.upstream.object_type = MvDependencyObjectType::MaterializedView;
-            dependency.upstream.storage_engine = MvDependencyStorageEngine::Iceberg;
-        }
-    }
+    let shape = prepare_mv_create_shape(target, analysis)?;
     let property = prepare_mv_create_properties(&shape, &control)?;
     let storage = finish_mv_create_preparation(
         shape,

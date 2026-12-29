@@ -676,7 +676,7 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
         ),
         (
             "refresh-state".into(),
-            r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
+            r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
         ),
     ]);
     let definition = document("definition", 1, vec![]);

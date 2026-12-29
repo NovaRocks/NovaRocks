@@ -652,6 +652,10 @@ fn project_current_view(
         .clone()
         .map_err(CatalogResolutionError::from_connector)?;
     let mut projected = project_view(value, planning_pin, expected)?;
+    Arc::make_mut(&mut projected.definition).materialized = matches!(
+        &current.kind,
+        novarocks_connector_types::ConnectorObjectKind::MaterializedView { .. }
+    );
     projected.current = Some(Arc::new(current));
     Ok(projected)
 }
@@ -726,6 +730,7 @@ pub fn project_view(
         .clone()
         .unwrap_or_else(|| expected.catalog_name.as_str().into());
     let definition = Arc::new(SqlViewDefinition {
+        materialized: false,
         execution_mode: value.execution_mode,
         identity: novarocks_catalog_types::naming::TableIdentity::new(
             expected.catalog_name.as_str(),

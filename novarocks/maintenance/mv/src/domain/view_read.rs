@@ -12,9 +12,8 @@ use crate::freshness::{
     MvReadFreshness, MvRefreshPolicy, MvStaleReason,
 };
 use crate::persistence::{
-    codec::{BindingDependency, ReadSelection},
     documents::MvDocumentError,
-    exact_revision::{restore_exact_query_revision, restore_persisted_object},
+    exact_revision::restore_exact_query_revision,
     identity::DocumentRevision,
     keyed_documents::{
         MvKeyedObservedCurrentDocuments, MvPublicViewObservation,
@@ -23,8 +22,8 @@ use crate::persistence::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorMvSourceState, ConnectorMvSourceWindow,
-    ConnectorRequestContext, ConnectorTableMetadata, KeyedDocumentView, MvStorageObservationPort,
+    ConnectorControlPlanningPin, ConnectorMvSourceWindow, ConnectorRequestContext,
+    ConnectorTableMetadata, KeyedDocumentView, MvStorageObservationPort,
 };
 use novarocks_connector_types::MvStorageColumnRequest;
 use novarocks_connector_types::{
@@ -447,113 +446,6 @@ impl MvStorageReadCandidate {
         }
     }
 
-    /// Resolve the recorded child edge for each public relation in this B.
-    /// Different parent publications retain independent child read points.
-    pub fn historical_children(
-        current: &MvKeyedObservedCurrentDocuments,
-    ) -> Result<
-        std::collections::HashMap<novarocks_catalog_types::naming::TableIdentity, MvHistoricalRead>,
-        SqlCompileError,
-    > {
-        let Some(publication) = current.servable_publication() else {
-            return Ok(std::collections::HashMap::new());
-        };
-        let Some(state) = &publication.refresh_state else {
-            return Err(SqlCompileError::Compilation(
-                "MV publication has no refresh-state".into(),
-            ));
-        };
-        let binding = &current.versions.binding_document;
-        let mut children = std::collections::HashMap::new();
-        for dependency in &binding.dependencies {
-            let BindingDependency::NestedMvView {
-                object_id,
-                view_uuid,
-                version_id,
-                ..
-            } = dependency
-            else {
-                continue;
-            };
-            let source = state
-                .source_states
-                .iter()
-                .find_map(|item| match item {
-                    ConnectorMvSourceState::View {
-                        source,
-                        version_id: observed,
-                    } if source.uuid.as_bytes() == view_uuid && observed == version_id => {
-                        Some(source)
-                    }
-                    _ => None,
-                })
-                .ok_or_else(|| {
-                    SqlCompileError::Compilation(
-                        "Nested MV publication has no exact public view source".into(),
-                    )
-                })?;
-            let [namespace] = source.namespace.as_slice() else {
-                return Err(SqlCompileError::Compilation(
-                    "Nested MV publication has no supported public namespace".into(),
-                ));
-            };
-            let identity = novarocks_catalog_types::naming::TableIdentity::new(
-                &source.catalog,
-                namespace,
-                &source.name,
-            );
-            let mut scan_snapshot = None;
-            for (occurrence, input) in binding.occurrences.iter().zip(&publication.inputs) {
-                if occurrence.object_id != *object_id
-                    || occurrence.selection != ReadSelection::Current
-                {
-                    continue;
-                }
-                let revision =
-                    restore_exact_query_revision(&input.object_id, &input.native_data_version)
-                        .map_err(connector_error)?;
-                let Some(ConnectorCanonicalReadPoint::Snapshot(Some(snapshot))) =
-                    revision.canonical_read_point()
-                else {
-                    return Err(SqlCompileError::Compilation(
-                        "Nested MV source has no exact recorded snapshot".into(),
-                    ));
-                };
-                if scan_snapshot
-                    .replace(snapshot)
-                    .is_some_and(|previous| previous != snapshot)
-                {
-                    return Err(SqlCompileError::Compilation(
-                        "Nested MV publication has conflicting snapshots for one read choice"
-                            .into(),
-                    ));
-                }
-            }
-            let scan_snapshot = scan_snapshot.ok_or_else(|| {
-                SqlCompileError::Compilation(
-                    "Nested MV source has no bound storage occurrence".into(),
-                )
-            })?;
-            let edge = MvHistoricalRead {
-                identity: identity.clone(),
-                view_uuid: *view_uuid,
-                view_version_id: *version_id,
-                storage_object: restore_persisted_object(object_id).map_err(connector_error)?,
-                scan_snapshot,
-            };
-            if children
-                .insert(identity, edge.clone())
-                .is_some_and(|old| old != edge)
-            {
-                return Err(SqlCompileError::Compilation(
-                    "Nested MV publication has conflicting histories for one public relation"
-                        .into(),
-                ));
-            }
-        }
-        Ok(children)
-    }
-
     pub fn planning_pin(&self) -> &ConnectorControlPlanningPin {
         &self.view.planning_pin
     }
@@ -586,7 +478,6 @@ impl MvStorageReadCandidate {
             storage,
             sql,
             bindings,
-            true,
             context.clone(),
             MvViewBindingInput {
                 catalog: public.identity.catalog_name.as_str(),
@@ -594,7 +485,6 @@ impl MvStorageReadCandidate {
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,
                 },
-                nested: &nested,
             },
         )
         .map_err(observation_error)?;

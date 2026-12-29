@@ -30,7 +30,6 @@ use crate::domain::refresh::strategy::{
 };
 use crate::domain::refresh::target_binding::MvTargetBinding;
 use crate::domain::rewrite::context::IcebergMvRewriteContext;
-use crate::persistence::codec::BindingDependency;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     ConnectorChangeWindowPartitionImpact, ConnectorRequestContext,
@@ -414,7 +413,7 @@ async fn prepare_refresh_inner(
         && let PreparedMvRefreshWork::DataProducing { admitted, .. }
         | PreparedMvRefreshWork::MetadataOnly { admitted, .. } = &mut work
     {
-        admitted.bind_refresh_record_inputs(refresh.refresh_start_ms, refresh.view_sources)?;
+        admitted.bind_refresh_record_inputs(refresh.refresh_start_ms)?;
     }
     Ok(MvRefreshPrepared {
         prepared: PreparedMvRefresh {
@@ -577,12 +576,6 @@ pub(crate) async fn capture_visible_refresh_analysis(
         purpose,
     )
     .await?;
-    if let Some(saved) = saved_binding {
-        crate::domain::persistence::source_bindings::validate_saved_nested_sources(
-            saved,
-            &captured_catalog.bindings,
-        )?;
-    }
     let mut analysis = crate::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
         captured_catalog
@@ -1255,12 +1248,7 @@ async fn prepare_coordinator_first_refresh_write(
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
     // Saved SQL names the public view. The original capture carries the physical scan.
-    let sql_pin = if effective_binding.dependencies.iter().any(|dependency| {
-        matches!(
-            dependency,
-            BindingDependency::View { .. } | BindingDependency::NestedMvView { .. }
-        )
-    }) {
+    let sql_pin = if !effective_binding.dependencies.is_empty() {
         sql_pin.with_captured_sources()
     } else {
         sql_pin
@@ -1679,10 +1667,7 @@ async fn prepare_aggregate_result_admission(
     admitted.bind_aggregate_snapshot(AggregatePublicationSnapshot {
         snapshot_id: state_snapshot,
     })?;
-    admitted.bind_refresh_record_inputs(
-        private.candidate.refresh_start_ms,
-        private.candidate.observed.view_sources.clone(),
-    )?;
+    admitted.bind_refresh_record_inputs(private.candidate.refresh_start_ms)?;
     Ok((intent, admitted))
 }
 

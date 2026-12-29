@@ -277,7 +277,7 @@ async fn exercise_record_carry(managed: bool) {
     .collect::<HashMap<_, _>>();
     expected_records.insert(
         crate::document_storage::refresh_state::SUMMARY_KEY.into(),
-        r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[]}"#.into(),
+        r#"{"view-uuid":"05050505-0505-0505-0505-050505050505","view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[]}"#.into(),
     );
     let current_binding = if managed {
         let current = version(

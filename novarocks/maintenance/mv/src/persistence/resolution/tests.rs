@@ -34,6 +34,7 @@ fn snapshot(
 fn foreign_standard_reader_stops_at_the_real_carrier_and_native_reader_requires_p() {
     let mut seen = Vec::new();
     let state = ConnectorMvRefreshState {
+        view_uuid: uuid::Uuid::from_bytes([5; 16]),
         view_version_id: 3,
         refresh_start_timestamp_ms: 12,
         source_states: Vec::new(),

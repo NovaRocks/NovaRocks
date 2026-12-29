@@ -236,10 +236,14 @@ impl SourceFixture {
             if name == "replaced" || (!include_matches && name != "stale") {
                 version.uuid[0] ^= 1;
             }
-            binding.dependencies.push(BindingDependency::NestedMvView {
-                object_id: object_id.clone(),
-                view_uuid: version.uuid,
-                version_id: version.version_id,
+            binding.dependencies.push(BindingDependency {
+                catalog: "ice".into(),
+                namespace: vec!["sales".into()],
+                name: current.public_view.identity.view.to_string(),
+                iceberg_version: Some((version.uuid, version.version_id)),
+                depth: 1,
+                materialized: true,
+                exact_declaration: Bytes::from_static(b"view"),
                 dialect: QueryDialect::Trino,
                 canonical: Bytes::copy_from_slice(name.as_bytes()),
             });
@@ -510,7 +514,6 @@ impl SourceFixture {
             self.as_ref(),
             &sql,
             &bindings,
-            true,
             context.clone(),
             MvViewBindingInput {
                 catalog: public.identity.catalog_name.as_str(),
@@ -518,7 +521,6 @@ impl SourceFixture {
                     view_uuid: Some(public.version.uuid),
                     reset_operation_id: None,
                 },
-                nested: &bindings.mv.mv_nested_view_reads(),
             },
         )
         .unwrap();
@@ -2246,7 +2248,6 @@ async fn named_grace_skips_definition_and_quoted_catalog_on_initial_and_cached_r
                             .catalog
                             .has_catalog_qualification(&CatalogName::parse("absent").unwrap())
                     );
-                    let nested = bindings.mv.mv_nested_view_reads();
                     assert_eq!(nested.len(), 1);
                     assert_eq!(nested.values().next().unwrap().sources_exact, None);
                 }
@@ -2307,7 +2308,6 @@ async fn historical_edge_proves_sources_after_an_unchecked_named_read() {
                         .await
                         .unwrap()
                 );
-                let nested = bindings.mv.mv_nested_view_reads();
                 assert_eq!(nested.len(), 1);
                 assert_eq!(nested.values().next().unwrap().sources_exact, Some(true));
             },

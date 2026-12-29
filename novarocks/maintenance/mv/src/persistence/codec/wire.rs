@@ -75,8 +75,9 @@ pub(super) enum Schema {
     BoundSourceNode,
     BoundOutput,
     BindingDependency,
-    ViewDependency,
-    NestedMvDependency,
+    ReadSelection,
+    PublicationFacts,
+    PublicationEndpoint,
     BindingDigests,
     StorageMappingDocument,
     StorageColumnMapping,
@@ -291,8 +292,12 @@ const POLICY_SOURCE: &[Field] = &[
     bytes(4),
     message(5, Schema::PolicyTable),
     scalar(6),
+    message(7, Schema::PublicationEndpoint),
 ];
-const POLICY_TABLE: &[Field] = &[scalar(1), bytes(2)];
+const POLICY_TABLE: &[Field] = &[
+    message(3, Schema::ReadSelection),
+    message(4, Schema::PublicationEndpoint),
+];
 const FIELD_USE: &[Field] = &[
     repeated_message(1, Schema::QueryPathStep),
     scalar(2),
@@ -366,7 +371,6 @@ const BINDING_OCCURRENCE: &[Field] = &[
     bytes(4),
     bytes(5),
     bytes(6),
-    scalar(7),
     message(8, Schema::DataVersionFormat),
     bytes(9),
     bytes(10),
@@ -376,6 +380,8 @@ const BINDING_OCCURRENCE: &[Field] = &[
     bytes(14),
     bytes(15),
     message(16, Schema::SourceEndpointVisibility),
+    message(17, Schema::ReadSelection),
+    packed_varints(18),
 ];
 const SOURCE_ENDPOINT_VISIBILITY: &[Field] = &[boolean(3)];
 const BOUND_SOURCE_PATH: &[Field] = &[
@@ -396,19 +402,23 @@ const BOUND_OUTPUT: &[Field] = &[
     ),
 ];
 const BINDING_DEPENDENCY: &[Field] = &[
-    message(1, Schema::ViewDependency),
-    message(2, Schema::NestedMvDependency),
-    bytes(3),
-];
-const VIEW_DEPENDENCY: &[Field] = &[
-    bytes(1),
-    scalar(2),
     bytes(3),
     bytes(4),
-    scalar(5),
-    scalar(6),
+    repeated_bytes(5),
+    bytes(6),
+    bytes(7),
+    scalar(8),
+    scalar(9),
+    boolean(10),
+    bytes(11),
+    scalar(12),
 ];
-const NESTED_MV_DEPENDENCY: &[Field] = &[bytes(1), bytes(2), scalar(3), scalar(4), bytes(5)];
+const READ_SELECTION: &[Field] = &[boolean(1), scalar(2), bytes(3), bytes(4), scalar(5)];
+const PUBLICATION_FACTS: &[Field] = &[
+    repeated_message(1, Schema::PublicationEndpoint),
+    message(2, Schema::PublicationPolicy),
+];
+const PUBLICATION_ENDPOINT: &[Field] = &[scalar(1), boolean(2)];
 const BINDING_DIGESTS: &[Field] = &[bytes(1), bytes(2), bytes(3)];
 const STORAGE_MAPPING: &[Field] = &[scalar(1), repeated_message(2, Schema::StorageColumnMapping)];
 const STORAGE_COLUMN: &[Field] = &[
@@ -476,8 +486,9 @@ impl Schema {
             Self::BoundSourceNode => BOUND_SOURCE_NODE,
             Self::BoundOutput => BOUND_OUTPUT,
             Self::BindingDependency => BINDING_DEPENDENCY,
-            Self::ViewDependency => VIEW_DEPENDENCY,
-            Self::NestedMvDependency => NESTED_MV_DEPENDENCY,
+            Self::ReadSelection => READ_SELECTION,
+            Self::PublicationFacts => PUBLICATION_FACTS,
+            Self::PublicationEndpoint => PUBLICATION_ENDPOINT,
             Self::BindingDigests => BINDING_DIGESTS,
             Self::StorageMappingDocument => STORAGE_MAPPING,
             Self::StorageColumnMapping => STORAGE_COLUMN,

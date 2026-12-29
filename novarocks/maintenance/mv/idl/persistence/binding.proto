@@ -47,13 +47,26 @@ enum UnknownSourceKind {
   UNKNOWN_SOURCE_KIND_UNVERSIONED = 5;
 }
 
+// Definition endpoints keep B order, including repeats and empty main.
+message PublicationFacts {
+  repeated PublicationEndpoint inputs = 1;
+  optional PublicationPolicy policy = 2;
+}
+
+message PublicationEndpoint {
+  oneof point {
+    sint64 snapshot_id = 1;
+    bool empty_main = 2;
+  }
+}
+
 // Ordered dependencies outside B's definition occurrences. The final required
 // field also distinguishes a complete observation from a truncated prefix.
 message PublicationPolicy {
   repeated PolicySource sources = 1;
   reserved 2;
-  // Bits 0..6: non-deterministic, unversioned, cross-catalog, named
-  // reference, Iceberg metadata, system, table_changes. Zero means none.
+  // Bits 0..6: non-deterministic, unversioned, cross-catalog, reserved,
+  // Iceberg metadata, system, table_changes. Zero means none.
   optional uint32 unknown_kinds = 3;
 }
 
@@ -65,12 +78,14 @@ message PolicySource {
   oneof endpoint {
     PolicyTable table = 5;
     sint32 view_version_id = 6;
+    PublicationEndpoint storage = 7;
   }
 }
 
 message PolicyTable {
-  optional sint64 snapshot_id = 1;
-  optional string reference = 2;
+  reserved 1, 2;
+  optional ReadSelection selection = 3;
+  optional PublicationEndpoint endpoint = 4;
 }
 
 message FieldUse {
@@ -233,7 +248,7 @@ message BindingOccurrence {
   optional string relation_at_binding = 4;
   optional string qualifier_at_binding = 5;
   optional bytes object_id = 6;
-  optional ReadSelection selection = 7;
+  reserved 7;
   optional DataVersionFormat data_version = 8;
   optional bytes object_fact = 9;
   optional bytes path_fact = 10;
@@ -243,6 +258,8 @@ message BindingOccurrence {
   optional bytes occurrence_fact = 14;
   optional bytes complete_name_mapping = 15;
   optional SourceEndpointVisibility endpoint_visibility = 16;
+  optional ReadSelection selection = 17;
+  repeated uint32 view_path = 18;
 }
 
 message SourceEndpointVisibility {
@@ -250,12 +267,14 @@ message SourceEndpointVisibility {
   optional bool unproven_at_publication_endpoint = 3;
 }
 
-enum ReadSelection {
-  READ_SELECTION_UNSPECIFIED = 0;
-  READ_SELECTION_CURRENT = 1;
-  READ_SELECTION_SNAPSHOT = 2;
-  READ_SELECTION_BRANCH = 3;
-  READ_SELECTION_TAG = 4;
+message ReadSelection {
+  oneof choice {
+    bool current = 1;
+    sint64 snapshot = 2;
+    string branch = 3;
+    string tag = 4;
+    sint64 timestamp_millis = 5;
+  }
 }
 
 message BoundSourcePath {
@@ -288,28 +307,17 @@ message BoundOutput {
 }
 
 message BindingDependency {
-  oneof kind {
-    ViewDependency view = 1;
-    NestedMvDependency nested_mv = 2;
-  }
+  reserved 1, 2;
   optional bytes canonical = 3;
-}
-
-message ViewDependency {
-  optional bytes identity = 1;
-  optional uint32 depth = 2;
-  optional bytes exact_declaration = 3;
-  optional bytes iceberg_uuid = 4;
-  optional sint32 iceberg_version_id = 5;
-  optional QueryDialect dialect = 6;
-}
-
-message NestedMvDependency {
-  optional bytes object_id = 1;
-  optional bytes definition_revision = 2;
-  optional QueryDialect dialect = 3;
-  optional sint32 iceberg_version_id = 4;
-  optional bytes iceberg_uuid = 5;
+  optional string catalog = 4;
+  repeated string namespace = 5;
+  optional string name = 6;
+  optional bytes iceberg_uuid = 7;
+  optional sint32 iceberg_version_id = 8;
+  optional uint32 depth = 9;
+  optional bool materialized = 10;
+  optional bytes exact_declaration = 11;
+  optional QueryDialect dialect = 12;
 }
 
 message BindingDigests {

@@ -666,21 +666,21 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
 
     assert_eq!(
         hex::encode(&old_records[0].payload),
-        "0811111111111111111111111111111111000000000000001900000000000000001800"
+        "0a11111111111111111111111111111111000000000000001900000000000000000a02100112021800"
     );
     let binding_bytes = encode_binding(&old_versions.binding_document)
         .unwrap()
         .into_bytes();
-    assert_eq!(&binding_bytes[..2], &[8, 7]);
+    assert_eq!(&binding_bytes[..2], &[8, 8]);
     assert_eq!(
         decode_binding(&binding_bytes).unwrap(),
         old_versions.binding_document
     );
     let mut unknown = binding_bytes;
-    unknown[1] = 8;
+    unknown[1] = 9;
     assert!(matches!(
         decode_binding(&unknown),
-        Err(PersistenceCodecError::UnknownFormatVersion { version: 8, .. })
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 9, .. })
     ));
 
     view.roots = mv_root(new_versions.binding.identity());
@@ -747,8 +747,8 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
     )
     .unwrap();
     let (records, state) = make_publication(&paused, None);
-    assert_eq!(records[0].payload.len(), 27);
-    assert_eq!(records[0].payload[0], 7);
+    assert_eq!(records[0].payload.len(), 33);
+    assert_eq!(records[0].payload[0], 9);
     assert!(
         decode_publication_payload_with_state(
             &records[0].payload,
@@ -821,7 +821,7 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
     let bytes =
         encode_publication_payload(&historic.publication, &historic.versions.binding_document)
             .unwrap();
-    assert_eq!(bytes.len(), 35);
+    assert_eq!(bytes.len(), 41);
     for end in 0..bytes.len() {
         assert!(
             decode_publication_payload_with_state(

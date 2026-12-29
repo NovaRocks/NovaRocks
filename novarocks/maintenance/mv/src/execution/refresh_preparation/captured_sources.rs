@@ -165,7 +165,7 @@ impl CapturedRefreshSource {
 pub(crate) struct RefreshPolicies {
     pub(crate) catalog: novarocks_sql::compiler::SqlCapturedCatalog,
     pub(crate) bindings: Option<Arc<crate::bindings::QueryTableBindingStore>>,
-    pub(crate) sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+    pub(crate) sources: Vec<crate::persistence::codec::keyed::PolicySource>,
     pub(crate) freshness: crate::persistence::codec::keyed::PolicyFreshness,
     pub(crate) simple_scan: bool,
     pub(crate) physical_columns: bool,

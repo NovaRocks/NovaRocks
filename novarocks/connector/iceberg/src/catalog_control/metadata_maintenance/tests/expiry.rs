@@ -2395,7 +2395,7 @@ fn historical_graph(
                 );
                 properties.insert(
                     crate::document_storage::refresh_state::SUMMARY_KEY.into(),
-                    r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#
+                    r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#
                         .into(),
                 );
             }

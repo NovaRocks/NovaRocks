@@ -776,6 +776,7 @@ impl KeyedMutationIntent {
                     || carry.publication.owner != super::MV_RESULT_DOCUMENT_OWNER
                     || carry.publication.name != "publication"
                     || carry.publication.binding.is_none()
+                    || *carry.refresh_state.view_uuid.as_bytes() != view.view_uuid
                     || carry.refresh_state.view_version_id != view.template_version_id
                     || view.committed_version_id == view.template_version_id
                 {

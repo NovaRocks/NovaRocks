@@ -745,7 +745,7 @@ fn partition_replace_intent(
         summary: std::collections::BTreeMap::from([
             (
                 "refresh-state".into(),
-                r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
+                r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
             ),
             (
                 "novarocks.doc.v2.record.novarocks.mv~publication".into(),
@@ -811,7 +811,7 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
     assert_eq!(summary.additional_properties["added-data-files"], "1");
     assert_eq!(
         summary.additional_properties["refresh-state"],
-        r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#,
+        r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#,
     );
     assert_eq!(
         summary.additional_properties["novarocks.doc.v2.record.novarocks.mv~publication"],

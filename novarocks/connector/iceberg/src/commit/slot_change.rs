@@ -496,7 +496,7 @@ mod tests {
             envelope::encode_version(&version).unwrap().into();
         json["properties"][keys::root_key("novarocks.mv")] =
             DocumentIdentity::from_bytes([9; 32]).to_hex().into();
-        let standard = r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#;
+        let standard = r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#;
         for snapshot in json["snapshots"].as_array_mut().unwrap() {
             if snapshot["snapshot-id"].as_i64() == first.current_snapshot_id() {
                 snapshot["summary"][&record_key] = frame.clone().into();

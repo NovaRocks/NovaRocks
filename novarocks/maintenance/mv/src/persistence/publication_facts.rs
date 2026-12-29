@@ -16,10 +16,8 @@
 // under the License.
 
 //! Freeze the exact occurrence watermark and the result carried by compact P.
-use crate::persistence::codec::keyed::PolicyFreshness;
-use crate::persistence::codec::{
-    BindingDependency, BindingDocument, PublicationInput, ReadSelection,
-};
+use crate::persistence::codec::keyed::{PolicyFreshness, PolicySource};
+use crate::persistence::codec::{BindingDocument, PublicationInput, ReadSelection};
 use crate::persistence::definition::MvSourceRevision;
 use crate::persistence::documents::MvDocumentError;
 use crate::persistence::exact_revision::{
@@ -32,7 +30,6 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorName, LakePublicationId,
 };
-use novarocks_scalar_types::CanonicalFactWriter;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -46,8 +43,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvPublicationInputs {
     inputs: Vec<PublicationInput>,
-    view_sources: Vec<(ConnectorMvSourceName, i32)>,
-    policy_sources: Vec<ConnectorMvSourceState>,
+    policy_sources: Vec<PolicySource>,
     policy_freshness: PolicyFreshness,
 }
 
@@ -106,7 +102,6 @@ impl MvPublicationInputs {
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
             inputs,
-            view_sources: Vec::new(),
             policy_sources: Vec::new(),
             policy_freshness: PolicyFreshness::COMPARABLE,
         })
@@ -116,21 +111,13 @@ impl MvPublicationInputs {
         &self.inputs
     }
 
-    pub fn set_view_sources(&mut self, view_sources: Vec<(ConnectorMvSourceName, i32)>) {
-        self.view_sources = view_sources;
-    }
-
     /// Private facts never change the standard source list or its order.
-    pub fn set_policy_sources(
-        &mut self,
-        sources: Vec<ConnectorMvSourceState>,
-        freshness: PolicyFreshness,
-    ) {
+    pub fn set_policy_sources(&mut self, sources: Vec<PolicySource>, freshness: PolicyFreshness) {
         self.policy_sources = sources;
         self.policy_freshness = freshness;
     }
 
-    pub fn policy_sources(&self) -> &[ConnectorMvSourceState] {
+    pub fn policy_sources(&self) -> &[PolicySource] {
         &self.policy_sources
     }
 
@@ -149,9 +136,45 @@ impl MvPublicationInputs {
                 "invalid MV refresh version or start timestamp",
             ));
         }
-        super::codec::keyed::validate_publication_inputs(&self.inputs, binding)?;
+        let (source_states, _) = Self::project(binding, &self.inputs)?;
+        Ok(ConnectorMvRefreshState {
+            view_uuid: target_uuid(binding)?,
+            view_version_id,
+            refresh_start_timestamp_ms,
+            source_states: source_states.into_iter().collect(),
+        })
+    }
+
+    pub(crate) fn check_projection(
+        binding: &BindingDocument,
+        inputs: &[PublicationInput],
+        state: &ConnectorMvRefreshState,
+    ) -> Result<Vec<Option<i64>>, MvDocumentError> {
+        if target_uuid(binding)? != state.view_uuid
+            || state.view_version_id <= 0
+            || state.refresh_start_timestamp_ms > i64::MAX as u64
+        {
+            return Err(source_error(
+                "MV refresh-state has an invalid target, version or time",
+            ));
+        }
+        let (expected, endpoints) = Self::project(binding, inputs)?;
+        if expected != state.source_states.iter().cloned().collect() {
+            return Err(source_error(
+                "MV refresh-state contradicts the private publication",
+            ));
+        }
+        Ok(endpoints)
+    }
+
+    fn project(
+        binding: &BindingDocument,
+        inputs: &[PublicationInput],
+    ) -> Result<(BTreeSet<ConnectorMvSourceState>, Vec<Option<i64>>), MvDocumentError> {
+        super::codec::keyed::validate_publication_inputs(inputs, binding)?;
         let mut sources = BTreeSet::new();
-        for (occurrence, input) in binding.occurrences.iter().zip(&self.inputs) {
+        let mut endpoints = Vec::with_capacity(inputs.len());
+        for (occurrence, input) in binding.occurrences.iter().zip(inputs) {
             let exact = restore_exact_query_revision(&input.object_id, &input.native_data_version)?;
             let Some(ConnectorCanonicalReadPoint::Snapshot(snapshot_id)) =
                 exact.canonical_read_point()
@@ -160,14 +183,18 @@ impl MvPublicationInputs {
                     "MV publication input is not an exact Iceberg snapshot",
                 ));
             };
-            let reference = match occurrence.selection {
+            if !occurrence.selection.accepts(snapshot_id) {
+                return Err(source_error(
+                    "MV endpoint contradicts its original selection",
+                ));
+            }
+            endpoints.push(snapshot_id);
+            let reference = match &occurrence.selection {
                 ReadSelection::Current => Some("main".to_owned()),
-                ReadSelection::Snapshot => None,
-                ReadSelection::Branch | ReadSelection::Tag => {
-                    return Err(source_error(
-                        "MV binding has no exact name for a source reference",
-                    ));
-                }
+                ReadSelection::Branch(name) => Some(name.clone()),
+                ReadSelection::Tag(_)
+                | ReadSelection::Snapshot(_)
+                | ReadSelection::TimestampMillis(_) => None,
             };
             sources.insert(ConnectorMvSourceState::Table {
                 source: ConnectorMvSourceName {
@@ -180,110 +207,37 @@ impl MvPublicationInputs {
                 reference,
             });
         }
-        sources.extend(self.view_sources.iter().map(|(source, version_id)| {
-            ConnectorMvSourceState::View {
-                source: source.clone(),
-                version_id: *version_id,
-            }
-        }));
-        let result = ConnectorMvRefreshState {
-            view_version_id,
-            refresh_start_timestamp_ms,
-            source_states: sources.into_iter().collect(),
-        };
-        if Self::from_refresh_state(binding, &result)?.inputs != self.inputs {
-            return Err(source_error(
-                "MV refresh-state does not describe the frozen inputs",
-            ));
+        for dependency in &binding.dependencies {
+            let (uuid, version_id) = dependency
+                .iceberg_version
+                .ok_or_else(|| source_error("MV dependency has no public version"))?;
+            sources.insert(ConnectorMvSourceState::View {
+                source: ConnectorMvSourceName {
+                    catalog: dependency.catalog.clone(),
+                    namespace: dependency.namespace.clone(),
+                    name: dependency.name.clone(),
+                    uuid: Uuid::from_bytes(uuid),
+                },
+                version_id,
+            });
         }
-        Ok(result)
+        Ok((sources, endpoints))
     }
 
-    /// Recover the exact occurrence watermark from its B and the standard record.
-    pub fn from_refresh_state(
+    pub(crate) fn restore(
         binding: &BindingDocument,
-        state: &ConnectorMvRefreshState,
-    ) -> Result<Self, MvDocumentError> {
-        if state.view_version_id <= 0 || state.refresh_start_timestamp_ms > i64::MAX as u64 {
+        endpoints: &[Option<i64>],
+    ) -> Result<Vec<PublicationInput>, MvDocumentError> {
+        if endpoints.len() != binding.occurrences.len() {
             return Err(source_error(
-                "invalid MV refresh version or start timestamp",
+                "MV publication endpoint count differs from binding",
             ));
         }
-        let mut table_states = BTreeMap::new();
-        let mut views_by_uuid = BTreeMap::<_, Vec<_>>::new();
-        let mut identities = BTreeSet::new();
-        let mut unique_sources = BTreeSet::new();
-        for (index, source) in state.source_states.iter().enumerate() {
-            if !unique_sources.insert(source) {
-                continue;
-            }
-            match source {
-                ConnectorMvSourceState::Table {
-                    source,
-                    snapshot_id,
-                    reference,
-                } => {
-                    if !identities.insert((
-                        source.catalog.as_str(),
-                        source.uuid,
-                        reference.as_deref(),
-                        if reference.is_none() {
-                            *snapshot_id
-                        } else {
-                            None
-                        },
-                    )) {
-                        return Err(source_error("duplicate table identity in MV refresh-state"));
-                    }
-                    table_states
-                        .entry((source.catalog.as_str(), source.uuid, reference.as_deref()))
-                        .or_insert_with(Vec::new)
-                        .push((index, *snapshot_id));
-                }
-                ConnectorMvSourceState::View { source, version_id } => {
-                    let entries = views_by_uuid.entry((source.uuid, *version_id)).or_default();
-                    if entries
-                        .iter()
-                        .any(|(_, name): &(usize, &ConnectorMvSourceName)| {
-                            name.catalog == source.catalog
-                        })
-                    {
-                        return Err(source_error("duplicate view identity in MV refresh-state"));
-                    }
-                    entries.push((index, source));
-                }
-                ConnectorMvSourceState::Unrecognized { source_type } => {
-                    return Err(source_error(format!(
-                        "unrecognized native MV refresh source type: {source_type}"
-                    )));
-                }
-            }
-        }
-        let mut matched = BTreeSet::new();
         let connector =
             ConnectorName::parse("iceberg").map_err(|error| source_error(error.to_string()))?;
         let mut inputs = Vec::with_capacity(binding.occurrences.len());
-        for occurrence in &binding.occurrences {
+        for (occurrence, &snapshot_id) in binding.occurrences.iter().zip(endpoints) {
             let object = restore_persisted_object(&occurrence.object_id)?;
-            let uuid = iceberg_source_uuid(object.as_bytes())?;
-            let reference = match occurrence.selection {
-                ReadSelection::Current => Some("main"),
-                ReadSelection::Snapshot => None,
-                ReadSelection::Branch | ReadSelection::Tag => {
-                    return Err(source_error(
-                        "MV binding has no exact name for a source reference",
-                    ));
-                }
-            };
-            let Some(&[(index, snapshot_id)]) = table_states
-                .get(&(occurrence.catalog_at_binding.as_str(), uuid, reference))
-                .map(Vec::as_slice)
-            else {
-                return Err(source_error(format!(
-                    "MV refresh-state has no unique source for binding occurrence {}",
-                    occurrence.occurrence_id,
-                )));
-            };
             let exact = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
                 connector.clone(),
                 &object,
@@ -300,56 +254,18 @@ impl MvPublicationInputs {
                 object_id,
                 native_data_version,
             });
-            matched.insert(index);
         }
-        let mut view_sources = BTreeSet::new();
-        for dependency in &binding.dependencies {
-            let (uuid, version, expected_object) = match dependency {
-                BindingDependency::View {
-                    iceberg_version: Some((uuid, version)),
-                    ..
-                } => (Uuid::from_bytes(*uuid), *version, None),
-                BindingDependency::NestedMvView {
-                    object_id,
-                    view_uuid,
-                    version_id,
-                    ..
-                } => (Uuid::from_bytes(*view_uuid), *version_id, Some(object_id)),
-                _ => {
-                    return Err(source_error(
-                        "native MV binding dependency lacks an Iceberg view version",
-                    ));
-                }
-            };
-            let mut candidates = views_by_uuid.get(&(uuid, version)).into_iter().flatten().filter(
-                |(_, source)| match expected_object {
-                    Some(object) => nested_mv_view_dependency_fact(&source.catalog, object.as_bytes(), uuid, version)
-                        .as_slice() == dependency.canonical_bytes(),
-                    None => matches!(dependency, BindingDependency::View { identity, .. }
-                        if ordinary_view_identity_fact(&source.catalog, uuid).as_slice() == identity.as_ref()),
-                },
-            );
-            let Some((index, source)) = candidates.next().filter(|_| candidates.next().is_none())
-            else {
-                return Err(source_error(format!(
-                    "MV refresh-state has no unique bound view {uuid} version {version}"
-                )));
-            };
-            matched.insert(*index);
-            view_sources.insert(((**source).clone(), version));
-        }
-        if matched.len() != unique_sources.len() {
-            return Err(source_error(
-                "MV refresh-state has sources outside its binding",
-            ));
-        }
-        Ok(Self {
-            inputs,
-            view_sources: view_sources.into_iter().collect(),
-            policy_sources: Vec::new(),
-            policy_freshness: PolicyFreshness::COMPARABLE,
-        })
+        Ok(inputs)
     }
+}
+
+fn target_uuid(binding: &BindingDocument) -> Result<Uuid, MvDocumentError> {
+    binding
+        .view
+        .as_ref()
+        .and_then(|view| view.view_uuid)
+        .map(Uuid::from_bytes)
+        .ok_or_else(|| source_error("MV publication binding lacks the public view UUID"))
 }
 
 pub fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
@@ -357,28 +273,6 @@ pub fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
         .ok()
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or_else(|| source_error("MV source object lacks its exact Iceberg UUID"))
-}
-
-fn ordinary_view_identity_fact(catalog: &str, uuid: Uuid) -> Vec<u8> {
-    let mut fact = CanonicalFactWriter::new("novarocks.mv.observed-view", 1);
-    fact.text(catalog);
-    fact.bytes(uuid.as_bytes());
-    fact.finish()
-}
-
-fn nested_mv_view_dependency_fact(
-    catalog: &str,
-    object: &[u8],
-    uuid: Uuid,
-    version: i32,
-) -> Vec<u8> {
-    let mut fact = CanonicalFactWriter::new("novarocks.mv.nested-mv-binding", 2);
-    fact.text(catalog);
-    fact.bytes(object);
-    fact.bytes(uuid.as_bytes());
-    fact.i32(version);
-    fact.text("trino");
-    fact.finish()
 }
 
 fn source_error(message: impl Into<String>) -> MvDocumentError {

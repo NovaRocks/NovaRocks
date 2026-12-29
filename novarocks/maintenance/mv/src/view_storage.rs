@@ -598,7 +598,6 @@ impl<'r> StorageReader<'r> {
         functions: &ViewReadFunctions,
         active: &mut HashSet<TableIdentity>,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
-        let children = MvStorageReadCandidate::historical_children(current)?;
         let context = self.relations.access.connector_context();
         let catalog = Some(definition.default_catalog.as_ref());
         let database = definition.default_database.as_ref();
@@ -620,14 +619,10 @@ impl<'r> StorageReader<'r> {
                 let complete = preparation.needs().iter().any(|request| {
                     request.version().is_some() && request.relation() == need.relation()
                 });
-                let Some(fact) = self
-                    .resolve_historical_dependency(materializer, need, complete, &children, active)
-                    .await?
-                else {
-                    return Ok(MvSourceAssessment::ineligible(
-                        MvIneligibleReason::HistoryBroken,
-                    ));
-                };
+                let fact = materializer
+                    .resolve_relation_fact_with_coverage(need, complete, false)
+                    .await?;
+                let fact = materializer.complete_view_fact(fact)?;
                 if matches!(
                     fact.outcome(),
                     CatalogRelationOutcome::Missing {
