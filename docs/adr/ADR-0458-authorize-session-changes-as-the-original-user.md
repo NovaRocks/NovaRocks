@@ -1,7 +1,7 @@
 ---
 id: ADR-0458
 title: "Authorize session changes as the original user"
-domain: [runtime-role, sql]
+domain: [runtime-role, distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
