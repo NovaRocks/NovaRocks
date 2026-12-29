@@ -47,6 +47,7 @@ pub struct RequestIdentity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthenticationError {
+    InvalidOrigin,
     Disabled,
     Unauthorized(Challenges),
     PermissionDenied,
@@ -67,7 +68,7 @@ pub trait Authenticator: Send + Sync {
     async fn authenticate(
         &self,
         headers: &HeaderMap,
-        secure: bool,
+        origin: &crate::PublicOrigin,
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, AuthenticationError>;
 }

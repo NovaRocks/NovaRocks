@@ -145,9 +145,7 @@ impl HttpAccess {
                         let Some(origin) = request.extensions().get::<PublicOrigin>() else {
                             return StatusCode::BAD_REQUEST.into_response();
                         };
-                        let result = auth
-                            .authenticate(request.headers(), origin.secure, purpose)
-                            .await;
+                        let result = auth.authenticate(request.headers(), origin, purpose).await;
                         request.headers_mut().remove(header::AUTHORIZATION);
                         match result {
                             Ok(identity) => {
@@ -166,6 +164,9 @@ impl HttpAccess {
                             ) => return StatusCode::FORBIDDEN.into_response(),
                             Err(AuthenticationError::Unauthorized(challenges)) => {
                                 return unauthorized(challenges);
+                            }
+                            Err(AuthenticationError::InvalidOrigin) => {
+                                return StatusCode::BAD_REQUEST.into_response();
                             }
                             Err(AuthenticationError::Unavailable) => {
                                 return StatusCode::SERVICE_UNAVAILABLE.into_response();

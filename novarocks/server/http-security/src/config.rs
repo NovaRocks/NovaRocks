@@ -123,6 +123,9 @@ pub enum JwtKeySource {
 /// A role-local, statically checked provider. Network discovery starts with the listener.
 #[derive(Clone)]
 pub struct OAuth2Settings {
+    pub state_key: Option<novarocks_secret::SecretValue>,
+    pub challenge_timeout: Duration,
+    pub domain_hint: Option<String>,
     pub issuer: String,
     pub client_id: String,
     pub client_secret: novarocks_secret::SecretValue,

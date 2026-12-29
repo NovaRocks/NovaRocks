@@ -521,9 +521,10 @@ impl Authenticator for RoleAuthentication {
     async fn authenticate(
         &self,
         headers: &HeaderMap,
-        secure: bool,
+        origin: &novarocks_http_access::PublicOrigin,
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, Error> {
+        let secure = origin.secure;
         let config = &self.config;
         if purpose != IdentityUse::Statement
             && (!secure || config.fixed_https)
