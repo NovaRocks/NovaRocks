@@ -186,6 +186,17 @@ impl Days {
         self.chunks[group].iter().sum()
     }
 
+    fn bound(&self, split: &IcebergSplit, relation: &IcebergReadRelation) -> BoundFile {
+        let h = &self.harness;
+        h._runtime.block_on(h.footers.bind_data(
+            &h.binding,
+            &h.context,
+            &h.file_name,
+            h.file_size,
+            relation.live_file(split),
+        )).unwrap()
+    }
+
     fn footer(&self) -> ParquetMetadataInspection {
         let harness = &self.harness;
         let access = harness.binding.resolve_access(&harness.file_name).unwrap();
@@ -265,14 +276,17 @@ impl Days {
             ._runtime
             .block_on(relation.prepare_deletes(split, &self.harness.context))
             .expect("verified keys");
+        let file = self.bound(split, &relation);
+        let h = &self.harness;
+        let footer = h._runtime.block_on(h.footers.bound_footer(file.clone(), &h.context, SCAN_POLICY)).unwrap();
         let planned = plan_iceberg_prepared_input(PreparedInputRequest {
             verified: &verified,
             relation: &relation,
             split,
             columns,
             delete_mode: &DeleteEvaluationMode::ExcludeDeleted,
-            footer: &self.footer(),
-            access_binding: &self.harness.binding,
+            footer: &footer,
+            file,
             context: self.harness.context.clone(),
             budget: crate::file_reader::default_reader_sizing(),
             reader_options: exact_reads(),
@@ -548,6 +562,27 @@ fn a_readded_column_is_not_judged_by_the_old_column_of_its_name() {
 
 // ------------------------------------------ preparing and reading in step
 
+#[cfg(unix)]
+#[test]
+fn hot_large_file_preparation_reuses_authorized_pages_for_both_row_groups() {
+    let mut days = Days::large();
+    let h = &mut days.harness;
+    assert!(h.file_size > novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES);
+    h.binding = h.binding.clone().for_disk_test(&h._directory);
+    let split = build_split_at(&h.file_name, SplitOptions::whole_file(h.file_size, 12), Some(9));
+    let handle = days.handle();
+    for cold in [true, false] {
+        let before = days.accepted.snapshot().unwrap();
+        let input = days.first_input(&split, &handle).expect("prepared first group");
+        let mut source = days.open(&split, &handle, opening(&days.filter(), Some(input)));
+        assert_eq!(next_ids(&mut source), [3, 4]);
+        wait_until_ready(|| source.advance_successor_preparation(PREPARATION_CAPACITY, 1));
+        assert_eq!(drain_ids(&mut source), [10, 11]);
+        assert!(days.accepted.snapshot().unwrap() > before);
+        assert_eq!(days.read() > 0, cold);
+    }
+}
+
 #[test]
 fn preparation_and_reading_follow_the_same_row_groups() {
     let days = Days::large();
@@ -766,7 +801,8 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
     days.read();
     let filter = days.filter();
     let mut source = days.reader(&split, &days.handle(), opening(&filter, Some(input)));
-    source.open_with_footer(days.footer()).expect("bound split");
+    let relation = IcebergReadRelation::of_table(&days.handle(), 0).unwrap();
+    source.open_with_footer(days.bound(&split, &relation), days.footer()).expect("bound split");
     filter.reject_everything();
     drained(&mut source);
     let pruned = source.pruned_row_groups().iter();

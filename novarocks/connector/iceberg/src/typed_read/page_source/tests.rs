@@ -434,6 +434,10 @@ impl SplitOptions {
 }
 
 fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
+    build_split_at(name, options, None)
+}
+
+fn build_split_at(name: &str, options: SplitOptions, added_snapshot_id: Option<i64>) -> IcebergSplit {
     IcebergSplit::try_new(IcebergSplitParams {
         path: name.to_owned(),
         start: options.start,
@@ -446,7 +450,7 @@ fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
         deletes: options.deletes.into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(3),
-        added_snapshot_id: None,
+        added_snapshot_id,
         file_first_row_id: options.first_row_id,
         decryption_data: options.decryption,
         split_weight: SplitWeight::STANDARD,

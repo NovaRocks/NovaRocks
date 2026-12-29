@@ -185,7 +185,7 @@ impl IcebergPreparedPageSource {
             columns: &self.columns,
             delete_mode: &super::delete_manager::DeleteEvaluationMode::ExcludeDeleted,
             footer,
-            access_binding: &self.access_binding,
+            file: self.bound_file.as_ref().expect("verified file binding").clone(),
             context: self.context.clone(),
             budget: self.sizing,
             reader_options: self.options.reader_options,
@@ -491,17 +491,30 @@ impl IcebergPreparedPageSource {
         if let Some(error) = self.failure.take() {
             return Err(error);
         }
-        let mut input = self.control.take_input();
-        match &mut self.phase {
-            FuturePreparationPhase::Tail { candidate, .. }
-            | FuturePreparationPhase::Footer { candidate, .. }
-            | FuturePreparationPhase::Data { candidate } => {
-                if let Some(ready) = candidate.take_ready()? {
-                    input = Some(ready);
+        // The last I/O can finish between the final advance and promotion.
+        // Parse a complete footer here. A short tail cannot serve as a data
+        // range and has not been consumed by the reader.
+        let phase = std::mem::replace(&mut self.phase, FuturePreparationPhase::Ready);
+        match phase {
+            FuturePreparationPhase::Tail { file, mut candidate }
+            | FuturePreparationPhase::Footer { file, mut candidate } => {
+                if let Some(input) = candidate.take_ready()? {
+                    let required = parquet_footer_range(&file, &input).map_err(map_file_error)?;
+                    if let FileReadRange::Bounded { offset, .. } = required
+                        && input.range().start <= offset
+                    {
+                        self.parse_prepared_footer(file, input)?;
+                    }
+                }
+            }
+            FuturePreparationPhase::Data { mut candidate } => {
+                if let Some(input) = candidate.take_ready()? {
+                    self.control.hold_input(input);
                 }
             }
             FuturePreparationPhase::Unstarted | FuturePreparationPhase::Ready => {}
         }
+        let input = self.control.take_input();
         let control = Arc::clone(&self.control) as Arc<dyn ConnectorPreparationControl>;
         let relation = IcebergReadRelation::of_table(&self.table, self.split.partition_spec_id())?;
         Ok(Promotion {

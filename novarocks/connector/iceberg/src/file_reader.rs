@@ -477,16 +477,25 @@ fn read_range(
         if context.range.is_none() && access.page_reference().is_none() {
             return provisional.read(range, &cancellation).await;
         }
-        let size = match known_size(file_size) {
-            Some(size) => size,
-            None => stat_size(provisional, context.clone()).await?,
+        let file = match (known_size(file_size), access.page_reference()) {
+            (None, Some(novarocks_fs::FileReference::Metadata)) => match &context.range {
+                Some(binding) => binding.bind_metadata(&access, &path, cancellation.clone()).await?,
+                None => access.bind_metadata(&path, &cancellation).await?,
+            },
+            (size, _) => {
+                let len = match size {
+                    Some(size) => size,
+                    None => stat_size(provisional, context.clone()).await?,
+                };
+                bind_input(&access, &path, len, &context).await?
+            }
         };
+        let size = file.identity().file_size();
         let range = match range {
             FileReadRange::Bounded { .. } => range,
             FileReadRange::WholeFile if size == 0 => return Ok(Bytes::new()),
             FileReadRange::WholeFile => FileReadRange::bounded(0, size)?,
         };
-        let file = bind_input(&access, &path, size, &context).await?;
         let Some(binding) = context.range else {
             return file.read(range, &cancellation).await;
         };

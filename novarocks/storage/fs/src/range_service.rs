@@ -312,7 +312,28 @@ impl FileRangeBinding {
         reference: crate::FileReference,
         cancellation: FileCancellation,
     ) -> FileResult<crate::FileIdentity> {
-        let operation = StatOperation::Pin(reference);
+        self.pin_wait(file, cancellation, StatOperation::Pin(reference)).await
+    }
+
+    /// Resolve an unknown metadata length and its read condition in one
+    /// admitted operation, without changing the connector's access handle.
+    pub async fn bind_metadata(
+        &self,
+        access: &crate::FsAccessHandle,
+        path: &str,
+        cancellation: FileCancellation,
+    ) -> FileResult<BoundFile> {
+        let file = access.bind_location(path, crate::FileIdentity::new(path, 0, None))?;
+        let identity = self.pin_wait(file, cancellation, StatOperation::Metadata).await?;
+        access.bind_location(path, identity)
+    }
+
+    async fn pin_wait(
+        &self,
+        file: BoundFile,
+        cancellation: FileCancellation,
+        operation: StatOperation,
+    ) -> FileResult<crate::FileIdentity> {
         let mut request = self.metadata_wait(file, cancellation, operation).await?;
         match request.metadata_ready().await? {
             StatOutput::Pinned(identity) => Ok(*identity),
@@ -871,6 +892,7 @@ fn send_result<T>(sender: Option<oneshot::Sender<FileResult<T>>>, result: FileRe
 #[derive(Clone, Copy)]
 enum StatOperation {
     Size,
+    Metadata,
     Pin(crate::FileReference),
 }
 
@@ -1655,6 +1677,10 @@ impl FileRangeService {
                         let output = match operation {
                             StatOperation::Size => {
                                 StatOutput::Size(file.stat(&cancellation).await?)
+                            }
+                            StatOperation::Metadata => {
+                                let pinned = file.access().bind_metadata(file.identity().path(), &cancellation).await?;
+                                StatOutput::Pinned(Box::new(pinned.identity().clone()))
                             }
                             StatOperation::Pin(reference) => {
                                 let pinned = file.pin_reference(reference, &cancellation).await?;
