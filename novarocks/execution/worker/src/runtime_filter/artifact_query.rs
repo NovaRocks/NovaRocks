@@ -315,6 +315,7 @@ fn connector_ordered_scalar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_filter::codec::leaf::ArtifactCodecError;
     use crate::runtime_filter::materializer::range::{decode_range_leaf, encode_range_leaf};
 
     struct NoControl;
