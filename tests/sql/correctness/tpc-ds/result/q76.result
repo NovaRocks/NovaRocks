@@ -1,5 +1,5 @@
 -- query 1
--- types	varchar	varchar	integer	integer	varchar	bigint	decimal(38, 2)
+-- types	varchar(7)	varchar(19)	integer	integer	varchar	bigint	decimal(38, 2)
 channel	col_name	d_year	d_qoy	i_category	sales_cnt	sales_amt
 catalog	cs_ship_addr_sk	1998	1	Books	14	24660.12
 catalog	cs_ship_addr_sk	1998	1	Children	5	5064.75
@@ -11,7 +11,6 @@ catalog	cs_ship_addr_sk	1998	1	Music	13	6741.65
 catalog	cs_ship_addr_sk	1998	1	Shoes	9	24531.24
 catalog	cs_ship_addr_sk	1998	1	Sports	9	19244.50
 catalog	cs_ship_addr_sk	1998	1	Women	13	24864.50
-catalog	cs_ship_addr_sk	1998	2	NULL	1	1535.61
 catalog	cs_ship_addr_sk	1998	2	Books	14	16581.16
 catalog	cs_ship_addr_sk	1998	2	Children	12	26195.71
 catalog	cs_ship_addr_sk	1998	2	Electronics	9	7133.74
@@ -22,6 +21,7 @@ catalog	cs_ship_addr_sk	1998	2	Music	10	32062.82
 catalog	cs_ship_addr_sk	1998	2	Shoes	7	4682.58
 catalog	cs_ship_addr_sk	1998	2	Sports	7	5470.29
 catalog	cs_ship_addr_sk	1998	2	Women	5	14928.09
+catalog	cs_ship_addr_sk	1998	2	NULL	1	1535.61
 catalog	cs_ship_addr_sk	1998	3	Books	20	22224.09
 catalog	cs_ship_addr_sk	1998	3	Children	19	18667.83
 catalog	cs_ship_addr_sk	1998	3	Electronics	15	21854.97
@@ -32,7 +32,6 @@ catalog	cs_ship_addr_sk	1998	3	Music	23	44816.68
 catalog	cs_ship_addr_sk	1998	3	Shoes	20	33458.73
 catalog	cs_ship_addr_sk	1998	3	Sports	25	35679.92
 catalog	cs_ship_addr_sk	1998	3	Women	22	48029.28
-catalog	cs_ship_addr_sk	1998	4	NULL	2	839.65
 catalog	cs_ship_addr_sk	1998	4	Books	28	46283.99
 catalog	cs_ship_addr_sk	1998	4	Children	40	57305.90
 catalog	cs_ship_addr_sk	1998	4	Electronics	29	42656.07
@@ -43,6 +42,7 @@ catalog	cs_ship_addr_sk	1998	4	Music	35	51308.03
 catalog	cs_ship_addr_sk	1998	4	Shoes	27	10881.49
 catalog	cs_ship_addr_sk	1998	4	Sports	33	33380.56
 catalog	cs_ship_addr_sk	1998	4	Women	35	14347.96
+catalog	cs_ship_addr_sk	1998	4	NULL	2	839.65
 catalog	cs_ship_addr_sk	1999	1	Books	14	35278.57
 catalog	cs_ship_addr_sk	1999	1	Children	13	17183.17
 catalog	cs_ship_addr_sk	1999	1	Electronics	4	153.18
@@ -73,7 +73,6 @@ catalog	cs_ship_addr_sk	1999	3	Music	20	12062.24
 catalog	cs_ship_addr_sk	1999	3	Shoes	13	14924.61
 catalog	cs_ship_addr_sk	1999	3	Sports	24	56456.44
 catalog	cs_ship_addr_sk	1999	3	Women	17	6958.54
-catalog	cs_ship_addr_sk	1999	4	NULL	1	NULL
 catalog	cs_ship_addr_sk	1999	4	Books	27	50890.95
 catalog	cs_ship_addr_sk	1999	4	Children	36	30608.13
 catalog	cs_ship_addr_sk	1999	4	Electronics	28	59307.37
@@ -84,6 +83,7 @@ catalog	cs_ship_addr_sk	1999	4	Music	28	14816.79
 catalog	cs_ship_addr_sk	1999	4	Shoes	35	48226.50
 catalog	cs_ship_addr_sk	1999	4	Sports	32	35012.19
 catalog	cs_ship_addr_sk	1999	4	Women	30	24033.32
+catalog	cs_ship_addr_sk	1999	4	NULL	1	NULL
 catalog	cs_ship_addr_sk	2000	1	Books	15	50786.51
 catalog	cs_ship_addr_sk	2000	1	Children	6	5623.72
 catalog	cs_ship_addr_sk	2000	1	Electronics	13	35869.18
