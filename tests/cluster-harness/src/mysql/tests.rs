@@ -131,6 +131,8 @@ fn native_clients_use_side_specific_accounts_and_fresh_databases() {
     let fake = Arc::new(Fake::default());
     let batch = fake.start(root.path(), SAMPLE).unwrap();
     let workspace = batch.resources.workspace.clone();
+    let init = workspace.join("accounts.sql");
+    let setup = fs::read_to_string(&init).unwrap();
     let shared = batch.bind(MySqlSide::Trino, None).unwrap();
     assert!(shared.prepare("invalid").is_err());
     assert!(shared.read(false, "invalid").is_err());
@@ -150,7 +152,6 @@ fn native_clients_use_side_specific_accounts_and_fresh_databases() {
     batch.close().unwrap();
     assert!(!workspace.exists());
     let calls = fake.native.lock().unwrap();
-    let setup = &calls[1].2;
     assert!(setup.contains("GRANT SELECT ON shop.* TO 'trino'@'%'"));
     assert!(!setup.contains("ALL PRIVILEGES"));
     assert!(!setup.contains("TO 'trino_setup'"));
@@ -181,6 +182,11 @@ fn native_clients_use_side_specific_accounts_and_fresh_databases() {
     assert!(commands[1].contains("--pull never"));
     assert!(commands[1].contains("--publish 127.0.0.1::3306"));
     assert!(commands[1].contains("--volume /var/lib/mysql"));
+    assert!(commands[1].contains("MYSQL_ROOT_HOST=localhost"));
+    assert!(commands[1].contains(&format!(
+        "{}:/docker-entrypoint-initdb.d/accounts.sql:ro",
+        init.display()
+    )));
     assert!(commands[1].contains("sha256:bound"));
     assert!(commands.iter().any(|s| s == "rm -f -v owned-cid"));
     assert_eq!(commands.last().unwrap(), "network rm owned-network");

@@ -236,7 +236,11 @@ fn initialize(
 ) -> Result<(Client, SocketAddr, String)> {
     let deadline = Instant::now() + resources.timeout;
     let directory = resources.create_workspace()?;
-    let init = accounts(&directory)?;
+    // With only root@localhost MySQL rejects the Docker bridge before sending
+    // a greeting. Install the catalog accounts during socket-only initialization.
+    let init = directory.join("accounts.sql");
+    fs::write(&init, accounts(&directory)?)?;
+    fs::set_permissions(&init, fs::Permissions::from_mode(0o644))?;
     resources.register(Resource::Network)?;
     resources.docker(
         &[
@@ -270,6 +274,11 @@ fn initialize(
         "/var/lib/mysql",
         "--volume",
         &format!("{}:/nr-mysql:ro", directory.display()),
+        "--volume",
+        &format!(
+            "{}:/docker-entrypoint-initdb.d/accounts.sql:ro",
+            init.display()
+        ),
         "--env",
         "MYSQL_ROOT_HOST=localhost",
         "--env",
@@ -307,7 +316,6 @@ fn initialize(
         bail!("MySQL VERSION() did not return one row")
     };
     let version = row[0].clone();
-    client.execute("root", "mysql", &init, deadline)?;
     client
         .execute("root", "shop", shop_sql, deadline)
         .context("load MySQL shop.sql")?;
