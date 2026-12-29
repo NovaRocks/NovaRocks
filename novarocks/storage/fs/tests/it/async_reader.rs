@@ -664,7 +664,7 @@ fn orc_footer_uses_bound_ranges_and_preserves_permission_errors() {
     use novarocks_fs::read_orc_footer_async;
     let local = fixture("orders");
     for (name, ranges) in [
-        ("orders", vec![0..961]),
+        ("orders", std::iter::once(0..961).collect()),
         ("large_tail", vec![50127..66511, 527..50127]),
     ] {
         let object = Object::new(name, false);
