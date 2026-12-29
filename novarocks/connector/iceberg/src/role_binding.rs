@@ -493,7 +493,10 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
                 .map_err(invalid_definition)?,
         };
         let policy = cache
-            .select(ClusterRole::Worker)
+            .select(
+                ClusterRole::Worker,
+                self.resources.read_binding().disk_available(),
+            )
             .map_err(invalid_definition)?;
         let mut read_options = self.read_options.clone();
         read_options.reader_options.enable_parquet_reader_page_index = match deployment {

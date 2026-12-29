@@ -263,6 +263,12 @@ impl EffectiveRole {
                 property.impact.unwrap_or("—"),
                 property.owner,
             ));
+            if property.catalog.is_some()
+                && property.key == novarocks_iceberg::catalog_config::declarations::FS_CACHE_ENABLED
+                && !property.sensitive
+            {
+                lines.push(property.description.to_owned());
+            }
         }
         if !self.missing_default_protections.is_empty() {
             lines.push("Missing default protections".to_owned());

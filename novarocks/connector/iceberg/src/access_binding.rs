@@ -846,6 +846,10 @@ impl IcebergReadBinding {
         self
     }
 
+    pub(crate) fn disk_available(&self) -> bool {
+        self.resources.disk_store().is_some()
+    }
+
     pub(crate) fn metadata_store(&self) -> Option<&Arc<MemoryStore>> {
         self.metadata_scope.as_ref()?;
         self.resources.memory_store()

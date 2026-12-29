@@ -1261,7 +1261,24 @@ fn cache_manager_reports_the_original_file_key_and_line_before_catalog_loading()
             ("", MissingValue, name, None),
             ("cache-manager.name=\n", MissingValue, name, Some(1)),
             ("cache-manager.name=unknown\n", unsupported, name, Some(1)),
-            ("cache-manager.name=alluxio\n", unsupported, name, Some(1)),
+            (
+                "cache-manager.name=alluxio\n",
+                MissingValue,
+                "fs.cache.directories",
+                None,
+            ),
+            (
+                "cache-manager.name=memory\nfs.cache.page-size=1MB\n",
+                UnknownKey,
+                "fs.cache.page-size",
+                Some(2),
+            ),
+            (
+                "cache-manager.name=alluxio\nfs.memory-cache.ttl=1h\n",
+                UnknownKey,
+                "fs.memory-cache.ttl",
+                Some(2),
+            ),
             (
                 "cache-manager.name=${ENV:CFG_FSC_NOT_LOOKED_UP}\n",
                 unsupported,
@@ -1578,4 +1595,124 @@ fn oauth2_refresh_key_is_checked_before_provider_discovery() {
     fixture.config("fe", &format!("{base}{key}=invalid-secret-value\n"));
     let err = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
     assert!(!format!("{err:?}").contains("invalid-secret-value"));
+}
+
+#[test]
+fn cache_manager_alluxio_prepares_ordered_byte_and_percentage_limits_without_writing() {
+    use std::time::Duration;
+
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        fixture.config(role, "cache-manager.config-files=etc/disk.properties\n");
+        let root = fixture.path().join("new");
+        let prepare = |preview| match fixture.prepare_launch(preview).unwrap() {
+            ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => {
+                let prepared = role.config.prepared_cache_managers;
+                assert_eq!(prepared.memory.max_size(1_049), 20);
+                prepared.disk.unwrap()
+            }
+            _ => panic!("expected one role"),
+        };
+        let settings = format!(
+            "cache-manager.name=alluxio\nfs.cache.directories={0}/b, {0}/a, {0}/c\n",
+            root.display()
+        );
+        fixture.write(
+            "disk.properties",
+            format!("{settings}fs.cache.max-sizes=0B,1B,1.5MB\n"),
+        );
+        let config = prepare(true);
+        assert_eq!(config, prepare(false));
+        assert_eq!(config.page_size, 1024 * 1024);
+        assert_eq!(config.ttl, Duration::from_secs(7 * 24 * 3600));
+        assert_eq!(config.directories.len(), 3);
+        for (dir, (name, capacity)) in
+            config
+                .directories
+                .iter()
+                .zip([("b", 0), ("a", 1), ("c", 1_572_864)])
+        {
+            assert_eq!(dir.path, root.join(name));
+            assert_eq!(dir.capacity, capacity);
+        }
+        for (page, bytes, ttl, micros) in [
+            ("64kB", 65_536, "0s", 0),
+            ("15MB", 15 * 1024 * 1024, "499.9ms", 499_900),
+        ] {
+            fixture.write(
+                "disk.properties",
+                format!(
+                    "{settings}fs.cache.max-disk-usage-percentages=100,1,0\nfs.cache.page-size={page}\nfs.cache.ttl={ttl}\n"
+                ),
+            );
+            let config = prepare(true);
+            assert_eq!(config, prepare(false));
+            assert_eq!(config.page_size, bytes);
+            assert_eq!(config.ttl, Duration::from_micros(micros));
+            assert!(config.effective_ttl().is_zero());
+            let total = config.directories[0].capacity;
+            assert!(total > 0);
+            assert_eq!(config.directories[1].capacity, (total + 50) / 100);
+            assert_eq!(config.directories[2].capacity, 0);
+        }
+        assert!(!root.exists());
+    }
+}
+
+#[test]
+fn cache_manager_alluxio_rejects_invalid_limits_and_inaccessible_directories_at_the_source() {
+    use DiagnosticKind::{InvalidValue, MissingValue};
+
+    let fixture = Directory::role("fe");
+    fixture.config("fe", "cache-manager.config-files=etc/disk.properties\n");
+    let root = fixture.path().join("new");
+    let settings = format!(
+        "cache-manager.name=alluxio\nfs.cache.directories={}\n",
+        root.display()
+    );
+    let sizes = "fs.cache.max-sizes";
+    let percentages = "fs.cache.max-disk-usage-percentages";
+    let page = "fs.cache.page-size";
+    let file = fixture.path().join("node.properties");
+    for (key, value, has_size) in [
+        (sizes, "0B,1MB", false),
+        (sizes, "1%", false),
+        (percentages, "0,1", false),
+        (percentages, "1%", false),
+        (percentages, "-1", false),
+        (percentages, "101", false),
+        (percentages, "1", true),
+        (page, "63kB", true),
+        (page, "16MB", true),
+        ("fs.cache.ttl", "-1s", true),
+        ("fs.cache.directories", "relative", true),
+        ("fs.cache.directories", file.to_str().unwrap(), true),
+    ] {
+        let size = if has_size {
+            "fs.cache.max-sizes=0B\n"
+        } else {
+            ""
+        };
+        let source = fixture.write(
+            "disk.properties",
+            format!("{settings}{size}{key}={value}\n"),
+        );
+        let error = fixture.refuses("fe", InvalidValue, Some(key));
+        assert_eq!(error.source.line, Some(if has_size { 4 } else { 3 }));
+        assert_eq!(error.source.path, source.canonicalize().unwrap());
+    }
+    fixture.write("disk.properties", &settings);
+    fixture.refuses("fe", MissingValue, Some(sizes));
+    fixture.write(
+        "disk.properties",
+        format!("{settings}fs.cache.max-sizes=0B\n"),
+    );
+    fixture.write("second.properties", "cache-manager.name=alluxio\n");
+    fixture.config(
+        "fe",
+        "cache-manager.config-files=etc/disk.properties,etc/second.properties\n",
+    );
+    let duplicate = fixture.refuses("fe", InvalidValue, Some("cache-manager.name"));
+    assert!(duplicate.source.path.ends_with("second.properties"));
+    assert!(!root.exists());
 }

@@ -153,7 +153,12 @@ impl IcebergConnectorFactory {
             None => IcebergCacheConfig::from_execution_properties(catalog_properties)
                 .map_err(invalid)?,
         };
-        let policy = cache.select(ClusterRole::Coordinator).map_err(invalid)?;
+        let policy = cache
+            .select(
+                ClusterRole::Coordinator,
+                self.control_resources.planning_binding().disk_available(),
+            )
+            .map_err(invalid)?;
         let metadata_cache = policy == IcebergCachePolicy::MetadataMemory;
         if let Some(deployment) = &self.role_deployment {
             let planning_binding = self

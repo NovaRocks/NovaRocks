@@ -268,11 +268,16 @@ fn catalog_cache_defaults_apply_to_both_static_profiles_and_only_select_memory_o
     };
 
     let defaults = IcebergCacheConfig::parse(|_| None).unwrap();
-    assert_eq!(
-        defaults.select(Coordinator).unwrap(),
-        IcebergCachePolicy::MetadataMemory
-    );
-    assert_eq!(defaults.select(Worker).unwrap(), IcebergCachePolicy::Direct);
+    for has_disk in [false, true] {
+        assert_eq!(
+            defaults.select(Coordinator, has_disk).unwrap(),
+            IcebergCachePolicy::MetadataMemory
+        );
+        assert_eq!(
+            defaults.select(Worker, has_disk).unwrap(),
+            IcebergCachePolicy::Direct
+        );
+    }
     for kind in [IcebergCatalogKind::Rest, IcebergCatalogKind::Hive] {
         let digest =
             digest_defaults(Some(kind), false, false).collect::<std::collections::BTreeMap<_, _>>();
@@ -294,7 +299,12 @@ fn catalog_cache_defaults_apply_to_both_static_profiles_and_only_select_memory_o
             .unwrap();
     assert_ne!(disabled, defaults);
     for role in [Coordinator, Worker] {
-        assert_eq!(disabled.select(role).unwrap(), IcebergCachePolicy::Direct);
+        for has_disk in [false, true] {
+            assert_eq!(
+                disabled.select(role, has_disk).unwrap(),
+                IcebergCachePolicy::Direct
+            );
+        }
         for metadata in ["true", "false"] {
             let disk = IcebergCacheConfig::parse(|key| {
                 Some(if key == FS_CACHE_ENABLED {
@@ -304,7 +314,12 @@ fn catalog_cache_defaults_apply_to_both_static_profiles_and_only_select_memory_o
                 })
             })
             .unwrap();
-            assert!(disk.select(role).unwrap_err().contains(FS_CACHE_ENABLED));
+            assert!(
+                disk.select(role, false)
+                    .unwrap_err()
+                    .contains(FS_CACHE_ENABLED)
+            );
+            assert_eq!(disk.select(role, true).unwrap(), IcebergCachePolicy::Disk);
         }
     }
 }
