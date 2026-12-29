@@ -18,7 +18,8 @@
 //! The per-round split-assignment scheduler.
 //!
 //! Each scan keeps the splits it has not placed yet. A split goes to the task
-//! with the least outstanding weight among those with window space. Tasks are
+//! with the least outstanding weight among preferred targets with space,
+//! or among all available targets if none of them can accept the split. Tasks are
 //! sent to and sealed independently, with at most one update in flight each.
 //! Every admitted task — including one that receives no work at all — is told
 //! no-more-splits so it can finish.
@@ -48,6 +49,13 @@ use novarocks_failure_types::SharedFailureCause;
 use super::window::{WindowDecision, WindowObserver, WindowSend};
 
 mod affinity;
+pub use affinity::SplitAffinityPolicy;
+use affinity::{ScanAffinity, WorkerRankInput};
+
+pub struct SplitDestination {
+    pub task: novarocks_execution_types::TaskIdentity,
+    pub node_id: novarocks_cluster_types::InstallationNodeId,
+}
 mod target;
 
 use target::{Seal, TargetScan};
@@ -276,6 +284,7 @@ impl From<SplitAssignmentError> for SplitAssignmentSchedulerError {
 struct ScanAssignment {
     /// Admitted tasks, frozen before the first round.
     targets: Vec<AssignmentTarget>,
+    affinity: ScanAffinity,
     /// Enumerated splits that no target had room for yet.
     suffix: VecDeque<MeasuredSplit>,
     /// The source is exhausted and its close succeeded.
@@ -383,7 +392,7 @@ pub fn assignment_targets(
 /// Freeze the original placement identity for each task before starting its source.
 pub fn task_targets(
     targets: &BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
-    tasks: &BTreeMap<UniqueId, novarocks_execution_types::TaskIdentity>,
+    tasks: &BTreeMap<UniqueId, SplitDestination>,
 ) -> BTreeMap<novarocks_execution_types::TaskIdentity, AssignmentTarget> {
     targets
         .values()
@@ -392,7 +401,7 @@ pub fn task_targets(
             let task = tasks
                 .get(&target.task_key)
                 .expect("every split target is a frozen Task");
-            (*task, target.clone())
+            (task.task, target.clone())
         })
         .collect()
 }
@@ -420,6 +429,8 @@ impl SplitAssignmentScheduler {
         execution_id: QueryExecutionId,
         targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
         encoders: BTreeMap<ScanNodeKey, Arc<dyn ConnectorReadWireEncoder>>,
+        policy: SplitAffinityPolicy,
+        destinations: &BTreeMap<UniqueId, SplitDestination>,
     ) -> Self {
         let mut tasks = BTreeMap::<_, TaskSplitState>::new();
         for (scan, targets) in &targets {
@@ -435,6 +446,16 @@ impl SplitAssignmentScheduler {
             .into_iter()
             .map(|(scan, targets)| {
                 let assignment = ScanAssignment {
+                    affinity: ScanAffinity::new(
+                        policy,
+                        targets.iter().map(|target| {
+                            let destination = &destinations[&target.task_key];
+                            WorkerRankInput {
+                                worker_process_id: destination.task.worker_process_id(),
+                                node_id: destination.node_id.clone(),
+                            }
+                        }),
+                    ),
                     next_target: first_target(execution_id.query_id(), scan, targets.len()),
                     targets,
                     suffix: VecDeque::new(),
@@ -635,8 +656,8 @@ impl SplitAssignmentScheduler {
         Ok(())
     }
 
-    /// Gives each split of every suffix to the target with the least
-    /// outstanding weight among those with room. A target whose update is
+    /// Prefer the current range’s hosts, falling through to other targets
+    /// when all preferred windows are full. A target whose update is
     /// unacknowledged stays eligible: the query needs it to finish anyway.
     fn place_suffixes(&mut self) -> Result<(), SplitAssignmentSchedulerError> {
         for (scan, assignment) in &mut self.scans {
@@ -660,15 +681,12 @@ impl SplitAssignmentScheduler {
                 self.discarded.push(std::mem::take(&mut assignment.suffix));
                 continue;
             }
-            while !assignment.suffix.is_empty() {
-                let next = assignment.next_target;
-                let lightest = candidates
-                    .iter()
-                    .enumerate()
-                    // Equal weights go to the first one at or after the start.
-                    .min_by_key(|(_, (weight, index))| (*weight, *index < next, *index))
-                    .map(|(position, _)| position);
-                let Some(position) = lightest else {
+            while let Some(head) = assignment.suffix.front() {
+                let Some(position) = assignment.affinity.select(
+                    head.remote_affinity_key(),
+                    &candidates,
+                    assignment.next_target,
+                ) else {
                     break;
                 };
                 let index = candidates[position].1;

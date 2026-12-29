@@ -72,6 +72,7 @@ pub trait AttemptTransport {
 pub struct Activation<'a, D, T> {
     pub inputs: AttemptActivationInputs,
     pub prepared: PreparedManifestAttempt,
+    pub split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
     pub split_plan: &'a mut Option<RoundSplitAssignmentPlan>,
     pub header: &'a mut CreationHeaderMaterialPreparation,
     pub policy: AttemptPlanPolicy,
@@ -127,7 +128,7 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
                 .graph()
                 .tasks()
                 .map(|task| (task.task_key(), task.identity()))
-                .collect()
+                .collect::<BTreeMap<_, _>>()
         });
         let roster = ClosingRoster::freeze(
             self.prepared.graph().node_executions().copied(),
@@ -177,6 +178,32 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
             .enumerate()
             .map(|(index, backend)| (backend.process_id(), index))
             .collect::<BTreeMap<_, _>>();
+        // Task placement indexes and the projected backend order need not agree.
+        let tasks = tasks
+            .map(|tasks| {
+                tasks
+                    .into_iter()
+                    .map(|(key, task)| {
+                        let process = task.worker_process_id();
+                        let node_id = by_process
+                            .get(&process)
+                            .and_then(|&index| backends[index].node_id())
+                            .ok_or_else(|| {
+                                projection_message(format!(
+                                    "missing installation identity for split worker {process}"
+                                ))
+                            })?;
+                        Ok((
+                            key,
+                            novarocks_coordination::split::SplitDestination {
+                                task,
+                                node_id: node_id.clone(),
+                            },
+                        ))
+                    })
+                    .collect::<Result<BTreeMap<_, _>, AttemptActivationFailure>>()
+            })
+            .transpose()?;
         let mut clients = BTreeMap::new();
         for member in members.iter() {
             let node = member.node_execution;
@@ -252,6 +279,7 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
                 activation.execution(),
                 plan,
                 tasks,
+                self.split_affinity,
                 self.data,
                 split_profile,
             )
