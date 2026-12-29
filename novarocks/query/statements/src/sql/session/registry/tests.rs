@@ -202,6 +202,24 @@ fn connector_pushdown_does_not_disable_local_filtering() {
         );
     }
     assert_eq!(state.optimizer_settings, baseline);
+    state
+        .apply_session_property_text(&registry, "allow_pushdown_into_connectors", "false")
+        .unwrap();
+    let parsed = novarocks_sql_parser::parser::parse_query(
+        "WITH SESSION allow_pushdown_into_connectors = false SELECT 1",
+    )
+    .unwrap();
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    let property = registry
+        .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+        .unwrap();
+    state
+        .apply_effects(&SessionEffects::reset_property(property))
+        .unwrap();
+    assert_eq!(state.optimizer_settings, baseline);
+    assert!(state.property_inputs().raw_values().is_empty());
 }
 
 #[test]

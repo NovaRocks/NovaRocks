@@ -237,6 +237,7 @@ impl SessionPropertyBaseline {
             .set_query_max_planning_time(self.query_max_planning_time.clone());
         state.execution_settings.worker_wait = self.worker_wait.clone();
         state.optimizer_settings.enable_global_runtime_filter = Some(self.enable_dynamic_filtering);
+        state.optimizer_settings.allow_pushdown_into_connectors = Some(true);
         state.optimizer_settings.join_distribution_type = Some(self.join_distribution_type);
         state.optimizer_settings.join_reordering_strategy = Some(self.join_reordering_strategy);
         state.optimizer_settings.max_reordered_joins = Some(self.max_reordered_joins);
