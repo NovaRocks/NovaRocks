@@ -28,7 +28,7 @@ CROSS JOIN ${case_db}.noncurrent_probe_source FOR TIMESTAMP AS OF '2999-12-31 00
 REFRESH MATERIALIZED VIEW ${case_db}.choice_mv;
 
 -- query 3
--- @expect_error=Iceberg snapshot 42 does not exist
+-- @expect_error=iceberg time travel: snapshot 42 not found
 CREATE MATERIALIZED VIEW ${case_db}.invalid_mv AS SELECT id FROM ${case_db}.noncurrent_probe_source FOR VERSION AS OF 42;
 
 -- query 4
