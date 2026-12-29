@@ -76,16 +76,21 @@ fn admitted_publication_root(
         && stored.is_none_or(|root| root.dangling)
         && reference_closure(&properties.versions, Some(binding)).is_ok()
     {
-        let records = parse_snapshot_records(&snapshot.summary().additional_properties, true)
-            .map_err(keyed_read_error)?;
-        let mut publications = records
-            .iter()
-            .filter(|record| record.owner == owner && record.name == "publication");
-        if publications
-            .next()
-            .is_some_and(|record| record.binding == Some(binding))
-            && publications.next().is_none()
-        {
+        let matches = if owner == novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER {
+            crate::commit::slot_change::result_publication_carrier(metadata, || Ok(()))
+                .map_err(|error| corrupt(error.to_string()))?
+                .is_some_and(|carrier| carrier.publication.binding == Some(binding))
+        } else {
+            let records = parse_snapshot_records(snapshot, true).map_err(keyed_read_error)?;
+            let mut publications = records
+                .iter()
+                .filter(|record| record.owner == owner && record.name == "publication");
+            publications
+                .next()
+                .is_some_and(|record| record.binding == Some(binding))
+                && publications.next().is_none()
+        };
+        if matches {
             // Current proves the admitted binding even when its GC root is
             // dangling. Guard that original property through every round.
             return Ok(stored.map(|root| root.identity));
@@ -1234,8 +1239,7 @@ impl IcebergWriteSessionControl {
                     full_refresh,
                 });
             let mut preparers: Vec<&dyn Preparer> = Vec::new();
-            if documents_first && let Some(keyed) = &keyed
-            {
+            if documents_first && let Some(keyed) = &keyed {
                 preparers.push(keyed);
             }
             let replacement;
@@ -1274,8 +1278,7 @@ impl IcebergWriteSessionControl {
                 None
             };
             preparers.push(data);
-            if !documents_first && let Some(keyed) = &keyed
-            {
+            if !documents_first && let Some(keyed) = &keyed {
                 preparers.push(keyed);
             }
             if let Some(carry) = &carried_statistics {

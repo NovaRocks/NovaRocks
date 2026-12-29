@@ -112,7 +112,17 @@ fn native_reader_uses_the_scan_head_and_the_carriers_own_binding() {
     let read = |view: &KeyedDocumentView| {
         resolve_current_view_documents_with_history(view.clone(), catalog.clone(), &public, |id| {
             Ok(Some(match id {
-                19 | 18 => snapshot(id, ConnectorSnapshotOperation::Replace, view),
+                19 | 18 => {
+                    let mut copy = snapshot(id, ConnectorSnapshotOperation::Replace, view);
+                    copy.records.clone_from(&carrier.records);
+                    if id == 19 {
+                        copy.refresh_state = Err(ConnectorError::new(
+                            ConnectorErrorKind::CorruptData,
+                            "broken copy",
+                        ));
+                    }
+                    copy
+                }
                 17 => carrier.clone(),
                 _ => panic!("the publication ends the search"),
             }))
@@ -179,7 +189,7 @@ fn a_partial_or_corrupt_pair_never_looks_for_an_older_publication() {
                 );
                 Ok(Some(snapshot(
                     id,
-                    ConnectorSnapshotOperation::Replace,
+                    ConnectorSnapshotOperation::Overwrite,
                     damaged,
                 )))
             },
@@ -367,11 +377,7 @@ fn reset_is_an_empty_bound_generation_and_stops_the_search() {
     let read = |view: &KeyedDocumentView| {
         resolve_current_view_documents_with_history(view.clone(), catalog.clone(), &public, |id| {
             assert_eq!(id, 19);
-            Ok(Some(snapshot(
-                id,
-                ConnectorSnapshotOperation::Replace,
-                view,
-            )))
+            Ok(Some(snapshot(id, ConnectorSnapshotOperation::Delete, view)))
         })
     };
     assert!(read(&view).is_err(), "reset cannot retain data files");

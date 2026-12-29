@@ -724,6 +724,23 @@ pub fn resolve_current_view_documents(
     )
 }
 
+pub(crate) fn resolve_observed_publication(
+    observed: novarocks_connector_api::connector::KeyedMvPublicationObservation,
+    catalog: CatalogHandle,
+    public_view: &ConnectorCurrentView,
+) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
+    let Some(path) = observed.path else {
+        return resolve_current_view_documents(observed.view, catalog, public_view);
+    };
+    let search = super::resolution::resolve_path(path, true)?;
+    resolve_current_view_documents_impl(
+        observed.view,
+        catalog,
+        public_view,
+        CurrentPublicationSelection::Search(Box::new(search)),
+    )
+}
+
 pub fn resolve_current_view_documents_with_history(
     view: KeyedDocumentView,
     catalog: CatalogHandle,

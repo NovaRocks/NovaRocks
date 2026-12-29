@@ -68,11 +68,32 @@ pub(crate) fn reference_closure(
     Ok(live)
 }
 
+fn skip_mv_copy(operation: &Operation, owner: &str, name: &str) -> bool {
+    *operation == Operation::Replace
+        && owner == MV_DOCUMENT_OWNER
+        && matches!(
+            name,
+            "publication" | novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
+        )
+}
+
 pub(crate) fn parse_snapshot_records(
-    properties: &HashMap<String, String>,
+    snapshot: &crate::iceberg::spec::Snapshot,
     detect_legacy: bool,
 ) -> Result<Vec<ConnectorSnapshotRecord>, KeyedDocumentReadError> {
-    let mut entries: Vec<_> = properties.iter().collect();
+    parse_summary_records(
+        &snapshot.summary().additional_properties,
+        &snapshot.summary().operation,
+        detect_legacy,
+    )
+}
+
+pub(crate) fn parse_summary_records(
+    summary: &HashMap<String, String>,
+    operation: &Operation,
+    detect_legacy: bool,
+) -> Result<Vec<ConnectorSnapshotRecord>, KeyedDocumentReadError> {
+    let mut entries: Vec<_> = summary.iter().collect();
     entries.sort_by_key(|(key, _)| *key);
     let mut records = Vec::new();
     for (key, value) in entries {
@@ -81,7 +102,9 @@ pub(crate) fn parse_snapshot_records(
         if !detect_legacy && is_legacy_key(key) {
             continue;
         }
-        if let Some(DocumentKey::Record { .. }) = parse_key(key, true)? {
+        if let Some(DocumentKey::Record { owner, name }) = parse_key(key, true)?
+            && !skip_mv_copy(operation, &owner, &name)
+        {
             records.push(decode_record(key, value)?);
         }
     }
@@ -267,13 +290,17 @@ pub(crate) fn project_observed_view(
     } = parse_properties_scope(metadata.properties(), true)?;
     let mut damage = None;
     let mut current_records = Vec::new();
-    if let Some(summary) = current_properties {
+    if let Some(head) = metadata.current_snapshot() {
+        let summary = &head.summary().additional_properties;
         let mut entries: Vec<_> = summary.iter().collect();
         entries.sort_by_key(|(key, _)| *key);
         for (key, value) in entries {
             let Some(DocumentKey::Record { owner, name }) = parse_key(key, true)? else {
                 continue;
             };
+            if skip_mv_copy(&head.summary().operation, &owner, &name) {
+                continue;
+            }
             let decoded = decode_record(key, value).and_then(|record| {
                 if reference_closure(&versions, record.binding).is_err() {
                     validate_record_binding(metadata, &record)?;
@@ -326,8 +353,14 @@ pub(crate) fn project_observed_view(
             current_records,
             current_refresh_state: match &damage {
                 Some(error) => Err(error.clone()),
-                None => current_properties
-                    .and_then(|properties| properties.get(refresh_state::SUMMARY_KEY))
+                None => metadata
+                    .current_snapshot()
+                    .filter(|head| head.summary().operation != Operation::Replace)
+                    .and_then(|head| {
+                        head.summary()
+                            .additional_properties
+                            .get(refresh_state::SUMMARY_KEY)
+                    })
                     .map(|raw| refresh_state::decode(raw))
                     .transpose(),
             },
@@ -407,10 +440,14 @@ pub(crate) fn project_snapshot_scope(
     include_private_records: bool,
 ) -> Result<KeyedSnapshotObservation, KeyedDocumentReadError> {
     let summary = &snapshot.summary().additional_properties;
-    let standard = summary.get(refresh_state::SUMMARY_KEY);
+    let standard = if snapshot.summary().operation == Operation::Replace {
+        None
+    } else {
+        summary.get(refresh_state::SUMMARY_KEY)
+    };
     let operation = snapshot_operation(&snapshot.summary().operation);
     let records = if include_private_records {
-        parse_snapshot_records(summary, current)?
+        parse_snapshot_records(snapshot, current)?
     } else {
         Vec::new()
     };

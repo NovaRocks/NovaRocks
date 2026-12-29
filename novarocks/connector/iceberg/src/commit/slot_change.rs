@@ -79,29 +79,19 @@ pub(crate) fn result_publication_path(
     metadata: &TableMetadata,
     check_active: impl Fn() -> Result<()>,
 ) -> Result<ResultPublicationPath<'_>> {
-    let mut next = metadata.current_snapshot_id();
-    let mut protected = BTreeSet::new();
-    while let Some(id) = next {
-        check_active()?;
-        let Some(snapshot) = metadata.snapshot_by_id(id) else {
-            break;
-        };
-        if !protected.insert(id) {
-            return Err(invalid_publication("MV snapshot ancestry is cyclic"));
-        }
-        let observed = view::project_snapshot_scope(snapshot, true, true).map_err(read_error)?;
-        if observed.continues_mv_history() {
-            next = observed.parent;
-            continue;
-        }
+    let path =
+        crate::document_storage::keyed::publication::observe(metadata, check_active, read_error)?;
+    if let Ok(observed) = path.boundary {
+        let id = observed.snapshot_id;
+        let protected = path.visited.into_iter().collect();
+        let snapshot = metadata
+            .snapshot_by_id(id)
+            .ok_or_else(|| invalid_publication("Missing publication boundary"))?;
         let standard = snapshot
             .summary()
             .additional_properties
             .get(refresh_state::SUMMARY_KEY);
         observed.refresh_state.map_err(document_error)?;
-        for record in &observed.records {
-            view::validate_record_binding(metadata, record).map_err(document_error)?;
-        }
         let records = novarocks_connector_api::connector::mv_publication_records(
             Some(id),
             &observed.records,
@@ -162,9 +152,7 @@ pub(crate) fn carry_for_rewrite(
     }
     let mut records = metadata
         .current_snapshot()
-        .map(|snapshot| {
-            view::parse_snapshot_records(&snapshot.summary().additional_properties, true)
-        })
+        .map(|snapshot| view::parse_snapshot_records(snapshot, true))
         .transpose()
         .map_err(read_error)?
         .unwrap_or_default();
@@ -185,15 +173,20 @@ pub(crate) fn carry_for_rewrite(
         if Some(carrier.snapshot) != metadata.current_snapshot_id() {
             records.push(carrier.publication);
         }
-        summary.insert(
-            refresh_state::SUMMARY_KEY.to_owned(),
-            carrier.standard.to_owned(),
-        );
     }
     for entry in &records {
         live.extend(
             view::reference_closure(&properties.versions, entry.binding).map_err(document_error)?,
         );
+        // Replacement snapshots keep the binding alive without duplicating the publication.
+        if entry.owner == MV_RESULT_DOCUMENT_OWNER
+            && matches!(
+                entry.name.as_str(),
+                "publication" | novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
+            )
+        {
+            continue;
+        }
         summary.insert(
             keys::record_key(&entry.owner, &entry.name),
             record::encode_record(entry).map_err(document_error)?,
@@ -510,6 +503,8 @@ mod tests {
                 snapshot["summary"][refresh_state::SUMMARY_KEY] = standard.into();
             }
             if snapshot["snapshot-id"].as_i64() == replacement.current_snapshot_id() {
+                snapshot["summary"][&record_key] = "broken".into();
+                snapshot["summary"][refresh_state::SUMMARY_KEY] = "broken".into();
                 snapshot["summary"]
                     .as_object_mut()
                     .unwrap()
@@ -555,7 +550,7 @@ mod tests {
         json["properties"][keys::root_key("novarocks.mv")] = changed.identity().to_hex().into();
         let newer: TableMetadata = serde_json::from_value(json).unwrap();
         let carried = carry_for_rewrite(&newer, || Ok(()), true).unwrap();
-        assert_eq!(carried.summary[&record_key], frame);
+        assert!(!carried.summary.contains_key(&record_key));
         for binding in [changed.identity(), version.identity()] {
             assert!(carried.properties.contains_key(&keys::version_key(binding)));
         }
@@ -567,21 +562,19 @@ mod tests {
         let (after, request) = fixture
             .stage(bound.clone(), &intent(&fixture, &bound), &change())
             .await;
+        let summary = &after
+            .current_snapshot()
+            .unwrap()
+            .summary()
+            .additional_properties;
+        assert!(!summary.contains_key(&record_key));
+        assert!(!summary.contains_key(refresh_state::SUMMARY_KEY));
         assert_eq!(
-            after
-                .current_snapshot()
+            result_publication_carrier(&after, || Ok(()))
                 .unwrap()
-                .summary()
-                .additional_properties[&record_key],
-            frame
-        );
-        assert_eq!(
-            after
-                .current_snapshot()
                 .unwrap()
-                .summary()
-                .additional_properties[refresh_state::SUMMARY_KEY],
-            standard
+                .snapshot,
+            parent
         );
         assert_eq!(
             after.properties()[&keys::root_key("novarocks.mv")],
@@ -609,6 +602,7 @@ mod tests {
         for snapshot in json["snapshots"].as_array_mut().unwrap() {
             if snapshot["snapshot-id"].as_i64() == after.current_snapshot_id() {
                 let summary = snapshot["summary"].as_object_mut().unwrap();
+                summary.insert("operation".into(), "delete".into());
                 summary.remove(&record_key);
                 summary.remove(refresh_state::SUMMARY_KEY);
                 summary.insert(

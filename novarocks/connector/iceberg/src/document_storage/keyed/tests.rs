@@ -615,7 +615,7 @@ fn keyed_writes_keep_large_records_and_reject_dangling_roots() {
     assert_eq!(result.summary[&key], encode_record(record).unwrap());
     let summary = result.summary.into_iter().collect::<HashMap<_, _>>();
     assert_eq!(
-        parse_snapshot_records(&summary, true).unwrap(),
+        parse_summary_records(&summary, &crate::iceberg::spec::Operation::Append, true).unwrap(),
         documents.records
     );
     let dangling = KeyedCreate {

@@ -547,10 +547,7 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         Box::pin(async move {
             self.observe_keyed_documents_async(request)
                 .await
-                .map(|view| super::KeyedMvPublicationObservation {
-                    view,
-                    snapshot_path: Vec::new(),
-                })
+                .map(|view| super::KeyedMvPublicationObservation { view, path: None })
         })
     }
 

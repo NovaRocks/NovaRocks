@@ -503,25 +503,64 @@ pub fn mv_publication_records(
     Ok(MvPublicationRecords { publication, reset })
 }
 
-impl KeyedSnapshotObservation {
-    /// Both a lazy read and a complete retention walk stop at the first
-    /// content change, reset, publication, or record requiring validation.
-    pub fn continues_mv_history(&self) -> bool {
-        self.operation == super::ConnectorSnapshotOperation::Replace
-            && matches!(self.refresh_state, Ok(None))
-            && !self.records.iter().any(|record| {
-                record.owner == super::MV_RESULT_DOCUMENT_OWNER
-                    && matches!(
-                        record.name.as_str(),
-                        "publication" | super::MV_STORAGE_RESET_RECORD_NAME
-                    )
-            })
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MvHistoryEnd {
+    NoSnapshot,
+    MissingSnapshot(i64),
+    NoParent,
+}
+
+/// The first non-replace snapshot is authoritative even when it has no records.
+#[derive(Debug)]
+pub struct KeyedMvPublicationPath {
+    pub scan_snapshot: Option<i64>,
+    pub visited: Vec<i64>,
+    pub boundary: Result<KeyedSnapshotObservation, MvHistoryEnd>,
+}
+
+impl KeyedMvPublicationPath {
+    pub fn observe<E>(
+        start: Option<i64>,
+        mut project: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, E>,
+        invalid_history: impl Fn(&'static str) -> E,
+    ) -> Result<Self, E> {
+        let mut visited = Vec::new();
+        let mut seen = BTreeSet::new();
+        let boundary = match start {
+            None => Err(MvHistoryEnd::NoSnapshot),
+            Some(mut id) => loop {
+                if !seen.insert(id) {
+                    return Err(invalid_history("cyclic MV snapshot history"));
+                }
+                let Some(snapshot) = project(id)? else {
+                    break Err(MvHistoryEnd::MissingSnapshot(id));
+                };
+                if snapshot.snapshot_id != id {
+                    return Err(invalid_history(
+                        "MV snapshot projection returned a different identity",
+                    ));
+                }
+                visited.push(id);
+                if snapshot.operation != super::ConnectorSnapshotOperation::Replace {
+                    break Ok(snapshot);
+                }
+                let Some(parent) = snapshot.parent else {
+                    break Err(MvHistoryEnd::NoParent);
+                };
+                id = parent;
+            },
+        };
+        Ok(Self {
+            scan_snapshot: start,
+            visited,
+            boundary,
+        })
     }
 }
 
 pub struct KeyedMvPublicationObservation {
     pub view: KeyedDocumentView,
-    pub snapshot_path: Vec<KeyedSnapshotObservation>,
+    pub path: Option<KeyedMvPublicationPath>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
