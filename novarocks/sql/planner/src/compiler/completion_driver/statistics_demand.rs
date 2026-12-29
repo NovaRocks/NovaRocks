@@ -76,6 +76,7 @@ struct Input<'a> {
     children: Vec<usize>,
     visited: BTreeSet<Visit>,
     exposes_join: bool,
+    automatic: Option<&'a str>,
 }
 
 // Design: ADR-0425 (docs/adr/ADR-0425-request-planning-statistics-by-bound-input.md)
@@ -108,6 +109,7 @@ pub(super) fn collect(
             children: Vec::new(),
             visited: BTreeSet::new(),
             exposes_join: false,
+            automatic: None,
         });
         for (ordinal, child) in node.children.iter().enumerate().rev() {
             // Only the main branch contributes to the anchor's result.
@@ -144,6 +146,52 @@ pub(super) fn collect(
     for index in reachable.into_iter().rev() {
         control.check()?;
         let node = inputs[index].node;
+        if analyzed.settings.connector_pushdown_enabled() {
+            let children = &inputs[index].children;
+            let automatic = match (&node.kind, children.as_slice()) {
+                (Kind::Scan(scan), _) => {
+                    let ScanSource::Sql(source) = &scan.table.source;
+                    (source.pushdown == novarocks_connector_types::RelationPushdown::Automatic
+                        && matches!(
+                            source.kind,
+                            SqlScanKind::Data {
+                                version: crate::planner::table::SqlTableVersionSelector::Current
+                            }
+                        )
+                        && source.system_samples().is_empty())
+                    .then_some(source.table.catalog.as_str())
+                }
+                (Kind::CTEConsume(op), _) if shared_producer(counts[&op.cte_id]) => None,
+                (
+                    Kind::Project(_)
+                    | Kind::Filter(_)
+                    | Kind::Aggregate(_)
+                    | Kind::Limit(_)
+                    | Kind::Sort(_)
+                    | Kind::CTEConsume(_)
+                    | Kind::CTEAnchor(_)
+                    | Kind::CTEProduce(_),
+                    [child],
+                ) => inputs[*child].automatic,
+                (Kind::Join(join), [left, right])
+                    if matches!(
+                        join.join_type,
+                        crate::common::JoinKind::Inner
+                            | crate::common::JoinKind::LeftOuter
+                            | crate::common::JoinKind::RightOuter
+                    ) =>
+                {
+                    inputs[*left]
+                        .automatic
+                        .filter(|name| Some(*name) == inputs[*right].automatic)
+                }
+                _ => None,
+            };
+            if automatic.is_some() && matches!(node.kind, Kind::Join(_)) {
+                visits.push((index, Visit::Statistics(Reason::ConnectorJoin)));
+            }
+            inputs[index].automatic = automatic;
+        }
         let child_join = inputs[index]
             .children
             .iter()
@@ -234,7 +282,8 @@ pub(super) fn collect(
         })?;
         needs.push(
             StatisticsNeed::try_new(id, binding, statistics_metrics(&table.columns))
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?,
+                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?
+                .with_join_estimate(reasons.contains(&Reason::ConnectorJoin)),
         );
     }
     Ok(Completion {

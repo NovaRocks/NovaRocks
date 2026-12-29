@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+pub(super) mod relations;
 mod statistics_demand;
 #[cfg(test)]
 use arrow::datatypes::DataType;
@@ -850,7 +851,7 @@ fn statistics_or_optimize_step(
 }
 
 pub(super) fn resume_statistics(
-    state: SqlStatisticsCompletionState,
+    mut state: SqlStatisticsCompletionState,
     facts: Box<[StatisticsFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
@@ -860,15 +861,30 @@ pub(super) fn resume_statistics(
         .iter()
         .map(|need| (need.id(), need.binding()))
         .collect::<BTreeMap<_, _>>();
+    let mut estimates = BTreeMap::new();
     let mut evidence = Vec::with_capacity(facts.len());
-    for fact in facts {
+    for mut fact in facts {
         if expected.get(&fact.id()).copied() != Some(fact.binding()) {
             return Err(SqlCompileError::Compilation(format!(
                 "statistics completion fact {} does not match the requested binding",
                 fact.id().get()
             )));
         }
+        if let Some(estimate) = fact.statement_estimate.take() {
+            estimates.insert(fact.binding(), Arc::new(estimate));
+        }
         evidence.push(fact.into_evidence());
+    }
+    if !estimates.is_empty() {
+        let mut pending = vec![&mut state.analyzed.logical_plan];
+        while let Some(node) = pending.pop() {
+            control.check()?;
+            if let LogicalPlanKind::Scan(scan) = &mut node.kind {
+                let ScanSource::Sql(source) = &mut scan.table.source;
+                source.estimate = estimates.get(&source.binding).cloned();
+            }
+            pending.extend(&mut node.children);
+        }
     }
     optimize_and_prepare_connector(
         state.common,
@@ -892,8 +908,14 @@ fn optimize_and_prepare_connector(
     let filters = (common.display_intent == SqlDisplayIntent::Io
         && analyzed.factory.access.policy_applied())
     .then(|| analyzed.factory.access.reader_filters.clone());
-    let optimized = optimize_to_physical(analyzed, &statistics_snapshot, common.workers, control)?;
-    connector_or_ready_step(common, optimized, filters, next_need_ordinal, control)
+    optimize_to_physical(
+        analyzed,
+        &statistics_snapshot,
+        common,
+        filters,
+        next_need_ordinal,
+        control,
+    )
 }
 
 impl SqlCompiler {
@@ -961,9 +983,12 @@ struct OptimizedPhysicalPlan {
 fn optimize_to_physical(
     analyzed: SqlAnalyzedQuery,
     statistics_snapshot: &DmlStatisticsSnapshot,
-    workers: OptimizerWorkerCount,
+    mut common: FinalPlanCommon,
+    filters: Option<Vec<crate::analysis::TypedExpr>>,
+    next_need_ordinal: u32,
     control: &SqlCompileControl,
-) -> Result<OptimizedPhysicalPlan, SqlCompileError> {
+) -> Result<CompilerStep, SqlCompileError> {
+    let workers = common.workers;
     let SqlAnalyzedQuery {
         root_semantics,
         logical_plan,
@@ -1023,6 +1048,31 @@ fn optimize_to_physical(
         control,
     )
     .with_statement_services(control);
+    if settings.connector_pushdown_enabled()
+        && root_distribution.is_none()
+        && relations::capable(&optimizer_expr)
+    {
+        let rewritten = crate::optimizer::rewrite_for_relations(
+            optimizer_expr,
+            scalar_arena,
+            &statistics.snapshot,
+            factory,
+            candidates,
+            environment,
+        )?;
+        common.functions = function_catalog;
+        common.sealed_functions = sealed_functions;
+        common.session.optimizer_settings = settings;
+        return relations::begin(
+            common,
+            filters,
+            root_semantics,
+            decimal_overflow_policy,
+            next_need_ordinal,
+            rewritten,
+            control,
+        );
+    }
     let optimized = match root_distribution {
         Some(distribution) => crate::optimizer::optimize_with_root_distribution(
             optimizer_expr,
@@ -1046,11 +1096,17 @@ fn optimize_to_physical(
     root_semantics
         .domains(&physical.output_columns)
         .map_err(SqlCompileError::Compilation)?;
-    Ok(OptimizedPhysicalPlan {
-        functions: function_catalog,
-        root_semantics,
-        physical,
-    })
+    connector_or_ready_step(
+        common,
+        OptimizedPhysicalPlan {
+            functions: function_catalog,
+            root_semantics,
+            physical,
+        },
+        filters,
+        next_need_ordinal,
+        control,
+    )
 }
 
 fn connector_or_ready_step(
@@ -1084,14 +1140,10 @@ fn connector_or_ready_step(
         &effects,
         control,
     )?;
-    let offer_predicates = common
-        .session
-        .optimizer_settings
-        .connector_static_predicate_pushdown_enabled();
     let (physical, needs, system_needs) = collect_connector_inputs(
         physical,
         next_need_ordinal,
-        offer_predicates,
+        &common.session.optimizer_settings,
         !matches!(
             common.display_intent,
             SqlDisplayIntent::Io
@@ -1174,12 +1226,12 @@ type CollectedConnectorInputs = (
 pub(crate) fn collect_connector_inputs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
-    offer_predicates: bool,
+    settings: &crate::optimizer::options::SessionOptimizerSettings,
     materialize_system_tables: bool,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<CollectedConnectorInputs, SqlCompileError> {
     let (physical, reads, mut next_need) =
-        collect_connector_needs_with_next(plan, next_need_ordinal, offer_predicates, effects)?;
+        collect_connector_needs_with_next(plan, next_need_ordinal, settings, effects)?;
     let (physical, system_tables) = super::system_table_completion::collect(
         physical,
         &mut next_need,
@@ -1192,18 +1244,18 @@ pub(crate) fn collect_connector_inputs(
 pub(crate) fn collect_connector_needs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
-    offer_predicates: bool,
+    settings: &crate::optimizer::options::SessionOptimizerSettings,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>), SqlCompileError> {
     let (plan, needs, _) =
-        collect_connector_needs_with_next(plan, next_need_ordinal, offer_predicates, effects)?;
+        collect_connector_needs_with_next(plan, next_need_ordinal, settings, effects)?;
     Ok((plan, needs))
 }
 
 fn collect_connector_needs_with_next(
     plan: PhysicalPlanNode,
     mut next_need_ordinal: u32,
-    offer_predicates: bool,
+    settings: &crate::optimizer::options::SessionOptimizerSettings,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>, u32), SqlCompileError> {
     #[derive(Default)]
@@ -1226,7 +1278,8 @@ fn collect_connector_needs_with_next(
         next_need_ordinal: &mut u32,
         occurrence_allocator: &mut ConnectorReadOccurrenceAllocator,
         needs: &mut Vec<ConnectorReadNeed>,
-        predicate_effects: Option<&crate::analysis::scalar_effects::ScalarEffectQuery<'_>>,
+        settings: &crate::optimizer::options::SessionOptimizerSettings,
+        effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<PhysicalPlanNode, SqlCompileError> {
         work.step()?;
@@ -1245,7 +1298,8 @@ fn collect_connector_needs_with_next(
                     next_need_ordinal,
                     occurrence_allocator,
                     needs,
-                    predicate_effects,
+                    settings,
+                    effects,
                     work,
                 )
             })
@@ -1271,7 +1325,8 @@ fn collect_connector_needs_with_next(
                 )
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
                 let (columns, predicate_columns) = connector_columns(&output_columns, &scan, work)?;
-                let predicates = if let Some(effects) = predicate_effects
+                let predicates = if settings.connector_static_predicate_pushdown_enabled()
+                    && source.selected_relation.is_none()
                     && !matches!(
                         source.kind,
                         crate::planner::table::SqlScanKind::TableChanges { .. }
@@ -1290,7 +1345,10 @@ fn collect_connector_needs_with_next(
                     None,
                 )
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?
+                .with_dynamic_filters(settings.connector_pushdown_enabled())
                 .with_split_samples(source.system_samples());
+                let mut need = need;
+                need.selected_relation = source.selected_relation;
                 needs.push(need);
                 crate::planner::physical::PhysicalPlanKind::Scan(
                     scan.finalize_connector_read_occurrence(occurrence)
@@ -1319,7 +1377,8 @@ fn collect_connector_needs_with_next(
         &mut next_need_ordinal,
         &mut occurrence_allocator,
         &mut needs,
-        offer_predicates.then_some(effects),
+        settings,
+        effects,
         &mut work,
     )?;
     work.finish()?;
@@ -1415,6 +1474,41 @@ pub(super) fn connector_columns(
     let mut predicate_columns = BTreeMap::new();
     for output in output_columns {
         work.step()?;
+        if source.selected_relation.is_some() {
+            let index = columns.len();
+            let logical = scan
+                .columns
+                .get(index)
+                .filter(|c| c.column_id == output.column_id)
+                .ok_or_else(|| {
+                    SqlCompileError::Compilation("derived connector output order changed".into())
+                })?;
+            let value_type = logical.value_type.clone();
+            if output.value_type != value_type {
+                return Err(SqlCompileError::Compilation(
+                    "derived connector column type changed".into(),
+                ));
+            }
+            let connector_type = novarocks_connector_types::connector_type_for_value_type(
+                &value_type,
+            )
+            .ok_or_else(|| SqlCompileError::Compilation("unrepresentable derived column".into()))?;
+            let ordinal =
+                u32::try_from(columns.len()).map_err(|_| SqlCompileError::ResourceExhausted)?;
+            columns.push(
+                ConnectorReadColumnNeed::try_new(
+                    ordinal,
+                    format!("field_{index}"),
+                    value_type,
+                    connector_type,
+                )
+                .map_err(|e| SqlCompileError::Compilation(e.to_string()))?
+                .with_relation_column_index(
+                    u32::try_from(index).map_err(|_| SqlCompileError::ResourceExhausted)?,
+                ),
+            );
+            continue;
+        }
         let matches = source_scan_columns.get(&output.column_id).ok_or_else(|| {
             SqlCompileError::Compilation(format!(
                 "scan output column id {} has no exact source-column binding",

@@ -2008,7 +2008,46 @@ fn derive_scan(
         .stats_ref
         .and_then(|r| stats_input.query_stats().get(r))
         .and_then(|base| TableStatistics::try_from_base_stats_with_confidence(base, &scan.columns));
-    let mut stats = if let Some((table, confidence)) = table {
+    let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
+    let hint = source
+        .derived_estimate
+        .as_ref()
+        .and_then(|s| s.rows)
+        .or_else(|| source.estimate.as_ref()?.rows);
+    let mut stats = if let Some(rows) = hint {
+        let column_statistics = scan
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(position, c)| {
+                let mut stat = ColumnStatistic::width_only(c.value_type.data_type());
+                let size = source
+                    .derived_estimate
+                    .as_ref()
+                    .and_then(|s| s.column_bytes.get(position).copied().flatten())
+                    .or_else(|| source.estimate.as_ref()?.column_bytes.get(&c.name).copied());
+                if let Some(bytes) = size
+                    && rows != 0
+                    && matches!(stat.width, ColumnWidth::Variable { .. })
+                {
+                    stat.width = ColumnWidth::Variable {
+                        non_null_average: bytes as f64 / rows as f64,
+                    };
+                    stat.reported_width_source = Some(StatsSource::ConnectorEstimate);
+                }
+                (c.column_id, stat)
+            })
+            .collect();
+        let estimate = rows.max(1) as f64;
+        Statistics {
+            reported_scan_rows: Some(rows as f64),
+            output_row_count: estimate,
+            row_count_confidence: Confidence::Estimated,
+            grounded_rows: GroundedRows::known(estimate),
+            column_statistics,
+            ..Default::default()
+        }
+    } else if let Some((table, confidence)) = table {
         let reported_scan_rows = Some(table.row_count as f64);
         let rows = table.row_count.max(1) as f64;
         Statistics {
@@ -2036,7 +2075,6 @@ fn derive_scan(
         }
     }
     .with_outputs(&scan.columns);
-    let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
     let kept: f64 = source.system_samples().iter().product();
     if kept < 1. {
         stats.output_row_count = (stats.output_row_count * kept).max(1.);

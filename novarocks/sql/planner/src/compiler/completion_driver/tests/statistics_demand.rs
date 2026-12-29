@@ -38,6 +38,13 @@ fn binding(n: u32) -> SqlTableBindingId {
 }
 
 fn bind_tables(request: SqlFinalPlanCompileRequest) -> SqlCompilation {
+    bind_capable(request, Default::default())
+}
+
+fn bind_capable(
+    request: SqlFinalPlanCompileRequest,
+    mode: novarocks_connector_types::RelationPushdown,
+) -> SqlCompilation {
     let control = SqlCompileControl::unbounded();
     let catalog = catalog_step(request.require_relation_access());
     let SqlNeedBatch::CatalogRelations(needs) = catalog.needs() else {
@@ -49,6 +56,8 @@ fn bind_tables(request: SqlFinalPlanCompileRequest) -> SqlCompilation {
             let mut table = resolved_table(need).planner;
             let ScanSource::Sql(source) = &mut table.source;
             let relation = need.relation();
+            source.pushdown = mode;
+
             source.binding = match relation.table.as_str() {
                 "orders" => binding(41),
                 "items" => binding(42),
@@ -317,6 +326,42 @@ fn disabled_choices_are_not_statistics_consumers() {
             .extend(disabled.iter().map(|rule| rule.to_string()));
         settings.join_distribution_type = Some(crate::compiler::JoinDistributionType::Partitioned);
         let _ = finish(bind_tables(seed), &[]);
+    }
+}
+
+#[test]
+fn automatic_connector_join_is_an_independent_statistics_consumer() {
+    use novarocks_connector_types::RelationPushdown::*;
+    for (mode, enabled, other, wants) in [
+        (Automatic, true, false, true),
+        (Eager, true, false, false),
+        (Automatic, false, false, false),
+        (Automatic, true, true, false),
+    ] {
+        let items = if other { "another.db.items" } else { "items" };
+        let mut seed = query(&format!(
+            "with a as (select order_key from orders) select a.order_key from a join {items} i on a.order_key=i.order_key"
+        ));
+        let settings = &mut seed.session.optimizer_settings;
+        settings.allow_pushdown_into_connectors = Some(enabled);
+        settings.join_distribution_type = Some(crate::compiler::JoinDistributionType::Partitioned);
+        settings
+            .disabled_rules
+            .extend(["JoinCommutativity".into(), "RuntimeFilterPushDown".into()]);
+        let step = bind_capable(seed, mode);
+        if let SqlNeedBatch::Statistics(needs) = step.needs() {
+            assert!(wants);
+            assert_eq!(
+                needs
+                    .iter()
+                    .map(StatisticsNeed::binding)
+                    .collect::<Vec<_>>(),
+                [binding(41), binding(42)]
+            );
+            assert!(needs.iter().all(StatisticsNeed::needs_join_estimate));
+        } else {
+            assert!(!wants);
+        }
     }
 }
 
@@ -805,3 +850,5 @@ fn unnest_keeps_missing_rows_and_only_the_outer_limit_supplies_a_bound() {
         }
     }
 }
+
+mod pushdown;

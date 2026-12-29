@@ -639,6 +639,29 @@ pub type ConnectorReadRelationPreparationFuture<'a> = std::pin::Pin<
 /// Coordinator-facing read services. They are transport neutral and never
 /// expose the concrete payload of a returned handle.
 pub trait ConnectorReadMetadata: Send + Sync {
+    /// Pure planning on previously authorized inputs. A refusal leaves all
+    /// local operators in place and creates no execution binding.
+    fn apply_relation(
+        &self,
+        _session: &ConnectorSession,
+        _inputs: &[novarocks_connector_types::relation::RelationInput<
+            '_,
+            ConnectorReadTableHandle,
+            ConnectorReadColumnHandle,
+        >],
+        _proposal: &novarocks_connector_types::relation::RelationProposal,
+    ) -> Result<
+        Option<
+            novarocks_connector_types::relation::AppliedRelation<
+                ConnectorReadTableHandle,
+                ConnectorReadColumnHandle,
+            >,
+        >,
+        ConnectorError,
+    > {
+        Ok(None)
+    }
+
     fn prepare_source_read<'a>(
         &'a self,
         _session: &'a ConnectorSession,

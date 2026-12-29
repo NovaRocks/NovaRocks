@@ -228,6 +228,12 @@ fn compile_columns(
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             ),
+            SqlNeedBatch::ConnectorRelations(needs) => SqlFactBatch::ConnectorRelations(
+                needs
+                    .iter()
+                    .map(novarocks_sql::compiler::ConnectorRelationFact::declined)
+                    .collect(),
+            ),
             SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
                 needs
                     .iter()

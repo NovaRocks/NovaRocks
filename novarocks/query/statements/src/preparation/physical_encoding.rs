@@ -994,6 +994,7 @@ pub fn completed_plan_scan_facts(
             let fragment_id = fragment.id().get();
             let dynamic_filters = runtime_filters
                 .get(&(fragment.id(), node.id))
+                .filter(|_|encoding.allow_dynamic_filters)
                 .map_or(&[][..], Vec::as_slice)
                 .iter()
                 .map(|(filter_id, value)| {

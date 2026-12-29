@@ -86,7 +86,11 @@ impl OwnedSource {
     ) -> Self {
         Self {
             scan,
-            first_wait: source.initial_dynamic_filter_wait_request(),
+            first_wait: if bindings.is_empty() {
+                Duration::ZERO
+            } else {
+                source.initial_dynamic_filter_wait_request()
+            },
             source,
             encoder,
             feedback,

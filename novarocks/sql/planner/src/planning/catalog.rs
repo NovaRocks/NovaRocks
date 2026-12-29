@@ -462,6 +462,7 @@ pub fn materialize_connector_read_table(
         scan_kind,
     )
     .with_ukfk_facts(ukfk_facts);
+    source.pushdown = facts.planning_facts.relation_pushdown();
     source.row_count_column = facts.planning_facts.row_count_column().cloned();
     let planner = TableDef {
         name: facts.table.clone(),

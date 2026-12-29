@@ -101,6 +101,7 @@ const COST_BASED_SEARCH: &str = "CostBasedSearch";
 /// Keeping these together makes the optimizer boundary explicit and prevents
 /// each newly installed resolver from becoming another positional entrypoint
 /// argument.
+#[derive(Clone)]
 pub(crate) struct OptimizerEnvironment<'a> {
     settings: &'a options::SessionOptimizerSettings,
     workers: options::OptimizerWorkerCount,
@@ -317,24 +318,40 @@ fn optimize_within(
     factory: ColumnRefFactory,
     mv_candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
     root_required: PhysicalPropertySet,
-    mut environment: OptimizerEnvironment<'_>,
+    environment: OptimizerEnvironment<'_>,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    recorded(
+        limit,
+        Instant::now() + limit,
+        environment,
+        |environment, deadline, step| {
+            let rewritten = rewrite_recorded(
+                plan_expr,
+                scalar_arena,
+                stats_input,
+                factory,
+                mv_candidates,
+                root_required,
+                environment.clone(),
+                deadline,
+                step,
+            )?;
+            search_recorded(rewritten, environment, deadline, step)
+        },
+    )
+}
+
+fn recorded<'a, T>(
+    limit: Duration,
+    deadline: Instant,
+    mut environment: OptimizerEnvironment<'a>,
+    run: impl FnOnce(OptimizerEnvironment<'a>, Instant, &mut RuleStep<'_>) -> Result<T, SqlCompileError>,
+) -> Result<T, SqlCompileError> {
     let observer = environment.rule_statistics_observer.take();
     let request = environment.control;
-    let deadline = Instant::now() + limit;
     let recorder = RuleRecorder::default();
     let mut cost_based_search = RuleStep::new(&recorder, COST_BASED_SEARCH);
-    let mut result = optimize_recorded(
-        plan_expr,
-        scalar_arena,
-        stats_input,
-        factory,
-        mv_candidates,
-        root_required,
-        environment,
-        deadline,
-        &mut cost_based_search,
-    );
+    let mut result = run(environment, deadline, &mut cost_based_search);
     cost_based_search.planning_ended(&result);
     if matches!(result, Err(SqlCompileError::DeadlineExceeded)) && Instant::now() >= deadline {
         result = Err(match request.checkpoint(CompilePhase::Validate, 0) {
@@ -348,7 +365,59 @@ fn optimize_within(
     result
 }
 
-fn optimize_recorded(
+/// Owned boundary between logical rewrite and Memo construction.
+/// No environment, borrowed control, callback or mutable Memo crosses it.
+pub(crate) struct Rewritten {
+    pub expr: OptExpr,
+    pub arena: ScalarArena,
+    pub stats: OptimizerStatsInput,
+    factory: ColumnRefFactory,
+    candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
+    required: PhysicalPropertySet,
+    deadline: Instant,
+}
+
+pub(crate) fn rewrite_for_relations(
+    plan: OptExpr,
+    arena: ScalarArena,
+    stats: &QueryStatsSnapshot,
+    factory: ColumnRefFactory,
+    candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
+    environment: OptimizerEnvironment<'_>,
+) -> Result<Rewritten, SqlCompileError> {
+    let mut work = CompileCheckpoints::try_new(environment.control, CompilePhase::Validate)?;
+    validate_query_stats_bound(&plan, &mut work)?;
+    work.finish()?;
+    recorded(
+        OPTIMIZE_TIMEOUT,
+        Instant::now() + OPTIMIZE_TIMEOUT,
+        environment,
+        |env, deadline, step| {
+            rewrite_recorded(
+                plan,
+                arena,
+                OptimizerStatsInput::from_query_stats(stats),
+                factory,
+                candidates,
+                PhysicalPropertySet::gather(),
+                env,
+                deadline,
+                step,
+            )
+        },
+    )
+}
+pub(crate) fn search_rewritten(
+    plan: Rewritten,
+    env: OptimizerEnvironment<'_>,
+) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    let deadline = plan.deadline;
+    recorded(OPTIMIZE_TIMEOUT, deadline, env, |env, _, step| {
+        search_recorded(plan, env, deadline, step)
+    })
+}
+
+fn rewrite_recorded(
     plan_expr: OptExpr,
     mut scalar_arena: ScalarArena,
     stats_input: OptimizerStatsInput,
@@ -358,7 +427,7 @@ fn optimize_recorded(
     environment: OptimizerEnvironment<'_>,
     deadline: Instant,
     cost_based_search: &mut RuleStep<'_>,
-) -> Result<OptimizedOperatorNode, SqlCompileError> {
+) -> Result<Rewritten, SqlCompileError> {
     let recorder = cost_based_search.recorder();
     let OptimizerEnvironment {
         settings: session_settings,
@@ -473,7 +542,45 @@ fn optimize_recorded(
         &mut factory,
         control,
     )?;
-    let mut memo = Memo::with_scalar_arena(arena.borrow().clone());
+    let arena = Rc::try_unwrap(arena)
+        .unwrap_or_else(|_| panic!("rewrite retained its scalar arena"))
+        .into_inner();
+    Ok(Rewritten {
+        expr: rewritten_expr,
+        arena,
+        stats: stats_input,
+        factory,
+        candidates: mv_candidates,
+        required: root_required,
+        deadline,
+    })
+}
+
+fn search_recorded(
+    plan: Rewritten,
+    environment: OptimizerEnvironment<'_>,
+    deadline: Instant,
+    cost_based_search: &mut RuleStep<'_>,
+) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    let recorder = cost_based_search.recorder();
+    let bounded_control = OptimizerControl {
+        request: environment.control,
+        deadline,
+    };
+    let control: &dyn PureCompileControl = &bounded_control;
+    let options =
+        options::OptimizerOptions::from_session(environment.settings, environment.workers);
+    let function_catalog = environment.function_catalog;
+    let Rewritten {
+        expr: rewritten_expr,
+        arena,
+        stats: stats_input,
+        factory,
+        candidates: mv_candidates,
+        required: root_required,
+        ..
+    } = plan;
+    let mut memo = Memo::with_scalar_arena(arena);
     memo.topn_policy = options.topn_policy();
     memo.topn_workers = options.topn_workers;
     memo.hash_join_enabled = options.is_enabled("JoinToHashJoin");

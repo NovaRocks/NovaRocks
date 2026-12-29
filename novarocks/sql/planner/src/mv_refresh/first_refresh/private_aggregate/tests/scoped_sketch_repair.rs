@@ -199,8 +199,16 @@ fn check_scoped_sketch(sql: &str) {
         functions: Some(optimized.function_catalog.as_ref()),
         control: &control,
     };
-    let (physical, needs) =
-        crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
+    let (physical, needs) = crate::compiler::collect_connector_needs(
+        physical,
+        0,
+        &crate::optimizer::options::SessionOptimizerSettings {
+            enable_connector_static_predicate_pushdown: Some(false),
+            ..Default::default()
+        },
+        &effects,
+    )
+    .unwrap();
     let proof = scope.validate(&physical, &control).unwrap();
     let locked_to = needs
         .iter()
