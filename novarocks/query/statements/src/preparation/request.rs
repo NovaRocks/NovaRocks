@@ -153,6 +153,21 @@ pub fn connector_request_context_for_execution(
         execution.cancellation().clone(),
         novarocks_connector_types::OperationIdentity::Statement(caller.clone()),
     )?;
+    let inputs = execution.session_property_inputs().clone();
+    let context = if let Some(origin) = &inputs.origin {
+        let mut session = origin.as_ref().clone();
+        if let Some(time) = execution.sql_semantics().statement_time() {
+            session = session.with_time_zone(time.zone.name());
+        }
+        context.with_statement_session(
+            session,
+            Arc::new(move |key, runtime| {
+                inputs.connector_catalog_overrides_for_binding(key, runtime)
+            }),
+        )
+    } else {
+        context
+    };
     #[cfg(novarocks_dev_controls)]
     if let Some(nomination) = execution.test_statement_nomination() {
         let actual = context.request_scope_extension_or_insert_with(|| nomination.as_ref().clone());
@@ -219,14 +234,14 @@ pub fn context_for_planning_pin_typed(
 
 /// The connector session one statement's connector scans are prepared under.
 ///
-/// Preparation runs before the coordinator mints a `QueryExecutionId`, so the
-/// statement has no execution identity yet: this session gets a fresh
-/// preparation identity instead of borrowing one that does not exist. It
-/// deliberately carries no credential — the connector authenticates through
-/// its installed control.
+/// Client requests retain the submitted ID even before execution admission.
+/// Internal callers without a client statement use a preparation ID.
 pub fn connector_session(
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<novarocks_connector_api::connector::read_stack::ConnectorSession, String> {
+    if let Some(session) = context.statement_session() {
+        return Ok(session.clone());
+    }
     novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
         uuid::Uuid::now_v7().to_string(),
         match context.identity() {

@@ -44,7 +44,8 @@ fn hms_preconfiguration_writes_the_trino_catalog_type_for_both_roles() {
     let endpoints = FixtureEndpoints::from_runner_config(&config).unwrap();
     let catalogs = FixtureCatalogs::prepare(
         BTreeSet::from([CatalogPurpose::Hms]),
-        &endpoints,
+        Some(&endpoints),
+        None,
         &config,
         &CatalogFacts::default(),
         &BTreeMap::new(),
@@ -112,4 +113,49 @@ rest_isolation = "mv"
         assert!(!existing.requires_mysql() && existing.requires_rest());
         assert!(existing.mysql_versions().is_empty());
     }
+}
+
+#[test]
+fn mysql_only_batch_installs_the_host_endpoint_in_both_roles_without_storage() {
+    let mysql = crate::mysql::Catalogs {
+        network: "private",
+        properties: BTreeMap::from([(
+            "mysql",
+            BTreeMap::from([
+                ("connector.name".into(), "mysql".into()),
+                (
+                    "connection-url".into(),
+                    "jdbc:mysql://127.0.0.1:42893".into(),
+                ),
+                (
+                    "connection-password".into(),
+                    "test-credential-canary".into(),
+                ),
+            ]),
+        )]),
+    };
+    let catalogs = FixtureCatalogs::prepare(
+        BTreeSet::from([CatalogPurpose::MySql]),
+        None,
+        Some(&mysql),
+        &RunnerConfig::default(),
+        &CatalogFacts::default(),
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let (overlay, _) = catalogs.launch_inputs();
+    let [(RoleTarget::Fe, fe), (RoleTarget::AllBe, be)] = overlay.catalogs.as_slice() else {
+        panic!("missing MySQL role catalog")
+    };
+    for path in [fe, be] {
+        let text = fs::read_to_string(path.join("catalog/mysql.properties")).unwrap();
+        assert!(text.contains("127.0.0.1") && text.contains("42893"));
+    }
+    assert!(
+        !catalogs
+            .evidence()
+            .to_string()
+            .contains("test-credential-canary")
+    );
 }

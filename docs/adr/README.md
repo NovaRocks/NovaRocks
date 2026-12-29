@@ -258,6 +258,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0458](ADR-0458-bind-mysql-metadata-per-statement.md) — 静态 MySQL 目录如何共享远端事实并逐句决定公开列（active）
 - [ADR-0453](ADR-0453-compose-relations-inside-sql-connectors.md) — 关系型 Connector 怎样保留列绑定、操作顺序和参数，MySQL 如何隔离连接并中止读取（active）
 - [ADR-0451](ADR-0451-publish-materialized-view-inputs-by-occurrence.md) — 物化视图按引用位置选择来源，按展开路径授权，按表发布单快照并重开（active）
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
@@ -718,7 +719,7 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 领域哲学：生产运行时只由 FE/BE 角色组成。FE 拥有 SQL admission 和
 全局协调，BE 拥有本地执行；all-in-one 仅为测试便利且不得改变这条边界。
 外部系统经 Connector 接入，不以 inbound 兼容 server、daemon 或全局 bridge
-混入角色生命周期。当前 Server 的封闭 provider 集合是 Iceberg 与 Paimon；
+混入角色生命周期。当前 Server 的封闭 provider 集合是 Iceberg、MySQL 和 Paimon。
 StarRocks 已废弃且没有 active read capability。
 
 

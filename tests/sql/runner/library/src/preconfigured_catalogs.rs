@@ -77,11 +77,25 @@ pub enum CatalogPurpose {
     MySqlRo,
     #[serde(rename = "mysql_zero")]
     MySqlZero,
+    #[serde(rename = "mysql_cached")]
+    MySqlCached,
+    #[serde(rename = "mysql_names")]
+    MySqlNames,
+    #[serde(rename = "mysql_limited")]
+    MySqlLimited,
 }
 
 impl CatalogPurpose {
     pub(crate) fn is_mysql(self) -> bool {
-        matches!(self, Self::MySql | Self::MySqlRo | Self::MySqlZero)
+        matches!(
+            self,
+            Self::MySql
+                | Self::MySqlRo
+                | Self::MySqlZero
+                | Self::MySqlCached
+                | Self::MySqlNames
+                | Self::MySqlLimited
+        )
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -101,6 +115,9 @@ impl CatalogPurpose {
             Self::MySql => "mysql",
             Self::MySqlRo => "mysql_ro",
             Self::MySqlZero => "mysql_zero",
+            Self::MySqlCached => "mysql_cached",
+            Self::MySqlNames => "mysql_names",
+            Self::MySqlLimited => "mysql_limited",
         }
     }
 
@@ -144,7 +161,8 @@ pub(crate) struct FixtureCatalogs {
 impl FixtureCatalogs {
     pub fn prepare(
         purposes: BTreeSet<CatalogPurpose>,
-        endpoints: &FixtureEndpoints,
+        endpoints: Option<&FixtureEndpoints>,
+        mysql: Option<&crate::mysql::Catalogs<'_>>,
         config: &RunnerConfig,
         facts: &CatalogFacts,
         datasets: &BTreeMap<String, crate::dataset_fixture::ReadyDatasetBinding>,
@@ -160,14 +178,36 @@ impl FixtureCatalogs {
         let access = purposes
             .iter()
             .any(|purpose| !purpose.is_mysql())
-            .then(|| endpoints.role_local_catalog_access())
+            .then(|| {
+                endpoints
+                    .context("missing REST fixture")?
+                    .role_local_catalog_access()
+            })
             .transpose()?;
         let mut entries = Vec::with_capacity(purposes.len());
         let mut bindings = serde_json::Map::new();
         for purpose in &purposes {
             let (kind, warehouse, origin) = match purpose {
-                CatalogPurpose::MySql | CatalogPurpose::MySqlRo | CatalogPurpose::MySqlZero => {
-                    bail!("catalog {} requires a MySQL batch binding", purpose.name())
+                CatalogPurpose::MySql
+                | CatalogPurpose::MySqlRo
+                | CatalogPurpose::MySqlZero
+                | CatalogPurpose::MySqlCached
+                | CatalogPurpose::MySqlNames
+                | CatalogPurpose::MySqlLimited => {
+                    let name = purpose.name();
+                    let properties = mysql
+                        .and_then(|c| c.properties.get(name))
+                        .context("missing role-local MySQL fixture binding")?
+                        .clone();
+                    entries.push(RoleCatalogFixture {
+                        name: name.into(),
+                        properties,
+                        extension: None,
+                        trino_compatible: true,
+                    });
+                    facts.bind_preconfigured(name, Catalog::Other)?;
+                    bindings.insert(name.into(), serde_json::json!({"kind":"mysql"}));
+                    continue;
                 }
                 CatalogPurpose::Hms => (
                     HMS_METASTORE_CATALOG_TYPE,
@@ -221,7 +261,8 @@ impl FixtureCatalogs {
             properties.extend(access.properties.clone());
             let mut extension = access.extension.clone();
             let view_storage_table = *purpose == CatalogPurpose::RestMv
-                || (*purpose == CatalogPurpose::Rest && endpoints.primary_rest_supports_mv());
+                || (*purpose == CatalogPurpose::Rest
+                    && endpoints.is_some_and(FixtureEndpoints::primary_rest_supports_mv));
             if view_storage_table {
                 extension.insert(
                     "iceberg.rest.view-storage-table.enabled".into(),

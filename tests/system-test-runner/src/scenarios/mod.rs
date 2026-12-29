@@ -46,6 +46,7 @@ mod mv_recovery;
 mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
+mod mysql_metadata;
 mod oauth;
 mod observation_records;
 mod ordered_memory;
@@ -219,6 +220,8 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<role_directories::RoleHealthTrino484>::default());
     scenarios.push(Box::<role_startup::RoleStartupSigterm>::default());
     scenarios.extend(trino_protocol::scenarios());
+    scenarios.push(Box::<mysql_metadata::Metadata<8>>::default());
+    scenarios.push(Box::<mysql_metadata::Metadata<9>>::default());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,
     ));

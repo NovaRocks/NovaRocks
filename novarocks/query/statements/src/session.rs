@@ -169,6 +169,7 @@ pub struct StatementSelectionInputs {
     /// Absent when no authenticator supplied an identity.
     pub authenticated_user: Option<Arc<str>>,
     pub source: Option<String>,
+    pub trace_token: Option<String>,
     pub client_tags: ClientTags,
     pub estimates: RequestEstimates,
 }

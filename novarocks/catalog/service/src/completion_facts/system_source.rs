@@ -68,6 +68,7 @@ pub enum Response<R> {
     Discovery(Result<Option<Box<DiscoveredRelation>>, SystemTableError>),
     PublicView(Result<Option<Box<ConnectorCurrentView>>, SystemTableError>),
     Exists(Result<bool, SystemTableError>),
+    Prefetch(Result<(), SystemTableError>),
     // Keep the loaded row and the original cursor in the same response.
     Next(
         Box<dyn InventoryCursor<R>>,
@@ -727,6 +728,26 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
         }))?;
         let Response::Exists(result) = self.receive().await else {
             panic!("original namespace existence response");
+        };
+        result
+    }
+    async fn prefetch_table_columns(
+        &self,
+        catalog: &str,
+        schema: &str,
+        tables: Vec<String>,
+    ) -> Result<(), SystemTableError> {
+        let pin = self.pin(catalog)?;
+        let schema = schema.to_owned();
+        self.install(Box::pin(async move {
+            Response::Prefetch(
+                pin.prefetch_table_columns(&schema, tables)
+                    .await
+                    .map_err(Into::into),
+            )
+        }))?;
+        let Response::Prefetch(result) = self.receive().await else {
+            panic!("original column prefetch response")
         };
         result
     }

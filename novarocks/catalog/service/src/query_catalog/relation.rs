@@ -466,10 +466,17 @@ async fn capture_statement_relation(
             "Original table observation returned another name",
         ))),
         Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
-            let capability = planning_pin
-                .binding()
-                .view_metadata()
-                .ok_or_else(no_view_capability)?;
+            let Some(capability) = planning_pin.binding().view_metadata() else {
+                return Err(classify_missing_statement_relation(
+                    need,
+                    io,
+                    &planning_pin,
+                    &identity,
+                    &context,
+                    error,
+                )
+                .await);
+            };
             let request = ConnectorViewIdentity {
                 catalog_name: identity.catalog_name.clone(),
                 namespace: identity.namespace.clone(),
@@ -953,13 +960,6 @@ pub fn project_derived_view(
             .collect(),
     )
     .map_err(CatalogResolutionError::failed)
-}
-
-pub fn no_view_capability() -> CatalogResolutionError {
-    CatalogResolutionError::from_connector(ConnectorError::new(
-        ConnectorErrorKind::Unsupported,
-        "connector generation does not declare view metadata capability",
-    ))
 }
 
 pub fn finish_table(

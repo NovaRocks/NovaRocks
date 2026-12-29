@@ -485,7 +485,7 @@ fn check_widths(columns: &[Value], rows: &[Value]) -> Result<()> {
     Ok(())
 }
 
-fn query(actor: &TrinoClient, sql: &str) -> Result<(Vec<Value>, Vec<Value>)> {
+pub(super) fn query(actor: &TrinoClient, sql: &str) -> Result<(Vec<Value>, Vec<Value>)> {
     let pages = actor.execute(sql)?;
     let terminal = pages.last().context("query omitted its terminal page")?;
     ensure!(

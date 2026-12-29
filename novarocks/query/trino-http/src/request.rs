@@ -360,6 +360,7 @@ impl ParsedStatementRequest {
         StatementSelectionInputs {
             authenticated_user: self.authenticated_user.take(),
             source: self.observation.source.take(),
+            trace_token: self.observation.trace_token.take(),
             client_tags: std::mem::take(&mut self.observation.client_tags),
             estimates: self.estimates,
         }

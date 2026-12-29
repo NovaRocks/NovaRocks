@@ -240,12 +240,27 @@ impl CoordinatorQueryService {
         let selection_inputs = Arc::new(request.take_selection_inputs());
         let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
         let prepared_statements = value.prepared_statements().clone();
-        let state = SessionSqlState::from_session_value(
+        let mut state = SessionSqlState::from_session_value(
             value,
             &self.session_properties,
             self.session_catalog_resolver.as_ref(),
         )?
         .with_client_identity(statement.effective.clone());
+        let mut origin = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
+            query_id.as_str(),
+            statement.user().as_ref(),
+            state.time_zone().map_or("UTC", |zone| zone.name()),
+            "en_US",
+            std::time::SystemTime::now(),
+        )
+        .map_err(|e| internal_error(e.to_string()))?;
+        if let Some(source) = &selection_inputs.source {
+            origin = origin.with_source(source);
+        }
+        if let Some(token) = &selection_inputs.trace_token {
+            origin = origin.with_trace_token(token);
+        }
+        state.set_connector_origin(origin);
         let identity = SessionIdentity::client_statement(query_id.clone(), statement.clone());
         let lease = self
             .serving_admission

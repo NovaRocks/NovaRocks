@@ -734,3 +734,55 @@ fn unsupported_or_misbound_iceberg_security_settings_fail_preflight() {
         assert!(!format!("{error:#}").contains("secret"));
     }
 }
+
+#[test]
+fn mysql_static_roles_resolve_credentials_locally_and_keep_catalog_versions_separate() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let declaration = "connector.name=mysql\nconnection-user=reader\nconnection-password=${ENV:MYSQL_PASSWORD}\nconnection-url=jdbc:mysql://db:3306/\n";
+    write(dir, "role/catalog/shop.properties", declaration);
+    write(
+        dir,
+        "role/catalog/orders.properties",
+        &declaration.replace(":3306", ":3307"),
+    );
+    let load = |role, secret: &'static str| {
+        let mut role = role_directory(dir, role, "", true, move |key| {
+            assert_eq!(key, "MYSQL_PASSWORD");
+            Some(secret.into())
+        })
+        .unwrap();
+        prepare_plugins_and_catalogs(&mut role).unwrap()
+    };
+    let fe = load(ClusterRole::Coordinator, "fe-test-only");
+    let be = load(ClusterRole::Worker, "be-test-only");
+    assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+    let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
+    let public = snapshot.catalog_properties().unwrap();
+    assert_eq!(public.len(), 2);
+    assert_ne!(public[0].handle().version(), public[1].handle().version());
+    assert!(
+        public
+            .iter()
+            .all(|entry| entry.execution_properties().is_empty()
+                && entry.credential_bindings().is_empty())
+    );
+    let PreparedCatalogDeployment::Static(catalogs) = fe else {
+        panic!("expected static catalogs")
+    };
+    let name = CatalogName::parse("shop").unwrap();
+    let PreparedRoleCatalog::MySql { configuration, .. } = &catalogs[&name] else {
+        panic!("expected MySQL")
+    };
+    assert_eq!(configuration.endpoint().unwrap().port, 3306);
+    write(
+        dir,
+        "role/catalog/orders.properties",
+        &declaration.replace(":3306", ":3308"),
+    );
+    let PreparedCatalogDeployment::Static(next) = load(ClusterRole::Coordinator, "new-test-only")
+    else {
+        panic!("expected static catalogs")
+    };
+    assert_eq!(next[&name].handle(), catalogs[&name].handle());
+}

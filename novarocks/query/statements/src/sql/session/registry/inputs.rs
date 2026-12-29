@@ -21,6 +21,8 @@ use novarocks_connector_types::LocalConnectorBindingKey;
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionPropertyInputs {
+    pub(crate) origin:
+        Option<Arc<novarocks_connector_api::connector::read_stack::ConnectorSession>>,
     system: BTreeMap<String, ValidatedSessionProperty>,
     catalogs: BTreeMap<String, BTreeMap<String, ValidatedSessionProperty>>,
     // Set only on the local state returned by a successful WITH SESSION batch.

@@ -39,13 +39,8 @@ async fn main() -> Result<()> {
     for line in [8, 9] {
         let root = tempfile::tempdir()?;
         let tls = MySqlTestTls::generate()?;
-        let batch = MySqlBatch::start_driver_probe(
-            &repo,
-            root.path(),
-            line,
-            &tls,
-            Duration::from_secs(120),
-        )?;
+        let batch =
+            MySqlBatch::start_with_tls(&repo, root.path(), line, &tls, Duration::from_secs(120))?;
         let result = tokio::time::timeout(Duration::from_secs(120), verify(&batch, &tls)).await;
         let cleanup = batch.close();
         cleanup?;
@@ -60,9 +55,9 @@ async fn query(endpoint: &Endpoint, sql: &str, params: Vec<Value>) -> Result<Vec
     let end = endpoint
         .read()
         .await?
-        .stream(sql, params, async |row| {
+        .stream(sql, params, |row| {
             rows.push(row);
-            ControlFlow::Continue(())
+            std::future::ready(ControlFlow::Continue(()))
         })
         .await?;
     ensure!(end == ReadEnd::Eof);

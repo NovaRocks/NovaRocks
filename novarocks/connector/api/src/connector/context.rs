@@ -518,8 +518,17 @@ impl ConnectorPublication {
     }
 }
 
+type SessionProjection = dyn Fn(
+        &novarocks_connector_types::LocalConnectorBindingKey,
+        novarocks_connector_types::ConnectorControlRuntimeId,
+    ) -> super::read_stack::ConnectorCatalogSession
+    + Send
+    + Sync;
+
 #[derive(Clone)]
 pub struct ConnectorRequestContext {
+    statement_session: Option<Arc<super::read_stack::ConnectorSession>>,
+    catalog_overrides: Option<Arc<SessionProjection>>,
     publication: PublicationScope,
     // Design: ADR-0156. Operation control and authorized access do not imply
     // task memory admission; the BE factory receives that separately.
@@ -635,12 +644,41 @@ impl ConnectorAttemptContext {
 }
 
 impl ConnectorRequestContext {
+    pub fn with_statement_session(
+        mut self,
+        session: super::read_stack::ConnectorSession,
+        overrides: Arc<SessionProjection>,
+    ) -> Self {
+        self.statement_session = Some(Arc::new(session));
+        self.catalog_overrides = Some(overrides);
+        self
+    }
+    pub fn statement_session(&self) -> Option<&super::read_stack::ConnectorSession> {
+        self.statement_session.as_deref()
+    }
+    pub fn metadata_session(
+        &self,
+        key: &novarocks_connector_types::LocalConnectorBindingKey,
+        runtime: novarocks_connector_types::ConnectorControlRuntimeId,
+    ) -> Result<Option<super::read_stack::ConnectorSession>, ConnectorError> {
+        match (&self.statement_session, &self.catalog_overrides) {
+            (Some(session), Some(project)) => session
+                .as_ref()
+                .clone()
+                .try_with_properties(project(key, runtime))
+                .map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub fn try_new(
         deadline: Instant,
         stop: StopToken,
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
+            statement_session: None,
+            catalog_overrides: None,
             publication: PublicationScope::Independent,
             deadline: OperationDeadline::fixed(deadline),
             necessary_finalization_deadline_cap: None,
