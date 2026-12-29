@@ -34,6 +34,7 @@ pub enum DisplaySource {
 
 /// Shared by whole-plan and individual fragment renderers. Lookups return
 /// opaque strings, independent of fragment and operator numbering.
+// Design: ADR-0455 (docs/adr/ADR-0455-map-display-ids-once-per-distributed-plan.md)
 pub struct DisplayIndex<'a> {
     plan: &'a PhysicalPlan,
     ids: Ids,
