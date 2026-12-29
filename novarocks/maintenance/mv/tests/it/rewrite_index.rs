@@ -78,6 +78,7 @@ fn put(index: &RewriteIndex, entry: Candidate) {
 fn confirmed_uuid_and_repeated_sources_survive_the_first_binding() {
     let occurrence = |occurrence_id| BindingOccurrence {
         occurrence_id,
+        view_path: Vec::new(),
         catalog_at_binding: "raw".into(),
         namespace_at_binding: "sales".into(),
         relation_at_binding: "orders".into(),

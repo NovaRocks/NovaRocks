@@ -11,7 +11,6 @@ use crate::freshness::{
 };
 use crate::persistence::{
     documents::MvDocumentError,
-    exact_revision::restore_exact_query_revision,
     identity::DocumentRevision,
     keyed_documents::{
         MvKeyedObservedCurrentDocuments, MvPublicViewObservation,

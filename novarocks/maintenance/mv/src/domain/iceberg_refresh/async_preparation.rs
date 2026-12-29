@@ -1189,7 +1189,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     }
     // The capability dispatch above (has_agg=false, SingleBase, non-join) routes only
     // single-base projection/filter MVs to this point. No classify guard needed.
-    let [base_ref] = base_refs.as_slice() else {
+    let [_] = base_refs.as_slice() else {
         return Err(RefreshError::user(
             "iceberg materialized view refresh requires exactly one base table reference",
         ));
@@ -1351,7 +1351,6 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     let mut current_table_object_ids = BTreeMap::new();
     let mut snapshot_pins = BTreeMap::new();
     for (occurrence, base) in occurrences.iter().copied().zip(&base_occurrences) {
-        let base_ref = &base.table;
         let refresh = io
             .current_base(source, base.occurrence_id.get(), connector_context)
             .await
@@ -1548,7 +1547,6 @@ pub(crate) async fn plan_iceberg_all_bases_aggregate_mv_refresh(
     let mut current_snapshots = BTreeMap::new();
     let mut snapshot_pins = BTreeMap::new();
     for (occurrence, base) in occurrences.iter().copied().zip(&base_occurrences) {
-        let base_ref = &base.table;
         let refresh = io
             .current_base(source, base.occurrence_id.get(), connector_context)
             .await
@@ -1720,7 +1718,7 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
                 )
                 .await;
             }
-            let [base_ref] = base_refs else {
+            let [_] = base_refs else {
                 return Err(RefreshError::user(
                     "iceberg aggregate materialized view refresh requires exactly one base table reference",
                 ));

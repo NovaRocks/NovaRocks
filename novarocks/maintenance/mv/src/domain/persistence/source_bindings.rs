@@ -25,7 +25,7 @@
 pub(crate) use super::source_proof::MvViewBindingTarget;
 use super::source_proof::{ObservedFieldPaths, bind_field_uses};
 use crate::bindings::QueryTableBindingStore;
-use crate::domain::application::{MvApplicationError, MvApplicationErrorKind};
+use crate::domain::application::MvApplicationError;
 use crate::domain::storage_observation as storage;
 use crate::persistence::{
     aggregate_bindings::{MvCreateRelationObservation, MvCreateSourceFieldObservation},

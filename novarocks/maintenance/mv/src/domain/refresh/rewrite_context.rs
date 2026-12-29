@@ -28,14 +28,13 @@ use crate::domain::refresh::target_binding::MvTargetBinding;
 use crate::domain::rewrite::analysis::{MvRewriteAnalysisInput, freeze_rewrite_analysis_facts};
 use crate::domain::rewrite::context::{
     IcebergMvRewriteContext, MvRewriteAnalysisFacts, MvRewriteRebuildLayout,
-    MvRewriteSourceSnapshot, occurrence_table,
+    MvRewriteSourceSnapshot,
 };
 use crate::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
 use crate::persistence::keyed_documents::MvKeyedDocumentProjection;
 use crate::persistence::runtime_bindings::MvRuntimeBindings;
-use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
