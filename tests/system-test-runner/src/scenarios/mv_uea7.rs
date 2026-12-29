@@ -198,16 +198,6 @@ impl ManagedMvRestFixture {
         Ok((fixture, launch))
     }
 
-    pub(super) fn start_stock(
-        scenario_root: &Path,
-        catalog: &str,
-        deadline: std::time::Instant,
-    ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let fixture = Self::start_stock_unbound(scenario_root, deadline)?;
-        let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
-        Ok((fixture, launch))
-    }
-
     pub(super) fn start_unbound(
         scenario_root: &Path,
         deadline: std::time::Instant,

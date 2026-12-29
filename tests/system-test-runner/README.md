@@ -348,7 +348,10 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
-### MV 恢复与改写的共享对象存储
+### 默认 System 场景的共享对象存储
+
+默认场景不依赖私有 MinIO。表维护的 `table-maintenance/target-replacement` 与 MV 恢复和改写场景一样，
+只隔离 REST 目录与仓库前缀。并发的 DROP 和 CREATE 仍与原 OPTIMIZE 访问同一个目录。
 
 在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
 `private-aggregate-rest` 和 `private-mv-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。

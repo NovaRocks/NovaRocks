@@ -345,6 +345,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_scenarios_do_not_require_private_object_store_images() {
+        let registry = crate::scenarios::all();
+        for scenario in crate::runner::list_scenarios(&registry, true) {
+            let fixture = scenario.declaration().fixture;
+            assert!(
+                matches!(
+                    private_profile(fixture),
+                    None | Some(PrivateRestInputs::Local | PrivateRestInputs::LocalMv)
+                ),
+                "{} requires private object storage via {fixture:?}",
+                scenario.name(),
+            );
+        }
+    }
+
+    #[test]
     fn only_selected_consumers_require_external_inputs() {
         let registry = crate::scenarios::all();
         let scenario = |name: &str| registry.iter().find(|s| s.name() == name).unwrap();

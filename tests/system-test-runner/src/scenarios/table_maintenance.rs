@@ -49,7 +49,7 @@ impl Scenario for OptimizeTargetReplacement {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -68,8 +68,9 @@ impl Scenario for OptimizeTargetReplacement {
     ) -> Result<ScenarioLaunchConfig> {
         // A private REST fixture admits the concurrent DROP/CREATE writer
         // while this statement is held before its original planning load.
-        let (rest, launch) = ManagedMvRestFixture::start_stock(scenario_root, CATALOG, deadline)
-            .context("start private REST fixture for optimize target replacement")?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)
+            .context("start REST fixture for optimize target replacement")?;
+        let launch = rest.static_launch(scenario_root, CATALOG, rest.rest_uri())?;
         let mut fixture = self
             .fixture
             .lock()
