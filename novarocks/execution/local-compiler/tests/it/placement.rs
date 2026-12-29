@@ -22,11 +22,11 @@ use arrow_schema::DataType;
 use novarocks_expression::testkit::HarnessControl;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_compiler::FragmentCompileError;
-use novarocks_local_program::{LocalProgram, ProgramNodeKind};
+use novarocks_local_program::{JoinOutputSource, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
-    BucketLayoutAlgorithm, EvaluationDemand, PartitionCountParameterId, PartitionHashAlgorithm,
-    PartitionSpaceId,
+    BucketLayoutAlgorithm, EvaluationDemand, JoinKeyMatch, PartitionCountParameterId,
+    PartitionHashAlgorithm, PartitionSpaceId,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -102,11 +102,21 @@ fn stream(
     producer_id: u32,
     route: Route,
 ) -> (NodeId, ValueId) {
+    let (node, values) = stream_columns(plan, consumer, producer_id, route, 1);
+    (node, values[0])
+}
+
+fn stream_columns(
+    plan: &mut PlanBuilder,
+    consumer: &mut FragmentBuilder,
+    producer_id: u32,
+    route: Route,
+    width: usize,
+) -> (NodeId, Vec<ValueId>) {
     let edge = EdgeId::new(producer_id);
     let producer_id = FragmentId::new(producer_id);
     let mut producer = FragmentBuilder::new(producer_id);
-    let (source, values) = empty_values(&mut producer, &[boolean()]);
-    let source_value = values[0];
+    let (source, values) = empty_values(&mut producer, &vec![boolean(); width]);
     plan.add_fragment(
         producer
             .finish_definition(
@@ -118,8 +128,7 @@ fn stream(
             .unwrap(),
     )
     .unwrap();
-    let (node, values) = receive(plan, consumer, producer_id, edge, &[source_value], route);
-    (node, values[0])
+    receive(plan, consumer, producer_id, edge, &values, route)
 }
 
 fn receive(
@@ -343,12 +352,100 @@ fn unconstrained_exchange_input_remains_unsupported_without_instance_placement()
 fn read(
     builder: &mut FragmentBuilder,
     node: NodeId,
+    port: u32,
     value: ValueId,
     demand: EvaluationDemand,
 ) -> RootOrdinal {
     let unit = builder.unit(node).unwrap();
     let definition = unit.add(None, boolean(), ExprKind::input(value)).unwrap();
-    unit.root(definition, demand, RootScope::Port(0)).unwrap()
+    unit.root(definition, demand, RootScope::Port(port))
+        .unwrap()
+}
+
+fn broadcast_join_over_groups(
+    build_side: JoinSide,
+) -> Result<Arc<LocalProgram>, FragmentCompileError> {
+    let (mut plan, mut consumer) = builder();
+    let (input, columns) = stream_columns(&mut plan, &mut consumer, 1, Route::Hash, 2);
+    let (key, retained) = (columns[0], columns[1]);
+    let aggregate = consumer.reserve_node_id().unwrap();
+    let group_by = [key, retained].map(|value| {
+        (
+            read(&mut consumer, aggregate, 0, value, EvaluationDemand::Value),
+            value,
+        )
+    });
+    consumer
+        .add_row_consuming(
+            aggregate,
+            Box::new([input]),
+            RequiredInputs::AsProduced,
+            Route::Hash.distribution(key),
+            columns.into(),
+            NodeKind::Aggregate {
+                group_by: Box::new(group_by),
+                calls: Box::default(),
+                grouping: AggregateGrouping::Complete,
+                empty_groups: Box::default(),
+            },
+        )
+        .unwrap();
+
+    let (build, build_key) = stream(&mut plan, &mut consumer, 2, Route::Broadcast);
+    let (inputs, keys) = match build_side {
+        JoinSide::Left => ([build, aggregate], [build_key, key]),
+        JoinSide::Right => ([aggregate, build], [key, build_key]),
+    };
+    let required = inputs.map(|input| consumer.node_output_properties(input).unwrap().clone());
+    let join = consumer.reserve_node_id().unwrap();
+    let equality = JoinKey {
+        left: read(&mut consumer, join, 0, keys[0], EvaluationDemand::Value),
+        right: read(&mut consumer, join, 1, keys[1], EvaluationDemand::Value),
+        null_safe: false,
+        match_relation: JoinKeyMatch::Grouping,
+    };
+    // The join itself drops both equality keys, so it cannot advertise the hash layout.
+    consumer
+        .add_join(
+            join,
+            inputs,
+            Box::new(required),
+            Box::new([retained]),
+            Distribution::Unconstrained,
+            NodeKind::HashJoin {
+                kind: JoinKind::Inner,
+                build_side,
+                distribution: JoinDistribution::BroadcastBuild,
+                condition: HashJoinCondition::Ordinary {
+                    keys: Box::new([equality]),
+                    residual: None,
+                },
+                null_extended: Box::default(),
+            },
+        )
+        .unwrap();
+    compile_consumer(plan, consumer, join, spread())
+}
+
+#[test]
+fn broadcast_join_keeps_placement_when_group_key_is_pruned() {
+    for build_side in [JoinSide::Left, JoinSide::Right] {
+        let program = broadcast_join_over_groups(build_side).unwrap();
+        let graph = program.graph();
+        let ProgramNodeKind::Join {
+            left,
+            output_sources,
+            ..
+        } = graph.nodes()[graph.root().index()].kind()
+        else {
+            panic!("expected a hash join");
+        };
+        assert!(matches!(
+            graph.nodes()[left.index()].kind(),
+            ProgramNodeKind::Aggregate { .. }
+        ));
+        assert_eq!(output_sources.as_ref(), [JoinOutputSource::Probe(1)]);
+    }
 }
 
 fn broadcast_build(
@@ -361,6 +458,7 @@ fn broadcast_build(
     let predicate = read(
         &mut consumer,
         filter,
+        0,
         build_value,
         EvaluationDemand::TruthOnly,
     );
@@ -368,7 +466,13 @@ fn broadcast_build(
         .add_filter(filter, build, Box::new([predicate]))
         .unwrap();
     let project = consumer.reserve_node_id().unwrap();
-    let expression = read(&mut consumer, project, build_value, EvaluationDemand::Value);
+    let expression = read(
+        &mut consumer,
+        project,
+        0,
+        build_value,
+        EvaluationDemand::Value,
+    );
     consumer
         .add_project(
             project,
