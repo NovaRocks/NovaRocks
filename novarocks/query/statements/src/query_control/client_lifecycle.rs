@@ -498,7 +498,7 @@ pub struct ClientQueryObservation {
     /// One read of the original statement's admission events for this row.
     pub admission: Option<novarocks_query_admission::AdmissionObservation>,
     pub results: Option<novarocks_query_results::ResultObservation>,
-    /// Legacy protocol interval from registration to admission or settlement.
+    /// Dispatch time from admission submission to claim or prior failure.
     pub queued: Duration,
     pub resource_group_wait: Duration,
     registered_at: Instant,
@@ -723,7 +723,6 @@ struct ObservationTimes {
     registered_at: Instant,
     // History retains the event source because settlement precedes release.
     admission: Option<crate::cancellation::deadlines::StatementObservation>,
-    queued: Duration,
     analysis: Option<Duration>,
     planning: Option<Duration>,
     created: SystemTime,
@@ -744,7 +743,6 @@ impl ObservationTimes {
         Self {
             admission: admission.cloned(),
             registered_at: query.created.monotonic,
-            queued: elapsed(query.created, times.admitted),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),
@@ -784,13 +782,15 @@ impl ObservationTimes {
             query,
             end,
             error,
+            queued: admission.as_ref().map_or(Duration::ZERO, |facts| {
+                facts.queued_duration(now.monotonic.into())
+            }),
             resource_group_wait: admission.as_ref().map_or(Duration::ZERO, |facts| {
                 facts.wait_duration(now.monotonic.into())
             }),
             admission,
             results: self.admission.as_ref().map(|source| source.results.clone()),
             registered_at: self.registered_at,
-            queued: self.queued,
             analysis: self.analysis,
             planning: self.planning,
             created: self.created,
@@ -831,9 +831,7 @@ impl LiveQuery {
             |admission| {
                 if self.success_sealed {
                     ClientQueryState::Finishing
-                } else if self.events.admitted.is_some()
-                    || admission.is_some_and(|facts| facts.granted_at().is_some())
-                {
+                } else if admission.is_some_and(|facts| facts.claimed_at().is_some()) {
                     ClientQueryState::Running
                 } else {
                     ClientQueryState::Queued

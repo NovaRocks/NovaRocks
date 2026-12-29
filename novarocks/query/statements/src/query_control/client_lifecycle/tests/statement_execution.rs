@@ -1539,7 +1539,7 @@ async fn deadline_returns_only_the_usage_already_observed_on_the_original_statem
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn withdrawing_an_unclaimed_place_returns_only_an_existing_grant() {
     for granted in [false, true] {
         let fixture = Fixture::with_workload(
@@ -1570,6 +1570,7 @@ async fn withdrawing_an_unclaimed_place_returns_only_an_existing_grant() {
         let decision = second.decision().unwrap();
         let (sender, received) = std::sync::mpsc::channel();
         decision.observe_permit_return(move |value| sender.send(value).unwrap());
+        tokio::time::advance(Duration::from_secs(5)).await;
         if granted {
             fixture
                 .service
@@ -1579,9 +1580,16 @@ async fn withdrawing_an_unclaimed_place_returns_only_an_existing_grant() {
         let facts = decision.place.observation();
         assert_eq!(facts.granted_at().is_some(), granted);
         assert!(facts.released_at().is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
         // The outstanding claim owns withdrawal. No execution has started,
         // so later publication cannot settle it again or report Task usage.
         drop(waiting);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let now = tokio::time::Instant::now();
+        let snapshot = facts.snapshot();
+        assert!(snapshot.claimed_at().is_none());
+        assert_eq!(snapshot.queued_duration(now), Duration::from_secs(6));
+        assert_eq!(snapshot.wait_duration(now), Duration::from_secs(if granted { 5 } else { 6 }));
         let released = facts.released_at();
         assert_eq!(released.is_some(), granted);
         assert!(!decision.settle_admission());
