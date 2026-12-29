@@ -262,9 +262,34 @@ impl IcebergPreparedPageSource {
                     let live = relation
                         .live_file(&split)
                         .filter(|_| cache.datacache_requested());
-                    let file = footers
-                        .bind_data(&binding, &context, split.path(), size, live)
-                        .await?;
+                    let file = if live.is_some() && binding.has_file_cache() {
+                        // The host can poll preparation on a CPU thread without
+                        // a Tokio reactor. Keep authorization and the managed
+                        // metadata wait on the original file runtime. Dropping
+                        // preparation aborts this waiter, not another split's pin.
+                        let spawner = context.io_spawner.clone();
+                        let (send, receive) = tokio::sync::oneshot::channel();
+                        let mut job = spawner
+                            .spawn(Box::pin(async move {
+                                let result = footers
+                                    .bind_data(&binding, &context, split.path(), size, live)
+                                    .await;
+                                let _ = send.send(result);
+                            }))
+                            .map_err(map_file_error)?;
+                        job.drain().await.map_err(map_file_error)?;
+                        receive
+                            .await
+                            .map_err(|_| invalid("file binding lost its result"))??
+                    } else {
+                        binding
+                            .resolve_access(split.path())?
+                            .bind_location(
+                                split.path(),
+                                novarocks_fs::FileIdentity::new(split.path(), size, None),
+                            )
+                            .map_err(map_file_error)?
+                    };
                     Ok((verified, file))
                 }
                 .boxed()

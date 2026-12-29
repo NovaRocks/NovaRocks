@@ -1051,6 +1051,10 @@ impl IcebergReadBinding {
         self.resolve_reader_access(locations, context, false).await
     }
 
+    pub(crate) fn has_file_cache(&self) -> bool {
+        self.resources.access_resolver().has_file_cache()
+    }
+
     pub(crate) async fn resolve_reader_access<I, S>(
         &self,
         locations: I,
