@@ -278,6 +278,12 @@ async fn build_coordinator_role_products(
         .as_ref()
         .and_then(|session| session.statement.as_ref())
     {
+        let queries = Arc::downgrade(&query_application_control);
+        owner
+            .install_summary_reader(Arc::new(move |query| {
+                queries.upgrade()?.observe_original_client_query(query)
+            }))
+            .map_err(CoordinatorApplicationError::server)?;
         // Retain the same actual session owner used by QueryControlService.
         // Each arm snapshots its token once; replacement never refreshes it.
         let observer = Arc::downgrade(owner);

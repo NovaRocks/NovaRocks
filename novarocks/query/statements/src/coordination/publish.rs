@@ -195,6 +195,7 @@ impl Publications {
                         "stop",
                         receipt.version().get(),
                         receipt.final_counters(),
+                        None,
                         0,
                     );
                 }
@@ -242,6 +243,7 @@ impl Publications {
                                 },
                                 status.version().get(),
                                 counters,
+                                status.resources().memory_reservation_bytes(),
                                 batch.owner_revision,
                             );
                         }

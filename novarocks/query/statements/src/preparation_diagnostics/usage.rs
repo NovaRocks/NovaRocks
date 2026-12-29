@@ -62,6 +62,7 @@ impl UsageObservation {
         source: &str,
         version: u64,
         counters: TaskExecutionCounters,
+        user_memory: Option<u64>,
         batch: u64,
     ) {
         let Some((token, statement)) = self.handle.statement_target() else {
@@ -74,7 +75,7 @@ impl UsageObservation {
             .is_some();
         let usage = self.reader.read();
         eprintln!(
-            "{} token={token} session_key={} statement_generation={} execution_id={}:{}:{} stage={} task={} backend={} source={source} version={version} cpu_ns={:?} input_bytes={:?} written_bytes={:?} batch={batch} selected={selected} cpu_ms={} total_bytes={}",
+            "{} token={token} session_key={} statement_generation={} execution_id={}:{}:{} stage={} task={} backend={} source={source} version={version} cpu_ns={:?} input_bytes={:?} written_bytes={:?} network_bytes={:?} processed_rows={:?} total_drivers={:?} queued_drivers={:?} running_drivers={:?} blocked_drivers={:?} completed_drivers={:?} memory_waiting={:?} user_memory={:?} batch={batch} selected={selected} cpu_ms={} total_bytes={}",
             novarocks_observation_markers::TASK_USAGE_ACCEPTED,
             statement.session().key().get(),
             statement.generation(),
@@ -87,6 +88,15 @@ impl UsageObservation {
             counters.cpu_time_nanos,
             counters.physical_input_bytes,
             counters.physical_written_bytes,
+            counters.internal_network_input_bytes,
+            counters.processed_rows,
+            counters.total_drivers,
+            counters.queued_drivers,
+            counters.running_drivers,
+            counters.blocked_drivers,
+            counters.completed_drivers,
+            counters.waiting_for_memory,
+            user_memory,
             usage.cpu_time_millis,
             usage.physical_input_bytes,
         );

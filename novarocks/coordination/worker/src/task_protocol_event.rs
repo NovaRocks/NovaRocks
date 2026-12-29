@@ -83,6 +83,8 @@ pub enum TaskProtocolEvent {
         source: &'static str,
         version: u64,
         counters: novarocks_execution_types::TaskExecutionCounters,
+        /// Reported by a status. A stop carries no memory.
+        user_memory: Option<u64>,
     },
     TaskTerminalRetained {
         identity: TaskIdentity,

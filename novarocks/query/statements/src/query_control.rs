@@ -340,6 +340,17 @@ impl QueryApplicationControl {
         state.client_queries.execution_writer(query, statement)
     }
 
+    /// The unfiltered observation of one query, for an authorized diagnostic.
+    #[cfg(novarocks_dev_controls)]
+    pub fn observe_original_client_query(
+        &self,
+        id: &ClientQueryId,
+    ) -> Option<ClientQueryObservation> {
+        let now = ClientQueryTime::now();
+        let (id, _) = self.query_owner(id.as_str(), now)?;
+        self.observe_client_query(&id, ClientQueryColumns::default(), now)
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn install_client_statement_observer(
         &self,
