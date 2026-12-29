@@ -8,7 +8,7 @@
 # Run from this directory.
 corpus=$PWD
 out=$(mktemp -d)
-(cd "$out" && python3 -B "$corpus/generate.py" && shasum -a 256 -c "$corpus/SHA256SUMS")
+(cd "$out" && python3 -B "$corpus/generate.py" && python3 -B "$corpus/stripes.py" && shasum -a 256 -c "$corpus/SHA256SUMS")
 ```
 
 ## 订单和范围
@@ -88,3 +88,14 @@ out=$(mktemp -d)
 | null | 空 | 空 | PRESENT 为 ff 00 | NULL |
 | overflow | 18 个 80 后接 01 | ff 02 | 2 的 125 次方,1 | 乘 10 超出有符号 128 位范围 |
 | precision | 80 a8 d6 b9 07 | ff 04 | 1000000000,2 | 超出 9 位声明 |
+
+## 条带与流
+
+[stripes.py](stripes.py) 按 ORC v1 的消息和编码手工组装以下文件。各区间均为原件中的半开字节区间，物理顺序和 RLE 输入直接决定期望值。
+
+- `ranges` 长 2,098,835。单条带含 65,536 行，五个根依次为 DOUBLE 1、LONG 2、DOUBLE 3、DOUBLE 4、DOUBLE 5。每个 DOUBLE 重复同一小端数值，DATA 长 524,288。LONG 的 RLEv1 写 504 个 130 行重复包及 1 个 16 行包，每包 3 字节。按根序号 4、2、0、0 读取时，流区间按物理序为 [3,524291)、[525806,1050094)、[1574382,2098670)。允许 1,515 字节间隙时前两段合并，跳过后面的第 4 列。条带尾 [2098670,2098743)，文件尾探测 [2082451,2098835) 与所读区间有重叠。
+- `wide_dictionary` 的 15 行均为 262,144 个 Z，字典只有一个条目。字典索引、长度、内容共 262,151 字节。`zero_stream` 的 BINARY 长度为 0，显式 DATA 也为 0。
+- `binary_change` 长 80,200。两段各一行，第一列首段为直接编码的 A，次段误用索引 0 的字典。第二列每行是 40,000 个 Q。两段起点为 3、40,056，条带尾为 [40010,40056)、[80065,80121)。首段所选流 [3,6)，冲突段的流不能单独发起读取。`nested_binary` 与 `nested_binary_v2` 在 STRUCT 的节点 2 重用原字典冲突，两版分别使用 RLEv1 和 RLEv2。独立的 LONG 根为 11。
+- `present_*` 含九行 11 和 12。有效位字面量包 `fe ff 80` 有九个有效位，`ff ff` 只有八位，`fe ff` 宣称两字节却只有一个。另有省略枚举的默认值、流或编码为 99 和缺少列编码三类变体。未知流前保留实际 PRESENT。`empty_child_*` 的父结构首行有效、次行 NULL，空结构无自身有效位流或只有截断的包。`nested_decimal` 的物理节点 2 使用 (1234,3)。
+- `zone_*` 的条带显式写入空串、Mars/Moon、UTC 或 Asia/Shanghai。两列 LONG 均为 11。前两种在构造 SDK 条带前拒绝。
+- `block_good` 的 DOUBLE 数据由两个独立的 ZLIB 块 [3,42)、[42,81) 构成，每块含 1,024 行，展开后各 8,192 字节。前块全为 11，后块全为 12。`block_bad` 只把偏移 45 的字节改成 07，保留块头和外层长度。在第二块触发保留的 DEFLATE 块类型，第一批应可独立交付。
