@@ -1,0 +1,57 @@
+-- query 6
+-- types	decimal(20, 0)
+order_id
+1
+18446744073709551615
+
+-- query 7
+-- types	decimal(20, 0)
+order_id
+1
+18446744073709551615
+
+-- query 8
+-- types	integer	bigint
+customer_id	paid_count
+7	2
+
+-- query 9
+-- types	integer	integer
+customer_id	status_id
+7	1
+7	1
+9	1
+9	0
+11	1
+
+-- query 10
+-- types	decimal(20, 0)	integer
+order_id	customer_id
+1	7
+2	7
+3	9
+4	9
+
+-- query 11
+-- types	decimal(20, 0)	integer
+order_id	customer_id
+1	7
+2	7
+3	9
+4	9
+18446744073709551615	NULL
+
+-- query 12
+-- types	bigint
+orders_count
+5
+
+-- query 14
+-- types	bigint
+orders_count
+5
+
+-- query 16
+-- types	bigint
+orders_count
+5

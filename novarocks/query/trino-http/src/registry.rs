@@ -1230,18 +1230,18 @@ fn timed_envelope<'a>(
     update: Option<&'a str>,
     now: Instant,
 ) -> crate::envelope::QueryResultsMetadata<'a> {
-    let admission = entry.registration.as_ref().and_then(|r| r.admission());
-    // Keep the protocol clock from POST to first GET. The group queue
-    // duration is independent and available from the original query detail.
-    let start = *entry.started.lock().expect("query start clock");
-    let queued = start
-        .unwrap_or(now)
-        .saturating_duration_since(entry.created);
-    let state = if state == "RUNNING"
-        && admission.is_some_and(|a| {
-            let facts = a.admission.snapshot();
-            facts.queued_at().is_some() && facts.dequeued_at().is_none()
-        }) {
+    // A group grant can precede the statement claiming its permit. Project
+    // the clock and the page state from the same immutable observation.
+    let admission = entry
+        .registration
+        .as_ref()
+        .and_then(|r| r.admission())
+        .map(|source| source.admission.snapshot());
+    let queued = admission
+        .as_ref()
+        .map_or(Duration::ZERO, |facts| facts.queued_duration(now.into()));
+    let state = if state == "RUNNING" && admission.as_ref().is_none_or(|a| a.claimed_at().is_none())
+    {
         "QUEUED"
     } else {
         state

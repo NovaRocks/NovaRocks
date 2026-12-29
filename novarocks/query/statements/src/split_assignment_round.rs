@@ -28,6 +28,7 @@ use crate::blocking_io::{ConnectorBlockingIoSupervisor, ConnectorIoJob};
 use crate::filter::feedback::RuntimeFilterFeedbackState;
 use crate::preparation::artifact::FragmentId;
 use crate::preparation::artifact::PreparedDistributedQuery;
+use crate::preparation::split_sampling::SplitSampling;
 use crate::split_source::RetiredSource;
 use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
 
@@ -49,6 +50,7 @@ pub struct RoundSplitSourceRecipe {
     /// for a rename to go wrong.
     dynamic_filters: FilterBindings,
     constraint: novarocks_connector_api::connector::read_stack::ConnectorReadConstraint,
+    split_samples: Box<[f64]>,
     access: Arc<crate::preparation::attempt_access::ConnectorAttemptAccessEntry>,
 }
 
@@ -65,6 +67,7 @@ impl RoundSplitSourceRecipe {
             plan_node_id,
             access,
             assignments: Vec::new(),
+            split_samples: Box::default(),
             dynamic_filters,
             constraint:
                 novarocks_connector_api::connector::read_stack::ConnectorReadConstraint::of_summary(
@@ -98,6 +101,7 @@ impl RoundSplitSourceRecipe {
             assignments: scan.assignments.clone(),
             dynamic_filters: scan.dynamic_filters.clone(),
             constraint: scan.constraint.clone(),
+            split_samples: scan.split_samples.clone(),
             access,
         })
     }
@@ -195,6 +199,7 @@ impl RoundSplitSourceRecipe {
             self.dynamic_filters,
             Some(responsibility),
         )
+        .with_sampling(SplitSampling::random(self.split_samples))
     }
 }
 

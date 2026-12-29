@@ -326,6 +326,7 @@ pub struct SqlScanSource {
     mv_read_selection: SqlMvReadSelection,
     mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
+    system_samples: Vec<f64>,
 }
 
 impl SqlScanSource {
@@ -344,7 +345,30 @@ impl SqlScanSource {
             mv_read_selection: SqlMvReadSelection::Current,
             mv_read_selection_key: None,
             ukfk_facts: SqlUkFkTableFacts::default(),
+            system_samples: Vec::new(),
         }
+    }
+
+    /// The shares of this read's splits that TABLESAMPLE SYSTEM keeps, one per
+    /// clause from the inside out.
+    pub(crate) fn system_samples(&self) -> &[f64] {
+        &self.system_samples
+    }
+
+    /// Adds one sample. False when this read has no data splits to choose from.
+    pub(crate) fn add_system_sample(&mut self, ratio: f64) -> bool {
+        if !matches!(
+            self.kind,
+            SqlScanKind::ConnectorRead
+                | SqlScanKind::Data { .. }
+                | SqlScanKind::FrozenInputSet { .. }
+        ) {
+            return false;
+        }
+        self.system_samples.push(ratio);
+        // Rows of another table may reference a row that is left out.
+        self.ukfk_facts = SqlUkFkTableFacts::default();
+        true
     }
 
     pub(crate) const fn mv_read_selection(&self) -> SqlMvReadSelection {

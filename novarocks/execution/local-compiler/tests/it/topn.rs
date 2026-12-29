@@ -62,7 +62,12 @@ fn single_topn_public_compile_preserves_ordered_keys_root_occurrences_and_exact_
     let ProgramNodeKind::Sort {
         input,
         order_by,
-        mode: LocalSortMode::RowsTopN { limit, offset },
+        mode:
+            LocalSortMode::RowsTopN {
+                limit,
+                offset,
+                with_ties: false,
+            },
     } = program.graph().nodes()[1].kind()
     else {
         panic!("actual local TopN sort")
@@ -137,6 +142,7 @@ fn single_topn_zero_and_host_representable_max_rows_preserve_values_without_buff
                 LocalSortMode::RowsTopN {
                     limit: actual,
                     offset: actual_offset,
+                    with_ties: false,
                 },
             ..
         } = program.graph().nodes()[1].kind()
@@ -364,7 +370,12 @@ fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_origina
             ProgramNodeKind::Sort {
                 input,
                 order_by,
-                mode: LocalSortMode::RowsTopN { limit, offset },
+                mode:
+                    LocalSortMode::RowsTopN {
+                        limit,
+                        offset,
+                        with_ties: false,
+                    },
             } => Some((
                 input.index(),
                 Some(*limit),
@@ -466,7 +477,12 @@ fn lowered_window(
     let ProgramNodeKind::Sort {
         input,
         order_by,
-        mode: LocalSortMode::RowsTopN { limit, offset },
+        mode:
+            LocalSortMode::RowsTopN {
+                limit,
+                offset,
+                with_ties: false,
+            },
     } = program.graph().nodes()[1].kind()
     else {
         panic!("actual local TopN sort")
@@ -938,7 +954,12 @@ mod scan_split {
                 ProgramNodeKind::Sort {
                     input,
                     order_by,
-                    mode: LocalSortMode::RowsTopN { limit, offset },
+                    mode:
+                        LocalSortMode::RowsTopN {
+                            limit,
+                            offset,
+                            with_ties: false,
+                        },
                 } if order_by.len() == 1 => Some((
                     input.index(),
                     Some(*limit),

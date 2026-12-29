@@ -547,22 +547,31 @@ impl execution::RuntimeFilterArtifactQuery for Int64Membership {
         Ok(!self.accepted.is_empty())
     }
 
-    fn non_null_value_may_match(
-        &self,
-        value: execution::RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-        match value {
-            execution::RuntimeFilterScalarRef::Int64(value) => Ok(self.accepted.contains(&value)),
-            _ => Err(execution::RuntimeFilterArtifactQueryError::ContractViolation),
-        }
-    }
-
     fn non_null_range_may_match(
         &self,
         _: &ConnectorScalarValue,
         _: &ConnectorScalarValue,
     ) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
         Ok(true)
+    }
+}
+impl crate::runtime_filter::MembershipBatchQuery for Int64Membership {
+    fn probe(
+        &self,
+        values: crate::runtime_filter::MembershipValuesRef<'_>,
+        hits: &mut [u64],
+        _control: Option<&dyn crate::runtime_filter::KernelEvaluationControl>,
+    ) -> Result<(), crate::runtime_filter::RuntimeFilterControlledQueryError> {
+        let crate::runtime_filter::MembershipValuesRef::Int64(keys) = values else {
+            panic!("unexpected membership carrier")
+        };
+
+        for (i, key) in keys.iter().enumerate() {
+            if self.accepted.contains(key) {
+                hits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -649,9 +658,9 @@ impl LoopbackSession {
             execution::RuntimeFilterBindingId::new(CONSUMER_BINDING),
             execution::LogicalVersion::FIRST,
             [0; 32],
-            Arc::new(Int64Membership {
+            crate::runtime_filter::RuntimeFilterQuery::Membership(Arc::new(Int64Membership {
                 accepted: accepted.clone(),
-            }),
+            })),
         );
         *self.subscription.outcome.lock().expect("outcome") = Some(
             execution::SnapshotAcquireOutcome::Published(Arc::new(snapshot)),

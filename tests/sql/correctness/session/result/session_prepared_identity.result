@@ -3,3 +3,8 @@
 n	has_user	caller_groups
 1	true	[]
 2	true	[]
+
+-- query 4
+-- types	boolean
+Valid
+true

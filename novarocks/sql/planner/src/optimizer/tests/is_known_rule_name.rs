@@ -93,6 +93,7 @@ impl Rule for AllocatingLimitRule {
                 requires_order: false,
                 limit: limit.limit,
                 offset: limit.offset,
+                with_ties: false,
             }),
             children: vec![child_group],
         }])
@@ -130,6 +131,7 @@ impl Rule for LimitToPhysicalWithOriginalChildren {
                 requires_order: false,
                 limit: limit.limit,
                 offset: limit.offset,
+                with_ties: false,
             }),
             children: expr.children.clone(),
         }])
@@ -154,6 +156,7 @@ fn logical_limit(child: usize) -> MExpr {
             requires_order: false,
             limit: Some(1),
             offset: Some(0),
+            with_ties: false,
         }),
         children: vec![child],
     }
@@ -369,6 +372,7 @@ impl Rule for MergeNestedLimit {
                 requires_order: false,
                 limit: Some(7),
                 offset: None,
+                with_ties: false,
             }),
             children: expr.children.clone(),
         }])

@@ -563,6 +563,7 @@ impl Author<'_> {
                 output_columns: outputs,
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![input],
             None,

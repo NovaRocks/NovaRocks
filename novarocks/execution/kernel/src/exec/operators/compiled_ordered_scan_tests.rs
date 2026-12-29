@@ -65,21 +65,14 @@ impl RuntimeFilterArtifactQuery for LiteralQuery {
     fn data_type(&self) -> &DataType {
         &DataType::Utf8
     }
-    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
-        Some(self)
-    }
+
     fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
         panic!("uncontrolled NULL query")
     }
     fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
         panic!("uncontrolled existence query")
     }
-    fn non_null_value_may_match(
-        &self,
-        _: RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        panic!("uncontrolled scalar query")
-    }
+
     fn non_null_range_may_match(
         &self,
         _: &ConnectorScalarValue,
@@ -88,6 +81,18 @@ impl RuntimeFilterArtifactQuery for LiteralQuery {
         panic!("uncontrolled range query")
     }
 }
+impl crate::runtime_filter::RuntimeFilterOrderedQuery for LiteralQuery {
+    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
+        Some(self)
+    }
+    fn non_null_value_may_match(
+        &self,
+        _: RuntimeFilterScalarRef<'_>,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        panic!("uncontrolled scalar query")
+    }
+}
+
 impl RuntimeFilterControlledScalarQuery for LiteralQuery {
     fn matches_null_controlled(
         &self,
@@ -321,7 +326,7 @@ impl Consumer {
             self.session.expected.binding_id(),
             rf::LogicalVersion::new(version),
             order.digest(),
-            query,
+            crate::runtime_filter::RuntimeFilterQuery::Ordered(query),
         ))
     }
     pub(in crate::exec::operators) fn script(
@@ -556,7 +561,7 @@ fn compiled_ordered_scan_refuses_invalid_subscription_binding_and_digest_with_fi
                 digest[0] ^= 1;
                 digest
             },
-            query.clone(),
+            crate::runtime_filter::RuntimeFilterQuery::Ordered(query.clone()),
         ));
         c.script([rf::LivePollOutcome::Updated {
             snapshot,

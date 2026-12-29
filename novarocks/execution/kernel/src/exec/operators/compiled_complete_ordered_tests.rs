@@ -337,7 +337,7 @@ fn run_complete_typed(
                 expected.binding_id(),
                 rf::LogicalVersion::new(1),
                 order.digest(),
-                query.clone(),
+                crate::runtime_filter::RuntimeFilterQuery::Ordered(query.clone()),
             )),
             terminal: Some(rf::LiveTerminal::Completed),
         }])
@@ -598,7 +598,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
         expected.binding_id(),
         rf::LogicalVersion::new(1),
         order.digest(),
-        query.clone(),
+        crate::runtime_filter::RuntimeFilterQuery::Ordered(query.clone()),
     ));
     let session = Arc::new(ScanSession {
         expected,

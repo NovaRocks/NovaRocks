@@ -283,6 +283,17 @@ fn caller_session_is_detected_before_current_syntax_becomes_a_constant() {
 }
 
 #[test]
+fn a_sample_is_volatile_for_every_percentage() {
+    for percentage in ["0", "50", "100"] {
+        let sql = format!("SELECT x FROM (VALUES 1) t(x) TABLESAMPLE BERNOULLI ({percentage})");
+        assert_effect(
+            analyze_definition(installed![Numeric, Value], &sql).unwrap_err(),
+            VOLATILE_RANDOM,
+        );
+    }
+}
+
+#[test]
 fn starting_subject_is_recorded_without_supplying_a_session_value() {
     let etl = CheckSubject::Explicit(
         novarocks_connector_types::ConnectorIdentity::new("7", vec!["writers".into()]).unwrap(),

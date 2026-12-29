@@ -95,7 +95,7 @@ fn logical_context<'a>(
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         catalog: &EmptyCatalog,
         current_database: "default",
         function_catalog: authors,
@@ -108,6 +108,7 @@ fn logical_context<'a>(
         next_subquery_id: Default::default(),
         collected_subqueries: Default::default(),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     }
 }
 
@@ -2744,7 +2745,7 @@ fn arithmetic_and_unary_do_not_infer_numeric_identity_from_fixed_binary() {
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         catalog: &EmptyCatalog,
         current_database: "default",
         function_catalog: sql_catalog![Numeric],
@@ -2758,6 +2759,7 @@ fn arithmetic_and_unary_do_not_infer_numeric_identity_from_fixed_binary() {
         next_subquery_id: Cell::new(0),
         collected_subqueries: RefCell::new(Vec::new()),
         cte_registry: RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     };
     for logical_type in [ValueLogicalType::Physical, ValueLogicalType::Uuid] {
         let mut scope = context.new_scope();

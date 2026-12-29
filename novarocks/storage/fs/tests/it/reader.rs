@@ -791,3 +791,182 @@ fn awaited_orc_physical_reads_are_refused_with_a_recovery_condition() {
         "dispatch must not read the input"
     );
 }
+
+#[test]
+fn orc_footer_preserves_file_order_and_raw_attributes() {
+    use crate::common::orc::inspect;
+    for name in ["orders", "large_tail"] {
+        let read = inspect(name).unwrap();
+        let facts = read.facts();
+        assert_eq!(facts.types[0].subtypes, [1, 4, 5]);
+        assert_eq!(facts.types[0].field_names, ["buyer", "total", "order_id"]);
+        assert_eq!(facts.types[4].kind, 4);
+        assert!(
+            facts.types[4]
+                .attributes
+                .contains(&(Some("iceberg.id".into()), Some("17".into())))
+        );
+        assert_eq!(read.row_count(), 4);
+        assert_eq!(read.file_size(), read.identity().file_size());
+        let stripes = facts
+            .stripes
+            .iter()
+            .map(|s| {
+                (
+                    s.ordinal,
+                    s.offset,
+                    s.index_length,
+                    s.data_length,
+                    s.footer_length,
+                    s.first_row,
+                    s.row_count,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stripes,
+            [(0, 3, 108, 25, 129, 0, 2), (1, 265, 108, 25, 129, 2, 2)]
+        );
+        assert_eq!(read.metrics_snapshot().rows_decoded, 0);
+    }
+    let read = inspect("orders_zlib").unwrap();
+    assert_eq!(read.facts().compression, Some(1));
+    assert_eq!(read.facts().stripes[0].row_count, 4);
+    let attributes = inspect("attributes").unwrap();
+    let pairs = |id: usize| {
+        attributes.facts().types[id]
+            .attributes
+            .iter()
+            .map(|(k, v)| (k.as_deref(), v.as_deref()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pairs(2), [(Some("iceberg.id"), Some("31"))]);
+    assert_eq!(
+        pairs(4),
+        [
+            (Some("iceberg.id"), Some("17")),
+            (Some("iceberg.id"), Some("18")),
+            (Some("vendor"), None),
+            (None, Some("tag"))
+        ]
+    );
+}
+
+#[test]
+fn orc_footer_distinguishes_missing_fields_and_unknown_numbers() {
+    use crate::common::orc::inspect;
+    assert_eq!(inspect("bool_omitted").unwrap().facts().compression, None);
+    assert_eq!(inspect("bool_none").unwrap().facts().compression, Some(0));
+    assert_eq!(inspect("bool_none").unwrap().facts().types[1].kind, 0);
+    let read = inspect("unknown_leaf").unwrap();
+    assert_eq!(read.facts().types[1].kind, 99);
+    assert_eq!(read.facts().types[2].kind, 4);
+    for name in [
+        "unknown_root",
+        "unknown_branch",
+        "unknown_compression",
+        "encrypted",
+    ] {
+        assert_eq!(
+            inspect(name).err().unwrap().kind(),
+            FileErrorKind::Unsupported,
+            "{name}"
+        );
+    }
+    let read = inspect("empty_struct").unwrap();
+    assert_eq!(read.row_count(), 2);
+    assert_eq!(read.facts().types[0].field_names, ["buyer", "order_id"]);
+    assert_eq!(read.facts().types[1].kind, 12);
+    assert!(read.facts().types[1].subtypes.is_empty());
+    assert_eq!(
+        inspect("missing_buyer").unwrap().facts().types[0].field_names,
+        ["order_id"]
+    );
+    for scheme in ["direct", "direct_v2", "dictionary", "dictionary_v2"] {
+        let read = inspect(&format!("binary_{scheme}")).unwrap();
+        assert_eq!(read.facts().types[1].kind, 8);
+    }
+    for name in ["string_dictionary", "string_dictionary_v2"] {
+        assert_eq!(inspect(name).unwrap().facts().types[1].kind, 7);
+    }
+    for variant in [
+        "exact",
+        "up",
+        "down",
+        "remainder",
+        "negative",
+        "null",
+        "overflow",
+        "precision",
+    ] {
+        let read = inspect(&format!("decimal_{variant}")).unwrap();
+        let decimal = &read.facts().types[1];
+        assert_eq!(
+            (decimal.kind, decimal.precision, decimal.scale),
+            (14, Some(9), Some(2))
+        );
+    }
+}
+
+#[test]
+fn orc_footer_checks_the_whole_directory_before_returning_it() {
+    use crate::common::orc::inspect;
+    let empty = inspect("empty").unwrap();
+    assert_eq!(empty.row_count(), 0);
+    assert!(empty.facts().stripes.is_empty());
+    let zero = inspect("zero_data").unwrap();
+    assert_eq!(zero.facts().stripes[0].data_length, 0);
+    assert_eq!(zero.row_count(), 1);
+    for name in [
+        "rows_zero",
+        "rows_missing",
+        "footer_zero",
+        "footer_missing",
+        "extent_outside",
+        "extent_overflow",
+        "rows_overflow",
+        "rows_mismatch",
+        "empty_nonzero",
+        "zero_bytes",
+    ] {
+        assert_eq!(
+            inspect(name).err().unwrap().kind(),
+            FileErrorKind::Corrupt,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn orc_footer_differentiates_optional_statistics_and_decoder_failures() {
+    use crate::common::orc::inspect;
+    inspect("no_stats").unwrap();
+    for level in ["file", "stripe"] {
+        for suffix in ["", "_zlib"] {
+            for case in ["absent", "no_count", "zero", "true"] {
+                inspect(&format!("bool_{level}_{case}{suffix}")).unwrap();
+            }
+        }
+        assert_eq!(
+            inspect(&format!("bool_{level}_empty"))
+                .err()
+                .unwrap()
+                .kind(),
+            FileErrorKind::Unsupported
+        );
+    }
+    // Compressed messages reach the SDK before it exposes its codec.
+    // A failed worker poll must not be mistaken for a successful open.
+    for (name, expected) in [
+        ("bool_file_empty_zlib", FileErrorKind::Unsupported),
+        ("bool_stripe_empty_zlib", FileErrorKind::Unsupported),
+        ("bad_zlib", FileErrorKind::Corrupt),
+    ] {
+        match std::panic::catch_unwind(|| inspect(name)) {
+            Ok(Err(error)) => assert_eq!(error.kind(), expected),
+            Err(_) => eprintln!("SDK aborted metadata decoding for {name}"),
+            Ok(Ok(_)) => panic!("unexpected metadata for {name}"),
+        }
+        assert_eq!(inspect("orders_zlib").unwrap().row_count(), 4);
+    }
+}

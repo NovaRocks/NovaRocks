@@ -14,111 +14,124 @@
 -- KIND, either express or implied.  See the License for the
 -- specific language governing permissions and limitations
 -- under the License.
--- The rollup produces rows that share the whole ORDER BY key.
--- @order_sensitive=false
 
-with ss as
- (select s_store_sk,
-         sum(ss_ext_sales_price) as sales,
-         sum(ss_net_profit) as profit
- from store_sales,
-      date_dim,
-      store
- where ss_sold_date_sk = d_date_sk
-       and d_date between cast('2000-08-23' as date) 
-                  and date_add('day', 30, CAST('2000-08-23' AS DATE))
-       and ss_store_sk = s_store_sk
- group by s_store_sk)
- ,
- sr as
- (select s_store_sk,
-         sum(sr_return_amt) as returns,
-         sum(sr_net_loss) as profit_loss
- from store_returns,
-      date_dim,
-      store
- where sr_returned_date_sk = d_date_sk
-       and d_date between cast('2000-08-23' as date)
-                  and date_add('day', 30, CAST('2000-08-23' AS DATE))
-       and sr_store_sk = s_store_sk
- group by s_store_sk), 
- cs as
- (select cs_call_center_sk,
-        sum(cs_ext_sales_price) as sales,
-        sum(cs_net_profit) as profit
- from catalog_sales,
-      date_dim
- where cs_sold_date_sk = d_date_sk
-       and d_date between cast('2000-08-23' as date)
-                  and date_add('day', 30, CAST('2000-08-23' AS DATE))
- group by cs_call_center_sk 
- ), 
- cr as
- (select cr_call_center_sk,
-         sum(cr_return_amount) as returns,
-         sum(cr_net_loss) as profit_loss
- from catalog_returns,
-      date_dim
- where cr_returned_date_sk = d_date_sk
-       and d_date between cast('2000-08-23' as date)
-                  and date_add('day', 30, CAST('2000-08-23' AS DATE))
- group by cr_call_center_sk
- ), 
- ws as
- ( select wp_web_page_sk,
-        sum(ws_ext_sales_price) as sales,
-        sum(ws_net_profit) as profit
- from web_sales,
-      date_dim,
-      web_page
- where ws_sold_date_sk = d_date_sk
-       and d_date between cast('2000-08-23' as date)
-                  and date_add('day', 30, CAST('2000-08-23' AS DATE))
-       and ws_web_page_sk = wp_web_page_sk
- group by wp_web_page_sk), 
- wr as
- (select wp_web_page_sk,
-        sum(wr_return_amt) as returns,
-        sum(wr_net_loss) as profit_loss
- from web_returns,
-      date_dim,
-      web_page
- where wr_returned_date_sk = d_date_sk
-       and d_date between cast('2000-08-23' as date)
-                  and date_add('day', 30, CAST('2000-08-23' AS DATE))
-       and wr_web_page_sk = wp_web_page_sk
- group by wp_web_page_sk)
-  select  channel
-        , id
-        , sum(sales) as sales
-        , sum(returns) as returns
-        , sum(profit) as profit
- from 
- (select 'store channel' as channel
-        , ss.s_store_sk as id
-        , sales
-        , coalesce(returns, 0) as returns
-        , profit - coalesce(profit_loss,0) as profit
- from   ss left join sr
-        on  ss.s_store_sk = sr.s_store_sk
- union all
- select 'catalog channel' as channel
-        , cs_call_center_sk as id
-        , sales
-        , returns
-        , profit - profit_loss as profit
- from  cs
-       , cr
- union all
- select 'web channel' as channel
-        , ws.wp_web_page_sk as id
-        , sales
-        , coalesce(returns, 0) returns
-        , profit - coalesce(profit_loss,0) as profit
- from   ws left join wr
-        on  ws.wp_web_page_sk = wr.wp_web_page_sk
- ) x
- group by rollup (channel, id)
- order by channel
-         ,id
- limit 100;
+WITH
+  ss AS (
+   SELECT
+     "s_store_sk"
+   , sum("ss_ext_sales_price") "sales"
+   , sum("ss_net_profit") "profit"
+   FROM
+     store_sales
+   , date_dim
+   , store
+   WHERE ("ss_sold_date_sk" = "d_date_sk")
+      AND ("d_date" BETWEEN CAST('2000-08-23' AS DATE) AND (CAST('2000-08-23' AS DATE) + INTERVAL  '30' DAY))
+      AND ("ss_store_sk" = "s_store_sk")
+   GROUP BY "s_store_sk"
+)
+, sr AS (
+   SELECT
+     "s_store_sk"
+   , sum("sr_return_amt") "returns"
+   , sum("sr_net_loss") "profit_loss"
+   FROM
+     store_returns
+   , date_dim
+   , store
+   WHERE ("sr_returned_date_sk" = "d_date_sk")
+      AND ("d_date" BETWEEN CAST('2000-08-23' AS DATE) AND (CAST('2000-08-23' AS DATE) + INTERVAL  '30' DAY))
+      AND ("sr_store_sk" = "s_store_sk")
+   GROUP BY "s_store_sk"
+)
+, cs AS (
+   SELECT
+     "cs_call_center_sk"
+   , sum("cs_ext_sales_price") "sales"
+   , sum("cs_net_profit") "profit"
+   FROM
+     catalog_sales
+   , date_dim
+   WHERE ("cs_sold_date_sk" = "d_date_sk")
+      AND ("d_date" BETWEEN CAST('2000-08-23' AS DATE) AND (CAST('2000-08-23' AS DATE) + INTERVAL  '30' DAY))
+   GROUP BY "cs_call_center_sk"
+)
+, cr AS (
+   SELECT
+     "cr_call_center_sk"
+   , sum("cr_return_amount") "returns"
+   , sum("cr_net_loss") "profit_loss"
+   FROM
+     catalog_returns
+   , date_dim
+   WHERE ("cr_returned_date_sk" = "d_date_sk")
+      AND ("d_date" BETWEEN CAST('2000-08-23' AS DATE) AND (CAST('2000-08-23' AS DATE) + INTERVAL  '30' DAY))
+   GROUP BY "cr_call_center_sk"
+)
+, ws AS (
+   SELECT
+     "wp_web_page_sk"
+   , sum("ws_ext_sales_price") "sales"
+   , sum("ws_net_profit") "profit"
+   FROM
+     web_sales
+   , date_dim
+   , web_page
+   WHERE ("ws_sold_date_sk" = "d_date_sk")
+      AND ("d_date" BETWEEN CAST('2000-08-23' AS DATE) AND (CAST('2000-08-23' AS DATE) + INTERVAL  '30' DAY))
+      AND ("ws_web_page_sk" = "wp_web_page_sk")
+   GROUP BY "wp_web_page_sk"
+)
+, wr AS (
+   SELECT
+     "wp_web_page_sk"
+   , sum("wr_return_amt") "returns"
+   , sum("wr_net_loss") "profit_loss"
+   FROM
+     web_returns
+   , date_dim
+   , web_page
+   WHERE ("wr_returned_date_sk" = "d_date_sk")
+      AND ("d_date" BETWEEN CAST('2000-08-23' AS DATE) AND (CAST('2000-08-23' AS DATE) + INTERVAL  '30' DAY))
+      AND ("wr_web_page_sk" = "wp_web_page_sk")
+   GROUP BY "wp_web_page_sk"
+)
+SELECT
+  "channel"
+, "id"
+, sum("sales") "sales"
+, sum("returns") "returns"
+, sum("profit") "profit"
+FROM
+  (
+   SELECT
+     'store channel' "channel"
+   , "ss"."s_store_sk" "id"
+   , "sales"
+   , COALESCE("returns", 0) "returns"
+   , ("profit" - COALESCE("profit_loss", 0)) "profit"
+   FROM
+     (ss
+   LEFT JOIN sr ON ("ss"."s_store_sk" = "sr"."s_store_sk"))
+UNION ALL    SELECT
+     'catalog channel' "channel"
+   , "cs_call_center_sk" "id"
+   , "sales"
+   , "returns"
+   , ("profit" - "profit_loss") "profit"
+   FROM
+     cs
+   , cr
+UNION ALL    SELECT
+     'web channel' "channel"
+   , "ws"."wp_web_page_sk" "id"
+   , "sales"
+   , COALESCE("returns", 0) "returns"
+   , ("profit" - COALESCE("profit_loss", 0)) "profit"
+   FROM
+     (ws
+   LEFT JOIN wr ON ("ws"."wp_web_page_sk" = "wr"."wp_web_page_sk"))
+)  x
+GROUP BY ROLLUP (channel, id)
+ORDER BY "channel" ASC, "id" ASC, "sales" ASC
+LIMIT 100;

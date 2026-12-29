@@ -3010,6 +3010,9 @@ condition,
                 topn_phase(*phase),
                 format_sort_exprs(plan, fragment_id, fragment, node.id, order_by)
             ));
+            if matches!(reduction, novarocks_physical_plan::TopNReduction::RowsWithTies) {
+                lines.push(format_args!("{pad}  unit=row, ties=kept"));
+            }
             if let novarocks_physical_plan::TopNReduction::GroupedStates { group_by, calls, comparator } = reduction {
                 lines.push(format_args!("{pad}  unit=group-key, keys={}, merged-states={}, comparator={}", group_by.len(), calls.len(), comparator.stable_name()));
             }
@@ -3673,6 +3676,7 @@ fn annotation_is_internal_display(key: &str) -> bool {
             | "sql.display_name"
             | "sql.relation"
             | "sql.mv_rewritten_from"
+            | "sql.split_samples"
             | "sql.system.required_columns"
             | "sql.system.key_constraint"
     )

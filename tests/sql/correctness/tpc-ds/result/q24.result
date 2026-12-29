@@ -1,14 +1,17 @@
 -- query 1
 -- types	varchar	varchar	varchar	decimal(38, 2)
 c_last_name	c_first_name	s_store_name	paid
-Martins	Cara	bar	241.96
-Smallwood	Rhonda	bar	3089.28
-Terry	Sandra	bar	509.42
+Holt	Curtis	able	8225.80
+Kunz	Lee	able	34631.52
+Littlefield	Clarence	able	127380.00
+Pettit	Richard	able	3930.52
+Townsend	Franklin	able	68983.20
+Winchester	Margaret	bar	14269.20
+NULL	Tommy	able	38118.08
 
 -- query 2
 -- types	varchar	varchar	varchar	decimal(38, 2)
 c_last_name	c_first_name	s_store_name	paid
-Hamlin	Heather	able	149.65
-Martin	Harold	bar	5834.88
-Nall	Mike	able	999.70
-Southern	Jeannie	bar	446.31
+Martins	Cara	bar	241.96
+Smallwood	Rhonda	bar	3089.28
+Terry	Sandra	bar	509.42

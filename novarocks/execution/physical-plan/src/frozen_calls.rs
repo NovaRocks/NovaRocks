@@ -632,7 +632,7 @@ pub(crate) fn visit_relational_node_calls_observed<'a, E: From<FrozenCallError>>
             | NodeKind::NestLoopJoin { .. }
             | NodeKind::Sort { .. }
             | NodeKind::TopN {
-                reduction: TopNReduction::Rows,
+                reduction: TopNReduction::Rows | TopNReduction::RowsWithTies,
                 ..
             }
             | NodeKind::LocalExchange(_)

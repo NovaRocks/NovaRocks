@@ -39,6 +39,7 @@ novarocks-worker.workspace = true
 arrow.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+hashbrown.workspace = true
 once_cell.workspace = true
 prometheus.workspace = true
 prost.workspace = true

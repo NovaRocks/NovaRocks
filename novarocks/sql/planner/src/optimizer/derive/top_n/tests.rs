@@ -31,6 +31,7 @@ fn top_n_output_is_gather_when_sort_keys_resolve() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     };
     let out = op.derive_output(&scalars, &[]);
     // With no sort keys, ordering is Any but distribution should still be Gather
@@ -47,6 +48,7 @@ fn top_n_requires_gather_input() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     };
     let req = op.derive_required(&scalars, &PhysicalPropertySet::gather(), 1);
     assert_eq!(req.len(), 1);
@@ -62,6 +64,7 @@ fn top_n_partial_requires_any_and_provides_any() {
         offset: None,
         phase: TopNPhase::Partial,
         is_split: false,
+        with_ties: false,
     };
     let out = op.derive_output(&scalars, &[]);
     assert!(matches!(out.distribution, DistributionSpec::Any));
@@ -80,6 +83,7 @@ fn top_n_final_split_requires_any_and_provides_gather() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: true,
+        with_ties: false,
     };
     let out = op.derive_output(&scalars, &[]);
     assert!(matches!(out.distribution, DistributionSpec::Gather));
@@ -113,6 +117,7 @@ fn top_n_non_column_sort_key_does_not_claim_ordering() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     };
 
     let out = op.derive_output(&scalars, &[]);

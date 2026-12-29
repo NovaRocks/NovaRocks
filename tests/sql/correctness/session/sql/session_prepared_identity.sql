@@ -33,5 +33,8 @@ SET SESSION no_such_property = 1;
 EXECUTE session_identity;
 
 -- query 4
+EXPLAIN (TYPE VALIDATE) EXECUTE session_identity;
+
+-- query 5
 -- @skip_result_check=true
 DEALLOCATE PREPARE session_identity;

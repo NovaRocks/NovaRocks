@@ -211,7 +211,7 @@ pub(crate) fn derive_statistics(
             ),
             Operator::LogicalLimit(limit) | Operator::PhysicalLimit(limit) => limited_statistics(
                 child_statistics(memo, &expr.children, 0),
-                limit.limit.map(|n| n as f64),
+                limit.limit.filter(|_| !limit.with_ties).map(|n| n as f64),
             ),
             Operator::LogicalWindow(window) | Operator::PhysicalWindow(window) => {
                 derive_window_statistics_scalar(
@@ -407,7 +407,9 @@ pub(crate) fn topn_statistics(
 ) -> Statistics {
     let mut child = limited_statistics(
         child,
+        // Peers of the last row have no bound of their own.
         topn.limit
+            .filter(|_| !topn.with_ties)
             .map(|n| n as f64 + topn.offset.unwrap_or(0) as f64),
     );
     for sort in &topn.items {
@@ -1993,6 +1995,15 @@ fn derive_scan(
         }
     }
     .with_outputs(&scan.columns);
+    let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
+    let kept: f64 = source.system_samples().iter().product();
+    if kept < 1. {
+        stats.output_row_count = (stats.output_row_count * kept).max(1.);
+        stats.row_count_confidence = Confidence::Estimated;
+        if stats.grounded_rows.value().is_some() {
+            stats.grounded_rows = GroundedRows::known(stats.output_row_count);
+        }
+    }
     let rows = stats.output_row_count;
     for stat in stats.column_statistics.values_mut() {
         stat.base_rows = Some(rows);

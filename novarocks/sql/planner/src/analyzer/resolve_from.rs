@@ -151,11 +151,16 @@ impl<'a> super::AnalyzerContext<'a> {
         current_scope: AnalyzerScope,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         self.check_control()?;
-        let (right_rel, right_scope) =
-            self.analyze_from_with_outer(&join.right, Some(&current_scope))?;
+        let siblings = reads_siblings(&join.right).then_some(&current_scope);
+        let (right_rel, right_scope) = self.analyze_from_with_outer(&join.right, siblings)?;
         let (mut join_kind, constraint) = parse_join_operator(join.kind, join.criteria.as_ref());
+        let lateral = lateral_query(&join.right)
+            .map(|query| self.bind_lateral(query.span))
+            .transpose()?;
         if super::json_table::occurrence(&join.right).is_some() {
             join_kind = self.check_json_table_join(join, &right_rel, &current_scope)?;
+        } else if lateral.is_some() {
+            self.check_lateral_join(join, &right_rel, &current_scope)?;
         }
 
         let mut using = Vec::new();
@@ -165,6 +170,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 let mut merged = self.new_scope();
                 merged.merge(&current_scope);
                 merged.merge(&right_scope);
+                let merged = self.with_enclosing(merged);
                 Some(self.require_boolean_predicate(
                     self.analyze_expr(&on.expression, &merged)?,
                     "JOIN ON clause",
@@ -310,9 +316,91 @@ impl<'a> super::AnalyzerContext<'a> {
             join_type: join_kind,
             condition,
             using,
+            lateral,
         }));
 
         Ok((current_rel, current_scope))
+    }
+
+    fn bind_lateral(&self, span: novarocks_sql_parser::Span) -> Result<Lateral, AnalyzeError> {
+        // The key only separates rows, so the definition of a view that uses
+        // LATERAL does not become volatile. This binding records no effects.
+        let key = super::expression_typing::type_scalar_call_with_catalog(
+            self.function_catalog,
+            novarocks_expression::typing::NodeShape::CatalogCall {
+                name: "uuid",
+                expected_result: None,
+            },
+            vec![],
+            self.sql_semantics.sql_mode().decimal_overflow_policy(),
+            self.constant_policy,
+            self.control,
+            span,
+        )?;
+        Ok(Lateral {
+            span,
+            row_key: TypedExpr {
+                value_type: key.value_type().clone(),
+                kind: ExprKind::FunctionCall {
+                    name: "uuid".to_owned(),
+                    args: key.args.into(),
+                    distinct: false,
+                    volatility: key.binding.semantics.volatility,
+                    binding: key.binding,
+                },
+            },
+        })
+    }
+
+    /// RIGHT and FULL joins keep right rows that have no left row, so their
+    /// LATERAL side cannot read one.
+    fn check_lateral_join(
+        &self,
+        join: &ast::Join,
+        right: &Relation,
+        left_scope: &AnalyzerScope,
+    ) -> Result<(), AnalyzeError> {
+        let name = match join.kind {
+            ast::JoinType::Right => "RIGHT",
+            ast::JoinType::Full => "FULL",
+            _ => return Ok(()),
+        };
+        self.check_left_unread(join, right, left_scope, name)?;
+        match &join.criteria {
+            Some(ast::JoinCriteria::On(on))
+                if name == "FULL" && !is_true_literal(&on.expression) =>
+            {
+                Err(AnalyzeError::unsupported_query_shape(
+                    "FULL JOIN involving LATERAL relation is only supported with condition ON TRUE",
+                    on.expression.span(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_left_unread(
+        &self,
+        join: &ast::Join,
+        right: &Relation,
+        left_scope: &AnalyzerScope,
+        name: &str,
+    ) -> Result<(), AnalyzeError> {
+        if !relation_reads_scope(right, left_scope) {
+            return Ok(());
+        }
+        // The bound relation has no source positions. Without the left scope,
+        // the first lateral reference is the name that fails.
+        let span = self
+            .analyze_from_with_outer(&join.right, None)
+            .err()
+            .and_then(|error| error.span())
+            .unwrap_or(join.span);
+        Err(AnalyzeError::at(
+            crate::analyze_error::AnalyzeErrorKind::InvalidColumnReference,
+            format!("LATERAL reference not allowed in {name} JOIN"),
+            span,
+        ))
     }
 
     /// JSON_TABLE runs once per left row, so RIGHT joins as INNER and FULL
@@ -330,19 +418,8 @@ impl<'a> super::AnalyzerContext<'a> {
             ast::JoinType::Right => (JoinKind::Inner, "RIGHT", false),
             ast::JoinType::Full => (JoinKind::LeftOuter, "FULL", false),
         };
-        if !reads_left && relation_reads_scope(right, left_scope) {
-            // The bound relation has no source positions. Without the left
-            // scope, the first lateral reference is the name that fails.
-            let span = self
-                .analyze_from_with_outer(&join.right, None)
-                .err()
-                .and_then(|error| error.span())
-                .unwrap_or(join.span);
-            return Err(AnalyzeError::at(
-                crate::analyze_error::AnalyzeErrorKind::InvalidColumnReference,
-                format!("LATERAL reference not allowed in {name} JOIN"),
-                span,
-            ));
+        if !reads_left {
+            self.check_left_unread(join, right, left_scope, name)?;
         }
         let span = match &join.criteria {
             None | Some(ast::JoinCriteria::Natural(_)) => return Ok(kind),
@@ -357,7 +434,7 @@ impl<'a> super::AnalyzerContext<'a> {
     }
 
     #[recursive::recursive]
-    fn analyze_relation_with_alias(
+    pub(super) fn analyze_relation_with_alias(
         &self,
         factor: &ast::Relation,
         outer_scope: Option<&AnalyzerScope>,
@@ -386,28 +463,33 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.analyze_join_after_left(join, left, scope)
             }
             ast::Relation::Table(node) => self.analyze_table_relation(node, alias),
-            ast::Relation::TableSubquery(node) => {
-                self.analyze_derived_relation(&node.query, alias, node.span)
-            }
+            ast::Relation::TableSubquery(node) => self.analyze_derived_relation(&node.query, alias),
             ast::Relation::Lateral(node) => {
-                self.analyze_derived_relation(&node.query, alias, node.span)
+                let enclosing = self.visible_to_relation(outer_scope).map(std::rc::Rc::new);
+                let child = self.nested_context(enclosing);
+                let query = child.analyze_query(&node.query)?;
+                self.absorb_semantic_scope(&child);
+                self.derived_relation(query, alias)
             }
             ast::Relation::Unnest(node) => self.analyze_unnest(
                 &node.expressions,
                 alias,
                 node.with_ordinality,
                 node.span,
-                outer_scope,
+                self.visible_to_relation(outer_scope).as_ref(),
             ),
             ast::Relation::TableFunction(node) => self.analyze_table_function(node, alias),
-            ast::Relation::JsonTable(node) => self.analyze_json_table(node, alias, outer_scope),
-            ast::Relation::PatternRecognition(_)
-            | ast::Relation::Sampled(_)
-            | ast::Relation::Pivot(_)
-            | ast::Relation::Nearest(_) => Err(AnalyzeError::unsupported_expression(
-                "relation profile is not supported",
-                factor.span(),
-            )),
+            ast::Relation::JsonTable(node) => {
+                self.analyze_json_table(node, alias, self.visible_to_relation(outer_scope).as_ref())
+            }
+            ast::Relation::Sampled(node) => self.analyze_sampled_relation(node, alias),
+            ast::Relation::Pivot(node) => self.analyze_pivot(node, alias),
+            ast::Relation::PatternRecognition(_) | ast::Relation::Nearest(_) => {
+                Err(AnalyzeError::unsupported_expression(
+                    "relation profile is not supported",
+                    factor.span(),
+                ))
+            }
         }
     }
 
@@ -580,7 +662,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     .borrow()
                     .reference_producer(cte_id, node)?;
                 let alias_name = alias.as_ref().map(|a| a.name.value.clone()).unwrap_or(tbl);
-                return self.bind_cte_reference(cte_id, alias_name, alias);
+                return self.bind_cte_reference(cte_id, alias_name, alias, name_span);
             }
         }
 
@@ -883,7 +965,20 @@ impl<'a> super::AnalyzerContext<'a> {
         cte_id: crate::analysis::cte::CteId,
         alias_name: String,
         alias: Option<RelationAlias<'_>>,
+        span: novarocks_sql_parser::Span,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        let visible = |column| self.is_enclosing_column(column);
+        if !self
+            .cte_registry
+            .borrow_mut()
+            .reference_correlated(cte_id, visible)
+        {
+            return Err(AnalyzeError::unsupported_query_shape(
+                "A WITH query that reads columns outside its LATERAL subquery supports one \
+                 reference, outside expression subqueries",
+                span,
+            ));
+        }
         let (producer_columns, entry_id) = {
             let registry = self.cte_registry.borrow();
             let entry = registry
@@ -1068,16 +1163,20 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         subquery: &ast::Query,
         alias: Option<RelationAlias<'_>>,
-        span: novarocks_sql_parser::Span,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        let alias_name = alias
-            .as_ref()
-            .map(|a| a.name.value.clone())
-            .ok_or_else(|| {
-                AnalyzeError::invalid_query_shape("subquery in FROM requires an alias", span)
-            })?;
-
         let resolved_query = self.analyze_query(subquery)?;
+        self.derived_relation(resolved_query, alias)
+    }
+
+    /// The rows of a query as a relation of the enclosing FROM clause.
+    pub(super) fn derived_relation(
+        &self,
+        resolved_query: ResolvedQuery,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        // Without an alias, the columns answer to their own names only.
+        let alias_name = alias.as_ref().map(|a| a.name.value.clone());
+
         let output_columns = derived_table_output_columns(&resolved_query.output_columns, alias)?;
 
         // Build scope from subquery output columns.
@@ -1086,12 +1185,12 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut scope = self.new_scope();
         for col in &output_columns {
             self.check_control()?;
-            scope.add_field(Some(&alias_name), col);
+            scope.add_field(alias_name.as_deref(), col);
         }
 
         let relation = Relation::Subquery {
             query: novarocks_sql_parser::ast::AstBox::new(resolved_query),
-            alias: alias_name,
+            alias: alias_name.unwrap_or_default(),
             output_columns,
         };
 
@@ -1611,6 +1710,24 @@ fn is_true_literal(expression: &ast::Expr) -> bool {
 }
 
 /// Whether evaluating `relation` reads a column of `scope`.
+fn lateral_query(relation: &ast::Relation) -> Option<&ast::Query> {
+    match relation {
+        ast::Relation::Aliased(node) => lateral_query(&node.relation),
+        ast::Relation::Lateral(node) => Some(&node.query),
+        _ => None,
+    }
+}
+
+/// Whether the right side of a join can name the columns of its left side.
+/// A parenthesized join cannot, even if it starts with such a relation.
+fn reads_siblings(relation: &ast::Relation) -> bool {
+    match relation {
+        ast::Relation::Aliased(node) => reads_siblings(&node.relation),
+        ast::Relation::Lateral(_) | ast::Relation::Unnest(_) | ast::Relation::JsonTable(_) => true,
+        _ => false,
+    }
+}
+
 fn relation_reads_scope(relation: &Relation, scope: &AnalyzerScope) -> bool {
     use crate::analysis::walk;
     let Ok(unread) =

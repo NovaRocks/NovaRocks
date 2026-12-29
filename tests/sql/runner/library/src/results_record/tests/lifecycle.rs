@@ -78,6 +78,7 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         },
     ));
     let ctx = SuiteRunContext {
+        mysql: None,
         engine: crate::execution_plan::Engine::NovaRocks,
         ad_hoc: false,
         case_input: None,

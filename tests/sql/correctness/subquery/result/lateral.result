@@ -1,0 +1,132 @@
+-- query 2
+-- types	integer	varchar
+k	label
+1	a
+1	a
+1	b
+1	b
+2	d
+
+-- query 3
+-- types	integer	integer
+k	next_k
+1	2
+1	2
+2	3
+NULL	NULL
+
+-- query 4
+-- types	integer	integer
+k	s
+1	11
+1	11
+2	2
+2	12
+
+-- query 5
+-- types	integer	integer	varchar
+k	a	b
+2	4	y
+NULL	NULL	z
+
+-- query 6
+-- types	integer	integer	varchar
+k	k	tag
+1	7	x
+1	7	x
+2	7	y
+NULL	7	z
+
+-- query 7
+-- types	integer	integer	varchar	integer
+k	k	tag	five
+1	1	x	5
+1	1	x	5
+2	2	y	5
+NULL	NULL	z	5
+
+-- query 8
+-- types	integer	varchar	varchar
+k	label	p
+1	a	ax
+1	a	ax
+1	b	bx
+1	b	bx
+2	d	dy
+
+-- query 9
+-- types	integer	varchar
+k	label
+1	a
+1	a
+1	b
+1	b
+2	d
+
+-- query 10
+-- types	integer	varchar	varchar(1)
+k	label	w
+1	a	p
+1	a	p
+1	b	p
+1	b	p
+2	d	q
+
+-- query 11
+-- types	integer	varchar	varchar(1)
+k	label	w
+1	a	p
+1	a	p
+1	b	p
+1	b	p
+2	d	NULL
+
+-- query 12
+-- types	integer	varchar(1)
+k	s
+1	q
+1	q
+2	NULL
+NULL	NULL
+
+-- query 13
+-- types	integer	varchar
+k	label
+1	a
+1	a
+1	b
+1	b
+2	d
+
+-- query 14
+-- types	integer	varchar
+k	label
+1	a
+1	a
+1	b
+1	b
+2	d
+
+-- query 15
+-- types	integer	integer
+k	d
+1	10
+1	10
+
+-- query 16
+-- types	integer	integer	integer
+k	j	s
+1	100	101
+1	100	101
+1	200	201
+1	200	201
+
+-- query 17
+-- types	bigint	bigint
+_col0	_col1
+5	20
+
+-- query 18
+-- types	bigint	boolean	bigint
+_col0	_col1	_col2
+5	true	5

@@ -166,6 +166,9 @@ pub(crate) struct LogicalAggregateNode {
     /// set. Each has a value for every key: NULL, or the constant that Repeat
     /// writes for that set.
     pub empty_groups: Vec<Vec<Option<i64>>>,
+    /// Outputs of keys that have one value per combination of the other keys.
+    /// Without a reader such a key can be dropped.
+    pub determined_keys: Vec<ColumnId>,
 }
 
 #[allow(dead_code)]
@@ -352,6 +355,7 @@ mod plan_tests {
             output_columns: vec![],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         };
         assert!(!node.already_pushed);
     }
@@ -464,11 +468,13 @@ mod plan_tests {
         let limit = LogicalPlanKind::Limit(PlanLimitNode {
             requires_order: false,
             limit: Some(10),
+            with_ties: false,
             offset: Some(3),
         });
         let topn = PhysicalPlanKind::TopN(PhysicalTopNNode {
             items: vec![],
             limit: Some(10),
+            with_ties: false,
             offset: Some(3),
             phase: TopNPhase::Final,
             is_split: false,

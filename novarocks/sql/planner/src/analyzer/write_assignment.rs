@@ -305,7 +305,7 @@ impl super::AnalyzerContext<'_> {
         &self,
         query: crate::analysis::ResolvedQuery,
         assignments: &crate::compiler::SqlWriteAssignments,
-        span: Span,
+        syntax: &novarocks_sql_parser::ast::Query,
     ) -> Result<crate::analysis::ResolvedQuery, AnalyzeError> {
         use crate::analysis::{
             AnalyzedOutputField, AnalyzedProjectItem, ExprKind, QueryBody, Relation, ResolvedQuery,
@@ -330,6 +330,11 @@ impl super::AnalyzerContext<'_> {
         output_columns
             .try_reserve_exact(original.len())
             .map_err(assignment_allocation)?;
+        let direct = if assignments.insert_source {
+            direct_insert_values(syntax, original.len())
+        } else {
+            None
+        };
         let mutation_projection = if assignments.is_mutation_description() {
             let QueryBody::Select(select) = &query.body else {
                 return Err(AnalyzeError::internal(
@@ -361,7 +366,10 @@ impl super::AnalyzerContext<'_> {
                     let value = self.bind_write_assignment_value(
                         source,
                         site,
-                        site.source_span().unwrap_or(span),
+                        site.source_span()
+                            .or_else(|| direct.as_ref()?.get(ordinal).map(|expr| expr.span()))
+                            .filter(|span| !span.is_empty())
+                            .unwrap_or(syntax.span),
                     )?;
                     if let Some(projection) = mutation_projection {
                         let Some(item) = projection
@@ -421,6 +429,7 @@ impl super::AnalyzerContext<'_> {
             }),
             order_by: Vec::new(),
             limit: None,
+            with_ties: false,
             offset: None,
             output_columns,
             local_cte_ids: Vec::new(),
@@ -461,6 +470,30 @@ fn pending_fixed_projection(
         ordinal += 1;
     }
     Ok(false)
+}
+
+/// Only a single VALUES row or one expression per SELECT output has an
+/// unambiguous location. Omitted defaults have no user expression.
+fn direct_insert_values(
+    query: &novarocks_sql_parser::ast::Query,
+    width: usize,
+) -> Option<Vec<&novarocks_sql_parser::ast::Expr>> {
+    use novarocks_sql_parser::ast::{SelectItem, SetExpr, ValuesRowCells};
+    match query.body.as_ref() {
+        SetExpr::Select(select) if select.projection.len() == width => select
+            .projection
+            .iter()
+            .map(|item| match item {
+                SelectItem::SingleColumn(column) => Some(&column.expression),
+                _ => None,
+            })
+            .collect(),
+        SetExpr::Values(values) if values.rows.len() == 1 => {
+            let cells = ValuesRowCells::new(&values.rows[0]);
+            (0..width).map(|index| cells.get(index)).collect()
+        }
+        _ => None,
+    }
 }
 
 fn assignment_allocation(cause: std::collections::TryReserveError) -> AnalyzeError {

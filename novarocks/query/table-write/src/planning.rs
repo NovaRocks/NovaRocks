@@ -96,6 +96,11 @@ pub type WriteEncoding =
 pub type EncodeWrite = Box<dyn FnOnce() -> WriteEncoding + Send>;
 #[async_trait::async_trait]
 pub trait WriteFacts: novarocks_query::service::explain_action::ExplainPrefix {
+    fn description_catalog(
+        &self,
+        requests: novarocks_query::read_catalog::ReadRequests,
+        bindings: &WriteBindings,
+    ) -> Result<Arc<dyn novarocks_query::read_catalog::OriginalCatalog>, String>;
     fn install_rewrite(
         &self,
         access: CompilationAccess<WriteBindings>,
@@ -171,14 +176,14 @@ impl dyn WriteFacts {
             .await?;
         let mut analyzed = match progress {
             SqlDmlAnalysisProgress::Ready(analyzed) => Ok(*analyzed),
-            SqlDmlAnalysisProgress::TableSequence(pending) => {
-                let batch = SqlNeedBatch::TableSequenceArguments(pending.needs());
+            SqlDmlAnalysisProgress::RelationArgument(pending) => {
+                let batch = SqlNeedBatch::RelationArguments(pending.needs());
                 match self.resolve_analysis_facts(batch).await? {
-                    SqlFactBatch::TableSequenceArguments(facts) => {
+                    SqlFactBatch::RelationArguments(facts) => {
                         cpu.run("resume", move |_| pending.resume(facts)).await
                     }
                     _ => Err(SqlCompileError::Compilation(
-                        "completion table sequence port returned another fact family".into(),
+                        "completion relation argument port returned another fact family".into(),
                     )),
                 }
             }

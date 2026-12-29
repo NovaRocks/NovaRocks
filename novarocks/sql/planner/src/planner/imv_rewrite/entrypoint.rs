@@ -765,6 +765,7 @@ pub(crate) mod tests {
                 output_columns: vec![g1, g2, sum_output],
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![child],
             None,
@@ -812,6 +813,7 @@ pub(crate) mod tests {
                 output_columns: vec![group_output.clone(), aggregate_output.clone()],
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![child],
             None,
@@ -1772,6 +1774,7 @@ pub(crate) mod tests {
                 ],
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![scan],
             None,
@@ -1927,6 +1930,7 @@ pub(crate) mod tests {
                 ],
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![LogicalPlanNode::new(
                 LogicalPlanKind::Join(LogicalJoinNode {

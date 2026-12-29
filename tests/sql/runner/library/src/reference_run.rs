@@ -124,9 +124,13 @@ pub(crate) fn catalog_needs(requirements: &CaseRequirements) -> CatalogNeeds {
     let unprovided = needed
         .iter()
         .filter(|name| {
-            !PROVIDED_CATALOGS
+            !requirements
+                .catalogs()
                 .iter()
-                .any(|provided| provided.name() == name.as_str())
+                .any(|purpose| purpose.is_mysql() && purpose.name() == name.as_str())
+                && !PROVIDED_CATALOGS
+                    .iter()
+                    .any(|provided| provided.name() == name.as_str())
         })
         .cloned()
         .collect();
@@ -175,18 +179,24 @@ pub(crate) struct ReferenceRun {
 
 impl ReferenceRun {
     /// Launch the bound image beside the fixture described by `env_file`.
-    pub(crate) fn start(root: &Path, env_file: &Path, image: &TrinoImageRef) -> Result<Self> {
-        Self::start_with(Tools::new(root), root, env_file, image)
+    pub(crate) fn start(
+        root: &Path,
+        env_file: Option<&Path>,
+        image: &TrinoImageRef,
+        mysql: Option<&crate::mysql::Catalogs<'_>>,
+    ) -> Result<Self> {
+        Self::start_with(Tools::new(root), root, env_file, image, mysql)
     }
 
     fn start_with(
         tools: Tools,
         root: &Path,
-        env_file: &Path,
+        env_file: Option<&Path>,
         image: &TrinoImageRef,
+        mysql: Option<&crate::mysql::Catalogs<'_>>,
     ) -> Result<Self> {
         let image_id = image.bound_id()?.to_owned();
-        let mut container = tools.launch(root, env_file, &image_id)?;
+        let mut container = tools.launch(root, env_file, &image_id, mysql)?;
         let ready = (|| {
             container.wait_healthy()?;
             let (host, port) = container.published_http()?;
@@ -350,30 +360,47 @@ impl Tools {
         }
     }
 
-    fn launch(self, root: &Path, env_file: &Path, image_id: &str) -> Result<OwnedContainer> {
+    fn launch(
+        self,
+        root: &Path,
+        env_file: Option<&Path>,
+        image_id: &str,
+        mysql: Option<&crate::mysql::Catalogs<'_>>,
+    ) -> Result<OwnedContainer> {
         let directory = tempfile::tempdir().context("prepare reference launch directory")?;
         // Docker writes the ID here before the helper can report it.
         let cidfile = directory.path().join("container.id");
         let name = format!("nr-sql-reference-{}", uuid::Uuid::now_v7().simple());
         let limit = self.launch_timeout.as_secs_f64().to_string();
+        let template = root.join(CONFIG_DIRECTORY);
+        let mut config = template.clone();
+        let mut extra = Vec::<&OsStr>::new();
+        if let Some(catalogs) = mysql {
+            config = directory.path().join("etc");
+            create_config(&template, &config, env_file.is_some(), catalogs)?;
+            extra.extend([OsStr::new("--mysql-network"), OsStr::new(catalogs.network)]);
+        }
+        if let Some(path) = env_file {
+            extra.extend([OsStr::new("--env-file"), path.as_os_str()]);
+        }
         let launched = run_command(
             &self.helper,
             [
                 OsStr::new("start"),
                 OsStr::new("--publish-http"),
-                OsStr::new("--env-file"),
-                env_file.as_os_str(),
                 OsStr::new("--image"),
                 OsStr::new(image_id),
                 OsStr::new("--name"),
                 OsStr::new(&name),
                 OsStr::new("--config-dir"),
-                root.join(CONFIG_DIRECTORY).as_os_str(),
+                config.as_os_str(),
                 OsStr::new("--cidfile"),
                 cidfile.as_os_str(),
                 OsStr::new("--remaining"),
                 OsStr::new(&limit),
-            ],
+            ]
+            .into_iter()
+            .chain(extra),
             Instant::now() + self.launch_timeout + HELPER_GRACE,
         )
         .with_context(|| format!("start reference Trino container {name}"));
@@ -386,7 +413,8 @@ impl Tools {
         }
         let mut container = OwnedContainer {
             id,
-            env_file: env_file.to_owned(),
+            env_file: env_file.map(Path::to_owned),
+            _directory: directory,
             tools: self,
             settled: false,
         };
@@ -401,7 +429,8 @@ impl Tools {
 #[derive(Debug)]
 struct OwnedContainer {
     id: String,
-    env_file: PathBuf,
+    env_file: Option<PathBuf>,
+    _directory: tempfile::TempDir,
     tools: Tools,
     settled: bool,
 }
@@ -472,13 +501,17 @@ impl OwnedContainer {
             &self.tools.helper,
             [
                 OsStr::new("stop"),
-                OsStr::new("--env-file"),
-                self.env_file.as_os_str(),
                 OsStr::new("--container"),
                 OsStr::new(&self.id),
                 OsStr::new("--remaining"),
                 OsStr::new(&limit.as_secs().to_string()),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                self.env_file
+                    .iter()
+                    .flat_map(|f| [OsStr::new("--env-file"), f.as_os_str()]),
+            ),
             Instant::now() + limit + HELPER_GRACE,
         )
         .map(drop)
@@ -494,6 +527,37 @@ impl Drop for OwnedContainer {
             eprintln!("{error:#}");
         }
     }
+}
+
+fn create_config(
+    template: &Path,
+    output: &Path,
+    rest: bool,
+    mysql: &crate::mysql::Catalogs<'_>,
+) -> Result<()> {
+    use std::fs;
+    let dir = output.join("catalog");
+    fs::create_dir_all(&dir)?;
+    for entry in fs::read_dir(template)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), output.join(entry.file_name()))?;
+        }
+    }
+    if rest {
+        for entry in fs::read_dir(template.join("catalog"))? {
+            let entry = entry?;
+            fs::copy(entry.path(), dir.join(entry.file_name()))?;
+        }
+    }
+    for (name, properties) in &mysql.properties {
+        fs::write(dir.join(format!("{name}.properties")), properties)?;
+    }
+    let jvm = output.join("jvm.config");
+    let mut settings = fs::read_to_string(&jvm)?;
+    settings.push_str("\n-Duser.timezone=UTC\n");
+    fs::write(jvm, settings)?;
+    Ok(())
 }
 
 /// Run one bounded command and return its trimmed stdout.

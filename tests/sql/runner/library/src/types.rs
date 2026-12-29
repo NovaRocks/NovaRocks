@@ -277,8 +277,37 @@ pub enum IcebergViewFixtureAssertion {
     Named(IcebergViewFixtureTarget),
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MySqlDatabase {
+    Case,
+    Shop,
+}
+
+/// An action on the remote database, independent of the engine's SQL session.
+/// The role and writable database are fixed by the action at parse time.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum MySqlNative {
+    Prepare,
+    Read {
+        db: MySqlDatabase,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+}
+
+impl MySqlNative {
+    pub fn db(&self) -> MySqlDatabase {
+        match self {
+            Self::Prepare => MySqlDatabase::Case,
+            Self::Read { db, .. } => *db,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct QueryMeta {
+    pub mysql_native: Option<MySqlNative>,
     pub order_sensitive: Option<bool>,
     /// Why this step's expectation comes from NovaRocks instead of Trino.
     /// It skips no engine and waives no NovaRocks check.

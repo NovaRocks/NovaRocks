@@ -749,7 +749,24 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         .expect("source close");
 
     let outcome = subscription.try_outcome().expect("published outcome");
-    assert!(matches!(outcome, SnapshotAcquireOutcome::Published(_)));
+    let SnapshotAcquireOutcome::Published(first) = &outcome else {
+        panic!("expected remote membership")
+    };
+    let Some(SnapshotAcquireOutcome::Published(second)) = subscription.try_outcome() else {
+        panic!("the blocking subscription must retain the same artifact")
+    };
+    assert!(Arc::ptr_eq(first, &second));
+    use novarocks_execution::runtime_filter::{MembershipValuesRef, RuntimeFilterQuery};
+    for (snapshot, input, expected) in [(first, [3, 4], 1), (&second, [8, 9], 2)] {
+        let RuntimeFilterQuery::Membership(query) = snapshot.query() else {
+            panic!("expected membership")
+        };
+        let mut hits = [0];
+        query
+            .probe(MembershipValuesRef::Int64(&input), &mut hits, None)
+            .unwrap();
+        assert_eq!(hits, [expected]);
+    }
     // The consumer records what it acted on, as its gate does.
     subscription.record_consumer_outcome(&outcome);
     let source_snapshot = source.capture_runtime_filter_observation();

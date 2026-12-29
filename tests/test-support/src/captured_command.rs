@@ -60,10 +60,23 @@ impl CapturedCommandOutcome {
 
 pub fn capture_command_until(
     command: ManagedCommand,
+    stdout: File,
+    stderr: File,
+    deadline: Instant,
+) -> Result<CapturedCommandOutcome> {
+    capture_command_until_cancelled(command, stdout, stderr, deadline, || false)
+}
+
+/// Cancellation stops the payload group. The monitor still has to report exit
+/// before the caller can release files or tear down a dependent service.
+pub fn capture_command_until_cancelled(
+    command: ManagedCommand,
     mut stdout: File,
     mut stderr: File,
     deadline: Instant,
+    cancelled: impl Fn() -> bool,
 ) -> Result<CapturedCommandOutcome> {
+    ensure!(!cancelled(), "managed command cancelled before spawn");
     ensure!(
         Instant::now() < deadline,
         "captured command original deadline expired before spawn"
@@ -75,7 +88,7 @@ pub fn capture_command_until(
     let mut owner = OwnedMonitor::spawn("captured command", command, deadline)?;
     let mut timed_out = false;
     let mut failures = vec![];
-    let final_record = match owner.wait_for_observed_exit(deadline) {
+    let final_record = match owner.wait_unless_cancelled(deadline, cancelled) {
         Ok(value) => value,
         Err(primary) => {
             timed_out = Instant::now() >= deadline;

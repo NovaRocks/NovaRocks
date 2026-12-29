@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0438
+  - id: ADR-0450
     scope: "Replace the full refresh and repartition snapshot pair. Keep write ownership and cleanup."
-    link: "ADR-0438-publish-materialized-view-inputs-by-occurrence.md"
+    link: "ADR-0450-publish-materialized-view-inputs-by-occurrence.md"
 partially-supersedes:
   - id: ADR-0110
     scope: "CTAS placement in an unanchored staging namespace, age-gated scans of that namespace, and the cross-statement lake publication deadline."

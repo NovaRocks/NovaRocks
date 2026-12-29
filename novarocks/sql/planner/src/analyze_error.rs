@@ -195,6 +195,11 @@ const INVALID_COPARTITIONING: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const INVALID_TABLE_FUNCTION_INVOCATION: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_table_function_invocation"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const DUPLICATE_RANGE_VARIABLE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.duplicate_range_variable"),
     phase: ErrorPhase::Analyze,
@@ -267,6 +272,11 @@ const MISSING_COLUMN_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
 };
 const DUPLICATE_COLUMN_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.duplicate_column_name"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const MISSING_COLUMN_ALIASES: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.missing_column_aliases"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -381,6 +391,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     INVALID_LITERAL,
     NUMERIC_OUT_OF_RANGE,
     INVALID_COPARTITIONING,
+    INVALID_TABLE_FUNCTION_INVOCATION,
     DUPLICATE_RANGE_VARIABLE,
     MISSING_SCHEMA_NAME,
     INVALID_ARGUMENT,
@@ -396,6 +407,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_QUERY_SHAPE,
     MISSING_COLUMN_NAME,
     DUPLICATE_COLUMN_NAME,
+    MISSING_COLUMN_ALIASES,
     MISMATCHED_COLUMN_ALIASES,
     INVALID_VIEW,
     VIEW_IS_STALE,
@@ -447,6 +459,7 @@ pub enum AnalyzeErrorKind {
     InvalidColumnReference,
     NumericOutOfRange,
     InvalidCopartitioning,
+    InvalidTableFunctionInvocation,
     DuplicateRangeVariable,
     MissingSchemaName,
     InvalidArgument,
@@ -466,6 +479,7 @@ pub enum AnalyzeErrorKind {
     UnsupportedQueryShape,
     MissingColumnName,
     DuplicateColumnName,
+    MissingColumnAliases,
     MismatchedColumnAliases,
     InvalidView,
     ViewIsStale,
@@ -518,6 +532,7 @@ impl AnalyzeErrorKind {
             Self::InvalidColumnReference => INVALID_COLUMN_REFERENCE,
             Self::NumericOutOfRange => NUMERIC_OUT_OF_RANGE,
             Self::InvalidCopartitioning => INVALID_COPARTITIONING,
+            Self::InvalidTableFunctionInvocation => INVALID_TABLE_FUNCTION_INVOCATION,
             Self::DuplicateRangeVariable => DUPLICATE_RANGE_VARIABLE,
             Self::MissingSchemaName => MISSING_SCHEMA_NAME,
             Self::InvalidArgument => INVALID_ARGUMENT,
@@ -534,6 +549,7 @@ impl AnalyzeErrorKind {
             Self::UnsupportedQueryShape => UNSUPPORTED_QUERY_SHAPE,
             Self::MissingColumnName => MISSING_COLUMN_NAME,
             Self::DuplicateColumnName => DUPLICATE_COLUMN_NAME,
+            Self::MissingColumnAliases => MISSING_COLUMN_ALIASES,
             Self::MismatchedColumnAliases => MISMATCHED_COLUMN_ALIASES,
             Self::InvalidView => INVALID_VIEW,
             Self::ViewIsStale => VIEW_IS_STALE,

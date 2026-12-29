@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0438
+  - id: ADR-0450
     scope: "Replace storage dependencies and snapshot lookup. Keep paired publication and result counts."
-    link: "ADR-0438-publish-materialized-view-inputs-by-occurrence.md"
+    link: "ADR-0450-publish-materialized-view-inputs-by-occurrence.md"
   - id: ADR-0430
     scope: "Omitted grace, dependency freshness and time. Keep paired publication and result counts."
     link: "ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md"

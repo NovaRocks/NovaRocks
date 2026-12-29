@@ -893,6 +893,7 @@ impl Rule for LimitToPhysical {
             op: Operator::PhysicalLimit(LimitOp {
                 requires_order: op.requires_order,
                 limit: op.limit,
+                with_ties: op.with_ties,
                 offset: op.offset,
             }),
             children: expr.children.clone(),
@@ -965,6 +966,7 @@ impl Rule for TopNToPhysical {
             op: Operator::PhysicalTopN(TopNOp {
                 items: op.items.clone(),
                 limit: op.limit,
+                with_ties: op.with_ties,
                 offset: op.offset,
                 phase: op.phase,
                 is_split: op.is_split,

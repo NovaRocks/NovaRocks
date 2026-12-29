@@ -559,6 +559,21 @@ impl ObservationBindings {
     }
 
     /// Check the original statement pin without nominating any additional backend work.
+    /// Admission precedes the first execution. Require the already frozen
+    /// client input, without nominating a task or activating a control.
+    pub fn observes_admission(&self, input: &StatementInputNomination) -> bool {
+        self.actions.iter().any(|slot| {
+            slot.bind
+                && slot.action == Action::TaskProtocol
+                && slot.run_token == input.statement_run_token
+                && slot.grant.cancellation().is_active()
+                && slot
+                    .frozen_nomination
+                    .lock()
+                    .is_ok_and(|pin| pin.input.as_ref() == Some(input))
+        })
+    }
+
     pub fn observes_task_usage(&self, nomination: &StatementWorkNomination) -> bool {
         self.actions.iter().any(|slot| {
             slot.bind

@@ -15,21 +15,23 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
-select  c_customer_id as customer_id
-       , CAST(coalesce(c_last_name,'') AS BOOLEAN) OR CAST(', ' AS BOOLEAN) OR CAST(coalesce(c_first_name,'') AS BOOLEAN) as customername
- from customer
-     ,customer_address
-     ,customer_demographics
-     ,household_demographics
-     ,income_band
-     ,store_returns
- where ca_city	        =  'Edgewood'
-   and c_current_addr_sk = ca_address_sk
-   and ib_lower_bound   >=  38128
-   and ib_upper_bound   <=  38128 + 50000
-   and ib_income_band_sk = hd_income_band_sk
-   and cd_demo_sk = c_current_cdemo_sk
-   and hd_demo_sk = c_current_hdemo_sk
-   and sr_cdemo_sk = cd_demo_sk
- order by c_customer_id
- limit 100;
+SELECT
+  "c_customer_id" "customer_id"
+, concat(concat("c_last_name", ', '), "c_first_name") "customername"
+FROM
+  customer
+, customer_address
+, customer_demographics
+, household_demographics
+, income_band
+, store_returns
+WHERE ("ca_city" = 'Edgewood')
+   AND ("c_current_addr_sk" = "ca_address_sk")
+   AND ("ib_lower_bound" >= 38128)
+   AND ("ib_upper_bound" <= (38128 + 50000))
+   AND ("ib_income_band_sk" = "hd_income_band_sk")
+   AND ("cd_demo_sk" = "c_current_cdemo_sk")
+   AND ("hd_demo_sk" = "c_current_hdemo_sk")
+   AND ("sr_cdemo_sk" = "cd_demo_sk")
+ORDER BY "c_customer_id" ASC
+LIMIT 100;

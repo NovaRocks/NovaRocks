@@ -70,6 +70,7 @@ fn fires_when_limit_has_sort_child() {
             requires_order: false,
             limit: Some(100),
             offset: None,
+            with_ties: false,
         }),
         children: vec![sort_group],
     };
@@ -106,6 +107,7 @@ fn does_not_fire_when_limit_has_non_sort_child() {
             requires_order: false,
             limit: Some(10),
             offset: None,
+            with_ties: false,
         }),
         children: vec![scan_group],
     };
@@ -150,6 +152,7 @@ fn does_not_fire_when_limit_is_none() {
             requires_order: false,
             limit: None,
             offset: Some(5),
+            with_ties: false,
         }),
         children: vec![sort_group],
     };
@@ -211,6 +214,7 @@ fn does_not_fire_when_sort_has_partition_limit() {
             requires_order: false,
             limit: Some(10),
             offset: None,
+            with_ties: false,
         }),
         children: vec![sort_group],
     };

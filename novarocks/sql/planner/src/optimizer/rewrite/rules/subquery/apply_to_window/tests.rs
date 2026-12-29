@@ -384,6 +384,7 @@ fn make_inner_avg_agg() -> LogicalPlanNode {
             ],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![make_inner_lineitem_scan()],
         None,
@@ -1190,6 +1191,7 @@ fn precond_rejects_limit_in_subtree() {
             requires_order: false,
             limit: Some(10),
             offset: None,
+            with_ties: false,
         }),
         vec![left.clone()],
         None,
@@ -1337,6 +1339,7 @@ fn precond_rejects_an_aggregate_below_the_subquery_aggregate() {
         output_columns,
         already_pushed: false,
         empty_groups: vec![],
+        determined_keys: vec![],
     };
     let mut bad_right = right.clone();
     bad_right.children = vec![LogicalPlanNode::new(
@@ -1451,6 +1454,7 @@ fn precond_rejects_4d_differing_residual_same_count() {
         ],
         already_pushed: false,
         empty_groups: vec![],
+        determined_keys: vec![],
     };
     let right = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(agg_with_residual),
@@ -1670,6 +1674,7 @@ fn winmagic_pre_pushdown_filter_apply() -> LogicalPlanNode {
             }],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![inner_filter],
         None,

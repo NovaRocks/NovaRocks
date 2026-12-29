@@ -1008,11 +1008,35 @@ pub(super) fn extract_limit(
             row_count if description_row_count(row_count, parameters) => Ok(None),
             row_count => eval_limit_or_offset(row_count, "LIMIT").map(Some),
         },
-        Some(ast::QueryLimit::FetchFirst(fetch)) => Err(AnalyzeError::unsupported_expression(
-            "FETCH FIRST is not supported",
-            fetch.span,
-        )),
+        Some(ast::QueryLimit::FetchFirst(fetch)) => match &fetch.row_count {
+            None => Ok(Some(1)),
+            Some(row_count) if description_row_count(row_count, parameters) => Ok(None),
+            Some(row_count) => match eval_limit_or_offset(row_count, "FETCH FIRST")? {
+                count @ 1.. => Ok(Some(count)),
+                count => Err(AnalyzeError::numeric_out_of_range(
+                    format!("FETCH FIRST row count must be positive (actual value: {count})"),
+                    fetch.span,
+                )),
+            },
+        },
         None => Ok(None),
+    }
+}
+
+/// Whether the limit keeps the peers of its last row. Peers are defined by the
+/// ORDER BY of the same query, so an ordered input cannot stand in for it.
+pub(super) fn limit_keeps_ties(modifiers: &ast::QueryModifiers) -> Result<bool, AnalyzeError> {
+    match &modifiers.limit {
+        Some(ast::QueryLimit::FetchFirst(fetch)) if fetch.with_ties => {
+            if modifiers.order_by.is_none() {
+                return Err(AnalyzeError::missing_order_by(
+                    "FETCH FIRST WITH TIES clause requires ORDER BY",
+                    fetch.span,
+                ));
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 

@@ -145,7 +145,7 @@ impl MvPublicationInputs {
         })
     }
 
-    // Design: ADR-0438 (docs/adr/ADR-0438-publish-materialized-view-inputs-by-occurrence.md)
+    // Design: ADR-0450 (docs/adr/ADR-0450-publish-materialized-view-inputs-by-occurrence.md)
     pub(crate) fn check_projection(
         binding: &BindingDocument,
         inputs: &[PublicationInput],

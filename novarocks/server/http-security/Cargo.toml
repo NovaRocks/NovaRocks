@@ -28,6 +28,7 @@ pkcs1 = { version = "0.7", features = ["alloc"] }
 spki = { version = "0.7", features = ["alloc"] }
 rustls-native-certs.workspace = true
 url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 lru = "0.18"
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
@@ -46,6 +47,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+tower.workspace = true
 novarocks-access-control-testkit.workspace = true
 novarocks-rpc-trust.workspace = true
 rcgen.workspace = true

@@ -1,20 +1,6 @@
 -- query 1
 -- types	varchar	varchar	varchar	varchar	integer	bigint
 c_last_name	c_first_name	c_salutation	c_preferred_cust_flag	ss_ticket_number	cnt
-NULL	NULL	NULL	Y	16278	15
-NULL	NULL	NULL	Y	146557	16
-NULL	NULL	NULL	N	55640	15
-NULL	NULL	NULL	N	58614	15
-NULL	NULL	NULL	N	96514	15
-NULL	NULL	NULL	N	220211	15
-NULL	NULL	NULL	NULL	148695	16
-NULL	NULL	NULL	NULL	151297	15
-NULL	NULL	Mr.	Y	214003	15
-NULL	NULL	Ms.	NULL	54536	16
-NULL	Grace	NULL	NULL	147095	16
-NULL	Joshua	Sir	N	108357	15
-NULL	Judy	Dr.	NULL	234350	16
-NULL	Roy	NULL	NULL	200033	15
 Abbott	Harriet	Ms.	N	195008	15
 Acosta	Victor	Mr.	N	156807	15
 Adams	Jerry	Sir	N	216653	15
@@ -114,8 +100,8 @@ Collier	NULL	Mr.	Y	179488	15
 Collins	Patsy	Ms.	N	13775	15
 Conner	Sondra	Miss	N	191684	15
 Conrad	Jason	Mr.	N	166289	15
-Cook	NULL	Sir	NULL	81755	15
 Cook	John	Mr.	N	237195	15
+Cook	NULL	Sir	NULL	81755	15
 Cope	Felicia	Dr.	Y	195003	15
 Cordero	Dwight	Sir	Y	147038	15
 Cota	Jorge	Mr.	N	3324	15
@@ -156,8 +142,8 @@ Forney	Christopher	Sir	N	175230	15
 Franklin	Dorothy	Miss	Y	210152	15
 Franklin	Eileen	Miss	Y	88556	15
 Franklin	Judy	Ms.	Y	27813	15
-Freeman	NULL	Mrs.	Y	175123	15
 Freeman	Rayford	Dr.	N	36115	15
+Freeman	NULL	Mrs.	Y	175123	15
 Fuqua	Harvey	Mr.	N	130609	16
 Galindo	Karen	Dr.	N	100437	15
 Galloway	Betty	Mrs.	Y	10097	15
@@ -324,13 +310,13 @@ Perry	Sarah	Ms.	N	100885	15
 Perry	Valeria	Mrs.	N	64861	15
 Phelps	Marco	Dr.	Y	86494	16
 Powell	Robert	Sir	Y	185862	15
-Price	NULL	Sir	N	55817	15
 Price	Florence	Ms.	Y	17220	15
 Price	Gloria	Mrs.	Y	22568	15
 Price	Marguerite	Mrs.	N	134265	16
 Price	Marie	Ms.	N	88963	15
 Price	Paul	Sir	N	103985	16
 Price	Reginald	Sir	Y	123793	15
+Price	NULL	Sir	N	55817	15
 Pridgen	Hans	Dr.	N	207216	15
 Ramirez	Lee	Sir	N	234584	15
 Ramos	David	Dr.	Y	189463	16
@@ -452,3 +438,17 @@ Wood	Mark	Dr.	N	4376	15
 Woody	Philip	Mr.	N	211173	16
 Wright	Amanda	NULL	Y	105395	15
 Yates	Kimberly	Ms.	Y	220849	15
+NULL	Grace	NULL	NULL	147095	16
+NULL	Joshua	Sir	N	108357	15
+NULL	Judy	Dr.	NULL	234350	16
+NULL	Roy	NULL	NULL	200033	15
+NULL	NULL	Mr.	Y	214003	15
+NULL	NULL	Ms.	NULL	54536	16
+NULL	NULL	NULL	Y	16278	15
+NULL	NULL	NULL	Y	146557	16
+NULL	NULL	NULL	N	55640	15
+NULL	NULL	NULL	N	58614	15
+NULL	NULL	NULL	N	96514	15
+NULL	NULL	NULL	N	220211	15
+NULL	NULL	NULL	NULL	148695	16
+NULL	NULL	NULL	NULL	151297	15

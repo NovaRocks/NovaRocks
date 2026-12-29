@@ -22,9 +22,8 @@ use novarocks_functions::ConstantValue;
 use novarocks_scalar_types::CompilePhase;
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
-    SqlCompilation, SqlCompileControl, SqlCompileError, SqlCompileProgress,
-    SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlNeedBatch, TableSequenceArgumentFact,
-    TableSequenceArgumentNeed,
+    RelationArgumentFact, RelationArgumentNeed, SqlCompilation, SqlCompileControl, SqlCompileError,
+    SqlCompileProgress, SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlNeedBatch,
 };
 
 use crate::fixtures::{session, table_free_request};
@@ -38,14 +37,14 @@ fn start(
     SqlCompiler::start(request.try_into_completion()?, control)
 }
 
-fn needs(compilation: &SqlCompilation) -> &[TableSequenceArgumentNeed] {
-    let SqlNeedBatch::TableSequenceArguments(needs) = compilation.needs() else {
-        panic!("expected table sequence arguments");
+fn needs(compilation: &SqlCompilation) -> &[RelationArgumentNeed] {
+    let SqlNeedBatch::RelationArguments(needs) = compilation.needs() else {
+        panic!("expected relation arguments");
     };
     needs
 }
 
-fn evaluate_fixture(need: &TableSequenceArgumentNeed, value: i64) -> TableSequenceArgumentFact {
+fn evaluate_fixture(need: &RelationArgumentNeed, value: i64) -> RelationArgumentFact {
     let original = need.prepared();
     let field = Arc::new(Field::new(
         "value",
@@ -61,7 +60,7 @@ fn evaluate_fixture(need: &TableSequenceArgumentNeed, value: i64) -> TableSequen
         original.control(),
     )
     .unwrap();
-    TableSequenceArgumentFact::from_evaluated(need, value).unwrap()
+    RelationArgumentFact::from_evaluated(need, value).unwrap()
 }
 
 #[test]
@@ -83,7 +82,7 @@ fn table_sequence_reuses_one_cte_argument_request() {
     let fact = evaluate_fixture(stop, 3);
     let result = SqlCompiler::finish(
         compilation,
-        SqlFactBatch::TableSequenceArguments(Box::new([fact])),
+        SqlFactBatch::RelationArguments(Box::new([fact])),
         &control,
     )
     .unwrap()
@@ -105,6 +104,69 @@ fn table_sequence_reuses_one_cte_argument_request() {
 }
 
 #[test]
+fn a_statement_evaluates_the_arguments_of_all_its_relations_at_once() {
+    let control = SqlCompileControl::unbounded();
+    let SqlCompileProgress::Incomplete(compilation) = start(
+        installed![Numeric, Value],
+        "SELECT sequential_number
+         FROM TABLE(sequence(stop => 1 + 2)) TABLESAMPLE BERNOULLI (50 * 2)",
+        &control,
+    )
+    .unwrap() else {
+        panic!("prepared relation arguments");
+    };
+    let [percentage, stop] = needs(&compilation) else {
+        panic!("one argument for the sample and one for the sequence");
+    };
+    let facts = [(percentage, 100.0_f64), (stop, 3.0)].map(|(need, value)| {
+        let original = need.prepared();
+        let data_type = original.value_type().data_type().clone();
+        let field = Arc::new(Field::new(
+            "value",
+            data_type.clone(),
+            original.value_type().nullable(),
+        ));
+        let value = if data_type == DataType::Float64 {
+            ConstantValue::from_f64_bits(
+                field,
+                original.value_type().clone(),
+                value.to_bits(),
+                original.constant_policy(),
+                CompilePhase::Validate,
+                original.control(),
+            )
+        } else {
+            return evaluate_fixture(need, value as i64);
+        }
+        .unwrap();
+        RelationArgumentFact::from_evaluated(need, value).unwrap()
+    });
+    let result = SqlCompiler::finish(
+        compilation,
+        SqlFactBatch::RelationArguments(Box::new(facts)),
+        &control,
+    )
+    .unwrap()
+    .into_complete()
+    .unwrap();
+    let nodes = || {
+        let fragments = result.plan().fragments().values();
+        fragments.flat_map(|fragment| fragment.nodes().values())
+    };
+    assert!(
+        nodes().any(|node| matches!(
+            node.kind,
+            novarocks_physical_plan::NodeKind::GenerateSeries { .. }
+        )),
+        "a series of one column"
+    );
+    assert!(
+        !nodes().any(|node| matches!(node.kind, novarocks_physical_plan::NodeKind::Filter { .. })),
+        "a sample of 100 percent keeps every row"
+    );
+}
+
+#[test]
 fn table_sequence_rejects_facts_from_another_prepared_occurrence() {
     let control = SqlCompileControl::unbounded();
     let start_query = || {
@@ -123,7 +185,7 @@ fn table_sequence_rejects_facts_from_another_prepared_occurrence() {
     assert!(
         SqlCompiler::finish(
             start_query(),
-            SqlFactBatch::TableSequenceArguments(Box::new([wrong])),
+            SqlFactBatch::RelationArguments(Box::new([wrong])),
             &control,
         )
         .is_err()
@@ -224,12 +286,10 @@ fn stored_sequence_uses_the_effective_user_and_the_saved_catalog_and_schema() {
             .zip(values)
             .map(|(need, value)| evaluate_fixture(need, value.parse().unwrap()))
             .collect();
-        let SqlCompileProgress::Incomplete(access) = SqlCompiler::finish(
-            arguments,
-            SqlFactBatch::TableSequenceArguments(facts),
-            &control,
-        )
-        .unwrap() else {
+        let SqlCompileProgress::Incomplete(access) =
+            SqlCompiler::finish(arguments, SqlFactBatch::RelationArguments(facts), &control)
+                .unwrap()
+        else {
             panic!("view access")
         };
         let SqlNeedBatch::RelationAccess { relations, .. } = access.needs() else {

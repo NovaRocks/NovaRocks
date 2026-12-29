@@ -1,6 +1,6 @@
 -- query 1
 -- types	varchar	bigint
-state	cnt
+STATE	cnt
 VT	14
 ME	16
 NJ	18

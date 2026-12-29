@@ -189,8 +189,10 @@ enum Code {
     JsonOutputConversion,
     PathEvaluation,
     JsonValueResult,
+    MissingColumnAliases,
     MismatchedColumnAliases,
     InvalidCopartitioning,
+    InvalidTableFunctionInvocation,
     DuplicateRangeVariable,
     InvalidArguments,
     ExpressionNotConstant,
@@ -313,10 +315,14 @@ impl Code {
             JsonOutputConversion => (115, "JSON_OUTPUT_CONVERSION_ERROR", "USER_ERROR"),
             PathEvaluation => (116, "PATH_EVALUATION_ERROR", "USER_ERROR"),
             JsonValueResult => (118, "JSON_VALUE_RESULT_ERROR", "USER_ERROR"),
+            MissingColumnAliases => (88, "MISSING_COLUMN_ALIASES", "USER_ERROR"),
             MismatchedColumnAliases => (61, "MISMATCHED_COLUMN_ALIASES", "USER_ERROR"),
             ExpressionNotConstant => (75, "EXPRESSION_NOT_CONSTANT", "USER_ERROR"),
             MissingArgument => (111, "MISSING_ARGUMENT", "USER_ERROR"),
             InvalidCopartitioning => (120, "INVALID_COPARTITIONING", "USER_ERROR"),
+            InvalidTableFunctionInvocation => {
+                (121, "INVALID_TABLE_FUNCTION_INVOCATION", "USER_ERROR")
+            }
             DuplicateRangeVariable => (122, "DUPLICATE_RANGE_VARIABLE", "USER_ERROR"),
             InvalidArguments => (76, "INVALID_ARGUMENTS", "USER_ERROR"),
             ProcedureNotFound => (29, "PROCEDURE_NOT_FOUND", "USER_ERROR"),
@@ -1203,6 +1209,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.ambiguous_name" => AmbiguousName,
         "sql.analyze.missing_column_name" => MissingColumnName,
         "sql.analyze.duplicate_column_name" => DuplicateColumnName,
+        "sql.analyze.missing_column_aliases" => MissingColumnAliases,
         "sql.analyze.mismatched_column_aliases" => MismatchedColumnAliases,
         "sql.analyze.invalid_view" => InvalidView,
         "sql.analyze.view_is_stale" => ViewIsStale,
@@ -1239,6 +1246,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.numeric_out_of_range" => NumericOutOfRange,
         "sql.analyze.invalid_function_argument" => InvalidFunctionArgument,
         "sql.analyze.invalid_copartitioning" => InvalidCopartitioning,
+        "sql.analyze.invalid_table_function_invocation" => InvalidTableFunctionInvocation,
         "sql.analyze.duplicate_range_variable" => DuplicateRangeVariable,
         "sql.analyze.missing_schema_name" => MissingSchemaName,
         "sql.analyze.missing_argument" => MissingArgument,
@@ -1326,15 +1334,14 @@ fn user_code(code: &str) -> Option<Code> {
 
 fn service_location(error: &QueryServiceError, sql: &str) -> Option<TrinoErrorLocation> {
     let user = error.user_error()?;
-    let Some(source) = error.trino_statement_source() else {
+    let Some(mut source) = error.trino_statement_source() else {
         return user_location(user, sql);
     };
     let mut location = user_location(user, source.sql())?;
-    if let Some(span) = source.immediate_literal_span() {
-        let anchor = utf16_location(
-            &span.to_user_error_location(source.request_sql()),
-            source.request_sql(),
-        )?;
+    // Each literal is anchored in the SQL containing that EXECUTE IMMEDIATE.
+    // An enclosing named definition has coordinates of its own.
+    while let Some((parent, span)) = source.immediate_literal() {
+        let anchor = utf16_location(&span.to_user_error_location(parent.sql()), parent.sql())?;
         let first_line = if matches!(user.phase(), ErrorPhase::Lex | ErrorPhase::Parse) {
             // Trino's parser exceptions use the outer line of the literal.
             anchor.line_number == 1
@@ -1349,6 +1356,7 @@ fn service_location(error: &QueryServiceError, sql: &str) -> Option<TrinoErrorLo
             .line_number
             .checked_sub(1)?
             .checked_add(location.line_number)?;
+        source = parent;
     }
     Some(location)
 }

@@ -68,6 +68,8 @@ struct CoordinatorManagementState {
 /// authority. This type only joins their already-sanitized observations.
 #[derive(serde::Serialize)]
 struct CoordinatorManagementSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_group_memory: Option<serde_json::Value>,
     schema_version: u8,
     serving_state: CoordinatorServingState,
     catalog: CoordinatorCatalogServingSnapshot,
@@ -125,6 +127,7 @@ impl CoordinatorManagementSnapshot {
     ) -> Self {
         let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
+            resource_group_memory: None,
             schema_version: 8,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
@@ -512,6 +515,10 @@ async fn handle_management_metrics(
                 state.cluster_reader.backend_cluster_snapshot();
                 let mut families = state.registry.gather();
                 families.extend(super::serving::serving_families(serving));
+                families.extend(super::resource_groups::families(
+                    &state.coordinator,
+                    state.serving_reader.exported_groups(),
+                ));
                 families.sort_by(|left, right| left.get_name().cmp(right.get_name()));
                 Ok(families)
             },
@@ -540,12 +547,17 @@ async fn cluster(State(state): State<CoordinatorManagementState>) -> axum::respo
         .work
         .clone()
         .observe(move || {
-            Json(CoordinatorManagementSnapshot::compose(
+            let mut snapshot = CoordinatorManagementSnapshot::compose(
                 state.serving_reader.coordinator_serving_snapshot(),
                 state.cluster_reader.backend_cluster_snapshot(),
                 &state.coordinator,
-            ))
-            .into_response()
+            );
+            snapshot.resource_group_memory = state
+                .registry
+                .applied_memory
+                .get()
+                .and_then(|a| a.snapshot());
+            Json(snapshot).into_response()
         })
         .await
 }

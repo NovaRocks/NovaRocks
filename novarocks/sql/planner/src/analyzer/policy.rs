@@ -162,7 +162,7 @@ impl AnalyzerContext<'_> {
             materialized_values: None,
             statement_relation: None,
             prepared_parameters: None,
-            table_sequence: self.table_sequence,
+            relation_arguments: self.relation_arguments,
             catalog: &catalog,
             current_database: &identity.namespace,
             function_catalog: self.function_catalog,
@@ -178,6 +178,7 @@ impl AnalyzerContext<'_> {
             next_subquery_id: Cell::new(self.next_subquery_id.get()),
             collected_subqueries: Default::default(),
             cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
+            enclosing: None,
         };
         let result = child.apply_policies(relation, fields, site, occurrence, qualifier);
         if let Some(report) = &mut self.factory.borrow_mut().access.mv_policy {
@@ -392,6 +393,7 @@ impl AnalyzerContext<'_> {
             body: QueryBody::Select(select),
             order_by: vec![],
             limit: None,
+            with_ties: false,
             offset: None,
             output_columns: output_columns.clone(),
             local_cte_ids: vec![],

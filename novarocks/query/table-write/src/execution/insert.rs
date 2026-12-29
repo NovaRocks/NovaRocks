@@ -34,7 +34,7 @@ pub struct InsertTargetName {
 pub struct InsertStatementInput {
     pub command: crate::dml::insert::command::InsertCommand,
     pub reference: crate::dml::insert::InsertTargetRef,
-    pub sql: String,
+    pub sql: Arc<str>,
     pub context: novarocks_query::admitted_query_context::RequestContext,
     pub query_options: QueryOptions,
     pub launcher: Arc<dyn novarocks_query::logical_execution::LogicalExecutionLauncher>,
@@ -55,12 +55,14 @@ pub struct InsertDescriptionInput {
 }
 
 pub struct PreparedInsertDescription {
+    pub bindings: Arc<crate::planning::WriteBindings>,
     pub query: novarocks_sql_parser::ast::Query,
     pub assignments: novarocks_sql::compiler::SqlWriteAssignments,
 }
 
 #[async_trait::async_trait]
 pub trait InsertEngine: Send + Sync {
+    fn explain_kernel(&self) -> DmlExecutionKernel;
     async fn describe_insert(
         &self,
         input: InsertDescriptionInput,
@@ -77,6 +79,9 @@ pub trait InsertEngine: Send + Sync {
 
 #[async_trait::async_trait]
 impl InsertEngine for DmlExecutionKernel {
+    fn explain_kernel(&self) -> DmlExecutionKernel {
+        self.clone()
+    }
     async fn describe_insert(
         &self,
         input: InsertDescriptionInput,

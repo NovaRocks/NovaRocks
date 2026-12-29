@@ -45,7 +45,32 @@ SELECT [ ALL | DISTINCT ] item [, ...]
 
 - `WITH SESSION enable_dynamic_filtering=false SELECT 1` 只给本条查询指定会话值。跨语句修改用 [SET SESSION](metadata.md)。
 - WITH 关系只在当前查询内有名字。列别名按输出位置对应，可引用前面已定义的关系。不要假定多次引用只执行一次。递归关系需要起始项和终止条件，见[递归与分页](query-forms.md#控制递归与分页)。
-- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)和[表函数](../functions/table.md)。逗号分隔的多个输入会产生组合。直接生成整数行可写 `FROM TABLE(sequence(stop => 3))`。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
+- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)和[表函数](../functions/table.md)。逗号分隔的多个输入会产生组合。直接生成整数行可写 `FROM TABLE(sequence(stop => 3))`。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。按行抽样见[随机抽取一部分行](#随机抽取一部分行)。
+
+### 随机抽取一部分行
+
+在关系后写 `TABLESAMPLE BERNOULLI (p)`，每一行各自以 p% 的概率留下，其余列、类型和名字都不变。下面的比例是 100，两行都保留。
+
+```sql
+SELECT count(*) FROM (VALUES 7, 7) AS t(x) TABLESAMPLE BERNOULLI (100);
+```
+
+- 改成 50 时可能返回 0、1 或 2。内容相同的行也分别决定，每次执行的结果可以不同，返回的行数不固定。
+- 比例是 0 到 100 的常量，可以写算式或用 `?` 传参，不能读列或包含子查询。读列返回 `EXPRESSION_NOT_CONSTANT`，NULL 返回 `INVALID_ARGUMENTS`，超出范围返回 `NUMERIC_VALUE_OUT_OF_RANGE`。
+- 抽样只作用于紧挨着它的关系。写在 JOIN 的一个输入后面，留下的行仍保留全部匹配。要对连接结果抽样，先给 JOIN 加括号。
+- 别名写在 TABLESAMPLE 前面，例如 `orders AS o TABLESAMPLE BERNOULLI (10)`。
+- BERNOULLI 不减少读取量，每一行仍会读出来再决定。
+- 在 WITH 里抽样并多次引用时，各处看到同一批行。Trino 会按引用各抽一次。需要各自独立的样本时，把 TABLESAMPLE 写在每个引用后面。
+
+表很大、又不要求逐行随机时，改用 `TABLESAMPLE SYSTEM (p)`。它按数据段决定，一段是读表时切出的一个文件或文件中的一段范围，留下就读全段，舍弃就不读。
+
+```sql
+SELECT count(*) FROM lakehouse.sales.orders TABLESAMPLE SYSTEM (10);
+```
+
+- 同一段里的行一起留下或一起消失，返回的行数可能离 10% 很远。表只有一个小文件时，结果要么是整张表，要么为空。
+- 比例大于 0 且小于 100 时，只能用在一张基表上，中间可以有筛选、投影或另一层抽样。用在 JOIN、聚合、DISTINCT、LIMIT、VALUES、WITH 引用或元数据表上返回 `NOT_SUPPORTED`，改用 BERNOULLI，或把 SYSTEM 写到里面的表上。Trino 遇到这类关系时可能不抽样就返回全部行。
+- EXPLAIN 在对应的 SCAN 下显示 `sample: SYSTEM (10) percent`。
 
 ### 按名称排除输入列
 
@@ -86,7 +111,7 @@ FROM (VALUES 2,1) t(x) ORDER BY x;
 
 ### ORDER BY、OFFSET 和 LIMIT
 
-可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。FETCH FIRST 目前不可用。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
+可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。`FETCH FIRST n ROWS ONLY` 与 LIMIT 作用相同，不写数量时取一行，数量小于 1 时返回 `NUMERIC_VALUE_OUT_OF_RANGE`。写成 `WITH TIES` 时，与最后一行全部排序键都相等的行也会返回，例子见[控制递归与分页](query-forms.md#控制递归与分页)。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
 
 ## 先看输入行
 

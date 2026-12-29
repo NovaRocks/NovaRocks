@@ -495,7 +495,8 @@ pub fn normalize_explain_output_rows(step: &SqlStep, rows: &[Vec<String>]) -> Ve
 
 /// The author declared an outcome that replaces recorded rows.
 pub(crate) fn step_declares_no_recorded_result(meta: &QueryMeta) -> bool {
-    meta.has_error_expectation()
+    meta.mysql_native.is_some()
+        || meta.has_error_expectation()
         || meta.skip_result_check
         || !meta.result_contains.is_empty()
         || !meta.result_contains_any.is_empty()

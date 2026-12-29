@@ -1,0 +1,29 @@
+-- query 4
+-- types	integer
+id
+7
+
+-- query 6
+-- types	integer
+id
+7
+
+-- query 8
+-- types	integer
+one
+1
+
+-- query 10
+-- types	integer
+one
+1
+
+-- query 12
+-- types	bigint
+total
+1
+
+-- query 14
+-- types	bigint
+total
+1

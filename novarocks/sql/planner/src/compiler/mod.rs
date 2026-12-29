@@ -47,8 +47,9 @@ pub(crate) mod rule_statistics;
 pub use rule_statistics::{
     SqlOptimizerTimeout, SqlRuleRecord, SqlRuleStatistics, SqlRuleStatisticsObserver, SqlRuleTimes,
 };
+pub(crate) mod relation_arguments;
 pub(crate) mod table_changes;
-pub(crate) mod table_sequence;
+pub use relation_arguments::{RelationArgumentFact, RelationArgumentNeed};
 pub use required_constant::{
     PreparedRequiredConstant, RequiredConstantEligibility, RequiredConstantInput,
     RequiredConstantRequest, RequiredConstantTarget, SqlAuthoredScalarUnit,
@@ -61,7 +62,6 @@ pub use required_constant::{
 pub use table_changes::{
     TableChangesFact, TableChangesInvocation, TableChangesNeed, TableChangesSelectors,
 };
-pub use table_sequence::{TableSequenceArgumentFact, TableSequenceArgumentNeed};
 
 mod captured_catalog;
 mod delete_absorption;
@@ -89,7 +89,7 @@ pub(crate) use completion_driver::{
     compile_authored_aggregate_for_test, complete_with_catalog_for_test,
 };
 pub use dml_catalog::{
-    SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlTableSequenceAnalysis,
+    SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlRelationArgumentAnalysis,
 };
 pub use logical_explain::{SqlColumnEstimates, SqlLogicalExplainCatalog, SqlOutputEstimates};
 pub use mv_rewrite::{
@@ -1396,7 +1396,7 @@ pub struct SqlAnalyzeRequest<'a> {
     pub(crate) constant_policy: novarocks_functions::ConstantValidation,
     pub(crate) mv_rewrite: Option<&'a MvRewriteDefinitionIndex>,
     pub(crate) imv_rewrite: Option<&'a SqlImvPlanningInput>,
-    pub(crate) table_sequence: Option<&'a table_sequence::TableSequencePass>,
+    pub(crate) relation_arguments: Option<&'a relation_arguments::RelationArgumentPass>,
     pub(crate) control: SqlCompileControl,
 }
 
@@ -1461,7 +1461,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
             constant_policy,
             mv_rewrite,
             imv_rewrite: None,
-            table_sequence: None,
+            relation_arguments: None,
             control,
         }
     }
@@ -1500,7 +1500,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
             constant_policy,
             mv_rewrite: None,
             imv_rewrite: None,
-            table_sequence: None,
+            relation_arguments: None,
             control,
         }
     }
@@ -2511,24 +2511,24 @@ impl SqlCompiler {
     pub(crate) fn analyze_with_table_arguments<'a>(
         request: impl Fn() -> SqlAnalyzeRequest<'a>,
         evaluate: impl FnOnce(
-            Box<[TableSequenceArgumentNeed]>,
-        ) -> Result<Box<[TableSequenceArgumentFact]>, SqlCompileError>,
+            Box<[RelationArgumentNeed]>,
+        ) -> Result<Box<[RelationArgumentFact]>, SqlCompileError>,
     ) -> Result<SqlAnalyzeOutput, SqlCompileError> {
-        use table_sequence::TableSequencePass;
+        use relation_arguments::RelationArgumentPass;
         let original = request();
         let catalog = original.catalog;
         let mut first = original;
         let control = first.control.clone();
-        let pass = TableSequencePass::request(Arc::clone(&first.sealed_functions), 0);
-        first.table_sequence = Some(&pass);
+        let pass = RelationArgumentPass::request(Arc::clone(&first.sealed_functions), 0);
+        first.relation_arguments = Some(&pass);
         let bound = match Self::bind_query(first)? {
             Some(bound) => bound,
             None => {
                 let (occurrences, _) = pass.into_requests();
-                let facts = evaluate(TableSequencePass::needs(&occurrences))?;
-                let resume = TableSequencePass::resume(occurrences, facts, &control)?;
+                let facts = evaluate(RelationArgumentPass::needs(&occurrences))?;
+                let resume = RelationArgumentPass::resume(occurrences, facts, &control)?;
                 let mut next = request();
-                next.table_sequence = Some(&resume);
+                next.relation_arguments = Some(&resume);
                 let bound = Self::bind_query(next)?.ok_or_else(|| {
                     SqlCompileError::InvalidRequest(
                         "Write source still needs table arguments".into(),
@@ -2605,15 +2605,15 @@ impl SqlCompiler {
                                 _ => None,
                             },
                             request.statement.prepared_parameters.as_deref(),
-                            request.table_sequence,
+                            request.relation_arguments,
                             request.analysis_purpose,
                         )
                         .map_err(SqlCompileError::from)?;
                     request.check_control()?;
 
                     if request
-                        .table_sequence
-                        .is_some_and(table_sequence::TableSequencePass::has_requests)
+                        .relation_arguments
+                        .is_some_and(relation_arguments::RelationArgumentPass::has_requests)
                     {
                         return Ok(None);
                     }

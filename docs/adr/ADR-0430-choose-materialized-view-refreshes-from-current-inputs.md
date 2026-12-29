@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0438
+  - id: ADR-0450
     scope: "Replace current-only reads, recursive storage edges and skip decisions. Keep grace and state continuation."
-    link: "ADR-0438-publish-materialized-view-inputs-by-occurrence.md"
+    link: "ADR-0450-publish-materialized-view-inputs-by-occurrence.md"
 partially-supersedes:
   - id: ADR-0219
     scope: "Evaluate lineage per maintenance algorithm. Keep the format rules for writes and duplicate-match checks."

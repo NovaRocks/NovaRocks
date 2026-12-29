@@ -330,103 +330,6 @@ fn qualified_struct_base_keeps_its_column_when_an_alias_has_the_same_name() {
 pub(super) struct TestCatalog;
 
 #[test]
-fn count_nodes_keep_static_values_and_direct_capability_refusals() {
-    use novarocks_sql_parser::{Span, ast, build};
-    let query = &mut novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
-    let ast::SetExpr::Select(select) = query.body.as_mut() else {
-        panic!("select");
-    };
-    select.modifiers.limit = Some(ast::QueryLimit::Limit(ast::Limit {
-        row_count: build::integer(7),
-        span: novarocks_sql_parser::SYNTHETIC,
-    }));
-    select.modifiers.offset = Some(ast::Offset {
-        row_count: build::integer(2),
-        span: novarocks_sql_parser::SYNTHETIC,
-    });
-    let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let (resolved, _, _) =
-        super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap();
-    assert_eq!(resolved.limit, Some(7));
-    assert_eq!(resolved.offset, Some(2));
-    let ast::SetExpr::Select(select) = query.body.as_mut() else {
-        panic!("select");
-    };
-    select.modifiers.limit = Some(ast::QueryLimit::Limit(ast::Limit {
-        row_count: ast::Expr::AllRows(ast::AllRows {
-            span: Span::new(2, 5),
-        }),
-        span: Span::new(0, 5),
-    }));
-    let (resolved, _, _) =
-        super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap();
-    assert_eq!(resolved.limit, None);
-    assert_eq!(resolved.offset, Some(2));
-    for with_ties in [false, true] {
-        for row_count in [None, Some(build::integer(3))] {
-            let ast::SetExpr::Select(select) = query.body.as_mut() else {
-                panic!("select");
-            };
-            select.modifiers.limit = Some(ast::QueryLimit::FetchFirst(ast::FetchFirst {
-                row_count,
-                with_ties,
-                span: Span::new(10, 20),
-            }));
-            let error =
-                super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap_err();
-            assert_eq!(
-                error.kind(),
-                crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
-            );
-            assert_eq!(error.span(), Some(Span::new(10, 20)));
-        }
-    }
-    let limit_span = Span::new(21, 22);
-    let offset_span = Span::new(31, 32);
-    let ast::SetExpr::Select(select) = query.body.as_mut() else {
-        panic!("select");
-    };
-    select.modifiers.limit = Some(ast::QueryLimit::Limit(ast::Limit {
-        row_count: ast::Expr::Parameter(ast::Parameter {
-            position: 7,
-            span: limit_span,
-        }),
-        span: limit_span,
-    }));
-    select.modifiers.offset = Some(ast::Offset {
-        row_count: ast::Expr::Parameter(ast::Parameter {
-            position: 9,
-            span: offset_span,
-        }),
-        span: offset_span,
-    });
-    let error = super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap_err();
-    assert_eq!(
-        error.kind(),
-        crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
-    );
-    assert_eq!(
-        error.span(),
-        Some(limit_span),
-        "LIMIT refusal precedes OFFSET"
-    );
-    let ast::SetExpr::Select(select) = query.body.as_mut() else {
-        panic!("select");
-    };
-    select.modifiers.limit = None;
-    select.modifiers.offset = Some(ast::Offset {
-        row_count: ast::Expr::AllRows(ast::AllRows { span: offset_span }),
-        span: offset_span,
-    });
-    let error = super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap_err();
-    assert_eq!(
-        error.kind(),
-        crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
-    );
-    assert_eq!(error.span(), Some(offset_span));
-}
-
-#[test]
 fn parenthesized_query_retains_each_suffix_and_original_output_identity() {
     let query = parse_query(
         "(SELECT k1 FROM t1 ORDER BY v1 OFFSET 3 LIMIT 5) ORDER BY k1 OFFSET 1 LIMIT 2",
@@ -3810,6 +3713,7 @@ fn relation_contains_grouping_marker_literal(rel: &Relation) -> bool {
                 || relation_contains_grouping_marker_literal(&join.left)
                 || relation_contains_grouping_marker_literal(&join.right)
         }
+        Relation::Sampled(sampled) => relation_contains_grouping_marker_literal(&sampled.input),
         Relation::Unnest(unnest) => unnest.args.iter().any(contains_grouping_marker_literal),
         Relation::SystemTable { .. }
         | Relation::Scan(_)
@@ -4001,7 +3905,7 @@ fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         catalog: &TestCatalog,
         current_database: "default",
         function_catalog: sql_catalog![Identity],
@@ -4014,6 +3918,7 @@ fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
         next_subquery_id: Default::default(),
         collected_subqueries: Default::default(),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     };
     ctx.with_grouping_scope(Some(outer_select), false, |ctx| {
         let enclosing = ctx.grouping_scope.borrow().clone().unwrap();

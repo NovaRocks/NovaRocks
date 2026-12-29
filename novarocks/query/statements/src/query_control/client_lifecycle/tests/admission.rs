@@ -52,14 +52,15 @@ impl SelectedGroup for Binding {
 
     fn configure(&self) -> Result<GroupSettings, AdmissionError> {
         let name = self.path[self.depth - 1].as_str();
-        if name == "expired" {
-            // Advance the paused clock inside configuration, before the scheduler
-            // records the policy conflict. No other task runs during submission.
+        if matches!(name, "expired" | "late") {
+            // Advance the paused clock inside synchronous configuration.
+            // No other task runs before the queue or rejection is recorded.
             use futures::FutureExt;
-            let _ = tokio::time::advance(Duration::from_secs(2)).now_or_never();
+            let delay = if name == "late" { 1 } else { 2 };
+            let _ = tokio::time::advance(Duration::from_secs(delay)).now_or_never();
         }
         Ok(GroupSettings {
-            hard_concurrency_limit: 0,
+            hard_concurrency_limit: u32::from(matches!(name, "timed" | "late")),
             soft_concurrency_limit: None,
             max_queued: Some(u32::from(name != "global")),
             scheduling_policy: match name {
@@ -68,6 +69,8 @@ impl SelectedGroup for Binding {
             },
             scheduling_weight: None,
             quotas: Default::default(),
+            soft_memory_limit: Default::default(),
+            jmx_export: false,
         })
     }
 }
@@ -201,6 +204,7 @@ async fn only_the_original_admission_refusal_counts_at_first_settlement() {
         );
         if let Some(deadline) = deadline {
             assert_eq!(at, deadline);
+            assert_eq!(row.queued, Duration::from_secs(1));
         }
         assert_eq!(row.resource_group_wait, Duration::ZERO);
         assert!(facts.queued_at().is_none() && facts.dequeued_at().is_none());
@@ -280,6 +284,18 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
             assert_eq!(f.workload.admission.snapshot().queued_queries, 1);
             tokio::time::advance(Duration::from_secs(2)).await;
             let at = tokio::time::Instant::now();
+            let original = f
+                .service
+                .observe_client_query(
+                    "root",
+                    registration.id().as_str(),
+                    ClientQueryColumns::default(),
+                    ClientQueryTime::new(at.into_std(), SystemTime::now()),
+                )
+                .unwrap();
+            assert_eq!(original.queued, Duration::from_secs(1));
+            assert_eq!(original.resource_group_wait, Duration::from_secs(2));
+            assert_eq!(original.state, ClientQueryState::Queued);
             assert_eq!(
                 scope.place().check_at(at),
                 DecisionOutcome::Failed(timeout.clone(), deadline)
@@ -295,6 +311,7 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
         assert_eq!(f.workload.admission.snapshot().queued_queries, 0);
         assert!(before.admission.unwrap().group().is_none());
         let after = f.observe(&registration, 3);
+        assert_eq!(after.queued, Duration::from_secs(u64::from(queued)));
         let facts = after.admission.unwrap();
         assert_eq!(facts.rejection(), Some((&timeout, deadline)));
         assert_eq!(facts.group().is_some(), queued);
@@ -316,6 +333,10 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
             ClientQueryConclusion::Failed(TIMEOUT),
             f.at(4),
         );
+        let history = f.observe(&registration, 5);
+        assert_eq!(history.state, ClientQueryState::Failed);
+        assert_eq!(history.queued, after.queued);
+        assert_eq!(history.resource_group_wait, after.resource_group_wait);
         assert_eq!(f.control.client_business().rejected, 0);
     }
     assert!(holder.settle());
@@ -460,4 +481,191 @@ fn drain_counts_registration_and_first_claim_without_an_admission_request() {
     f.service
         .settle_client_query(&registration, user_canceled(), f.at(3));
     assert_eq!(f.control.client_business().rejected, before + 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dispatch_clock_ends_on_claim_or_prior_management_cancel() {
+    use tokio::time::{Instant, advance};
+    let seconds = Duration::from_secs;
+    for file in [false, true] {
+        for cancel in [false, true] {
+            let f = Fixture::with_workload(
+                Some(ClientQueryHistoryConfig::default()),
+                AdmissionConfig {
+                    query_concurrency_limit: 1,
+                    waiting_limit: 1,
+                },
+            );
+            let service = if file {
+                let service =
+                    StatementService::with_manager(Arc::new(Groups), std::task::Waker::wake);
+                service.admission.open();
+                service
+            } else {
+                f.workload.clone()
+            };
+            let scheduling = || {
+                if file {
+                    select(&service, "timed").unwrap()
+                } else {
+                    StatementScheduling::for_default_group()
+                }
+            };
+            let holder = service.statement(None);
+            holder
+                .submit(
+                    scheduling(),
+                    None,
+                    crate::statement_usage::StatementUsageWriter::new().reader(),
+                )
+                .unwrap()
+                .await
+                .unwrap();
+            let registration = f.post(None);
+            advance(seconds(2)).await;
+            let session = f.session(&registration);
+            advance(seconds(1)).await;
+            let now = || ClientQueryTime::new(Instant::now().into_std(), SystemTime::now());
+            let observe = || {
+                f.service
+                    .observe_client_query(
+                        "root",
+                        registration.id().as_str(),
+                        ClientQueryColumns::default(),
+                        now(),
+                    )
+                    .unwrap()
+            };
+            let mut next = Box::pin(f.service.begin_queued_governed_query_statement_with_result(
+                session.token(),
+                &service,
+                None,
+                None,
+                None,
+                ResultWindowClass::Client,
+                scheduling(),
+            ));
+            assert!(futures::poll!(&mut next).is_pending());
+            advance(seconds(3)).await;
+            let row = observe();
+            assert_eq!(
+                (row.queued, row.resource_group_wait),
+                (seconds(3), seconds(3))
+            );
+            advance(seconds(2)).await;
+            assert!(holder.settle());
+            advance(seconds(1)).await;
+            let row = observe();
+            assert_eq!(row.state, ClientQueryState::Queued);
+            assert_eq!(
+                (row.queued, row.resource_group_wait),
+                (seconds(6), seconds(5))
+            );
+            let counts = service.admission.snapshot();
+            assert_eq!((counts.admitted_queries, counts.queued_queries), (1, 0));
+            if cancel {
+                let receipt = f
+                    .service
+                    .request_query_cancellation(
+                        registration.id().as_str(),
+                        ManagementCancellationRequest::Cancel {
+                            user: "root".into(),
+                        },
+                        now(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                advance(seconds(1)).await;
+                let row = observe();
+                assert_eq!(row.state, ClientQueryState::Queued);
+                assert_eq!(row.queued, seconds(6));
+                assert!(next.await.is_err());
+                assert_eq!(
+                    f.service
+                        .settle_client_query(&registration, user_canceled(), now()),
+                    Some(ClientQueryConclusion::ManagementCancellation(receipt))
+                );
+            } else {
+                advance(seconds(1)).await;
+                let owner = next.await.unwrap();
+                advance(seconds(2)).await;
+                let row = observe();
+                assert_eq!(row.state, ClientQueryState::Running);
+                assert_eq!(
+                    (row.queued, row.resource_group_wait),
+                    (seconds(7), seconds(5))
+                );
+                drop(owner);
+                f.service
+                    .settle_client_query(&registration, user_canceled(), now())
+                    .unwrap();
+            }
+            let row = observe();
+            assert_eq!(row.state, ClientQueryState::Failed);
+            assert_eq!(row.queued, seconds(if cancel { 6 } else { 7 }));
+            assert_eq!(row.resource_group_wait, seconds(5));
+            assert_eq!(service.admission.snapshot().admitted_queries, 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn prepared_statement_includes_group_configuration_only_in_dispatch_time() {
+    use tokio::time::advance;
+    let seconds = Duration::from_secs;
+    let f = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    let service = StatementService::with_manager(Arc::new(Groups), std::task::Waker::wake);
+    service.admission.open();
+    let holder = service.statement(None);
+    holder
+        .submit(
+            select(&service, "timed/timed").unwrap(),
+            None,
+            crate::statement_usage::StatementUsageWriter::new().reader(),
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    let registration = f.post(None);
+    let session = f.session(&registration);
+    let owner = f
+        .service
+        .begin_governed_query_session_preparation(
+            session.token(),
+            &service,
+            "WITH SESSION query_priority = 1 SELECT 1".into(),
+            ResultWindowClass::Client,
+            select(&service, "timed/late").unwrap().group,
+        )
+        .unwrap();
+    advance(seconds(3)).await;
+    let scope = owner.scope();
+    scope.bind_timeout(None).unwrap();
+    let claim = scope
+        .submit(
+            select(&service, "timed/late").unwrap(),
+            Some(ResultWindowClass::Client),
+            owner.decision().admission_usage(),
+        )
+        .unwrap();
+    // Configuration consumed the fourth second. The statement waited
+    // until second eight and claimed the grant at second ten.
+    advance(seconds(4)).await;
+    assert!(holder.settle());
+    advance(seconds(2)).await;
+    let position = claim.await.unwrap();
+    let row = f.observe(&registration, 10_000);
+    assert_eq!(row.state, ClientQueryState::Running);
+    assert_eq!(
+        (row.queued, row.resource_group_wait),
+        (seconds(7), seconds(4))
+    );
+    drop((position, owner, session));
+    f.service
+        .settle_client_query(&registration, user_canceled(), f.at(11_000))
+        .unwrap();
+    let history = f.observe(&registration, 12_000);
+    assert_eq!(history.queued, row.queued);
+    assert_eq!(history.resource_group_wait, row.resource_group_wait);
+    assert_eq!(service.admission.snapshot().admitted_queries, 0);
 }

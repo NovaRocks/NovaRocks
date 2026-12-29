@@ -21,6 +21,23 @@ under the License.
 
 本 suite 在正常 SQL correctness runner 中执行完整查询及现有独立 expected；不是性能实验。`suite.toml` 声明 `explicit_only = true` 与 `tpc-ds` / scale `1GB` 的 prepared dataset。查询数量与选择只以当前 suite manifest 和实际 discovery 为准。
 
+## SQL 来源
+
+查询取自 Trino 仓库提交 `bbef87d7675`，答案由 Trino 录制。更新查询时从同一来源取，不自行改写。
+
+- 默认取 [trino-benchmark-queries](https://github.com/trinodb/trino/tree/bbef87d7675/testing/trino-benchmark-queries/src/main/resources/sql/trino/tpcds)，它为几条查询补了排序列，结果稳定。
+- `q23` 和 `q24` 取 [trino-product-tests](https://github.com/trinodb/trino/tree/bbef87d7675/testing/trino-product-tests/src/test/resources/sql-tests/testcases/tpcds)。前一份的参数在 1GB 数据上返回空结果。
+- `q30` 把 `c_last_review_date_sk` 改成本数据集的列名 `c_last_review_date`。
+- 同一查询的 a、b 两部分放在一个文件里，作为两个步骤。
+- 函数名去掉双引号，`q2`、`q14`、`q23` 给 `FROM` 中的子查询补上别名。NovaRocks 还不接受这两种写法。
+
+下列查询暂时保留原有 SQL，对应能力补齐后再换成 Trino 的版本：
+
+- `q10`、`q35`：Trino 的版本在 `OR` 中使用关联 `EXISTS`，NovaRocks 还不支持。
+- `q7`、`q9`、`q13`、`q18`、`q26`、`q27`、`q28`、`q47`、`q53`、`q57`、`q63`、`q85`、`q89`：`AVG(DECIMAL)` 的返回类型与 Trino 不同。
+
+## 数据与运行
+
 输入由既有 Spark/REST/MinIO producer 显式准备，消费者只 check READY，核对准确 dataset key、manifest、warehouse与publication identity/ETag。缺输入或校验失败非零退出，不自动 ensure。详细准备、失败材料和cleanup步骤见 [SQL入口](../../README.md)。
 
 ```bash

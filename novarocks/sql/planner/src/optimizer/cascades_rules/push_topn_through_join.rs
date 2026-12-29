@@ -167,6 +167,7 @@ fn rewrite_topn_through_join(
     let pushed_op = Operator::LogicalTopN(TopNOp {
         items: topn.items.clone(),
         limit: topn.limit,
+        with_ties: topn.with_ties,
         offset: Some(0),
         phase: TopNPhase::Final,
         is_split: false,
