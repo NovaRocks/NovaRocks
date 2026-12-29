@@ -1947,12 +1947,20 @@ pub(crate) mod tests {
             ) -> StatementSessionRequest,
         ),
     ) {
+        use crate::fixtures::functions::{Value, bundle_metadata, scalar_subset};
         use novarocks_query::sql::session::registry::{
             EmptyCatalogPropertyDeclarationFactory, SessionPropertyRegistry,
         };
+        use novarocks_scalar_types::OperatorFunction;
+
+        // MERGE guards each assignment by comparing the selected WHEN ordinal.
+        let functions = scalar_subset(
+            &bundle_metadata(&[&Value]),
+            &[OperatorFunction::Equal.catalog_name()],
+        );
         run_statement_service(
             CoordinatorExecutionConfig::new_for_test(
-                identity_function_catalog(),
+                Arc::new(functions.metadata().clone()),
                 crate::application::test_constant_policy(),
             )
             // A held write and an independent Action must both be admitted.
