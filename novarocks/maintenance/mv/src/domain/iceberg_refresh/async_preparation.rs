@@ -496,7 +496,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
             stored.publication(),
             source.connector_control(),
             context,
-            Some(io),
+            Some(io),&bindings,
         )
         .await?
         .policy()

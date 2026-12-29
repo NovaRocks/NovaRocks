@@ -114,16 +114,7 @@ pub(crate) async fn definition_data_checks(
     use std::collections::{HashMap, HashSet};
     let bindings = &captured.bindings;
     let views = bindings.mv.definition_views.lock().await.clone();
-    let mut protected = HashSet::new();
-    for occurrence in &report.occurrences {
-        if occurrence.prevents_substitution() {
-            let mut parent = occurrence.parent_view;
-            while let Some(index) = parent {
-                protected.insert(index);
-                parent = report.occurrences[index].parent_view;
-            }
-        }
-    }
+    let protected=policy_protected_views(&report.occurrences);
     let mut stopped = HashSet::new();
     let mut checks = Vec::new();
     let mut observations = HashMap::new();
@@ -261,3 +252,17 @@ pub(super) fn access_failure(error: SqlCompileError) -> MvApplicationError {
 
 #[cfg(test)]
 mod tests;
+
+fn policy_protected_views(occurrences:&[novarocks_sql::compiler::SqlMvAccessOccurrence])->std::collections::HashSet<usize>{
+    let mut protected = std::collections::HashSet::new();
+    for occurrence in occurrences {
+        if occurrence.prevents_substitution() {
+            let mut parent = occurrence.parent_view;
+            while let Some(index) = parent {
+                protected.insert(index);
+                parent = occurrences[index].parent_view;
+            }
+        }
+    }
+    protected
+}

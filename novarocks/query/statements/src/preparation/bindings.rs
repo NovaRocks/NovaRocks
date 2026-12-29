@@ -622,7 +622,8 @@ impl QueryTableBinding {
             );
         }
         if self.prepared_source_reads.values().any(|original| {
-            original.receipt.request().object_id() != receipt.request().object_id()
+            original.receipt.request().uses_current_schema()!=receipt.request().uses_current_schema()
+            || original.receipt.request().object_id() != receipt.request().object_id()
                 || original.receipt.request().to_revision() != receipt.request().to_revision()
                 || original.receipt.request().observed_table() != receipt.request().observed_table()
         }) {

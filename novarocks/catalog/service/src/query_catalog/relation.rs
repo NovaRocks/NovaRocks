@@ -163,6 +163,44 @@ pub async fn held_table_observation(
     bindings.observed_relations.lock().await.table(key)
 }
 
+/// Resolve an already published base-table dependency without authorizing a
+/// scan. Reuse the statement observation even when SQL selected another ref.
+pub async fn observe_dependency_table(
+    bindings:&novarocks_query::preparation::bindings::BindingScope<crate::query_bindings::StatementCatalog,impl Default>,
+    pin:&ConnectorControlPlanningPin,
+    identity:ConnectorTableIdentity,
+    context:ConnectorRequestContext,
+    io:StatementCatalogIo<'_>,
+)->CatalogResolutionResult<Option<Arc<HeldTableObservation>>> {
+    let key=novarocks_query::preparation::bindings::QueryTableBindingKey::strict_base(identity.catalog_name.as_str(),&identity.namespace,&identity.table);
+    let mut state=bindings.observed_relations.lock().await;
+    let observed=if let Some(held)=state.names.get(&key){
+        held.clone()?
+    }else{
+        bindings.require_catalog_observation_allowed().map_err(CatalogResolutionError::failed)?;
+        let resolution=ConnectorTableResolution::StrictBaseTable;
+        let metadata=match io {
+            StatementCatalogIo::Governed(io)=>io.metadata(pin,context.clone(),&identity.namespace,&identity.table,resolution).await,
+            StatementCatalogIo::Async=>crate::connector::schema_creation::load_coordinator_table_async(pin.binding().metadata().as_ref(),ConnectorTableRequest{
+                table:identity.clone(),resolution,context:context.clone()
+            }).await,
+        };
+        let original=match metadata {
+            Err(e) if e.kind()==ConnectorErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(CatalogResolutionError::from_connector(e)),
+            Ok(m) if m.identity==identity=>m,
+            Ok(_)=>return Err(CatalogResolutionError::failed("Observed policy dependency has a different identity")),
+        };
+        let held=state.remember_table(original,pin.clone(),context)?;
+        state.names.insert(key,Ok(held.clone()));
+        held
+    };
+    Ok(match observed{
+        StatementRelationObservation::Table(held)=>Some(held),
+        StatementRelationObservation::View(_)=>None,
+    })
+}
+
 impl StatementRelationObservations {
     fn table(
         &self,
