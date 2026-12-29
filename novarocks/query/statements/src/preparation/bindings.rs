@@ -91,7 +91,6 @@ pub enum QueryFrozenReadInput {
     Current,
     /// One historical snapshot admission captured for this request.
     Snapshot(i64),
-    MvSource(novarocks_sql::planning::catalog::SqlMvReadChoice, i64),
     /// Exactly the files a connector pinned for one cohort.
     PinnedFileSet,
 }
@@ -113,6 +112,8 @@ pub enum QueryTableBindingSelector {
     /// table apart.
     SessionWriteTarget(u32),
     Snapshot(i64),
+    /// Preserve the selection and its frozen endpoint for generated reads.
+    MvSource(novarocks_sql::planning::catalog::SqlMvReadChoice, i64),
     /// One exact partition-replacement source in D's own occurrence order.
     MvPartitionReplacementSource {
         snapshot_id: i64,
