@@ -119,7 +119,9 @@ impl Scenario for ResourceGroupMemory {
                 control.execute(format!("CREATE TABLE {table}.ns.input ({column})"))?;
             }
             control.execute(format!("INSERT INTO memory_a.ns.input SELECT rpad('x' || CAST(sequential_number AS VARCHAR), 8192, 'z') FROM TABLE(sequence(1, {ROWS}))"))?;
-            control.execute(format!("INSERT INTO memory_b.ns.input SELECT 4096 FROM TABLE(sequence(1, {ROWS}))"))?;
+            control.execute(format!(
+                "INSERT INTO memory_b.ns.input SELECT 4096 FROM TABLE(sequence(1, {ROWS}))"
+            ))?;
             await_convergence(context)?;
             for start in [0, 3, 6] {
                 if start == 6 {

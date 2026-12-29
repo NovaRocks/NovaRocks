@@ -141,6 +141,7 @@ pub(super) fn exercise(
         Some(intent.task_signals(&main, 1)?)
     };
     let mut observed = Vec::new();
+    let mut withdrawn = Vec::new();
     let mut result = with_original_query(actor, &main.sql, |holder| {
         start_query(context, actor, holder, &main, &mut observed)?;
         while !a.received(Signal::Arrived)?
@@ -188,7 +189,14 @@ pub(super) fn exercise(
         } else {
             let first = intent.take(index + 1)?;
             with_original_query(actor, &first.sql, |cancelled| {
-                start_query(context, actor, cancelled, &first, &mut observed)?;
+                // A withdrawn waiter never binds an execution. Its admission
+                // record and the absence of Worker bindings are checked in recovery.
+                let target = if index == 3 {
+                    &mut observed
+                } else {
+                    &mut withdrawn
+                };
+                start_query(context, actor, cancelled, &first, target)?;
                 await_queued(cancelled, &cancelled.id, context.deadline())?;
                 with_original_query(actor, &second.sql, |successor| {
                     start_query(context, actor, successor, &second, &mut observed)?;
@@ -249,6 +257,12 @@ pub(super) fn exercise(
             cleanup,
             Source::Cleanup.at("release original input"),
         );
+    }
+    for observation in withdrawn {
+        let drain = context
+            .handle()
+            .drain_query_lifecycle_statement_observation(&observation);
+        result = failures::combine(result, drain, Source::Cleanup.at("drain withdrawn waiter"));
     }
     for observation in observed {
         let drain = drain_timed_hold(context, &observation);
