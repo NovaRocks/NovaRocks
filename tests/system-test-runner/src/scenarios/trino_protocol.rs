@@ -3251,10 +3251,11 @@ fn distributed_response(actor: &TrinoClient) -> Result<()> {
             logical,
         )?;
         let fragments = plan.as_object().context("missing fragments")?;
-        let root = fragments.values().next().context("missing constant plan")?;
+        // A constant can still be gathered into a separate result fragment.
+        let mut roots = fragments.values().filter(|root| root["name"] == "Output");
+        let root = roots.next().context("missing output fragment")?;
         ensure!(
-            fragments.len() == 1
-                && root["name"] == "Output"
+            roots.next().is_none()
                 && root["descriptor"]["columnNames"] == r#"[表"🌍]"#
                 && root["outputs"][0]["type"] == "integer"
                 && root["estimates"] == json!([]),

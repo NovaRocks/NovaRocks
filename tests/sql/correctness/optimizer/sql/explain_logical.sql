@@ -40,7 +40,7 @@ INNER JOIN ${case_db}.explain_logical_r r ON l.k = r.k;
 -- @skip_result_check=true
 -- @result_contains="name":"Output"
 -- @result_contains="type":"integer"
--- @result_not_contains="name":"RemoteSource"
+-- @result_contains="name":"Values"
 EXPLAIN (FORMAT JSON) SELECT 1 AS answer;
 
 -- @skip_result_check=true

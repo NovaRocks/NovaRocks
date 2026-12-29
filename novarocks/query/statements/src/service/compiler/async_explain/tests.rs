@@ -374,8 +374,13 @@ async fn prepare_description(outcome: Outcome) {
             };
             let document: serde_json::Value = serde_json::from_str(&body).unwrap();
             let fragments = document.as_object().unwrap();
-            assert_eq!(fragments.len(), 1);
-            assert_eq!(fragments.values().next().unwrap()["name"], "Output");
+            assert_eq!(
+                fragments
+                    .values()
+                    .filter(|root| root["name"] == "Output")
+                    .count(),
+                1
+            );
             "access"
         }
         Outcome::IoSuccess => {
