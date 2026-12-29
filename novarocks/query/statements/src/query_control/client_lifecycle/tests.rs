@@ -843,7 +843,7 @@ fn client_query_lifecycle_missing_phases_stay_null_and_generation_must_match() {
     assert!(queued.analysis.is_none());
     assert!(queued.planning.is_none());
     assert_eq!(queued.claimed, Some(fixture.at(1).wall_clock));
-    assert_eq!(queued.queued, Duration::from_millis(5));
+    assert_eq!(queued.queued, Duration::ZERO);
     assert_eq!(queued.resource_group_wait, Duration::ZERO);
     assert!(queued.admission.is_none());
     assert!(fixture.service.record_client_query_event(
@@ -872,7 +872,8 @@ fn client_query_lifecycle_missing_phases_stay_null_and_generation_must_match() {
         fixture.at(5)
     ));
     let observed = fixture.observe(&registration, 8);
-    assert_eq!(observed.queued, Duration::from_millis(2));
+    assert_eq!(observed.queued, Duration::ZERO);
+    assert_eq!(observed.state, ClientQueryState::Queued);
     assert_eq!(observed.analysis, Some(Duration::from_millis(2)));
     assert_eq!(observed.planning, Some(Duration::from_millis(3)));
     assert_eq!(observed.started, Some(fixture.at(5).wall_clock));
@@ -1318,6 +1319,7 @@ async fn session_preparation_without_submission_keeps_group_out_of_live_and_fina
         )
         .unwrap();
     let assert_unsubmitted = |row: ClientQueryObservation| {
+        assert_eq!(row.queued, Duration::ZERO);
         let admission = row.admission.expect("registered statement");
         assert!(admission.group().is_none());
         assert!(admission.queued_at().is_none());
@@ -1436,6 +1438,12 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
             .settle_client_query(&registration, user_canceled(), fixture.at(3)),
         Some(user_canceled())
     );
+    let pending = fixture.observe(&waiting, 3);
+    assert_eq!(pending.state, ClientQueryState::Queued);
+    let unclaimed = pending.admission.unwrap();
+    assert!(unclaimed.granted_at().is_some());
+    assert!(unclaimed.claimed_at().is_none());
+    assert_eq!(fixture.workload.admission.snapshot().queued_queries, 0);
     let next = tokio::time::timeout(Duration::from_secs(1), next)
         .await
         .unwrap()
@@ -1474,6 +1482,7 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     );
     let historical = fixture.observe(&waiting, 9000);
     assert_eq!(historical.resource_group_wait, duration);
+    assert_eq!(historical.queued, granted.queued);
     assert!(
         historical
             .admission
@@ -1785,6 +1794,7 @@ fn details_list_the_slowest_rules_and_history_keeps_all_of_them() {
             .get_live(registration.id().as_str(), fixture.at(5).monotonic)
             .unwrap();
         let kept = row.detail(
+            fixture.control.process,
             ClientQueryColumns::default(),
             fixture.at(5),
             false,

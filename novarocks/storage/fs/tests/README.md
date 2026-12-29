@@ -20,6 +20,11 @@ with `package(=novarocks-fs)`.
 | `it::writer_corpus` (UEA-4A-2 I00) | Frozen Spark/parquet-mr, PyArrow, Trino, and Flink files read through the current production FS reader with row-value and absolute-position oracles. |
 | `it::parquet_session` (UEA-4A-2 I02) | One identity-bound footer across runs, incremental index capability, projected column/page planning without a decoder, small-file one-read reuse, and absolute positions. |
 
+The [ORC corpus](data/writer-corpus/orc/README.md) has independent wire and writer oracles.
+`it::reader` checks original file facts and error kinds, `it::async_reader` observes
+actual GET ranges and interrupted prefix reads, and `it::lifecycle` checks
+authorization and deadlines. These tests require no external services.
+
 Add public filesystem checks to the corresponding module in `tests/it`.
 Iceberg and Worker tests cover run, runtime-filter, delete and split-claim
 behavior. The system-test runner verifies 1FE+3BE behavior.

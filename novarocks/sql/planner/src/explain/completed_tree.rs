@@ -1265,6 +1265,11 @@ impl TreeContext<'_> {
                     "{pad}     TABLE: {}",
                     relation_table(relation)
                 ))?;
+                if let Some(samples) =
+                    self.node_annotation(fragment.id(), node.id, "sql.split_samples")
+                {
+                    out.push(format_args!("{pad}     sample: {samples}"))?;
+                }
                 super::completed::render_connector_filter(
                     self.connector_filters,
                     *occurrence,
@@ -1471,8 +1476,12 @@ impl TreeContext<'_> {
                 limit,
                 offset,
                 phase,
-                ..
+                reduction,
             } => {
+                let ties = match reduction {
+                    novarocks_physical_plan::TopNReduction::RowsWithTies => ", with ties",
+                    _ => "",
+                };
                 let label = match phase {
                     novarocks_physical_plan::TopNPhase::Partial => "LOCAL TOP-N",
                     _ => "TOP-N",
@@ -1482,7 +1491,7 @@ impl TreeContext<'_> {
                 line(
                     out,
                     format_args!(
-                        "{label} (limit={limit}, offset={offset}) [{}]",
+                        "{label} (limit={limit}, offset={offset}{ties}) [{}]",
                         sort_items_text(self, fragment, node.id, order_by)
                     ),
                 )?;

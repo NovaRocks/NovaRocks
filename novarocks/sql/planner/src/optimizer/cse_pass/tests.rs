@@ -1985,6 +1985,7 @@ fn rewrite_topn_factors_repeated_sort_items() {
             offset: None,
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![child],
         stats: Statistics::default(),

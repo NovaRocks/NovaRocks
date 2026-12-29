@@ -45,15 +45,14 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x DESC LIMIT 2;
 
 三条都返回两行 INTEGER。前两条依次选中 1 和 3，第三条选中 3 和 1。省略空值位置与显式写 `NULLS LAST` 相同。要选中 NULL 和 1，使用 `ORDER BY x NULLS FIRST LIMIT 2`。只对比行数无法发现入选值变化。
 
-原意若是 `ORDER BY x NULLS LAST FETCH FIRST 2 ROWS WITH TIES`，目标返回 `NOT_SUPPORTED`。以下先给分值排位，再选出排位不大于 2 的所有行。
+并列的行都要保留时用 `WITH TIES`。
 
 ```sql
-WITH t(id,x) AS (VALUES (1,10),(2,20),(3,20),(4,NULL)),
-z AS (SELECT id,x,rank() OVER (ORDER BY x NULLS LAST) AS pos FROM t)
-SELECT id,x FROM z WHERE pos<=2 ORDER BY x NULLS LAST,id;
+SELECT id, x FROM (VALUES (1,10),(2,20),(3,20),(4,NULL)) AS t(id,x)
+ORDER BY x FETCH FIRST 2 ROWS WITH TIES;
 ```
 
-两个 INTEGER 列，结果是 `(1,10)`、`(2,20)`、`(3,20)`。窗口内增加 id 会拆开并列组，故只在最后显示时用 id 确定顺序。若业务只要恰好两行，才采用带唯一排序键的 LIMIT。
+两个 INTEGER 列，返回 `(1,10)`、`(2,20)`、`(3,20)`。后两行并列，先后次序没有保证。在 ORDER BY 中追加 id 会拆开并列组，只返回两行。需要固定显示次序时，在外层再按 id 排序。
 
 ## 重复行不能直接去掉 ALL
 

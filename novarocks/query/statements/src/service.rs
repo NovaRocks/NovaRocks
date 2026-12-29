@@ -48,6 +48,9 @@ impl QueryFamily {
         match action {
             TrinoQueryAction::Read(query) => Self::Read(Box::new(query)),
             TrinoQueryAction::Show(show) => Self::Show(show),
+            TrinoQueryAction::Validate(query) => {
+                Self::Explain(compiler::ExplainInput::validate(Box::new(query)))
+            }
             TrinoQueryAction::Explain(query) => {
                 Self::Explain(compiler::ExplainInput::plan(Box::new(query)))
             }
@@ -300,7 +303,7 @@ pub fn preparation_plan(
         Prep::ExplainRefreshMaterializedView(..) => {
             CommandPlan::local(ExplainMaterializedViewRefresh, ResultSet)
         }
-        Prep::ExplainDelete(_) => CommandPlan {
+        Prep::ExplainDelete(_) | Prep::ValidateInsert(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: Explain,
                 shape: ResultSet,

@@ -146,4 +146,50 @@ SELECT * FROM (VALUES 1) t(x) CROSS JOIN UNNEST(ARRAY[x,2]) AS u(k) ORDER BY k;
 
 依次得到 (1,NULL)、(2,2)、(NULL,3)，单列 1、2，以及 (1,1)、(1,2)。[UNNEST](../functions/collections.md#按位置展开和保留空订单) 可直接接收数组表达式。单独执行 `SELECT x FROM UNNEST(ARRAY[1,2]) AS u(x) ORDER BY x` 得到 1 和 2。引用左表时把展开写在 JOIN 右侧。
 
-不要把这种展开推广到任意相关 LATERAL 子查询。`CROSS JOIN LATERAL (SELECT 3 AS y)` 可以接在 `(VALUES 1,2) t(x)` 后面，在同一位置改成 `SELECT t.x AS y` 会出现 `COLUMN_NOT_FOUND`。只给每行增加一个计算值时直接写在投影中。
+### LATERAL 子查询
+
+`LATERAL (子查询)` 能读取 FROM 中排在它前面的关系，每个左行各得到自己的一组右行。
+
+```sql
+SELECT o.k, u.label
+FROM (VALUES 1, 1, 2) o(k)
+LEFT JOIN LATERAL (
+  SELECT r.label FROM (VALUES (1, 'a'), (1, 'b')) r(k, label)
+  WHERE r.k = o.k
+) u ON TRUE
+ORDER BY 1, 2;
+```
+
+结果是两行 (1,a)、两行 (1,b) 和一行 (2,NULL)。换成 `CROSS JOIN LATERAL` 并去掉 ON 后，没有匹配的 2 不再出现。只有真正匹配的行才计算右侧表达式，所以补出来的行里连常量列也是 NULL。
+
+| 写法 | 行为 |
+|---|---|
+| 投影、WHERE、内层 JOIN 和派生表引用左列 | 支持。内层同名列优先，找不到才用左边的列 |
+| 不写 LATERAL 的派生表引用左列 | 报 `COLUMN_NOT_FOUND` |
+| RIGHT 或 FULL JOIN 的 LATERAL 引用左列 | 报 `INVALID_COLUMN_REFERENCE` |
+| 读取左列的子查询含聚合或 DISTINCT | 支持，见下文 |
+| 读取左列的子查询含窗口、LIMIT 或集合运算 | 报 `NOT_SUPPORTED` |
+| LEFT JOIN 的 LATERAL 里还有读取左列的标量子查询或 EXISTS | 报 `NOT_SUPPORTED` |
+
+不读取左列的 LATERAL 等同普通派生表，没有这些限制。
+
+聚合对每个左行单独计算，重复的左行各算各的。没有 GROUP BY 的聚合总有一行结果，明细为空时 `count` 是 0、`sum` 是 NULL。
+
+```sql
+SELECT o.k, u.n, u.s
+FROM (VALUES 1, 2) o(k)
+CROSS JOIN LATERAL (
+  SELECT count(*) AS n, sum(d.v) AS s FROM (VALUES (1, 7), (1, NULL)) d(k, v)
+  WHERE d.k = o.k
+) u
+ORDER BY 1;
+```
+
+结果是 (1,2,7) 和 (2,0,NULL)。写了 GROUP BY 时，没有明细的左行没有组，CROSS JOIN 不输出它，LEFT JOIN 补一行 NULL。
+
+这些写法报 `NOT_SUPPORTED`：
+
+- 读取左列的子查询使用 ROLLUP、CUBE 或 GROUPING SETS。
+- 左边有不能比较的列，例如 `HyperLogLog`，而聚合读取左列。
+- LEFT JOIN 的子查询带 GROUP BY 或 DISTINCT，但读取左列的条件不是等值比较，或者聚合参数和分组键读取左列。
+- LEFT JOIN 的子查询没有 GROUP BY 却带 HAVING。

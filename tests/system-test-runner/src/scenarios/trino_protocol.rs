@@ -400,6 +400,16 @@ impl Scenario for TrinoProtocol {
             }
             Case::Completion => {
                 self.prepare_catalog(context, &actor)?;
+                {
+                    let resource = self
+                        .resource
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Trino warehouse cleanup lock poisoned"))?;
+                    validation_response(
+                        &actor,
+                        resource.as_ref().context("missing validation warehouse")?,
+                    )?;
+                }
                 command_completion(context, &actor, &self.statement_controls)
             }
             Case::StatementSize => statement_size(context, &actor),
@@ -505,7 +515,7 @@ fn require_detail_state(query: &QueryDetails, state: &str) -> Result<Value> {
     Ok(detail)
 }
 
-fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
+pub(super) fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
     let detail = require_detail_state(query, "FAILED")?;
     let error = &page["error"];
     ensure!(
@@ -1765,7 +1775,7 @@ pub(super) fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
         .with_context(|| format!("Task marker omitted {key}"))
 }
 
-struct MarkedTask<'a> {
+pub(super) struct MarkedTask<'a> {
     execution: String,
     attempt: u64,
     stage: u64,
@@ -1774,7 +1784,7 @@ struct MarkedTask<'a> {
 }
 
 impl<'a> MarkedTask<'a> {
-    fn parse(marker: &'a str) -> Result<Self> {
+    pub(super) fn parse(marker: &'a str) -> Result<Self> {
         let execution = marker_value(marker, "execution_id=")?;
         let pieces: Vec<_> = execution.split(':').collect();
         let [high, low, attempt] = pieces.as_slice() else {
@@ -1791,7 +1801,7 @@ impl<'a> MarkedTask<'a> {
         })
     }
 
-    fn find<'b>(&self, detail: &'b Value) -> Option<(&'b str, &'b Value)> {
+    pub(super) fn find<'b>(&self, detail: &'b Value) -> Option<(&'b str, &'b Value)> {
         let execution = detail["nova"]["executions"]
             .as_array()?
             .iter()
@@ -1817,7 +1827,7 @@ impl<'a> MarkedTask<'a> {
         Some((stage["stageId"].as_str()?, task))
     }
 
-    fn require_pending(&self, detail: &Value) -> Result<()> {
+    pub(super) fn require_pending(&self, detail: &Value) -> Result<()> {
         let (stage, task) = self
             .find(detail)
             .context("original Task is absent from details")?;
@@ -3119,6 +3129,108 @@ fn raw_completion(
         }
     })();
     finish_raw_registered(actor, cleanup_uri, phase)
+}
+
+/// Compare the real REST pointer, snapshot metadata and warehouse contents
+/// independently of the coordinator that returns the validation result.
+fn validation_response(actor: &TrinoClient, warehouse: &LocalWarehouseRestFixture) -> Result<()> {
+    fn files(dir: &Path, paths: &mut Vec<std::path::PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                files(&entry.path(), paths)?;
+            } else {
+                paths.push(entry.path());
+            }
+        }
+        Ok(())
+    }
+    let state = || -> Result<_> {
+        let location = warehouse.table_metadata_location("first", "items")?;
+        let path = reqwest::Url::parse(&location)?
+            .to_file_path()
+            .map_err(|_| anyhow::anyhow!("expected private file metadata"))?
+            .canonicalize()?;
+        ensure!(
+            path.starts_with(warehouse.warehouse_path()),
+            "metadata outside private warehouse"
+        );
+        let metadata: Value = serde_json::from_slice(&fs::read(path)?)?;
+        let snapshot = metadata["current-snapshot-id"]
+            .as_i64()
+            .context("missing source snapshot")?;
+        let mut paths = Vec::new();
+        files(warehouse.warehouse_path(), &mut paths)?;
+        paths.sort();
+        let (_, rows) =
+            result_rows_and_columns(actor, "SELECT id FROM trc1_catalog.first.items ORDER BY id")?;
+        ensure!(
+            rows == [json!([7]), json!([11])],
+            "validation changed items: {rows:?}"
+        );
+        Ok((location, snapshot, paths))
+    };
+    let before = state()?;
+    for sql in [
+        "EXPLAIN (TYPE VALIDATE) SELECT id FROM trc1_catalog.first.items",
+        "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'INSERT INTO trc1_catalog.first.items SELECT id FROM trc1_catalog.first.items LIMIT ?' USING 1 + 1",
+        "EXPLAIN (TYPE VALIDATE) INSERT INTO trc1_catalog.first.items SELECT id FROM trc1_catalog.first.items",
+    ] {
+        let post = actor.submit(sql)?;
+        let mut cleanup = post.next_uri()?;
+        let check = (|| -> Result<()> {
+            let initial = post.assert_success()?;
+            let id = initial["id"]
+                .as_str()
+                .context("missing validation query ID")?;
+            let mut seen = false;
+            let mut columns = false;
+            let mut page = post;
+            loop {
+                let body = page.assert_success()?;
+                ensure!(
+                    body["id"] == id
+                        && body.get("updateType").is_none()
+                        && body.get("updateCount").is_none(),
+                    "validation exposed an update or changed identity: {body}"
+                );
+                if let Some(fields) = body.get("columns") {
+                    ensure!(
+                        *fields
+                            == json!([{"name":"Valid","type":"boolean","typeSignature":{"rawType":"boolean","arguments":[]}}]),
+                        "unexpected validation columns: {fields}"
+                    );
+                    columns = true;
+                }
+                if let Some(data) = body.get("data") {
+                    ensure!(
+                        columns && !seen && *data == json!([[true]]),
+                        "unexpected validation rows: {body}"
+                    );
+                    seen = true;
+                }
+                let Some(uri) = page.next_uri()? else {
+                    ensure!(
+                        seen && body["stats"]["state"] == "FINISHED",
+                        "missing validation result: {body}"
+                    );
+                    return Ok(());
+                };
+                cleanup = Some(uri.clone());
+                page = actor.get(&uri)?;
+                let replay = actor.get(&uri)?;
+                ensure!(
+                    page.status == replay.status
+                        && page.body == replay.body
+                        && page.semantic_headers() == replay.semantic_headers(),
+                    "validation replay changed"
+                );
+            }
+        })();
+        finish_raw_registered(actor, cleanup, check)?;
+        ensure!(state()? == before, "validation changed the warehouse");
+    }
+    Ok(())
 }
 
 fn command_completion(

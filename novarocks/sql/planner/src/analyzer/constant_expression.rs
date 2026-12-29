@@ -59,7 +59,7 @@ fn scalar_context<'a>(
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         catalog,
         current_database,
         function_catalog: functions,
@@ -70,6 +70,7 @@ fn scalar_context<'a>(
         next_subquery_id: Cell::new(0),
         collected_subqueries: RefCell::new(Vec::new()),
         cte_registry: RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     }
 }
 
@@ -236,63 +237,183 @@ fn prepare_with_eligibility(
     )
 }
 
+/// How a constant argument of a FROM relation reports what it cannot accept.
+struct RelationArgumentRule {
+    target: RequiredConstantTarget,
+    subquery: &'static str,
+    /// Replaces the diagnostic of a column that does not resolve.
+    column: Option<&'static str>,
+    type_mismatch: &'static str,
+}
+
+const SEQUENCE_ARGUMENT: RelationArgumentRule = RelationArgumentRule {
+    target: RequiredConstantTarget::Bigint,
+    subquery: "Table function arguments cannot contain subqueries",
+    column: None,
+    type_mismatch: "Table function sequence argument must be BIGINT",
+};
+
+const SAMPLE_PERCENTAGE: RelationArgumentRule = RelationArgumentRule {
+    target: RequiredConstantTarget::Double,
+    subquery: "Sample percentage cannot contain a subquery",
+    column: Some("Sample percentage cannot contain column references"),
+    type_mismatch: "Sample percentage should be a numeric expression",
+};
+
+fn is_null_literal(expression: &TypedExpr) -> bool {
+    matches!(
+        expression.kind,
+        ExprKind::Literal(crate::common::LiteralValue::Null)
+    )
+}
+
 impl super::AnalyzerContext<'_> {
+    /// A saved view changes the session only for arguments evaluated during
+    /// analysis. Keep its definition effect tracking on that scalar scope.
+    fn with_relation_argument_context<T>(
+        &self,
+        analyze: impl FnOnce(&super::AnalyzerContext<'_>) -> Result<T, AnalyzeError>,
+    ) -> Result<T, AnalyzeError> {
+        let settings = self.factory.borrow().access.argument_settings().cloned();
+        let Some(settings) = settings else {
+            return analyze(self);
+        };
+        let mut context = scalar_context(
+            self.catalog,
+            self.current_database,
+            self.function_catalog,
+            &settings,
+            self.constant_policy,
+            self.control,
+        );
+        context.effects = self.effects.clone();
+        context.purpose = self.purpose;
+        analyze(&context)
+    }
+
     pub(super) fn bind_sequence_parameters(
         &self,
         arguments: Vec<(usize, &ast::Expr)>,
         span: Span,
     ) -> Result<[i64; 3], AnalyzeError> {
-        // A saved view changes the session only for arguments evaluated during
-        // analysis. Keep its definition effect tracking on that scalar scope.
-        let settings = self.factory.borrow().access.argument_settings().cloned();
-        let scalar = settings.as_ref().map(|settings| {
-            let mut ctx = scalar_context(
-                self.catalog,
-                self.current_database,
-                self.function_catalog,
-                settings,
-                self.constant_policy,
-                self.control,
-            );
-            ctx.effects = self.effects.clone();
-            ctx.purpose = self.purpose;
-            ctx
-        });
-        let context = scalar.as_ref().unwrap_or(self);
-        let typed: Vec<_> = arguments
-            .iter()
-            .map(|(_, syntax)| context.analyze_sequence_argument(syntax))
-            .collect::<Result<_, _>>()?;
-        let mut range = [0, 0, 1];
-        let mut needs_evaluation = false;
-        let mut null_argument = None;
-        for ((slot, syntax), expression) in arguments.iter().zip(&typed) {
-            if matches!(
-                expression.kind,
-                ExprKind::Literal(crate::common::LiteralValue::Null)
-            ) {
-                null_argument.get_or_insert(syntax.span());
-            } else if let Some(value) = super::resolve_expr::signed_int_literal_value(expression) {
-                range[*slot] = value;
-            } else {
-                needs_evaluation = true;
+        let null_argument = |span| {
+            AnalyzeError::invalid_function_argument(
+                "Table function sequence arguments must not be NULL",
+                span,
+            )
+        };
+        self.with_relation_argument_context(|context| {
+            let typed = arguments
+                .iter()
+                .map(|(_, syntax)| context.analyze_relation_argument(syntax, &SEQUENCE_ARGUMENT))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut range = [0, 0, 1];
+            let mut needs_evaluation = false;
+            let mut null = None;
+            for ((slot, syntax), expression) in arguments.iter().zip(&typed) {
+                if is_null_literal(expression) {
+                    null.get_or_insert(syntax.span());
+                } else if let Some(value) =
+                    super::resolve_expr::signed_int_literal_value(expression)
+                {
+                    range[*slot] = value;
+                } else {
+                    needs_evaluation = true;
+                }
             }
-        }
-        // The original literal author already proved the signed value and
-        // required BIGINT conversion. Other scalar computations still send
-        // their exact bound roots to the statement interpreter.
-        if !needs_evaluation {
-            if let Some(span) = null_argument {
-                return Err(AnalyzeError::invalid_function_argument(
-                    "Table function sequence arguments must not be NULL",
-                    span,
-                ));
+            // The original literal author already proved the signed value and
+            // required BIGINT conversion. Other scalar computations still send
+            // their exact bound roots to the statement interpreter.
+            if !needs_evaluation {
+                if let Some(span) = null {
+                    return Err(null_argument(span));
+                }
+                return crate::compiler::relation_arguments::validate_range(range, span);
             }
-            return crate::compiler::table_sequence::validate_range(range, span);
+            let Some(values) = self.request_relation_arguments(
+                context,
+                arguments.clone(),
+                typed,
+                &SEQUENCE_ARGUMENT,
+                span,
+            )?
+            else {
+                // A discovery plan describes the relation's schema only. The
+                // completion driver never sends this range to statistics.
+                return Ok([0, 0, 1]);
+            };
+            for ((slot, syntax), value) in arguments.iter().zip(values) {
+                range[*slot] = value
+                    .try_i64()
+                    .map_err(|error| AnalyzeError::internal(error.to_string()))?
+                    .ok_or_else(|| null_argument(syntax.span()))?;
+            }
+            crate::compiler::relation_arguments::validate_range(range, span)
+        })
+    }
+
+    /// The percentage of a TABLESAMPLE clause, or `None` while the statement
+    /// has not evaluated it yet.
+    pub(super) fn bind_sample_percentage(
+        &self,
+        syntax: &ast::Expr,
+    ) -> Result<Option<f64>, AnalyzeError> {
+        let span = syntax.span();
+        let percentage = self.with_relation_argument_context(|context| {
+            let typed = context.analyze_relation_argument(syntax, &SAMPLE_PERCENTAGE)?;
+            if is_null_literal(&typed) {
+                return Ok(Some(None));
+            }
+            if let Some(value) = super::resolve_expr::signed_int_literal_value(&typed) {
+                return Ok(Some(Some(value as f64)));
+            }
+            let values = self.request_relation_arguments(
+                context,
+                vec![(0, syntax)],
+                vec![typed],
+                &SAMPLE_PERCENTAGE,
+                span,
+            )?;
+            let Some(value) = values.and_then(|values| values.into_iter().next()) else {
+                return Ok(None);
+            };
+            value
+                .try_f64_bits()
+                .map(|bits| Some(bits.map(f64::from_bits)))
+                .map_err(|error| AnalyzeError::internal(error.to_string()))
+        })?;
+        let Some(percentage) = percentage else {
+            return Ok(None);
+        };
+        let percentage = percentage.ok_or_else(|| {
+            AnalyzeError::invalid_argument("Sample percentage cannot be NULL", span)
+        })?;
+        if percentage.is_nan() || percentage < 0.0 {
+            return Err(AnalyzeError::numeric_out_of_range(
+                "Sample percentage must be greater than or equal to 0",
+                span,
+            ));
         }
-        let pass = self.table_sequence.ok_or_else(|| {
+        if percentage > 100.0 {
+            return Err(AnalyzeError::numeric_out_of_range(
+                "Sample percentage must be less than or equal to 100",
+                span,
+            ));
+        }
+        Ok(Some(percentage))
+    }
+
+    fn request_relation_arguments(
+        &self,
+        context: &super::AnalyzerContext<'_>,
+        arguments: Vec<(usize, &ast::Expr)>,
+        typed: Vec<TypedExpr>,
+        rule: &RelationArgumentRule,
+        span: Span,
+    ) -> Result<Option<Vec<novarocks_functions::ConstantValue>>, AnalyzeError> {
+        let pass = self.relation_arguments.ok_or_else(|| {
             AnalyzeError::unsupported_expression(
-                "Table function sequence requires statement constant preparation",
+                "Relation arguments require statement constant preparation",
                 span,
             )
         })?;
@@ -301,7 +422,7 @@ impl super::AnalyzerContext<'_> {
             let expression = typed.next().expect("one typed expression per argument");
             let result = prepare_typed(
                 expression,
-                RequiredConstantTarget::Bigint,
+                rule.target,
                 syntax.span(),
                 RequiredConstantEligibility::TableArgument,
                 self.function_catalog.snapshot(),
@@ -330,45 +451,43 @@ impl super::AnalyzerContext<'_> {
             }
         })
     }
-    fn analyze_sequence_argument(&self, syntax: &ast::Expr) -> Result<TypedExpr, AnalyzeError> {
-        reject_subqueries(
-            syntax,
-            self.control,
-            "Table function arguments cannot contain subqueries",
-        )
-        .map_err(|error| {
+
+    fn analyze_relation_argument(
+        &self,
+        syntax: &ast::Expr,
+        rule: &RelationArgumentRule,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let span = syntax.span();
+        reject_subqueries(syntax, self.control, rule.subquery).map_err(|error| {
             if error.control_error().is_some() {
                 error
             } else {
-                AnalyzeError::expression_not_constant(error.message(), syntax.span())
+                AnalyzeError::expression_not_constant(error.message(), span)
             }
         })?;
         let expression = self
             .analyze_expr(syntax, &self.new_scope())
             .map_err(|error| {
                 if error.kind() == crate::analyze_error::AnalyzeErrorKind::UnknownColumn {
-                    AnalyzeError::expression_not_constant(error.message(), syntax.span())
+                    let message = rule.column.unwrap_or(error.message());
+                    AnalyzeError::expression_not_constant(message, span)
                 } else {
                     error
                 }
             })?;
-        let target = RequiredConstantTarget::Bigint;
-        let result = required_target_value_type(&expression.value_type, target, self.control)?;
+        let result = required_target_value_type(&expression.value_type, rule.target, self.control)?;
         validate_implicit_target(
             &expression.value_type,
             &result,
-            target,
-            syntax.span(),
+            rule.target,
+            span,
             self.control,
         )
         .map_err(|error| {
             if error.control_error().is_some() {
                 error
             } else {
-                AnalyzeError::type_mismatch(
-                    "Table function sequence argument must be BIGINT",
-                    syntax.span(),
-                )
+                AnalyzeError::type_mismatch(rule.type_mismatch, span)
             }
         })?;
         Ok(expression)

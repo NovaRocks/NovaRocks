@@ -251,6 +251,7 @@ fn limit_over(limit: i64, input: OptExpr) -> OptExpr {
         requires_order: false,
         limit: Some(limit),
         offset: None,
+        with_ties: false,
     };
     OptExpr::new(Operator::LogicalLimit(op), vec![input])
 }

@@ -144,6 +144,17 @@ def fixture(kind, exclusive, args):
 
 def main(args):
     kind, *rest = args
+    if kind == 'mysql':
+        alias, platform = rest
+        info = trino_fixture.Docker().inspect('image', alias, absent_ok=True)
+        if not info:
+            raise FileNotFoundError(f'selected MySQL image {alias} is absent locally')
+        actual = f"{info['Os']}/{info['Architecture']}"
+        if actual != platform:
+            raise Mismatch(f'{alias} requires {platform}, found {actual}')
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', info.get('Id', '')):
+            raise Mismatch(f'{alias} inspect did not return an immutable image ID')
+        return info['Id']
     if kind == 'trino':
         info = trino_fixture.Docker().inspect('image', rest[0], absent_ok=True)
         if not info:

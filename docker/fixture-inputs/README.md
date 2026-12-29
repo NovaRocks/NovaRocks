@@ -41,6 +41,20 @@ docker/fixture-inputs/provision.sh --consumer derived:hive-metastore --platform 
 
 镜像使用推荐的可读版本 tag，不做环境 digest 锁定。实际创建输出记录所选目标的 image ID 和配置，供原 owner 操作准确目标；这些事实不是后续消费者的 BOM 准入证明。已有但损坏、不可访问、部分创建或状态不明的输入保留并报错，交人工维护，不自动修复或换版本。
 
+### MySQL 参照环境
+
+[SQL 兼容性用例](../../tests/sql/correctness/mysql/README.md)按 `--mysql-version` 选择 `images.mysql-8` 或 `images.mysql-9`，分别支持 Linux amd64、arm64。按需供给下列独立目标。只跑一条线时只需对应的 MySQL 和自启 Trino 所用镜像。
+
+```bash
+docker/fixture-inputs/provision.sh --consumer image:mysql-8
+docker/fixture-inputs/provision.sh --consumer image:mysql-9
+docker/fixture-inputs/provision.sh --consumer image:trino
+```
+
+runner 预检本机平台、镜像 ID 和 [shop.sql](../../tests/sql/correctness/mysql/shop.sql)，不会拉取缺失镜像或切换版本。服务在独立网络上提供 `mysql:3306`，同时把容器端口映射到 `127.0.0.1` 的动态端口。宿主进程按当批 `mysql_start.host_address` 取址。目录使用固定测试账号，只适用于一次性的隔离环境。原生客户端复用该 MySQL 镜像。数据卷、网络和私有配置随批次回收。
+
+### 其他参照服务
+
 仅蓝绿切换和启动对照需要 `trino-gateway` 这组输入。供给方使用 `--consumer trino-gateway` 一起准备 Gateway 与 PostgreSQL。场景预检按本机平台检查两个本地别名，启动时使用本次解析的镜像 ID 和 `--pull=never`。普通 REST 和 Trino 参照不会选择这两个镜像。
 
 Trino 参照声明在 `images.trino`，同时声明 amd64 与 arm64；`jdbc_artifact` 指向独立下载的 JDBC 驱动。版本只在该条目及其驱动 artifact 中声明，不在消费者中重复固定。需要参照时可手工准备：

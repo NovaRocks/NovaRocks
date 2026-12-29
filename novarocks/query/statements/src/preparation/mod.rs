@@ -56,6 +56,7 @@ pub mod request;
 pub mod required_constant_eval;
 mod runtime_access;
 pub mod scan_source;
+pub mod split_sampling;
 pub mod statement_plan;
 pub mod statistics;
 pub mod submission;

@@ -68,8 +68,10 @@ mod window_inputs;
 pub(crate) use resolve_expr::{
     unsupported_call_facts, unsupported_control_expression_reason, unsupported_predicate_reason,
 };
+mod pivot;
 mod policy;
 mod resolve_from;
+mod sampling;
 pub(crate) mod table_expansion;
 mod value_conversion;
 mod view;
@@ -98,7 +100,7 @@ use crate::analysis::{
 
 use auto_grouping::is_auto_group_by;
 use grouping_sets::{GroupingKey, GroupingSpec};
-use helpers::{expr_display_name, extract_limit, extract_offset};
+use helpers::{expr_display_name, extract_limit, extract_offset, limit_keeps_ties};
 use scope::AnalyzerScope;
 
 #[cfg(test)]
@@ -226,7 +228,7 @@ pub(crate) fn analyze_mv_policies(
     let sequence = function_catalog
         .execution_seal()
         .cloned()
-        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
+        .map(crate::compiler::relation_arguments::RelationArgumentPass::SchemaOnly);
     let (resolved, registry, mut factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
@@ -291,7 +293,7 @@ pub(crate) fn analyze_mv_definition_with_factory(
     let sequence = function_catalog
         .execution_seal()
         .cloned()
-        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
+        .map(crate::compiler::relation_arguments::RelationArgumentPass::SchemaOnly);
     let (query, registry, factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
@@ -414,7 +416,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
     root_session_admitted: bool,
     statement_relation: Option<&crate::compiler::StatementSystemRelationSource>,
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
-    table_sequence: Option<&crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     purpose: QueryAnalysisPurpose,
 ) -> Result<
     (
@@ -439,7 +441,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
         statement_relation,
         prepared_parameters,
         purpose,
-        table_sequence,
+        relation_arguments,
         view::ViewAnalysisStack::default(),
     )
 }
@@ -639,7 +641,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
     statement_relation: Option<&crate::compiler::StatementSystemRelationSource>,
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
     purpose: QueryAnalysisPurpose,
-    table_sequence: Option<&crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     view_stack: view::ViewAnalysisStack,
 ) -> Result<
     (
@@ -704,7 +706,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         materialized_values,
         statement_relation,
         prepared_parameters,
-        table_sequence,
+        relation_arguments,
         control,
         sql_semantics: sql_semantics.clone(),
         factory: factory.clone(),
@@ -714,16 +716,31 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         next_subquery_id: std::cell::Cell::new(0),
         collected_subqueries: std::cell::RefCell::new(Vec::new()),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     };
-    let resolved = ctx.analyze_query(&query)?;
+    let resolved = ctx.analyze_query(&query).map_err(|error| {
+        // A generated column list on the INSERT projection names the source
+        // by position. Keep a user's own relation aliases and their locations.
+        if assignments.is_some_and(|sites| sites.insert_source)
+            && error.kind() == crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases
+            && error.span() == Some(query.span)
+        {
+            return crate::analyze_error::AnalyzeError::type_mismatch(
+                "INSERT source width does not match the target column list",
+                query.span,
+            );
+        }
+        error
+    })?;
     let resolved = match assignments {
         Some(assignments) => {
-            if prepared_parameters
-                .is_some_and(crate::compiler::SqlPreparedParameters::is_description)
+            if assignments.insert_source
+                || prepared_parameters
+                    .is_some_and(crate::compiler::SqlPreparedParameters::is_description)
             {
                 ctx.check_described_write_width(&resolved, assignments, query.span)?;
             }
-            ctx.bind_write_source_query(resolved, assignments, query.span)?
+            ctx.bind_write_source_query(resolved, assignments, &query)?
         }
         None => resolved,
     };
@@ -768,6 +785,8 @@ struct GroupingAnalysis {
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
+    /// Aggregate inputs that hold a subquery are computed below the aggregation.
+    projects_aggregate_inputs: std::cell::Cell<bool>,
     select_items: std::cell::RefCell<Option<order_by::SelectItems>>,
 }
 
@@ -884,7 +903,7 @@ pub(super) struct AnalyzerContext<'a> {
         &'a crate::compiler::StatementSystemRelationSource,
     )>,
     prepared_parameters: Option<&'a crate::compiler::SqlPreparedParameters>,
-    table_sequence: Option<&'a crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&'a crate::compiler::relation_arguments::RelationArgumentPass>,
     pub(super) catalog: &'a dyn PlannerTableProvider,
     pub(super) current_database: &'a str,
     pub(super) function_catalog: &'a dyn crate::compiler::SqlFunctionCatalog,
@@ -905,6 +924,10 @@ pub(super) struct AnalyzerContext<'a> {
     pub(super) collected_subqueries: std::cell::RefCell<Vec<SubqueryInfo>>,
     /// Accumulated CTE registry for the current query analysis.
     pub(super) cte_registry: std::cell::RefCell<crate::analysis::cte::CTERegistry>,
+    /// The columns that every query block of this context can read from outside:
+    /// the left side of the LATERAL that holds it, then that side's own outer
+    /// columns.
+    enclosing: Option<std::rc::Rc<scope::AnalyzerScope>>,
 }
 
 impl<'a> AnalyzerContext<'a> {
@@ -985,6 +1008,7 @@ impl<'a> AnalyzerContext<'a> {
                     windows: std::cell::RefCell::default(),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
+                    projects_aggregate_inputs: std::cell::Cell::new(false),
                     select_items: std::cell::RefCell::new(None),
                 }))
             })
@@ -1210,6 +1234,111 @@ impl<'a> AnalyzerContext<'a> {
         *self.cte_registry.borrow_mut() = child.cte_registry.borrow().clone();
     }
 
+    /// A context for a query block nested in this one. The caller absorbs what
+    /// the block registers, unless it only inspects the result.
+    fn nested_context(
+        &self,
+        enclosing: Option<std::rc::Rc<scope::AnalyzerScope>>,
+    ) -> AnalyzerContext<'a> {
+        AnalyzerContext {
+            grouping_scope: std::cell::RefCell::new(None),
+            purpose: self.purpose,
+            effects: self.effects.clone(),
+            control: self.control,
+            constant_policy: self.constant_policy,
+            materialized_values: self.materialized_values,
+            statement_relation: self.statement_relation,
+            prepared_parameters: self.prepared_parameters,
+            relation_arguments: self.relation_arguments,
+            catalog: self.catalog,
+            current_database: self.current_database,
+            function_catalog: self.function_catalog,
+            sql_semantics: self.sql_semantics.clone(),
+            factory: self.factory.clone(),
+            view_stack: self.view_stack.clone(),
+            ctes: self.ctes.clone(),
+            pending_ctes: self.pending_ctes.clone(),
+            next_subquery_id: std::cell::Cell::new(self.next_subquery_id.get()),
+            collected_subqueries: std::cell::RefCell::new(Vec::new()),
+            cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
+            enclosing,
+        }
+    }
+
+    /// Whether this column belongs to a relation outside the current LATERAL.
+    fn is_enclosing_column(&self, column_id: crate::column_id::ColumnId) -> bool {
+        self.enclosing
+            .as_ref()
+            .is_some_and(|scope| scope.contains_column_id(column_id))
+    }
+
+    /// The enclosing columns that `query` reads itself. Columns read through
+    /// a WITH query are recorded where that query is referenced.
+    fn enclosing_reads(&self, query: &ResolvedQuery) -> Vec<crate::column_id::ColumnId> {
+        use crate::analysis::walk;
+        let Some(enclosing) = &self.enclosing else {
+            return Vec::new();
+        };
+        let mut reads = Vec::new();
+        let walked =
+            walk::try_for_each_query_expression::<std::convert::Infallible>(query, &mut |expr| {
+                Ok(walk::walk_expression(expr, &mut |expr| {
+                    if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                        && enclosing.contains_column_id(*column_id)
+                    {
+                        reads.push(*column_id);
+                    }
+                    walk::Visit::Continue
+                }))
+            });
+        debug_assert!(matches!(walked, Ok(true)));
+        reads
+    }
+
+    /// The names that a relation may read when it follows `siblings` in FROM.
+    fn visible_to_relation(
+        &self,
+        siblings: Option<&scope::AnalyzerScope>,
+    ) -> Option<scope::AnalyzerScope> {
+        match (siblings, self.enclosing.as_deref()) {
+            (None, None) => None,
+            (Some(scope), None) | (None, Some(scope)) => Some(scope.clone()),
+            (Some(siblings), Some(enclosing)) => {
+                let mut scope = siblings.clone();
+                scope.include_outer(enclosing);
+                Some(scope)
+            }
+        }
+    }
+
+    /// Add the enclosing names to a query level. Its own names hide them, and
+    /// star expansion keeps to its own fields.
+    fn with_enclosing(&self, mut scope: scope::AnalyzerScope) -> scope::AnalyzerScope {
+        if let Some(enclosing) = &self.enclosing {
+            scope.bind_enclosing(enclosing);
+        }
+        scope
+    }
+
+    /// A column that a query block exposes under a new identity when the value
+    /// comes from outside the block. A LEFT join can then clear one side only.
+    fn projected_column_id(
+        &self,
+        column_id: crate::column_id::ColumnId,
+        name: &str,
+        value_type: &novarocks_scalar_types::FunctionValueType,
+    ) -> Result<crate::column_id::ColumnId, AnalyzeError> {
+        if !self.is_enclosing_column(column_id) {
+            return Ok(column_id);
+        }
+        let id = self.alloc_column_id(None, name.to_string(), value_type.clone());
+        self.factory
+            .borrow_mut()
+            .transfer_value_provenance(column_id, id)
+            .map_err(AnalyzeError::internal)?;
+        Ok(id)
+    }
+
     /// Create a new empty AnalyzerScope sharing this context's factory.
     #[expect(
         private_interfaces,
@@ -1249,28 +1378,7 @@ impl<'a> AnalyzerContext<'a> {
             pending_ctes.insert(cte.name.value.to_lowercase());
         }
 
-        let mut child_ctx = AnalyzerContext {
-            grouping_scope: std::cell::RefCell::new(None),
-            purpose: self.purpose,
-            effects: self.effects.clone(),
-            control: self.control,
-            constant_policy: self.constant_policy,
-            materialized_values: self.materialized_values,
-            statement_relation: self.statement_relation,
-            prepared_parameters: self.prepared_parameters,
-            table_sequence: self.table_sequence,
-            catalog: self.catalog,
-            current_database: self.current_database,
-            function_catalog: self.function_catalog,
-            sql_semantics: self.sql_semantics.clone(),
-            factory: self.factory.clone(),
-            view_stack: self.view_stack.clone(),
-            ctes: self.ctes.clone(),
-            pending_ctes: pending_ctes.clone(),
-            next_subquery_id: std::cell::Cell::new(self.next_subquery_id.get()),
-            collected_subqueries: std::cell::RefCell::new(Vec::new()),
-            cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
-        };
+        let mut child_ctx = self.nested_context(self.enclosing.clone());
         let mut local_cte_ids = Vec::with_capacity(with_clause.ctes.len());
 
         for (index, cte) in with_clause.ctes.iter().enumerate() {
@@ -1290,6 +1398,8 @@ impl<'a> AnalyzerContext<'a> {
             } else {
                 None
             };
+            let reads_before = child_ctx.cte_registry.borrow().correlated_reads.len();
+            let recursive = definition.is_some();
             let mut resolved_cte = match definition {
                 Some(definition) => child_ctx.analyze_recursive_cte(
                     cte,
@@ -1305,14 +1415,28 @@ impl<'a> AnalyzerContext<'a> {
             )?;
 
             let output_columns = resolved_cte.output_columns.clone();
-            let cte_id = child_ctx.cte_registry.borrow_mut().register(
-                name.clone(),
-                resolved_cte,
-                output_columns,
-            )?;
+            let mut reads = child_ctx.enclosing_reads(&resolved_cte);
+            let mut registry = child_ctx.cte_registry.borrow_mut();
+            reads.extend(registry.correlated_reads.drain(reads_before..));
+            let correlated = !reads.is_empty();
+            if correlated && recursive {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    "Recursive WITH query cannot read columns outside its LATERAL subquery",
+                    cte.span,
+                ));
+            }
+            let cte_id = if correlated {
+                registry.register_correlated(name.clone(), resolved_cte, output_columns, reads)?
+            } else {
+                registry.register(name.clone(), resolved_cte, output_columns)?
+            };
+            drop(registry);
 
             child_ctx.ctes.insert(name, cte_id);
-            local_cte_ids.push(cte_id);
+            // A correlated definition is planned where the query reads it.
+            if !correlated {
+                local_cte_ids.push(cte_id);
+            }
         }
 
         Ok((child_ctx, local_cte_ids))
@@ -1368,6 +1492,7 @@ impl<'a> AnalyzerContext<'a> {
 
             // Extract LIMIT / OFFSET
             let limit = extract_limit(modifiers, ctx.prepared_parameters)?;
+            let with_ties = limit_keeps_ties(modifiers)?;
             let offset = extract_offset(modifiers, ctx.prepared_parameters)?;
 
             // Build output columns from the body
@@ -1377,6 +1502,7 @@ impl<'a> AnalyzerContext<'a> {
                 body,
                 order_by,
                 limit,
+                with_ties,
                 offset,
                 output_columns,
                 local_cte_ids,
@@ -1632,6 +1758,7 @@ impl<'a> AnalyzerContext<'a> {
             }),
             order_by: vec![],
             limit: None,
+            with_ties: false,
             offset: None,
             output_columns: output_cols,
             local_cte_ids: vec![],
@@ -1656,7 +1783,7 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         values: &ast::Values,
     ) -> Result<(ResolvedValues, Vec<OutputColumn>), AnalyzeError> {
-        let scope = self.new_scope();
+        let scope = self.with_enclosing(self.new_scope());
         if values.rows.is_empty() {
             return Err(AnalyzeError::unsupported_expression(
                 "empty VALUES rows are not supported",
@@ -1801,6 +1928,7 @@ impl<'a> AnalyzerContext<'a> {
         } else {
             (None, self.new_scope())
         };
+        let scope = self.with_enclosing(scope);
 
         // Finish FROM recursion before allocating the SELECT analysis frame.
         // Nested derived tables must not retain every outer projection,
@@ -1836,13 +1964,39 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         select: &ast::Select,
         from: Option<Relation>,
-        scope: AnalyzerScope,
+        mut scope: AnalyzerScope,
+        grouping: Option<&GroupingSpec<'_>>,
+    ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
+        let (mut resolved_select, mut output_columns) =
+            self.analyze_select_clauses(select, from, &scope, grouping)?;
+
+        // --- Subquery rewriting ---
+        // If the WHERE or HAVING clause contained subqueries (recorded as
+        // SubqueryPlaceholder nodes), rewrite them into JOINs now.
+        let has_subqueries = !self.collected_subqueries.borrow().is_empty();
+        if has_subqueries {
+            self.retain_select_items(&resolved_select.projection);
+            self.rewrite_subqueries(&mut resolved_select, &mut scope)?;
+            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
+            sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
+        }
+        Ok((resolved_select, output_columns))
+    }
+
+    /// Bind the clauses of a SELECT over its FROM relation. The subqueries that
+    /// they contain stay in `collected_subqueries`.
+    #[inline(never)]
+    fn analyze_select_clauses(
+        &self,
+        select: &ast::Select,
+        from: Option<Relation>,
+        scope: &AnalyzerScope,
         grouping: Option<&GroupingSpec<'_>>,
     ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
         // --- WHERE clause ---
         let filter = match &select.selection {
             Some(expr) => Some(self.require_boolean_predicate(
-                self.analyze_expr(expr, &scope)?,
+                self.analyze_expr(expr, scope)?,
                 "WHERE clause",
                 expr.span(),
             )?),
@@ -1865,11 +2019,11 @@ impl<'a> AnalyzerContext<'a> {
                 .collect(),
         };
         let has_aggregation =
-            self.analyze_select_inputs(select, &scope, select.group_by.is_some())?;
+            self.analyze_select_inputs(select, scope, select.group_by.is_some())?;
         // --- SELECT list (before GROUP BY so ordinals and AUTO can reuse its items) ---
-        let (projection, mut output_columns, output_spans) = self
+        let (projection, output_columns, output_spans) = self
             .analyze_spanned_projection(&select.projection, |items| {
-                self.analyze_projection(items, &scope)
+                self.analyze_projection(items, scope)
             })?;
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
@@ -1889,7 +2043,7 @@ impl<'a> AnalyzerContext<'a> {
         } in group_by_keys
         {
             if column_only {
-                let typed = self.analyze_expr(gb_expr, &scope)?;
+                let typed = self.analyze_expr(gb_expr, scope)?;
                 self.check_grouping_column(gb_expr, &typed)?;
                 group_by.push(typed);
                 continue;
@@ -1955,7 +2109,7 @@ impl<'a> AnalyzerContext<'a> {
                 group_by.push(projection[pos - 1].expr.clone());
                 continue;
             }
-            let typed = self.analyze_expr(gb_expr, &scope)?;
+            let typed = self.analyze_expr(gb_expr, scope)?;
             if contains_subquery_placeholder(&typed) {
                 return Err(AnalyzeError::unsupported_query_shape(
                     "subquery is not supported in GROUP BY",
@@ -1998,7 +2152,7 @@ impl<'a> AnalyzerContext<'a> {
         // --- HAVING ---
         let having = match &select.having {
             Some(expr) => Some(self.require_boolean_predicate(
-                self.analyze_expr(expr, &scope)?,
+                self.analyze_expr(expr, scope)?,
                 "HAVING clause",
                 expr.span(),
             )?),
@@ -2035,7 +2189,7 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        let mut resolved_select = ResolvedSelect {
+        let resolved_select = ResolvedSelect {
             from,
             filter,
             group_by,
@@ -2043,25 +2197,10 @@ impl<'a> AnalyzerContext<'a> {
             projection,
             has_aggregation,
             distinct,
-            repeat: None,
+            repeat: grouping_sets.map(grouping_sets::GroupingSets::into_repeat),
             apply_specs: (Vec::new()).into(),
             predicate_apply_specs: (Vec::new()).into(),
         };
-
-        // --- Subquery rewriting ---
-        // If the WHERE or HAVING clause contained subqueries (recorded as
-        // SubqueryPlaceholder nodes), rewrite them into JOINs now.
-        let has_subqueries = !self.collected_subqueries.borrow().is_empty();
-        if has_subqueries {
-            self.retain_select_items(&resolved_select.projection);
-            let mut mutable_scope = scope;
-            self.rewrite_subqueries(&mut resolved_select, &mut mutable_scope)?;
-            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
-            sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
-        }
-        if let Some(sets) = grouping_sets {
-            resolved_select.repeat = Some(sets.into_repeat());
-        }
 
         Ok((resolved_select, output_columns))
     }
@@ -2074,6 +2213,17 @@ impl<'a> AnalyzerContext<'a> {
         spec: &GroupingSpec<'_>,
     ) -> Result<(QueryBody, Vec<OutputColumn>), AnalyzeError> {
         let (mut sel, mut cols) = self.analyze_select_in_semantic_scope(select, Some(spec))?;
+        self.finish_grouping_sets(&mut sel, &mut cols)?;
+        Ok((QueryBody::Select(sel), cols))
+    }
+
+    /// Add the keys that only Repeat computes, and let the written keys be NULL
+    /// where a set leaves them out.
+    fn finish_grouping_sets(
+        &self,
+        sel: &mut ResolvedSelect,
+        cols: &mut [OutputColumn],
+    ) -> Result<(), AnalyzeError> {
         let mut repeat = sel
             .repeat
             .take()
@@ -2162,7 +2312,7 @@ impl<'a> AnalyzerContext<'a> {
                     nulled_outputs.insert(item.output_column_id);
                 }
             }
-            for column in &mut cols {
+            for column in cols {
                 if nulled_outputs.contains(&column.column_id) {
                     column.value_type = column
                         .value_type
@@ -2173,8 +2323,22 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         sel.repeat = Some(repeat);
+        Ok(())
+    }
 
-        Ok((QueryBody::Select(sel), cols))
+    /// The aggregates of the current SELECT read their inputs from a projection
+    /// that `pivot` places below them, where any scalar subquery form works.
+    fn project_aggregate_inputs(&self) {
+        if let Some(state) = self.grouping_scope.borrow().as_ref() {
+            state.projects_aggregate_inputs.set(true);
+        }
+    }
+
+    fn projects_aggregate_inputs(&self) -> bool {
+        self.grouping_scope
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.projects_aggregate_inputs.get())
     }
 
     fn keeps_described_projection_origin(&self, expression: &ast::Expr) -> bool {
@@ -2208,7 +2372,7 @@ impl<'a> AnalyzerContext<'a> {
                                     && !matches!(expr, ast::Expr::Cast(_))
                                     && !is_grouping_call(expr) =>
                             {
-                                *column_id
+                                self.projected_column_id(*column_id, &name, &typed.value_type)?
                             }
                             _ => self.alloc_column_id(None, name.clone(), typed.value_type.clone()),
                         };
@@ -2251,7 +2415,12 @@ impl<'a> AnalyzerContext<'a> {
                                 && !matches!(expr, ast::Expr::Cast(_))
                                 && !is_grouping_call(expr) =>
                             {
-                                (column.clone(), *column_id)
+                                let id = self.projected_column_id(
+                                    *column_id,
+                                    column,
+                                    &typed.value_type,
+                                )?;
+                                (column.clone(), id)
                             }
                             _ => {
                                 let n = self.grouping_display_name(expr)?;
@@ -2333,6 +2502,17 @@ impl<'a> AnalyzerContext<'a> {
                         .unwrap_or(&qualifier_str)
                         .to_string();
                     let mut found = false;
+                    let scope =
+                        match self.enclosing.as_deref() {
+                            Some(enclosing)
+                                if [&qualifier_str, &fallback_qualifier].into_iter().all(
+                                    |name| scope.iter_qualified_columns(name).next().is_none(),
+                                ) =>
+                            {
+                                enclosing
+                            }
+                            _ => scope,
+                        };
                     for (qualifier, col_name, col_id, value_type, field_name) in
                         scope.iter_qualified_columns(&qualifier_str).chain(
                             if fallback_qualifier != qualifier_str {
@@ -2358,10 +2538,11 @@ impl<'a> AnalyzerContext<'a> {
                             },
                             value_type: value_type.clone(),
                         };
+                        let output_id = self.projected_column_id(*col_id, col_name, value_type)?;
                         output_columns.push(OutputColumn {
                             aliased: false,
                             field_name: field_name.clone(),
-                            column_id: *col_id,
+                            column_id: output_id,
                             name: col_name.clone(),
                             value_type: value_type.clone(),
 
@@ -2370,7 +2551,7 @@ impl<'a> AnalyzerContext<'a> {
                         projection.push(ProjectItem {
                             expr: typed,
                             output_name: col_name.clone(),
-                            output_column_id: *col_id,
+                            output_column_id: output_id,
                         });
                     }
                     if !found {
@@ -2556,6 +2737,7 @@ impl<'a> AnalyzerContext<'a> {
                 }
                 Ok(())
             }
+            Relation::Sampled(sampled) => self.collect_relation_scope(&sampled.input, scope),
             Relation::Join(join_rel) => {
                 let mut left = self.new_scope();
                 self.collect_relation_scope(&join_rel.left, &mut left)?;
@@ -2817,6 +2999,7 @@ fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQ
         }),
         order_by: vec![],
         limit: None,
+        with_ties: false,
         offset: None,
         output_columns,
         local_cte_ids: vec![],

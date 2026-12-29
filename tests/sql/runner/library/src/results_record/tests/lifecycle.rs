@@ -78,6 +78,7 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         },
     ));
     let ctx = SuiteRunContext {
+        mysql: None,
         engine: crate::execution_plan::Engine::NovaRocks,
         ad_hoc: false,
         case_input: None,
@@ -112,7 +113,7 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         failure_artifacts: artifacts,
         publication_catalog_control: None,
         private_mv_rest: None,
-        fixture_storage: crate::config::FixtureStorageKind::Minio,
+        fixture_storage: Some(crate::config::FixtureStorageKind::Minio),
         publication_service_control: None,
         results: Some(recorder),
     };

@@ -3713,6 +3713,7 @@ fn relation_contains_grouping_marker_literal(rel: &Relation) -> bool {
                 || relation_contains_grouping_marker_literal(&join.left)
                 || relation_contains_grouping_marker_literal(&join.right)
         }
+        Relation::Sampled(sampled) => relation_contains_grouping_marker_literal(&sampled.input),
         Relation::Unnest(unnest) => unnest.args.iter().any(contains_grouping_marker_literal),
         Relation::SystemTable { .. }
         | Relation::Scan(_)
@@ -3904,7 +3905,7 @@ fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         catalog: &TestCatalog,
         current_database: "default",
         function_catalog: sql_catalog![Identity],
@@ -3917,6 +3918,7 @@ fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
         next_subquery_id: Default::default(),
         collected_subqueries: Default::default(),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     };
     ctx.with_grouping_scope(Some(outer_select), false, |ctx| {
         let enclosing = ctx.grouping_scope.borrow().clone().unwrap();

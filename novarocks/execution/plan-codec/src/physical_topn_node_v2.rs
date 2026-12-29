@@ -99,7 +99,7 @@ type Collections<'a> = (
 );
 fn physical_collections(reduction: &p::TopNReduction) -> Collections<'_> {
     match reduction {
-        p::TopNReduction::Rows => (&[], &[]),
+        p::TopNReduction::Rows | p::TopNReduction::RowsWithTies => (&[], &[]),
         p::TopNReduction::GroupedStates {
             group_by, calls, ..
         } => (group_by, calls),
@@ -147,7 +147,9 @@ fn raw_reduction(body: &wire::TopNNode) -> Result<&wire::top_n_reduction::Kind, 
 type WireCollections<'a> = (&'a [wire::ExpressionOutput], &'a [wire::AggregateCall]);
 fn wire_collections(reduction: &wire::top_n_reduction::Kind) -> Result<WireCollections<'_>, Error> {
     match reduction {
-        wire::top_n_reduction::Kind::Rows(_) => Ok((&[], &[])),
+        wire::top_n_reduction::Kind::Rows(_) | wire::top_n_reduction::Kind::RowsWithTies(_) => {
+            Ok((&[], &[]))
+        }
         wire::top_n_reduction::Kind::GroupedStates(g) => {
             decode_comparator(g.comparator)?;
             Ok((&g.group_by, &g.calls))
@@ -404,7 +406,7 @@ fn decode_root_model(
         calls.len(),
     )?;
     let collection_backing = match reduction {
-        wire::top_n_reduction::Kind::Rows(_) => 0,
+        wire::top_n_reduction::Kind::Rows(_) | wire::top_n_reduction::Kind::RowsWithTies(_) => 0,
         wire::top_n_reduction::Kind::GroupedStates(g) => add(
             bytes::<wire::ExpressionOutput>(g.group_by.capacity())?,
             bytes::<wire::AggregateCall>(g.calls.capacity())?,
@@ -605,6 +607,7 @@ fn emit_encode(
     let (keys, limit, offset, phase, reduction) = physical(input)?;
     let reduction = match reduction {
         p::TopNReduction::Rows => wire::top_n_reduction::Kind::Rows(Empty {}),
+        p::TopNReduction::RowsWithTies => wire::top_n_reduction::Kind::RowsWithTies(Empty {}),
         p::TopNReduction::GroupedStates {
             group_by,
             calls,
@@ -651,6 +654,7 @@ fn emit_decode(
     let order_by = decode_sorts(&b.order_by, w)?;
     let reduction = match raw_reduction(b)? {
         wire::top_n_reduction::Kind::Rows(_) => p::TopNReduction::Rows,
+        wire::top_n_reduction::Kind::RowsWithTies(_) => p::TopNReduction::RowsWithTies,
         wire::top_n_reduction::Kind::GroupedStates(g) => {
             let (group_by, calls) = decode_collections(&g.group_by, &g.calls, a, w)?;
             p::TopNReduction::GroupedStates {

@@ -138,6 +138,40 @@ ldap.bind-password=${ENV:LDAP_BIND_PASSWORD}
 
 显式配置的信任库只采用其中的 PEM CA。需要客户端证书时，`ldap.ssl.keystore.path` 指向含证书链及未加密私钥的 PEM。JKS 和 PKCS#12 须先转换，删除库密码键。只有 `ldap.allow-insecure=true` 才允许 `ldap://`，该链路会传送明文密码。
 
+### OAuth2 作业与预置访问令牌
+
+在启用 HTTPS 的 coordinator 的 `config.properties` 加入以下配置。Worker 不接受这组属性。使用可信反向代理时还要限制谁能直连 FE，并让 FE 识别公开的 HTTPS 来源。
+
+```properties
+http-server.authentication.type=OAUTH2
+http-server.authentication.allow-insecure-over-http=false
+http-server.authentication.oauth2.issuer=https://id.example.com
+http-server.authentication.oauth2.client-id=analytics
+http-server.authentication.oauth2.client-secret=${ENV:SQL_OAUTH_CLIENT_SECRET}
+http-server.authentication.oauth2.scopes=openid,email
+http-server.authentication.oauth2.principal-field=email
+http-server.authentication.oauth2.user-mapping.pattern=^([^@]+)@example[.]com$
+```
+
+`analytics` 是 FE 的客户端标识。给[作业 CLI](../clients/cli.md#用作业身份查询) 或 [JDBC](../clients/jdbc.md#配置作业身份) 单独的服务账号，例如 `nightly`。作业只向 IdP 交付自己的秘密。若 IdP 在声明中返回 `email=etl@example.com`，上述规则映射为 `etl`。用 `SELECT current_user` 检查结果，再验证该用户的实际数据权限。SQL 登录不授予 Iceberg 目录权限。还可使用下述浏览器登录。当前只向驱动交付访问令牌，到期后需重新登录。
+
+以下短名均带 `http-server.authentication.oauth2.` 前缀。
+
+- 默认启用 `oidc.discovery`。启动时核对发行者，发现超时 `oidc.discovery.timeout` 默认 `30s`。显式的 `auth-url`、`token-url`、`jwks-url` 分别优先于发现值。关闭发现时三个地址必填，此时可以指定可选的 `end-session-url`。仅 SQL 登录不使用退出地址。开启发现时请移除这个静态键。
+- 有效的 `userinfo-url` 优先于本地验签。发现模式下显式地址覆盖发现值，`oidc.use-userinfo-endpoint=false` 会忽略两者。静态模式只看显式地址。若 IdP 拒绝作业调用 UserInfo，认证失败。需要验证 JWT 时配置整个入口使用本地校验，并确认交互用户也能提供相同的主体字段。
+- 本地校验按显式 `access-token-issuer`、元数据中的 `access_token_issuer`、`issuer` 选择发行者。默认允许未提供受众或空列表，有值时必须包含客户端标识或 `additional-audiences` 中的一项。旧名 `audience` 与现名不能并设。缺省允许无类型或 JWT，显式 `jwt-type` 只接受该类型。时钟偏差 `max-clock-skew` 默认 `1m`，最小 `0s`。
+- 默认 `scopes=openid`、`principal-field=sub`。映射文件和正则只能选择一个。401 时先查[挑战顺序](../clients/http.md#按顺序读取登录挑战)、主体字段和映射。请求用户不同还要核对代理权限。要求所有请求都验证凭据时，移除 INSECURE 并关闭明文自报。
+
+### 浏览器登录与回调登记
+
+[CLI](../clients/cli.md#通过浏览器登录) 和 [JDBC](../clients/jdbc.md#在-jdbc-中启用浏览器登录) 复用上述 FE 客户端。在提供方启用授权码流程和 Client Secret Basic，精确登记浏览器可达的 HTTPS 回调。直连示例为 `https://sql.example.com/oauth2/callback`。若边缘声明前缀 `/lake`，登记 `https://sql.example.com/lake/oauth2/callback`。边缘接收根路径 `/v1/statement` 与带前缀的握手请求，转发时去掉前缀并设置可信的协议、主机、端口和 `X-Forwarded-Prefix`。只让受信代理设置这些头。公开地址和连接安全判定冲突时，握手返回 400。让登录与轮询回到原 FE，重启后重新登录。
+
+`scopes` 含 `openid` 时 FE 验证 ID token。发现开关独立生效。NovaRocks 将临时 `__Secure-Trino-Nonce` Cookie 的路径设为公开回调路径，Trino 484 使用固定的根路径回调。同一路径一次仅有一个 nonce，同一浏览器同时发起两次登录可能需要重试。登录页独立于 Web UI，成功后回到原客户端核对查询。代理和应用日志应省略握手地址、回调参数、Cookie 和令牌。
+
+`challenge-timeout` 默认 `15m`，最小 `1ms`。驱动默认只等两分钟。可设置 `domain-hint` 提示提供方选择账号。`state-key` 缺省时 FE 随机生成密钥。详见[配置说明](../configuration/http-keys.md#http-serverauthenticationoauth2state-key)。
+
+**Browser login** · Register the exact HTTPS callback above with the provider, including any public prefix. Configure the trusted proxy to strip that prefix once and forward the external scheme, host, port and prefix. Route both clients to the original FE. The `openid` scope enables ID token checks independently of discovery. NovaRocks scopes the temporary nonce cookie to the public callback path. Trino 484 uses the fixed callback path. Complete one login at a time in each browser. The FE challenge defaults to 15 minutes and the client waits two minutes by default. Check the query in the client even when the page reports success.
+
 ### Bearer JWT 与撤钥
 
 在已启用 HTTPS 的角色配置以下属性。只选 JWT 时移除密码插件、INSECURE 和固定管理身份，关闭明文自报。用 Bearer 分别检查 SQL、按 ID 读取详情和各角色受保护的管理读，仍须给映射后的用户授予对应权限。JDBC 将令牌作为 `accessToken` 连接属性传入，避免放入 URL、命令行和日志。
@@ -196,7 +230,7 @@ ACCEPT 也可写作 `true`。限制所有直连来源，清除外来的 `Forward
 
 | 范围 | 部署时的判断 |
 |---|---|
-| 客户端与认证 | 两端均区分有效 HTTP 与 HTTPS，支持上述自报、PASSWORD、JWT 路径和有序认证。NovaRocks 只采用已注册的插件和配置键，Java 密钥库需先转 PEM |
+| 客户端与认证 | 两端均区分有效 HTTP 与 HTTPS，支持上述自报、PASSWORD、JWT 路径和有序认证。FE 也支持 OAuth2 作业、预置访问令牌和浏览器登录。NovaRocks 只采用已注册的插件和配置键，Java 密钥库需先转 PEM |
 | 对象和查询 | 两端均区分认证、查询执行与对象权限。NovaRocks 在首次有效 GET 检查执行权。基表策略不保护独立的文件清单或原始变更，详见[权限边界](access.md#不同对象和操作的边界) |
 | 物化视图 | 刷新从执行用户开始。上游过期处理、默认宽限、存储和转让有[具体差别](access.md#与-trino-484-的差别)。私有状态、发布记录和透明改写须在 NovaRocks 单独检查 |
 | 节点和运维 | 公开信息与 worker 下线沿用 Trino 接口。NovaRocks 的 Data、Control、成员核验、`novarocks.properties`、管理清单及最终清理标记独立配置和检查 |

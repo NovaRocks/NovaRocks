@@ -26,7 +26,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     extract::Request,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::MethodRouter,
@@ -145,9 +145,7 @@ impl HttpAccess {
                         let Some(origin) = request.extensions().get::<PublicOrigin>() else {
                             return StatusCode::BAD_REQUEST.into_response();
                         };
-                        let result = auth
-                            .authenticate(request.headers(), origin.secure, purpose)
-                            .await;
+                        let result = auth.authenticate(request.headers(), origin, purpose).await;
                         request.headers_mut().remove(header::AUTHORIZATION);
                         match result {
                             Ok(identity) => {
@@ -166,6 +164,9 @@ impl HttpAccess {
                             ) => return StatusCode::FORBIDDEN.into_response(),
                             Err(AuthenticationError::Unauthorized(challenges)) => {
                                 return unauthorized(challenges);
+                            }
+                            Err(AuthenticationError::InvalidOrigin) => {
+                                return StatusCode::BAD_REQUEST.into_response();
                             }
                             Err(AuthenticationError::Unavailable) => {
                                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -286,19 +287,11 @@ fn is_forwarding_header(name: &header::HeaderName) -> bool {
 }
 
 fn unauthorized(challenges: Challenges) -> Response {
-    const BASIC: &str = "Basic realm=\"Trino\"";
-    const BEARER: &str = "Bearer realm=\"Trino\", token_type=\"JWT\"";
-    let values: &[&str] = match challenges {
-        Challenges::Basic => &[BASIC],
-        Challenges::Bearer => &[BEARER],
-        Challenges::BasicThenBearer => &[BASIC, BEARER],
-        Challenges::BearerThenBasic => &[BEARER, BASIC],
-    };
     let mut response = (StatusCode::UNAUTHORIZED, "Authentication required").into_response();
-    for value in values {
+    for value in challenges.0.iter() {
         response
             .headers_mut()
-            .append(header::WWW_AUTHENTICATE, HeaderValue::from_static(value));
+            .append(header::WWW_AUTHENTICATE, value.clone());
     }
     response
 }

@@ -2188,6 +2188,7 @@ mod session_tests {
         .unwrap();
         let config = peer.config();
         let mut ctx = crate::SuiteRunContext {
+            mysql: None,
             engine: crate::execution_plan::Engine::NovaRocks,
             ad_hoc: false,
             case_input: None,
@@ -2228,7 +2229,7 @@ mod session_tests {
             )),
             publication_catalog_control: None,
             private_mv_rest: None,
-            fixture_storage: crate::config::FixtureStorageKind::Minio,
+            fixture_storage: Some(crate::config::FixtureStorageKind::Minio),
             publication_service_control: None,
             results: None,
         };
@@ -2255,7 +2256,7 @@ mod session_tests {
             .as_ref()
             .map(|ctx| crate::replay::Peer { ctx, case: &case });
         let abort = AtomicBool::new(false);
-        let outcome = crate::run_case_observed(&ctx, &case, reference, &abort, &mut evidence);
+        let outcome = crate::run_case_observed(&ctx, &case, reference, &abort, &mut evidence, None);
         (outcome, evidence, golden)
     }
 

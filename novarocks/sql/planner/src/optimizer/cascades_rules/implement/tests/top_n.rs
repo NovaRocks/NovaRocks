@@ -40,6 +40,7 @@ fn top_n_to_physical_produces_physical_top_n() {
             offset: Some(10),
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![dummy_child],
     };

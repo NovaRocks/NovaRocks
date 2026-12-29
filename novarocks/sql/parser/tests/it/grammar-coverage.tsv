@@ -342,26 +342,26 @@ alternative	joinType	4		0	SELECT * FROM x FULL JOIN x ON ?	supported	accept	revi
 alternative	joinCriteria	1		0	SELECT * FROM x JOIN x ON ?	supported	accept	reviewed-grammar-path	none
 optional	joinCriteria	2		1	SELECT * FROM x JOIN x USING ( x , x )	supported	accept	reviewed-grammar-path	none
 alternative	joinCriteria	2		0	SELECT * FROM x JOIN x USING ( x )	supported	accept	reviewed-grammar-path	none
-optional	sampledRelation	1		1	SELECT * FROM x TABLESAMPLE SYSTEM ( ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	sampledRelation	1		1	SELECT * FROM x TABLESAMPLE SYSTEM ( ? )	supported	accept	reviewed-grammar-path	none
 alternative	sampledRelation	1		0	SELECT * FROM x	supported	accept	reviewed-grammar-path	none
-optional	pivot	1		1	SELECT * FROM x PIVOT ( ? , ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivot	1		2	SELECT * FROM x PIVOT ( ? FOR x IN ( ? , ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivot	1		3	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) GROUP BY ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivot	1		4	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) AS x	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivot	1		5	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) x ( x )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivot	1		6	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) x	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivot	1		7	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	pivot	1		1	SELECT * FROM x PIVOT ( ? , ? FOR x IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+optional	pivot	1		2	SELECT * FROM x PIVOT ( ? FOR x IN ( ? , ? ) )	supported	accept	reviewed-grammar-path	none
+optional	pivot	1		3	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) GROUP BY ? )	supported	accept	reviewed-grammar-path	none
+optional	pivot	1		4	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) AS x	supported	accept	reviewed-grammar-path	none
+optional	pivot	1		5	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) x ( x )	supported	accept	reviewed-grammar-path	none
+optional	pivot	1		6	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) x	supported	accept	reviewed-grammar-path	none
+optional	pivot	1		7	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	supported	accept	reviewed-grammar-path	none
 alternative	pivot	1		0	SELECT * FROM x	supported	accept	reviewed-grammar-path	none
-alternative	pivotAggregation	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivotColumns	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivotColumns	2		1	SELECT * FROM x PIVOT ( ? FOR ( x , x ) IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivotColumns	2		0	SELECT * FROM x PIVOT ( ? FOR ( x ) IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivotValueGroup	1		1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) AS x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	pivotValueGroup	1		2	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivotValueGroup	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivotValueGroup	2		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	sampleType	1		0	SELECT * FROM x TABLESAMPLE BERNOULLI ( ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	sampleType	2		0	SELECT * FROM x TABLESAMPLE SYSTEM ( ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	pivotAggregation	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivotColumns	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+optional	pivotColumns	2		1	SELECT * FROM x PIVOT ( ? FOR ( x , x ) IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivotColumns	2		0	SELECT * FROM x PIVOT ( ? FOR ( x ) IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+optional	pivotValueGroup	1		1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) AS x ) )	supported	accept	reviewed-grammar-path	none
+optional	pivotValueGroup	1		2	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivotValueGroup	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivotValueGroup	2		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+alternative	sampleType	1		0	SELECT * FROM x TABLESAMPLE BERNOULLI ( ? )	supported	accept	reviewed-grammar-path	none
+alternative	sampleType	2		0	SELECT * FROM x TABLESAMPLE SYSTEM ( ? )	supported	accept	reviewed-grammar-path	none
 alternative	trimsSpecification	1		0	VALUES TRIM ( LEADING FROM ? )	supported	accept	reviewed-grammar-path	none
 alternative	trimsSpecification	2		0	VALUES TRIM ( TRAILING FROM ? )	supported	accept	reviewed-grammar-path	none
 alternative	trimsSpecification	3		0	VALUES TRIM ( BOTH FROM ? )	supported	accept	reviewed-grammar-path	none
@@ -2060,15 +2060,15 @@ alternative	relation	1		g1.b1	SELECT * FROM x CROSS JOIN x	supported	accept	revi
 alternative	relation	1		g1.b2	SELECT * FROM x JOIN x ON ?	supported	accept	reviewed-grammar-path	none
 alternative	relation	1		g1.b3	SELECT * FROM x NATURAL JOIN x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	joinCriteria	2		g1.b1	SELECT * FROM x JOIN x USING ( x , x )	supported	accept	reviewed-grammar-path	none
-alternative	sampledRelation	1		g1.b1	SELECT * FROM x TABLESAMPLE SYSTEM ( ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivot	1		g1.b1.g1.b1	SELECT * FROM x PIVOT ( ? , ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivot	1		g1.b1.g2.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? , ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivot	1		g1.b1.g3.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) GROUP BY ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivot	1		g1.b1.g4.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) x	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivot	1		g1.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivotColumns	2		g1.b1	SELECT * FROM x PIVOT ( ? FOR ( x , x ) IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivotValueGroup	1		g1.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	pivotValueGroup	1		g2.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	sampledRelation	1		g1.b1	SELECT * FROM x TABLESAMPLE SYSTEM ( ? )	supported	accept	reviewed-grammar-path	none
+alternative	pivot	1		g1.b1.g1.b1	SELECT * FROM x PIVOT ( ? , ? FOR x IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivot	1		g1.b1.g2.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? , ? ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivot	1		g1.b1.g3.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) GROUP BY ? )	supported	accept	reviewed-grammar-path	none
+alternative	pivot	1		g1.b1.g4.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) ) x	supported	accept	reviewed-grammar-path	none
+alternative	pivot	1		g1.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivotColumns	2		g1.b1	SELECT * FROM x PIVOT ( ? FOR ( x , x ) IN ( ? ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivotValueGroup	1		g1.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	supported	accept	reviewed-grammar-path	none
+alternative	pivotValueGroup	1		g2.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g2.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -2296,7 +2296,7 @@ alternative	explainOption	1		g1.b2	EXPLAIN (FORMAT GRAPHVIZ) SELECT 1 AS answer	
 alternative	explainOption	1		g1.b3	EXPLAIN (FORMAT JSON) SELECT 1 AS answer	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	explainOption	2		g1.b1	EXPLAIN (TYPE LOGICAL) SELECT 1 AS answer	supported	accept	reviewed-grammar-path	none
 alternative	explainOption	2		g1.b2	EXPLAIN (TYPE DISTRIBUTED) SELECT 1 AS answer	supported	accept	reviewed-grammar-path	none
-alternative	explainOption	2		g1.b3	EXPLAIN (TYPE VALIDATE) SELECT 1 AS answer	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	explainOption	2		g1.b3	EXPLAIN (TYPE VALIDATE) SELECT 1 AS answer	supported	accept	reviewed-grammar-path	none
 alternative	explainOption	2		g1.b4	EXPLAIN (TYPE IO) SELECT 1 AS answer	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	transactionMode	2		g1.b1	START TRANSACTION READ ONLY	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	transactionMode	2		g1.b2	START TRANSACTION READ WRITE	parsed-not-supported	accept	reviewed-grammar-path	none

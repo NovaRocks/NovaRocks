@@ -70,3 +70,42 @@ DEALLOCATE PREPARE no_parameters;
 -- query 16
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
 EXECUTE IMMEDIATE 'WITH SESSION task_concurrency = ? SELECT 42 AS value' USING 'not-an-integer';
+
+-- query 17
+EXPLAIN (TYPE VALIDATE) SELECT 1 / 0;
+
+-- query 18
+EXPLAIN (FORMAT GRAPHVIZ, TYPE VALIDATE, TYPE IO) SELECT 1;
+
+-- query 19
+-- @skip_result_check=true
+PREPARE validate_rows FROM SELECT x FROM (VALUES 1, 2, 3) AS t(x) ORDER BY x LIMIT ?;
+
+-- query 20
+EXPLAIN (TYPE VALIDATE) EXECUTE validate_rows USING 1 + 1;
+
+-- query 21
+-- @expect_trino_error=INVALID_PARAMETER_USAGE,USER_ERROR
+EXPLAIN (TYPE VALIDATE) EXECUTE validate_rows;
+
+-- query 22
+EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'SELECT x FROM (VALUES 1, 2, 3) AS t(x) OFFSET ? ROWS FETCH FIRST ? ROWS ONLY' USING 1, 1 + 1;
+
+-- query 23
+-- @skip_result_check=true
+DEALLOCATE PREPARE validate_rows;
+
+-- query 24
+-- @expect_trino_error=NOT_FOUND,USER_ERROR
+EXPLAIN (TYPE VALIDATE) EXECUTE validate_rows USING 1;
+
+-- query 25
+EXECUTE IMMEDIATE 'EXPLAIN (TYPE VALIDATE) SELECT 1';
+
+-- query 26
+-- @expect_trino_error=INVALID_PARAMETER_USAGE,USER_ERROR
+EXECUTE IMMEDIATE 'EXPLAIN (TYPE VALIDATE) SELECT ?' USING 1;
+
+-- query 27
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+EXPLAIN (TYPE VALIDATE) SELECT unknown_column;

@@ -34,11 +34,23 @@ pub struct ExplainPreparationPorts<'a> {
 }
 
 pub enum PreparedAsyncExplain {
+    Valid,
     Lines(Vec<String>),
     Profile(Box<PreparedAsyncProfile>),
 }
 
 pub use crate::planning_cpu::PreparedAsyncProfile;
+
+enum ExplainTarget {
+    Validate,
+    Plan(ExplainLevel),
+}
+
+struct BoundExplain {
+    authorized: crate::preparation::AuthorizedCompletion,
+    bindings: Arc<dyn OriginalCatalog>,
+}
+
 impl CoordinatorQueryCompiler {
     pub async fn prepare_explain_async(
         &self,
@@ -52,10 +64,7 @@ impl CoordinatorQueryCompiler {
         Result<PreparedAsyncExplain, CoordinatorQueryCompilerError>,
         StatementBackendHealthFailure,
     > {
-        let planning_cpu = ports.cpu;
         let execution = context.execution();
-        let current_catalog = context.session().current_catalog();
-        let current_database = context.session().current_database();
         let connector_planning_context = if let Some(original) = ports.original_context.take() {
             original
         } else {
@@ -68,201 +77,286 @@ impl CoordinatorQueryCompiler {
                 Err(error) => return Ok(Err(error)),
             }
         };
-        let connector_context = connector_planning_context.request();
-        let analyze = explain.is_analyze();
-        let (level, logical_only) = explain.display(detail);
-        let query = *explain.query;
-        if analyze {
-            return self
-                .complete_async_profile(
-                    &query,
-                    level,
-                    context,
-                    Some(query_options_for_explain_analyze(query_options)),
-                    &connector_planning_context,
-                    scope,
-                    ports,
-                )
-                .await;
-        }
-        if logical_only {
-            let control =
-                observe_plan_timing(sql_compile_control_from_execution(execution), ports.timing);
-            let bindings = match self.open_bindings() {
-                Ok(bindings) => bindings,
-                Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
-            };
-            bindings.install_qualification_source(planning_cpu);
-            let mut logical = match planning_cpu
-                .logical_catalog_for_input(
-                    execution.sql_statement_input(Box::new(query), true),
-                    SqlSessionContext {
-                        sql_semantics: execution.sql_semantics().clone(),
-                        current_catalog: current_catalog.map(str::to_owned),
-                        current_database: current_database.to_owned(),
-                        optimizer_settings: execution.optimizer_settings().clone(),
-                    },
-                    control.clone(),
-                )
-                .await?
-            {
-                Ok(logical) => logical,
-                Err(error) => return Ok(Err(CoordinatorQueryCompilerError::from_compile(error))),
-            };
-            let catalog: Result<_, CoordinatorQueryCompilerError> = async {
-                let scope = crate::read_catalog::ReadScope::governed_read_io(
-                    execution.view_owners(),
-                    bindings,
-                    connector_context.clone(),
-                    current_catalog,
-                    scope,
-                    execution.result_capacity().cloned().ok_or_else(|| {
-                        CoordinatorQueryCompilerError::Engine(
-                            "logical EXPLAIN requires the admitted result capacity".to_owned(),
-                        )
-                    })?,
-                )
-                .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
-                let catalog = scope
-                    .with_statement_time(execution.sql_semantics().statement_time())
-                    .with_query_local_overlays(ports.query_local_overlays)
-                    .with_snapshot_planning(
-                        sql_compile_control_from_execution(execution),
-                        execution.cancellation().clone(),
-                        Arc::clone(planning_cpu),
+        let target = match explain.mode {
+            ExplainInputMode::Analyze { verbose } => {
+                return self
+                    .complete_async_profile(
+                        &explain.query,
+                        ExplainLevel::Analyze { verbose },
+                        context,
+                        Some(query_options_for_explain_analyze(query_options)),
+                        &connector_planning_context,
+                        scope,
+                        ports,
                     )
-                    .logical();
-                Ok(catalog)
+                    .await;
             }
-            .await;
-            let catalog = match catalog {
-                Ok(catalog) => catalog,
-                Err(error) => return Ok(Err(error)),
-            };
-            while !logical.needs().is_empty() {
-                let facts = match catalog.resolve_relations(logical.needs()).await {
-                    Ok(facts) => facts,
-                    Err(error) => {
-                        return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
-                    }
-                };
-                logical = match planning_cpu
-                    .logical_continue(logical, facts.into_boxed_slice())
-                    .await?
-                {
-                    Ok(logical) => logical,
-                    Err(error) => {
-                        return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
-                    }
-                };
-            }
-            let functions: Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog> =
-                self.functions.clone();
-            if logical.has_table_changes() {
-                use crate::planning_cpu::{
-                    TableChangesPreparationInput, TableChangesPreparationTarget as Target,
-                };
-                let (target, needs) = match planning_cpu
-                    .prepare_table_changes(TableChangesPreparationInput {
-                        target: Target::Explain(logical),
-                        functions: Arc::clone(&functions),
-                        sealed_functions: self.sealed_functions(),
-                        policy: self.constant_policy(),
-                    })
-                    .await?
-                {
-                    Ok(result) => result,
-                    Err(error) => {
-                        return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
-                    }
-                };
-                let Target::Explain(prepared) = target else {
-                    unreachable!("table_changes returned the same EXPLAIN state");
-                };
-                logical = prepared;
-                let session =
-                    match crate::preparation::request::connector_session(connector_context) {
-                        Ok(session) => session,
-                        Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
-                    };
-                let facts = match catalog.resolve_table_changes(session, &needs).await {
-                    Ok(facts) => facts,
-                    Err(error) => {
-                        return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
-                    }
-                };
-                if let Err(error) = logical.continue_table_changes(&needs, facts.into_boxed_slice())
-                {
-                    return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+            ExplainInputMode::Validate => ExplainTarget::Validate,
+            ExplainInputMode::SessionDetail => {
+                let (level, logical_only) = explain_detail_mode(detail);
+                if logical_only {
+                    return self
+                        .complete_logical_explain(
+                            explain.query,
+                            level,
+                            context,
+                            &connector_planning_context,
+                            scope,
+                            ports,
+                        )
+                        .await;
                 }
+                ExplainTarget::Plan(level)
             }
-            let Some(table_argument_capacity) = execution.result_capacity().cloned() else {
-                return Ok(Err(CoordinatorQueryCompilerError::Engine(
-                    "logical EXPLAIN requires the admitted result capacity".into(),
-                )));
-            };
-            let result = planning_cpu
-                .logical_finish(LogicalFinishInput {
-                    logical,
-                    table_argument_capacity,
-                    required_constants: Arc::new(crate::preparation::required_constant_eval::RequiredConstantInterpreter::new(
-                        self.sealed_functions(),
-                        self.constant_policy(),
-                    )),
-                    functions,
-                    sealed_functions: self.sealed_functions(),
-                    policy: self.constant_policy(),
-                    environment: SqlPlanningEnvironment::Distributed,
-                })
+        };
+        let connector_source = ports.connector;
+        let planning_cpu = ports.cpu;
+        let BoundExplain {
+            authorized,
+            bindings,
+        } = match self
+            .bind_explain(
+                explain.query,
+                &target,
+                context,
+                query_options.as_ref(),
+                &connector_planning_context,
+                scope,
+                ports,
+            )
+            .await?
+        {
+            Ok(bound) => bound,
+            Err(error) => return Ok(Err(error)),
+        };
+        // Design: ADR-0446 (docs/adr/ADR-0446-validate-statements-at-the-authorized-analysis-boundary.md)
+        if matches!(target, ExplainTarget::Validate) {
+            connector_source
+                .finish_analysis(authorized, bindings.as_ref())
                 .await?;
-            let mut bound = match result {
-                Ok(value) => value,
-                Err(error) => return Ok(Err(CoordinatorQueryCompilerError::from_compile(error))),
-            };
-            if let Err(error) = catalog
-                .check_relation_access(&bound.take_relation_access())
-                .await
-            {
-                return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
-            }
-            return plan_within_limit(execution.cancellation(), &control, async {
-                Ok(planning_cpu
-                    .logical_render(bound, level)
-                    .await?
-                    .map(PreparedAsyncExplain::Lines)
-                    .map_err(CoordinatorQueryCompilerError::from_compile))
-            })
-            .await;
+            return Ok(Ok(PreparedAsyncExplain::Valid));
         }
-        self.complete_async_explain(
-            &query,
-            current_catalog,
-            current_database,
-            query_options,
-            connector_planning_context,
-            execution,
-            scope,
-            level,
-            ports,
-        )
+        let control = authorized.control().clone();
+        let workers = match crate::preparation::planning::current_worker_count(execution) {
+            Ok(workers) => workers,
+            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Application(error))),
+        };
+        plan_within_limit(execution.cancellation(), &control, async {
+            connector_source
+                .plan_in(
+                    authorized,
+                    workers,
+                    scope,
+                    planning_cpu.as_ref(),
+                    bindings.as_ref(),
+                )
+                .await?;
+            if let Some(error) = connector_source.completed_error() {
+                return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+            }
+            if let Err(error) = connector_source.handoff_completed_in(
+                planning_cpu,
+                &mut Some(CompletedReadCpuInput::ExplainRender {
+                    explicit_concurrency: query_options
+                        .as_ref()
+                        .is_some_and(|o| o.task_concurrency.is_some()),
+                    budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
+                    control: control.clone(),
+                }),
+            ) {
+                return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
+            }
+            Ok(planning_cpu
+                .explain_render()
+                .await?
+                .map(PreparedAsyncExplain::Lines)
+                .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
+        })
         .await
     }
 
-    async fn complete_async_explain(
+    async fn complete_logical_explain(
         &self,
-        query: &Query,
-        current_catalog: Option<&str>,
-        current_database: &str,
-        query_options: Option<QueryOptions>,
-        connector_planning_context: novarocks_connector_api::connector::ConnectorPlanningContext,
-        execution: &QueryExecutionContext,
-        scope: &crate::cancellation::deadlines::StatementContext,
+        query: Box<Query>,
         level: ExplainLevel,
+        context: &RequestContext,
+        connector_planning_context: &ConnectorPlanningContext,
+        scope: &crate::cancellation::deadlines::StatementContext,
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, CoordinatorQueryCompilerError>,
         StatementBackendHealthFailure,
     > {
+        let planning_cpu = ports.cpu;
+        let execution = context.execution();
+        let current_catalog = context.session().current_catalog();
+        let current_database = context.session().current_database();
+        let connector_context = connector_planning_context.request();
+        let control =
+            observe_plan_timing(sql_compile_control_from_execution(execution), ports.timing);
+        let bindings = match self.open_bindings() {
+            Ok(bindings) => bindings,
+            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
+        };
+        bindings.install_qualification_source(planning_cpu);
+        let mut logical = match planning_cpu
+            .logical_catalog_for_input(
+                execution.sql_statement_input(query, true),
+                SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: current_catalog.map(str::to_owned),
+                    current_database: current_database.to_owned(),
+                    optimizer_settings: execution.optimizer_settings().clone(),
+                },
+                control.clone(),
+            )
+            .await?
+        {
+            Ok(logical) => logical,
+            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::from_compile(error))),
+        };
+        let catalog: Result<_, CoordinatorQueryCompilerError> = async {
+            let scope = crate::read_catalog::ReadScope::governed_read_io(
+                execution.view_owners(),
+                bindings,
+                connector_context.clone(),
+                current_catalog,
+                scope,
+                execution.result_capacity().cloned().ok_or_else(|| {
+                    CoordinatorQueryCompilerError::Engine(
+                        "logical EXPLAIN requires the admitted result capacity".to_owned(),
+                    )
+                })?,
+            )
+            .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
+            let catalog = scope
+                .with_statement_time(execution.sql_semantics().statement_time())
+                .with_query_local_overlays(ports.query_local_overlays)
+                .with_snapshot_planning(
+                    sql_compile_control_from_execution(execution),
+                    execution.cancellation().clone(),
+                    Arc::clone(planning_cpu),
+                )
+                .logical();
+            Ok(catalog)
+        }
+        .await;
+        let catalog = match catalog {
+            Ok(catalog) => catalog,
+            Err(error) => return Ok(Err(error)),
+        };
+        while !logical.needs().is_empty() {
+            let facts = match catalog.resolve_relations(logical.needs()).await {
+                Ok(facts) => facts,
+                Err(error) => {
+                    return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+                }
+            };
+            logical = match planning_cpu
+                .logical_continue(logical, facts.into_boxed_slice())
+                .await?
+            {
+                Ok(logical) => logical,
+                Err(error) => {
+                    return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+                }
+            };
+        }
+        let functions: Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog> =
+            self.functions.clone();
+        if logical.has_table_changes() {
+            use crate::planning_cpu::{
+                TableChangesPreparationInput, TableChangesPreparationTarget as Target,
+            };
+            let (target, needs) = match planning_cpu
+                .prepare_table_changes(TableChangesPreparationInput {
+                    target: Target::Explain(logical),
+                    functions: Arc::clone(&functions),
+                    sealed_functions: self.sealed_functions(),
+                    policy: self.constant_policy(),
+                })
+                .await?
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+                }
+            };
+            let Target::Explain(prepared) = target else {
+                unreachable!("table_changes returned the same EXPLAIN state");
+            };
+            logical = prepared;
+            let session = match crate::preparation::request::connector_session(connector_context) {
+                Ok(session) => session,
+                Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
+            };
+            let facts = match catalog.resolve_table_changes(session, &needs).await {
+                Ok(facts) => facts,
+                Err(error) => {
+                    return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+                }
+            };
+            if let Err(error) = logical.continue_table_changes(&needs, facts.into_boxed_slice()) {
+                return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+            }
+        }
+        let Some(table_argument_capacity) = execution.result_capacity().cloned() else {
+            return Ok(Err(CoordinatorQueryCompilerError::Engine(
+                "logical EXPLAIN requires the admitted result capacity".into(),
+            )));
+        };
+        let result = planning_cpu
+            .logical_finish(LogicalFinishInput {
+                logical,
+                table_argument_capacity,
+                required_constants: Arc::new(
+                    crate::preparation::required_constant_eval::RequiredConstantInterpreter::new(
+                        self.sealed_functions(),
+                        self.constant_policy(),
+                    ),
+                ),
+                functions,
+                sealed_functions: self.sealed_functions(),
+                policy: self.constant_policy(),
+                environment: SqlPlanningEnvironment::Distributed,
+            })
+            .await?;
+        let mut bound = match result {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::from_compile(error))),
+        };
+        if let Err(error) = catalog
+            .check_relation_access(&bound.take_relation_access())
+            .await
+        {
+            return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+        }
+        plan_within_limit(execution.cancellation(), &control, async {
+            Ok(planning_cpu
+                .logical_render(bound, level)
+                .await?
+                .map(PreparedAsyncExplain::Lines)
+                .map_err(CoordinatorQueryCompilerError::from_compile))
+        })
+        .await
+    }
+
+    /// Both VALIDATE and distributed EXPLAIN stop at the same access decision.
+    /// Only the latter consumes the authorization to enter logical planning.
+    async fn bind_explain(
+        &self,
+        query: Box<Query>,
+        target: &ExplainTarget,
+        context: &RequestContext,
+        query_options: Option<&QueryOptions>,
+        connector_planning_context: &ConnectorPlanningContext,
+        scope: &crate::cancellation::deadlines::StatementContext,
+        ports: ExplainPreparationPorts<'_>,
+    ) -> Result<Result<BoundExplain, CoordinatorQueryCompilerError>, StatementBackendHealthFailure>
+    {
+        let execution = context.execution();
+        let current_catalog = context.session().current_catalog();
+        let current_database = context.session().current_database();
         let ExplainPreparationPorts {
             connector: connector_source,
             cpu: planning_cpu,
@@ -308,10 +402,13 @@ impl CoordinatorQueryCompiler {
             .map_err(CoordinatorQueryCompilerError::Engine)?;
             Ok(novarocks_sql::compiler::SqlFinalPlanCompileRequest::new(
                 crate::preparation::physical_encoding::mint_plan_version(),
-                execution.sql_statement_input(Box::new(query.clone()), true),
-                SqlCompileIntent::Explain {
-                    level,
-                    analyze: false,
+                execution.sql_statement_input(query, true),
+                match target {
+                    ExplainTarget::Validate => SqlCompileIntent::Query,
+                    ExplainTarget::Plan(level) => SqlCompileIntent::Explain {
+                        level: *level,
+                        analyze: false,
+                    },
                 },
                 SqlSessionContext {
                     sql_semantics: execution.sql_semantics().clone(),
@@ -324,7 +421,7 @@ impl CoordinatorQueryCompiler {
                 self.sealed_functions(),
                 self.constant_policy(),
                 observe_plan_timing(sql_compile_control_from_execution(execution), timing),
-                Self::pipeline_dop_domain(query_options.as_ref())?,
+                Self::pipeline_dop_domain(query_options)?,
                 novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
             ))
         })();
@@ -332,7 +429,6 @@ impl CoordinatorQueryCompiler {
             Ok(request) => request,
             Err(error) => return Ok(Err(error)),
         };
-        let control = request.control().clone();
         bindings.install_qualification_source(planning_cpu);
         let Some(authorized) = connector_source
             .bind_in(request, scope, planning_cpu.as_ref(), bindings.as_ref())
@@ -340,42 +436,10 @@ impl CoordinatorQueryCompiler {
         else {
             return Ok(Err(bind_error(connector_source)));
         };
-        let workers = match crate::preparation::planning::current_worker_count(execution) {
-            Ok(workers) => workers,
-            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Application(error))),
-        };
-        plan_within_limit(execution.cancellation(), &control, async {
-            connector_source
-                .plan_in(
-                    authorized,
-                    workers,
-                    scope,
-                    planning_cpu.as_ref(),
-                    bindings.as_ref(),
-                )
-                .await?;
-            if let Some(error) = connector_source.completed_error() {
-                return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
-            }
-            if let Err(error) = connector_source.handoff_completed_in(
-                planning_cpu,
-                &mut Some(CompletedReadCpuInput::ExplainRender {
-                    explicit_concurrency: query_options
-                        .as_ref()
-                        .is_some_and(|o| o.task_concurrency.is_some()),
-                    budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
-                    control: control.clone(),
-                }),
-            ) {
-                return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
-            }
-            Ok(planning_cpu
-                .explain_render()
-                .await?
-                .map(PreparedAsyncExplain::Lines)
-                .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
-        })
-        .await
+        Ok(Ok(BoundExplain {
+            authorized,
+            bindings,
+        }))
     }
 
     async fn complete_async_profile(
@@ -534,3 +598,6 @@ impl CoordinatorQueryCompiler {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -227,7 +227,8 @@ fn to_optimizer_expr_unchecked(
                 &aggregates,
                 &node.output_columns,
             )
-            .with_empty_groups(node.empty_groups.clone());
+            .with_empty_groups(node.empty_groups.clone())
+            .with_determined_keys(node.determined_keys.clone());
             for (scalar_id, output) in group_by.iter().zip(output_layout.group_key_columns.iter()) {
                 work.step()?;
                 scalars.remember_column_display_from_scalar(output.column_id, *scalar_id);
@@ -291,6 +292,7 @@ fn to_optimizer_expr_unchecked(
             let op = Operator::LogicalLimit(LimitOp {
                 requires_order: node.requires_order,
                 limit: node.limit,
+                with_ties: node.with_ties,
                 offset: node.offset,
             });
             OptExpr::new(op, vec![child])
@@ -658,6 +660,7 @@ pub(crate) fn to_logical_plan(
                 output_columns: op.output_columns,
                 already_pushed: false,
                 empty_groups: op.output_layout.empty_groups,
+                determined_keys: op.output_layout.determined_keys,
             })
         }
         Operator::LogicalJoin(op) => LogicalPlanKind::Join(LogicalJoinNode {
@@ -694,6 +697,7 @@ pub(crate) fn to_logical_plan(
         Operator::LogicalLimit(op) => LogicalPlanKind::Limit(PlanLimitNode {
             requires_order: op.requires_order,
             limit: op.limit,
+            with_ties: op.with_ties,
             offset: op.offset,
         }),
         Operator::LogicalUnion(op) => LogicalPlanKind::Union(LogicalUnionNode {

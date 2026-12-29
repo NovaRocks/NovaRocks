@@ -42,6 +42,7 @@ novarocks-constant-types.workspace = true
 novarocks-config-value.workspace = true
 arrow.workspace = true
 prometheus.workspace = true
+rand.workspace = true
 async-trait.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-result-types.workspace = true

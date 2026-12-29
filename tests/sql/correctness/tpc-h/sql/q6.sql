@@ -15,12 +15,11 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
-select
-    sum(l_extendedprice * l_discount) as revenue
-from
-    lineitem
-where
-        l_shipdate >= date '1995-01-01'
-  and l_shipdate < date '1996-01-01'
-  and l_discount between 0.02 and 0.04
-  and l_quantity < 24 ;
+SELECT sum(l_extendedprice * l_discount) AS revenue
+FROM
+  lineitem
+WHERE
+  l_shipdate >= DATE '1994-01-01'
+  AND l_shipdate < DATE '1994-01-01' + INTERVAL '1' YEAR
+AND l_discount BETWEEN decimal '0.06' - decimal '0.01' AND decimal '0.06' + decimal '0.01'
+AND l_quantity < 24;

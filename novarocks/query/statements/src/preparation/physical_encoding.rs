@@ -1013,6 +1013,7 @@ pub fn completed_plan_scan_facts(
                 assignments: encoding.assignments.clone(),
                 dynamic_filters,
                 constraint: encoding.offered_constraint.clone(),
+                split_samples: encoding.split_samples.clone(),
             });
         }
     }

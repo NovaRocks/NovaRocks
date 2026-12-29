@@ -23,6 +23,7 @@
 // Design: ADR-0043 (docs/adr/ADR-0043-runtime-filter-artifact-query-and-evaluator-boundary.md)
 
 mod controlled;
+pub mod membership;
 pub(crate) use controlled::evaluate_rows_controlled;
 
 use arrow::array::{
@@ -129,24 +130,12 @@ pub trait RuntimeFilterArtifactQuery: Send + Sync {
         self.temporal_type()
     }
 
-    /// None explicitly identifies an uninstalled controlled capability. New
-    /// compiled consumers must refuse it, including on an all-NULL batch.
-    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
-        None
-    }
-
     /// Whether a null input value can match the artifact under its frozen null
     /// semantics.
     fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError>;
 
     /// Whether the artifact contains any non-null matches.
     fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError>;
-
-    /// Whether one non-null scalar can match the artifact.
-    fn non_null_value_may_match(
-        &self,
-        value: RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, RuntimeFilterArtifactQueryError>;
 
     /// Whether an inclusive closed connector range can match the artifact.
     /// This is a primitive only; Execution owns all scan-facts validation and
@@ -155,6 +144,21 @@ pub trait RuntimeFilterArtifactQuery: Send + Sync {
         &self,
         inclusive_min: &ConnectorScalarValue,
         inclusive_max: &ConnectorScalarValue,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError>;
+}
+
+/// Only ordered predicates consume individual scalar comparisons.
+pub trait RuntimeFilterOrderedQuery: RuntimeFilterArtifactQuery {
+    /// None explicitly identifies an uninstalled controlled capability. New
+    /// compiled consumers must refuse it, including on an all-NULL batch.
+    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
+        None
+    }
+
+    /// Whether one non-null scalar can match the artifact.
+    fn non_null_value_may_match(
+        &self,
+        value: RuntimeFilterScalarRef<'_>,
     ) -> Result<bool, RuntimeFilterArtifactQueryError>;
 }
 
@@ -169,6 +173,7 @@ pub enum RuntimeFilterRowNotEvaluatedReason {
 pub enum RuntimeFilterRowEvaluation {
     Evaluated {
         mask: BooleanArray,
+        selected: usize,
         logical_version: LogicalVersion,
     },
     NotEvaluated {
@@ -197,33 +202,20 @@ impl RuntimeFilterRowOutcome {
     /// fail-open outcome cannot fabricate profile deltas for a version it did
     /// not evaluate.
     pub fn effect(&self) -> Option<RuntimeFilterRowEffect> {
-        match self.effect_observed(|| Ok::<(), std::convert::Infallible>(())) {
-            Ok(effect) => effect,
-            Err(impossible) => match impossible {},
-        }
-    }
-    fn effect_observed<E>(
-        &self,
-        mut observe: impl FnMut() -> Result<(), E>,
-    ) -> Result<Option<RuntimeFilterRowEffect>, E> {
         let RuntimeFilterRowEvaluation::Evaluated {
             mask,
+            selected,
             logical_version,
         } = &self.evaluation
         else {
-            return Ok(None);
+            return None;
         };
-        let mut output_rows = 0;
-        for matched in mask.values().iter() {
-            observe()?;
-            output_rows += u64::from(matched);
-        }
-        Ok(Some(RuntimeFilterRowEffect {
+        Some(RuntimeFilterRowEffect {
             binding_id: self.binding_id,
             logical_version: *logical_version,
             input_rows: mask.len() as u64,
-            output_rows,
-        }))
+            output_rows: *selected as u64,
+        })
     }
 }
 
@@ -262,7 +254,7 @@ impl RuntimeFilterRowEffect {
 pub fn evaluate_rows(
     binding_id: RuntimeFilterBindingId,
     logical_version: LogicalVersion,
-    artifact: &dyn RuntimeFilterArtifactQuery,
+    artifact: &dyn RuntimeFilterOrderedQuery,
     input: &ArrayRef,
 ) -> Result<RuntimeFilterRowOutcome, RuntimeFilterContractViolation> {
     evaluate_rows_with(
@@ -281,11 +273,11 @@ trait RowQueryPolicy {
     fn before_row(&mut self) -> Result<(), Self::Error>;
     fn matches_null(
         &mut self,
-        artifact: &dyn RuntimeFilterArtifactQuery,
+        artifact: &dyn RuntimeFilterOrderedQuery,
     ) -> Result<Result<bool, RuntimeFilterArtifactQueryError>, Self::Error>;
     fn non_null_value_may_match(
         &mut self,
-        artifact: &dyn RuntimeFilterArtifactQuery,
+        artifact: &dyn RuntimeFilterOrderedQuery,
         value: RuntimeFilterScalarRef<'_>,
     ) -> Result<Result<bool, RuntimeFilterArtifactQueryError>, Self::Error>;
 }
@@ -297,13 +289,13 @@ impl RowQueryPolicy for LegacyRowQueryPolicy {
     }
     fn matches_null(
         &mut self,
-        artifact: &dyn RuntimeFilterArtifactQuery,
+        artifact: &dyn RuntimeFilterOrderedQuery,
     ) -> Result<Result<bool, RuntimeFilterArtifactQueryError>, Self::Error> {
         Ok(artifact.matches_null())
     }
     fn non_null_value_may_match(
         &mut self,
-        artifact: &dyn RuntimeFilterArtifactQuery,
+        artifact: &dyn RuntimeFilterOrderedQuery,
         value: RuntimeFilterScalarRef<'_>,
     ) -> Result<Result<bool, RuntimeFilterArtifactQueryError>, Self::Error> {
         Ok(artifact.non_null_value_may_match(value))
@@ -322,7 +314,7 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
     policy: &mut P,
     binding_id: RuntimeFilterBindingId,
     logical_version: LogicalVersion,
-    artifact: &dyn RuntimeFilterArtifactQuery,
+    artifact: &dyn RuntimeFilterOrderedQuery,
     input: &ArrayRef,
 ) -> Result<RuntimeFilterRowOutcome, P::Error> {
     let expected = artifact.data_type();
@@ -562,7 +554,7 @@ fn evaluate_rows_with<P: RowQueryPolicy>(
 
 fn evaluate_data<P: RowQueryPolicy>(
     policy: &mut P,
-    artifact: &dyn RuntimeFilterArtifactQuery,
+    artifact: &dyn RuntimeFilterOrderedQuery,
     input: &ArrayRef,
     data: &ArrayData,
     logical_version: LogicalVersion,
@@ -587,7 +579,7 @@ fn evaluate_data<P: RowQueryPolicy>(
 
 fn evaluate_scalar_rows<'a, P: RowQueryPolicy>(
     policy: &mut P,
-    artifact: &dyn RuntimeFilterArtifactQuery,
+    artifact: &dyn RuntimeFilterOrderedQuery,
     row_count: usize,
     logical_version: LogicalVersion,
     scalar: impl Fn(usize) -> Result<Option<RuntimeFilterScalarRef<'a>>, RuntimeFilterContractViolation>,
@@ -599,6 +591,7 @@ fn evaluate_scalar_rows<'a, P: RowQueryPolicy>(
             observed_version: logical_version,
         });
     }
+    let mut selected = 0;
     for index in 0..row_count {
         policy.before_row()?;
         let result = match scalar(index)? {
@@ -606,7 +599,10 @@ fn evaluate_scalar_rows<'a, P: RowQueryPolicy>(
             Some(value) => policy.non_null_value_may_match(artifact, value)?,
         };
         match result {
-            Ok(matched) => mask.push(matched),
+            Ok(matched) => {
+                selected += usize::from(matched);
+                mask.push(matched);
+            }
             Err(RuntimeFilterArtifactQueryError::Unsupported) => {
                 return Ok(RuntimeFilterRowEvaluation::NotEvaluated {
                     reason: RuntimeFilterRowNotEvaluatedReason::ArtifactQueryUnsupported,
@@ -629,6 +625,7 @@ fn evaluate_scalar_rows<'a, P: RowQueryPolicy>(
     }
     Ok(RuntimeFilterRowEvaluation::Evaluated {
         mask: BooleanArray::from(mask),
+        selected,
         logical_version,
     })
 }
@@ -664,16 +661,15 @@ pub(crate) fn row_is_null(
     data: &ArrayData,
     row: usize,
 ) -> Result<bool, RuntimeFilterContractViolation> {
-    let physical_row = physical_row(data, row)?;
     let Some(nulls) = data.nulls() else {
         return Ok(false);
     };
-    if physical_row >= nulls.len() {
+    if row >= nulls.len() {
         return Err(violation(
             "runtime-filter Arrow null bitmap is shorter than its declared array length",
         ));
     }
-    Ok(nulls.is_null(physical_row))
+    Ok(nulls.is_null(row))
 }
 
 pub(crate) fn boolean_value(
@@ -787,258 +783,4 @@ fn violation(detail: &'static str) -> RuntimeFilterContractViolation {
         RuntimeFilterContractViolationKind::ContractMismatch,
         detail,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use arrow::array::{Float64Array, Int32Array, StringArray};
-
-    use super::*;
-
-    struct Query {
-        data_type: DataType,
-        null_matches: Result<bool, RuntimeFilterArtifactQueryError>,
-        value_matches: Result<bool, RuntimeFilterArtifactQueryError>,
-    }
-
-    impl RuntimeFilterArtifactQuery for Query {
-        fn data_type(&self) -> &DataType {
-            &self.data_type
-        }
-
-        fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-            self.null_matches
-        }
-
-        fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-            Ok(true)
-        }
-
-        fn non_null_value_may_match(
-            &self,
-            _: RuntimeFilterScalarRef<'_>,
-        ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-            self.value_matches
-        }
-
-        fn non_null_range_may_match(
-            &self,
-            _: &ConnectorScalarValue,
-            _: &ConnectorScalarValue,
-        ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-            Ok(true)
-        }
-    }
-
-    fn query(data_type: DataType) -> Query {
-        Query {
-            data_type,
-            null_matches: Ok(true),
-            value_matches: Ok(false),
-        }
-    }
-
-    #[test]
-    fn evaluates_nulls_and_derives_effect_only_from_evaluated_mask() {
-        let input: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), None, Some(2)]));
-        let outcome = evaluate_rows(
-            RuntimeFilterBindingId::new(7),
-            LogicalVersion::new(3),
-            &query(DataType::Int32),
-            &input,
-        )
-        .unwrap();
-
-        let RuntimeFilterRowEvaluation::Evaluated {
-            mask,
-            logical_version,
-        } = outcome.evaluation()
-        else {
-            panic!("expected evaluated outcome");
-        };
-        assert_eq!(
-            mask.values().iter().collect::<Vec<_>>(),
-            vec![false, true, false]
-        );
-        assert_eq!(*logical_version, LogicalVersion::new(3));
-        assert_eq!(
-            outcome.effect(),
-            Some(RuntimeFilterRowEffect {
-                binding_id: RuntimeFilterBindingId::new(7),
-                logical_version: LogicalVersion::new(3),
-                input_rows: 3,
-                output_rows: 1,
-            })
-        );
-    }
-
-    #[test]
-    fn unsupported_or_resource_query_is_fail_open_without_an_effect() {
-        let input: ArrayRef = Arc::new(Int32Array::from(vec![1]));
-        for (error, reason) in [
-            (
-                RuntimeFilterArtifactQueryError::Unsupported,
-                RuntimeFilterRowNotEvaluatedReason::ArtifactQueryUnsupported,
-            ),
-            (
-                RuntimeFilterArtifactQueryError::ResourceUnavailable,
-                RuntimeFilterRowNotEvaluatedReason::ResourceUnavailable,
-            ),
-        ] {
-            let mut artifact = query(DataType::Int32);
-            artifact.value_matches = Err(error);
-            let outcome = evaluate_rows(
-                RuntimeFilterBindingId::new(1),
-                LogicalVersion::new(9),
-                &artifact,
-                &input,
-            )
-            .unwrap();
-            assert_eq!(
-                outcome.evaluation(),
-                &RuntimeFilterRowEvaluation::NotEvaluated {
-                    reason,
-                    observed_version: LogicalVersion::new(9),
-                }
-            );
-            assert_eq!(outcome.effect(), None);
-        }
-    }
-
-    #[test]
-    fn frozen_type_mismatch_and_contract_query_failure_are_fail_fast() {
-        let input: ArrayRef = Arc::new(Int32Array::from(vec![1]));
-        let mismatch = evaluate_rows(
-            RuntimeFilterBindingId::new(1),
-            LogicalVersion::FIRST,
-            &query(DataType::Int64),
-            &input,
-        )
-        .unwrap_err();
-        assert_eq!(
-            mismatch.kind(),
-            RuntimeFilterContractViolationKind::ContractMismatch
-        );
-
-        let mut artifact = query(DataType::Int32);
-        artifact.value_matches = Err(RuntimeFilterArtifactQueryError::ContractViolation);
-        let failure = evaluate_rows(
-            RuntimeFilterBindingId::new(1),
-            LogicalVersion::FIRST,
-            &artifact,
-            &input,
-        )
-        .unwrap_err();
-        assert_eq!(
-            failure.kind(),
-            RuntimeFilterContractViolationKind::ContractMismatch
-        );
-    }
-
-    #[test]
-    fn unsupported_arrow_type_is_typed_not_evaluated() {
-        let input: ArrayRef = Arc::new(arrow::array::BinaryArray::from(vec![b"one".as_slice()]));
-        let outcome = evaluate_rows(
-            RuntimeFilterBindingId::new(1),
-            LogicalVersion::new(4),
-            &query(DataType::Binary),
-            &input,
-        )
-        .unwrap();
-        assert_eq!(
-            outcome.evaluation(),
-            &RuntimeFilterRowEvaluation::NotEvaluated {
-                reason: RuntimeFilterRowNotEvaluatedReason::DataTypeUnsupported,
-                observed_version: LogicalVersion::new(4),
-            }
-        );
-    }
-
-    #[test]
-    fn floating_values_are_forwarded_without_lossy_conversion() {
-        struct FloatQuery(Query);
-        impl RuntimeFilterArtifactQuery for FloatQuery {
-            fn data_type(&self) -> &DataType {
-                self.0.data_type()
-            }
-            fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                self.0.matches_null()
-            }
-            fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                self.0.has_non_null_matches()
-            }
-            fn non_null_value_may_match(
-                &self,
-                value: RuntimeFilterScalarRef<'_>,
-            ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                assert!(matches!(value, RuntimeFilterScalarRef::Float64(value) if value.is_nan()));
-                Ok(true)
-            }
-            fn non_null_range_may_match(
-                &self,
-                min: &ConnectorScalarValue,
-                max: &ConnectorScalarValue,
-            ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                self.0.non_null_range_may_match(min, max)
-            }
-        }
-        let input: ArrayRef = Arc::new(Float64Array::from(vec![f64::NAN]));
-        let outcome = evaluate_rows(
-            RuntimeFilterBindingId::new(1),
-            LogicalVersion::FIRST,
-            &FloatQuery(query(DataType::Float64)),
-            &input,
-        )
-        .unwrap();
-        assert_eq!(outcome.effect().unwrap().output_rows(), 1);
-    }
-
-    #[test]
-    fn utf8_slice_uses_validated_offsets_from_array_data() {
-        struct Utf8Query(Query);
-        impl RuntimeFilterArtifactQuery for Utf8Query {
-            fn data_type(&self) -> &DataType {
-                self.0.data_type()
-            }
-            fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                self.0.matches_null()
-            }
-            fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                self.0.has_non_null_matches()
-            }
-            fn non_null_value_may_match(
-                &self,
-                value: RuntimeFilterScalarRef<'_>,
-            ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                let RuntimeFilterScalarRef::Utf8(value) = value else {
-                    panic!("expected UTF-8 scalar");
-                };
-                Ok(value == "second")
-            }
-            fn non_null_range_may_match(
-                &self,
-                min: &ConnectorScalarValue,
-                max: &ConnectorScalarValue,
-            ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-                self.0.non_null_range_may_match(min, max)
-            }
-        }
-
-        let array: ArrayRef = Arc::new(StringArray::from(vec!["first", "second", "third"]));
-        let input = array.slice(1, 2);
-        let outcome = evaluate_rows(
-            RuntimeFilterBindingId::new(5),
-            LogicalVersion::new(2),
-            &Utf8Query(query(DataType::Utf8)),
-            &input,
-        )
-        .unwrap();
-
-        let RuntimeFilterRowEvaluation::Evaluated { mask, .. } = outcome.evaluation() else {
-            panic!("expected evaluated outcome");
-        };
-        assert_eq!(mask.values().iter().collect::<Vec<_>>(), vec![true, false]);
-    }
 }

@@ -138,7 +138,8 @@ fn rewrite_topn_preagg(
     memo: &mut Memo,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
-    if topn.phase != TopNPhase::Final || topn.is_split {
+    // The pruned unit is a group key, which has no peers to keep.
+    if topn.phase != TopNPhase::Final || topn.is_split || topn.with_ties {
         return Ok(Vec::new());
     }
     let Some(limit) = topn.limit else {
@@ -182,6 +183,7 @@ fn rewrite_topn_preagg(
     let partial_op = Operator::LogicalTopN(TopNOp {
         items: partial_items,
         limit: topn.limit,
+        with_ties: false,
         offset: Some(0),
         phase: TopNPhase::Partial,
         // This partial TopN is introduced as one half of this pre-aggregate

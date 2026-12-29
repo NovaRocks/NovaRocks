@@ -31,13 +31,12 @@ use novarocks_connector_api::connector::{
 
 use novarocks_query::preparation::{
     CatalogFactPort, ConnectorReadFactPort, MaterializedViewFactPort, QueryCompletionFactSource,
-    StatisticsFactPort, TableSequenceArgumentFactPort,
+    RelationArgumentFactPort, StatisticsFactPort,
 };
 
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationNeed, MaterializedViewFact, MaterializedViewNeed,
-    SqlCompileError, StatisticsFact, StatisticsNeed, TableSequenceArgumentFact,
-    TableSequenceArgumentNeed,
+    RelationArgumentFact, RelationArgumentNeed, SqlCompileError, StatisticsFact, StatisticsNeed,
 };
 
 use crate::query_catalog::QueryCatalogService;
@@ -444,18 +443,18 @@ pub fn install_coordinator_fact_source<V: CatalogViews>(
         })
 }
 
-struct CoordinatorTableSequenceFacts<V: CatalogViews> {
+struct CoordinatorRelationArgumentFacts<V: CatalogViews> {
     interpreter:
         Arc<novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter>,
     pub scope: StatementFactScope<V>,
 }
 
 #[async_trait]
-impl<V: CatalogViews> TableSequenceArgumentFactPort for CoordinatorTableSequenceFacts<V> {
-    async fn resolve_table_sequence(
+impl<V: CatalogViews> RelationArgumentFactPort for CoordinatorRelationArgumentFacts<V> {
+    async fn resolve_relation_arguments(
         &self,
-        needs: &[TableSequenceArgumentNeed],
-    ) -> Result<Vec<TableSequenceArgumentFact>, novarocks_sql::compiler::SqlCompileError> {
+        needs: &[RelationArgumentNeed],
+    ) -> Result<Vec<RelationArgumentFact>, novarocks_sql::compiler::SqlCompileError> {
         let planning = self
             .scope
             .planning
@@ -463,11 +462,11 @@ impl<V: CatalogViews> TableSequenceArgumentFactPort for CoordinatorTableSequence
             .and_then(|inputs| inputs.cpu.as_ref())
             .ok_or_else(|| {
                 SqlCompileError::InvalidRequest(
-                    "Table sequence arguments require the original planning CPU".into(),
+                    "Relation arguments require the original planning CPU".into(),
                 )
             })?;
         planning
-            .table_sequence_arguments(
+            .relation_arguments(
                 Arc::clone(&self.interpreter),
                 self.scope.access.capacity().try_clone().map_err(
                     novarocks_query::preparation::required_constant_eval::work_error_to_compile,
@@ -493,7 +492,7 @@ pub fn statement_fact_source<A, V: CatalogViews>(
     connector_reads: Arc<dyn ConnectorReadFactPort<Access = A>>,
     system_tables: Arc<dyn novarocks_query::preparation::SystemTableSnapshotFactPort>,
 ) -> QueryCompletionFactSource<A> {
-    let table_sequence = Arc::new(CoordinatorTableSequenceFacts::<V> {
+    let relation_arguments = Arc::new(CoordinatorRelationArgumentFacts::<V> {
         interpreter: Arc::clone(&owners.required_constants),
         scope: scope.clone(),
     });
@@ -508,7 +507,7 @@ pub fn statement_fact_source<A, V: CatalogViews>(
         connector_reads,
         system_tables,
     )
-    .with_table_sequence(table_sequence)
+    .with_relation_arguments(relation_arguments)
 }
 
 mod original;

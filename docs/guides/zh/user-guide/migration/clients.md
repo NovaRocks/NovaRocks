@@ -49,10 +49,14 @@ EXECUTE IMMEDIATE 'SELECT CAST(? AS INTEGER) + 1' USING 41;
 
 | Trino 484 使用方式 | 目标端的判断与下一步 |
 |---|---|
-| [EXPLAIN](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/explain.md) 的 TYPE VALIDATE、TYPE IO、FORMAT JSON | 这些写法不支持。[普通 EXPLAIN](../sql-statements/explain.md) 可为适用查询返回逻辑或分布式文本计划，仍可能访问 Catalog。不能拿文本解析结果充当稳定 JSON、纯校验或精确的输入输出清单。EXPLAIN ANALYZE 会执行查询 |
+| [EXPLAIN](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/explain.md) 的 TYPE VALIDATE、TYPE IO、FORMAT JSON | [普通 EXPLAIN](../sql-statements/explain.md) 支持逻辑和分布式文本计划。TYPE VALIDATE 可校验查询和 Iceberg INSERT，成功返回一行布尔真值。TYPE IO 和 JSON 计划尚不可用。EXPLAIN ANALYZE 会执行查询 |
 | [SHOW STATS](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/show-stats.md) | [表目标](../sql-statements/show-stats.md)可用，`SHOW STATS FOR (SELECT …)` 不支持。表统计不能替代过滤、连接后的估算，精确行数用实际查询核实 |
 | [system.runtime.tasks](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/system.md#runtimetasks) | 目标没有可查询的同名任务表。按 [runtime.nodes、runtime.queries](../sql-statements/system-tables.md#运行和元数据)核对节点与语句，再按原 ID 查[查询详情](../administration/queries.md#查询详情与历史)。历史可能清退，任务明细可能裁剪。需要跨查询扫描完整任务明细的告警不能原样迁移 |
 | 目录枚举、列探测 | 从[系统表](../sql-statements/system-tables.md)查 `system.jdbc.tables`、`system.jdbc.columns` 和各 Catalog 的 `information_schema.columns`。以实际用户按 Schema 和表名缩小范围，抽查通配符、列序、显示类型和可见性。空结果还要排除权限和元数据加载失败 |
+
+### 核对跨 schema 的 INSERT
+
+`INSERT INTO dst.report SELECT id FROM orders` 用当前会话的 catalog 和 schema 查找 `orders`。此前跨 schema 写入可能读取目标 schema 下的同名表。若两张表都存在且列类型兼容，请核对历史写入的主键与来源。修复只影响之后的语句，不会重写历史数据。可以显式限定源表来指定数据来源。
 
 ## 取消与断线
 

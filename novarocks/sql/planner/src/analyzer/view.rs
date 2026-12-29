@@ -318,6 +318,7 @@ impl AnalyzerContext<'_> {
                 }),
                 order_by: Vec::new(),
                 limit: None,
+                with_ties: false,
                 offset: None,
                 output_columns,
                 local_cte_ids: Vec::new(),
@@ -449,7 +450,7 @@ impl AnalyzerContext<'_> {
             materialized_values: None,
             statement_relation: None,
             prepared_parameters: None,
-            table_sequence: self.table_sequence,
+            relation_arguments: self.relation_arguments,
             catalog,
             current_database: database,
             function_catalog: self.function_catalog,
@@ -461,6 +462,7 @@ impl AnalyzerContext<'_> {
             next_subquery_id: Cell::new(self.next_subquery_id.get()),
             collected_subqueries: Default::default(),
             cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
+            enclosing: None,
         };
         let result = child.analyze_query(query);
         // CTE identities and counters remain globally unique. Caller CTE

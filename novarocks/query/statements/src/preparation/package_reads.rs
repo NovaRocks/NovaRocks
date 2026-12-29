@@ -78,6 +78,8 @@ pub struct FrozenReadEncoding {
     /// can, and handing it less than it was asked about would enumerate more
     /// work than the query needs.
     pub offered_constraint: ConnectorReadConstraint,
+    /// The share of the enumerated splits that each sample keeps.
+    pub split_samples: Box<[f64]>,
     /// What the connector guarantees. The engine may stop evaluating it.
     pub enforced_predicate: TupleDomain<ConnectorReadColumnHandle>,
     /// What the reader must still apply itself.

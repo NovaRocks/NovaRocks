@@ -99,6 +99,7 @@ pub struct SqlInsertPolicy {
 pub struct SqlWriteAssignments {
     sites: Box<[SqlWriteAssignmentSite]>,
     mutation_description: bool,
+    pub(crate) insert_source: bool,
     pub(crate) insert_policy: Option<std::sync::Arc<SqlInsertPolicy>>,
 }
 impl SqlWriteAssignments {
@@ -117,6 +118,7 @@ impl SqlWriteAssignments {
         Ok(Self {
             sites,
             mutation_description: false,
+            insert_source: false,
             insert_policy: None,
         })
     }
@@ -130,6 +132,11 @@ impl SqlWriteAssignments {
 
     pub(crate) const fn is_mutation_description(&self) -> bool {
         self.mutation_description
+    }
+
+    /// The target list consumes the entire visible source, unlike sparse mutation sites.
+    pub fn mark_insert_source(&mut self) {
+        self.insert_source = true;
     }
 
     pub fn set_insert_policy(&mut self, policy: std::sync::Arc<SqlInsertPolicy>) {

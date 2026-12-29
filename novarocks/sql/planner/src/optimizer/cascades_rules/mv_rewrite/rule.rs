@@ -1069,6 +1069,9 @@ fn same_iceberg_table(
     let (ScanSource::Sql(ta), ScanSource::Sql(tb)) = (&a.source, &b.source);
     !matches!(ta.kind, SqlScanKind::TableChanges { .. })
         && !matches!(tb.kind, SqlScanKind::TableChanges { .. })
+        // A stored result covers every row, a sampled read does not.
+        && ta.system_samples().is_empty()
+        && tb.system_samples().is_empty()
         && ta.table.catalog == tb.table.catalog
         && ta.table.namespace == tb.table.namespace
         && ta.table.table == tb.table.table

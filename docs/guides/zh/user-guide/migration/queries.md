@@ -31,7 +31,7 @@ under the License.
 | `UNNEST(a)`，a 是行数组 | 每个顶层字段占一列。原先的 `u.r.id` 改为 `UNNEST(a) AS u(id)` 后读 `u.id` | 需要完整 ROW 时用 `UNNEST(transform(a, e -> ROW(e))) AS u(r)`。先[复核存量视图](../connectors/iceberg/row-unnest-upgrade.md) |
 | `UNNEST(m)`，m 是 MAP | 用 `UNNEST(m) AS u(k,v)` 依次取得键和值 | [和数组混用](../functions/collections.md#unnest)时，每个 MAP 占两列，一个条目只占一个位置。短 MAP 的键和值一起补 NULL。需要按键排序时写 ORDER BY |
 | `UNNEST(a,b) WITH ORDINALITY` | 独立或关联调用都按最长输入展开，短输入补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
-| `CROSS JOIN LATERAL (SELECT t.x AS y)` | 这个相关引用不可用。只计算一列就直接投影 `t.x AS y`。[不引用左边的子查询](../sql-statements/join.md#选择连接形式)可独立验证 | 如果子查询可能返回零行或多行，改成投影会改变行数 |
+| `CROSS JOIN LATERAL (SELECT t.x AS y)` | 投影、过滤和连接中的左列引用可直接使用，也支持 [LEFT JOIN LATERAL](../sql-statements/join.md#lateral-子查询) | 聚合与 DISTINCT 可用，部分 LEFT JOIN 形状除外。读取左列的子查询含窗口、LIMIT 或集合运算时报 `NOT_SUPPORTED`。先排名，再用普通 JOIN 连接 |
 | `NEAREST` | 不支持。可以先按匹配条件连接候选，再按左行唯一标识分区，按离边界最近的方向排序取 `row_number() = 1` | 保留无匹配行时用 LEFT JOIN，候选条件放在 ON 中。并列时需要业务认可的决胜规则。重复左行缺少唯一标识时不要按业务键合并 |
 | `row_expression.* AS (a,b)` | 不支持计算出的 ROW 星号展开。先给 ROW 字段命名，再逐列投影。`t.*` 仍可展开关系 | 按字段位置核对列顺序和类型，不能把一个结构列直接交给期待两列的客户端 |
 
@@ -82,7 +82,7 @@ ORDER BY region, item NULLS LAST;
 
 应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。加上 DISTINCT 会改变输出。
 
-[Trino PIVOT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/pivot.md) 在目标端不可用。对于固定的 x、y 两列及求和，可分别写 `sum(n) FILTER (WHERE item='x')` 和 `sum(n) FILTER (WHERE item='y')`，再按 region 分组。B 的 y 应为 NULL，不能擅自补成零。每个非聚合列、透视值集合、输出列名和空组规则都要与原查询核对。
+[PIVOT](../sql-statements/query-forms.md#把取值转成列)支持元组取值、多个聚合、逐聚合的 FILTER，以及 GROUPING SETS、ROLLUP 和 CUBE。聚合内的相关 EXISTS 返回 `NOT_SUPPORTED`，可以改写为 PIVOT 输入子查询中的连接。列名和空值规则与 Trino 484 相同，没有别名的列以取值文本命名，例如 `'x'`。
 
 ## 窗口、分页和集合
 
@@ -91,12 +91,13 @@ ORDER BY region, item NULLS LAST;
 | `sum(n) FILTER (WHERE ...) OVER (...)` | 两端共同限制。普通聚合可以用 FILTER。保留明细时改用 [sum(CASE WHEN ... THEN n END) OVER](results.md#窗口与数组序号)。所有行都不满足时检查 NULL |
 | `COUNT(DISTINCT id) OVER (...)` | [484 的窗口用例](https://github.com/trinodb/trino/blob/484/core/trino-main/src/test/java/io/trino/sql/query/TestWindow.java#L284-L314)包含 DISTINCT 聚合。保留原分区、排序和帧即可计算[累计与滚动人数](../functions/window-frame.md#累计与滚动去重计数)。`COUNT_IF(DISTINCT p) OVER (...)` 只在帧内存在 TRUE 时返回 1，否则返回 0。其他聚合按函数核对 |
 | `OFFSET … FETCH FIRST n ROWS ONLY` | 可以直接使用，数量的默认值和错误与源端一致。两端升降序默认都是 NULLS LAST |
-| `FETCH FIRST n ROWS WITH TIES` | 没有对应子句。无 OFFSET 时按原键取 [rank() <= n](results.md#先确定哪几行会入选)。窗口内不能多加唯一键，否则并列行会被拆开。已有 OFFSET 时，先依原次序跳过行再核实并列边界 |
+| `FETCH FIRST n ROWS WITH TIES` | 可以直接使用。并列按本层全部排序键判断，追加唯一键会拆开并列行。先跳过 OFFSET，再确定边界 |
 | `UNION ALL`、`CORRESPONDING` | 按位置对齐的 UNION ALL 保留重复。目标拒绝 CORRESPONDING，先显式投影同名列并对齐次序、类型与列名 |
 
 例如 id 依次是 1、1、2，计数范围为当前行和前一行时，期望的不同 id 数为 1、1、2。若将整个分区的去重计数 2 连回，每一行都会得到 2。第一行已经错误。这里应保留原来的两行滑动帧。
 
 ## 不能用少取几行代替的操作
 
-- `TABLESAMPLE BERNOULLI` 和 `TABLESAMPLE SYSTEM` 均不支持。LIMIT 不提供逐行抽样概率，也不保留分段抽样的相关性。要在两端评估同一批样本，可先在源端物化样本并固定快照。需要每次重新抽样的统计任务应保留原抽样步骤。
+- `TABLESAMPLE BERNOULLI` 可以直接使用。在 WITH 里抽样并多次引用时，Trino 按引用各抽一次，这里各处共用同一批行，依赖独立样本的语句要把抽样写到每个引用后面，见[随机抽取一部分行](../sql-statements/select.md#随机抽取一部分行)。
+- `TABLESAMPLE SYSTEM` 按 Iceberg 数据段抽样，只用于单张基表。用在 JOIN、聚合、VALUES 或 WITH 引用上返回 `NOT_SUPPORTED`，Trino 对这些关系可能直接返回全部行。段的切法也与 Trino 不同，两端的样本不会相同。要在两端评估同一批样本，可先在源端物化样本并固定快照。需要每次重新抽样的统计任务应保留原抽样步骤。
 - `MATCH_RECOGNIZE` 不支持。单个 lag 能查看前一行，无法一般性地还原可变长度匹配、匹配间跳转、重叠与每个匹配的输出行。依赖这些条件时先在原系统产出带匹配标识的结果，再验证下游。

@@ -19,7 +19,7 @@
 //! lock, then report them only when the original execution has a target.
 //! History retains no observer. Running entries retain no statement owner.
 
-use super::{Group, GroupId, Queue, RequestId};
+use super::{GroupId, Queue, RequestId};
 use crate::{StatementAdmission, StatementPlace, Usage};
 use std::sync::{Arc, OnceLock};
 use tokio::time::Instant;
@@ -87,46 +87,7 @@ impl ObservedSample {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct QuotaGroup {
-    pub running: u32,
-    pub queued: u32,
-    pub hard_concurrency: u32,
-    pub effective_concurrency: u32,
-    pub cpu_blocked: bool,
-    pub scan_blocked: bool,
-    pub concurrency_full: bool,
-    pub spent_cpu_ms: i64,
-    pub spent_bytes: i64,
-    pub soft_cpu_ms: Option<u64>,
-    pub hard_cpu_ms: Option<u64>,
-    pub hard_bytes: Option<u64>,
-    pub cpu_rate: Option<i64>,
-    pub scan_rate: Option<i64>,
-}
-
-impl From<&Group> for QuotaGroup {
-    fn from(group: &Group) -> Self {
-        let limits = group.restrictions();
-        let quotas = group.quotas;
-        Self {
-            running: group.usage.running,
-            queued: group.queued,
-            hard_concurrency: limits.hard_concurrency,
-            effective_concurrency: limits.effective_concurrency,
-            cpu_blocked: limits.cpu_blocked,
-            scan_blocked: limits.scan_blocked,
-            concurrency_full: limits.concurrency_full,
-            spent_cpu_ms: group.spent.cpu_ms,
-            spent_bytes: group.spent.physical_bytes,
-            soft_cpu_ms: quotas.cpu.map(|cpu| cpu.soft_ms),
-            hard_cpu_ms: quotas.cpu.map(|cpu| cpu.hard_ms),
-            hard_bytes: quotas.scan.map(|scan| scan.hard_bytes),
-            cpu_rate: quotas.cpu.map(|cpu| cpu.per_second),
-            scan_rate: quotas.scan.map(|scan| scan.per_second),
-        }
-    }
-}
+use super::statistics::QuotaGroup;
 
 impl Queue {
     pub(super) fn observe_sample(&self, id: RequestId, read: Usage) -> Option<ObservedSample> {
@@ -229,5 +190,92 @@ impl StatementPlace {
             }
             observer(grant);
         }
+    }
+}
+
+pub(in crate::admission) type MemoryObserver = Arc<dyn Fn(&MemoryEvent) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryEventKind {
+    Queued,
+    Applied,
+    Granted,
+    Withdrawn,
+    Returned,
+}
+
+#[derive(Debug)]
+pub struct MemoryEvent {
+    pub request_id: u128,
+    pub sequence: u128,
+    pub kind: MemoryEventKind,
+    pub path: crate::AdmissionPath,
+}
+
+impl StatementPlace {
+    /// Bind to the original request before submission, including statements
+    /// which will never have a backend execution.
+    pub fn observe_memory(&self, report: impl Fn(&MemoryEvent) + Send + Sync + 'static) {
+        self.request
+            .memory_observer
+            .get_or_init(|| Arc::new(report));
+    }
+}
+
+impl Queue {
+    pub(in crate::admission) fn record_position(
+        &mut self,
+        id: RequestId,
+        request: &super::Request,
+        kind: MemoryEventKind,
+        pending: &mut crate::admission::Notifications,
+    ) {
+        let Some(observer) = request.memory_observer.get() else {
+            return;
+        };
+        let target = if kind == MemoryEventKind::Queued {
+            self.waiting[&id].target
+        } else {
+            self.running[&id].target
+        };
+        self.observed.insert(id, (target, observer.clone()));
+        self.record_memory(id, kind, pending);
+    }
+
+    pub(in crate::admission) fn record_departure(
+        &mut self,
+        id: RequestId,
+        kind: MemoryEventKind,
+        pending: &mut crate::admission::Notifications,
+    ) {
+        self.record_memory(id, kind, pending);
+        self.observed.remove(&id);
+    }
+
+    pub(super) fn record_application(&mut self, pending: &mut crate::admission::Notifications) {
+        for id in self.observed.keys().copied().collect::<Vec<_>>() {
+            self.record_memory(id, MemoryEventKind::Applied, pending);
+        }
+    }
+
+    fn record_memory(
+        &mut self,
+        id: RequestId,
+        kind: MemoryEventKind,
+        pending: &mut crate::admission::Notifications,
+    ) {
+        let Some((target, observer)) = self.observed.get(&id) else {
+            return;
+        };
+        self.event_sequence += 1;
+        pending.memory.push((
+            observer.clone(),
+            MemoryEvent {
+                request_id: id.0,
+                sequence: self.event_sequence,
+                kind,
+                path: self.path_stats(*target, None),
+            },
+        ));
     }
 }

@@ -168,6 +168,7 @@ fn auth_with_policy(
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         passwords: vec![],
         groups: None,
@@ -862,6 +863,7 @@ async fn submitting_with_password_freezes_groups_before_the_first_claim() {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         passwords: vec![
             PasswordFile {
@@ -1243,6 +1245,7 @@ async fn authenticated_and_declared_callers_share_only_effective_user_query_righ
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         groups: None,
         passwords: vec![
@@ -1457,6 +1460,7 @@ async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_def
         management_https: false,
         insecure_mapping: Mapping::Pattern("(.+)@corp".into()),
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         passwords: vec![],
         groups: Some(GroupFile {
@@ -1503,7 +1507,14 @@ async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_def
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = role
-                .authenticate(&original_headers, false, IdentityUse::Statement)
+                .authenticate(
+                    &original_headers,
+                    &novarocks_http_access::PublicOrigin {
+                        secure: false,
+                        base: "http://example.org".into(),
+                    },
+                    IdentityUse::Statement,
+                )
                 .await
                 .unwrap();
             if current.groups == ["operators"] {

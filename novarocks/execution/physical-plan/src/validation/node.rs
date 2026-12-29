@@ -418,7 +418,7 @@ pub(crate) fn validate_node_output_closure(
         NodeKind::Filter { .. }
         | NodeKind::Sort { .. }
         | NodeKind::TopN {
-            reduction: crate::TopNReduction::Rows,
+            reduction: crate::TopNReduction::Rows | crate::TopNReduction::RowsWithTies,
             ..
         }
         | NodeKind::LocalExchange(_)
@@ -1284,7 +1284,7 @@ pub(crate) fn validate_node_semantics(
             reduction,
         } => {
             match reduction {
-                crate::TopNReduction::Rows => {
+                crate::TopNReduction::Rows | crate::TopNReduction::RowsWithTies => {
                     require_passthrough_output(fragment, node, path, errors)
                 }
                 crate::TopNReduction::GroupedStates {

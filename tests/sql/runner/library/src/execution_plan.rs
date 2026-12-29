@@ -27,7 +27,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Engine {
     #[value(name = "novarocks")]
@@ -112,9 +112,10 @@ pub(crate) struct CasePlan {
 
 impl CasePlan {
     pub(crate) fn new(steps: &[CaseSourceStep], mode: crate::Mode, engine: Option<Engine>) -> Self {
+        let has_native = steps.iter().any(|step| step.meta.mysql_native.is_some());
         let steps = steps
             .iter()
-            .filter(|step| !step.sql.is_empty())
+            .filter(|step| step.meta.mysql_native.is_none() && !step.sql.is_empty())
             .map(|step| StepPlan {
                 step: step.query_number,
                 policy: StepPolicy::from_meta(&step.meta),
@@ -132,6 +133,12 @@ impl CasePlan {
                 .collect()
         };
         let (engines, writable) = match mode {
+            // A standalone readback runs on the explicitly selected side.
+            // For diff and record only engine SQL selects the participants.
+            crate::Mode::Verify if has_native => (
+                BTreeSet::from([engine.unwrap_or(Engine::NovaRocks)]),
+                Vec::new(),
+            ),
             crate::Mode::Verify => (
                 executing(&[engine.unwrap_or(Engine::NovaRocks)]),
                 Vec::new(),

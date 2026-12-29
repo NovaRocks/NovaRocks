@@ -44,20 +44,28 @@ use delivery::Notifications;
 use rand::Rng;
 pub use tree::QuotaRefresh;
 #[cfg(any(test, novarocks_dev_controls))]
-pub use tree::observation::{QuotaEvent, QuotaEventKind, QuotaGroup, QuotaSample};
+pub use tree::observation::{
+    MemoryEvent, MemoryEventKind, QuotaEvent, QuotaEventKind, QuotaSample,
+};
+pub use tree::statistics::*;
 use tree::{GroupId, Placement, Queue, RequestId};
-pub use usage::{Usage, UsageSource};
+pub use usage::{MemorySummary, Usage, UsageSource};
 
 /// Read-only admission facts. History may retain these without keeping a root,
 /// a permit or a wake target alive. The authority writes the decision once,
 /// under the same lock that transfers the running place.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct StatementAdmission {
     events: Arc<AdmissionEvents>,
 }
 
 #[derive(Debug, Default)]
 struct AdmissionEvents {
+    position: OnceLock<(std::sync::Weak<Scheduler>, RequestId)>,
+    blocked: OnceLock<Arc<AdmissionPath>>,
+    grant: OnceLock<Arc<AdmissionPath>>,
+    submitted: OnceLock<(Instant, Option<Instant>)>,
+    end: OnceLock<QueueEnd>,
     path: OnceLock<ResourceGroupPath>,
     queued_at: OnceLock<Instant>,
     decision: OnceLock<Decision>,
@@ -78,9 +86,19 @@ enum Decision {
     },
 }
 
+#[derive(Clone, Copy, Debug)]
+enum QueueEnd {
+    Claimed(Instant),
+    FailedBeforeClaim(Instant),
+}
+
 /// A single projection cannot acquire later events while being serialized.
 #[derive(Clone, Debug)]
 pub struct AdmissionObservation {
+    pub blocked: Option<Arc<AdmissionPath>>,
+    pub grant: Option<Arc<AdmissionPath>>,
+    submitted: Option<(Instant, Option<Instant>)>,
+    end: Option<QueueEnd>,
     group: Option<ResourceGroupPath>,
     queued: Option<Instant>,
     decision: Option<Decision>,
@@ -88,6 +106,25 @@ pub struct AdmissionObservation {
 }
 
 impl AdmissionObservation {
+    pub fn claimed_at(&self) -> Option<Instant> {
+        match self.end {
+            Some(QueueEnd::Claimed(at)) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Trino dispatch time includes scheduling after the group grant.
+    pub fn queued_duration(&self, now: Instant) -> Duration {
+        let Some((start, deadline)) = self.submitted else {
+            return Duration::ZERO;
+        };
+        let end = match self.end {
+            Some(QueueEnd::Claimed(at) | QueueEnd::FailedBeforeClaim(at)) => at,
+            None => deadline.map_or(now, |at| at.min(now)),
+        };
+        end.saturating_duration_since(start)
+    }
+
     pub fn group(&self) -> Option<&ResourceGroupPath> {
         self.group.as_ref()
     }
@@ -129,11 +166,21 @@ impl AdmissionObservation {
 }
 
 impl StatementAdmission {
+    pub(crate) fn failed(&self, at: Instant) {
+        self.events
+            .end
+            .get_or_init(|| QueueEnd::FailedBeforeClaim(at));
+    }
+
     pub fn snapshot(&self) -> AdmissionObservation {
         // Events are published once, in the opposite order. Read dependencies last.
         AdmissionObservation {
             released: self.events.released.get().copied(),
+            end: self.events.end.get().copied(),
+            submitted: self.events.submitted.get().copied(),
             decision: self.events.decision.get().cloned(),
+            grant: self.events.grant.get().cloned(),
+            blocked: self.events.blocked.get().cloned(),
             queued: self.events.queued_at.get().copied(),
             group: self.events.path.get().cloned(),
         }
@@ -199,6 +246,8 @@ struct Request {
     usage: OnceLock<Arc<dyn UsageSource>>,
     #[cfg(any(test, novarocks_dev_controls))]
     quota_observer: tree::observation::Observer,
+    #[cfg(any(test, novarocks_dev_controls))]
+    memory_observer: OnceLock<tree::observation::MemoryObserver>,
     state: Mutex<State>,
 }
 
@@ -271,16 +320,17 @@ impl QueryAdmission {
 
     /// An identity exists before any eligibility decision or queue event.
     pub fn statement(&self) -> Arc<StatementPlace> {
+        let state = State::default();
         Arc::new(StatementPlace {
             scheduler: self.clone(),
             request: Arc::new(Request {
-                observation: StatementAdmission {
-                    events: Arc::default(),
-                },
+                observation: state.record.admission.clone(),
                 usage: OnceLock::new(),
                 #[cfg(any(test, novarocks_dev_controls))]
                 quota_observer: Arc::default(),
-                state: Mutex::new(State::default()),
+                #[cfg(any(test, novarocks_dev_controls))]
+                memory_observer: OnceLock::new(),
+                state: Mutex::new(state),
             }),
         })
     }
@@ -335,9 +385,13 @@ impl Request {
         state.record.refresh(at);
         if !queue.open || state.record.outcome != DecisionOutcome::Open {
             queue.withdraw(id);
+            #[cfg(any(test, novarocks_dev_controls))]
+            queue.record_departure(id, MemoryEventKind::Withdrawn, pending);
             self.reject(&mut state, AdmissionError::Closed, at);
         } else {
             self.grant(&mut state, queue, id, None, window, at);
+            #[cfg(any(test, novarocks_dev_controls))]
+            queue.record_position(id, self, MemoryEventKind::Granted, pending);
         }
         pending.wake.extend(state.waiter.take());
     }
@@ -387,15 +441,32 @@ impl StatementPlace {
         Arc::ptr_eq(&self.scheduler.0, &scheduler.0)
     }
 
+    /// Include synchronous work before placing the request in the tree.
+    pub fn begin_submission(&self) {
+        self.request.observation.events.submitted.get_or_init(|| {
+            let now = Instant::now();
+            (
+                now,
+                self.request.state.lock().unwrap().record.next_deadline(),
+            )
+        });
+    }
+
+    pub fn fail_submission(&self, reason: AdmissionError) -> AdmissionError {
+        let mut state = self.request.state.lock().unwrap();
+        self.request.reject(&mut state, reason, Instant::now())
+    }
+
     pub fn submit(
         self: &Arc<Self>,
         StatementScheduling { group, priority }: StatementScheduling,
         window: Option<PositionCount>,
         usage: Arc<dyn UsageSource>,
     ) -> Result<StatementClaim, AdmissionError> {
+        self.begin_submission();
         // Release all temporary configuration contexts after both locks.
         let mut parents = Vec::new();
-        self.scheduler.update(|queue, _| {
+        self.scheduler.update(|queue, _pending| {
             let mut state = self.request.state.lock().unwrap();
             if !matches!(state.phase, Phase::Unsubmitted) {
                 return Err(AdmissionError::AlreadySubmitted);
@@ -417,12 +488,16 @@ impl StatementPlace {
                 .path
                 .set(path.clone())
                 .expect("one group per statement");
+            queue.begin_update(AdvanceSource::Direct);
             let placement = queue
                 .place(&path, selected, &mut parents)
                 .map_err(|error| self.request.reject(&mut state, error, Instant::now()))?;
             let at = Instant::now();
+            if let Placement::Wait(id) | Placement::Full(_, id) = &placement {
+                queue.blocked_path(*id, &self.request.observation);
+            }
             match placement {
-                Placement::Full(blocked_depth) => {
+                Placement::Full(blocked_depth, _) => {
                     let limit = match manager {
                         Manager::Default(_) => QueueLimit::Default,
                         Manager::File(_) => QueueLimit::File { blocked_depth },
@@ -446,6 +521,12 @@ impl StatementPlace {
                     self.request
                         .observation
                         .events
+                        .position
+                        .set((Arc::downgrade(&self.scheduler.0), id))
+                        .expect("one original position");
+                    self.request
+                        .observation
+                        .events
                         .queued_at
                         .set(at)
                         .expect("one enqueue");
@@ -453,6 +534,8 @@ impl StatementPlace {
                     queue.enqueue(id, target, priority.value as u32, self.request.clone());
                     #[cfg(any(test, novarocks_dev_controls))]
                     queue.record_enqueue(id, target, at, &self.request.observation);
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_position(id, &self.request, MemoryEventKind::Queued, _pending);
                 }
                 Placement::Run(target) => {
                     state.record.refresh(at);
@@ -462,7 +545,15 @@ impl StatementPlace {
                     self.request.bind_usage(&usage);
                     let id = queue.request_id();
                     self.request
+                        .observation
+                        .events
+                        .position
+                        .set((Arc::downgrade(&self.scheduler.0), id))
+                        .expect("one original position");
+                    self.request
                         .grant(&mut state, queue, id, Some(target), window, at);
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_position(id, &self.request, MemoryEventKind::Granted, _pending);
                 }
             }
             Ok(StatementClaim {
@@ -566,7 +657,10 @@ impl StatementPlace {
             let root = match (&state.phase, sample) {
                 (Phase::Queued(id, _), None) if *id == original => {
                     let at = Instant::now();
+                    queue.begin_update(AdvanceSource::Withdrawal);
                     let root = queue.withdraw(original);
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_departure(original, MemoryEventKind::Withdrawn, pending);
                     self.request.reject(&mut state, reason, at);
                     pending.wake.extend(state.waiter.take());
                     root
@@ -638,6 +732,11 @@ impl StatementPlace {
         id: RequestId,
         usage: Usage,
     ) -> GroupId {
+        queue.begin_update(if matches!(state.phase, Phase::Claimed(_)) {
+            AdvanceSource::Return
+        } else {
+            AdvanceSource::UnclaimedReturn
+        });
         let (root, at) = queue.release(id, usage, pending);
         state.phase = Phase::Returned;
         self.request.observation.record_release(at);
@@ -663,7 +762,8 @@ impl Future for StatementClaim {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut waiter = Some(cx.waker().clone());
         let mut state = self.place.request.state.lock().unwrap();
-        state.record.refresh(Instant::now());
+        let now = Instant::now();
+        state.record.refresh(now);
         if let DecisionOutcome::Failed(reason, _) = state.record.outcome.clone() {
             drop(state);
             self.finished = true;
@@ -678,6 +778,13 @@ impl Future for StatementClaim {
             Phase::Granted(id, position) => {
                 let position = position.take();
                 state.phase = Phase::Claimed(*id);
+                self.place
+                    .request
+                    .observation
+                    .events
+                    .end
+                    .set(QueueEnd::Claimed(now))
+                    .expect("only the original grant can be claimed");
                 drop(state);
                 self.finished = true;
                 Poll::Ready(Ok(position))

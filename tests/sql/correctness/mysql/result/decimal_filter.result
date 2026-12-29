@@ -1,0 +1,16 @@
+-- query 6
+-- types	integer	varchar	decimal(38, 0)
+customer_code	logical_type	amount
+7	decimal(38,0)	12
+9	decimal(38,0)	12
+
+-- query 7
+-- types	integer
+customer_code
+7
+
+-- query 9
+-- types	integer
+customer_code
+7
+9

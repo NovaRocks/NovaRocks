@@ -329,6 +329,10 @@ pub struct AuthorizedCompletion {
 }
 
 impl AuthorizedCompletion {
+    pub(crate) fn control(&self) -> &novarocks_sql::compiler::SqlCompileControl {
+        &self.control
+    }
+
     /// Whether the statement reads a table that workers scan. System and
     /// metadata relations alone answer `false`.
     pub fn reads_ordinary_table(&self) -> bool {

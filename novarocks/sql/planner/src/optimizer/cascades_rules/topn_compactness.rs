@@ -361,6 +361,10 @@ fn merge_one_topn(
     if inner.offset.unwrap_or(0) != 0 {
         return vec![];
     }
+    // An exact inner cut may already have dropped peers of the outer boundary.
+    if outer.with_ties && !inner.with_ties {
+        return vec![];
+    }
     let Some(outer_window) = TopNWindow::from_limit_offset(outer.limit, outer.offset) else {
         return vec![];
     };
@@ -581,6 +585,7 @@ fn push_one_project(
     let pushed_op = Operator::LogicalTopN(TopNOp {
         items: remapped_items,
         limit: topn.limit,
+        with_ties: topn.with_ties,
         offset: topn.offset,
         phase: topn.phase,
         is_split: topn.is_split,
@@ -796,6 +801,7 @@ fn build_union_branch_topn_ops(
         branch_topn_ops.push(TopNOp {
             items,
             limit: Some(branch_limit),
+            with_ties: topn.with_ties,
             offset: Some(0),
             phase: topn.phase,
             is_split: topn.is_split,
@@ -879,6 +885,7 @@ fn remap_sort_keys_through_union(
 
 fn same_topn(left: &TopNOp, right: &TopNOp) -> bool {
     left.limit == right.limit
+        && left.with_ties == right.with_ties
         && left.offset == right.offset
         && left.phase == right.phase
         && left.is_split == right.is_split

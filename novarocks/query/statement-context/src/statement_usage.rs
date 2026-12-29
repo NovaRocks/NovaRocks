@@ -77,7 +77,13 @@ impl StatementUsageReader {
     }
 }
 
+/// Standalone contexts with no associated executions. SQL submission uses
+/// the original decision's reader, which also holds the execution set.
 impl UsageSource for StatementUsageReader {
+    fn memory_bytes(&self, _: &dyn Fn(i64, i64) -> u128) -> u128 {
+        0
+    }
+
     fn read_usage(&self) -> Usage {
         let totals = self.read();
         Usage {

@@ -304,6 +304,7 @@ fn find_residual_apply_finds_apply_nested_under_unary() {
             requires_order: false,
             limit: Some(1),
             offset: None,
+            with_ties: false,
         }),
         vec![apply_over_values()],
         None,

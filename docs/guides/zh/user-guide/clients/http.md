@@ -191,3 +191,23 @@ if last and request("GET", info)["state"] == "FINISHED":
 - 对 `SELECT 7 / 0`，HTTP 请求可以返回 200，语句页里的 `error.errorCode` 为数字 8，`error.errorName` 是 `DIVISION_BY_ZERO`。处理完每一页的错误再消费数据。取消对应数字 3。查询详情里的 `errorCode` 则是含 `code`、`name` 和 `type` 的对象。只有记录了失败消息，详情才给出 `failureInfo`。缺少它不能判定成功。
 - 有明细时，沿阶段找到同一任务的 `nova.taskCounters` 和 `nova.exitCounters`。前者来自任务状态，后者来自退出时的最终统计，各有版本。两份可能描述同一批处理量，不能相加。未收到退出统计或记录已裁剪时保留未知。
 - 按[多页请求状态](pages.md#保存请求状态)保存会话设置、释放和预编译变化。用同一 ID 查[查询详情与历史](../administration/queries.md#查询详情与历史)。取消、丢失响应、取数中断均无法单独证明写入被撤销，先[核对原提交](../connectors/iceberg/lake-publication.md#不确定提交)。
+
+## 按顺序读取登录挑战
+
+当 FE 在 HTTPS 上配置 `http-server.authentication.type=OAUTH2,JWT` 时，缺少凭据会收到两条独立的响应头。
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer x_redirect_server="https://sql.example.com/lake/oauth2/token/initiate/H", x_token_server="https://sql.example.com/lake/oauth2/token/I", x_token_endpoint="https://id.example.com/token", scope="openid email"
+WWW-Authenticate: Bearer realm="Trino", token_type="JWT"
+```
+
+Trino 484 作业客户端读取第一条 Bearer。需要自动取得令牌端点时把 OAUTH2 放在 JWT 之前。只信任预期的 HTTPS 服务和 IdP，作业向 IdP 取令牌，再向 FE 提交 Bearer。预置令牌失效时由调用者更换。不要记录令牌、客户端秘密或完整请求头。
+
+**HTTP example** · Preserve both challenges and their order. A Trino 484 job client reads the first Bearer challenge. Use the trusted IdP for client credentials and send the resulting access token to the coordinator.
+
+## 在浏览器与驱动之间交接
+
+示例中的 `I` 代表随机 UUID，`H` 是其规范文本 UTF-8 字节的 SHA-256 小写十六进制摘要。浏览器只访问 `x_redirect_server`，收到 303 后到提供方登录。驱动在原 FE 上 GET `x_token_server`，单次最多等待 10 秒。200 JSON 只包含 `nextUri`、`token`、`error` 三者之一。收到 `nextUri` 时继续轮询。收到令牌后可 DELETE 轮询地址，再带 Bearer 重发原请求。DELETE 返回 200 空响应，已完成的结果在保留期内仍可重取。关闭窗口不会通知 FE 取消登录。
+
+**Browser and driver** · Give only the redirect URL to the browser. Poll the token URL on the original coordinator. Follow `nextUri` until the response contains a token or an error. Resubmit the SQL request with the returned Bearer token. A successful browser page alone does not confirm query execution. Suppress both URLs, callback parameters and cookies in access logs.

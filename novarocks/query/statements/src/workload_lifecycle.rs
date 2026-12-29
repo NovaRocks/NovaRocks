@@ -158,6 +158,11 @@ impl CoordinatorServingSnapshot {
 
 /// Read-only capability for the FE serving signal surface.
 pub trait CoordinatorServingSnapshotReader: Send + Sync {
+    /// Only explicit management scrapes enumerate configured exports.
+    fn exported_groups(&self) -> Vec<novarocks_query_admission::ExportedGroup> {
+        Vec::new()
+    }
+
     fn coordinator_serving_phase(&self) -> CoordinatorServingPhase;
     fn coordinator_base_ready(&self) -> bool;
     fn coordinator_serving_snapshot(&self) -> CoordinatorServingSnapshot;
@@ -192,6 +197,11 @@ impl LateBoundCoordinatorServingSnapshotReader {
 }
 
 impl CoordinatorServingSnapshotReader for LateBoundCoordinatorServingSnapshotReader {
+    fn exported_groups(&self) -> Vec<novarocks_query_admission::ExportedGroup> {
+        let reader = self.reader.read().unwrap().clone();
+        reader.map_or_else(Vec::new, |reader| reader.exported_groups())
+    }
+
     fn coordinator_serving_phase(&self) -> CoordinatorServingPhase {
         self.lifecycle.coordinator_serving_phase()
     }
@@ -229,6 +239,10 @@ impl CoordinatorServingWorkloadSnapshotReader {
 }
 
 impl CoordinatorServingSnapshotReader for CoordinatorServingWorkloadSnapshotReader {
+    fn exported_groups(&self) -> Vec<novarocks_query_admission::ExportedGroup> {
+        self.workload.admission.exported_groups()
+    }
+
     fn coordinator_serving_phase(&self) -> CoordinatorServingPhase {
         self.lifecycle.coordinator_serving_phase()
     }
@@ -446,6 +460,20 @@ fn unix_millis(time: SystemTime) -> Option<u64> {
     time.duration_since(UNIX_EPOCH)
         .ok()
         .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+}
+
+/// The same opaque group key is used by query details and management scrapes.
+pub fn resource_group_id(
+    process: novarocks_cluster_types::CoordinatorProcessId,
+    index: usize,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(b"novarocks/resource-group/v1")
+        .chain_update(process.to_bytes())
+        .chain_update((index as u64).to_be_bytes())
+        .finalize();
+    format!("{digest:x}")
 }
 
 #[cfg(test)]

@@ -394,7 +394,8 @@ impl SqlCapturedCatalogPreparation {
             .map_err(SqlCompileError::from)?;
         let query = self.catalog.query().clone();
         let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
-        let table_sequence = super::table_sequence::TableSequencePass::SchemaOnly(sealed_functions);
+        let relation_arguments =
+            super::relation_arguments::RelationArgumentPass::SchemaOnly(sealed_functions);
         let (resolved, _, mut factory) =
             crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
                 &query,
@@ -409,7 +410,7 @@ impl SqlCapturedCatalogPreparation {
                 false,
                 None,
                 None,
-                Some(&table_sequence),
+                Some(&relation_arguments),
                 crate::analyzer::QueryAnalysisPurpose::ViewDefinition,
             )
             .map_err(SqlCompileError::from)?;

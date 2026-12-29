@@ -122,7 +122,11 @@ impl SortOperatorFactory {
         // The analytic sort contract also supplies partition/peer boundaries.
         let (offset, retention) = match mode {
             LocalSortMode::Full | LocalSortMode::Partitioned { .. } => (0, None),
-            LocalSortMode::RowsTopN { limit, offset } => {
+            LocalSortMode::RowsTopN {
+                limit,
+                offset,
+                with_ties,
+            } => {
                 let keep = offset.checked_add(*limit).ok_or_else(|| {
                     program_binding_failure(
                         PlanBindingKind::InvalidAssignment,
@@ -132,7 +136,13 @@ impl SortOperatorFactory {
                 (
                     *offset,
                     Some(RankRetention {
-                        rank: PartitionRank::RowNumber,
+                        // Rank counts the skipped rows, so the offset can
+                        // split a peer group without losing its remainder.
+                        rank: if *with_ties {
+                            PartitionRank::Rank
+                        } else {
+                            PartitionRank::RowNumber
+                        },
                         keep,
                     }),
                 )

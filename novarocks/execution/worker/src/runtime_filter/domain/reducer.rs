@@ -488,7 +488,7 @@ mod tests {
     fn rpc_text_membership_uses_canonical_bytes_across_view_contribute_merge_and_probe() {
         use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
         use crate::runtime_filter::{
-            artifact_query::WorkerRuntimeFilterArtifactQuery,
+            artifact_query::WorkerMembershipQuery,
             materializer::{
                 MaterializationAdmission, MaterializationOutcome, materialize_membership,
             },
@@ -505,7 +505,7 @@ mod tests {
                 ContributionCodecExpectation, MembershipContributionEncodingOutcome,
                 RuntimeFilterContribution, decode_contribution, encode_membership_contributions,
             },
-            evaluator::evaluate_rows,
+            evaluator::membership::evaluate_membership_rows,
         };
         use novarocks_local_program::FilterMembershipSchemaError;
         use std::{collections::BTreeSet, sync::Arc};
@@ -586,7 +586,7 @@ mod tests {
         ) else {
             panic!("membership profile materializes the complete canonical text domain");
         };
-        let query = WorkerRuntimeFilterArtifactQuery::membership_typed(&bundle, &schema).unwrap();
+        let query = WorkerMembershipQuery::membership_typed(&bundle, &schema).unwrap();
         assert_eq!(query.data_type(), &DataType::Utf8View);
         let input: ArrayRef = Arc::new(StringViewArray::from(vec![
             Some("Brighton Marina"),
@@ -594,7 +594,7 @@ mod tests {
             Some("Oslo Harbour"),
             None,
         ]));
-        let outcome = evaluate_rows(
+        let outcome = evaluate_membership_rows(
             RuntimeFilterBindingId::new(7),
             LogicalVersion::FIRST,
             &query,

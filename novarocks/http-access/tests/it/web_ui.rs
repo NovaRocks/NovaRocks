@@ -54,9 +54,10 @@ impl Authenticator for FixedManagement {
     async fn authenticate(
         &self,
         _: &HeaderMap,
-        secure: bool,
+        origin: &novarocks_http_access::PublicOrigin,
         _: IdentityUse,
     ) -> Result<RequestIdentity, AuthenticationError> {
+        let secure = origin.secure;
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(RequestIdentity {
             principal: "monitor".into(),

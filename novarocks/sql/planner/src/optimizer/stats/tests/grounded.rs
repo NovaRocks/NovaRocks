@@ -100,6 +100,7 @@ fn group(child: LogicalPlanNode, names: &[&str]) -> LogicalPlanNode {
                 })
                 .collect(),
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![child],
         None,
@@ -396,6 +397,7 @@ fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
                 requires_order: false,
                 limit,
                 offset,
+                with_ties: false,
             }),
             vec![input],
             None,
@@ -449,6 +451,7 @@ fn an_outer_limit_cannot_price_unknown_text_after_an_unestimated_join() {
                 requires_order: false,
                 limit: Some(count),
                 offset: None,
+                with_ties: false,
             }),
             vec![input],
             None,
@@ -513,6 +516,7 @@ fn a_row_bound_alone_cannot_supply_variable_bytes_or_distribution_facts() {
                 requires_order: false,
                 limit: Some(200_000),
                 offset: None,
+                with_ties: false,
             }),
             vec![input],
             None,
@@ -686,6 +690,7 @@ fn topn_discards_null_distribution_and_keeps_the_payload_width() {
             offset: None,
             phase: Default::default(),
             is_split: false,
+            with_ties: false,
         },
     );
     assert!(

@@ -18,6 +18,7 @@
 //! Builds logical plans from analyzed queries.
 
 mod aggregate;
+mod lateral;
 mod output;
 mod query;
 mod relation;

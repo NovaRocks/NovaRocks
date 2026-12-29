@@ -394,6 +394,7 @@ pub(crate) fn suite_inputs_for_cases(
         .context("suite directory has no parent")?
         .join("suite.toml");
     let mut cases = Vec::new();
+    let mut mysql = false;
     let mut environment_by_member = BTreeMap::new();
     let mut environment_inputs = BTreeMap::<String, EnvInput>::new();
     for source in crate::config::list_sql_files(&suite.sql_dir, &suite.sql_glob)? {
@@ -408,7 +409,9 @@ pub(crate) fn suite_inputs_for_cases(
             .result_dir
             .as_ref()
             .map(|dir| crate::results::case_result_path(dir, id));
-        let conditions = suite.manifest.requirements(&manifest_path, id).conditions;
+        let requirements = suite.manifest.requirements(&manifest_path, id);
+        mysql |= requirements.requires_mysql();
+        let conditions = requirements.conditions;
         if let Some(inputs) = conditions.env_inputs {
             for input in &inputs {
                 let merged = environment_inputs
@@ -439,6 +442,10 @@ pub(crate) fn suite_inputs_for_cases(
         "env": environment_for_inputs(&environment_inputs)?,
         "cases": cases
     });
+    if mysql {
+        let root = crate::resolve_repo_root()?;
+        facts["shop_sha256"] = json!(hash_file(&root.join(crate::mysql::SHOP))?);
+    }
     if !environment_by_member.is_empty() {
         facts["env_inputs"] = json!(environment_inputs);
         facts["env_inputs_by_member"] = json!(environment_by_member);
@@ -475,7 +482,7 @@ pub(crate) fn declarations(
     members: &crate::suite_manifest::FunctionalMembers<'_>,
     feature_selection: Option<&crate::suite_manifest::FeatureSelection>,
     selected: Option<&crate::fixture_context::SelectedSources>,
-    profile: Option<novarocks_cluster_harness::LaunchProfile>,
+    invocation: Option<&crate::Cli>,
     meta_re: &regex::Regex,
     marker_re: &regex::Regex,
 ) -> Result<Value> {
@@ -557,17 +564,34 @@ pub(crate) fn declarations(
                 .0;
                 &owned_requirements
             };
+            let disabled = invocation
+                .and_then(|cli| manifest.paused_reason(case, cli))
+                .or(manifest.disabled_reason.as_deref());
+            value["disabled_reason"] = json!(disabled);
+            if requirements.requires_mysql() {
+                value["mysql_versions"] = json!(requirements.mysql_versions());
+                value["owned_inputs"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::to_value(owned_input(
+                        root,
+                        &root.join(crate::mysql::SHOP),
+                        OwnedInputKind::Container,
+                    )?)?);
+            }
             value["conditions"] = json!(requirements);
             if let Some(plan) =
                 selected.and_then(|selection| selection.plans.get(&suite.name)?.get(case))
             {
                 value["execution"] = plan.declaration();
             }
-            if selected.is_some() && manifest.disabled_reason.is_none() {
+            if selected.is_some() && disabled.is_none() {
                 let key = (
                     suite.name.clone(),
                     crate::launch_profile_name(
-                        profile.unwrap_or_else(|| default_profile(requirements)),
+                        invocation
+                            .and_then(|cli| cli.cluster_launch_profile)
+                            .unwrap_or_else(|| default_profile(requirements)),
                     ),
                     offline_fixture_label(requirements),
                     fixture_by_storage(requirements),
@@ -624,6 +648,9 @@ pub(crate) fn declarations(
 /// What the script asks of one step, whichever engine runs it. Every
 /// requirement comes from the parsed native case, independent of CLI policy.
 pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
+    if step.meta.mysql_native.is_some() {
+        return Vec::new();
+    }
     let m = &step.meta;
     let mut kinds = Vec::new();
     if m.has_error_expectation() {
@@ -694,7 +721,9 @@ pub(crate) fn required(step: &SqlStep) -> Vec<&'static str> {
 }
 
 fn step_runs_on(step: &SqlStep, engines: &BTreeSet<Engine>, engine: Engine) -> bool {
-    engines.contains(&engine) && StepPolicy::from_meta(&step.meta).runs_on(engine)
+    step.meta.mysql_native.is_none()
+        && engines.contains(&engine)
+        && StepPolicy::from_meta(&step.meta).runs_on(engine)
 }
 
 /// What a run of `engines` must evaluate for one step. A step that none of
@@ -713,6 +742,7 @@ pub(crate) struct CaseEvidence {
     pub schedule: Option<crate::case_schedule::ScheduleEvidence>,
     pub artifacts: Vec<PathBuf>,
     pub diagnostics: Vec<Value>,
+    pub mysql_native: Vec<Value>,
     pub executed: Vec<Value>,
     pub failure: Option<Value>,
     golden_updates: Vec<Value>,
@@ -964,6 +994,7 @@ pub(crate) fn comparison(
     let steps = case
         .steps
         .iter()
+        .filter(|step| step.meta.mysql_native.is_none())
         .map(|step| step_comparison(step, cli))
         .collect::<Vec<_>>();
     let criteria = crate::run_inputs::fingerprint(&(
@@ -1021,6 +1052,9 @@ impl SuiteRecorder {
             {
                 let mut oracle = evidence.oracle(case, &self.engines, expected.as_deref());
                 oracle["artifacts"] = json!(evidence.artifacts);
+                if !evidence.mysql_native.is_empty() {
+                    oracle["mysql_native"] = json!(evidence.mysql_native);
+                }
                 oracle
             },
             evidence.failure.clone(),

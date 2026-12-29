@@ -284,7 +284,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 196,
+        exercised, 195,
         "reconcile the statement gate with the grammar ledger"
     );
 }
@@ -453,6 +453,77 @@ fn commit_and_rollback_have_their_distinct_transaction_result() {
         assert_eq!(
             error.user_error().unwrap().code().as_str(),
             "sql.admit.not_in_transaction"
+        );
+    }
+}
+
+#[test]
+fn explain_uses_the_first_type_and_format_before_checking_the_subject() {
+    for options in [
+        "TYPE VALIDATE",
+        "TYPE VALIDATE, TYPE IO, FORMAT TEXT",
+        "FORMAT JSON, TYPE VALIDATE",
+        "FORMAT GRAPHVIZ, TYPE VALIDATE, TYPE DISTRIBUTED",
+    ] {
+        let sql = format!("EXPLAIN ({options}) SELECT 1");
+        assert!(
+            matches!(
+                admit_trino_statement(&sql, parse_statement(&sql).unwrap()),
+                Ok(TrinoStatementAction::Query(TrinoQueryAction::Validate(_)))
+            ),
+            "{sql}"
+        );
+        let sql = format!("EXPLAIN ({options}) INSERT INTO dst (k) VALUES (1)");
+        assert!(
+            matches!(
+                admit_trino_statement(&sql, parse_statement(&sql).unwrap()),
+                Ok(TrinoStatementAction::Prepare(TrinoStatementPreparation::ValidateInsert(node)))
+                    if node.columns.as_ref().unwrap()[0].value == "k"
+            ),
+            "{sql}"
+        );
+    }
+
+    for options in [
+        "TYPE DISTRIBUTED, TYPE VALIDATE",
+        "FORMAT TEXT, FORMAT JSON",
+        "TYPE LOGICAL, TYPE IO",
+    ] {
+        let sql = format!("EXPLAIN ({options}) SELECT 1");
+        assert!(
+            matches!(
+                admit_trino_statement(&sql, parse_statement(&sql).unwrap()),
+                Ok(TrinoStatementAction::Query(TrinoQueryAction::Explain(_)))
+            ),
+            "{sql}"
+        );
+    }
+    for (sql, refused) in [
+        ("EXPLAIN (TYPE IO, TYPE VALIDATE) SELECT 1", "TYPE IO"),
+        ("EXPLAIN (FORMAT JSON, FORMAT TEXT) SELECT 1", "FORMAT JSON"),
+        (
+            "EXPLAIN (FORMAT GRAPHVIZ, FORMAT TEXT) SHOW TABLES",
+            "FORMAT GRAPHVIZ",
+        ),
+        (
+            "EXPLAIN (FORMAT TEXT, FORMAT JSON) SHOW TABLES",
+            "SHOW TABLES",
+        ),
+        ("EXPLAIN (TYPE VALIDATE) DELETE FROM t", "DELETE"),
+        (
+            "EXPLAIN (TYPE VALIDATE) REFRESH MATERIALIZED VIEW mv",
+            "REFRESH",
+        ),
+        ("EXPLAIN INSERT INTO t VALUES (1)", "INSERT"),
+        ("EXPLAIN (TYPE LOGICAL) EXECUTE p", "EXECUTE"),
+    ] {
+        let error = admit_trino_statement(sql, parse_statement(sql).unwrap()).unwrap_err();
+        let user = error.user_error().unwrap();
+        assert_eq!(user.code().as_str(), UNSUPPORTED, "{sql}");
+        assert_eq!(
+            user.location().unwrap().column() as usize,
+            sql.find(refused).unwrap() + 1,
+            "{sql}"
         );
     }
 }
