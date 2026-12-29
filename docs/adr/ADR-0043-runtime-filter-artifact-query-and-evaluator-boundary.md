@@ -9,9 +9,9 @@ partially-superseded-by:
   - id: ADR-0391
     scope: "FinalDomain as an exchanged value. The Execution-owned evaluators and the artifact query boundary remain active."
     link: "ADR-0391-derive-runtime-filter-completion-from-join-distribution.md"
-  - id: ADR-0438
+  - id: ADR-0443
     scope: "Scalar membership probes only. Execution retains row and scan semantics."
-    link: "ADR-0438-probe-runtime-filter-membership-in-batches.md"
+    link: "ADR-0443-probe-runtime-filter-membership-in-batches.md"
 date: 2026-08-08
 provenance:
   - "PR: pending"

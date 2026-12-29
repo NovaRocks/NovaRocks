@@ -29,7 +29,7 @@ use novarocks_execution::runtime_filter::{
 
 use crate::runtime_filter::artifact::{PhysicalArtifact, ResidentMembershipIndex};
 
-// Design: ADR-0438 (docs/adr/ADR-0438-probe-runtime-filter-membership-in-batches.md)
+// Design: ADR-0443 (docs/adr/ADR-0443-probe-runtime-filter-membership-in-batches.md)
 pub(super) enum IntegerIndex {
     Int8(Index<i8>),
     Int16(Index<i16>),
