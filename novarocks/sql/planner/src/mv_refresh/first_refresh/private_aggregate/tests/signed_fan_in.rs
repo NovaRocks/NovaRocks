@@ -18,10 +18,10 @@
 use super::*;
 use crate::compiler::SqlMvRelationOccurrenceId;
 
-const FAN_IN: &str = "SELECT region, count(*) AS n, sum(value) AS total FROM
-    (SELECT region, value FROM ice.db.fact_east
-     UNION ALL SELECT region, value FROM ice.db.fact_west
-     UNION ALL SELECT region, value FROM ice.db.fact) u GROUP BY region";
+const FAN_IN: &str = "SELECT region, count(*) AS n, sum(amount) AS total FROM
+    (SELECT region, amount FROM ice.db.fact_east
+     UNION ALL SELECT region, amount FROM ice.db.fact_west
+     UNION ALL SELECT region, amount FROM ice.db.fact) u GROUP BY region";
 
 #[test]
 fn private_aggregate_signed_fan_in_reduces_exact_windows_once() {
