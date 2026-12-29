@@ -163,6 +163,9 @@ class Provider(BaseHTTPRequestHandler):
         mode, nonce = grant
         if mode["case"] == "exchange-failed":
             return self.reply("exchange", 400, {"error": "invalid_grant"}, matched=True)
+        if "lifetime" in mode:
+            refresh = None if mode["case"] == "no-refresh" else secrets.token_urlsafe(32)
+            return self.issue(mode, refresh, nonce=nonce)
         missing = mode["case"] == "missing"
         if mode["local"]:
             access = token(private, "first", email=None if missing else "etl@example.com")
@@ -174,6 +177,71 @@ class Provider(BaseHTTPRequestHandler):
             payload["id_token"] = token(private, "first", user="nightly", iss=mode["issuer"],
                                         iat=int(time.time()), nonce=nonce, at_hash=digest)
         self.reply("exchange", 200, payload, oidc=bool(nonce), matched=True)
+
+    def issue(self, mode, refresh, nonce=None, scope=None):
+        """Keep all per-login material inside this test provider."""
+        private = self.server.private
+        renewing = scope is not None
+        lifetime = mode.get("renewed_lifetime", 3600) if renewing else mode["lifetime"]
+        expires = int(time.time()) + lifetime
+        missing = mode["case"] == "missing"
+        if mode["local"]:
+            access = token(private, "first", email=None if missing else "etl@example.com",
+                           iss=mode["issuer"], exp=expires)
+        else:
+            access = secrets.token_urlsafe(32)
+        with self.server.lock:
+            if not mode["local"]:
+                self.server.access[access] = dict(expires=expires, missing=missing, reads=0)
+            if refresh:
+                self.server.grants.add(refresh)
+        payload = dict(access_token=access, token_type="Bearer", expires_in=lifetime)
+        if refresh:
+            payload["refresh_token"] = refresh
+        if mode["oidc"]:
+            digest = encode(hashlib.sha256(access.encode()).digest()[:16])
+            payload["id_token"] = token(private, "first", user="nightly", iss=mode["issuer"],
+                                        iat=int(time.time()), nonce=nonce, at_hash=digest)
+        if renewing and mode.get("renewal") == "invalid-token":
+            payload["access_token"] = secrets.token_urlsafe(32)
+        self.reply("refresh" if renewing else "exchange", 200, payload, matched=True,
+                   oidc=mode["oidc"], expires=expires, issued_refresh=bool(refresh), scope=scope)
+
+    def renew(self, fields, mode):
+        app = b"analytics:" + (self.server.private / "server.secret").read_bytes()
+        if self.headers.get("Authorization") != "Basic " + base64.b64encode(app).decode():
+            return self.reply("refresh", 401, {"error": "invalid_client"})
+        scope = sorted(fields.get("scope", [""])[0].split())
+        expected = ["email", "openid"] if mode["oidc"] else ["email"]
+        if scope != expected or len(fields.get("refresh_token", [])) != 1:
+            return self.reply("refresh", 400, {"error": "invalid_request"}, scope=scope)
+        current = fields["refresh_token"][0]
+        action = mode.get("renewal", "rotate")
+        if mode.get("pair"):
+            # Only independent processes wait at this barrier. A shared cache
+            # may legitimately send just one request with the previous grant.
+            with self.server.lock:
+                pair = self.server.pairs.setdefault(current, threading.Barrier(2))
+            pair.wait(timeout=30)
+        if action == "disconnect":
+            self.close_connection = True
+            return self.server.event("refresh", 0, scope=scope)
+        if action == "unparseable":
+            self.server.event("refresh", 200, malformed=True, scope=scope)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1")
+            self.end_headers()
+            self.wfile.write(b"{")
+            return
+        with self.server.lock:
+            accepted = current in self.server.grants and action != "revoke"
+            if action != "retain":
+                self.server.grants.discard(current)
+        if not accepted:
+            return self.reply("refresh", 400, {"error": "invalid_grant"}, scope=scope)
+        replacement = None if action == "retain" else secrets.token_urlsafe(32)
+        self.issue(mode, replacement, scope=scope)
 
     def do_GET(self):
         private = self.server.private
@@ -205,13 +273,29 @@ class Provider(BaseHTTPRequestHandler):
         if route == "/userinfo":
             auth = self.headers.get("Authorization", "")
             if auth == "Bearer " + (private / "monitor.jwt").read_text():
-                return self.reply("userinfo", 200, dict(sub="monitor", email="monitor@example.com"))
+                return self.reply("userinfo", 200, dict(sub="monitor", email="monitor@example.com"),
+                                  monitor=True)
             if mode.get("unavailable"):
                 return self.reply("userinfo", 503, {})
             if auth == "Bearer " + (private / "opaque").read_text():
+                if mode.get("revoke_job"):
+                    return self.reply("userinfo", 401, {"error": "invalid_token"})
                 return self.reply("userinfo", 200, dict(sub="nightly", email="etl@example.com"))
             if auth == "Bearer " + (private / "missing").read_text():
                 return self.reply("userinfo", 200, dict(sub="nightly"))
+            with self.server.lock:
+                access = self.server.access.get(auth.removeprefix("Bearer "))
+                if access:
+                    access["reads"] += 1
+                    ordinal = access["reads"]
+            if access and auth.startswith("Bearer "):
+                if ordinal == mode.get("fail_userinfo_on"):
+                    return self.reply("userinfo", 503, {}, ordinal=ordinal)
+                if access["expires"] > time.time():
+                    claims = dict(sub="nightly", exp=access["expires"])
+                    if not access["missing"]:
+                        claims["email"] = "etl@example.com"
+                    return self.reply("userinfo", 200, claims, ordinal=ordinal)
             return self.reply("userinfo", 401, {"error": "invalid_token"})
         self.reply("logout" if route == "/logout" else "unexpected", 404, {})
 
@@ -223,6 +307,11 @@ class Provider(BaseHTTPRequestHandler):
         fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
         if fields.get("grant_type") == ["authorization_code"]:
             return self.exchange(fields)
+        if fields.get("grant_type") == ["refresh_token"]:
+            mode = read(private / "control.json")
+            if mode.get("unavailable"):
+                return self.reply("refresh", 503, {"error": "temporarily_unavailable"})
+            return self.renew(fields, mode)
         if (fields.get("grant_type") != ["client_credentials"]
                 or fields.get("client_id") != ["nightly"]
                 or fields.get("client_secret") != [(private / "nightly.secret").read_text()]):
@@ -230,8 +319,12 @@ class Provider(BaseHTTPRequestHandler):
         scopes = sorted(fields.get("scope", [""])[0].split())
         if not set(scopes) <= {"email", "openid", "warehouse"}:
             return self.reply("token", 400, {"error": "invalid_scope"})
-        rejected = read(private / "control.json").get("reject")
-        result = secrets.token_hex(24) if rejected else (private / "opaque").read_text()
+        mode = read(private / "control.json")
+        result = secrets.token_hex(24) if mode.get("reject") else (private / "opaque").read_text()
+        if mode.get("revoke_job"):
+            result = secrets.token_urlsafe(32)
+            with self.server.lock:
+                self.server.access[result] = dict(expires=int(time.time()) + 3600, missing=False, reads=0)
         self.reply("token", 200, dict(access_token=result, token_type="Bearer", expires_in=3600),
                    scope=scopes, fixed=route.query == "fixed=1")
 
@@ -247,17 +340,22 @@ def main(private, root):
     # The candidate uses loopback. The isolated reference container reaches the
     # same test provider through its host gateway. Client credentials require TLS.
     with Server(("", 0), Provider) as metadata, Server(("", 0), Provider) as job:
+        state_lock = threading.Lock()
+        access = {}
         for server in (metadata, job):
             server.private = private
             server.event = record
             server.retried = threading.Event()
+            server.lock = state_lock
+            server.access = access
         write(private / "endpoints.json", dict(issuer=f"http://127.0.0.1:{metadata.server_port}",
                                               token=f"https://auth.test:{job.server_port}/token"))
         prepare(private)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(private / "issuer.pem", private / "key.pem")
         job.codes = {}
-        job.lock = threading.Lock()
+        job.grants = set()
+        job.pairs = {}
         job.socket = ctx.wrap_socket(job.socket, server_side=True)
         worker = threading.Thread(target=job.serve_forever)
         worker.start()
