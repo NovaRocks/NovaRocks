@@ -23,7 +23,9 @@ mod cold_projection;
 pub(super) use cold_projection::IcebergColdProjection;
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
-use super::iceberg_delete_applicability::{CATALOG, set_page_cache, with_cleanup};
+use super::iceberg_delete_applicability::{
+    CATALOG, set_page_cache, source_read_properties, with_cleanup,
+};
 use super::iceberg_manifest_pruning::{SPLIT_OPEN_TRIGGER, await_split_open, event_rows};
 use super::mv_uea7::ManagedMvRestFixture;
 use super::paimon::scan_statement_actor::ScanActor;
@@ -254,11 +256,12 @@ impl Scenario for IcebergProgressiveDiscovery {
                 })
             })
             .collect::<Result<_>>()?;
-        let mut launch = fixture.rest.static_launch_with_s3(
+        let mut launch = fixture.rest.static_launch_with_properties(
             &root.join("reader-catalog"),
             CATALOG,
             fixture.rest.rest_uri(),
             proxy.endpoint(),
+            source_read_properties(),
         )?;
         set_page_cache(&mut launch.config_overlay, false);
         Ok(launch)

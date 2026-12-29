@@ -963,7 +963,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             .await?;
         match self.access_delegation {
             RestAccessDelegationMode::Static => {
-                let file_io = crate::fs_io::build_file_io_for_location(
+                let file_io = crate::fs_io::metadata_file_io(
                     frozen.metadata_location().unwrap_or(""),
                     binding,
                 );

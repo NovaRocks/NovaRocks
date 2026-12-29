@@ -232,11 +232,7 @@ async fn run_backend(
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
     install_storage(&mut role).await?;
-    let worker = composition::compose_worker_resources(
-        role.config.runtime.effective_worker_memory_layout()?,
-        role.config.runtime.cache.private_cache_budget,
-        runtime.clone(),
-    )?;
+    let worker = composition::compose_role_worker_resources(&role.config, runtime.clone())?;
     let scan_io = start_backend_scan_io(&role.config, &worker.memory)?;
     let backend = match composition::compose_worker_server_config(
         &role.config,
@@ -344,11 +340,7 @@ async fn run_all_in_one(
     let be_started_at = Instant::now();
     install_storage(&mut fe).await?;
     install_storage(&mut be).await?;
-    let worker = composition::compose_worker_resources(
-        be.config.runtime.effective_worker_memory_layout()?,
-        be.config.runtime.cache.private_cache_budget,
-        runtime.clone(),
-    )?;
+    let worker = composition::compose_role_worker_resources(&be.config, runtime.clone())?;
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let coordinator = composition::compose_coordinator_role_config(

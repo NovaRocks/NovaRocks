@@ -308,13 +308,17 @@ impl OrphanScan<'_> {
             invalid_metadata("Iceberg table has no current metadata file location")
         })?;
 
+        // A deletion decision must still fail if a protected manifest can
+        // no longer be read, even if a previous plan retained its contents.
+        let origin =
+            crate::fs_io::build_file_io_for_location(metadata.location(), self.binding.clone());
         let mut processed_manifests = 0u64;
         let mut visited = FileNames::default();
         for snapshot in table.metadata().snapshots() {
             self.check_active()?;
             let path = snapshot.manifest_list();
             files.protect(path, budget).await?;
-            let (bytes, list_bytes) = self.read_object(table.file_io(), path, budget).await?;
+            let (bytes, list_bytes) = self.read_object(&origin, path, budget).await?;
             let Decoded::List(list) = self
                 .decode(DecodeInput::List(bytes, table.metadata_ref()), path)
                 .await?
@@ -335,8 +339,7 @@ impl OrphanScan<'_> {
                     continue;
                 }
                 files.protect(path, budget).await?;
-                let (bytes, manifest_bytes) =
-                    self.read_object(table.file_io(), path, budget).await?;
+                let (bytes, manifest_bytes) = self.read_object(&origin, path, budget).await?;
                 let Decoded::Manifest(manifest) =
                     self.decode(DecodeInput::Manifest(bytes), path).await?
                 else {

@@ -557,7 +557,13 @@ impl Scenario for IcebergScanData {
 
             let query = sum_sql(CATALOG, DATABASE, TABLE);
             warm_every_worker(context, &mut control, &query, "cold")?;
+            let before = scan_metrics::metadata(context, CATALOG)?;
             check_cache_read(context, &mut control, &query, "warm", CacheRead::Hit)?;
+            let after = scan_metrics::metadata(context, CATALOG)?;
+            ensure!(
+                before.1 > 0 && after.0 > before.0 && after.1 == before.1 && after.2 > before.2,
+                "repeated planning did not reuse immutable metadata: {before:?} -> {after:?}"
+            );
             set_cache_permissions(&mut control, Some(false))?;
             check_cache_read(context, &mut control, &query, "disabled", CacheRead::Bypass)?;
             set_cache_permissions(&mut control, None)?;
@@ -591,6 +597,24 @@ impl Scenario for IcebergScanData {
             }
 
             scan_metrics::verify(context, &self.controls)?;
+
+            let direct = "typed_read_uncached";
+            let create = local_rest_catalog_sql(direct, &warehouse);
+            let options = create.strip_suffix(')').context("catalog options")?;
+            control.execute(format!(r#"{options}, "iceberg.metadata-cache.enabled" = 'false', "fs.cache.enabled" = 'false')"#))?;
+            for _ in 0..2 {
+                let values = control
+                    .execute(sum_sql(direct, DATABASE, TABLE))
+                    .and_then(connector_bigint_rows)?;
+                ensure!(
+                    values == summed,
+                    "disabling metadata reuse changed the planned table"
+                );
+            }
+            ensure!(
+                scan_metrics::metadata(context, direct)? == (0, 0, 0),
+                "disabled metadata reads entered the memory manager"
+            );
             context.action("assert splits reached more than one backend process");
             let logs =
                 wait_for_backend_logs(context, "observe connector split assignments", |logs| {
@@ -4373,6 +4397,7 @@ fn static_credential_launch_config(
             (blue_definition.0, &rest[0], blue.endpoint()),
             (green_definition.0, &rest[1], green.endpoint()),
         ],
+        colliding,
     )?;
     if colliding {
         apply_reader_cache(&mut launch.config_overlay);
@@ -5769,6 +5794,7 @@ fn vended_execution_bearer(backend_index: usize) -> String {
 fn static_credential_role_config(
     root: &Path,
     definitions: [(&str, &LocalWarehouseRestFixture, &str); 2],
+    colliding: bool,
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
     let credentials = [
@@ -5822,6 +5848,15 @@ fn static_credential_role_config(
             extension: None,
             trino_compatible: true,
         });
+    }
+    if colliding {
+        // This fixture rewrites Avro manifests in place after the inserts.
+        // Only the worker's data cache participates in the collision probe.
+        for catalog in &mut catalogs {
+            catalog
+                .properties
+                .insert("iceberg.metadata-cache.enabled".into(), "false".into());
+        }
     }
     install_role_local_catalogs(root, &mut launch, &catalogs)?;
     Ok(launch)

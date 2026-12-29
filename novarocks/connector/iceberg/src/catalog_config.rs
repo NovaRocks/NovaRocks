@@ -86,6 +86,60 @@ impl IcebergEcsStorageScopes {
     }
 }
 
+/// The two catalog switches are independent of role-local manager settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IcebergCacheConfig {
+    file_system_enabled: bool,
+    metadata_enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IcebergCachePolicy {
+    Direct,
+    MetadataMemory,
+}
+
+impl IcebergCacheConfig {
+    pub fn parse<'a>(lookup: impl Fn(&str) -> Option<&'a str>) -> Result<Self, String> {
+        let flag = |key: &str, default| {
+            lookup(key).map_or(Ok(default), |value| {
+                novarocks_config_value::parse_boolean(value)
+                    .map_err(|_| format!("Iceberg catalog property {key} requires true or false"))
+            })
+        };
+        Ok(Self {
+            file_system_enabled: flag(declarations::FS_CACHE_ENABLED, false)?,
+            metadata_enabled: flag(declarations::METADATA_CACHE_ENABLED, true)?,
+        })
+    }
+
+    pub(crate) fn from_execution_properties(
+        properties: &novarocks_connector_types::CatalogProperties,
+    ) -> Result<Self, String> {
+        Self::parse(|key| {
+            properties
+                .execution_properties()
+                .iter()
+                .find(|property| property.key() == key)
+                .map(|property| property.value())
+        })
+    }
+
+    /// Every role loads a memory manager. No role provides a disk manager yet.
+    pub fn select(self, role: ClusterRole) -> Result<IcebergCachePolicy, String> {
+        if self.file_system_enabled {
+            return Err(
+                "fs.cache.enabled requires a disk cache manager, which is not supported".into(),
+            );
+        }
+        if self.metadata_enabled && role == ClusterRole::Coordinator {
+            Ok(IcebergCachePolicy::MetadataMemory)
+        } else {
+            Ok(IcebergCachePolicy::Direct)
+        }
+    }
+}
+
 /// Catalog property declaring which request headers a REST server may supply
 /// through `/v1/config` and still route an execution node's requests (L15).
 ///

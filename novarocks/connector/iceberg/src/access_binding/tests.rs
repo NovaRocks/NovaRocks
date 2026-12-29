@@ -167,11 +167,12 @@ impl ConnectorStorageResolver for TwoLocationVendedResolver {
     }
 }
 
-struct ExpiredSeedResolver {
+struct SeedResolver {
+    expiry: u64,
     grant: novarocks_connector_types::VendedS3SeedGrantId,
 }
 
-impl ConnectorStorageResolver for ExpiredSeedResolver {
+impl ConnectorStorageResolver for SeedResolver {
     fn resolve_vended_s3(
         &self,
         request: &StorageAccessRequest,
@@ -190,7 +191,7 @@ impl ConnectorStorageResolver for ExpiredSeedResolver {
             Some(self.grant),
             Some(
                 novarocks_connector_api::connector::VendedS3SeedMaterial::new(
-                    1,
+                    self.expiry,
                     novarocks_fs::SecretValue::new("expired-access"),
                     novarocks_fs::SecretValue::new("expired-secret"),
                     novarocks_fs::SecretValue::new("expired-token"),
@@ -217,7 +218,8 @@ fn expired_seed_resolution_keeps_the_actual_renewing_authority_unseeded() {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
-        .with_storage_resolver(Arc::new(ExpiredSeedResolver {
+        .with_storage_resolver(Arc::new(SeedResolver {
+            expiry: 1,
             grant: novarocks_connector_types::testkit::vended_s3_seed_grant_id(),
         })),
     );
@@ -852,4 +854,144 @@ fn vended_object_store_uses_the_request_resolver_instead_of_static_credentials()
     cancel.cancel();
     assert!(runtime.block_on(check()).is_err());
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+    // Even a request that would not need to sign a GET must be admitted
+    // before a lookup. A refusal must not be recorded as a cache miss.
+    let mut metadata = binding.clone();
+    let store = Arc::new(MemoryStore::new(4096, 128, Duration::from_secs(30)));
+    metadata.resources = metadata.resources.with_memory_store(store.clone());
+    metadata.metadata_scope = Some(MemoryScope::new(
+        vended_catalog_properties().handle().clone(),
+    ));
+    let io = crate::fs_io::metadata_file_io("", metadata);
+    let input = io.new_input("s3://warehouse/table/data.parquet").unwrap();
+    assert!(runtime.block_on(input.metadata()).is_err());
+    assert!(runtime.block_on(input.read()).is_err());
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 4);
+    assert!(store.snapshot().catalogs.is_empty());
+}
+
+#[tokio::test]
+async fn immutable_input_pins_authorized_bytes_between_length_reservation_and_delivery() {
+    let runtime = tokio::runtime::Handle::current();
+    let mut binding = IcebergReadBinding::new(
+        None,
+        FsAccessResolver::new(),
+        Arc::new(TokioFileIoRuntime::new(runtime.clone())),
+        novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
+        Arc::new(TokioFileIoSpawner::new(runtime)),
+    );
+    let store = Arc::new(MemoryStore::new(4096, 8, Duration::from_secs(3600)));
+    binding.resources = binding.resources.with_memory_store(store.clone());
+    binding.metadata_scope = Some(MemoryScope::new(CatalogHandle::new(
+        CatalogName::parse("lake").unwrap(),
+        CatalogVersion::from_bytes([2; 32]),
+    )));
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("manifest.avro");
+    let path = format!("file://{}", file.display());
+    std::fs::write(&file, b"manifest").unwrap();
+    let io = crate::fs_io::metadata_file_io(&path, binding.clone());
+    let second = directory.path().join("another.avro");
+    std::fs::write(&second, b"distinct").unwrap();
+    let other = format!("file://{}", second.display());
+    for (uri, expected) in [(&path, b"manifest"), (&other, b"distinct")] {
+        let verification = io.new_output(uri).unwrap().to_input_file();
+        assert_eq!(&verification.read().await.unwrap()[..], expected);
+    }
+    assert!(store.snapshot().catalogs.is_empty());
+    let cold = io.new_input(&path).unwrap();
+    assert_eq!(cold.metadata().await.unwrap().size, 8);
+    assert_eq!(store.snapshot().retained_bytes, 0);
+    assert_eq!(
+        &cold.reader().await.unwrap().read(1..3).await.unwrap()[..],
+        b"an"
+    );
+    let cold_stats = &store.snapshot().catalogs["lake"];
+    assert_eq!(cold_stats.bytes_read_externally, 8);
+    assert_eq!(cold_stats.bytes_read_from_cache, 2);
+    assert_eq!(cold_stats.hits, 0);
+    std::fs::remove_file(&file).unwrap();
+    let hot = io.new_input(&path).unwrap();
+    assert!(!hot.exists().await.unwrap());
+    assert_eq!(hot.metadata().await.unwrap().size, 8);
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    let cancelled = crate::fs_io::metadata_file_io(&path, binding.for_request(context))
+        .new_input(&path)
+        .unwrap();
+    stop.request_stop();
+    assert!(cancelled.metadata().await.is_err());
+    assert!(cancelled.read().await.is_err());
+    let direct = crate::fs_io::metadata_file_io(&path, binding.with_metadata_cache_enabled(false));
+    assert!(direct.new_input(&path).unwrap().metadata().await.is_err());
+    store.invalidate(&path);
+    assert_eq!(store.snapshot().retained_bytes, 0);
+    assert_eq!(&hot.read().await.unwrap()[..], b"manifest");
+    let reader = hot.reader().await.unwrap();
+    assert!(reader.read(7..9).await.is_err());
+    assert_eq!(&reader.read(3..8).await.unwrap()[..], b"ifest");
+    assert!(io.new_input(&path).unwrap().read().await.is_err());
+    let stats = &store.snapshot().catalogs["lake"];
+    assert_eq!(stats.fills, 1);
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.bytes_read_from_cache, 15);
+    assert_eq!(stats.bytes_read_externally, 8);
+    std::fs::write(&file, b"original").unwrap();
+    let incomplete = io.new_input(&path).unwrap();
+    assert_eq!(incomplete.metadata().await.unwrap().size, 8);
+    std::fs::write(&file, b"short").unwrap();
+    assert!(incomplete.read().await.is_err());
+    let failed = &store.snapshot().catalogs["lake"];
+    assert_eq!(failed.failed_read_bytes, 5);
+    assert_eq!(failed.bytes_read_externally, 8);
+    assert_eq!(store.snapshot().retained_bytes, 0);
+}
+
+#[test]
+fn warm_metadata_remains_subject_to_the_current_seed_authority() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut binding = vending_binding(&runtime, None, false);
+    let store = Arc::new(MemoryStore::new(4096, 128, Duration::from_secs(30)));
+    let scope = MemoryScope::new(vended_catalog_properties().handle().clone());
+    let path = MULTI_VENDED_LOCATIONS[0];
+    let key = scope.key(StorageAccessDomainId::from_bytes([0x31; 32]), path);
+    assert!(store.publish(key.clone(), bytes::Bytes::from_static(b"manifest")));
+    binding.resources = binding.resources.with_memory_store(store.clone());
+    binding.metadata_scope = Some(scope);
+    let input = |expiry| {
+        let context = ConnectorRequestContext::try_new(
+            Instant::now() + Duration::from_secs(10),
+            novarocks_resource_api::stop::StopSource::new().view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap()
+        .with_storage_resolver(Arc::new(SeedResolver {
+            expiry,
+            grant: novarocks_connector_types::testkit::vended_s3_seed_grant_id(),
+        }));
+        crate::fs_io::metadata_file_io(path, binding.for_request(context))
+            .new_input(path)
+            .unwrap()
+    };
+    let expiry = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 3_600_000;
+    let granted = input(expiry);
+    assert_eq!(runtime.block_on(granted.metadata()).unwrap().size, 8);
+    assert_eq!(&runtime.block_on(granted.read()).unwrap()[..], b"manifest");
+    let expired = input(1);
+    assert!(runtime.block_on(expired.metadata()).is_err());
+    assert!(runtime.block_on(expired.read()).is_err());
+    let snapshot = store.snapshot();
+    let observations = &snapshot.catalogs[key.catalog()];
+    assert_eq!(observations.hits, 1);
+    assert_eq!(observations.bytes_read_externally, 0);
+    assert_eq!(observations.bytes_read_from_cache, 8);
 }

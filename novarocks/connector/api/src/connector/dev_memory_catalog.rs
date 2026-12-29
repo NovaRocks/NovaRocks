@@ -225,6 +225,8 @@ fn iceberg_key(key: &str) -> Option<&'static str> {
             Some(HIVE_URI)
         }
         "hive.metastore.thrift.framed" => Some(HIVE_FRAMED),
+        "fs.cache.enabled" => Some("fs.cache.enabled"),
+        "iceberg.metadata-cache.enabled" => Some("iceberg.metadata-cache.enabled"),
         "iceberg.add-files-procedure.enabled" => Some("iceberg.add-files-procedure.enabled"),
         "iceberg.max-partitions-per-writer" => Some("iceberg.max-partitions-per-writer"),
         "iceberg.target-max-file-size" => Some("iceberg.target-max-file-size"),
@@ -278,7 +280,10 @@ fn canonical_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
         }),
         REST_PREFIX => !value.contains(['?', '#']) && !value.contains("://"),
         ICEBERG_WAREHOUSE | PAIMON_WAREHOUSE => uncredentialed_warehouse(value),
-        "iceberg.add-files-procedure.enabled" | HIVE_FRAMED => {
+        "fs.cache.enabled"
+        | "iceberg.metadata-cache.enabled"
+        | "iceberg.add-files-procedure.enabled"
+        | HIVE_FRAMED => {
             return ["true", "false"]
                 .into_iter()
                 .find(|candidate| value.eq_ignore_ascii_case(candidate));

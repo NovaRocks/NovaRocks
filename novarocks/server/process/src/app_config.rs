@@ -127,6 +127,7 @@ impl Default for QuerySettings {
 pub struct NovaRocksConfig {
     pub query_settings: QuerySettings,
     pub server: ServerConfig,
+    pub prepared_cache_managers: crate::deployment_config::PreparedCacheManagers,
     pub(crate) prepared_resource_groups:
         Option<std::sync::Arc<dyn novarocks_query_admission::ConfigurationManager>>,
     pub(crate) prepared_catalogs: Option<PreparedCatalogDeployment>,

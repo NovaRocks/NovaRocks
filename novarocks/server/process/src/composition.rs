@@ -565,7 +565,12 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(local_memory, file_cache, layout),
+        process_memory: worker_process_memory_observation(
+            local_memory,
+            file_cache,
+            layout,
+            &filesystem,
+        ),
     })
 }
 
@@ -584,6 +589,7 @@ fn worker_process_memory_observation(
     local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
     file_cache: Option<file_cache::WorkerFileCache>,
     layout: novarocks_memory::protection::WorkerMemoryLayout,
+    filesystem: &FsAccessResources,
 ) -> novarocks_worker_server::worker_metrics::ProcessMemoryObservation {
     // An unreadable jemalloc configuration was already logged at start-up;
     // its settings are then not exported rather than guessed.
@@ -614,6 +620,7 @@ fn worker_process_memory_observation(
                 file_cache::WorkerFileCache::snapshot,
             )
         }),
+        file_system_cache: cache_observation(filesystem),
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
         visible_memory: crate::memory_limit::visible_memory()
@@ -631,9 +638,11 @@ fn worker_process_memory_observation(
 /// What the Coordinator `/metrics` endpoint reports about this process's memory:
 /// the allocator and its physical readings. The Coordinator has no memory ledger;
 /// these readings serve the measured bound of its third-party internals.
-fn coordinator_process_memory_observation()
--> novarocks_coordinator::CoordinatorProcessMemoryObservation {
+fn coordinator_process_memory_observation(
+    filesystem: &FsAccessResources,
+) -> novarocks_coordinator::CoordinatorProcessMemoryObservation {
     novarocks_coordinator::CoordinatorProcessMemoryObservation {
+        file_system_cache: cache_observation(filesystem),
         allocator: crate::memory_observation::process_allocator().label(),
         sample: std::sync::Arc::new(crate::memory_observation::sample_physical),
     }
@@ -821,7 +830,7 @@ pub(crate) fn compose_coordinator_role_config(
                     runtime_config.effective_process_mem_limit_bytes()?,
                 ),
             ),
-            process_memory: Some(coordinator_process_memory_observation()),
+            process_memory: Some(coordinator_process_memory_observation(&filesystem)),
         },
         serving: CoordinatorServingConfig {
             node_version,
@@ -978,10 +987,62 @@ pub fn compose_iceberg_execution_resources(
 }
 
 pub fn compose_connector_file_planning_resources(
-    _config: &NovaRocksConfig,
+    config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<FsAccessResources> {
-    compose_connector_file_resources(runtime, Default::default(), None)
+    let resources = compose_connector_file_resources(runtime, Default::default(), None)?;
+    install_cache_managers(config, resources)
+}
+
+fn install_cache_managers(
+    config: &NovaRocksConfig,
+    resources: FsAccessResources,
+) -> anyhow::Result<FsAccessResources> {
+    let memory = config.prepared_cache_managers.memory;
+    let size = memory.max_size(config.runtime.effective_process_mem_limit_bytes()?);
+    let store = novarocks_fs::file_system_cache::MemoryStore::new(
+        size,
+        memory.max_content_length,
+        memory.ttl,
+    );
+    Ok(resources.with_memory_store(std::sync::Arc::new(store)))
+}
+
+fn cache_observation(
+    resources: &FsAccessResources,
+) -> Option<novarocks_node_management::node_metrics::CacheObservation> {
+    let memory = resources.memory_store()?.clone();
+    Some(std::sync::Arc::new(move |metrics| {
+        let sample = memory.snapshot();
+        metrics.manager(
+            "memory",
+            &[
+                ("capacity", sample.capacity_bytes),
+                ("retained", sample.retained_bytes),
+                ("expanding", sample.expanding_bytes),
+                ("evictions", sample.evictions),
+            ],
+        );
+        for (catalog, stats) in sample.catalogs {
+            metrics.catalog(
+                "memory",
+                &catalog,
+                &[
+                    ("hit", stats.hits),
+                    ("miss", stats.misses),
+                    ("bypass", stats.bypasses),
+                    ("failure", stats.failures),
+                    ("fill", stats.fills),
+                ],
+                &[
+                    ("cache", stats.bytes_read_from_cache),
+                    ("external", stats.bytes_read_externally),
+                    ("fill", stats.filled_bytes),
+                    ("failed", stats.failed_read_bytes),
+                ],
+            );
+        }
+    }))
 }
 
 pub(crate) struct WorkerResources {
@@ -989,6 +1050,19 @@ pub(crate) struct WorkerResources {
     pub(crate) memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
     filesystem: FsAccessResources,
     file_cache: Option<file_cache::WorkerFileCache>,
+}
+
+pub(crate) fn compose_role_worker_resources(
+    config: &NovaRocksConfig,
+    runtime: tokio::runtime::Handle,
+) -> anyhow::Result<WorkerResources> {
+    let mut worker = compose_worker_resources(
+        config.runtime.effective_worker_memory_layout()?,
+        config.runtime.cache.private_cache_budget,
+        runtime,
+    )?;
+    worker.filesystem = install_cache_managers(config, worker.filesystem)?;
+    Ok(worker)
 }
 
 pub(crate) fn compose_worker_resources(

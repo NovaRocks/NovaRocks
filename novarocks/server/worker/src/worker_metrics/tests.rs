@@ -445,6 +445,7 @@ fn process_memory(
     ProcessMemoryObservation {
         pressure: None,
         memory_pool: None,
+        file_system_cache: None,
         file_cache: Arc::new(|| FileCacheSnapshot::Disabled),
         allocator,
         allocator_settings,
@@ -549,6 +550,7 @@ fn attribution_backend(
         .with_process_memory(ProcessMemoryObservation {
             pressure: None,
             memory_pool: None,
+            file_system_cache: None,
             file_cache: Arc::new(|| FileCacheSnapshot::Disabled),
             allocator: "system",
             allocator_settings: Vec::new(),

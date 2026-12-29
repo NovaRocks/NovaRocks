@@ -24,6 +24,7 @@ use super::connector_mysql_actors::{
     unsigned_rows,
 };
 use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST_SPARK};
+use super::iceberg_delete_applicability::source_read_properties;
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
@@ -287,7 +288,8 @@ impl Scenario for RangeFunctional {
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         use crate::scenarios::connector::ACCEPTANCE_WORKERS;
-        let declaration = crate::scenario::ScenarioDeclaration::container(file!())
+        use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+        let mut declaration = crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRestWithSpark)
             .with_programs(&["python3"])
@@ -296,6 +298,10 @@ impl Scenario for RangeFunctional {
             .with_observation(ScenarioObservation::AfterSetup(
                 "private Spark snapshot and exact data files",
             ));
+        declaration.owned_inputs.push(OwnedInput {
+            path: "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs".into(),
+            kind: InputKind::Container,
+        });
         match self.case {
             RangeCase::MultiFile => {
                 declaration.with_observation(ScenarioObservation::DuringExecution(
@@ -380,7 +386,7 @@ impl Scenario for RangeFunctional {
             &endpoints.rest_warehouse,
             proxy.endpoint(),
             (ACCESS_KEY_ENV, SECRET_KEY_ENV),
-            Default::default(),
+            source_read_properties(),
         )];
         if self.case == RangeCase::MultiFile {
             // Each proxy owns one exact pending hold. Independent gates prove
@@ -398,7 +404,7 @@ impl Scenario for RangeFunctional {
                 &endpoints.rest_warehouse,
                 event_right.endpoint(),
                 (ACCESS_KEY_ENV, SECRET_KEY_ENV),
-                Default::default(),
+                source_read_properties(),
             ));
             // Seed the same tables in MinIO before arming either read-only proxy.
             catalogs.push(role_local_rest_catalog(
