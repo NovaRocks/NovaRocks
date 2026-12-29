@@ -20,6 +20,7 @@ use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_materializer::{
     CatalogServiceMaterializer, iceberg_table_binding_loader,
 };
+use crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::{
     MvRefreshPreparationIo, MvRefreshPreparationServices,
 };
@@ -192,12 +193,12 @@ async fn original_gate_keeps_one_table_to_view_planning_pin_and_statement_memo()
                 };
                 let fact = drive(
                     gate,
-                    crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,
+                    resolve_original_relation_fact(
+                        &materializer,
                         request,
                         &resolver,
                         context.clone(),
                         gate,
-                        false,
                     ),
                 )
                 .await
@@ -246,12 +247,12 @@ async fn original_gate_resolves_reference_before_historical_schema_and_keeps_its
             };
             let fact = drive(
                 gate,
-                crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,
+                resolve_original_relation_fact(
+                    &materializer,
                     request,
                     &resolver,
                     context.clone(),
                     gate,
-                    true,
                 ),
             )
             .await
@@ -296,7 +297,7 @@ async fn original_gate_keeps_reference_refusals_from_one_complete_observation() 
             "SELECT b.x FROM ice.db.other a JOIN ice.db.orders FOR VERSION AS OF 'missing' b ON 1=1",
         ] {
             let request = need(sql);
-            let fact = drive(gate, crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,&request, &resolver, context.clone(), gate, true)).await.unwrap();
+            let fact = drive(gate, resolve_original_relation_fact(&materializer, &request, &resolver, context.clone(), gate)).await.unwrap();
             assert_eq!(fact.id(), request.id());
             assert!(matches!(fact.outcome(), novarocks_sql::compiler::CatalogRelationOutcome::SelectionRefused(_)));
         }
@@ -334,12 +335,12 @@ async fn original_gate_preserves_connector_failures_and_retries_only_transient_o
                     let request = need("SELECT x FROM ice.db.orders");
                     let error = drive(
                         gate,
-                        crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,
+                        resolve_original_relation_fact(
+                            &materializer,
                             &request,
                             &resolver,
                             context.clone(),
                             gate,
-                            false,
                         ),
                     )
                     .await
@@ -440,12 +441,12 @@ async fn original_system_gate_resolves_declarations_without_connector_data_work(
             };
             let first = drive(
                 gate,
-                crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,
+                resolve_original_relation_fact(
+                    &materializer,
                     need,
                     &resolver,
                     context.clone(),
                     gate,
-                    true,
                 ),
             )
             .await
@@ -454,12 +455,12 @@ async fn original_system_gate_resolves_declarations_without_connector_data_work(
             assert_ne!(need.id(), second_need.id());
             let second = drive(
                 gate,
-                crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,
+                resolve_original_relation_fact(
+                    &materializer,
                     &second_need,
                     &resolver,
                     context.clone(),
                     gate,
-                    true,
                 ),
             )
             .await
@@ -572,12 +573,12 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
             assert_eq!(factory_calls.load(Ordering::Relaxed), 1);
             let original = drive(
                 gate,
-                crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,
+                resolve_original_relation_fact(
+                    &materializer,
                     request,
                     &resolver,
                     context.clone(),
                     gate,
-                    true,
                 ),
             )
             .await
@@ -624,12 +625,12 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
                 );
                 let error = drive(
                     gate,
-                    crate::query_execution::mv_assembly::refresh_preparation::catalog_reader::resolve_original_relation_fact(&materializer,None,
+                    resolve_original_relation_fact(
+                        &materializer,
                         request,
                         &resolver,
                         context.clone(),
                         gate,
-                        true,
                     ),
                 )
                 .await
