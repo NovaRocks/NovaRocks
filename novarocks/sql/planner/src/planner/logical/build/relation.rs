@@ -297,7 +297,11 @@ fn plan_unnest(
         Some(_) => pass_through(&plan_output_columns(&input)?),
         None => Vec::new(),
     };
-    let expanded = crate::analysis::schema::planner_columns(unnest.expanded_columns());
+    // Nested levels expand the arrays of this expansion later.
+    let expanded = crate::analysis::schema::planner_columns(match &unnest.computed {
+        Some(computed) => &computed.root.expanded,
+        None => &unnest.output_columns,
+    });
     let input = super::subquery::wrap_scalar_applies(
         input,
         &mut unnest.input_applies.into_inner(),
@@ -325,16 +329,69 @@ fn plan_unnest(
     };
     // Computed columns read the expanded row, so an unmatched outer row
     // computes them from a NULL item and cannot reach their defaults.
-    let mut items = left;
-    items.extend(computed.items);
-    Ok(LogicalPlanNode::new(
+    let mut arrays: std::collections::HashSet<_> = computed
+        .nested
+        .iter()
+        .filter_map(|nested| expanded_array(&nested.array))
+        .collect();
+    let mut plan = compute_level(expansion, left, computed.root, &arrays);
+    for nested in computed.nested {
+        if let Some(array) = expanded_array(&nested.array) {
+            arrays.remove(&array);
+        }
+        let kept = plan_output_columns(&plan)?
+            .into_iter()
+            .filter(|column| expanded_array(&nested.array) != Some(column.column_id))
+            .collect::<Vec<_>>();
+        let expansion = LogicalPlanNode::new(
+            LogicalPlanKind::TableFunction(PlanTableFunctionNode {
+                function_name: "unnest".to_string(),
+                args: vec![nested.array],
+                binding: nested.binding,
+                output_columns: crate::analysis::schema::planner_columns(&nested.level.expanded),
+                alias: unnest.alias.clone(),
+                ordinality: None,
+                is_left_join: true,
+            }),
+            vec![plan],
+            None,
+        );
+        plan = compute_level(expansion, pass_through(&kept), nested.level, &arrays);
+    }
+    Ok(plan)
+}
+
+fn expanded_array(array: &TypedExpr) -> Option<crate::column_id::ColumnId> {
+    match &array.kind {
+        ExprKind::ColumnRef { column_id, .. } => Some(*column_id),
+        _ => None,
+    }
+}
+
+/// Compute one level's columns over its expansion. The parent items end here;
+/// only the arrays a later level expands continue.
+fn compute_level(
+    expansion: LogicalPlanNode,
+    mut items: Vec<ProjectItem>,
+    level: crate::analysis::UnnestLevel,
+    arrays: &std::collections::HashSet<crate::column_id::ColumnId>,
+) -> LogicalPlanNode {
+    let nested: Vec<_> = level
+        .expanded
+        .iter()
+        .filter(|field| arrays.contains(&field.column_id))
+        .map(|field| field.planner_column())
+        .collect();
+    items.extend(level.items);
+    items.extend(pass_through(&nested));
+    LogicalPlanNode::new(
         LogicalPlanKind::Project(PlanProjectNode {
             items,
             output_qualifier: None,
         }),
         vec![expansion],
         None,
-    ))
+    )
 }
 
 fn is_lateral_unnest_condition_supported(condition: &Option<TypedExpr>) -> bool {

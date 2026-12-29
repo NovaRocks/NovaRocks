@@ -95,7 +95,7 @@ macro_rules! enums {
         }
     }
 }
-enums!(mode, read_mode, JsonPathMode, wire::json_path_call::Mode, {Lax => Lax, Strict => Strict});
+enums!(mode, read_mode, JsonPathMode, wire::json_path::Mode, {Lax => Lax, Strict => Strict});
 enums!(exists_error, read_exists_error, JsonPathExistsError, wire::json_path_exists::Behavior, {
     False => False, True => True, Unknown => Unknown, Error => Error
 });
@@ -171,8 +171,67 @@ pub(super) fn encode(
     type_ids: &[u32],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::JsonPathCall, Error> {
-    let parts = path.parts();
     let mut types = TypeIds(type_ids.iter());
+    let paths = preorder(path, |path| &path.parts().children, work)?;
+    let paths = map_vec(&paths, work, |path, work| {
+        encode_path(path, &mut types, work)
+    })?;
+    if types.0.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(wire::JsonPathCall { paths })
+}
+
+/// Trees travel as lists. An item is followed by its children, each with its
+/// own children.
+fn preorder<'a, T>(
+    root: &'a T,
+    children: impl Fn(&'a T) -> &'a [T],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<&'a T>, Error> {
+    let mut pending = vec![root];
+    let mut output = Vec::new();
+    while let Some(item) = pending.pop() {
+        let children = children(item);
+        reserve_exit::<Error>(pending.try_reserve(children.len()), work)?;
+        pending.extend(children.iter().rev());
+        reserve_exit::<Error>(output.try_reserve(1), work)?;
+        output.push(item);
+        work.step()?;
+    }
+    Ok(output)
+}
+
+fn from_preorder<T, U>(
+    items: &[T],
+    child_count: impl Fn(&T) -> u32,
+    work: &mut CompileCheckpoints<'_>,
+    mut build: impl FnMut(&T, Box<[U]>, &mut CompileCheckpoints<'_>) -> Result<U, Error>,
+) -> Result<U, Error> {
+    // In reverse, the children of an item are the last ones built.
+    let mut built = Vec::new();
+    work.flush()?;
+    reserve_exit::<Error>(built.try_reserve_exact(items.len()), work)?;
+    for item in items.iter().rev() {
+        let count = usize::try_from(child_count(item)).map_err(|_| invalid())?;
+        let first = built.len().checked_sub(count).ok_or_else(invalid)?;
+        let mut children = Vec::new();
+        work.flush()?;
+        reserve_exit::<Error>(children.try_reserve_exact(count), work)?;
+        children.extend(built.drain(first..).rev());
+        built.push(build(item, children.into_boxed_slice(), work)?);
+        work.step()?;
+    }
+    let root = built.pop();
+    root.filter(|_| built.is_empty()).ok_or_else(invalid)
+}
+
+fn encode_path(
+    path: &JsonPathCall<ConstantReference>,
+    types: &mut TypeIds<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<wire::JsonPath, Error> {
+    let parts = path.parts();
     let inputs = map_vec(&parts.inputs, work, |input, _| {
         Ok(wire::JsonPathInput {
             value_type_id: types.take()?,
@@ -182,20 +241,18 @@ pub(super) fn encode(
     let nodes = map_vec(&parts.nodes, work, |node, work| {
         Ok(wire::JsonPathNode {
             subtree_start: node.subtree_start,
-            kind: Some(encode_node(&node.step, &mut types, work)?),
+            kind: Some(encode_node(&node.step, types, work)?),
         })
     })?;
     let result_value_type_id = types.take()?;
-    let policy = encode_policy(&parts.policy, &mut types, work)?;
-    if types.0.next().is_some() {
-        return Err(invalid());
-    }
-    Ok(wire::JsonPathCall {
+    let policy = encode_policy(&parts.policy, types, work)?;
+    Ok(wire::JsonPath {
         mode: mode(parts.mode),
         inputs,
         nodes,
         result_value_type_id,
         policy: Some(policy),
+        child_count: u32::try_from(parts.children.len()).map_err(|_| invalid())?,
     })
 }
 
@@ -203,8 +260,8 @@ fn encode_policy(
     policy: &JsonPathPolicy,
     types: &mut TypeIds<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<wire::json_path_call::Policy, Error> {
-    use wire::json_path_call::Policy as Out;
+) -> Result<wire::json_path::Policy, Error> {
+    use wire::json_path::Policy as Out;
     Ok(match policy {
         JsonPathPolicy::Exists { on_error } => Out::Exists(wire::JsonPathExists {
             on_error: exists_error(*on_error),
@@ -432,12 +489,41 @@ where
         (self.value_type)(required(id)?, work)
     }
 
+    fn path(
+        &mut self,
+        input: &wire::JsonPath,
+        children: Box<[JsonPathCall<ConstantReference>]>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<JsonPathCall<ConstantReference>, Error> {
+        let parts = JsonPathCallParts {
+            mode: read_mode(input.mode)?,
+            inputs: map_vec(&input.inputs, work, |input, work| {
+                Ok(JsonPathInput {
+                    value_type: self.ty(input.value_type_id, work)?,
+                    format: read_format(input.format)?,
+                })
+            })?
+            .into_boxed_slice(),
+            nodes: map_vec(&input.nodes, work, |node, work| {
+                Ok(JsonPathNode {
+                    subtree_start: node.subtree_start,
+                    step: self.node(required(node.kind.as_ref())?, work)?,
+                })
+            })?
+            .into_boxed_slice(),
+            result_type: self.ty(input.result_value_type_id, work)?,
+            policy: self.policy(required(input.policy.as_ref())?, work)?,
+            children,
+        };
+        JsonPathCall::try_new(parts, self.storage.clone(), work).map_err(Into::into)
+    }
+
     fn policy(
         &mut self,
-        input: &wire::json_path_call::Policy,
+        input: &wire::json_path::Policy,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<JsonPathPolicy, Error> {
-        use wire::json_path_call::Policy as W;
+        use wire::json_path::Policy as W;
         Ok(match input {
             W::Exists(input) => JsonPathPolicy::Exists {
                 on_error: read_exists_error(input.on_error)?,
@@ -697,28 +783,17 @@ pub(super) fn decode(
         value_type,
         storage,
     };
-    let parts = JsonPathCallParts {
-        mode: read_mode(input.mode)?,
-        inputs: map_vec(&input.inputs, work, |input, work| {
-            Ok(JsonPathInput {
-                value_type: read.ty(input.value_type_id, work)?,
-                format: read_format(input.format)?,
-            })
-        })?
-        .into_boxed_slice(),
-        nodes: map_vec(&input.nodes, work, |node, work| {
-            Ok(JsonPathNode {
-                subtree_start: node.subtree_start,
-                step: read.node(required(node.kind.as_ref())?, work)?,
-            })
-        })?
-        .into_boxed_slice(),
-        result_type: read.ty(input.result_value_type_id, work)?,
-        policy: read.policy(required(input.policy.as_ref())?, work)?,
-    };
-    JsonPathCall::try_new(parts, storage.clone(), work).map_err(Into::into)
+    from_preorder(
+        &input.paths,
+        |path| path.child_count,
+        work,
+        |path, children, work| read.path(path, children, work),
+    )
 }
 
 fn layout_error(_: novarocks_scalar_types::owned_resources::layout::LayoutResourceError) -> Error {
     CompileControlError::ResourceExhausted.into()
 }
+
+#[cfg(test)]
+mod tests;

@@ -182,6 +182,10 @@ fn visit_path<'a, E>(
         }
         visit(ValueType(&input.value_type))?;
     }
+    visit(Number(path.children.len() as u128))?;
+    for child in &path.children {
+        visit_path(child, visit)?;
+    }
     Ok(())
 }
 

@@ -59,10 +59,14 @@ message UnitCallRequest {
   JsonPathCall json_path = 6;
 }
 
-// An ordered program owned by one expression definition. References use the
-// enclosing package's exact value-type and constant pool namespaces. Nodes
-// are postorder occurrences, with the final node as the scalar root.
-message JsonPathCall {
+// The paths of one expression definition in preorder. The first one is the
+// root.
+message JsonPathCall { repeated JsonPath paths = 1; }
+
+// An ordered program. References use the enclosing package's exact value-type
+// and constant pool namespaces. Nodes are postorder occurrences, with the
+// final node as the scalar root.
+message JsonPath {
   enum Mode {
     MODE_UNSPECIFIED = 0;
     MODE_LAX = 1;
@@ -78,6 +82,9 @@ message JsonPathCall {
     JsonPathQuery query = 7;
     JsonPathItems items = 8;
   }
+  // The number of paths evaluated in order over each selected item, with the
+  // same policy. They follow this path, each with its own children.
+  uint32 child_count = 9;
 }
 
 enum JsonPathFormat {
@@ -139,7 +146,8 @@ message JsonPathQuery {
   bool omit_quotes = 5;
 }
 
-// Every selected item in path order. The result is an array of JSON values.
+// Every selected item in path order with its position and the rows of the
+// child paths. The result is an array of rows.
 message JsonPathItems {
   enum Behavior {
     BEHAVIOR_UNSPECIFIED = 0;

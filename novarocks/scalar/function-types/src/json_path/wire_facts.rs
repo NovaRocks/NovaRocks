@@ -38,7 +38,10 @@ impl<C> JsonPathCall<C> {
         &'a self,
         mut visit: impl FnMut(JsonPathSourceFact<'a, C>) -> Result<(), E>,
     ) -> Result<(), E> {
-        let mut facts = SourceVisitor { visit: &mut visit };
+        self.visit_facts(&mut SourceVisitor { visit: &mut visit })
+    }
+
+    fn visit_facts<'a, E>(&'a self, facts: &mut SourceVisitor<'a, '_, '_, C, E>) -> Result<(), E> {
         let parts = self.parts();
         facts.storage(Self::backing_layout(), 1)?;
         facts.array::<JsonPathInput>(parts.inputs.len())?;
@@ -53,6 +56,10 @@ impl<C> JsonPathCall<C> {
         facts.fact(JsonPathSourceFact::ValueType(&parts.result_type))?;
         if let JsonPathPolicy::Value { conversion, .. } = &parts.policy {
             facts.dispatch(conversion)?;
+        }
+        facts.array::<JsonPathCall<C>>(parts.children.len())?;
+        for child in &parts.children {
+            child.visit_facts(facts)?;
         }
         Ok(())
     }

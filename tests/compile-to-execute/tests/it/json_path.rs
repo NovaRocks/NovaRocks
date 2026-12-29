@@ -125,7 +125,7 @@ fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
                     .iter_mut()
                     .find_map(|request| request.json_path.as_mut())
                     .unwrap();
-                let dispatch = path
+                let dispatch = path.paths[0]
                     .nodes
                     .iter_mut()
                     .find_map(|node| {
@@ -364,10 +364,12 @@ fn json_table_items_and_columns_evaluate_after_the_package_round_trip() {
     ];
     for (on_error, failing_rows) in [("", 0), (" ERROR ON ERROR", 1)] {
         let sql = format!(
-            "SELECT j.n, j.a, j.b FROM t LEFT JOIN JSON_TABLE(doc, 'lax $[*]' COLUMNS (\
+            "SELECT j.n, j.a, j.b, j.i, j.k FROM t LEFT JOIN JSON_TABLE(doc, 'lax $[*]' COLUMNS (\
              n FOR ORDINALITY, \
              a INTEGER PATH 'lax $.a' DEFAULT -1 ON EMPTY DEFAULT -2 ON ERROR, \
-             b VARCHAR FORMAT JSON PATH 'lax $.b' NULL ON ERROR){on_error}) j ON TRUE"
+             b VARCHAR FORMAT JSON PATH 'lax $.b' NULL ON ERROR, \
+             NESTED PATH 'lax $.b[*] ? (@ > 1)' COLUMNS (i FOR ORDINALITY), \
+             NESTED PATH 'lax $.a' COLUMNS (k FOR ORDINALITY)){on_error}) j ON TRUE"
         );
         let source =
             sql_source_with_declared_fields_in(crate::fixtures::product_functions(), &sql, &fields);
@@ -450,11 +452,41 @@ fn json_table_items_and_columns_evaluate_after_the_package_round_trip() {
 
         // The padded row of an outer join carries no item: its columns are
         // NULL and do not take their ON EMPTY default.
-        let first_row = list.value(0);
-        let first = first_row
-            .as_any()
-            .downcast_ref::<LargeBinaryArray>()
-            .unwrap();
+        let first_rows = list.value(0).as_struct().clone();
+        let first = first_rows.column(0).as_binary::<i64>().clone();
+        let int64 = |array: &ArrayRef| -> Vec<_> {
+            let values = array.as_primitive::<arrow::datatypes::Int64Type>();
+            values.iter().collect()
+        };
+        assert_eq!(int64(first_rows.column(1)), [Some(1), Some(2), Some(3)]);
+        // Siblings append to one array; each row holds only its own path.
+        let lists = first_rows.column(2).as_list::<i32>();
+        let nested: Vec<_> = (0..lists.len())
+            .map(|row| {
+                let rows = lists.value(row);
+                let rows = rows.as_struct();
+                assert_eq!(rows.num_columns(), 4, "{sql}");
+                let own = |item: usize| {
+                    let items = rows.column(item).as_binary::<i64>();
+                    (0..items.len()).map(|row| items.is_valid(row)).collect()
+                };
+                let present: [Vec<bool>; 2] = [own(0), own(2)];
+                (int64(rows.column(1)), int64(rows.column(3)), present)
+            })
+            .collect();
+        assert_eq!(
+            nested,
+            [
+                (
+                    vec![Some(1), None],
+                    vec![None, Some(1)],
+                    [vec![true, false], vec![false, true]]
+                ),
+                (vec![None], vec![Some(1)], [vec![false], vec![true]]),
+                (vec![], vec![], [vec![], vec![]]),
+            ],
+            "{sql}"
+        );
         let item: LargeBinaryArray = first.iter().chain([None]).collect();
         let ((values, errors), _) = evaluate("value", Arc::new(item.clone()));
         assert_eq!(errors, 0, "{sql}");
@@ -480,7 +512,7 @@ fn json_table_items_and_columns_evaluate_after_the_package_round_trip() {
                 .unwrap(),
             json_value::Kind::Object(_)
         ));
-        drop(first_row);
+        drop((first, first_rows));
         drop(items);
         assert_eq!(allocator.outstanding(), 0, "{sql}");
     }

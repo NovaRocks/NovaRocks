@@ -162,3 +162,91 @@ x	A
 -- types	varchar
 _col0
 220061002200
+
+-- query 53
+-- types	integer	bigint	integer	bigint	integer
+id	i	x	j	y
+7	1	1	NULL	NULL
+7	2	2	NULL	NULL
+7	NULL	NULL	1	3
+7	NULL	NULL	2	4
+7	NULL	NULL	3	5
+-1	NULL	NULL	NULL	NULL
+
+-- query 54
+-- types	bigint	integer	integer
+N	X	ID
+1	1	7
+1	2	7
+
+-- query 56
+-- types	bigint	bigint
+I	J
+1	NULL
+
+-- query 57
+-- types	bigint	bigint
+I	J
+1	NULL
+
+-- query 58
+-- types	bigint	bigint	bigint	integer
+N	I	J	X
+1	1	1	1
+1	1	2	2
+1	2	NULL	NULL
+1	3	1	3
+2	NULL	NULL	NULL
+
+-- query 59
+-- types	bigint	bigint	integer
+N	I	X
+1	1	NULL
+
+-- query 60
+-- types	integer	integer
+X	Y
+NULL	6
+
+-- query 61
+-- types	integer
+id
+7
+7
+8
+
+-- query 62
+-- types	bigint	integer	bigint
+n	id	i
+1	-1	NULL
+
+-- query 63
+-- types	bigint	integer	bigint
+n	id	i
+NULL	NULL	NULL
+
+-- query 67
+-- types	integer	integer	integer
+k	x	y
+1	1	NULL
+1	2	NULL
+2	NULL	3
+3	NULL	NULL
+
+-- query 68
+-- types	varchar
+T
+date
+
+-- query 69
+-- types	bigint	varchar	integer
+I	T	M
+1	a	NULL
+1	b	NULL
+2	NULL	NULL
+NULL	NULL	9
+
+-- query 71
+-- types	bigint
+_col0
+3

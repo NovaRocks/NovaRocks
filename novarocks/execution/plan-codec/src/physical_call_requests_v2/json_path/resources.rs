@@ -31,8 +31,21 @@ pub(crate) fn visit_encode_allocations<F: From<Error>>(
     work: &mut CompileCheckpoints<'_>,
     mut observe: impl FnMut(Layout, &mut CompileCheckpoints<'_>) -> Result<(), F>,
 ) -> Result<(), F> {
-    let parts = path.parts();
     observe(Layout::new::<wire::JsonPathCall>(), work)?;
+    let paths = preorder(path, |path| &path.parts().children, work)?;
+    observe(array::<wire::JsonPath>(paths.len())?, work)?;
+    for path in paths {
+        encode_path(path, &mut observe, work)?;
+    }
+    Ok(())
+}
+
+fn encode_path<F: From<Error>>(
+    path: &JsonPathCall<ConstantReference>,
+    observe: &mut ObserveAllocation<'_, F>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), F> {
+    let parts = path.parts();
     observe(array::<wire::JsonPathInput>(parts.inputs.len())?, work)?;
     observe(array::<wire::JsonPathNode>(parts.nodes.len())?, work)?;
     for node in &parts.nodes {
@@ -45,20 +58,20 @@ pub(crate) fn visit_encode_allocations<F: From<Error>>(
                 observe(array::<wire::JsonPathSubscript>(subscripts.len())?, work)?
             }
             Unary { dispatch, .. } | Binary { dispatch, .. } | Comparison { dispatch, .. } => {
-                encode_dispatch(dispatch, &mut observe, work)?;
+                encode_dispatch(dispatch, observe, work)?;
             }
             Method { method, .. } => match method {
                 JsonPathMethod::Double(dispatch)
                 | JsonPathMethod::Ceiling(dispatch)
                 | JsonPathMethod::Floor(dispatch)
                 | JsonPathMethod::Abs(dispatch) => {
-                    encode_dispatch(dispatch, &mut observe, work)?;
+                    encode_dispatch(dispatch, observe, work)?;
                 }
                 JsonPathMethod::Datetime { template, dispatch } => {
                     if let Some(template) = template {
                         observe(array::<u8>(template.len())?, work)?;
                     }
-                    encode_dispatch(dispatch, &mut observe, work)?;
+                    encode_dispatch(dispatch, observe, work)?;
                 }
                 _ => {}
             },
@@ -68,7 +81,7 @@ pub(crate) fn visit_encode_allocations<F: From<Error>>(
         work.step().map_err(Error::from)?;
     }
     if let JsonPathPolicy::Value { conversion, .. } = &parts.policy {
-        encode_dispatch(conversion, &mut observe, work)?;
+        encode_dispatch(conversion, observe, work)?;
     }
     Ok(())
 }
@@ -127,6 +140,17 @@ pub(crate) fn visit_decode_facts<'a, F: From<Error>>(
         work,
     };
     visitor.emit(DecodeFact::Source(Layout::new::<wire::JsonPathCall>()))?;
+    visitor.arrays::<_, JsonPathCall<ConstantReference>>(&input.paths)?;
+    for path in &input.paths {
+        decode_path(path, &mut visitor)?;
+    }
+    Ok(())
+}
+
+fn decode_path<'s, F: From<Error>>(
+    input: &'s wire::JsonPath,
+    visitor: &mut DecodeVisitor<'s, '_, '_, '_, F>,
+) -> Result<(), F> {
     visitor.emit(DecodeFact::Allocation {
         layout: JsonPathCall::<ConstantReference>::backing_layout().map_err(layout_error)?,
         copies: 1,
@@ -160,7 +184,7 @@ pub(crate) fn visit_decode_facts<'a, F: From<Error>>(
         }
     }
     visitor.emit(DecodeFact::Type(required(input.result_value_type_id)?))?;
-    if let wire::json_path_call::Policy::Value(value) = required(input.policy.as_ref())? {
+    if let wire::json_path::Policy::Value(value) = required(input.policy.as_ref())? {
         visitor.dispatch(required(value.conversion.as_ref())?)?;
     }
     Ok(())

@@ -475,14 +475,15 @@ impl AnalyzerContext<'_> {
         )?;
         let value_type = call.value_type().clone();
         let has_environment = environment.iter().any(Option::is_some);
+        let nested = match shape {
+            super::json_path::ScalarPath::Items { nested, .. } => nested,
+            _ => &[],
+        };
+        let identity = path_identity(invocation, nested, &analyzed.request);
         let binding = self
             .binding_finalizer()
             .bind_path_environment(call.binding, name, span, environment)?
-            .with_json_path(
-                &invocation.json_path.value,
-                analyzed.request,
-                has_environment,
-            );
+            .with_json_path(identity, analyzed.request, has_environment);
         let volatility = binding.semantics.volatility;
         let expression = TypedExpr {
             value_type,
@@ -501,6 +502,20 @@ impl AnalyzerContext<'_> {
             None => Ok(expression),
         }
     }
+}
+
+#[recursive::recursive]
+fn path_identity(
+    invocation: &ast::JsonPathInvocation,
+    nested: &[super::json_path::NestedPath],
+    path: &novarocks_function_types::json_path::JsonPathCall,
+) -> crate::binding::JsonPathIdentity {
+    let children = nested
+        .iter()
+        .zip(&path.parts().children)
+        .map(|(nested, path)| path_identity(&nested.invocation, &nested.nested, path))
+        .collect();
+    crate::binding::JsonPathIdentity::new(&invocation.json_path.value, path, children)
 }
 
 fn verify_path_default(

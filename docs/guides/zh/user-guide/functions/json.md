@@ -224,7 +224,24 @@ ORDER BY 1, 2;
 - 文档无法解析或根路径出错时，默认不产生行。在列定义之后写 `ERROR ON ERROR` 可以改为报错，这也会成为各列省略 ON ERROR 时的处理方式。
 - 与 `JSON_TABLE` 连接时，条件只能写 `ON TRUE`，其他筛选放到 WHERE。RIGHT JOIN 和 FULL JOIN 中不能引用左侧的列。
 - 没有被查询读取的列不会计算。只写 `count(*)` 时，某列的 `ERROR ON ERROR` 不会触发。需要校验转换时，请在查询中读取该列。
-- 暂不支持 `NESTED PATH` 和 `PLAN`。
+- 暂不支持 `PLAN`。
+
+一项里还有明细数组时，用 `NESTED PATH` 再展开一层。多个 `NESTED PATH` 各自列出自己的明细，不会两两配对：
+
+```sql
+SELECT id, i, x, j, y
+FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3]},{"id":8}]', 'lax $[*]' COLUMNS (
+    id INTEGER PATH 'lax $.id',
+    NESTED PATH 'lax $.a[*]' COLUMNS (i FOR ORDINALITY, x INTEGER PATH 'lax $'),
+    NESTED PATH 'lax $.b[*]' COLUMNS (j FOR ORDINALITY, y INTEGER PATH 'lax $'))) AS jt
+ORDER BY id, i NULLS LAST, j;
+```
+
+订单 7 得到三行，前两行来自 a，第三行来自 b。每行只填写自己那一支的列，另一支的列和行号为 NULL。订单 8 两个数组都没有，仍保留一行。
+
+- `NESTED PATH` 可以继续嵌套。子路径从父项开始取值，不能使用 `PASSING` 的变量。
+- 整次调用中的列名和路径名不能重复，包括各层嵌套中的名字。
+- 子路径出错时，默认只有这条路径不产生行。`ERROR ON ERROR` 对所有路径生效。
 
 将明细转换为数组前先保留错误来源，再看[订单展开行数](collections.md#一张订单应当展开几行)。
 

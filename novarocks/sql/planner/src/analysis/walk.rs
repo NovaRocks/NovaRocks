@@ -307,7 +307,7 @@ pub(crate) fn try_for_each_relation_expression<E>(
                     return Ok(false);
                 }
             }
-            let computed = unnest.computed_items().iter().map(|item| &item.expr);
+            let computed = unnest.computed_items().map(|item| &item.expr);
             for expr in unnest.args.iter().chain(computed) {
                 if !each(expr)? {
                     return Ok(false);

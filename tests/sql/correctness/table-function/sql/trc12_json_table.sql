@@ -17,7 +17,7 @@
 
 
 -- @order_sensitive=false
--- Test Objective: JSON_TABLE with regular and ordinality columns returns the rows, types and errors of Trino 484.
+-- Test Objective: JSON_TABLE with regular, ordinality and nested columns returns the rows, types and errors of Trino 484.
 
 -- query 1
 SELECT n, id, items FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' COLUMNS (n FOR ORDINALITY, id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, items VARCHAR FORMAT JSON PATH 'lax $.a')) AS jt ORDER BY n;
@@ -195,3 +195,65 @@ SELECT * FROM (VALUES 1) t(x), JSON_TABLE('[1,2]', 'lax $[*]' COLUMNS (a INTEGER
 
 -- query 52
 SELECT to_hex(a) FROM JSON_TABLE('["a"]', 'lax $[*]' COLUMNS (a VARBINARY FORMAT JSON ENCODING UTF16 PATH 'lax $'));
+
+-- query 53
+SELECT id, i, x, j, y FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4,5]},{}]', 'lax $[*]' COLUMNS (id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' COLUMNS (i FOR ORDINALITY, x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' COLUMNS (j FOR ORDINALITY, y INTEGER PATH 'lax $'))) AS jt;
+
+-- query 54
+SELECT * FROM JSON_TABLE('[{"id":7,"a":[1,2]}]', 'lax $[*]' COLUMNS (n FOR ORDINALITY, NESTED PATH 'lax $.a[*]' AS p COLUMNS (x INTEGER PATH 'lax $'), id INTEGER PATH 'lax $.id'));
+
+-- query 55
+-- @expect_trino_error=PATH_EVALUATION_ERROR,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (NESTED PATH 'lax $[0]' COLUMNS (i FOR ORDINALITY), NESTED PATH 'strict $[42]' COLUMNS (j FOR ORDINALITY)) ERROR ON ERROR);
+
+-- query 56
+SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (NESTED PATH 'lax $[0]' COLUMNS (i FOR ORDINALITY), NESTED PATH 'strict $[42]' COLUMNS (j FOR ORDINALITY)) EMPTY ON ERROR);
+
+-- query 57
+SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (NESTED PATH 'lax $[0]' COLUMNS (i FOR ORDINALITY), NESTED PATH 'strict $[42]' COLUMNS (j FOR ORDINALITY)));
+
+-- query 58
+SELECT * FROM JSON_TABLE('[{"a":[[1,2],[],[3]]},{"a":[]}]', 'lax $[*]' COLUMNS (n FOR ORDINALITY, NESTED PATH 'strict $.a[*]' COLUMNS (i FOR ORDINALITY, NESTED PATH 'strict $[*]' COLUMNS (j FOR ORDINALITY, x INTEGER PATH 'lax $'))));
+
+-- query 59
+SELECT * FROM JSON_TABLE('[null]', 'lax $[*]' COLUMNS (n FOR ORDINALITY, NESTED PATH 'lax $' COLUMNS (i FOR ORDINALITY, x INTEGER PATH 'lax $' DEFAULT 5 ON EMPTY)));
+
+-- query 60
+SELECT * FROM JSON_TABLE('[{"b":[1]}]', 'lax $[*]' COLUMNS (NESTED PATH 'lax $.a[*]' COLUMNS (x INTEGER PATH 'lax $.z' DEFAULT 5 ON EMPTY), NESTED PATH 'lax $.b[*]' COLUMNS (y INTEGER PATH 'lax $.z' DEFAULT 6 ON EMPTY)));
+
+-- query 61
+SELECT id FROM JSON_TABLE('[{"id":7,"a":[1,1]},{"id":8}]', 'lax $[*]' COLUMNS (id INTEGER PATH 'lax $.id', NESTED PATH 'lax $.a[*]' COLUMNS (x INTEGER PATH 'lax $')));
+
+-- query 62
+SELECT n, id, i FROM (VALUES 1) t(x) FULL JOIN JSON_TABLE('[{}]', 'lax $[*]' COLUMNS (n FOR ORDINALITY, id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' COLUMNS (i FOR ORDINALITY))) ON TRUE;
+
+-- query 63
+SELECT n, id, i FROM (VALUES 1) t(x) FULL JOIN JSON_TABLE('[]', 'lax $[*]' COLUMNS (n FOR ORDINALITY, id INTEGER PATH 'lax $.id' DEFAULT -1 ON EMPTY, NESTED PATH 'lax $.a[*]' COLUMNS (i FOR ORDINALITY))) ON TRUE;
+
+-- query 64
+-- @expect_trino_error=DUPLICATE_COLUMN_OR_PATH_NAME,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (a INTEGER PATH 'lax $', NESTED PATH 'lax $' COLUMNS (a INTEGER PATH 'lax $')));
+
+-- query 65
+-- @expect_trino_error=DUPLICATE_COLUMN_OR_PATH_NAME,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' COLUMNS (a INTEGER PATH 'lax $', NESTED PATH 'lax $' AS a COLUMNS (b INTEGER PATH 'lax $')));
+
+-- query 66
+-- @expect_trino_error=INVALID_PATH,USER_ERROR
+SELECT * FROM JSON_TABLE('[1]', 'lax $' PASSING 1 AS "v" COLUMNS (NESTED PATH 'lax $v' COLUMNS (b INTEGER PATH 'lax $')));
+
+-- query 67
+SELECT t.k, j.x, j.y FROM (VALUES (1, '{"a":[1,2]}'), (2, '{"b":[3]}'), (3, '[]')) t(k, d) LEFT JOIN JSON_TABLE(d, 'lax $' COLUMNS (NESTED PATH 'lax $.a[*]' COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' COLUMNS (y INTEGER PATH 'lax $'))) j ON TRUE;
+
+-- query 68
+SELECT * FROM JSON_TABLE('[1]', 'lax $v' PASSING DATE '2020-01-01' AS "v" COLUMNS (NESTED PATH 'lax $' COLUMNS (t VARCHAR PATH 'lax $.type()')) ERROR ON ERROR);
+
+-- query 69
+SELECT * FROM JSON_TABLE('{"o":[{"l":[{"t":["a","b"]},{"t":[]}],"m":[9]}]}', 'lax $.o[*]' COLUMNS (NESTED PATH 'lax $.l[*]' COLUMNS (i FOR ORDINALITY, NESTED PATH 'lax $.t[*]' COLUMNS (t VARCHAR PATH 'lax $')), NESTED PATH 'lax $.m[*]' COLUMNS (m INTEGER PATH 'lax $')));
+
+-- query 70
+-- @expect_trino_error=JSON_VALUE_RESULT_ERROR,USER_ERROR
+SELECT * FROM JSON_TABLE('{"a":["x"]}', 'lax $' COLUMNS (NESTED PATH 'lax $.a[*]' COLUMNS (x INTEGER PATH 'lax $')) ERROR ON ERROR);
+
+-- query 71
+SELECT count(*) FROM JSON_TABLE('{"a":[1,2],"b":[3]}', 'lax $' COLUMNS (NESTED PATH 'lax $.a[*]' COLUMNS (x INTEGER PATH 'lax $'), NESTED PATH 'lax $.b[*]' COLUMNS (y INTEGER PATH 'lax $')));

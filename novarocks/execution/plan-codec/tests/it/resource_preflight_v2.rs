@@ -680,8 +680,8 @@ fn json_path_payload_charges_generated_backing_and_large_text_before_decode() {
 
     let mut original = request();
     let regex = "字".repeat(4_000);
-    let path = call::JsonPathCall {
-        mode: call::json_path_call::Mode::Strict as i32,
+    let path = call::JsonPath {
+        mode: call::json_path::Mode::Strict as i32,
         inputs: vec![],
         nodes: vec![call::JsonPathNode {
             subtree_start: 0,
@@ -693,11 +693,12 @@ fn json_path_payload_charges_generated_backing_and_large_text_before_decode() {
             })),
         }],
         result_value_type_id: Some(0),
-        policy: Some(call::json_path_call::Policy::Exists(call::JsonPathExists {
+        policy: Some(call::json_path::Policy::Exists(call::JsonPathExists {
             on_error: call::json_path_exists::Behavior::Error as i32,
         })),
+        child_count: 0,
     };
-    original.json_path = Some(Box::new(path));
+    original.json_path = Some(Box::new(call::JsonPathCall { paths: vec![path] }));
     let raw = wrap_request(&original.encode_to_vec());
     let model = model();
     let projection = model
@@ -707,7 +708,10 @@ fn json_path_payload_charges_generated_backing_and_large_text_before_decode() {
     assert!(!projection.contains_retired_field);
     let usage = projection.usage;
     assert!(usage.copied_bytes_upper >= regex.len());
-    let live_floor = size::<call::JsonPathCall>() + size::<call::JsonPathNode>() + regex.len();
+    let live_floor = size::<call::JsonPathCall>()
+        + size::<call::JsonPath>()
+        + size::<call::JsonPathNode>()
+        + regex.len();
     assert!(usage.cumulative_requested_heap_bytes_upper >= live_floor);
 
     let decoded = wire::FragmentPackage::decode(raw.as_slice()).unwrap();

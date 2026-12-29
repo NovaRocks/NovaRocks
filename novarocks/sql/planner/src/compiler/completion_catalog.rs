@@ -934,6 +934,31 @@ impl<'a> CatalogNeedCollector<'a> {
     }
 
     #[recursive::recursive]
+    fn collect_json_table_columns(
+        &mut self,
+        columns: &[ast::JsonTableColumn],
+        scope: &CteScope,
+    ) -> Result<(), SqlCompileError> {
+        for column in columns {
+            match column {
+                ast::JsonTableColumn::Value(column) => {
+                    for default in [&column.empty_default, &column.error_default]
+                        .into_iter()
+                        .flatten()
+                    {
+                        self.collect_expr(default, scope)?;
+                    }
+                }
+                ast::JsonTableColumn::Nested(nested) => {
+                    self.collect_json_table_columns(&nested.columns, scope)?;
+                }
+                ast::JsonTableColumn::Ordinality(_) | ast::JsonTableColumn::Query(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    #[recursive::recursive]
     fn collect_relation(
         &mut self,
         relation: &ast::Relation,
@@ -1011,17 +1036,7 @@ impl<'a> CatalogNeedCollector<'a> {
                 for parameter in &invocation.path_parameters {
                     self.collect_expr(&parameter.parameter, scope)?;
                 }
-                for column in &node.columns {
-                    if let ast::JsonTableColumn::Value(column) = column {
-                        for default in [&column.empty_default, &column.error_default]
-                            .into_iter()
-                            .flatten()
-                        {
-                            self.collect_expr(default, scope)?;
-                        }
-                    }
-                }
-                Ok(())
+                self.collect_json_table_columns(&node.columns, scope)
             }
             ast::Relation::PatternRecognition(_)
             | ast::Relation::Sampled(_)

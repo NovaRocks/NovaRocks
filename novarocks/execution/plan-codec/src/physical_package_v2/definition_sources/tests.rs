@@ -2275,6 +2275,7 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
                     environment: Box::new([timezone]),
                 })),
             },
+            children: Box::default(),
         },
         ValueTypeStorageLifetime::pure(),
         &mut work,
