@@ -26,9 +26,36 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(crate) const SHOP: &str = "tests/sql/correctness/mysql/shop.sql";
+
+/// Observe process signals while the runner owns a MySQL batch. The runtime
+/// joins its worker before the caller restores the batch environment.
+pub fn watch_signals(
+    interrupted: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
+) -> Result<tokio::runtime::Runtime> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_io()
+        .build()?;
+    let guard = runtime.enter();
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    drop(guard);
+    runtime.spawn(async move {
+        tokio::select! { _ = interrupt.recv() => (), _ = terminate.recv() => () }
+        interrupted.store(true, Ordering::Relaxed);
+        abort.store(true, Ordering::Relaxed);
+    });
+    Ok(runtime)
+}
 
 #[derive(Default)]
 pub(crate) struct Inputs {
@@ -78,14 +105,21 @@ impl Inputs {
         root: &Path,
         line: u8,
         timeout: std::time::Duration,
+        interrupted: Arc<AtomicBool>,
     ) -> Result<(MySqlBatch, Value)> {
         let (image, id) = self
             .images
             .get(&line)
             .context("missing checked MySQL image")?;
         let script = self.script.as_deref().context("missing checked shop.sql")?;
-        let batch =
-            MySqlBatch::start(root, &root.join("logs/mysql-fixtures"), id, script, timeout)?;
+        let batch = MySqlBatch::start(
+            root,
+            &root.join("logs/mysql-fixtures"),
+            id,
+            script,
+            timeout,
+            interrupted,
+        )?;
         let facts = json!({"kind":"mysql_start","mysql_version":line,"image":image,"image_id":id,
             "server_version":batch.server_version(),"host_address":batch.host_address(),
             "container_address":batch.container_address(),"shop_sha256":crate::results_record::digest(script.as_bytes())});

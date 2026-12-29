@@ -18,7 +18,7 @@
 //! One supervised native connection per action. The mysql CLI encodes
 //! cells in batch mode, including embedded line and field separators.
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_test_support::{ManagedCommand, capture_command_until};
+use novarocks_test_support::{ManagedCommand, capture_command_until_cancelled};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Output;
@@ -27,12 +27,17 @@ use std::time::{Duration, Instant};
 
 pub(super) type Run = Arc<dyn Fn(ManagedCommand, Instant) -> Result<Vec<u8>> + Send + Sync>;
 
-pub(super) fn capture(command: ManagedCommand, deadline: Instant) -> Result<Vec<u8>> {
-    let outcome = capture_command_until(
+pub(super) fn capture(
+    command: ManagedCommand,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>> {
+    let outcome = capture_command_until_cancelled(
         command,
         tempfile::tempfile()?,
         tempfile::tempfile()?,
         deadline,
+        cancelled,
     )?;
     ensure!(
         !outcome.timed_out && outcome.failures.is_empty(),

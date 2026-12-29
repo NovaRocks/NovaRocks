@@ -132,9 +132,21 @@ impl MySqlBatch {
         image_id: &str,
         shop_sql: &str,
         timeout: Duration,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Self> {
-        let resources = Resources::new(registration_root, timeout, Arc::new(client::capture));
-        Self::launch(repo_root, resources, image_id, shop_sql)
+        // Cancellation of an in-flight statement must leave cleanup commands usable.
+        let resources = Resources::new(
+            registration_root,
+            timeout,
+            Arc::new(|cmd, end| client::capture(cmd, end, || false)),
+        );
+        let mut batch = Self::launch(repo_root, resources, image_id, shop_sql)?;
+        batch.client.run = Arc::new(move |cmd, end| {
+            client::capture(cmd, end, || {
+                cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            })
+        });
+        Ok(batch)
     }
 
     fn launch(

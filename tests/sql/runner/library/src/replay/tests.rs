@@ -662,6 +662,7 @@ fn reference_mysql_readback_runs_after_an_expected_refusal_and_gates_publication
             &inputs,
             &mut run.evidence,
             &mut run.log,
+            || false,
             Some(|engine, step: &SqlStep| {
                 assert_eq!(engine, Engine::Trino);
                 lock(&run.sent).push(format!("mysql: {}", step.query_number));
@@ -699,6 +700,24 @@ fn reference_mysql_readback_runs_after_an_expected_refusal_and_gates_publication
         }
     }
 
+    // Cancellation between the native setup and the first query blocks all SQL.
+    let cancelled = std::cell::Cell::new(false);
+    let mut run = Run::new(&[], &[]);
+    run.replay.with_target = false;
+    assert!(run_reference_steps(
+        run.replay,
+        &inputs,
+        &mut run.evidence,
+        &mut run.log,
+        || cancelled.get(),
+        Some(|_, step: &SqlStep| {
+            assert_eq!(step.query_number, 1);
+            cancelled.set(true);
+            Ok(())
+        }),
+    ));
+    assert!(cancelled.get() && lock(&run.sent).is_empty());
+
     // A failed single-side verification also stops before any later writes.
     let mut run = Run::new(&[], &[(READ, Rows(vec![41]))]).recorded(&[(2, 0)]);
     run.replay.with_target = false;
@@ -711,6 +730,7 @@ fn reference_mysql_readback_runs_after_an_expected_refusal_and_gates_publication
         &verify,
         &mut run.evidence,
         &mut run.log,
+        || false,
         Some(|_, step: &SqlStep| {
             assert_eq!(step.query_number, 1);
             Ok(())

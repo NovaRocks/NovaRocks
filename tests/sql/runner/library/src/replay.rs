@@ -763,6 +763,7 @@ pub(crate) fn run_reference_case(
             &CaseInputs::new(ctx, case, None),
             evidence,
             &mut log,
+            || native.is_some() && abort.load(Ordering::Relaxed),
             native.map(|case| move |engine, step: &SqlStep| case.execute(engine, step)),
         ),
     };
@@ -803,12 +804,18 @@ fn run_reference_steps(
     inputs: &CaseInputs<'_>,
     evidence: &mut CaseEvidence,
     log: &mut String,
+    cancelled: impl Fn() -> bool,
     mut native: Option<impl FnMut(Engine, &SqlStep) -> Result<()>>,
 ) -> bool {
     let mut failed = false;
     let mut cleaning = false;
     let mut blocked = Vec::new();
     for step in &inputs.case.steps {
+        if !step.meta.cleanup && replay.stopped().is_none() && cancelled() {
+            replay.stop(step, "batch cancelled");
+            evidence.record_independent_failure(Some(step.query_number), "batch cancelled".into());
+            failed = true;
+        }
         if !step.meta.cleanup && replay.stopped().is_some() {
             blocked.push(step.query_number);
             continue;

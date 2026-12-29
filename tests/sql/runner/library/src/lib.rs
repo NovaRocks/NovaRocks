@@ -3401,6 +3401,7 @@ fn run_case(
             }
         };
         if outcome.status == CaseStatus::Fail
+            && !abort.load(Ordering::Relaxed)
             && let Some((_, batch)) = &ctx.mysql
             && let Err(error) = batch.check_ready()
         {
@@ -7325,6 +7326,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             let mut publication_catalog_fixture = None;
             let mut proxy_start_attempted = false;
             let mut mysql_batch = None;
+            let interrupted = Arc::new(AtomicBool::new(false));
+            let abort = Arc::new(AtomicBool::new(false));
             let fixture_primary = (|| -> Result<i32> {
                 let fixture_endpoints = variant
                     .storage
@@ -8036,11 +8039,18 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 } else {
                     (None, None)
                 };
+                let _signals = (!cli.dry_run && variant.mysql.is_some())
+                    .then(|| mysql::watch_signals(interrupted.clone(), abort.clone()))
+                    .transpose()?;
                 if !cli.dry_run
                     && let Some(line) = variant.mysql
                 {
-                    let (service, facts) =
-                        mysql_inputs.start(&base_dir, line, cluster::startup_timeout())?;
+                    let (service, facts) = mysql_inputs.start(
+                        &base_dir,
+                        line,
+                        cluster::startup_timeout(),
+                        interrupted.clone(),
+                    )?;
                     mysql_batch = Some((line, Arc::new(service)));
                     results_writer.write(facts)?;
                 }
@@ -8475,8 +8485,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         return Ok(1);
                     }
 
-                    // Global abort flag for fail-fast
-                    let abort = AtomicBool::new(false);
                     let stdout_lock = Mutex::new(());
 
                     let suite_outcomes = run_batch_with_hooks(
@@ -8701,6 +8709,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 server_recorded.store(needs_target, Ordering::Relaxed);
                 result
             })();
+            let fixture_primary = fixture_primary.and_then(|code| {
+                ensure!(
+                    !interrupted.load(Ordering::Relaxed),
+                    "MySQL batch interrupted"
+                );
+                Ok(code)
+            });
             let mut fixture_failures = Vec::new();
             if let Some((line, batch)) = mysql_batch.take() {
                 let exit = Arc::try_unwrap(batch)
