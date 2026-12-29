@@ -164,7 +164,7 @@ fn frozen_roundtrip(
     let standard = inputs
         .refresh_state(facts.binding(), 1, 1_700_000_020_000)
         .unwrap();
-    let source = ConnectorMvSourceState::View {
+    let source = PolicySource::View {
         source: ConnectorMvSourceName {
             catalog: "ice".into(),
             namespace: vec!["auth".into()],
