@@ -13,7 +13,7 @@ use super::mv_uea7::{
     select_catalog_and_namespace,
 };
 use super::mv_uea7::{mv_public_error, mv_response_needs_cancel, mv_response_with_cleanup};
-use super::mv_uea7_storage::assert_full_refresh_snapshots;
+use super::mv_uea7_storage::assert_refresh_snapshot;
 use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
@@ -561,7 +561,7 @@ fn current_record(metadata: &Value) -> Result<Record> {
     graph
         .snapshots
         .iter()
-        .find(|(id, _)| Some(*id) == graph.current)
+        .find(|(id, _)| Some(*id) == graph.publication)
         .and_then(|(_, p)| p.clone())
         .context("current MV lacks P")
 }
@@ -1954,9 +1954,6 @@ impl Documents {
         let snapshots = stable["snapshots"]
             .as_array()
             .context("refresh snapshots missing")?;
-        let table_uuid = stable["table-uuid"]
-            .as_str()
-            .context("refresh table UUID missing")?;
         ensure!(
             graph.record_bytes.len() == 300 && snapshots.len() == graph.snapshots.len(),
             "300 refreshes must retain exactly one original publication per refresh"
@@ -2017,24 +2014,15 @@ impl Documents {
             let (snapshot, (id, record)) = history
                 .next()
                 .with_context(|| format!("continuous refresh {index} has no snapshot"))?;
-            let (publication, id, record) = if let Some(record) = record {
-                ensure!(
-                    snapshot["summary"]["operation"] == "append"
-                        && snapshot["parent-snapshot-id"].as_i64() == previous,
-                    "continuous append {index} did not extend its original parent"
-                );
-                (snapshot, id, record)
-            } else {
-                let (append, (id, Some(record))) = history
-                    .next()
-                    .with_context(|| format!("continuous FULL refresh {index} has no append"))?
-                else {
-                    bail!("continuous FULL refresh {index} did not publish its append");
-                };
-                assert_full_refresh_snapshots(table_uuid, previous, snapshot, append)
-                    .with_context(|| format!("continuous FULL refresh {index}"))?;
-                (append, id, record)
-            };
+            let publication = snapshot;
+            let record = record
+                .as_ref()
+                .with_context(|| format!("refresh {index} lacks its publication"))?;
+            assert_refresh_snapshot(previous, publication)?;
+            ensure!(matches!(
+                publication["summary"]["operation"].as_str(),
+                Some("append" | "overwrite")
+            ));
             let session = publication["summary"]["novarocks.write.session.v1"]
                 .as_str()
                 .context("continuous refresh is missing its write session")?;

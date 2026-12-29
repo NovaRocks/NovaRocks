@@ -124,7 +124,7 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
     assert_eq!(publication.inputs, expected_inputs);
     assert_eq!(publication.logical_result_rows, Some(740));
     let payload = encode_publication_payload(publication, b).unwrap();
-    assert_eq!(payload.len(), 27);
+    assert_eq!(payload.len(), 29 + expected_inputs.len() * 4);
     let standard = publication.refresh_state.as_ref().unwrap();
     assert_eq!(standard.source_states.len(), 1);
     assert_eq!(

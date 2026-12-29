@@ -27,7 +27,7 @@ use crate::scenarios::mv_uea7_documents::wire::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     CrossProcessCluster, RoleFile, RoleTarget, TestClusterOwner,
-    mv_snapshot_oracle::{SourceState, compact_publication},
+    mv_snapshot_oracle::{PolicySource, compact_publication},
     publication_catalog::{
         CatalogWireAction, CatalogWireTarget, FixtureFaultGuard, PublicationCatalogFixture,
         PublicationFault, RetainedMvCommit,
@@ -173,7 +173,7 @@ fn check_bindings(d: &Deployment, stage: &str) -> Result<()> {
         if let Some(snapshot) = obs["source"].as_i64() {
             ensure!(
                 matches!(published.policy_sources.as_slice(),
-                [SourceState::Table { name, snapshot_id: Some(id), .. }] if name=="allowed" && *id==snapshot),
+                [PolicySource::Table { name, snapshot_id: Some(id), .. }] if name=="allowed" && *id==snapshot),
                 "P does not track the exact policy input"
             );
         } else {

@@ -724,6 +724,23 @@ pub fn resolve_current_view_documents(
     )
 }
 
+pub(crate) fn resolve_observed_publication(
+    observed: novarocks_connector_api::connector::KeyedMvPublicationObservation,
+    catalog: CatalogHandle,
+    public_view: &ConnectorCurrentView,
+) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
+    let Some(path) = observed.path else {
+        return resolve_current_view_documents(observed.view, catalog, public_view);
+    };
+    let search = super::resolution::resolve_path(path, true)?;
+    resolve_current_view_documents_impl(
+        observed.view,
+        catalog,
+        public_view,
+        CurrentPublicationSelection::Search(Box::new(search)),
+    )
+}
+
 pub fn resolve_current_view_documents_with_history(
     view: KeyedDocumentView,
     catalog: CatalogHandle,
@@ -734,25 +751,6 @@ pub fn resolve_current_view_documents_with_history(
         return resolve_current_view_documents(view, catalog, public_view);
     }
     let search = resolve_refresh_state(view.current_snapshot, observe, true)?;
-    resolve_current_view_documents_impl(
-        view,
-        catalog,
-        public_view,
-        CurrentPublicationSelection::Search(Box::new(search)),
-    )
-}
-
-/// Project the original publication used by a historical nested MV edge. The
-/// retained metadata is unchanged, and a missing historical publication never
-/// acquires the head's records or publication eligibility.
-pub fn resolve_view_documents_at_snapshot(
-    view: KeyedDocumentView,
-    catalog: CatalogHandle,
-    public_view: &ConnectorCurrentView,
-    scan_snapshot: i64,
-    observe: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError>,
-) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
-    let search = resolve_refresh_state(Some(scan_snapshot), observe, true)?;
     resolve_current_view_documents_impl(
         view,
         catalog,
@@ -1018,12 +1016,14 @@ pub(crate) fn snapshot_publication_revision(
         return DocumentRevision::from_canonical_bytes(&frame);
     };
     let mut fact =
-        novarocks_scalar_types::CanonicalFactWriter::new("novarocks.mv.publication-pair", 1);
+        novarocks_scalar_types::CanonicalFactWriter::new("novarocks.mv.publication-pair", 2);
     fact.bytes(&frame);
+    fact.bytes(state.view_uuid.as_bytes());
     fact.i32(state.view_version_id);
     fact.u64(state.refresh_start_timestamp_ms);
     let mut sources = state.source_states.iter().collect::<Vec<_>>();
     sources.sort_unstable();
+    sources.dedup();
     fact.sequence(sources.len());
     let source_name = |fact: &mut novarocks_scalar_types::CanonicalFactWriter,
                        source: &ConnectorMvSourceName| {

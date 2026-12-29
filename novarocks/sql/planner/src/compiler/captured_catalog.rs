@@ -472,6 +472,24 @@ pub struct SqlCapturedCatalog {
 }
 
 impl SqlCapturedCatalog {
+    /// Select the exact public projection of an eligible materialization
+    /// in a copy used only to plan the complete query.
+    pub fn use_mv_storage(
+        &mut self,
+        identity: &novarocks_catalog_types::naming::TableIdentity,
+        table: &crate::catalog::ResolvedAnalyzerTable,
+    ) {
+        self.catalog.use_mv_storage(identity, table);
+    }
+
+    /// Analyze a stored subtree against this statement's definition entries.
+    /// Its callers' policies are checked independently of the persisted binding.
+    pub fn for_stored_definition(&self, catalog: &str, database: &str) -> Self {
+        let mut local = self.clone();
+        local.catalog.in_stored_definition(catalog, database);
+        local
+    }
+
     pub fn set_policy_time(
         &mut self,
         time: Option<novarocks_scalar_types::StatementTimeEnvironment>,

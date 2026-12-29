@@ -71,7 +71,7 @@ pub(crate) async fn estimate_join_amplification(
     };
 
     let captured = io.captured_sources();
-    let left_source = captured.require(&left.table)?;
+    let left_source = captured.occurrence(left.occurrence_id.get())?;
     let left_metadata = left_source.metadata()?;
     let left_fields = observe_source_schema(
         source.storage_observation(),
@@ -86,7 +86,7 @@ pub(crate) async fn estimate_join_amplification(
         return Ok(Unavailable);
     }
 
-    let right_source = captured.require(&right.table)?;
+    let right_source = captured.occurrence(right.occurrence_id.get())?;
     let Some((right_snapshot, right_metadata)) =
         right_from_metadata(io, source, rewrite, context, right).await?
     else {
@@ -247,7 +247,9 @@ async fn right_from_metadata(
     context: &ConnectorRequestContext,
     right: &RefreshBaseRelationOccurrence,
 ) -> Result<Option<(i64, ConnectorTableMetadata)>, PreparationError> {
-    let captured = io.captured_sources().require(&right.table)?;
+    let captured = io
+        .captured_sources()
+        .occurrence(right.occurrence_id.get())?;
     let from = rewrite.previous_snapshot_id(right)?;
     let to = rewrite.pinned_snapshot_id(right)?;
     let revision = rewrite.previous_revision(right)?;

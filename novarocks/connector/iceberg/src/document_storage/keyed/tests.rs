@@ -615,7 +615,7 @@ fn keyed_writes_keep_large_records_and_reject_dangling_roots() {
     assert_eq!(result.summary[&key], encode_record(record).unwrap());
     let summary = result.summary.into_iter().collect::<HashMap<_, _>>();
     assert_eq!(
-        parse_snapshot_records(&summary, true).unwrap(),
+        parse_summary_records(&summary, &crate::iceberg::spec::Operation::Append, true).unwrap(),
         documents.records
     );
     let dangling = KeyedCreate {
@@ -676,7 +676,7 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
         ),
         (
             "refresh-state".into(),
-            r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
+            r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
         ),
     ]);
     let definition = document("definition", 1, vec![]);

@@ -548,6 +548,7 @@ mod tests {
 
     fn stored_view() -> SqlViewDefinition {
         SqlViewDefinition {
+            materialized: false,
             execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity: novarocks_catalog_types::naming::TableIdentity::new(
                 "ice",
@@ -671,6 +672,7 @@ mod tests {
         assert!(!mv_read_binding_matches(&published, &absent));
 
         let transferred = SqlViewDefinition {
+            materialized: false,
             execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
                 owner: "dana".into(),
             },
@@ -683,11 +685,13 @@ mod tests {
         assert!(mv_read_binding_matches(&published, &observed));
 
         let changed_declaration = SqlViewDefinition {
+            materialized: false,
             version: "exact-replacement-declaration".into(),
             raw_sql: "SELECT id FROM replacement_orders".into(),
             ..stored.clone()
         };
         let changed_version = SqlViewDefinition {
+            materialized: false,
             origin: SqlViewOrigin::Iceberg {
                 uuid: [7; 16],
                 version_id: 2,

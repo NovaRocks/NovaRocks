@@ -443,7 +443,6 @@ pub struct KeyedSnapshotObservation {
     pub records: Vec<ConnectorSnapshotRecord>,
     /// Immutable connector witness on a combined slot and table-property snapshot.
     pub slot_storage_effect_digest: Option<[u8; 32]>,
-    pub full_refresh_stage_witness: Option<String>,
     pub managed_repartition_effect: Option<String>,
 }
 fn check_publication_pair(standard: bool, private: bool) -> Result<(), ConnectorError> {
@@ -504,25 +503,65 @@ pub fn mv_publication_records(
     Ok(MvPublicationRecords { publication, reset })
 }
 
-impl KeyedSnapshotObservation {
-    /// Both a lazy read and a complete retention walk stop at the first
-    /// content change, reset, publication, or record requiring validation.
-    pub fn continues_mv_history(&self) -> bool {
-        self.operation == super::ConnectorSnapshotOperation::Replace
-            && matches!(self.refresh_state, Ok(None))
-            && !self.records.iter().any(|record| {
-                record.owner == super::MV_RESULT_DOCUMENT_OWNER
-                    && matches!(
-                        record.name.as_str(),
-                        "publication" | super::MV_STORAGE_RESET_RECORD_NAME
-                    )
-            })
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MvHistoryEnd {
+    NoSnapshot,
+    MissingSnapshot(i64),
+    NoParent,
+}
+
+/// The first non-replace snapshot is authoritative even when it has no records.
+#[derive(Debug)]
+pub struct KeyedMvPublicationPath {
+    pub scan_snapshot: Option<i64>,
+    pub visited: Vec<i64>,
+    pub boundary: Result<KeyedSnapshotObservation, MvHistoryEnd>,
+}
+
+// Design: ADR-0438 (docs/adr/ADR-0438-publish-materialized-view-inputs-by-occurrence.md)
+impl KeyedMvPublicationPath {
+    pub fn observe<E>(
+        start: Option<i64>,
+        mut project: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, E>,
+        invalid_history: impl Fn(&'static str) -> E,
+    ) -> Result<Self, E> {
+        let mut visited = Vec::new();
+        let mut seen = BTreeSet::new();
+        let boundary = match start {
+            None => Err(MvHistoryEnd::NoSnapshot),
+            Some(mut id) => loop {
+                if !seen.insert(id) {
+                    return Err(invalid_history("cyclic MV snapshot history"));
+                }
+                let Some(snapshot) = project(id)? else {
+                    break Err(MvHistoryEnd::MissingSnapshot(id));
+                };
+                if snapshot.snapshot_id != id {
+                    return Err(invalid_history(
+                        "MV snapshot projection returned a different identity",
+                    ));
+                }
+                visited.push(id);
+                if snapshot.operation != super::ConnectorSnapshotOperation::Replace {
+                    break Ok(snapshot);
+                }
+                let Some(parent) = snapshot.parent else {
+                    break Err(MvHistoryEnd::NoParent);
+                };
+                id = parent;
+            },
+        };
+        Ok(Self {
+            scan_snapshot: start,
+            visited,
+            boundary,
+        })
     }
 }
 
 pub struct KeyedMvPublicationObservation {
     pub view: KeyedDocumentView,
-    pub snapshot_path: Vec<KeyedSnapshotObservation>,
+    pub path: Option<KeyedMvPublicationPath>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -541,20 +580,12 @@ pub struct KeyedSendRecord {
     pub envelope: Bytes,
 }
 
-/// The non-receipt snapshot selected alongside the final append.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyedSendDeleteStage {
-    pub snapshot: i64,
-    pub witness: String,
-}
-
-/// The original operation and group. Individual snapshot IDs do not prove
-/// publication. The sealed record or stage witness must also be observed.
+/// The selected snapshot must carry the frozen operation and record frames.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyedSnapshotSend {
     pub target: ConnectorTableObjectId,
     pub operation_id: crate::connector::ConnectorMutationOperationId,
-    pub delete_stage: Option<KeyedSendDeleteStage>,
+    pub operation: super::ConnectorSnapshotOperation,
     pub records: Vec<KeyedSendRecord>,
     pub repartition_effect: Option<String>,
     pub refresh_state_digest: Option<[u8; 32]>,
@@ -746,6 +777,7 @@ impl KeyedMutationIntent {
                     || carry.publication.owner != super::MV_RESULT_DOCUMENT_OWNER
                     || carry.publication.name != "publication"
                     || carry.publication.binding.is_none()
+                    || *carry.refresh_state.view_uuid.as_bytes() != view.view_uuid
                     || carry.refresh_state.view_version_id != view.template_version_id
                     || view.committed_version_id == view.template_version_id
                 {

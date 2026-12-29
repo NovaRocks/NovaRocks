@@ -395,14 +395,18 @@ fn round(
         else {
             bail!("missing original commit")
         };
-        let mut expected =
-            BTreeSet::from([commit.new_main_snapshot.context("missing new main")?]);
+        let selected = commit.new_main_snapshot.context("missing new main")?;
+        let expected = BTreeSet::from([selected]);
         if i == 0 {
-            let stages = commit
-                .full_refresh_stages
+            let publication = commit
+                .publication_snapshot
                 .as_ref()
-                .context("expected full S replacement")?;
-            expected.insert(stages.delete_snapshot);
+                .context("expected one S publication")?;
+            ensure!(
+                publication.snapshot_id == selected
+                    && publication.parent == Some(window_snapshot(&old.metadata)?)
+                    && publication.operation == "overwrite"
+            );
         }
         ensure!(
             added == expected

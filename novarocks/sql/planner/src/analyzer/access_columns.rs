@@ -30,7 +30,6 @@ use crate::compiler::{
     BoundPolicy, PolicyOccurrence, PolicyParent, SqlMvAccessOccurrence, SqlMvPolicyAnalysis,
     SqlMvReadPurpose, SqlMvScanUse,
 };
-use crate::planning::catalog::SqlMvReadChoice;
 use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 
 /// Equal usernames can represent different group snapshots.
@@ -281,12 +280,6 @@ impl AccessColumns {
                 *input = remap[*input];
                 if let Some(source) = &occurrence.source {
                     report.bindings.push(source.binding);
-                    if matches!(
-                        source.choice,
-                        SqlMvReadChoice::Branch(_) | SqlMvReadChoice::Tag(_)
-                    ) {
-                        report.named_references.push(source.binding);
-                    }
                 }
             }
             access.push(read);

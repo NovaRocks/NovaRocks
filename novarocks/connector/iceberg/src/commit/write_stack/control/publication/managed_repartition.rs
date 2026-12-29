@@ -121,7 +121,7 @@ impl Effect {
         }))
     }
 
-    fn summary_value(&self, delete_snapshot: i64, snapshot: i64) -> Result<String, ConnectorError> {
+    fn summary_value(&self, snapshot: i64) -> Result<String, ConnectorError> {
         let slot = self.slot.as_ref().map(|update| {
             (
                 &update.name().owner,
@@ -140,12 +140,11 @@ impl Effect {
                 self.uuid,
                 "main",
                 self.parent,
-                delete_snapshot,
                 snapshot,
                 self.prefix_digest,
                 slot,
             ),
-            b"novarocks.iceberg.managed-repartition-effect.v2\0",
+            b"novarocks.iceberg.managed-repartition-effect.v3\0",
         )?;
         Ok(DocumentIdentity::from_bytes(digest).to_hex())
     }
@@ -191,34 +190,21 @@ impl Effect {
             TableUpdate::AddSnapshot { snapshot } => Some(snapshot),
             _ => None,
         });
-        let deleted = snapshots
-            .next()
-            .filter(|snapshot| {
-                snapshot.summary().operation == Operation::Delete
-                    && snapshot.parent_snapshot_id() == self.parent
-                    && !snapshot
-                        .summary()
-                        .additional_properties
-                        .contains_key(ICEBERG_WRITE_SESSION_MARKER_PROPERTY)
-            })
-            .ok_or_else(|| {
-                corrupt("managed repartition lost the deletion from its original base")
-            })?;
         let snapshot = snapshots
             .next()
             .filter(|snapshot| {
                 snapshot.snapshot_id() == snapshot_id
-                    && snapshot.summary().operation == Operation::Append
-                    && snapshot.parent_snapshot_id() == Some(deleted.snapshot_id())
+                    && snapshot.summary().operation != Operation::Replace
+                    && snapshot.parent_snapshot_id() == self.parent
             })
             .ok_or_else(|| {
-                corrupt("managed repartition changed its selected append or deletion parent")
+                corrupt("managed repartition changed its selected overwrite or parent")
             })?;
         let summary = &snapshot.summary().additional_properties;
         if snapshots.next().is_some()
             || summary.get(ICEBERG_WRITE_SESSION_MARKER_PROPERTY) != Some(&self.session)
             || summary.get(MANAGED_REPARTITION_EFFECT_SUMMARY_KEY)
-                != Some(&self.summary_value(deleted.snapshot_id(), snapshot_id)?)
+                != Some(&self.summary_value(snapshot_id)?)
         {
             return Err(corrupt(
                 "managed repartition lost its immutable effect witness",
@@ -251,19 +237,15 @@ pub(super) struct RepartitionPublication<'a> {
 }
 
 impl RepartitionPublication<'_> {
-    pub(super) fn prepare_append(
+    pub(super) fn prepare_overwrite(
         &self,
         view: &StagedView<'_>,
         intent: &OperationIntent,
     ) -> crate::iceberg::Result<((String, String), Option<TableUpdate>)> {
         let metadata = view.metadata();
-        let deleted = metadata.snapshot_for_ref("main").filter(|snapshot| {
-            snapshot.summary().operation == Operation::Delete
-                && snapshot.parent_snapshot_id() == self.effect.parent
-        });
         if intent.target_ref() != "main"
             || !intent.dependencies().contains(&Dependency::RefUnchanged)
-            || deleted.is_none()
+            || metadata.current_snapshot_id() != self.effect.parent
             || intent.summary().get(ICEBERG_WRITE_SESSION_MARKER_PROPERTY)
                 != Some(&self.effect.session)
         {
@@ -308,13 +290,7 @@ impl RepartitionPublication<'_> {
             ));
         }
         let snapshot = view.stage_snapshot_id()?;
-        let delete_snapshot = deleted
-            .expect("validated full refresh delete")
-            .snapshot_id();
-        let witness = self
-            .effect
-            .summary_value(delete_snapshot, snapshot)
-            .map_err(format_error)?;
+        let witness = self.effect.summary_value(snapshot).map_err(format_error)?;
         let slot = self
             .effect
             .slot_property(snapshot)
@@ -344,21 +320,21 @@ mod tests {
     use novarocks_connector_types::ConnectorDocumentFormat;
     use std::collections::BTreeMap;
 
-    struct AppendWithRepartition<'a>(&'a RepartitionPublication<'a>);
+    struct OverwriteWithRepartition<'a>(&'a RepartitionPublication<'a>);
 
     #[async_trait::async_trait]
-    impl Preparer for AppendWithRepartition<'_> {
+    impl Preparer for OverwriteWithRepartition<'_> {
         async fn prepare(
             &self,
             view: &StagedView<'_>,
             intent: &OperationIntent,
         ) -> crate::iceberg::Result<PreparedChange> {
-            let (witness, slot) = self.0.prepare_append(view, intent)?;
-            let mut append = crate::commit::fast_append::FullRefreshAppendFixture(Some(witness))
+            let (witness, slot) = self.0.prepare_overwrite(view, intent)?;
+            let mut replacement = crate::commit::overwrite::ReplacementFixture(Some(witness))
                 .prepare(view, intent)
                 .await?;
-            append.updates.extend(slot);
-            Ok(append)
+            replacement.updates.extend(slot);
+            Ok(replacement)
         }
     }
 
@@ -479,25 +455,15 @@ mod tests {
             })
             .unwrap();
         engine
-            .stage(&crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh())
-            .await
-            .unwrap();
-        engine
-            .stage(&AppendWithRepartition(&repartition))
+            .stage(&OverwriteWithRepartition(&repartition))
             .await
             .unwrap();
         let metadata = engine.metadata().clone();
         let append = metadata.current_snapshot().unwrap();
         let snapshot = append.snapshot_id();
-        let delete = append.parent_snapshot_id().unwrap();
-        assert_eq!(metadata.snapshots().len(), 2);
-        assert_eq!(
-            metadata
-                .snapshot_by_id(delete)
-                .unwrap()
-                .parent_snapshot_id(),
-            None
-        );
+        assert_eq!(metadata.snapshots().len(), 1);
+        assert_eq!(append.parent_snapshot_id(), None);
+        assert_eq!(append.summary().operation, Operation::Append);
         assert_eq!(metadata.default_partition_spec_id(), selected.spec_id());
         assert_eq!(metadata.properties()["read.split.target-size"], "1024");
         let (_, stored) = envelope::decode_slot(&key, &metadata.properties()[&key]).unwrap();
@@ -512,7 +478,7 @@ mod tests {
         let descriptor = PublicationDescriptor::frozen(&request).unwrap();
         let plan = &descriptor.attribution;
         assert!(
-            matches!(plan, AttributionPlan::ManagedRepartition { snapshot_id, parent: Some(parent), .. } if *snapshot_id == snapshot && *parent == delete)
+            matches!(plan, AttributionPlan::ManagedRepartition { snapshot_id, parent: None, .. } if *snapshot_id == snapshot)
         );
         let observed = plan.observe_table_metadata(&metadata).unwrap();
         assert!(plan.matches_observation(&observed));

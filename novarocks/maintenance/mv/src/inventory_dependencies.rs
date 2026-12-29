@@ -16,18 +16,12 @@
 // under the License.
 
 //! Only a selected dependency column needs namespace observations. Match
-//! both the public view and its storage object against the persisted edge.
+//! the public name and UUID without opening an upstream storage table.
 use crate::domain::iceberg_guard::inventory::PublicMvViewCursor;
-use crate::persistence::{
-    codec::{BindingDependency, BindingDocument},
-    exact_revision::restore_persisted_object,
-};
-use crate::storage::{NamedViewStorage, observe_public_view_storage};
+use crate::persistence::codec::BindingDocument;
 use novarocks_catalog::query_catalog::relation::observe_public_view;
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorObjectKind, ConnectorTableObjectId,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorObjectKind};
 use novarocks_query::system_tables::{PinnedCatalogListing, SystemTableError};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -64,55 +58,31 @@ pub fn unavailable_view_inventory_item(kind: ConnectorErrorKind) -> bool {
     )
 }
 
-type UpstreamViewStorage = BTreeMap<[u8; 16], BTreeMap<String, ConnectorTableObjectId>>;
+type PublicViewNames = BTreeSet<([u8; 16], String)>;
 
-// Source occurrences locate physical scans. The nested-view dependencies
-// identify which public objects are eligible for the inventory projection.
-fn upstream_view_storage(
+fn upstream_view_names(
     binding: &BindingDocument,
-) -> Result<BTreeMap<(String, String), UpstreamViewStorage>, SystemTableError> {
-    let mut occurrences = BTreeMap::<_, Vec<_>>::new();
-    for occurrence in &binding.occurrences {
-        occurrences
-            .entry(&occurrence.object_id)
+) -> Result<BTreeMap<(String, String), PublicViewNames>, SystemTableError> {
+    let mut namespaces = BTreeMap::<_, PublicViewNames>::new();
+    for dependency in binding.dependencies.iter().filter(|view| view.materialized) {
+        let [schema] = dependency.namespace.as_slice() else {
+            continue;
+        };
+        let Some((uuid, _)) = dependency.iceberg_version else {
+            continue;
+        };
+        namespaces
+            .entry((dependency.catalog.clone(), schema.clone()))
             .or_default()
-            .push(occurrence);
-    }
-    let mut namespaces: BTreeMap<_, UpstreamViewStorage> = BTreeMap::new();
-    for dependency in &binding.dependencies {
-        let BindingDependency::NestedMvView {
-            view_uuid,
-            object_id,
-            ..
-        } = dependency
-        else {
-            continue;
-        };
-        let Some(sources) = occurrences.get(object_id) else {
-            continue;
-        };
-        let object = restore_persisted_object(object_id)
-            .map_err(|error| SystemTableError::Internal(error.to_string()))?;
-        for occurrence in sources {
-            namespaces
-                .entry((
-                    occurrence.catalog_at_binding.clone(),
-                    occurrence.namespace_at_binding.clone(),
-                ))
-                .or_default()
-                .entry(*view_uuid)
-                .or_default()
-                .insert(occurrence.relation_at_binding.clone(), object.clone());
-        }
+            .insert((uuid, dependency.name.clone()));
     }
     Ok(namespaces)
 }
 
-// Design: ADR-0428 (docs/adr/ADR-0428-resolve-upstream-materialized-views-from-state-bindings.md)
-pub struct InventoryDependencies(BTreeMap<(String, String), UpstreamViewStorage>);
+pub struct InventoryDependencies(BTreeMap<(String, String), PublicViewNames>);
 impl InventoryDependencies {
     pub fn from_binding(binding: &BindingDocument) -> Result<Self, SystemTableError> {
-        upstream_view_storage(binding).map(Self)
+        upstream_view_names(binding).map(Self)
     }
     pub async fn resolve(
         self,
@@ -137,7 +107,7 @@ async fn upstream_names_in_namespace(
     context: ConnectorRequestContext,
     catalog: &str,
     schema: &str,
-    mut expected: UpstreamViewStorage,
+    mut expected: PublicViewNames,
     names: &mut BTreeSet<String>,
 ) -> Result<(), SystemTableError> {
     let mut views = PublicMvViewCursor::new(
@@ -164,34 +134,11 @@ async fn upstream_names_in_namespace(
             Err(error) if unavailable_view_inventory_item(error.kind()) => continue,
             Err(error) => return Err(error.into()),
         };
-        let ConnectorObjectKind::MaterializedView { storage_table } = &public.kind else {
-            continue;
-        };
-        let Some(object) = expected
-            .get(&public.version.uuid)
-            .and_then(|objects| objects.get(storage_table.name.as_ref()))
-        else {
-            continue;
-        };
-        if public.metadata.is_err()
-            || storage_table.catalog.is_some()
-            || !matches!(storage_table.namespace.as_ref(), [name] if name.as_ref() == schema)
+        if matches!(public.kind, ConnectorObjectKind::MaterializedView { .. })
+            && public.metadata.is_ok()
+            && expected.remove(&(public.version.uuid, public.identity.view.to_string()))
         {
-            continue;
-        }
-        match observe_public_view_storage(pin.pin(), &public, context.clone(), None).await {
-            Ok(NamedViewStorage::Managed { documents, .. }) if &documents.object_id == object => {
-                names.insert(format!("{catalog}.{schema}.{}", public.identity.view));
-                expected.remove(&public.version.uuid);
-            }
-            Ok(_) => {}
-            Err(error) => {
-                let error = system_mv_document_error(error);
-                if !matches!(&error, SystemTableError::Connector(error) if unavailable_view_inventory_item(error.kind()))
-                {
-                    return Err(error);
-                }
-            }
+            names.insert(format!("{catalog}.{schema}.{}", public.identity.view));
         }
     }
     Ok(())

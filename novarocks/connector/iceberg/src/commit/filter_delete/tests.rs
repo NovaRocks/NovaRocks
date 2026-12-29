@@ -622,7 +622,7 @@ async fn execute(
     fixture: &Fixture,
     base: TableMetadata,
     intent: &OperationIntent,
-    preparer: &FilterDeletePreparer,
+    preparer: &dyn Preparer,
 ) -> Result<(TableMetadata, FrozenRequest)> {
     let attempt = fixture.operation.begin_attempt()?;
     let mut engine = StagingEngine::begin(
@@ -745,7 +745,7 @@ fn partition_replace_intent(
         summary: std::collections::BTreeMap::from([
             (
                 "refresh-state".into(),
-                r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
+                r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
             ),
             (
                 "novarocks.doc.v2.record.novarocks.mv~publication".into(),
@@ -761,7 +761,6 @@ fn partition_replace_intent(
 
 #[tokio::test]
 async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals() {
-    use crate::commit::fast_append::FullRefreshAppendFixture;
     use novarocks_connector_api::connector::MvExactPartitionTransform;
     let fixture = Fixture::new();
     let partition = |value: Option<i32>| {
@@ -799,24 +798,20 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
         &attempt,
     )
     .unwrap();
+    let parent = engine.metadata().current_snapshot_id();
     engine
-        .stage(&FilterDeletePreparer::for_full_refresh())
+        .stage(&crate::commit::overwrite::ReplacementFixture(None))
         .await
         .unwrap();
-    assert_summary(
-        engine.metadata(),
-        &[("deleted-data-files", "2"), ("total-records", "2")],
-        &[
-            "refresh-state",
-            "novarocks.doc.v2.record.novarocks.mv~publication",
-        ],
-    );
-    engine.stage(&FullRefreshAppendFixture(None)).await.unwrap();
-    let summary = engine.metadata().current_snapshot().unwrap().summary();
-    assert_eq!(summary.operation, Operation::Append);
+    let snapshot = engine.metadata().current_snapshot().unwrap();
+    assert_eq!(snapshot.parent_snapshot_id(), parent);
+    let summary = snapshot.summary();
+    assert_eq!(summary.operation, Operation::Overwrite);
+    assert_eq!(summary.additional_properties["deleted-data-files"], "2");
+    assert_eq!(summary.additional_properties["added-data-files"], "1");
     assert_eq!(
         summary.additional_properties["refresh-state"],
-        r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#,
+        r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#,
     );
     assert_eq!(
         summary.additional_properties["novarocks.doc.v2.record.novarocks.mv~publication"],
@@ -832,7 +827,14 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
         "6"
     );
     let request = engine.freeze().unwrap();
-    crate::commit::mv_send::FullRefreshStageWitness::verify(&request).unwrap();
+    assert_eq!(
+        request
+            .updates()
+            .iter()
+            .filter(|update| matches!(update, crate::iceberg::TableUpdate::AddSnapshot { .. }))
+            .count(),
+        1
+    );
     let entries = raw_entries(&metadata, "main", &attempt).await;
     let remaining: std::collections::BTreeSet<_> = entries
         .iter()
@@ -924,7 +926,7 @@ async fn partition_removal_proof_counts_visible_rows_on_the_original_selection_a
         &fixture,
         base,
         &first,
-        &FilterDeletePreparer::for_full_refresh(),
+        &crate::commit::overwrite::ReplacementFixture(None),
     )
     .await
     .unwrap();
@@ -984,7 +986,7 @@ async fn partition_replace_rejects_live_files_with_only_historical_partition_pro
         &fixture,
         evolved,
         &intent,
-        &FilterDeletePreparer::for_full_refresh(),
+        &crate::commit::overwrite::ReplacementFixture(None),
     )
     .await
     .unwrap_err();

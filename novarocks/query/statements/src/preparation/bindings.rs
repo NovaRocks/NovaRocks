@@ -112,6 +112,8 @@ pub enum QueryTableBindingSelector {
     /// table apart.
     SessionWriteTarget(u32),
     Snapshot(i64),
+    /// Preserve the selection and its frozen endpoint for generated reads.
+    MvSource(novarocks_sql::planning::catalog::SqlMvReadChoice, i64),
     /// One exact partition-replacement source in D's own occurrence order.
     MvPartitionReplacementSource {
         snapshot_id: i64,
@@ -185,6 +187,29 @@ impl QueryTableBindingKey {
             table,
             QueryTableBindingSelector::SessionWriteTarget(ordinal.get()),
         )
+    }
+
+    pub fn mv_source(
+        catalog: &str,
+        namespace: &str,
+        table: &str,
+        choice: novarocks_sql::planning::catalog::SqlMvReadChoice,
+        snapshot: i64,
+    ) -> Self {
+        Self::new(
+            catalog,
+            namespace,
+            table,
+            QueryTableBindingSelector::MvSource(choice, snapshot),
+        )
+    }
+    pub fn mv_selection(
+        &self,
+    ) -> Option<(&novarocks_sql::planning::catalog::SqlMvReadChoice, i64)> {
+        match &self.selector {
+            QueryTableBindingSelector::MvSource(choice, snapshot) => Some((choice, *snapshot)),
+            _ => None,
+        }
     }
 
     pub fn snapshot(catalog: &str, namespace: &str, table: &str, snapshot_id: i64) -> Self {
@@ -598,7 +623,9 @@ impl QueryTableBinding {
             );
         }
         if self.prepared_source_reads.values().any(|original| {
-            original.receipt.request().object_id() != receipt.request().object_id()
+            original.receipt.request().uses_current_schema()
+                != receipt.request().uses_current_schema()
+                || original.receipt.request().object_id() != receipt.request().object_id()
                 || original.receipt.request().to_revision() != receipt.request().to_revision()
                 || original.receipt.request().observed_table() != receipt.request().observed_table()
         }) {

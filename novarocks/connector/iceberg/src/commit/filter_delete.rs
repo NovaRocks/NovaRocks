@@ -73,7 +73,6 @@ enum Selection {
 /// Selection is always derived from B. The operation intent owns the protocol label.
 pub(crate) struct FilterDeletePreparer {
     selection: Selection,
-    full_refresh: bool,
 }
 
 impl FilterDeletePreparer {
@@ -81,21 +80,18 @@ impl FilterDeletePreparer {
     fn new(filter: Predicate, judge: Arc<dyn RowFilterJudge>) -> Self {
         Self {
             selection: Selection::Scripted(filter, judge),
-            full_refresh: false,
         }
     }
 
     pub(crate) fn always_true() -> Self {
         Self {
             selection: Selection::AllRows,
-            full_refresh: false,
         }
     }
 
     pub(crate) fn for_condition(fact: Arc<IcebergDeleteConditionFact>) -> Self {
         Self {
             selection: Selection::Condition(fact),
-            full_refresh: false,
         }
     }
 
@@ -130,13 +126,6 @@ impl FilterDeletePreparer {
             Selection::Condition(fact) => condition::describe(&fact.condition),
             #[cfg(test)]
             Selection::Scripted(filter, _) => filter.to_string(),
-        }
-    }
-
-    pub(crate) fn for_full_refresh() -> Self {
-        Self {
-            full_refresh: true,
-            ..Self::always_true()
         }
     }
 }
@@ -305,6 +294,72 @@ fn partition_removal_facts(
     })
 }
 
+async fn partition_entries_with_deletes(
+    sources: &SnapshotSources<'_>,
+    exact: &ExactMvTargetPartitions<'_>,
+    metadata: &Arc<TableMetadata>,
+    snapshot_id: i64,
+    io: &crate::iceberg::io::FileIO,
+    active: impl Fn() -> Result<()> + Sync + Copy,
+    context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
+) -> Result<(
+    BTreeMap<EntryIdentity, LocatedEntry>,
+    Option<ManifestReadScope>,
+)> {
+    let mut removals = collect_partition_entries(sources, exact, io, active).await?;
+    let mut scope = None;
+    if sources.sources().any(|source| {
+        source.descriptor.content == crate::iceberg::spec::ManifestContentType::Deletes
+    }) {
+        let mut base = ManifestReadScope::new(Arc::clone(metadata), snapshot_id)?;
+        if let Some(context) = context {
+            base = base.with_owned_request(context);
+        }
+        super::base_removal::include_dangling_on_base(&mut base, &mut removals, io, active).await?;
+        scope = Some(base);
+    }
+    Ok((removals, scope))
+}
+
+pub(super) async fn replacement_entries(
+    view: &StagedView<'_>,
+    sources: &SnapshotSources<'_>,
+    intent: &OperationIntent,
+) -> Result<(
+    BTreeMap<EntryIdentity, LocatedEntry>,
+    Option<ManifestReadScope>,
+)> {
+    let admitted = intent.partition_replace().ok_or_else(|| {
+        Error::new(
+            ErrorKind::Unexpected,
+            "Partition replacement lost its exact selection",
+        )
+    })?;
+    let exact = ExactMvTargetPartitions::check(view.metadata(), admitted)
+        .map_err(super::slot_change::document_error)?;
+    let active = || view.artifacts().check_active();
+    let (removals, scope) = partition_entries_with_deletes(
+        sources,
+        &exact,
+        &view.metadata_ref(),
+        admitted.snapshot_id(),
+        view.artifacts().file_io(),
+        active,
+        None,
+    )
+    .await?;
+    if let Some(expected) = intent.partition_removal_proof()
+        && (admitted != expected.selection()
+            || partition_removal_facts(&removals, active)? != expected.facts)
+    {
+        return Err(super::new_manifests::commit_validation_error_for(
+            CommitOperation::RefreshMaterializedView,
+            "MV partition removal differs from the admitted visible row count",
+        ));
+    }
+    Ok((removals, scope))
+}
+
 pub(crate) async fn observe_partition_removal(
     metadata: Arc<TableMetadata>,
     selection: &ConnectorMvTargetPartitionSelection,
@@ -329,15 +384,16 @@ pub(crate) async fn observe_partition_removal(
             )
         })?;
     let sources = SnapshotSources::load(&metadata, snapshot, io, active).await?;
-    let mut removals = collect_partition_entries(&sources, &exact, io, active).await?;
-    if sources.sources().any(|source| {
-        source.descriptor.content == crate::iceberg::spec::ManifestContentType::Deletes
-    }) {
-        let mut scope = ManifestReadScope::new(Arc::clone(&metadata), snapshot.snapshot_id())?
-            .with_owned_request(context);
-        super::base_removal::include_dangling_on_base(&mut scope, &mut removals, io, active)
-            .await?;
-    }
+    let (removals, _scope) = partition_entries_with_deletes(
+        &sources,
+        &exact,
+        &metadata,
+        snapshot.snapshot_id(),
+        io,
+        active,
+        Some(context),
+    )
+    .await?;
     let facts = partition_removal_facts(&removals, active)?;
     drop(removals);
     let mut receipt = context
@@ -392,9 +448,7 @@ impl Preparer for FilterDeletePreparer {
         intent: &OperationIntent,
     ) -> Result<PreparedChange> {
         let metadata = view.metadata();
-        if (!self.full_refresh && !intent.changes().added.is_empty())
-            || !intent.changes().removed.is_empty()
-        {
+        if !intent.changes().added.is_empty() || !intent.changes().removed.is_empty() {
             return Err(Error::new(
                 ErrorKind::DataInvalid,
                 "Filtered delete cannot include explicit file changes",
@@ -405,22 +459,6 @@ impl Preparer for FilterDeletePreparer {
         let active = || artifacts.check_active();
         active()?;
         let operation = intent.protocol().operation();
-        let partition = if intent.protocol().is_partition_replace() {
-            let admitted = intent
-                .partition_replace()
-                .filter(|_| self.full_refresh)
-                .ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::Unexpected,
-                        "Partition replacement lost its exact delete selection",
-                    )
-                })?;
-            let checked = crate::typed_boundary::ExactMvTargetPartitions::check(metadata, admitted)
-                .map_err(super::slot_change::document_error)?;
-            Some(checked)
-        } else {
-            None
-        };
         let mut prepared = match &self.selection {
             Selection::Condition(fact) => {
                 Some(ConditionJudge::for_base(fact, metadata, operation)?)
@@ -440,11 +478,7 @@ impl Preparer for FilterDeletePreparer {
                     &active,
                 )?;
             }
-            if let Some(exact) = &partition {
-                removals =
-                    collect_partition_entries(sources, exact, artifacts.file_io(), active).await?;
-            } else {
-                sources
+            sources
                 .fold_indexed(
                     artifacts.file_io(),
                     active,
@@ -477,7 +511,6 @@ impl Preparer for FilterDeletePreparer {
                     },
                 )
                 .await?;
-            }
             if removals
                 .values()
                 .any(|entry| entry.content_type == DataContentType::Data)
@@ -500,15 +533,6 @@ impl Preparer for FilterDeletePreparer {
             }
         }
 
-        if let Some(expected) = intent.partition_removal_proof()
-            && (intent.partition_replace() != Some(expected.selection())
-                || partition_removal_facts(&removals, active)? != expected.facts)
-        {
-            return Err(super::new_manifests::commit_validation_error_for(
-                operation,
-                "MV partition removal differs from the admitted visible row count",
-            ));
-        }
         let snapshot_id = view.stage_snapshot_id()?;
         let removed: Vec<_> = removals.values().collect();
         let manifests = super::manifest_transform::filtered_manifests(
@@ -525,7 +549,6 @@ impl Preparer for FilterDeletePreparer {
             snapshot_id,
             manifests,
             &removed,
-            self.full_refresh && partition.is_none(),
         )
         .await
     }

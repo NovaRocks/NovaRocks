@@ -413,8 +413,6 @@ pub(crate) async fn capture_catalog_with_source_history(
     )
     .with_local_views(local_views)
     .with_system_relations(input.ports.system_relations().clone());
-    let storage = input.ports.storage_observation_port();
-    let mut system_source = false;
     while !preparation.needs().is_empty() {
         if preparation.needs()[0].policy_request().is_some() {
             let facts = io
@@ -435,15 +433,10 @@ pub(crate) async fn capture_catalog_with_source_history(
             ) {
                 super::catalog_reader::resolve_original_relation_fact(
                     &materializer,
-                    Some(storage.as_ref()),
                     need,
                     input.ports.connector_control(),
                     input.context.clone(),
                     io,
-                    purpose == CapturePurpose::Refresh
-                        || preparation.needs().iter().any(|candidate| {
-                            candidate.version().is_some() && candidate.relation() == need.relation()
-                        }),
                 )
                 .await?
             } else {
@@ -468,10 +461,6 @@ pub(crate) async fn capture_catalog_with_source_history(
                     }
                 }
             };
-            system_source |= matches!(
-                fact.outcome(),
-                novarocks_sql::compiler::CatalogRelationOutcome::SystemTable(Ok(_))
-            );
             facts.push(fact);
         }
         // Most definitions read no DEFINER view and need no owner lookup.
@@ -534,9 +523,9 @@ pub(crate) async fn capture_catalog_with_source_history(
     } else {
         None
     };
-    // Only a real system snapshot may need its first binding for another
-    // catalog. The definition keeps all already resolved relations pinned.
-    if !system_source || purpose != CapturePurpose::Refresh {
+    // Definition observations still own any same-version completion
+    // needed for a saved window. Generated plans use only retained inputs.
+    if purpose == CapturePurpose::Generated {
         input.bindings.seal_catalog_observations().await;
     }
     Ok(MvCatalogCaptureOutput {

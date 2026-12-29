@@ -61,9 +61,11 @@ fn empty_main_keeps_a_source_without_a_snapshot() {
     let state = inputs.refresh_state(binding, 1, 42).unwrap();
     assert!(matches!(state.source_states.as_slice(),
         [ConnectorMvSourceState::Table { snapshot_id: None, reference: Some(name), .. }] if name == "main"));
+    let endpoints =
+        MvPublicationInputs::check_projection(binding, inputs.inputs(), &state).unwrap();
     assert_eq!(
-        MvPublicationInputs::from_refresh_state(binding, &state).unwrap(),
-        inputs
+        MvPublicationInputs::restore(binding, &endpoints).unwrap(),
+        inputs.inputs()
     );
 }
 
@@ -89,6 +91,11 @@ fn a_self_join_records_one_input_per_occurrence() {
 fn identical_refresh_source_facts_can_share_a_watermark_but_conflicting_facts_cannot() {
     use crate::persistence::codec::SourceEndpointVisibility;
     let mut binding = crate::persistence::test_support::MvDocumentFixture::branch_layout().binding;
+    let template = crate::persistence::test_support::sample_keyed_projection(
+        crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+        Some(17),
+    );
+    binding.view = template.binding().view.clone();
     for occurrence in &mut binding.occurrences {
         occurrence.endpoint_visibility = Some(SourceEndpointVisibility::Unproven);
     }
@@ -97,16 +104,18 @@ fn identical_refresh_source_facts_can_share_a_watermark_but_conflicting_facts_ca
     assert_eq!(state.source_states.len(), 1);
 
     state.source_states.push(state.source_states[0].clone());
+    let endpoints =
+        MvPublicationInputs::check_projection(&binding, inputs.inputs(), &state).unwrap();
     assert_eq!(
-        MvPublicationInputs::from_refresh_state(&binding, &state).unwrap(),
-        inputs
+        MvPublicationInputs::restore(&binding, &endpoints).unwrap(),
+        inputs.inputs()
     );
 
     let ConnectorMvSourceState::Table { snapshot_id, .. } = &mut state.source_states[1] else {
         panic!("expected table source state");
     };
     *snapshot_id = Some(10);
-    assert!(MvPublicationInputs::from_refresh_state(&binding, &state).is_err());
+    assert!(MvPublicationInputs::check_projection(&binding, inputs.inputs(), &state).is_err());
 }
 
 #[test]
@@ -155,7 +164,7 @@ fn frozen_roundtrip(
     let standard = inputs
         .refresh_state(facts.binding(), 1, 1_700_000_020_000)
         .unwrap();
-    let source = ConnectorMvSourceState::View {
+    let source = PolicySource::View {
         source: ConnectorMvSourceName {
             catalog: "ice".into(),
             namespace: vec!["auth".into()],

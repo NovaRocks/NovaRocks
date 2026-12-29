@@ -27,20 +27,22 @@ use novarocks_connector_types::{
 };
 use std::sync::{Arc, Mutex};
 
-// Base relations follow the defining query's current schema. The private
-// state table is read at the exact snapshot proven by the state writer.
+// The implicit main and explicit main can read different schemas at the same snapshot.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefreshSourceSchema {
     Current,
+    Selected,
     StateSnapshot,
 }
 
 pub(crate) struct CapturedRefreshSource {
     schema: RefreshSourceSchema,
+    pub(crate) choice: novarocks_sql::planning::catalog::SqlMvReadChoice,
+    pub(crate) selected: ConnectorTableMetadata,
     pub(crate) table: TableIdentity,
     pub(crate) planning_pin: ConnectorControlPlanningPin,
     pub(crate) observed: ConnectorTableMetadata,
-    pub(crate) completed: std::sync::OnceLock<ConnectorTableMetadata>,
+    pub(crate) held: Option<Arc<novarocks_catalog::query_catalog::relation::HeldTableObservation>>,
     pub(crate) object: ConnectorTableObjectId,
     pub(crate) observation: crate::domain::storage_observation::MvRefreshBaseObservation,
     pub(crate) snapshot: Option<i64>,
@@ -59,10 +61,12 @@ impl CapturedRefreshSource {
     ) -> Self {
         Self {
             schema,
+            choice: novarocks_sql::planning::catalog::SqlMvReadChoice::Current,
+            selected: observed.clone(),
             table,
             planning_pin,
             observed,
-            completed: Default::default(),
+            held: None,
             object: observation.object_id().clone(),
             observation,
             snapshot,
@@ -70,8 +74,32 @@ impl CapturedRefreshSource {
             receipts: Mutex::new(Vec::new()),
         }
     }
+    pub(crate) fn connector_choice(
+        &self,
+    ) -> novarocks_connector_api::connector::ConnectorMvSourceChoice<'_> {
+        crate::domain::view_read::connector_choice(&self.choice)
+    }
     pub(crate) fn read_observation(&self) -> &ConnectorTableMetadata {
-        self.completed.get().unwrap_or(&self.observed)
+        self.held
+            .as_ref()
+            .map_or(&self.observed, |held| held.current())
+    }
+    pub(crate) async fn complete_history(
+        &self,
+        io: &super::io_gate::MvRefreshPreparationIo,
+    ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
+        let held = self.held.as_ref().ok_or_else(|| {
+            novarocks_sql::compiler::SqlCompileError::Compilation(
+                "MV source has no held observation".into(),
+            )
+        })?;
+        let (_, bindings) = io.captured_sources().definition().ok_or_else(|| {
+            novarocks_sql::compiler::SqlCompileError::Compilation(
+                "MV definition was not retained".into(),
+            )
+        })?;
+        crate::domain::persistence::mapping::complete_source(held, &bindings, Some(io)).await?;
+        Ok(())
     }
     fn binding(&self) -> LocalConnectorBindingKey {
         LocalConnectorBindingKey {
@@ -165,7 +193,7 @@ impl CapturedRefreshSource {
 pub(crate) struct RefreshPolicies {
     pub(crate) catalog: novarocks_sql::compiler::SqlCapturedCatalog,
     pub(crate) bindings: Option<Arc<crate::bindings::QueryTableBindingStore>>,
-    pub(crate) sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+    pub(crate) sources: Vec<crate::persistence::codec::keyed::PolicySource>,
     pub(crate) freshness: crate::persistence::codec::keyed::PolicyFreshness,
     pub(crate) simple_scan: bool,
     pub(crate) physical_columns: bool,
@@ -181,6 +209,7 @@ pub(crate) struct CapturedRefreshSources {
             Arc<crate::bindings::QueryTableBindingStore>,
         )>,
     >,
+    eligible_views: std::sync::atomic::AtomicUsize,
     append_scan: std::sync::atomic::AtomicBool,
     policies: Mutex<Option<Arc<RefreshPolicies>>>,
     views: std::sync::OnceLock<crate::bindings::FrozenStatementViews>,
@@ -190,6 +219,7 @@ pub(crate) struct CapturedRefreshSources {
             Vec<crate::persistence::runtime_bindings::MvPhysicalFieldFacts>,
         >,
     >,
+    occurrences: Mutex<std::collections::BTreeMap<u32, Arc<CapturedRefreshSource>>>,
     sources: Mutex<Vec<Arc<CapturedRefreshSource>>>,
     aliases: Mutex<Vec<(TableIdentity, Arc<CapturedRefreshSource>)>>,
     direct_output_sources:
@@ -206,8 +236,16 @@ impl CapturedRefreshSources {
         &self,
         catalog: novarocks_sql::compiler::SqlCapturedCatalog,
         bindings: Arc<crate::bindings::QueryTableBindingStore>,
+        eligible: usize,
     ) {
+        self.eligible_views
+            .store(eligible, std::sync::atomic::Ordering::Relaxed);
         *self.definition.lock().expect("MV definition capture") = Some((catalog, bindings));
+    }
+
+    pub(crate) fn eligible_views(&self) -> usize {
+        self.eligible_views
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn definition(
@@ -357,6 +395,48 @@ impl CapturedRefreshSources {
     ) -> Option<&crate::domain::persistence::source_bindings::MvDirectOutputSources> {
         self.direct_output_sources.get()
     }
+    pub(crate) fn occurrence(
+        &self,
+        id: u32,
+    ) -> Result<Arc<CapturedRefreshSource>, PreparationError> {
+        self.occurrences
+            .lock()
+            .expect("MV occurrences")
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| PreparationError::user(format!("Missing captured MV occurrence {id}")))
+    }
+
+    pub(super) fn install_occurrence(
+        &self,
+        id: u32,
+        value: CapturedRefreshSource,
+    ) -> Result<(), PreparationError> {
+        let mut occurrences = self.occurrences.lock().expect("MV occurrences");
+        let shared = occurrences
+            .values()
+            .find(|prior| prior.table == value.table && prior.choice == value.choice)
+            .cloned();
+        let capture = if let Some(prior) = shared {
+            if prior.revision != value.revision || prior.binding() != value.binding() {
+                return Err("One MV selection resolved to different source observations".into());
+            }
+            prior
+        } else {
+            let source = Arc::new(value);
+            self.aliases
+                .lock()
+                .expect("MV aliases")
+                .push((source.table.clone(), source.clone()));
+            source
+        };
+        if occurrences.insert(id, capture).is_some() {
+            return Err("MV occurrence was installed twice".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn by_table(&self, table: &TableIdentity) -> Option<Arc<CapturedRefreshSource>> {
         self.aliases
             .lock()
@@ -402,6 +482,7 @@ impl CapturedRefreshSources {
         self.bind_alias(value.table.clone(), value.clone())?;
         Ok(value)
     }
+    #[cfg(test)]
     pub(crate) fn require(
         &self,
         table: &TableIdentity,
@@ -413,125 +494,4 @@ impl CapturedRefreshSources {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use bytes::Bytes;
-    use novarocks_connector_api::connector::*;
-    use novarocks_connector_types::{
-        CatalogName, ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
-        ConnectorTablePlanningFacts,
-    };
-
-    pub(in super::super) fn observed(
-        planning_pin: ConnectorControlPlanningPin,
-        snapshot: i64,
-    ) -> CapturedRefreshSource {
-        let context = novarocks_catalog::test_support::test_request_context();
-        let identity = ConnectorTableIdentity {
-            catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
-            namespace: Arc::from("ns"),
-            table: Arc::from("source"),
-        };
-        let object = ConnectorTableObjectId::try_new(Bytes::from_static(b"stable-object")).unwrap();
-        let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            planning_pin.binding().descriptor().connector_name.clone(),
-            &object,
-            Some(snapshot),
-        )
-        .unwrap();
-        let observation = crate::domain::storage_observation::MvRefreshBaseObservation::try_new(
-            identity.clone(),
-            object,
-            Some(snapshot),
-            &context,
-        )
-        .unwrap();
-        let metadata = novarocks_catalog::test_support::schema::declared_test_metadata(
-            ConnectorTableMetadataHeader {
-                identity,
-                planning_facts: ConnectorTablePlanningFacts::empty(),
-                definition_facts: ConnectorTableDefinitionFacts::empty(),
-                version: None,
-                statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(
-                    planning_pin.binding().descriptor().catalog_name.clone(),
-                    Bytes::from_static(b"frozen-observation"),
-                )
-                .unwrap(),
-            },
-            Arc::new(arrow::datatypes::Schema::new(vec![
-                arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, false),
-            ])),
-            vec![novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                false,
-            )],
-        );
-        CapturedRefreshSource::new(
-            RefreshSourceSchema::Current,
-            TableIdentity {
-                catalog: "ice".into(),
-                namespace: "ns".into(),
-                table: "source".into(),
-            },
-            planning_pin,
-            metadata,
-            observation,
-            Some(snapshot),
-            revision,
-        )
-    }
-    pub(in super::super) fn planning_pin(epoch: u8) -> ConnectorControlPlanningPin {
-        ConnectorControlPlanningPin::new(
-            Arc::new(novarocks_catalog::test_support::test_control_binding_for(
-                CatalogName::parse("ice").unwrap(),
-                epoch,
-            )),
-            || {},
-        )
-    }
-
-    #[test]
-    fn an_observed_current_schema_cannot_substitute_for_a_completed_to_preparation() {
-        let original = observed(planning_pin(7), 17);
-        // The complete initial metadata is available, yet no Connector receipt
-        // has certified the selected To schema or executable provenance.
-        assert!(original.metadata().is_err());
-        assert!(original.to_receipt().is_err());
-        assert!(original.receipt(None).is_none());
-    }
-
-    #[test]
-    fn occurrence_aliases_share_the_original_pin_but_other_roots_do_not() {
-        let stock = CapturedRefreshSources::default();
-        let first = stock.install(observed(planning_pin(7), 17)).unwrap();
-        let alias = TableIdentity {
-            catalog: "ice".into(),
-            namespace: "ns".into(),
-            table: "alias".into(),
-        };
-        stock.bind_alias(alias.clone(), first.clone()).unwrap();
-        assert!(Arc::ptr_eq(&first, &stock.require(&alias).unwrap()));
-        assert_eq!(stock.require(&alias).unwrap().snapshot, Some(17));
-        // A second Current observation cannot replace facts already selected
-        // inside this Root, even when its logical name still matches.
-        assert!(stock.install(observed(planning_pin(7), 18)).is_err());
-        assert_eq!(stock.require(&alias).unwrap().snapshot, Some(17));
-        let same_facts_other_root = CapturedRefreshSources::default();
-        let independent = same_facts_other_root
-            .install(observed(first.planning_pin.clone(), 17))
-            .unwrap();
-        assert_eq!(first.binding(), independent.binding());
-        assert_eq!(first.object, independent.object);
-        assert_eq!(first.revision, independent.revision);
-        assert!(!Arc::ptr_eq(&first, &independent));
-        let other = CapturedRefreshSources::default();
-        let second = other.install(observed(planning_pin(8), 18)).unwrap();
-        assert!(!Arc::ptr_eq(&first, &second));
-        assert_ne!(
-            first.planning_pin.binding().incarnation(),
-            second.planning_pin.binding().incarnation()
-        );
-        assert_eq!(second.snapshot, Some(18));
-    }
-}
+pub(super) mod tests;

@@ -2003,7 +2003,6 @@ impl SqlMvAccessOccurrence {
 pub struct SqlMvPolicyAnalysis {
     pub occurrences: Vec<SqlMvAccessOccurrence>,
     pub unknown_sources: Vec<crate::planning::mv::SqlMvUnknownSourceKind>,
-    pub named_references: Vec<crate::binding::SqlTableBindingId>,
     /// Hidden physical attributes read by a policy on this occurrence.
     pub physical_columns: Vec<(crate::binding::SqlTableBindingId, String)>,
     pub access: Box<[AccessRecord]>,

@@ -121,6 +121,7 @@ pub struct BindingOccurrence {
     pub qualifier_at_binding: String,
     pub object_id: ObjectIdentity,
     pub selection: ReadSelection,
+    pub view_path: Vec<u32>,
     pub data_version: DataVersionFormat,
     pub facts: SourceBindingFacts,
     pub paths: Vec<BoundSourcePath>,
@@ -138,12 +139,37 @@ pub struct SourceBindingFacts {
     pub read_declarations: Bytes,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReadSelection {
     Current,
-    Snapshot,
-    Branch,
-    Tag,
+    Snapshot(i64),
+    Branch(String),
+    Tag(String),
+    TimestampMillis(i64),
+}
+
+impl From<&novarocks_sql::planning::catalog::SqlMvReadChoice> for ReadSelection {
+    fn from(choice: &novarocks_sql::planning::catalog::SqlMvReadChoice) -> Self {
+        use novarocks_sql::planning::catalog::SqlMvReadChoice as C;
+        match choice {
+            C::Current => Self::Current,
+            C::Snapshot(id) => Self::Snapshot(*id),
+            C::Branch(name) => Self::Branch(name.clone()),
+            C::Tag(name) => Self::Tag(name.clone()),
+            C::TimestampMillis(ms) => Self::TimestampMillis(*ms),
+        }
+    }
+}
+
+impl ReadSelection {
+    pub(crate) fn accepts(&self, endpoint: Option<i64>) -> bool {
+        match self {
+            Self::Current => true,
+            Self::Snapshot(id) => endpoint == Some(*id),
+            Self::Branch(name) | Self::Tag(name) => !name.is_empty() && endpoint.is_some(),
+            Self::TimestampMillis(_) => endpoint.is_some(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,38 +233,16 @@ pub(crate) fn output_identity(ordinal: u32, logical_type_identity: &[u8]) -> Out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BindingDependency {
-    View {
-        identity: Bytes,
-        depth: u32,
-        exact_declaration: Bytes,
-        iceberg_version: Option<([u8; 16], i32)>,
-        dialect: QueryDialect,
-        canonical: Bytes,
-    },
-    NestedMv {
-        object_id: ObjectIdentity,
-        definition_revision: DocumentRevision,
-        dialect: QueryDialect,
-        canonical: Bytes,
-    },
-    NestedMvView {
-        object_id: ObjectIdentity,
-        view_uuid: [u8; 16],
-        version_id: i32,
-        dialect: QueryDialect,
-        canonical: Bytes,
-    },
-}
-
-impl BindingDependency {
-    pub fn canonical_bytes(&self) -> &[u8] {
-        match self {
-            Self::View { canonical, .. }
-            | Self::NestedMv { canonical, .. }
-            | Self::NestedMvView { canonical, .. } => canonical,
-        }
-    }
+pub struct BindingDependency {
+    pub catalog: String,
+    pub namespace: Vec<String>,
+    pub name: String,
+    pub iceberg_version: Option<([u8; 16], i32)>,
+    pub depth: u32,
+    pub materialized: bool,
+    pub exact_declaration: Bytes,
+    pub dialect: QueryDialect,
+    pub canonical: Bytes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,12 +270,15 @@ impl BindingDocument {
     }
 
     pub fn digests(&self) -> BindingDigests {
-        let mut resolution = CanonicalFactWriter::new(
-            "novarocks.mv.binding-resolution",
-            if self.view.is_some() { 2 } else { 1 },
-        );
+        let mut resolution = CanonicalFactWriter::new("novarocks.mv.binding-resolution", 3);
         resolution.sequence(self.occurrences.len());
         for item in &self.occurrences {
+            resolution
+                .bytes(&super::binding_codec::encode_selection(&item.selection).encode_to_vec());
+            resolution.sequence(item.view_path.len());
+            for &index in &item.view_path {
+                resolution.u32(index);
+            }
             for fact in [
                 &item.facts.occurrence,
                 &item.facts.object,
@@ -303,10 +310,10 @@ impl BindingDocument {
             resolution.bytes(&sources.encode_to_vec());
         }
 
-        let mut dependencies = CanonicalFactWriter::new("novarocks.mv.binding-dependencies", 1);
+        let mut dependencies = CanonicalFactWriter::new("novarocks.mv.binding-dependencies", 2);
         dependencies.sequence(self.dependencies.len());
         for item in &self.dependencies {
-            dependencies.bytes(item.canonical_bytes());
+            dependencies.bytes(&super::binding_codec::encode_dependency(item).encode_to_vec());
         }
 
         let mut outputs = CanonicalFactWriter::new("novarocks.mv.binding-outputs", 1);

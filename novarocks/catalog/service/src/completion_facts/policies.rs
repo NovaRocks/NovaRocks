@@ -111,6 +111,7 @@ impl PolicyReader<'_> {
             .await?;
         let mut facts = RelationPolicyFacts::default();
         for (column, mask) in masks {
+            facts.matched_masks.insert(column.clone());
             let columns = Names::from([column.clone()]);
             let branch = request.branch.clone();
             let action = if request.context.delegated {

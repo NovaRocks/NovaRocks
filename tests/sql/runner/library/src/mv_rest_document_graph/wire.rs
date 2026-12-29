@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod binding_v7;
+mod binding_v8;
 
 pub(super) const PREFIX: &str = "novarocks.doc.";
 const V2: &str = "novarocks.doc.v2.";
@@ -196,32 +196,6 @@ pub(super) fn decode_base64url(value: &str) -> Result<Vec<u8>> {
     ensure!(base64url(&out) == value, "noncanonical base64url");
     Ok(out)
 }
-#[cfg(test)]
-pub(super) fn configuration_v3_fixture(slot: &Slot) -> Result<String> {
-    let mut format = slot.format.clone();
-    format.version = 3;
-    let content = [8, 3];
-    let mut writer = vec![u8::from(slot.writer.is_some())];
-    if let Some(id) = slot.writer {
-        writer.extend_from_slice(&id.to_be_bytes());
-    }
-    let digest = content_hash(
-        b"novarocks-document-slot/v2\0",
-        &header("novarocks.mv", "configuration", &format)?,
-        &writer,
-        &content,
-    );
-    Ok(serde_json::to_string(&SlotEnvelope {
-        v: 2,
-        owner: "novarocks.mv".into(),
-        name: "configuration".into(),
-        format,
-        writer: slot.writer,
-        content: base64url(&content),
-        digest,
-    })?)
-}
-
 pub(super) fn legacy(key: &str) -> bool {
     matches!(
         key,
@@ -383,6 +357,9 @@ pub(super) fn records(summary: &Value) -> Result<BTreeMap<String, String>> {
             owner != "novarocks.mv" || matches!(key.as_str(), PUBLICATION_KEY | STORAGE_RESET_KEY),
             "unexpected native MV record on S"
         );
+        if summary["operation"] == "replace" && owner == "novarocks.mv" {
+            continue;
+        }
         let text = value.as_str().context("record must be string")?;
         let parsed = record(text)?;
         eprintln!(
@@ -531,6 +508,7 @@ pub(super) struct DataVersionFormat {
     pub version: u16,
     pub maximum: u16,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PublicationLayout {
     Ordinary,
@@ -539,8 +517,8 @@ pub(super) enum PublicationLayout {
 
 pub(super) struct Binding<'a> {
     format_version: u32,
-    pub view: Option<binding_v7::ViewBinding<'a>>,
-    pub definition_revision: Option<[u8; 32]>,
+    pub view: binding_v8::ViewBinding<'a>,
+    pub definition_revision: [u8; 32],
     pub formats: Vec<DataVersionFormat>,
     pub occurrences: Vec<Occurrence<'a>>,
     pub outputs: Vec<BoundOutput<'a>>,
@@ -552,8 +530,8 @@ impl Binding<'_> {
         self.format_version
     }
 
-    pub fn view_sources(&self) -> Result<String> {
-        let view = self.view.as_ref().context("B format is not v7")?;
+    pub fn view_sources(&self) -> String {
+        let view = &self.view;
         let sources = self
             .occurrences
             .iter()
@@ -576,43 +554,24 @@ impl Binding<'_> {
                     .name_mapping
                     .map(|mapping| hex(&Sha256::digest(mapping)));
                 format!(
-                    "{}:{}.{} visibility={:?} name-mapping={mapping:?} read-paths=[{paths}]",
-                    occurrence.id, occurrence.namespace, occurrence.table, occurrence.visibility,
+                    "{}:{}.{}.{} selection={:?} view-path={:?} visibility={:?} name-mapping={mapping:?} read-paths=[{paths}]",
+                    occurrence.id, occurrence.catalog, occurrence.namespace, occurrence.table, occurrence.selection, occurrence.view_path, occurrence.visibility,
                 )
             })
             .collect::<Vec<_>>()
             .join("; ");
-        Ok(format!(
-            "B7 definition={} reset={:?} policy={} sources=[{sources}] unknown={:?} uses={:?} tree={:?}",
-            hex(&self
-                .definition_revision
-                .context("B7 lacks its definition revision")?),
+        format!(
+            "B8 definition={} reset={:?} policy={} sources=[{sources}] unknown={:?} uses={:?} tree={:?}",
+            hex(&self.definition_revision),
             view.reset_operation_id.map(|value| hex(&value)),
             view.policy_applied,
             view.unknown_sources,
             view.uses,
             view.source_nodes,
-        ))
+        )
     }
 
-    pub fn publication(&self, raw: &[u8]) -> Result<Publication> {
-        let layout = self.publication_layout();
-        if self.view.is_none() {
-            return publication(raw, &self.formats, layout);
-        }
-        let compact = novarocks_cluster_harness::mv_snapshot_oracle::compact_publication(
-            raw,
-            layout == PublicationLayout::AggregateState,
-        )?;
-        Ok(Publication {
-            id: compact.id,
-            state_snapshot: compact.state_snapshot,
-            rows: Some(compact.rows),
-            #[cfg(test)]
-            watermarks: Vec::new(),
-        })
-    }
-
+    #[cfg(test)]
     pub fn publication_layout(&self) -> PublicationLayout {
         if self
             .aggregate_state
@@ -638,8 +597,10 @@ pub(super) struct AggregateLayout {
 
 pub(super) struct Occurrence<'a> {
     id: u32,
-    read_paths: Vec<binding_v7::ReadPath<'a>>,
-    visibility: Option<binding_v7::UnprovenAtPublicationEndpoint>,
+    pub selection: novarocks_cluster_harness::mv_snapshot_oracle::Selection,
+    view_path: Vec<u32>,
+    read_paths: Vec<binding_v8::ReadPath<'a>>,
+    visibility: Option<binding_v8::UnprovenAtPublicationEndpoint>,
     name_mapping: Option<&'a [u8]>,
     pub catalog: &'a str,
     pub namespace: &'a str,
@@ -678,39 +639,19 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         &[(1, 0), (3, 2), (4, 2), (5, 2), (6, 2), (7, 2), (8, 2)],
         &[3, 4, 5],
     )?;
-    let format_version = match fields.first() {
-        Some((1, Field::Int(number @ (2 | 3 | 7)))) => *number as u32,
-        _ => bail!("unknown binding document format"),
-    };
-    let is_v7 = format_version == 7;
-    let raw_view = binding_v7::optional_bytes(&fields, 8)?;
-    ensure!(
-        raw_view.is_some() == is_v7,
-        "binding has missing or incompatible view facts"
-    );
-    let aggregate_state = match format_version {
-        2 => {
-            ensure!(
-                !fields.iter().any(|(tag, _)| *tag == 7),
-                "B2 cannot bind a private aggregate state table"
-            );
-            None
-        }
-        3 => {
-            let state = aggregate_binding(required(&fields, 7)?)?;
-            ensure!(state.layout.is_some(), "B3 lacks its active layout");
-            Some(state)
-        }
-        _ => binding_v7::optional_bytes(&fields, 7)?
-            .map(aggregate_binding)
-            .transpose()?,
-    };
+    version(&fields, 8, "binding")?;
+    let format_version = 8;
+    let raw_view = required(&fields, 8)?;
+    let aggregate_state = binding_v8::optional_bytes(&fields, 7)?
+        .map(aggregate_binding)
+        .transpose()?;
+    let dependencies = fields.iter().filter(|(tag, _)| *tag == 5).count();
     let mut formats = Vec::new();
     let mut occurrence_ids = BTreeSet::new();
     let mut occurrences = Vec::new();
     let mut outputs = Vec::new();
     let mut resolution =
-        binding_v7::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
+        binding_v8::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
     for (number, value) in &fields[1..] {
         match number {
             3 => {
@@ -723,7 +664,6 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         (4, 2),
                         (5, 2),
                         (6, 2),
-                        (7, 0),
                         (8, 2),
                         (9, 2),
                         (10, 2),
@@ -733,6 +673,8 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         (14, 2),
                         (15, 2),
                         (16, 2),
+                        (17, 2),
+                        (18, 2),
                     ],
                     &[13],
                 )?;
@@ -758,37 +700,45 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         "empty binding occurrence fact"
                     );
                 }
-                ensure!(
-                    occurrence
-                        .iter()
-                        .any(|(n, value)| *n == 7 && value.int().ok() == Some(1)),
-                    "binding occurrence must be a current read"
-                );
-                let name_mapping = binding_v7::optional_bytes(&occurrence, 15)?;
-                let visibility = binding_v7::optional_bytes(&occurrence, 16)?
-                    .map(binding_v7::visibility)
+                let raw_selection = required(&occurrence, 17)?;
+                let selection = novarocks_cluster_harness::mv_snapshot_oracle::Selection::decode(
+                    raw_selection,
+                )?;
+                let mut view_path = Vec::new();
+                if let Some(bytes) = binding_v8::optional_bytes(&occurrence, 18)? {
+                    let mut packed = Cursor::new(bytes);
+                    while packed.position < bytes.len() {
+                        let index = u32::try_from(packed.varint()?)?;
+                        ensure!(
+                            (index as usize) < dependencies,
+                            "unknown view path dependency"
+                        );
+                        view_path.push(index);
+                    }
+                }
+                let name_mapping = binding_v8::optional_bytes(&occurrence, 15)?;
+                let visibility = binding_v8::optional_bytes(&occurrence, 16)?
+                    .map(binding_v8::visibility)
                     .transpose()?;
                 ensure!(
-                    visibility.is_some() == is_v7
-                        && name_mapping.is_none_or(|facts| is_v7 && !facts.is_empty()),
+                    visibility.is_some() && name_mapping.is_none_or(|facts| !facts.is_empty()),
                     "binding has missing or incompatible Connector occurrence evidence"
                 );
-                let mut read_paths = Vec::new();
-                if is_v7 {
-                    read_paths = occurrence
-                        .iter()
-                        .filter(|(tag, _)| *tag == 13)
-                        .map(|(_, field)| binding_v7::read_path(field.bytes()?))
-                        .collect::<Result<Vec<_>>>()?;
-                }
-                if is_v7 {
+                let read_paths = occurrence
+                    .iter()
+                    .filter(|(tag, _)| *tag == 13)
+                    .map(|(_, field)| binding_v8::read_path(field.bytes()?))
+                    .collect::<Result<Vec<_>>>()?;
+                {
                     ensure!(
                         read_paths.windows(2).all(|p| p[0].fields < p[1].fields),
-                        "B7 paths are repeated or not ordered by Connector field ID"
+                        "B8 paths are repeated or not ordered by Connector field ID"
                     );
                     let facts = [14, 9, 10, 11].map(|tag| required(&occurrence, tag));
                     let [occurrence_fact, object_fact, path_fact, type_fact] = facts;
                     resolution.occurrence(
+                        raw_selection,
+                        &view_path,
                         [occurrence_fact?, object_fact?, path_fact?, type_fact?],
                         &read_paths,
                     );
@@ -796,6 +746,8 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                 formats.push(data_version_format(required(&occurrence, 8)?)?);
                 occurrences.push(Occurrence {
                     id: u32::try_from(id)?,
+                    selection,
+                    view_path,
                     read_paths,
                     name_mapping,
                     visibility,
@@ -829,39 +781,52 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
             "invalid binding fact digest"
         );
     }
-    ensure!(
-        is_v7 || (1..=usize::from(u16::MAX)).contains(&formats.len()),
-        "invalid occurrence count"
-    );
     ensure!(!outputs.is_empty(), "binding lacks outputs");
-    let view = raw_view
-        .map(|raw| binding_v7::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
-        .transpose()?;
+    let view =
+        binding_v8::view_binding(raw_view, &occurrences, resolution, required(&digests, 1)?)?;
     if aggregate_state
         .as_ref()
         .is_some_and(|state| state.layout.is_some())
     {
         ensure!(
-            !formats.is_empty()
-                && view
-                    .as_ref()
-                    .is_none_or(|view| view.unknown_sources.is_empty()),
+            !formats.is_empty() && view.unknown_sources.is_empty(),
             "active T requires comparable input occurrences"
         );
     }
-    let definition_revision = view
-        .as_ref()
-        .map(|view| {
-            novarocks_cluster_harness::mv_snapshot_oracle::definition_revision(
-                [
-                    required(&digests, 1)?,
-                    required(&digests, 2)?,
-                    required(&digests, 3)?,
-                ],
-                view.reset_operation_id,
-            )
-        })
-        .transpose()?;
+
+    let mut dependencies_wire = Vec::new();
+    frame64(&mut dependencies_wire, b"novarocks.mv.binding-dependencies");
+    dependencies_wire.extend(2_u32.to_be_bytes());
+    dependencies_wire.extend((dependencies as u64).to_be_bytes());
+    for (_, value) in fields.iter().filter(|(tag, _)| *tag == 5) {
+        frame64(&mut dependencies_wire, value.bytes()?);
+    }
+    ensure!(
+        &Sha256::digest(&dependencies_wire)[..] == required(&digests, 2)?,
+        "dependency digest differs"
+    );
+
+    let mut output_wire = Vec::new();
+    frame64(&mut output_wire, b"novarocks.mv.binding-outputs");
+    output_wire.extend(1_u32.to_be_bytes());
+    output_wire.extend((outputs.len() as u64).to_be_bytes());
+    for (ordinal, output) in outputs.iter().enumerate() {
+        output_wire.extend(u32::try_from(ordinal)?.to_be_bytes());
+        frame64(&mut output_wire, output.name.as_bytes());
+        frame64(&mut output_wire, output.logical_type);
+    }
+    ensure!(
+        &Sha256::digest(&output_wire)[..] == required(&digests, 3)?,
+        "output digest differs"
+    );
+    let definition_revision = novarocks_cluster_harness::mv_snapshot_oracle::definition_revision(
+        [
+            required(&digests, 1)?,
+            required(&digests, 2)?,
+            required(&digests, 3)?,
+        ],
+        view.reset_operation_id,
+    )?;
     Ok(Binding {
         format_version,
         view,
@@ -878,28 +843,28 @@ fn aggregate_binding(raw: &[u8]) -> Result<AggregateBinding> {
     let table = std::str::from_utf8(required(&fields, 1)?)?;
     let child = table
         .strip_prefix("__novarocks_mv_state_")
-        .context("B3 has no generated private T name")?;
+        .context("B8 has no generated private T name")?;
     ensure!(
         child.len() == 32
             && child
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-        "B3 has a malformed private T name"
+        "B8 has a malformed private T name"
     );
     let state: [u8; 16] = required(&fields, 2)?.try_into()?;
     let storage: [u8; 16] = required(&fields, 3)?.try_into()?;
     ensure!(
         state != [0; 16] && storage != [0; 16] && state != storage,
-        "B3 must identify distinct T and S objects"
+        "B8 must identify distinct T and S objects"
     );
-    let layout = binding_v7::optional_bytes(&fields, 4)?
+    let layout = binding_v8::optional_bytes(&fields, 4)?
         .map(|raw| -> Result<_> {
             let layout = proto(raw, &[(1, 2), (2, 2)], &[])?;
             let layout_revision: [u8; 32] = required(&layout, 1)?.try_into()?;
             let layout_digest: [u8; 32] = required(&layout, 2)?.try_into()?;
             ensure!(
                 layout_revision != [0; 32] && layout_digest != [0; 32],
-                "B3 layout must have an exact revision and digest"
+                "B8 layout must have an exact revision and digest"
             );
             Ok(AggregateLayout {
                 layout_revision: hex(&layout_revision),
@@ -931,12 +896,12 @@ pub(super) fn aggregate_layout(document: &Document, binding: &AggregateLayout) -
             && document.format.name == "layout"
             && document.format.version == 1
             && document.refs.is_empty(),
-        "B3 references a different aggregate layout document identity"
+        "B8 references a different aggregate layout document identity"
     );
     let digest: [u8; 32] = Sha256::digest(&document.content).into();
     ensure!(
         digest == binding.layout_digest,
-        "B3 aggregate layout digest differs from its version bytes"
+        "B8 aggregate layout digest differs from its version bytes"
     );
     let layout = proto(
         &document.content,
@@ -990,29 +955,6 @@ fn data_version_format(raw: &[u8]) -> Result<DataVersionFormat> {
         version,
         maximum,
     })
-}
-
-pub(super) fn definition(raw: &[u8]) -> Result<()> {
-    let fields = proto(raw, &[(1, 0), (2, 2), (6, 0)], &[])?;
-    version(&fields, 2, "definition")?;
-    ensure!(fields.len() == 3, "definition fields are incomplete");
-    let query = proto(required(&fields, 2)?, &[(1, 2), (2, 0), (3, 2)], &[])?;
-    let sql = std::str::from_utf8(required(&query, 1)?)?;
-    ensure!(!sql.is_empty(), "definition lacks SQL");
-    ensure!(
-        query
-            .get(1)
-            .is_some_and(|(n, v)| *n == 2 && v.int().ok() == Some(2)),
-        "definition dialect must be Trino"
-    );
-    let context = proto(required(&query, 3)?, &[(1, 2), (2, 2)], &[])?;
-    for n in 1..=2 {
-        ensure!(
-            !std::str::from_utf8(required(&context, n)?)?.is_empty(),
-            "definition lacks resolution context"
-        );
-    }
-    Ok(())
 }
 
 pub(super) struct MappingColumn<'a> {
@@ -1101,7 +1043,6 @@ pub(super) fn mapping<'a>(
 pub(super) fn interpretation_definition(
     raw: &[u8],
     state: Option<&AggregateBinding>,
-    is_view: bool,
 ) -> Result<String> {
     let fields = proto(
         raw,
@@ -1117,8 +1058,7 @@ pub(super) fn interpretation_definition(
         ],
         &[4, 5, 7, 8],
     )?;
-    let expected = if is_view { 5 } else { 3 };
-    version(&fields, expected, "interpretation")?;
+    version(&fields, 5, "interpretation")?;
     let revision = required(&fields, 2)?;
     ensure!(
         revision.len() == 32,
@@ -1127,14 +1067,14 @@ pub(super) fn interpretation_definition(
     if let Some(state) = state {
         ensure!(
             fields.iter().all(|(tag, _)| !(5..=7).contains(tag)),
-            "B3 has a legacy S interpretation with retained aggregate state"
+            "B8 has a legacy S interpretation with retained aggregate state"
         );
         let target = proto(
             required(&fields, 9)?,
             &[(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (6, 2)],
             &[4, 5],
         )?;
-        if is_view {
+        {
             let sort_order = i64::from_le_bytes(
                 required(&target, 6)?
                     .try_into()
@@ -1147,12 +1087,12 @@ pub(super) fn interpretation_definition(
         }
         ensure!(
             required(&target, 1)? == state.storage_uuid.as_bytes(),
-            "B3 interpretation names a different S object"
+            "B8 interpretation names a different S object"
         );
         let mut target_fields = target.iter().filter(|(tag, _)| *tag == 4).peekable();
         ensure!(
             target_fields.peek().is_some(),
-            "B3 interpretation has no S output fields"
+            "B8 interpretation has no S output fields"
         );
         for (_, value) in target_fields {
             let field = proto(
@@ -1238,7 +1178,7 @@ pub(super) fn assert_decimal_mapping(
     ensure!(
         logical.take(domain_len)? == b"novarocks.sql.mv-output-type"
             && logical.take(4)? == 1u32.to_be_bytes(),
-        "B7 has an unexpected output type format"
+        "B8 has an unexpected output type format"
     );
     let value_len = usize::try_from(u64::from_be_bytes(logical.take(8)?.try_into()?))?;
     let value_type = logical.take(value_len)?;
@@ -1252,62 +1192,23 @@ pub(super) fn assert_decimal_mapping(
     Ok(())
 }
 
-#[derive(Debug)]
-pub(super) struct Publication {
-    pub id: [u8; 16],
-    pub state_snapshot: Option<i64>,
-    pub rows: Option<u64>,
-    #[cfg(test)]
-    pub watermarks: Vec<Vec<u8>>,
-}
+#[cfg(test)]
 pub(super) fn publication(
     raw: &[u8],
     formats: &[DataVersionFormat],
     layout: PublicationLayout,
-) -> Result<Publication> {
-    let mut c = Cursor::new(raw);
-    let state_snapshot = match (c.byte()?, layout) {
-        (1, PublicationLayout::Ordinary) => None,
-        (2, PublicationLayout::AggregateState) => {
-            let snapshot = i64::from_be_bytes(c.take(8)?.try_into()?);
-            ensure!(snapshot > 0, "P2 has no exact private state snapshot ID");
-            Some(snapshot)
-        }
-        (1 | 2, _) => bail!("publication layout does not match its referenced binding format"),
-        _ => bail!("unknown compact publication layout"),
-    };
-    let id = c.take(16)?.try_into()?;
-    let frozen = i64::from_be_bytes(c.take(8)?.try_into()?);
-    ensure!(frozen >= 0, "negative publication time");
-    let rows = match c.byte()? {
-        0 => None,
-        1 => Some(u64::from_be_bytes(c.take(8)?.try_into()?)),
-        _ => bail!("invalid rows presence flag"),
-    };
+) -> Result<novarocks_cluster_harness::mv_snapshot_oracle::CompactPublication> {
+    let compact = novarocks_cluster_harness::mv_snapshot_oracle::compact_publication(
+        raw,
+        layout == PublicationLayout::AggregateState,
+    )?;
     ensure!(
-        usize::from(c.u16()?) == formats.len(),
+        compact.inputs.len() == formats.len(),
         "P occurrence count differs from B"
     );
-    #[cfg(test)]
-    let mut watermarks = Vec::new();
-    for format in formats {
-        let n = c.u16()?;
-        ensure!(
-            n > 0 && n <= format.maximum && n <= 256,
-            "publication value exceeds declared maximum"
-        );
-        let value = c.take(usize::from(n))?;
-        #[cfg(test)]
-        watermarks.push(value.to_vec());
-        #[cfg(not(test))]
-        let _ = value;
-    }
-    c.done()?;
-    Ok(Publication {
-        id,
-        state_snapshot,
-        rows,
-        #[cfg(test)]
-        watermarks,
-    })
+    ensure!(
+        formats.iter().all(|format| format.maximum == 9),
+        "invalid declared Iceberg value width"
+    );
+    Ok(compact)
 }

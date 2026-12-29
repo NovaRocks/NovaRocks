@@ -316,7 +316,7 @@ fn state_record(
     use crate::commit::write_stack::control::ICEBERG_WRITE_SESSION_MARKER_PROPERTY;
 
     let summary = snapshot.summary();
-    let records = super::view::parse_snapshot_records(&summary.additional_properties, true)?;
+    let records = super::view::parse_snapshot_records(snapshot, true)?;
     let managed_record = |record: &ConnectorSnapshotRecord| {
         record.owner == AGGREGATE_STATE_DOCUMENT_OWNER
             && record.name == AGGREGATE_STATE_RECORD_NAME

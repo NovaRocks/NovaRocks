@@ -229,6 +229,7 @@ pub struct CatalogServiceMaterializer<'a, M> {
     /// They are intentionally kept next to the binding store instead of the
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
+    selected_overlays: Vec<QueryLocalTableOverlay>,
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
 }
 
@@ -309,8 +310,14 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
             system_relations: None,
             catalog_application: None,
 
+            selected_overlays: overlays
+                .iter()
+                .filter(|o| o.key.mv_selection().is_some())
+                .cloned()
+                .collect(),
             query_local_overlays: overlays
                 .into_iter()
+                .filter(|o| o.key.mv_selection().is_none())
                 .map(|overlay| (overlay.lookup_key(), overlay))
                 .collect(),
         }

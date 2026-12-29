@@ -481,7 +481,7 @@ async fn inventory_limits_permission_and_missing_implementation_to_one_row_and_p
 }
 
 #[tokio::test]
-async fn inventory_dependencies_match_both_identities_across_pages() {
+async fn inventory_matches_public_views_across_pages_without_opening_storage() {
     use novarocks_mv::system_tables::MaterializedViewSource;
     use std::sync::atomic::Ordering;
     let failure = ConnectorError::new(ConnectorErrorKind::Unavailable, "second view page failed");
@@ -493,16 +493,16 @@ async fn inventory_dependencies_match_both_identities_across_pages() {
             .upstream_materialized_views(&binding, source.scope.access.connector_context())
             .await;
         assert_eq!(connector.pages.load(Ordering::SeqCst), 2);
-        let reads = connector.storage_reads.load(Ordering::SeqCst);
+        assert_eq!(connector.storage_reads.load(Ordering::SeqCst), 0);
         if let Some(error) = error {
             assert_eq!(result.unwrap_err(), SystemTableError::Connector(error));
-            assert_eq!(reads, 1);
         } else if matches {
-            assert_eq!(result.unwrap(), ["ice.sales.v_alpha", "ice.sales.v_zeta"]);
-            assert_eq!(reads, 3);
+            assert_eq!(
+                result.unwrap(),
+                ["ice.sales.v_alpha", "ice.sales.v_stale", "ice.sales.v_zeta"]
+            );
         } else {
             assert!(result.unwrap().is_empty());
-            assert_eq!(reads, 1);
         }
         drop(source);
         fixture.finish().await;
