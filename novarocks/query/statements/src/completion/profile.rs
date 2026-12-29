@@ -65,6 +65,13 @@ const fn clamp_counter(value: u64) -> i64 {
 const SCAN_CONJUNCT_INPUT_ROWS: &str = "ScanConjunctInputRows";
 const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OperatorPeak {
+    node: i32,
+    remote_source: bool,
+    bytes: u64,
+}
+
 /// One runtime profile tree together with the fragment its facts belong to.
 ///
 /// The sealed FragmentId travels beside the tree. Plan node IDs are local to
@@ -82,7 +89,7 @@ pub struct FragmentProfileTree {
     tree: RuntimeProfileTree,
     // FinalTaskInfo carries unsigned peaks. Preserve their full range and
     // original node identity outside the signed diagnostic counter tree.
-    operator_peaks: Vec<(i32, u64)>,
+    operator_peaks: Vec<OperatorPeak>,
 }
 
 impl FragmentProfileTree {
@@ -245,9 +252,6 @@ impl ProfileTerminalBuilder {
         let lanes = self.lanes.entry(fragment_id).or_default();
         lanes.tasks += 1;
         lanes.truncated |= info.operator_stats_truncated();
-        if info.operator_stats().is_empty() && !info.operator_stats_truncated() {
-            return Ok(());
-        }
         let identity = info.key().identity();
         let task = RuntimeProfile::new(format!(
             "Task (stage={} task={})",
@@ -271,7 +275,11 @@ impl ProfileTerminalBuilder {
                 .or_default()
                 .record(statistics.lane_inputs());
             if let Some(peak) = statistics.peak_memory_bytes() {
-                operator_peaks.push((statistics.plan_node_id(), peak));
+                operator_peaks.push(OperatorPeak {
+                    node: statistics.plan_node_id(),
+                    remote_source: statistics.operator().as_str() == "remoteSource",
+                    bytes: peak,
+                });
             }
             // The plan node id travels in the name because that is where every
             // reader of these trees already looks for it: `ProfileNode.node_id`
@@ -758,6 +766,53 @@ pub(crate) fn collect_actuals_by_plan_node_id_from_profile_trees(
     actuals
 }
 
+/// The physical edge supplies the receiver identity. One original Task
+/// contributes one record, even when its final report was incomplete.
+pub(crate) fn collect_merge_tasks(
+    profiles: &[FragmentProfileTree],
+    fragment: FragmentId,
+    node: i32,
+) -> Vec<novarocks_sql::compiler::SqlExplainMergeTask> {
+    let label = format!("remoteSource (plan_node_id={node})");
+    profiles
+        .iter()
+        .filter(|p| p.fragment_id() == Some(fragment))
+        .map(|p| {
+            let root = &p.tree.root;
+            let operator = root.children.iter().find(|op| op.name == label);
+            let counter = |group: &str, name: &str| {
+                let group = operator?
+                    .children
+                    .iter()
+                    .find(|child| child.name == group)?;
+                observed_profile_counter(group, name)
+            };
+            novarocks_sql::compiler::SqlExplainMergeTask {
+                scope: root.name.clone(),
+                received: counter(OPERATOR_COUNTERS, "receivedRows"),
+                merged: counter(OPERATOR_COUNTERS, "mergedRows"),
+                skipped: counter(OPERATOR_COUNTERS, "skippedRows"),
+                output: counter(COMMON_METRICS, TASK_OPERATOR_OUTPUT_ROWS),
+                time_ns: counter(COMMON_METRICS, TASK_OPERATOR_TOTAL_TIME),
+                peak_bytes: operator.and_then(|_| {
+                    p.operator_peaks
+                        .iter()
+                        .find(|peak| peak.node == node && peak.remote_source)
+                        .map(|peak| peak.bytes)
+                }),
+                counters_truncated: counter(OPERATOR_COUNTERS, OPERATOR_COUNTERS_TRUNCATED)
+                    .is_some_and(|v| v != 0),
+                operators_truncated: root
+                    .children
+                    .iter()
+                    .find(|child| child.name == COMMON_METRICS)
+                    .and_then(|group| observed_profile_counter(group, OPERATOR_STATS_TRUNCATED))
+                    .is_some_and(|v| v != 0),
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn collect_per_fragment_actuals(
     profiles: &[FragmentProfileTree],
 ) -> HashMap<FragmentId, HashMap<i32, ActualMetrics>> {
@@ -768,9 +823,9 @@ pub(crate) fn collect_per_fragment_actuals(
         {
             let nodes = actuals.entry(fragment_id).or_default();
             collect_tree_rec(&profile.tree.root, nodes);
-            for &(node, peak) in &profile.operator_peaks {
-                if let Some(metrics) = nodes.get_mut(&node) {
-                    metrics.peak_mem_bytes = metrics.peak_mem_bytes.max(Some(peak));
+            for peak in &profile.operator_peaks {
+                if let Some(metrics) = nodes.get_mut(&peak.node) {
+                    metrics.peak_mem_bytes = metrics.peak_mem_bytes.max(Some(peak.bytes));
                 }
             }
         }
@@ -952,6 +1007,10 @@ pub(crate) fn collect_per_fragment_profile_summaries(
 // to an operator counter. Keep its diagnostic node without treating absence
 // as an observed zero-time fragment in either summary projection.
 fn profile_tree_has_runtime_statistics(tree: &RuntimeProfileTree) -> bool {
+    // An empty operator inventory still identifies an expected Task.
+    if tree.root.children.is_empty() && tree.root.counters.is_empty() {
+        return false;
+    }
     !tree
         .root
         .children
@@ -2301,6 +2360,66 @@ mod tests {
             ),
             Some("ConnectorMetrics: ConnectorPageSourcesOpened=2 ConnectorSplitsRead=5".to_owned()),
         );
+    }
+
+    #[test]
+    fn merge_rows_keep_each_task_zero_truncation_and_absence_in_the_original_fragment() {
+        use novarocks_execution_types::status::OperatorCounter;
+        let fragment = FragmentId::new(7);
+        let mut builder = ProfileTerminalBuilder::new();
+        let metric = |name: &str, value| OperatorCounter::new(SafeDetail::truncating(name), value);
+        let source = OperatorStats::new(3, SafeDetail::truncating("remoteSource"))
+            .with_counters(vec![
+                metric("receivedRows", 5),
+                metric("mergedRows", 4),
+                metric("skippedRows", 2),
+            ])
+            .with_output_rows(2)
+            .with_peak_memory_bytes(31);
+        let relay = OperatorStats::new(3, SafeDetail::truncating("LocalExchangeSource"))
+            .with_output_rows(9)
+            .with_peak_memory_bytes(70);
+        let partial = OperatorStats::new(3, SafeDetail::truncating("remoteSource"))
+            .with_output_rows(0)
+            .with_counters(vec![metric("mergedRows", 0)])
+            .with_counters_truncated();
+        let info = finished_task_info(2, 4, vec![relay, source.clone()]);
+        for report in [
+            &info,
+            &info,
+            &finished_task_info(2, 5, vec![partial]),
+            &finished_task_info(2, 6, vec![]),
+        ] {
+            builder.apply_task_operator_stats(report, fragment).unwrap();
+        }
+        builder
+            .apply_task_operator_stats(&finished_task_info(3, 1, vec![source]), FragmentId::new(8))
+            .unwrap();
+        builder.apply_missing_task_information(
+            finished_task_info(2, 7, vec![]).key().identity(),
+            fragment,
+        );
+        let profiles = builder.finish().into_profiles();
+        let tasks = super::collect_merge_tasks(&profiles, fragment, 3);
+        assert_eq!(tasks.len(), 4);
+        let first = &tasks[0];
+        assert_eq!(
+            (first.received, first.merged, first.skipped, first.output),
+            (Some(5), Some(4), Some(2), Some(2))
+        );
+        assert_eq!(first.peak_bytes, Some(31));
+        assert_eq!(first.time_ns, None);
+        assert!(!first.counters_truncated);
+        assert_eq!(tasks[1].merged, Some(0));
+        assert_eq!(tasks[1].output, Some(0));
+        assert_eq!(tasks[1].skipped, None);
+        assert!(tasks[1].counters_truncated);
+        assert!(
+            tasks[2..]
+                .iter()
+                .all(|t| t.merged.is_none() && t.output.is_none())
+        );
+        assert_ne!(tasks[2].scope, tasks[3].scope);
     }
 
     #[test]

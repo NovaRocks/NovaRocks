@@ -1474,7 +1474,9 @@ impl TreeContext<'_> {
                     if let Some(limit) = limit {
                         write!(f, "limit={limit}")?;
                     }
-                    if *offset > 0 {
+                    if *offset > 0
+                        || matches!(phase, novarocks_physical_plan::LimitPhase::OrderedFinal)
+                    {
                         if limit.is_some() {
                             f.write_str(", ")?;
                         }
@@ -1664,10 +1666,11 @@ impl TreeContext<'_> {
                 )?;
             }
             NodeKind::ExchangeSource { edge, .. } => {
-                // A gather that keeps an ordering is merging its senders
-                // rather than concatenating them, and that is the difference
-                // a reader is looking for.
-                let ordered = !node.output_properties.ordering.is_empty();
+                let merge = self
+                    .plan
+                    .edges()
+                    .get(edge)
+                    .and_then(|edge| edge.merge_keys.as_ref());
                 let label = self.plan.edges().get(edge).map_or("EXCHANGE", |edge| {
                     match edge.partitioning.destination {
                         Distribution::Hash { .. } | Distribution::BucketShuffle { .. } => {
@@ -1676,13 +1679,34 @@ impl TreeContext<'_> {
                         Distribution::ConditionalKey { .. } => "CONDITIONAL KEY EXCHANGE",
                         Distribution::Broadcast => "BROADCAST EXCHANGE",
                         Distribution::RoundRobin => "RANDOM EXCHANGE",
-                        Distribution::Singleton | Distribution::Unconstrained if ordered => {
+                        Distribution::Singleton | Distribution::Unconstrained
+                            if merge.is_some() =>
+                        {
                             "MERGING-EXCHANGE"
                         }
                         Distribution::Singleton | Distribution::Unconstrained => "GATHER",
                     }
                 });
-                line(out, format_args!("{label}"))?;
+                if let Some(keys) = merge {
+                    let order = text(|f| {
+                        for (i, key) in keys.destination.iter().enumerate() {
+                            if i != 0 {
+                                f.write_str(", ")?;
+                            }
+                            write!(
+                                f,
+                                "{} {} NULLS {}",
+                                self.value_name(fragment.id(), key.value).column(),
+                                super::completed::sort_direction(key.direction),
+                                super::completed::null_ordering(key.null_ordering)
+                            )?;
+                        }
+                        Ok(())
+                    });
+                    line(out, format_args!("{label} [{order}]"))?;
+                } else {
+                    line(out, format_args!("{label}"))?;
+                }
             }
             NodeKind::TableWriter { .. } => {
                 line(out, format_args!("TABLE WRITER"))?;

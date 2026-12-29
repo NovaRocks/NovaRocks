@@ -50,6 +50,14 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
         backlog: &super::exchange_unit::ExchangeBacklog,
     ) -> bool;
     #[cfg(novarocks_dev_controls)]
+    fn test_send_rows(
+        &self,
+        _frame: &super::exchange_unit::ExchangeUnitReceiverFrame,
+        _previous: u64,
+        _first_rows: u64,
+    ) {
+    }
+    #[cfg(novarocks_dev_controls)]
     fn test_send_backlog_sealed(
         &self,
         _stream: ExchangeStreamIdentity,

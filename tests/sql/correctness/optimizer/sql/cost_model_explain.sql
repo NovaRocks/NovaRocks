@@ -30,10 +30,12 @@ INSERT INTO ${case_db}.cost_model_explain_t
 ANALYZE ${case_db}.cost_model_explain_t;
 
 -- @exact_explain_estimates=true
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT * FROM ${case_db}.cost_model_explain_t WHERE v > 10;
 
 -- @exact_explain_estimates=true
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT cost_model_explain_t.k, cost_model_explain_t.v, gs.generate_series AS rk
 FROM ${case_db}.cost_model_explain_t
@@ -41,5 +43,6 @@ JOIN TABLE(sequence(1, 100)) gs(generate_series)
     ON cost_model_explain_t.k = gs.generate_series;
 
 -- @exact_explain_estimates=true
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT * FROM ${case_db}.cost_model_explain_t ORDER BY v DESC LIMIT 10;

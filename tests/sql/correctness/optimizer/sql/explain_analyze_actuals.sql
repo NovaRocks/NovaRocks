@@ -47,3 +47,12 @@ INNER JOIN ${case_db}.explain_analyze_actuals_r r ON l.k = r.k;
 EXPLAIN ANALYZE WITH SESSION novarocks_pipeline_dop = 4
 SELECT k, row_number() OVER (PARTITION BY k) AS rn
 FROM (VALUES 1,1,1,1) t(k);
+
+-- @skip_trino=NovaRocks per-Task accounting and physical operator names.
+-- @skip_result_check=true
+-- @result_contains=Rows: 1
+-- @result_contains=fused with MERGING-EXCHANGE
+-- @result_contains=receivedRows=
+-- @result_contains=mergedRows=2, skippedRows=1, rows=1
+-- @result_contains=peak-mem=
+EXPLAIN ANALYZE SELECT k FROM ${case_db}.explain_analyze_actuals_l ORDER BY k OFFSET 1 LIMIT 1;

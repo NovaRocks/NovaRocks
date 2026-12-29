@@ -80,9 +80,9 @@ PLAN FRAGMENT 0
   PARTITION: UNPARTITIONED
 0:PROJECT [k, v]
     Estimates: {rows: 10 (100B), cpu: 0, memory: 0B, network: 0B}
-  1:TOP-N (limit=10, offset=0) [v DESC NULLS LAST]
-      Estimates: {rows: 10 (100B), cpu: 33, memory: 100B, network: 0B}
-    2:GATHER
+  1:LIMIT (limit=10, offset=0)
+      Estimates: {rows: 10 (100B), cpu: 19, memory: 45B, network: 300B}
+    2:MERGING-EXCHANGE [v DESC NULLS LAST]
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -92,7 +92,7 @@ PLAN FRAGMENT 1
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
 3:LOCAL TOP-N (limit=10, offset=0) [v DESC NULLS LAST]
-    Estimates: {rows: 10 (100B), cpu: 3.24k, memory: 100B, network: 0B}
+    Estimates: {rows: 30 (300B), cpu: 3.24k, memory: 300B, network: 0B}
   4:SCAN ${case_db}.cost_model_explain_t
       Estimates: {rows: 1000 (9.77kB), cpu: 9.77k, memory: 0B, network: 0B}
        TABLE: ${case_db}.cost_model_explain_t

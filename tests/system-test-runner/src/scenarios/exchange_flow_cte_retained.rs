@@ -1260,7 +1260,11 @@ impl RetainedCase {
         // before reading the retained lane history.
         let failed = jobs[2].finish_with_rows(
             context,
-            Outcome::QueryMemoryLimitPerNode(LOW_QUERY_MEMORY_LIMIT_PER_NODE, held_producer),
+            Outcome::QueryMemoryLimitPerNode(
+                LOW_QUERY_MEMORY_LIMIT_PER_NODE,
+                held_producer,
+                "cte-retained-original-query-memory-limit-per-node.json",
+            ),
             self.case.rows(),
         )?;
         retain(

@@ -369,3 +369,25 @@ SHOW SESSION LIKE 'query!_priority' ESCAPE '!';
 -- query 83
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
 WITH SESSION query_priority = 2147483648 SELECT 1;
+
+-- query 84
+-- @skip_result_check=true
+-- @result_not_contains=use_partial_topn
+SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!';
+
+-- query 85
+SET SESSION use_partial_topn = false;
+
+-- query 86
+-- @skip_result_check=true
+-- @result_not_contains=use_partial_topn
+SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!';
+
+-- query 87
+-- @expect_update_count=NULL
+RESET SESSION use_partial_topn;
+
+-- query 88
+-- @skip_result_check=true
+-- @result_not_contains=use_partial_topn
+SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!';

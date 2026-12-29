@@ -200,5 +200,7 @@ EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  WITH C AS (SELECT reg
 SELECT  count(*) FROM (SELECT * FROM L UNION ALL SELECT * FROM R) AS U;
 
 -- query 26
--- @skip_result_check=true
--- Restore session defaults
+-- Five AFRICA rows precede five AUS rows. Ties need no artificial order.
+SELECT region, count(*) AS n FROM (
+  SELECT region FROM ${case_db}.t0 ORDER BY region OFFSET 3 LIMIT 4
+) t GROUP BY region ORDER BY region;

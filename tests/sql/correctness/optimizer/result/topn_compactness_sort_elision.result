@@ -16,31 +16,20 @@ PLAN FRAGMENT 0
           Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
         4:TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
             Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-          5:GATHER
-PLAN FRAGMENT 1
-  OUTPUT EXPRS: *
-  STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
-  PARTITION: UNPARTITIONED
-  STREAM DATA SINK
-    EXCHANGE ID: 5
-    PARTITION: UNPARTITIONED
-6:LOCAL TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
-    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  7:UNION ALL
-      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    8:PROJECT [1 AS id, 10 AS score]
-        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      9:VALUES (1 rows)
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    10:PROJECT [2 AS id, 20 AS score]
-        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      11:VALUES (1 rows)
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    12:PROJECT [3 AS id, 30 AS score]
-        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      13:VALUES (1 rows)
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          5:UNION ALL
+              Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+            6:PROJECT [1 AS id, 10 AS score]
+                Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+              7:VALUES (1 rows)
+                  Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+            8:PROJECT [2 AS id, 20 AS score]
+                Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+              9:VALUES (1 rows)
+                  Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+            10:PROJECT [3 AS id, 30 AS score]
+                Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+              11:VALUES (1 rows)
+                  Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 
 -- query 3
 -- types	varchar

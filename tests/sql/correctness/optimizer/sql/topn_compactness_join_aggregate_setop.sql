@@ -35,12 +35,14 @@ INSERT INTO ${case_db}.topn_compactness_right_src
 
 -- @skip_result_check=true
 -- @result_contains=UNION ALL
--- @result_contains=GATHER
+-- @result_contains=LIMIT (limit=2, offset=0)
+-- @result_contains=MERGING-EXCHANGE [score DESC NULLS LAST, id ASC NULLS LAST]
 -- @result_contains=LOCAL TOP-N (limit=2, offset=0)
 -- @result_contains=score DESC
 -- @result_contains=id ASC
 -- @result_contains=topn_compactness_left_src
 -- @result_contains=topn_compactness_right_src
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id, score
 FROM (
@@ -60,6 +62,7 @@ LIMIT 2;
 -- @result_contains=LOCAL TOP-N (limit=1, offset=0)
 -- @result_contains=sum(score) DESC
 -- @result_not_contains=LOCAL TOP-N (limit=2, offset=0)
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id, SUM(score) AS total_score
 FROM (
@@ -74,10 +77,12 @@ ORDER BY total_score DESC
 LIMIT 1;
 
 -- @skip_result_check=true
--- @result_contains=GATHER
+-- @result_contains=LIMIT (limit=1, offset=0)
+-- @result_contains=MERGING-EXCHANGE
 -- @result_contains=LOCAL TOP-N (limit=1, offset=0)
 -- @result_contains=HASH JOIN (
 -- @result_contains=INNER, eq:
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.score AS rhs_score
 FROM ${case_db}.topn_compactness_left_src l
@@ -105,6 +110,7 @@ SELECT score, id
 FROM (SELECT score, id FROM l UNION ALL SELECT score, id FROM r) u
 ORDER BY score DESC NULLS LAST, id ASC OFFSET 0 LIMIT 2;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughSetOp';
 
 -- @order_sensitive=true
@@ -114,6 +120,7 @@ SELECT score, id
 FROM (SELECT score, id FROM l UNION ALL SELECT score, id FROM r) u
 ORDER BY score DESC NULLS LAST, id ASC OFFSET 0 LIMIT 2;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- Only the left branch retains its NULL. The merged id order is

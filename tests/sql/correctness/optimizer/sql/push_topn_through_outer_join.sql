@@ -45,8 +45,10 @@ INSERT INTO ${case_db}.topn_outer_right
 ANALYZE ${case_db}.topn_outer_left;
 ANALYZE ${case_db}.topn_outer_right;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -54,6 +56,7 @@ LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -61,8 +64,10 @@ RIGHT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY r.payload DESC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughJoin';
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -70,8 +75,10 @@ LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -79,6 +86,7 @@ LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY r.payload DESC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -86,4 +94,5 @@ INNER JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

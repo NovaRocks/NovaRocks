@@ -288,6 +288,7 @@ fn resume() -> StepResult {
     StepResult::new(None, NextStep::Runnable, 0)
 }
 
+// Design: ADR-0438 (docs/adr/ADR-0438-merge-ordered-exchange-inputs-before-the-final-window.md)
 impl Merge {
     fn progress(
         &self,
@@ -347,6 +348,11 @@ impl Merge {
         } else {
             (self.pin.handoff(through), NextStep::Runnable)
         };
+        #[cfg(novarocks_dev_controls)]
+        let handoff = {
+            let endpoint = Arc::clone(self.pin.endpoint());
+            handoff.with_observation(move || endpoint.observe_merge("publish", rows, 0))
+        };
         Ok(StepResult::new(output, next, rows).with_exchange_handoff(handoff))
     }
 
@@ -359,6 +365,8 @@ impl Merge {
             return Ok(resume());
         }
         self.pin.complete_input_consumption()?;
+        #[cfg(novarocks_dev_controls)]
+        self.pin.endpoint().observe_merge("consumed", 0, 0);
         Ok(StepResult::new(None, NextStep::Finished, 0))
     }
 
@@ -386,6 +394,13 @@ impl Merge {
                 );
             }
         };
+        #[cfg(novarocks_dev_controls)]
+        self.pin.endpoint().observe_unit(
+            novarocks_observation_markers::EXCHANGE_MERGE_CLAIM,
+            unit.stream,
+            unit.sequence,
+            || format!(" rows={}", unit.chunk.len()),
+        );
         let through = (unit.stream, unit.sequence);
         if unit.chunk.is_empty() {
             self.through
@@ -483,6 +498,12 @@ impl Merge {
         loop {
             control.checkpoint_execution()?;
             if let Some(index) = self.encoding {
+                #[cfg(novarocks_dev_controls)]
+                if let Some(fact) = ctx.hold_memory_position(
+                    crate::runtime::memory_test_control::Position::MergeHead,
+                )? {
+                    return Ok(StepResult::new(None, NextStep::Wait(fact), 0));
+                }
                 let unit = self.cursors.0[index]
                     .unit
                     .as_mut()
@@ -546,6 +567,8 @@ impl SourceKernel for MergeSource {
             .state
             .as_ref()
             .ok_or_else(|| ExecutionFailure::from_domain(ExchangeSourceFailure::NotPrepared))?;
+        #[cfg(novarocks_dev_controls)]
+        state.pin.observe_merge_restriction();
         if state.encoding.is_some() || state.pin.merge_refill_pending() {
             return Ok(SourceDrain::Ready);
         }

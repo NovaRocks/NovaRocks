@@ -1269,3 +1269,111 @@ fn lane_input_reports_actual_denominator_and_population_deviation() {
         "not applicable"
     );
 }
+
+#[test]
+fn an_ordered_limit_keeps_two_coverage_keys_and_one_merging_receiver() {
+    let sql = "SELECT order_key FROM orders ORDER BY order_key DESC NULLS FIRST OFFSET 2 LIMIT 2";
+    let completed = completed_external_sql_with_tables(
+        request(
+            sql,
+            SqlCompileIntent::Explain {
+                level: ExplainLevel::Analyze { verbose: false },
+                analyze: true,
+            },
+            81,
+        ),
+        ScanFilterDecision::Exact,
+        resolved_table,
+        Some(30),
+    );
+    let plan = completed.plan();
+    let edge = plan
+        .edges()
+        .values()
+        .find(|edge| edge.merge_keys.is_some())
+        .unwrap();
+    let fragment_id = edge.destination.fragment;
+    let receiver = edge.destination.node;
+    let limit = plan.fragments()[&fragment_id]
+        .nodes()
+        .values()
+        .find(|node| {
+            matches!(
+                node.kind,
+                NodeKind::Limit {
+                    phase: novarocks_physical_plan::LimitPhase::OrderedFinal,
+                    ..
+                }
+            ) && node.inputs.as_ref() == [receiver]
+        })
+        .unwrap();
+    let tree = crate::explain::completed_tree::render_completed_plan_tree(
+        plan,
+        ExplainLevel::Verbose,
+        &SqlCompileControl::unbounded(),
+    )
+    .unwrap()
+    .join("\n");
+    assert!(
+        tree.contains("MERGING-EXCHANGE [") && tree.contains("DESC NULLS FIRST"),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("LOCAL TOP-N (limit=4, offset=0)")
+            && tree.contains("LIMIT (limit=2, offset=2)"),
+        "{tree}"
+    );
+    let mut profile = exact_profile(
+        &completed,
+        SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::RuntimeDidNotReport),
+        SqlExplainFragmentMetrics::default().into(),
+    );
+    let source_key = SqlExplainNodeKey::new(fragment_id, receiver);
+    profile.operators.insert(
+        source_key,
+        SqlExplainOperatorMetrics::for_merge(vec![
+            SqlExplainMergeTask {
+                scope: "Task (stage=2 task=1)".to_owned(),
+                received: Some(5),
+                merged: Some(4),
+                skipped: Some(2),
+                output: Some(2),
+                time_ns: Some(711),
+                peak_bytes: Some(13),
+                ..Default::default()
+            },
+            SqlExplainMergeTask {
+                scope: "Task (stage=2 task=2)".to_owned(),
+                skipped: Some(0),
+                counters_truncated: true,
+                ..Default::default()
+            },
+        ])
+        .into(),
+    );
+    let text = completed
+        .render_explain_analyze_lines(&profile)
+        .unwrap()
+        .join("\n");
+    assert_eq!(
+        text.matches("fused with MERGING-EXCHANGE").count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        text.matches(
+            "receivedRows=5, mergedRows=4, skippedRows=2, rows=2, time=711ns, peak-mem=13B"
+        )
+        .count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("mergedRows=unavailable, skippedRows=0, rows=unavailable, time=unavailable, peak-mem=unavailable, counters-truncated"),"{text}");
+    for key in [source_key, SqlExplainNodeKey::new(fragment_id, limit.id)] {
+        let mut missing = profile.clone();
+        missing.operators.remove(&key).unwrap();
+        assert!(
+            matches!(completed.render_explain_analyze_lines(&missing),Err(SqlCompileError::InvalidRequest(message)) if message.contains("operator coverage mismatch"))
+        );
+    }
+}

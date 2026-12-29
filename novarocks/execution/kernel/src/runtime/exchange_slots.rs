@@ -468,6 +468,7 @@ impl Window {
             .map(|(stream, _)| *stream)
     }
 
+    // Design: ADR-0438 (docs/adr/ADR-0438-merge-ordered-exchange-inputs-before-the-final-window.md)
     /// An outstanding grant, copy, queued Unit or claim already covers this
     /// stream. Only publication of the last claim can make it eligible again.
     fn required_head(&self) -> Option<Candidate> {

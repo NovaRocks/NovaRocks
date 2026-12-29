@@ -246,6 +246,23 @@ impl ExchangeReceiverPin {
         if let Some(measurement) = &self.endpoint.measurement {
             measurement.merge_rows(merged, skipped);
         }
+        #[cfg(novarocks_dev_controls)]
+        self.endpoint.observe_merge(
+            if merged == 0 { "open" } else { "confirm" },
+            merged,
+            skipped,
+        );
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn observe_merge_restriction(&self) {
+        if let Ok(intake) = self.endpoint.consumer_intake()
+            && intake
+                .memory_context()
+                .is_some_and(|memory| memory.is_task_restricted())
+        {
+            self.endpoint.observe_merge("restricted", 0, 0);
+        }
     }
 
     pub(crate) fn received_bytes(&self) -> u128 {
@@ -315,7 +332,10 @@ impl ExchangeReceiverPin {
                 // must not be turned into a successful local withdrawal.
                 self.poll_drained_unit_eof(&ReceiverControl(&intake.control))?
                     .ok_or_else(|| exchange_contract("final exchange handoff lost its End"))?;
-                return self.complete_input_consumption();
+                self.complete_input_consumption()?;
+                #[cfg(novarocks_dev_controls)]
+                self.endpoint.observe_merge("consumed", 0, 0);
+                return Ok(());
             }
         }
         let closed = self
@@ -324,6 +344,16 @@ impl ExchangeReceiverPin {
             .expect("an open endpoint owns its queue");
         drop(state);
         let retired = self.endpoint.publish_close(closed);
+        #[cfg(novarocks_dev_controls)]
+        self.endpoint.observe_merge(
+            if through.is_some() {
+                "withdrawn"
+            } else {
+                "parent_stop"
+            },
+            0,
+            0,
+        );
         retirement
             .set(retired)
             .map_err(|_| exchange_contract("merge input retired twice"))
