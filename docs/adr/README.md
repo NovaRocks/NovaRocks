@@ -682,6 +682,7 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 
 - [ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) — 查询级失败域与有界等待，如何结算原语句、移交等待责任、区分本地分离与实际退休并限制角色关闭等待（active，部分替代 ADR-0198、0217、工作凭证 ADR-0218 和 ADR-0237）（算子工作不再保留未决退出，由 ADR-0387 更新）（Root 编码由 ADR-0393 更新）（[ADR-0414](ADR-0414-own-statement-admission-delivery-and-execution-separately.md) 更新实际作业监督方式，保留首因、限时等待和真实退出）
 - [ADR-0357](ADR-0357-own-directory-logins-and-verification-keys-per-role.md) — 角色如何共享目录登录、选择验签资源及监督密钥轮换与退出（active，补充 ADR-0334）
+- [ADR-0440](ADR-0440-authenticate-oauth2-access-tokens-at-the-coordinator.md) — FE 如何区分 OAuth2 与 JWT，保留挑战顺序并交接已映射身份（active）
 - [ADR-0334](ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md) — 角色主监听怎样取得客户端身份、冻结语句用户和组并隔离节点公告与数据源凭据（active，部分替代 ADR-0203、0217、角色配置 0282 和 0310）（保留认证和登记，冒充及查询权限见 ADR-0362）
 
 领域哲学：生产运行时只由 FE/BE 角色组成。FE 拥有 SQL admission 和

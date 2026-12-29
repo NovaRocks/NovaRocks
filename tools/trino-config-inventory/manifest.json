@@ -1196,7 +1196,7 @@
       },
       "binding_class": "io.trino.server.ui.WebUiAuthenticationConfig",
       "domain": "server",
-      "scope": "server-coordinator"
+      "scope": "server-web-ui-enabled"
     },
     {
       "binding": {
@@ -1526,6 +1526,58 @@
       "domain": "catalog",
       "prefix": "access-control",
       "scope": "catalog-file-http"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(OAuth2Config.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/oauth2/OAuth2ServiceModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.oauth2.OAuth2Config",
+      "domain": "server",
+      "scope": "server-oauth2"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(StaticOAuth2ServerConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/oauth2/OAuth2ServiceModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.oauth2.StaticOAuth2ServerConfig",
+      "domain": "server",
+      "scope": "server-oauth2-static"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(OidcDiscoveryConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/oauth2/OAuth2ServiceModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.oauth2.OidcDiscoveryConfig",
+      "domain": "server",
+      "scope": "server-oauth2-discovery"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(RefreshTokensConfig.class",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/oauth2/JweTokenSerializerModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.oauth2.RefreshTokensConfig",
+      "domain": "server",
+      "scope": "server-oauth2-refresh"
+    },
+    {
+      "annotation": "io.trino.server.security.oauth2.ForOAuth2",
+      "binding": {
+        "anchor": "bindHttpClient(\"oauth2-jwk\", ForOAuth2.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/oauth2/OAuth2ServiceModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "oauth2-jwk",
+      "scope": "server-oauth2"
     }
   ],
   "scopes": {
@@ -1603,6 +1655,37 @@
         "http-server.authentication.type": "JWT"
       }
     },
+    "server-oauth2": {
+      "domain": "server",
+      "role": "coordinator",
+      "selectors": {
+        "http-server.authentication.type": "OAUTH2"
+      }
+    },
+    "server-oauth2-discovery": {
+      "domain": "server",
+      "role": "coordinator",
+      "selectors": {
+        "http-server.authentication.oauth2.oidc.discovery": "true",
+        "http-server.authentication.type": "OAUTH2"
+      }
+    },
+    "server-oauth2-refresh": {
+      "domain": "server",
+      "role": "coordinator",
+      "selectors": {
+        "http-server.authentication.oauth2.refresh-tokens": "true",
+        "http-server.authentication.type": "OAUTH2"
+      }
+    },
+    "server-oauth2-static": {
+      "domain": "server",
+      "role": "coordinator",
+      "selectors": {
+        "http-server.authentication.oauth2.oidc.discovery": "false",
+        "http-server.authentication.type": "OAUTH2"
+      }
+    },
     "server-password-authenticator": {
       "any": [
         {
@@ -1625,6 +1708,13 @@
         "catalog.management": "static"
       }
     },
+    "server-web-ui-enabled": {
+      "domain": "server",
+      "role": "coordinator",
+      "selectors": {
+        "web-ui.enabled": null
+      }
+    },
     "server-web-ui-fixed": {
       "domain": "server",
       "role": "coordinator",
@@ -1641,12 +1731,28 @@
         },
         {
           "selectors": {
+            "http-server.authentication.type": "INSECURE",
+            "web-ui.authentication.type": null
+          }
+        },
+        {
+          "selectors": {
+            "http-server.authentication.type": "PASSWORD",
+            "web-ui.authentication.type": null
+          }
+        },
+        {
+          "selectors": {
+            "http-server.authentication.type": "JWT",
             "web-ui.authentication.type": null
           }
         }
       ],
       "domain": "server",
-      "role": "coordinator"
+      "role": "coordinator",
+      "selectors": {
+        "web-ui.enabled": null
+      }
     }
   }
 }

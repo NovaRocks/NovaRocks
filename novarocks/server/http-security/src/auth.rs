@@ -56,6 +56,7 @@ struct Prepared {
     password_mapping: UserMapping,
     passwords: Vec<PreparedPassword>,
     jwt: Option<(JwtAuthenticator, UserMapping)>,
+    oauth2: Option<crate::oauth2::Provider>,
     groups: Option<Snapshot<Groups>>,
     // Prepared before the listener starts. Only the running role owns the file service.
     active_files: Mutex<Weak<FileTasks>>,
@@ -83,6 +84,7 @@ pub enum AuthenticationSource {
     PasswordMapping(MappingError),
     JwtKey,
     JwtMapping(MappingError),
+    OAuth2Mapping(MappingError),
 }
 
 fn mapping_failure(
@@ -114,6 +116,17 @@ impl PreparedAuthentication {
         if config.https_methods.contains(&Method::Jwt) && config.jwt.is_none() {
             return Err((JwtKey, "JWT requires verification keys".into()));
         }
+        if config.https_methods.contains(&Method::OAuth2) && config.oauth2.is_none() {
+            return Err((Methods, "OAuth2 requires provider settings".into()));
+        }
+        let oauth2 = config
+            .oauth2
+            .map(|mut settings| {
+                let mapping = UserMapping::prepare(std::mem::take(&mut settings.mapping))
+                    .map_err(|e| mapping_failure(OAuth2Mapping, e))?;
+                Ok(crate::oauth2::Provider::new(settings, mapping))
+            })
+            .transpose()?;
         let jwt = config
             .jwt
             .map(|mut config| {
@@ -160,6 +173,7 @@ impl PreparedAuthentication {
                     .map_err(|e| mapping_failure(PasswordMapping, e))?,
                 passwords,
                 jwt,
+                oauth2,
                 groups,
                 active_files: Mutex::default(),
             }),
@@ -174,6 +188,9 @@ impl PreparedAuthentication {
 
     /// The role owns this future before any listener or periodic work exists.
     pub async fn initialize(&self) -> Result<(), String> {
+        if let Some(provider) = &self.0.oauth2 {
+            provider.initialize().await?;
+        }
         if let Some((jwt, _)) = &self.0.jwt {
             jwt.initialize().await?;
         }
@@ -192,6 +209,15 @@ impl PreparedAuthentication {
         if self.0.jwt.as_ref().is_some_and(|(jwt, _)| !jwt.ready()) {
             return Err("Initial JWKS fetch has not succeeded".into());
         }
+        if self
+            .0
+            .oauth2
+            .as_ref()
+            .is_some_and(|p| p.challenge().is_none())
+        {
+            return Err("OAuth2 provider is not initialized".into());
+        }
+        let challenges = self.0.challenges(&self.0.methods);
         let has_file = self
             .0
             .passwords
@@ -224,6 +250,7 @@ impl PreparedAuthentication {
         *self.0.active_files.lock().expect("group file service") = Arc::downgrade(&files);
         Ok(Arc::new(RoleAuthentication {
             config: self.0.clone(),
+            challenges,
             policy: self.1.clone(),
             passwords,
             permits,
@@ -251,6 +278,10 @@ impl GroupSnapshot {
 }
 
 impl Prepared {
+    fn challenges(&self, methods: &[Method]) -> Challenges {
+        Challenges::for_methods(methods, self.oauth2.as_ref().and_then(|p| p.challenge()))
+    }
+
     async fn group_snapshot(&self, files: &FileTasks) -> Result<GroupSnapshot, Error> {
         Ok(GroupSnapshot(match &self.groups {
             None => None,
@@ -297,6 +328,7 @@ enum PasswordAuthenticator {
 // Design: ADR-0334 (docs/adr/ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md)
 pub struct RoleAuthentication {
     config: Arc<Prepared>,
+    challenges: Challenges,
     policy: Arc<dyn SystemAccessControl>,
     files: Arc<FileTasks>,
     pool: Option<ComputePool>,
@@ -408,12 +440,12 @@ impl RoleAuthentication {
         mapped_user: String,
     ) -> Result<RequestIdentity, Error> {
         let denied = if secure {
-            Error::Unauthorized(Challenges::for_methods(&self.config.methods))
+            Error::Unauthorized(self.challenges.clone())
         } else {
-            Error::Unauthorized(Challenges::Basic)
+            Error::Unauthorized(Challenges::basic())
         };
-        let mut original = header(headers, "x-trino-original-user", denied)?;
-        let mut requested = header(headers, "x-trino-user", denied)?;
+        let mut original = header(headers, "x-trino-original-user", denied.clone())?;
+        let mut requested = header(headers, "x-trino-user", denied.clone())?;
         if method == Method::Password {
             let echo = if original.is_some() {
                 &mut original
@@ -515,30 +547,34 @@ impl Authenticator for RoleAuthentication {
         } else {
             return Err(Error::Disabled);
         };
-        let denied = Error::Unauthorized(Challenges::for_methods(methods));
-        let auth = header(headers, "authorization", denied)?.and_then(|v| v.split_once(' '));
+        let denied = Error::Unauthorized(if secure {
+            self.challenges.clone()
+        } else {
+            Challenges::basic()
+        });
+        let auth =
+            header(headers, "authorization", denied.clone())?.and_then(|v| v.split_once(' '));
         let credential = |name: &str| {
             auth.filter(|(scheme, _)| scheme.eq_ignore_ascii_case(name))
                 .map(|(_, value)| value.trim())
         };
         let basic = credential("Basic")
-            .map(|data| basic(data, denied))
+            .map(|data| basic(data, denied.clone()))
             .transpose()?;
         for (index, &method) in methods.iter().enumerate() {
             let jwt_principal;
             let (principal, mapped) = match method {
                 Method::Insecure => {
-                    let principal =
-                        match &basic {
-                            Some((user, None)) => user.as_str(),
-                            Some((_, Some(_))) => continue,
-                            None => match header(headers, "x-trino-original-user", denied)?
-                                .or(header(headers, "x-trino-user", denied)?)
-                            {
-                                Some(user) => user,
-                                None => continue,
-                            },
-                        };
+                    let principal = match &basic {
+                        Some((user, None)) => user.as_str(),
+                        Some((_, Some(_))) => continue,
+                        None => match header(headers, "x-trino-original-user", denied.clone())?
+                            .or(header(headers, "x-trino-user", denied.clone())?)
+                        {
+                            Some(user) => user,
+                            None => continue,
+                        },
+                    };
                     (principal, config.insecure_mapping.apply(principal))
                 }
                 Method::Password => {
@@ -550,11 +586,23 @@ impl Authenticator for RoleAuthentication {
                         .await
                         .map_err(|failure| match failure {
                             PasswordFailure::Directory => {
-                                Error::Unauthorized(Challenges::for_methods(&methods[..=index]))
+                                Error::Unauthorized(config.challenges(&methods[..=index]))
                             }
                             PasswordFailure::Unavailable => Error::Unavailable,
                         })?;
                     (user.as_str(), mapped)
+                }
+                Method::OAuth2 => {
+                    let Some(token) = credential("Bearer") else {
+                        continue;
+                    };
+                    let provider = config.oauth2.as_ref().ok_or(Error::Unavailable)?;
+                    let Some((principal, mapped)) = provider.authenticate(token).await else {
+                        continue;
+                    };
+                    return self
+                        .authorize(headers, secure, purpose, method, &principal, mapped)
+                        .await;
                 }
                 Method::Jwt => {
                     let Some(token) = credential("Bearer") else {
@@ -597,7 +645,7 @@ fn basic(data: &str, denied: Error) -> Result<(String, Option<SecretValue>), Err
         base64::engine::general_purpose::PAD
             .with_decode_padding_mode(DecodePaddingMode::Indifferent),
     );
-    let decoded = BASIC.decode(data.trim()).map_err(|_| denied)?;
+    let decoded = BASIC.decode(data.trim()).map_err(|_| denied.clone())?;
     let mut parts = decoded.splitn(2, |b| *b == b':');
     let user = parts.next().filter(|u| !u.is_empty()).ok_or(denied)?;
     let password = parts
@@ -608,77 +656,4 @@ fn basic(data: &str, denied: Error) -> Result<(String, Option<SecretValue>), Err
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn jwt_login_progresses_with_the_only_password_worker_occupied() {
-    use crate::config::{JwtConfig, JwtKeySource, Mapping, PasswordFile};
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as url};
-    use std::time::Duration;
-    let dir = tempfile::tempdir().unwrap();
-    let secret = [42; 32];
-    let key = dir.path().join("key");
-    let file = dir.path().join("passwords");
-    std::fs::write(&key, STANDARD.encode(secret)).unwrap();
-    std::fs::write(
-        &file,
-        "alice:$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa\n",
-    )
-    .unwrap();
-    let role = PreparedAuthentication::prepare(AuthenticationConfig {
-        https_methods: vec![Method::Password, Method::Jwt],
-        allow_insecure_http: false,
-        management_user: None,
-        management_https: false,
-        insecure_mapping: Mapping::Identity,
-        password_mapping: Mapping::Identity,
-        passwords: vec![
-            PasswordFile {
-                path: file,
-                refresh: Duration::from_secs(30),
-                cache_size: 1,
-            }
-            .into(),
-        ],
-        jwt: Some(JwtConfig {
-            key: JwtKeySource::Static(key),
-            required_issuer: None,
-            required_audience: None,
-            principal_field: "sub".into(),
-            mapping: Mapping::Identity,
-        }),
-        groups: None,
-    })
-    .unwrap()
-    .start(1)
-    .unwrap();
-    let (started, ready) = tokio::sync::oneshot::channel();
-    let (release, blocked) = std::sync::mpsc::channel();
-    let busy = role.pool.as_ref().unwrap().run(move || {
-        started.send(()).unwrap();
-        blocked.recv_timeout(Duration::from_secs(5))
-    });
-    let login = async {
-        ready.await.unwrap();
-        let data = format!(
-            "{}.{}",
-            url.encode(br#"{"alg":"HS256"}"#),
-            url.encode(br#"{"sub":"alice"}"#)
-        );
-        let signature = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &secret), data.as_bytes());
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "authorization",
-            format!("Bearer {data}.{}", url.encode(signature))
-                .parse()
-                .unwrap(),
-        );
-        let id = role
-            .authenticate(&headers, true, IdentityUse::Statement)
-            .await
-            .unwrap();
-        release.send(()).unwrap();
-        assert_eq!(id.method, Method::Jwt);
-    };
-    let (work, ()) = tokio::join!(busy, login);
-    work.unwrap().unwrap();
-    role.shutdown().await;
-}
+mod tests;

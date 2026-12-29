@@ -304,7 +304,10 @@ async fn a_password_form_brings_its_sources_without_extending_sql() {
     assert_eq!(
         role.authenticate(&[basic].into_iter().collect(), true, IdentityUse::Statement)
             .await,
-        Err(AuthenticationError::Unauthorized(Challenges::Bearer))
+        Err(AuthenticationError::Unauthorized(Challenges::for_methods(
+            &[novarocks_http_access::Method::Jwt],
+            None
+        )))
     );
     role.shutdown().await;
 

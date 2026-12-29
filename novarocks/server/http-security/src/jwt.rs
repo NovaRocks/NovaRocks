@@ -17,8 +17,9 @@
 //! Bearer authentication verifies one compact JWS against a configured key
 //! source. Mapping, authorization and refresh scheduling belong to the caller.
 
-mod fetch;
+pub(crate) mod fetch;
 mod key;
+pub(crate) mod oauth_keys;
 mod remote;
 mod template;
 mod ui_session;
@@ -167,6 +168,7 @@ struct Header {
     #[serde(deserialize_with = "algorithm_name")]
     alg: Algorithm,
     kid: Option<String>,
+    typ: Option<Value>,
     crit: Option<Vec<String>>,
     b64: Option<bool>,
 }
