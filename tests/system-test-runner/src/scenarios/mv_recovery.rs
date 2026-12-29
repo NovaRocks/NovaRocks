@@ -3126,7 +3126,7 @@ impl Scenario for MvContentRefresh {
             context,
             &mut conn,
             "create a projection MV",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['k1']) AS SELECT k1, v2 FROM orders WHERE v2 > 0",
+            "CREATE MATERIALIZED VIEW orders_mv GRACE PERIOD INTERVAL '0' SECOND WITH (partitioning = ARRAY['k1']) AS SELECT k1, v2 FROM orders WHERE v2 > 0",
         )?;
         refresh(context, &mut conn, Self::TARGET)?;
         execute(
