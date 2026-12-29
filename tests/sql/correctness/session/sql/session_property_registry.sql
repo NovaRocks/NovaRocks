@@ -37,31 +37,31 @@ SET SESSION enable_dynamic_filtering = 1;
 
 -- query 5
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = '4';
+SET SESSION task_concurrency = '4';
 
 -- query 6
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = 8.5;
+SET SESSION task_concurrency = 8.5;
 
 -- query 7
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = 2147483648;
+SET SESSION task_concurrency = 2147483648;
 
 -- query 8
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = 2e0;
+SET SESSION task_concurrency = 2e0;
 
 -- query 9
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = NULL;
+SET SESSION task_concurrency = NULL;
 
 -- query 10
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = (SELECT 1);
+SET SESSION task_concurrency = (SELECT 1);
 
 -- query 11
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = DEFAULT;
+SET SESSION task_concurrency = DEFAULT;
 
 -- query 12
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
@@ -113,17 +113,17 @@ SET SESSION enable_dynamic_filtering = on;
 
 -- query 24
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET GLOBAL novarocks_pipeline_dop = 1;
+SET GLOBAL task_concurrency = 1;
 
 -- query 25
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 SET GLOBAL trc_unknown_property = 1;
 
 -- query 26
-SET SESSION novarocks_pipeline_dop = 1 + 2;
+SET SESSION task_concurrency = 2 + 2;
 
 -- query 27
-SET SESSION novarocks_pipeline_dop = CAST(4 AS tinyint);
+SET SESSION task_concurrency = CAST(4 AS tinyint);
 
 -- query 28
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 1;
@@ -151,17 +151,17 @@ SET SESSION max_recursion_depth = 10;
 SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
 -- query 36
-SET SESSION novarocks_pipeline_dop = 1 + 2;
+SET SESSION task_concurrency = 2 + 2;
 
 -- query 37
 SET SESSION novarocks_sql_mode = concat('3', '2');
 
 -- query 38
-SET SESSION novarocks_pipeline_dop = CASE WHEN true THEN 3 ELSE 1 / 0 END;
+SET SESSION task_concurrency = CASE WHEN true THEN 4 ELSE 1 / 0 END;
 
 -- query 39
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = CASE WHEN false THEN 3 ELSE 1 / 0 END;
+SET SESSION task_concurrency = CASE WHEN false THEN 4 ELSE 1 / 0 END;
 
 -- query 40
 SET SESSION enable_dynamic_filtering = false AND (1 / 0 = 1);
@@ -178,11 +178,11 @@ SET SESSION enable_dynamic_filtering = true OR (1 / 0 = 1);
 SET SESSION enable_dynamic_filtering = false OR (1 / 0 = 1);
 
 -- query 44
-SET SESSION novarocks_pipeline_dop = COALESCE(3, 1 / 0);
+SET SESSION task_concurrency = COALESCE(4, 1 / 0);
 
 -- query 45
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION novarocks_pipeline_dop = COALESCE(CAST(NULL AS integer), 1 / 0);
+SET SESSION task_concurrency = COALESCE(CAST(NULL AS integer), 1 / 0);
 
 -- query 46
 SET SESSION novarocks_disable_optimizer_rules = '';
@@ -369,3 +369,45 @@ SHOW SESSION LIKE 'query!_priority' ESCAPE '!';
 -- query 83
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
 WITH SESSION query_priority = 2147483648 SELECT 1;
+
+-- query 84
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION task_concurrency = 3;
+
+-- query 85
+SET SESSION task_concurrency = 4;
+
+-- query 86
+-- @skip_result_check=true
+-- @result_contains=task_concurrency	4		integer
+SHOW SESSION LIKE 'task!_concurrency' ESCAPE '!';
+
+-- query 87
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION max_drivers_per_task = 0;
+
+-- query 88
+SET SESSION max_drivers_per_task = 3;
+
+-- query 89
+-- @skip_result_check=true
+-- @result_contains=max_drivers_per_task	3		integer
+SHOW SESSION LIKE 'max!_drivers!_per!_task' ESCAPE '!';
+
+-- query 90
+-- @expect_update_count=NULL
+RESET SESSION task_concurrency;
+
+-- query 91
+-- @expect_update_count=NULL
+RESET SESSION max_drivers_per_task;
+
+-- query 92
+-- @skip_result_check=true
+-- @result_contains=task_concurrency			integer
+SHOW SESSION LIKE 'task!_concurrency' ESCAPE '!';
+
+-- query 93
+-- @skip_result_check=true
+-- @result_contains=max_drivers_per_task			integer
+SHOW SESSION LIKE 'max!_drivers!_per!_task' ESCAPE '!';

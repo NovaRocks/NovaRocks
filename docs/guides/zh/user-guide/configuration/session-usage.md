@@ -42,7 +42,7 @@ SHOW SESSION LIKE 'task_concurrency';
 RESET SESSION task_concurrency;
 ```
 
-动态过滤在默认部署中依次为 true、false、true。RESET 删除整项覆盖，若部署默认是 false，重置后回到 false。`task_concurrency` 为兼容属性。4 能被保存和显示，3 会因不符合 2 的正整数幂要求报 INVALID_SESSION_PROPERTY。执行并行度另查 [novarocks_pipeline_dop](#novarocks_pipeline_dop)。
+动态过滤在默认部署中依次为 true、false、true。RESET 删除整项覆盖，若部署默认是 false，重置后回到 false。[`task_concurrency`](#task_concurrency) 设为 4 会请求四路计算，3 会报 INVALID_SESSION_PROPERTY。RESET 恢复部署选择。
 
 ### 怎样验证动态过滤真正进入计划
 
@@ -143,13 +143,21 @@ DROP TABLE sales;
 
 `SET SESSION novarocks_sql_mode = 'ONLY_FULL_GROUP_BY'` · `RESET SESSION novarocks_sql_mode`
 
-### `novarocks_pipeline_dop`
+### `task_concurrency`
 
 <!-- doc:session 系统 -->
 
-`integer`，整数，非正数选择自动并行度。没有固定公开值，来源为内置。影响流水线并行度。检查实际 driver 数及分片数，仅调高上限不保证每段都增加线程。
+`integer`，显式值为 1 到 1073741824 中的 2 的幂。SHOW SESSION 只展示 FE 显式配置的默认值，未配置时留空。显式设置会把计算宽度请求发送给 Worker，即使它和展示默认值相同。RESET 后各 Worker 恢复使用自己的[部署设置](runtime-keys.md#taskconcurrency)或自动值。计划可能要求单路。
 
-`SET SESSION novarocks_pipeline_dop = 2` · `RESET SESSION novarocks_pipeline_dop`
+`SET SESSION task_concurrency = 4` · `RESET SESSION task_concurrency`
+
+### `max_drivers_per_task`
+
+<!-- doc:session 系统 -->
+
+`integer`，1 到 2147483647，默认留空。会话值只能收紧 BE 的 Task 扫描上限。设为 8 而某 BE 上限为 4 时，SHOW SESSION 显示 8，该 BE 实际最多同时处理 4 份 Split。设为 1 可以保留多路 Probe 和写入，只限制同一 Task 的普通扫描。核对[实际宽度和峰值](../performance/profile.md#扫描与计算并行度)。
+
+`SET SESSION max_drivers_per_task = 1` · `RESET SESSION max_drivers_per_task`
 
 ## 连接顺序与代价
 
@@ -492,4 +500,4 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 
 前提是当前连接可见 lake。另开一个连接检查第一项 SHOW，部署默认 true 时，原连接的临时 false 不会传给新连接。节点查询只确认这期间能正常发 SQL。需要判断刷新是否发生时按[物化视图](../connectors/iceberg/materialized-views.md)准备数据，执行 REFRESH 并核对行数和结果。
 
-[完整索引](session.md)保留所有公开的无执行效果与不支持项。前者仍会校验输入，例如 task_concurrency。后者不能用于开启功能，例如 `SET SESSION spill_enabled=true` 会报 NOT_SUPPORTED。迁移时先删去不适用的覆盖，查当前版本明确有效的属性。
+[完整索引](session.md)保留所有公开的无执行效果与不支持项。前者仍会校验输入，例如 initial_splits_per_node。后者不能用于开启功能，例如 `SET SESSION spill_enabled=true` 会报 NOT_SUPPORTED。迁移时先删去不适用的覆盖，查当前版本明确有效的属性。

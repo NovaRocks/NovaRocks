@@ -69,6 +69,7 @@ pub struct SubmissionEncodingView<'a> {
     compiled_fragments: &'a FragmentAttachment,
     schedule: &'a SchedulingPlan,
     options: &'a QueryOptions,
+    worker_cores: &'a BTreeMap<usize, u32>,
     root_fetch: RootFetchMetadata,
 }
 
@@ -82,6 +83,7 @@ impl<'a> SubmissionEncodingView<'a> {
         compiled_fragments: &'a FragmentAttachment,
         schedule: &'a SchedulingPlan,
         options: &'a QueryOptions,
+        worker_cores: &'a BTreeMap<usize, u32>,
         root_fetch: RootFetchMetadata,
     ) -> Result<Self, DistributedQueryError> {
         validate_keys(&keys, root)?;
@@ -94,6 +96,7 @@ impl<'a> SubmissionEncodingView<'a> {
             compiled_fragments,
             schedule,
             options,
+            worker_cores,
             root_fetch,
         })
     }
@@ -216,6 +219,30 @@ impl SubmissionAttachment {
 use crate::preparation::contract::select_fragment_pipeline_dop;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+
+// Design: ADR-0450 (docs/adr/ADR-0450-install-scan-drivers-independently-of-computation.md)
+fn position_sender_width(
+    options: &QueryOptions,
+    cores: &BTreeMap<usize, u32>,
+    worker: usize,
+    domain: novarocks_physical_plan::PipelineDopDomain,
+) -> Result<i32, String> {
+    let requested = match options
+        .task_concurrency
+        .or(options.coordinator_task_concurrency)
+    {
+        Some(width) => width,
+        None => {
+            let reported = cores
+                .get(&worker)
+                .ok_or_else(|| format!("missing placed sender {worker}"))?;
+            i32::try_from((*reported).max(2))
+                .map_err(|_| "sender core count exceeds task width representation")?
+        }
+    };
+    select_fragment_pipeline_dop(domain, requested)
+}
+
 /// Maps one attempt's placements onto the plan's frozen fragments.
 ///
 /// Nothing here encodes a static plan: each placement shares its fragment's
@@ -231,32 +258,43 @@ pub fn bind_task_placements(
             view.root()
         ));
     }
-    let requested_dop = view.query_options().pipeline_dop.unwrap_or_default();
+    use novarocks_execution_types::descriptor::TaskWidth;
     let mut submissions_by_fragment = BTreeMap::new();
     for (&fragment_id, placements) in &schedule.by_fragment {
         let artifact = view
             .static_fragment(fragment_id)
             .ok_or_else(|| format!("fragment {fragment_id} is missing"))?;
-        let pipeline_dop =
-            select_fragment_pipeline_dop(artifact.facts().dop_domain(), requested_dop)?;
-        let pipeline_dop = usize::try_from(pipeline_dop)
-            .ok()
-            .and_then(NonZeroUsize::new)
-            .ok_or_else(|| {
-                format!("fragment {fragment_id} selected a non-positive pipeline DOP")
-            })?;
+        let bind_sender = artifact.facts().sink_targets().iter().any(|target| {
+            matches!(
+                target.role(),
+                novarocks_physical_plan::OutputRole::PositionShards { .. }
+            )
+        });
         let fragment_submissions = placements
             .iter()
             .map(|placement| {
-                ValidatedSubmission::new(
+                let width = if bind_sender {
+                    let selected = position_sender_width(
+                        view.query_options(),
+                        view.worker_cores,
+                        placement.worker_index,
+                        artifact.facts().dop_domain(),
+                    )?;
+                    TaskWidth::Bound(
+                        NonZeroUsize::new(selected as usize).expect("selected positive width"),
+                    )
+                } else {
+                    TaskWidth::WorkerLocal
+                };
+                Ok(ValidatedSubmission::new(
                     placement.worker_index,
                     placement.task_key,
                     view.execution_id(),
                     Arc::clone(artifact),
-                    pipeline_dop,
-                )
+                    width,
+                ))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, String>>()?;
         submissions_by_fragment.insert(fragment_id, fragment_submissions);
     }
 
@@ -290,6 +328,25 @@ mod tests {
             AttemptId::new(1).expect("nonzero attempt"),
         )
         .expect("valid execution id")
+    }
+
+    #[test]
+    fn position_routes_bind_each_sender_to_its_own_reported_capacity() {
+        let cores = BTreeMap::from([(7, 1), (11, 10)]);
+        let domain = novarocks_physical_plan::PipelineDopDomain {
+            min: 1,
+            max: 64,
+            requires_power_of_two: false,
+        };
+        let mut options = QueryOptions::default();
+        let widths = |opts: &QueryOptions| {
+            [7, 11].map(|worker| position_sender_width(opts, &cores, worker, domain).unwrap())
+        };
+        assert_eq!(widths(&options), [2, 10]);
+        options.coordinator_task_concurrency = Some(4);
+        assert_eq!(widths(&options), [4, 4]);
+        options.task_concurrency = Some(8);
+        assert_eq!(widths(&options), [8, 8]);
     }
 
     #[test]

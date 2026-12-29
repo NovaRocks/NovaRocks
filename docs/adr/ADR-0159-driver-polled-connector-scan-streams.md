@@ -5,8 +5,9 @@ domain: [pipeline-execution, provider-spi, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0313, ADR-0320, ADR-0365, ADR-0387]
+partially-superseded-by: [ADR-0313, ADR-0320, ADR-0365, ADR-0387, ADR-0450]
 partially-superseded-by-scope:
+  ADR-0450: "Separate scan and compute widths. Runtime filters precede handoff and residual SQL predicates follow it."
   ADR-0387: "Rule 10. FinishWatch and RecheckAfter are retired. An exit is woken by the waiter it registered."
   ADR-0365: "Scan handoff queue capacity. Preserve consumer closure and split ownership."
   ADR-0313: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."

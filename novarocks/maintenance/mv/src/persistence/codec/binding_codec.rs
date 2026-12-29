@@ -19,7 +19,7 @@ use crate::persistence::{
     identity::{DocumentRevision, FieldIdentity, ObjectIdentity},
 };
 
-pub const VIEW_BINDING_FORMAT_VERSION: u32 = 7;
+pub const VIEW_BINDING_FORMAT_VERSION: u32 = 8;
 
 impl BindingDocument {
     pub const fn format_version(&self) -> u32 {
@@ -124,6 +124,12 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         if !occurrence_ids.insert(occurrence.occurrence_id) {
             return Err(malformed("duplicate binding occurrence ID"));
         }
+        if occurrence.namespace_at_binding.is_empty()
+            || occurrence.source_namespace.is_empty()
+            || occurrence.source_namespace.iter().any(String::is_empty)
+        {
+            return Err(malformed("binding source has an empty namespace"));
+        }
         occurrence.data_version.validate()?;
         if occurrence.endpoint_visibility.is_none()
             || occurrence
@@ -200,27 +206,26 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
             }
         }
     }
-    if value
-        .dependencies
-        .iter()
-        .any(|item| item.canonical_bytes().is_empty())
-        || !value
-            .dependencies
-            .windows(2)
-            .all(|pair| pair[0].canonical_bytes() < pair[1].canonical_bytes())
-    {
-        return Err(malformed(
-            "binding dependencies must have unique canonical facts",
-        ));
+    for dependency in &value.dependencies {
+        if dependency.canonical.is_empty()
+            || dependency.catalog.is_empty()
+            || dependency.name.is_empty()
+            || dependency.namespace.is_empty()
+            || dependency.iceberg_version.is_none_or(|(_, id)| id <= 0)
+        {
+            return Err(malformed(
+                "binding requires a named, versioned Iceberg view",
+            ));
+        }
     }
-    if value
-        .dependencies
-        .iter()
-        .any(|dependency| matches!(dependency, BindingDependency::NestedMv { .. }))
-    {
-        return Err(malformed(
-            "a view binding must reference the exact nested view version",
-        ));
+    for occurrence in &value.occurrences {
+        if occurrence
+            .view_path
+            .iter()
+            .any(|index| *index as usize >= value.dependencies.len())
+        {
+            return Err(malformed("binding occurrence references an absent view"));
+        }
     }
     binding_v4::validate_view(value, view)?;
     Ok(())
@@ -269,16 +274,15 @@ fn encode_occurrence(value: &BindingOccurrence) -> proto::BindingOccurrence {
     proto::BindingOccurrence {
         occurrence_id: Some(value.occurrence_id),
         catalog_at_binding: Some(value.catalog_at_binding.clone()),
-        namespace_at_binding: Some(value.namespace_at_binding.clone()),
+        namespace_at_binding: value.source_namespace.clone(),
+        schema_at_binding: (value.source_namespace.as_slice()
+            != std::slice::from_ref(&value.namespace_at_binding))
+        .then(|| value.namespace_at_binding.clone()),
         relation_at_binding: Some(value.relation_at_binding.clone()),
         qualifier_at_binding: Some(value.qualifier_at_binding.clone()),
         object_id: Some(value.object_id.as_bytes().to_vec()),
-        selection: Some(match value.selection {
-            ReadSelection::Current => 1,
-            ReadSelection::Snapshot => 2,
-            ReadSelection::Branch => 3,
-            ReadSelection::Tag => 4,
-        }),
+        selection: Some(encode_selection(&value.selection)),
+        view_path: value.view_path.clone(),
         data_version: Some(value.data_version.to_proto()),
         object_fact: Some(value.facts.object.to_vec()),
         path_fact: Some(value.facts.field_paths.to_vec()),
@@ -301,19 +305,20 @@ fn decode_occurrence(
     Ok(BindingOccurrence {
         occurrence_id: required(value.occurrence_id, "binding.occurrence_id")?,
         catalog_at_binding: required(value.catalog_at_binding, "binding.catalog_at_binding")?,
-        namespace_at_binding: required(value.namespace_at_binding, "binding.namespace_at_binding")?,
+        namespace_at_binding: match (
+            value.schema_at_binding,
+            value.namespace_at_binding.as_slice(),
+        ) {
+            (Some(schema), _) => schema,
+            (None, [single]) => single.clone(),
+            _ => return Err(malformed("structured namespace lacks an SQL schema")),
+        },
+        source_namespace: value.namespace_at_binding,
         relation_at_binding: required(value.relation_at_binding, "binding.relation_at_binding")?,
         qualifier_at_binding: required(value.qualifier_at_binding, "binding.qualifier_at_binding")?,
         object_id: ObjectIdentity::try_new(required(value.object_id, "binding.object_id")?)?,
-        selection: enum_value(value.selection, "binding.selection", |kind| {
-            Some(match kind {
-                1 => ReadSelection::Current,
-                2 => ReadSelection::Snapshot,
-                3 => ReadSelection::Branch,
-                4 => ReadSelection::Tag,
-                _ => return None,
-            })
-        })?,
+        selection: decode_selection(required(value.selection, "binding.selection")?)?,
+        view_path: value.view_path,
         data_version: DataVersionFormat::from_proto(required(
             value.data_version,
             "binding.data_version",
@@ -442,115 +447,66 @@ fn decode_output(value: proto::BoundOutput) -> Result<BoundOutput, PersistenceCo
     })
 }
 
-fn encode_dependency(value: &BindingDependency) -> proto::BindingDependency {
-    use proto::binding_dependency::Kind;
-    let kind = match value {
-        BindingDependency::View {
-            identity,
-            depth,
-            exact_declaration,
-            iceberg_version,
-            ..
-        } => Kind::View(proto::ViewDependency {
-            identity: Some(identity.to_vec()),
-            depth: Some(*depth),
-            exact_declaration: Some(exact_declaration.to_vec()),
-            iceberg_uuid: iceberg_version.map(|(uuid, _)| uuid.to_vec()),
-            iceberg_version_id: iceberg_version.map(|(_, version)| version),
-            dialect: Some(proto::QueryDialect::Trino as i32),
+pub(super) fn encode_selection(value: &ReadSelection) -> proto::ReadSelection {
+    use proto::read_selection::Choice;
+    proto::ReadSelection {
+        choice: Some(match value {
+            ReadSelection::Current => Choice::Current(true),
+            ReadSelection::Snapshot(id) => Choice::Snapshot(*id),
+            ReadSelection::Tag(name) => Choice::Tag(name.clone()),
+            ReadSelection::Branch(name) => Choice::Branch(name.clone()),
+            ReadSelection::TimestampMillis(ms) => Choice::TimestampMillis(*ms),
         }),
-        BindingDependency::NestedMv {
-            object_id,
-            definition_revision,
-            ..
-        } => Kind::NestedMv(proto::NestedMvDependency {
-            object_id: Some(object_id.as_bytes().to_vec()),
-            definition_revision: Some(definition_revision.as_bytes().to_vec()),
-            dialect: Some(proto::QueryDialect::Trino as i32),
-            iceberg_version_id: None,
-            iceberg_uuid: None,
-        }),
-        BindingDependency::NestedMvView {
-            object_id,
-            view_uuid,
-            version_id,
-            ..
-        } => Kind::NestedMv(proto::NestedMvDependency {
-            object_id: Some(object_id.as_bytes().to_vec()),
-            definition_revision: None,
-            dialect: Some(proto::QueryDialect::Trino as i32),
-            iceberg_version_id: Some(*version_id),
-            iceberg_uuid: Some(view_uuid.to_vec()),
-        }),
-    };
+    }
+}
+
+pub(super) fn decode_selection(
+    value: proto::ReadSelection,
+) -> Result<ReadSelection, PersistenceCodecError> {
+    use proto::read_selection::Choice;
+    Ok(match required(value.choice, "selection.choice")? {
+        Choice::Current(true) => ReadSelection::Current,
+        Choice::Snapshot(id) => ReadSelection::Snapshot(id),
+        Choice::Tag(name) if !name.is_empty() => ReadSelection::Tag(name),
+        Choice::Branch(name) if !name.is_empty() => ReadSelection::Branch(name),
+        Choice::TimestampMillis(ms) => ReadSelection::TimestampMillis(ms),
+        _ => return Err(malformed("invalid MV read selection")),
+    })
+}
+
+pub(super) fn encode_dependency(value: &BindingDependency) -> proto::BindingDependency {
     proto::BindingDependency {
-        kind: Some(kind),
-        canonical: Some(value.canonical_bytes().to_vec()),
+        canonical: Some(value.canonical.to_vec()),
+        catalog: Some(value.catalog.clone()),
+        namespace: value.namespace.clone(),
+        name: Some(value.name.clone()),
+        iceberg_uuid: value.iceberg_version.map(|(uuid, _)| uuid.to_vec()),
+        iceberg_version_id: value.iceberg_version.map(|(_, id)| id),
+        depth: Some(value.depth),
+        materialized: Some(value.materialized),
+        exact_declaration: Some(value.exact_declaration.to_vec()),
+        dialect: Some(proto::QueryDialect::Trino as i32),
     }
 }
 
 fn decode_dependency(
     value: proto::BindingDependency,
 ) -> Result<BindingDependency, PersistenceCodecError> {
-    use proto::binding_dependency::Kind;
-    let dialect = |value| {
-        enum_value(value, "binding.dependency.dialect", |kind| {
+    Ok(BindingDependency {
+        canonical: take_bytes(value.canonical, "view.canonical")?,
+        catalog: required(value.catalog, "view.catalog")?,
+        namespace: value.namespace,
+        name: required(value.name, "view.name")?,
+        iceberg_version: Some((
+            binding_v4::fixed_bytes(required(value.iceberg_uuid, "view.uuid")?)?,
+            required(value.iceberg_version_id, "view.version")?,
+        )),
+        depth: required(value.depth, "view.depth")?,
+        materialized: required(value.materialized, "view.materialized")?,
+        exact_declaration: take_bytes(value.exact_declaration, "view.declaration")?,
+        dialect: enum_value(value.dialect, "view.dialect", |kind| {
             (kind == proto::QueryDialect::Trino as i32).then_some(QueryDialect::Trino)
-        })
-    };
-    let canonical = take_bytes(value.canonical, "binding.dependency.canonical")?;
-    Ok(match required(value.kind, "binding.dependency.kind")? {
-        Kind::View(view) => {
-            let iceberg_version = match (view.iceberg_uuid, view.iceberg_version_id) {
-                (None, None) => None,
-                (Some(uuid), Some(id)) => Some((
-                    uuid.try_into()
-                        .map_err(|_| malformed("view identity must be a 16-byte UUID"))?,
-                    id,
-                )),
-                _ => return Err(malformed("incomplete Iceberg view revision")),
-            };
-            BindingDependency::View {
-                identity: take_bytes(view.identity, "binding.dependency.view.identity")?,
-                depth: required(view.depth, "binding.dependency.view.depth")?,
-                exact_declaration: take_bytes(
-                    view.exact_declaration,
-                    "binding.dependency.view.exact_declaration",
-                )?,
-                iceberg_version,
-                dialect: dialect(view.dialect)?,
-                canonical,
-            }
-        }
-        Kind::NestedMv(mv) => {
-            let object_id =
-                ObjectIdentity::try_new(required(mv.object_id, "binding.dependency.mv.object")?)?;
-            let dialect = dialect(mv.dialect)?;
-            match (
-                mv.definition_revision,
-                mv.iceberg_uuid,
-                mv.iceberg_version_id,
-            ) {
-                (Some(revision_bytes), None, None) => BindingDependency::NestedMv {
-                    object_id,
-                    definition_revision: DocumentRevision::try_from_bytes(&revision_bytes)?,
-                    dialect,
-                    canonical,
-                },
-                (None, Some(view_uuid), Some(version_id)) => BindingDependency::NestedMvView {
-                    object_id,
-                    view_uuid: binding_v4::fixed_bytes(view_uuid)?,
-                    version_id,
-                    dialect,
-                    canonical,
-                },
-                _ => {
-                    return Err(malformed(
-                        "mixed or incomplete nested MV view and definition references",
-                    ));
-                }
-            }
-        }
+        })?,
     })
 }
 

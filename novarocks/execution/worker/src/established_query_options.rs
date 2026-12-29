@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn the_wire_witness_keeps_every_original_field_distinct() {
         let original = QueryOptions {
-            pipeline_dop: 8,
+            task_concurrency: Some(8),
             query_max_run_time_ms: None,
             runtime_filter_wait_timeout_ms: Some(0),
             ..Default::default()

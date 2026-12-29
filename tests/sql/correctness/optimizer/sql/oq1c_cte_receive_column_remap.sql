@@ -92,7 +92,7 @@ JOIN c r ON l.k = r.k
 WHERE l.v >= 20
 ORDER BY l.k;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH c AS (
     SELECT k, v, payload FROM ${case_db}.oq1c_cte_src
@@ -105,7 +105,7 @@ ORDER BY l.k;
 
 -- A read that a filter follows shows no cost. An exchange that reads the
 -- producer directly shares its receive node and shows its own transfer.
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH c AS (
     SELECT k, v, payload FROM ${case_db}.oq1c_cte_src

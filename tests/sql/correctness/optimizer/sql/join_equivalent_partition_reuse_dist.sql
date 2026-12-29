@@ -52,7 +52,7 @@ ANALYZE ${case_db}.d;
 ANALYZE ${case_db}.e;
 
 -- The first join delivers a.k and the broadcast preserves it.
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, b.v, d.name, c.v
 FROM ${case_db}.a a JOIN ${case_db}.b b ON a.k = b.k
@@ -70,7 +70,7 @@ JOIN ${case_db}.c c ON a.k = c.k
 ORDER BY a.k, b.v;
 
 -- The final comparison must bind a.k even though the query names b.k.
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, b.v, d.name, c.v
 FROM ${case_db}.a a JOIN ${case_db}.b b ON a.k = b.k

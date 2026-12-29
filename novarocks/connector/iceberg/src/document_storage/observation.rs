@@ -306,62 +306,43 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
 
             let mut table = load_keyed_table_async(self, &request, SnapshotLoading::Refs).await?;
             let version = committed_version(&table)?;
-            let mut view = super::keyed::project_view(table.metadata(), &request, version.clone())?;
-            let mut snapshot_path = Vec::new();
-            let mut seen = std::collections::BTreeSet::new();
-            let mut next = view.current_snapshot;
-            let mut complete = false;
-            while let Some(id) = next {
-                super::context::check_context(&request.context)?;
-                if !seen.insert(id) {
-                    return Err(ConnectorError::new(
-                        ConnectorErrorKind::CorruptData,
-                        "cyclic MV snapshot history",
+            let observe = |table: &crate::iceberg::table::Table| {
+                super::keyed::publication::observe(
+                    table.metadata(),
+                    || Ok(super::context::check_context(&request.context)?),
+                    std::convert::identity,
+                )
+            };
+            let mut path = observe(&table)?;
+            if !path.visited.is_empty()
+                && matches!(
+                    path.boundary,
+                    Err(novarocks_connector_api::connector::MvHistoryEnd::MissingSnapshot(_))
+                )
+            {
+                let unavailable = |reason| {
+                    ConnectorError::new(
+                        ConnectorErrorKind::Unavailable,
+                        format!(
+                            "Frozen Iceberg MV publication history cannot be completed: {reason}"
+                        ),
                     )
-                    .into());
-                }
-                // Refs retains main. A missing snapshot after a visited Replace
-                // needs history from the same committed metadata revision.
-                if !complete
-                    && !snapshot_path.is_empty()
-                    && table.metadata().snapshot_by_id(id).is_none()
-                {
-                    let unavailable = |reason| {
-                        ConnectorError::new(
-                            ConnectorErrorKind::Unavailable,
-                            format!("Frozen Iceberg MV publication history cannot be completed: {reason}"),
-                        )
-                        .with_retryable_before_progress()
-                    };
-                    if table.metadata_location().is_none_or(str::is_empty) {
-                        return Err(unavailable("the held metadata location is missing").into());
-                    }
-                    let history =
-                        load_keyed_table_async(self, &request, SnapshotLoading::All).await?;
-                    if committed_version(&history)? != version {
-                        return Err(unavailable("the committed metadata revision changed").into());
-                    }
-                    table = history;
-                    complete = true;
-                    view = super::keyed::project_view(table.metadata(), &request, version.clone())?;
-                }
-                let metadata = table.metadata();
-                let Some(snapshot) = metadata.snapshot_by_id(id) else {
-                    break;
+                    .with_retryable_before_progress()
                 };
-                let projected = super::keyed::view::project_snapshot_scope(snapshot, true, true)?;
-                let stop = !projected.continues_mv_history();
-                if stop {
-                    for record in &projected.records {
-                        super::keyed::view::validate_record_binding(metadata, record)?;
-                    }
+                if table.metadata_location().is_none_or(str::is_empty) {
+                    return Err(unavailable("the held metadata location is missing").into());
                 }
-                next = if stop { None } else { projected.parent };
-                snapshot_path.push(projected);
+                let history = load_keyed_table_async(self, &request, SnapshotLoading::All).await?;
+                if committed_version(&history)? != version {
+                    return Err(unavailable("the committed metadata revision changed").into());
+                }
+                table = history;
+                path = observe(&table)?;
             }
+            let view = super::keyed::project_view(table.metadata(), &request, version)?;
             Ok(KeyedMvPublicationObservation {
                 view,
-                snapshot_path,
+                path: Some(path),
             })
         })
     }
@@ -691,7 +672,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
             identity: UnknownCommitIdentity::SnapshotSend(Box::new(KeyedSnapshotSend {
                 target: request.object_id,
                 operation_id: evidence.operation_id(),
-                delete_stage: None,
+                operation: novarocks_connector_api::connector::ConnectorSnapshotOperation::Delete,
                 records: vec![KeyedSendRecord {
                     owner: record.owner,
                     name: record.name,

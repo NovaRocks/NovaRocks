@@ -288,9 +288,7 @@ fn compile(
         novarocks_worker_execution::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter,
             bytes,
-            CompiledTaskOptions {
-                pipeline_dop: NonZeroUsize::MIN,
-            },
+            CompiledTaskOptions::Bound(NonZeroUsize::MIN),
             &Control,
             &mut type_host,
             &mut project_host,
@@ -457,6 +455,8 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                task_concurrency: None,
+                max_drivers_per_task: i32::MAX,
                 driver_time_slice: DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1 << 20,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,

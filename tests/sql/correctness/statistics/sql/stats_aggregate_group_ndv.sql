@@ -24,11 +24,11 @@ INSERT INTO ${case_db}.oq12_stats_group
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.oq12_stats_group;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=group by: [a, b]
 -- @explain_contains=oq12_stats_group
 -- @explain_not_contains=Estimates: {rows: 1 (
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT a, b, SUM(v) AS total_v
 FROM ${case_db}.oq12_stats_group
 GROUP BY a, b;

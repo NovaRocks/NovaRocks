@@ -8,7 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::mv_snapshot_oracle::{REFRESH_STATE, RefreshState, SourceState};
+#[cfg(test)]
+use novarocks_cluster_harness::mv_snapshot_oracle::REFRESH_STATE;
+use novarocks_cluster_harness::mv_snapshot_oracle::{
+    RefreshState, Selection, publication_carrier, verify_binding,
+};
 use serde_json::Value;
 
 use crate::config::FixtureStorageKind;
@@ -374,29 +378,6 @@ fn rest_identifier(input: &str) -> Result<&str> {
     Ok(input)
 }
 
-fn publication_carrier<'a>(
-    snapshots: &BTreeMap<i64, &'a Value>,
-    start: Option<i64>,
-) -> Result<Option<&'a Value>> {
-    let mut current = start;
-    let mut visited = BTreeSet::new();
-    while let Some(id) = current {
-        ensure!(visited.insert(id), "S has a cyclic snapshot parent history");
-        let Some(snapshot) = snapshots.get(&id).copied() else {
-            return Ok(None);
-        };
-        let summary = &snapshot["summary"];
-        if summary[wire::PUBLICATION_KEY].is_string() {
-            return Ok(Some(snapshot));
-        }
-        if summary["operation"] != "replace" || !summary[wire::STORAGE_RESET_KEY].is_null() {
-            break;
-        }
-        current = snapshot["parent-snapshot-id"].as_i64();
-    }
-    Ok(None)
-}
-
 fn verify_exact_source(
     metadata: &Value,
     namespace: &str,
@@ -434,7 +415,8 @@ fn verify_exact_source(
         anyhow::bail!("source assertion requires one declared watermark");
     };
     ensure!(
-        occurrence.namespace == namespace
+        occurrence.selection == Selection::Current
+            && occurrence.namespace == [namespace]
             && occurrence.table == name
             && format.provider == "iceberg"
             && format.name == "connector-snapshot-id"
@@ -454,13 +436,14 @@ fn verify_exact_source(
         .filter(|id| *id != -1);
     let refresh = RefreshState::from_summary(&snapshot["summary"])?
         .context("Current lacks standard refresh-state")?;
+    let publication = verify_binding(
+        &properties.versions[&binding_id].content,
+        &record.payload,
+        &refresh,
+    )?;
     ensure!(
-        refresh.table_snapshot(occurrence.catalog, uuid, Some("main"))? == source_snapshot
-            && refresh.source_states.iter().any(|item| matches!(item,
-                SourceState::Table { catalog, namespace: source_namespace, name: source_name, uuid: source_uuid, .. }
-                    if catalog == occurrence.catalog && source_namespace == &[namespace]
-                        && source_name == name && source_uuid == uuid)),
-        "refresh-state does not hold the actual Current source snapshot"
+        publication.inputs == [source_snapshot],
+        "P does not hold the actual Current source snapshot"
     );
     Ok(())
 }
@@ -506,65 +489,44 @@ fn binding_facts<'a>(
         .context("missing binding version")?;
     let decoded = wire::binding(&candidate.content)?;
     let binding = mv_document(properties, id, "binding", decoded.format_version())?;
-    let is_view = decoded.view.is_some();
     let active = decoded
         .aggregate_state
         .as_ref()
         .and_then(|state| state.layout.as_ref());
     ensure!(
-        binding.refs.len() == if is_view { 2 } else { 3 } + usize::from(active.is_some()),
+        binding.refs.len() == 2 + usize::from(active.is_some()),
         "B does not have exactly the relationships required by its format"
     );
     if let Some(state) = &decoded.aggregate_state {
         ensure!(
             storage_uuid == Some(state.storage_uuid.as_str()),
-            "B3 names a different REST storage object"
+            "B8 names a different REST storage object"
         );
     }
     if let Some(state) = active {
         let revision = binding
             .refs
             .get("aggregate-layout")
-            .context("B3 lacks its aggregate-layout relationship")?;
+            .context("B8 lacks its aggregate-layout relationship")?;
         ensure!(
             revision == &state.layout_revision,
-            "B3 names different layout revisions in body and relationships"
+            "B8 names different layout revisions in body and relationships"
         );
         let layout = properties
             .versions
             .get(revision)
-            .context("B3 aggregate layout version is missing")?;
+            .context("B8 aggregate layout version is missing")?;
         wire::aggregate_layout(layout, state)?;
     }
     let interpretation = binding
         .refs
         .get("interpretation")
         .context("B lacks interpretation relationship")?;
-    let l = mv_document(
-        properties,
-        interpretation,
-        "interpretation",
-        if is_view { 5 } else { 3 },
-    )?;
-    let definition = if let Some(revision) = decoded.definition_revision {
-        ensure!(l.refs.is_empty(), "L5 has unexpected relationships");
-        wire::hex(&revision)
-    } else {
-        let definition = binding
-            .refs
-            .get("definition")
-            .context("B lacks definition relationship")?;
-        let d = mv_document(properties, definition, "definition", 2)?;
-        ensure!(d.refs.is_empty(), "D has unexpected relationships");
-        ensure!(
-            l.refs.len() == 1 && l.refs.get("definition") == Some(definition),
-            "L has inconsistent definition relationship"
-        );
-        wire::definition(&d.content)?;
-        definition.clone()
-    };
+    let l = mv_document(properties, interpretation, "interpretation", 5)?;
+    ensure!(l.refs.is_empty(), "L5 has unexpected relationships");
+    let definition = wire::hex(&decoded.definition_revision);
     ensure!(
-        wire::interpretation_definition(&l.content, decoded.aggregate_state.as_ref(), is_view)?
+        wire::interpretation_definition(&l.content, decoded.aggregate_state.as_ref())?
             == definition,
         "L embeds another definition identity"
     );
@@ -640,16 +602,12 @@ fn verify_graph_bound_to_view(
     let storage_uuid = metadata["table-uuid"].as_str();
     let current_binding = binding_facts(&properties, root, storage_uuid)?;
     if let Some(view) = view {
-        let facts = current_binding
-            .decoded
-            .view
-            .as_ref()
-            .context("V points at S without a B7 root")?;
+        let facts = &current_binding.decoded.view;
         ensure!(
             facts.view_uuid == Some(view.uuid),
-            "S's current B7 disagrees with the public V UUID"
+            "S's current B8 disagrees with the public V UUID"
         );
-        eprintln!("{}", current_binding.decoded.view_sources()?);
+        eprintln!("{}", current_binding.decoded.view_sources());
     }
     if let Some(name) = expectation.decimal_mapping {
         verify_decimal_mapping(metadata, &current_binding, name)?;
@@ -666,11 +624,7 @@ fn verify_graph_bound_to_view(
             == wire::Format {
                 owner: "novarocks.mv".into(),
                 name: "configuration".into(),
-                version: if current_binding.decoded.view.is_some() {
-                    3
-                } else {
-                    2
-                }
+                version: 3
             },
         "wrong C format"
     );
@@ -718,14 +672,9 @@ fn verify_graph_bound_to_view(
     }
     let active_carrier =
         publication_carrier(&by_id, current)?.and_then(|carrier| carrier["snapshot-id"].as_i64());
-    let (full_deletes, full_appends) =
-        full_refresh_pairs(&by_sequence, metadata["table-uuid"].as_str())?;
-    ensure!(
-        full_appends.len() == expectation.full_refreshes,
-        "FULL pairs {}, expected {}",
-        full_appends.len(),
-        expectation.full_refreshes
-    );
+    let mut full = BTreeSet::new();
+    let mut carries = 0;
+    let mut previous_id: Option<i64> = None;
     let mut publications = BTreeMap::<[u8; 16], String>::new();
     let mut slots = 0;
     let mut external_replaces = 0;
@@ -741,14 +690,11 @@ fn verify_graph_bound_to_view(
         let id = snapshot["snapshot-id"]
             .as_i64()
             .context("snapshot lacks ID")?;
-        if full_deletes.contains(&id) {
-            ensure!(
-                snapshot["summary"][REFRESH_STATE].is_null()
-                    && snapshot["summary"][wire::PUBLICATION_KEY].is_null(),
-                "FULL delete carried result publication evidence"
-            );
-            continue;
-        }
+        ensure!(
+            previous_id.is_none() || snapshot["parent-snapshot-id"].as_i64() == previous_id,
+            "snapshot does not extend the prior retained head"
+        );
+        previous_id = Some(id);
         let records = wire::records(&snapshot["summary"])?;
         for frame in records.values() {
             if let Some(root) = wire::record(frame)?.binding {
@@ -780,12 +726,10 @@ fn verify_graph_bound_to_view(
         }
         let frame = records.get(wire::PUBLICATION_KEY);
         let standard = RefreshState::from_summary(&snapshot["summary"])?;
-        if view.is_some() {
-            ensure!(
-                frame.is_some() == standard.is_some(),
-                "native snapshot has only one of its publication records"
-            );
-        }
+        ensure!(
+            frame.is_some() == standard.is_some(),
+            "native snapshot has only one of its publication records"
+        );
         if let Some(reset) = records.get(wire::STORAGE_RESET_KEY) {
             let view = view.context("storage reset has no independently observed V")?;
             ensure!(
@@ -804,10 +748,7 @@ fn verify_graph_bound_to_view(
                 .binding
                 .context("storage reset has no exact replacement B")?;
             let facts = binding_facts(&properties, &binding, storage_uuid)?;
-            let reset = facts
-                .decoded
-                .view
-                .context("storage reset does not identify B7")?;
+            let reset = facts.decoded.view;
             ensure!(
                 reset.view_uuid == Some(view.uuid),
                 "storage reset names another V UUID"
@@ -831,16 +772,17 @@ fn verify_graph_bound_to_view(
             let record = wire::record(frame)?;
             let binding = record.binding.context("MV P is unbound")?;
             let facts = binding_facts(&properties, &binding, storage_uuid)?;
-            let p = facts.decoded.publication(&record.payload)?;
+            let standard = standard
+                .as_ref()
+                .context("P lacks its standard refresh-state")?;
+            let p = verify_binding(
+                &properties.versions[&binding].content,
+                &record.payload,
+                standard,
+            )?;
             if let Some(view) = view {
-                let historical = facts.decoded.view.as_ref().context("P lacks its B7")?;
-                let standard = standard
-                    .as_ref()
-                    .context("P lacks its standard refresh-state")?;
-                ensure!(
-                    view.versions.contains(&i64::from(standard.view_version_id)),
-                    "P refresh-state names an unobserved V version"
-                );
+                let historical = &facts.decoded.view;
+                view.verify_publication(standard)?;
                 ensure!(
                     historical.view_uuid == Some(view.uuid),
                     "publication does not name its actual V UUID"
@@ -851,7 +793,7 @@ fn verify_graph_bound_to_view(
                         "P references a different S reset generation"
                     );
                 }
-            } else if facts.decoded.view.is_none() {
+            } else if !expectation.interpretation_changes && expectation.binding_changes.is_none() {
                 ensure!(
                     facts.definition == current_binding.definition,
                     "historical P changed D unexpectedly"
@@ -877,19 +819,29 @@ fn verify_graph_bound_to_view(
                 ordered_bindings.push(binding.clone());
                 is_publication = true;
             }
-            if full_appends.contains(&id) {
-                let total = summary_number(&snapshot["summary"], "total-records")?;
+            if is_publication
+                && expectation.full_refreshes > 0
+                && complete_replacement(snapshot, parent, p.rows)?
+            {
+                full.insert(id);
+            }
+            if !is_publication {
+                let previous =
+                    publication_carrier(&by_id, snapshot["parent-snapshot-id"].as_i64())?
+                        .context("carry has no publication parent")?;
+                let mut original = RefreshState::from_summary(&previous["summary"])?
+                    .context("carry has no original state")?;
                 ensure!(
-                    is_publication && p.rows == Some(total),
-                    "FULL append must carry a new P with exact physical and logical rows"
+                    operation == "append"
+                        && !files_changed
+                        && previous["summary"][wire::PUBLICATION_KEY].as_str()
+                            == Some(frame.as_str())
+                        && original.view_version_id != standard.view_version_id,
+                    "duplicate P is not a zero-file version carry"
                 );
-                if total > 0 {
-                    ensure!(
-                        snapshot["first-row-id"].as_u64().is_some()
-                            && snapshot["added-rows"].as_u64() == Some(total),
-                        "FULL append must introduce lineage for every rebuilt row"
-                    );
-                }
+                original.view_version_id = standard.view_version_id;
+                ensure!(&original == standard, "version carry changed refresh facts");
+                carries += 1;
             }
             if Some(id) == active_carrier {
                 active_state_snapshot = p.state_snapshot;
@@ -902,7 +854,7 @@ fn verify_graph_bound_to_view(
                 ensure!(binding == *root, "current P and root differ");
                 if let Some(rows) = expectation.logical_rows {
                     ensure!(
-                        p.rows == Some(rows),
+                        p.rows == rows,
                         "logical P result rows {:?}, expected {rows}",
                         p.rows
                     );
@@ -925,6 +877,8 @@ fn verify_graph_bound_to_view(
                 "zero-file publication is not append"
             );
             last_publication = Some(*snapshot);
+        } else if frame.is_some() {
+            continue;
         } else if expectation.external_replaces > 0
             && operation == "replace"
             && files_changed
@@ -932,7 +886,7 @@ fn verify_graph_bound_to_view(
         {
             let parent = parent.context("external replace lacks its retained parent")?;
             ensure!(
-                parent["summary"][wire::PUBLICATION_KEY].is_string()
+                publication_carrier(&by_id, parent["snapshot-id"].as_i64())?.is_some()
                     && parent["manifest-list"] != snapshot["manifest-list"]
                     && summary_number(&parent["summary"], "total-records")?
                         == summary_number(&snapshot["summary"], "total-records")?
@@ -953,13 +907,10 @@ fn verify_graph_bound_to_view(
             }
             if let Some(parent) = parent {
                 ensure!(operation == "replace", "slot with parent is not replace");
-                let carrier =
-                    publication_carrier(&by_id, parent["snapshot-id"].as_i64())?.unwrap_or(parent);
-                ensure!(
-                    records == wire::records(&carrier["summary"])?
-                        && carrier["summary"][REFRESH_STATE] == snapshot["summary"][REFRESH_STATE],
-                    "slot did not carry the applicable publication and original refresh-state"
-                );
+                let mut other = wire::records(&parent["summary"])?;
+                other.remove(wire::PUBLICATION_KEY);
+                other.remove(wire::STORAGE_RESET_KEY);
+                ensure!(records == other, "slot changed another owner's records");
                 for key in ["total-data-files", "total-delete-files", "total-records"] {
                     ensure!(
                         snapshot["summary"][key] == parent["summary"][key],
@@ -985,6 +936,12 @@ fn verify_graph_bound_to_view(
         }
     }
     ensure!(
+        full.len() == expectation.full_refreshes,
+        "complete replacements {}, expected {}",
+        full.len(),
+        expectation.full_refreshes
+    );
+    ensure!(
         publications.len() == expectation.publications,
         "unique publications {}, expected {}",
         publications.len(),
@@ -1005,10 +962,10 @@ fn verify_graph_bound_to_view(
         snapshots.len()
             == expectation.publications
                 + expectation.slot_changes
-                + expectation.full_refreshes
+                + carries
                 + expectation.external_replaces
                 + expectation.storage_resets,
-        "retained snapshots differ from publications, slot changes, FULL deletes, external REPLACE and storage resets"
+        "retained snapshots differ from publications, slot changes, carries, external REPLACE and storage resets"
     );
     if let Some(changes) = expectation.binding_changes {
         let actual = ordered_bindings
@@ -1037,25 +994,11 @@ fn verify_graph_bound_to_view(
     );
     if let Some(writer) = configuration.writer
         && !reset_ids.contains(&writer)
-        && let Some(snapshot) = by_id.get(&writer)
+        && by_id.contains_key(&writer)
     {
         ensure!(
             slot_ids.contains(&writer),
             "slot writer identifies a publication rather than slot snapshot"
-        );
-        let records = wire::records(&snapshot["summary"])?;
-        let parent = snapshot["parent-snapshot-id"]
-            .as_i64()
-            .and_then(|id| by_id.get(&id).copied());
-        let carrier = publication_carrier(
-            &by_id,
-            parent.and_then(|parent| parent["snapshot-id"].as_i64()),
-        )?
-        .or(parent);
-        ensure!(
-            carrier.is_none_or(|p| wire::records(&p["summary"]).is_ok_and(|r| r == records)
-                && p["summary"][REFRESH_STATE] == snapshot["summary"][REFRESH_STATE]),
-            "slot writer does not identify a carrying snapshot"
         );
     }
     if let Some(last) = last_publication {
@@ -1079,8 +1022,8 @@ fn verify_graph_bound_to_view(
             ensure!(
                 last["snapshot-id"]
                     .as_i64()
-                    .is_some_and(|id| full_appends.contains(&id)),
-                "last publication is not a FULL delete/append pair"
+                    .is_some_and(|id| full.contains(&id)),
+                "last publication is not a complete single-snapshot replacement"
             );
         }
         if expectation.append_last {
@@ -1088,7 +1031,7 @@ fn verify_graph_bound_to_view(
                 summary["operation"] == "append"
                     && last["snapshot-id"]
                         .as_i64()
-                        .is_some_and(|id| !full_appends.contains(&id))
+                        .is_some_and(|id| !full.contains(&id))
                     && summary_number(summary, "added-data-files")? > 0,
                 "incremental publication did not append data files"
             );
@@ -1103,103 +1046,49 @@ fn verify_graph_bound_to_view(
         properties.private_bytes
     ))
 }
-const FULL_REFRESH_STAGE: &str = "novarocks.mv.full-refresh-stage.v1";
-
-fn full_refresh_pairs(
-    snapshots: &BTreeMap<u64, &Value>,
-    table_uuid: Option<&str>,
-) -> Result<(BTreeSet<i64>, BTreeSet<i64>)> {
-    const MARKER: &str = "novarocks.write.session.v1";
-    let mut deletes = BTreeSet::new();
-    let mut appends = BTreeSet::new();
-    let mut previous_id = None;
-    for (&sequence, snapshot) in snapshots {
-        let id = snapshot["snapshot-id"]
-            .as_i64()
-            .context("snapshot lacks ID")?;
-        let summary = &snapshot["summary"];
-        if !summary[FULL_REFRESH_STAGE].is_null()
-            || (summary["operation"] == "delete"
-                && summary[wire::PUBLICATION_KEY].is_null()
-                && summary[wire::STORAGE_RESET_KEY].is_null())
-        {
-            ensure!(
-                summary["operation"] == "delete" && summary[wire::PUBLICATION_KEY].is_null(),
-                "FULL delete stage contains a publication record or has a different operation"
-            );
-            ensure!(
-                previous_id == snapshot["parent-snapshot-id"].as_i64(),
-                "FULL delete did not extend the retained prior head"
-            );
-            ensure!(
-                summary.as_object().is_some_and(|summary| summary
-                    .keys()
-                    .all(|key| key == FULL_REFRESH_STAGE || !key.starts_with("novarocks."))),
-                "FULL delete summary contains a private field other than its stage witness"
-            );
-            for key in ["total-records", "total-data-files", "total-delete-files"] {
-                ensure!(
-                    summary_number(summary, key)? == 0,
-                    "FULL delete has nonzero {key}"
-                );
-            }
-            let append = sequence
-                .checked_add(1)
-                .and_then(|next| snapshots.get(&next))
-                .context("FULL delete lacks a consecutive append")?;
-            let append_summary = &append["summary"];
-            let marker = append_summary[MARKER]
-                .as_str()
-                .filter(|marker| !marker.is_empty())
-                .context("FULL append lacks a write session marker")?;
-            ensure!(
-                append["parent-snapshot-id"].as_i64() == Some(id)
-                    && append_summary["operation"] == "append"
-                    && append_summary[wire::PUBLICATION_KEY].is_string()
-                    && snapshots
-                        .values()
-                        .filter(|s| s["summary"][MARKER].as_str() == Some(marker))
-                        .count()
-                        == 1,
-                "FULL append did not extend its delete with one unique marked publication"
-            );
-            let witness: Value = serde_json::from_str(
-                summary[FULL_REFRESH_STAGE]
-                    .as_str()
-                    .context("FULL delete lacks its stage witness")?,
-            )
-            .context("FULL delete stage witness is invalid JSON")?;
-            let operation: [u8; 16] = serde_json::from_value(witness["operation_id"].clone())
-                .context("FULL delete stage witness has no operation identity")?;
-            let operation_hex: String =
-                operation.iter().map(|byte| format!("{byte:02x}")).collect();
-            let nonce: [u8; 16] = serde_json::from_value(witness["attempt_nonce"].clone())
-                .context("FULL delete stage witness has no attempt nonce")?;
-            ensure!(
-                witness["version"] == 1
-                    && witness.as_object().is_some_and(|fields| fields.len() == 8)
-                    && witness["table_uuid"].as_str() == table_uuid
-                    && table_uuid.is_some()
-                    && witness["asserted_parent"] == snapshot["parent-snapshot-id"]
-                    && witness["delete_snapshot"] == snapshot["snapshot-id"]
-                    && witness["append_snapshot"] == append["snapshot-id"]
-                    && u32::try_from(witness["attempt_ordinal"].as_u64().unwrap_or(u64::MAX))
-                        .is_ok()
-                    && nonce[6] >> 4 == 7
-                    && nonce[8] >> 6 == 2
-                    && operation_hex == marker.replace('-', ""),
-                "FULL delete stage does not bind the exact table, parent, session and selected pair"
-            );
-            deletes.insert(id);
-            appends.insert(
-                append["snapshot-id"]
-                    .as_i64()
-                    .context("FULL append lacks ID")?,
-            );
+/// A full replacement removes every old file and introduces every result
+/// row in this same snapshot. Empty first results are empty appends.
+fn complete_replacement(snapshot: &Value, parent: Option<&Value>, rows: u64) -> Result<bool> {
+    let summary = &snapshot["summary"];
+    let count = |key: &str| {
+        if summary.get(key).is_none() {
+            Ok(0)
+        } else {
+            summary_number(summary, key)
         }
-        previous_id = Some(id);
+    };
+    let old = |key: &str| parent.map_or(Ok(0), |p| summary_number(&p["summary"], key));
+    let added = count("added-data-files")?;
+    let removed = count("deleted-data-files")?;
+    let deletes = count("removed-delete-files")?;
+    if removed != old("total-data-files")?
+        || deletes != old("total-delete-files")?
+        || count("deleted-records")? != old("total-records")?
+        || count("added-delete-files")? != 0
+        || added != summary_number(summary, "total-data-files")?
+        || summary_number(summary, "total-delete-files")? != 0
+        || rows != summary_number(summary, "total-records")?
+        || rows != count("added-records")?
+    {
+        return Ok(false);
     }
-    Ok((deletes, appends))
+    let operation = match (removed > 0 || deletes > 0, added > 0) {
+        (true, true) => "overwrite",
+        (true, false) => "delete",
+        (false, _) => "append",
+    };
+    ensure!(
+        summary["operation"] == operation,
+        "replacement operation does not match actual file changes"
+    );
+    if rows > 0 {
+        ensure!(
+            snapshot["first-row-id"].as_u64().is_some()
+                && snapshot["added-rows"].as_u64() == Some(rows),
+            "FULL must introduce lineage for every rebuilt row"
+        );
+    }
+    Ok(true)
 }
 
 fn s3_bucket_and_key(location: &str) -> Result<(&str, &str)> {

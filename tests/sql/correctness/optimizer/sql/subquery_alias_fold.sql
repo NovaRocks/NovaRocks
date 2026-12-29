@@ -26,13 +26,13 @@ CREATE TABLE ${case_db}.oq6_alias_base (k INT, v INT);
 INSERT INTO ${case_db}.oq6_alias_base VALUES ROW(1, 10), ROW(2, 20), ROW(3, 30);
 ANALYZE ${case_db}.oq6_alias_base;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT s.k
 FROM (SELECT k, v FROM ${case_db}.oq6_alias_base) s
 WHERE s.v > 10;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT renamed_k
 FROM (SELECT k FROM ${case_db}.oq6_alias_base) s(renamed_k)
@@ -42,7 +42,7 @@ SELECT renamed_k
 FROM (SELECT k FROM ${case_db}.oq6_alias_base) s(renamed_k)
 ORDER BY renamed_k;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  WITH w AS (
     SELECT k, v FROM ${case_db}.oq6_alias_base WHERE k < 3
 )

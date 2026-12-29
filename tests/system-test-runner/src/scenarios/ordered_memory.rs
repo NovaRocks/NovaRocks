@@ -60,7 +60,7 @@ const TABLE: &str = "ord_mem.fixture.samples";
 fn query(limit: usize, ordered: bool) -> String {
     let suffix = if ordered { " ORDER BY payload" } else { "" };
     format!(
-        "WITH SESSION novarocks_pipeline_dop = 1, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
+        "WITH SESSION task_concurrency = 1, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
     )
 }
 
@@ -76,7 +76,7 @@ fn partition_trial(limit: usize, window: bool) -> String {
         TABLE.to_owned()
     };
     format!(
-        "WITH SESSION novarocks_pipeline_dop=4, query_max_memory_per_node='{limit}B' SELECT payload FROM {source}"
+        "WITH SESSION task_concurrency=4, query_max_memory_per_node='{limit}B' SELECT payload FROM {source}"
     )
 }
 

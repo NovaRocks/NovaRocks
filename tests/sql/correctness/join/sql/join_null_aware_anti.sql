@@ -88,7 +88,7 @@ select * from ${case_db}.lineitem_nullable l1 where not exists ( select 1 from $
 
 -- query 12
 -- @skip_result_check=true
-SET SESSION novarocks_pipeline_dop = 1;
+SET SESSION task_concurrency = 1;
 
 -- multi-column NOT IN with large generated dataset (int pair)
 -- query 13

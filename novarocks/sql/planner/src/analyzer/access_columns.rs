@@ -26,7 +26,10 @@ use novarocks_sql_parser::{SYNTHETIC, Span};
 use crate::analyze_error::AnalyzeError;
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
 use crate::column_id::ColumnId;
-use crate::compiler::{BoundPolicy, PolicyOccurrence, PolicyParent};
+use crate::compiler::{
+    BoundPolicy, PolicyOccurrence, PolicyParent, SqlMvAccessOccurrence, SqlMvPolicyAnalysis,
+    SqlMvReadPurpose, SqlMvScanUse,
+};
 use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 
 /// Equal usernames can represent different group snapshots.
@@ -100,6 +103,7 @@ impl CheckSubject {
 pub(super) struct ViewFrame {
     parent: PolicyParent,
     policy_input: Option<usize>,
+    definition_view: Option<usize>,
     occurrence: usize,
     context: CheckContext,
     argument_settings: Option<SqlSemanticSettings>,
@@ -172,30 +176,117 @@ pub(crate) struct AccessColumns {
     ordinary_table: bool,
     policy_applied: bool,
     physical: Vec<(usize, crate::binding::SqlTableBindingId, String)>,
-    pub(super) mv_policy: Option<crate::compiler::SqlMvPolicyAnalysis>,
+    pub(super) mv_policy: Option<SqlMvPolicyAnalysis>,
+    next_definition_view: usize,
     /// The identity in effect outside every view body.
     root: CheckContext,
 }
 
 impl AccessColumns {
-    fn active_mv_policy(&mut self) -> Option<&mut crate::compiler::SqlMvPolicyAnalysis> {
+    fn active_mv_policy(&mut self) -> Option<&mut SqlMvPolicyAnalysis> {
         self.mv_policy
             .as_mut()
             .filter(|_| self.views.iter().any(|frame| frame.policy_input.is_some()))
     }
 
-    pub(super) fn policy_source(&mut self, source: &crate::planner::table::SqlScanSource) {
-        use crate::planner::table::SqlMvReadSelection;
-        if let Some(report) = self.active_mv_policy() {
-            report.bindings.push(source.binding);
-            if matches!(
-                source.mv_read_selection(),
-                SqlMvReadSelection::Branch | SqlMvReadSelection::Tag
-            ) {
-                report.named_references.push(source.binding);
-                report.unversioned = true;
+    pub(super) fn definition_view_path(&self) -> Box<[usize]> {
+        self.views
+            .iter()
+            .filter_map(|frame| frame.definition_view)
+            .collect()
+    }
+
+    fn push_read(&mut self, read: AccessRecord) {
+        if let Some(report) = &mut self.mv_policy {
+            let purpose = self
+                .views
+                .iter()
+                .rev()
+                .find(|frame| frame.policy_input.is_some())
+                .map_or(SqlMvReadPurpose::Definition, |frame| {
+                    report.occurrences[frame.occurrence].purpose.clone()
+                });
+            let parent_view = self
+                .views
+                .iter()
+                .rev()
+                .find(|frame| frame.policy_input.is_none())
+                .map(|frame| frame.occurrence);
+            report.occurrences.push(SqlMvAccessOccurrence {
+                parent_view,
+                definition_view: None,
+                purpose,
+                source: None,
+                matched_masks: Names::new(),
+                row_filter: false,
+                column_mask: false,
+            });
+        }
+        self.reads.push(read);
+    }
+
+    pub(super) fn mv_source(
+        &mut self,
+        index: usize,
+        source: &crate::planner::table::SqlScanSource,
+    ) -> Result<(), AnalyzeError> {
+        if let Some(report) = &mut self.mv_policy {
+            report.occurrences[index].source = Some(SqlMvScanUse {
+                binding: source.binding,
+                choice: source.mv_read_choice()?,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn mv_policy_site(&mut self, index: usize, site: &PolicyOccurrence) {
+        if let Some(report) = &mut self.mv_policy {
+            let occurrence = &mut report.occurrences[index];
+            occurrence.matched_masks.clone_from(&site.matched_masks);
+            for expression in &site.expressions {
+                if expression.column.is_some() {
+                    occurrence.column_mask = true;
+                } else {
+                    occurrence.row_filter = true;
+                }
             }
         }
+    }
+
+    /// A constant policy contributes no raw-row authorization record. Compact
+    /// both lists together and keep every link relative to the returned list.
+    pub(super) fn take_mv_policy(&mut self) -> SqlMvPolicyAnalysis {
+        let mut report = self.mv_policy.take().expect("MV policy analysis");
+        let mut remap = Vec::with_capacity(self.reads.len());
+        let mut generated = self.generated_targets.iter().copied().peekable();
+        let mut access = Vec::with_capacity(self.reads.len());
+        let occurrences = std::mem::take(&mut report.occurrences);
+        for (index, (read, mut occurrence)) in self.reads.drain(..).zip(occurrences).enumerate() {
+            remap.push(access.len());
+            if generated.next_if_eq(&index).is_some()
+                && read.relation().is_some_and(|read| read.columns.is_empty())
+            {
+                continue;
+            }
+            occurrence.parent_view = occurrence.parent_view.map(|parent| remap[parent]);
+            if let Some(relation) = read.relation() {
+                occurrence
+                    .matched_masks
+                    .retain(|column| relation.columns.contains(column));
+            }
+            if let SqlMvReadPurpose::RowFilter { input }
+            | SqlMvReadPurpose::ColumnMask { input, .. } = &mut occurrence.purpose
+            {
+                *input = remap[*input];
+                if let Some(source) = &occurrence.source {
+                    report.bindings.push(source.binding);
+                }
+            }
+            access.push(read);
+            report.occurrences.push(occurrence);
+        }
+        report.access = access.into();
+        report
     }
 
     pub(super) fn unknown_policy_source(
@@ -235,7 +326,7 @@ impl AccessColumns {
         columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
     ) -> usize {
         let index = self.reads.len();
-        self.reads.push(AccessRecord {
+        self.push_read(AccessRecord {
             context: self.context(),
             // Stored definitions have their own coordinates. Diagnostics on
             // their dependencies point to the outer SQL reference.
@@ -306,7 +397,16 @@ impl AccessColumns {
         record.context = policy.context.clone();
         record.bound_relation_mut().columns.clear();
         let occurrence = self.reads.len();
-        self.reads.push(record);
+        self.push_read(record);
+        if let Some(report) = &mut self.mv_policy {
+            report.occurrences[occurrence].purpose = match &policy.column {
+                Some(column) => SqlMvReadPurpose::ColumnMask {
+                    input,
+                    column: column.clone(),
+                },
+                None => SqlMvReadPurpose::RowFilter { input },
+            };
+        }
         // Like a synthetic DML input, a constant expression records no
         // access to the raw row. Actual references are always retained.
         self.generated_targets.push(occurrence);
@@ -314,6 +414,7 @@ impl AccessColumns {
             occurrence,
             parent: policy.parent.clone(),
             policy_input: Some(input),
+            definition_view: None,
             context: policy.context.clone(),
             argument_settings: None,
         });
@@ -402,9 +503,20 @@ impl AccessColumns {
                 != subject.identity(settings).map(|s| s.user());
         let occurrence = self.bind(view.identity.clone(), span, []);
         let site = self.policy_site(catalog, occurrence, span)?;
+        let definition_view = if self.active_mv_policy().is_none() {
+            let index = self.next_definition_view;
+            self.next_definition_view += 1;
+            if let Some(report) = &mut self.mv_policy {
+                report.occurrences[occurrence].definition_view = Some(index);
+            }
+            Some(index)
+        } else {
+            None
+        };
         self.views.push(ViewFrame {
             parent: site.map_or(PolicyParent::Root, |s| PolicyParent::View(s.id)),
             policy_input: None,
+            definition_view,
             occurrence,
             argument_settings: Some(subject.argument_settings(view, settings)),
             context: CheckContext { subject, delegated },
@@ -423,6 +535,7 @@ impl AccessColumns {
         self.views.push(ViewFrame {
             parent: site.map_or(PolicyParent::Root, |s| PolicyParent::View(s.id)),
             policy_input: None,
+            definition_view: None,
             occurrence,
             context: self.context(),
             argument_settings: None,
@@ -436,7 +549,7 @@ impl AccessColumns {
             return;
         };
         let span = self.reads[outer.occurrence].span;
-        self.reads.push(AccessRecord {
+        self.push_read(AccessRecord {
             context: self.context(),
             span,
             target: AccessTarget::Function {
@@ -445,7 +558,7 @@ impl AccessColumns {
                 function: "table_changes".into(),
             },
         });
-        self.reads.push(AccessRecord {
+        self.push_read(AccessRecord {
             context: self.context(),
             span,
             target: AccessTarget::Relation(RelationRead::table_changes(table)),

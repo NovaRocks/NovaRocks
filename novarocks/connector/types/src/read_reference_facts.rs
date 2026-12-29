@@ -70,7 +70,9 @@ impl ConnectorReadReferenceFacts {
             ));
         }
 
-        snapshot_log.sort_by_key(|entry| (entry.timestamp_millis, entry.snapshot_id));
+        // A switch may revisit the same snapshot within a millisecond. Stable
+        // ordering preserves the last selection even when IDs decrease.
+        snapshot_log.sort_by_key(|entry| entry.timestamp_millis);
         if snapshot_log
             .iter()
             .any(|entry| !contains_snapshot(entry.snapshot_id))
@@ -78,15 +80,6 @@ impl ConnectorReadReferenceFacts {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
                 "connector read reference facts snapshot log references an unknown snapshot",
-            ));
-        }
-        if snapshot_log.windows(2).any(|pair| {
-            pair[0].timestamp_millis == pair[1].timestamp_millis
-                && pair[0].snapshot_id == pair[1].snapshot_id
-        }) {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::CorruptData,
-                "connector read reference facts contain duplicate snapshot-log entries",
             ));
         }
 

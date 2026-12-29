@@ -36,7 +36,7 @@ ANALYZE ${case_db}.rf_x_build;
 SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM (
@@ -51,7 +51,7 @@ JOIN (
 ) t2
 ON t1.av = t2.cv;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM ${case_db}.rf_x_probe p

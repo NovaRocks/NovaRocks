@@ -61,8 +61,32 @@ use novarocks_scalar_types::MetadataRequestError;
 
 /// The task facts a compiled program is specialized for.
 #[derive(Clone, Copy, Debug)]
-pub struct CompiledTaskOptions {
-    pub pipeline_dop: NonZeroUsize,
+pub enum CompiledTaskOptions {
+    Bound(NonZeroUsize),
+    WorkerLocal(u32),
+}
+
+impl CompiledTaskOptions {
+    fn select(
+        self,
+        domain: novarocks_physical_plan::PipelineDopDomain,
+    ) -> Result<NonZeroUsize, CompiledPackageError> {
+        let invalid = |reason| {
+            CompiledPackageError::Compile(novarocks_local_compiler::FragmentCompileError::Invalid(
+                reason,
+            ))
+        };
+        match self {
+            Self::Bound(width) => Ok(width),
+            Self::WorkerLocal(requested) => {
+                let width = domain.select(requested).map_err(|_| {
+                    invalid("task.concurrency conflicts with the fragment driver domain")
+                })?;
+                NonZeroUsize::new(width as usize)
+                    .ok_or_else(|| invalid("empty fragment driver domain"))
+            }
+        }
+    }
 }
 
 /// Why a task's package did not become a LocalProgram.
@@ -477,6 +501,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         // one driver; this width is independent of the task pipeline DOP.
         let root_sink_dop = matches!(package.fragment().sink(), FragmentSink::RootResult(_))
             .then_some(NonZeroUsize::MIN);
+        let pipeline_dop = options.select(package.fragment().dop_domain())?;
         let validated = validate_fragment_connectors(Arc::new(package), &self.connectors, control)
             .map_err(connector_preparation_failure)?;
         #[cfg(novarocks_dev_controls)]
@@ -489,7 +514,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             .begin_scope()
             .map_err(CompiledPackageError::Construction)?;
         let options = LocalCompileOptions {
-            pipeline_dop: options.pipeline_dop,
+            pipeline_dop,
             root_sink_dop,
             kernel_abi: KernelAbiVersion::CURRENT,
             constants: novarocks_functions::ConstantValidation::INPUT_DERIVED,
@@ -689,6 +714,42 @@ impl PureCompileControl for TaskPreparationControl {
 #[cfg(test)]
 #[path = "compiled_metadata_host_tests.rs"]
 mod metadata_host_tests;
+
+#[cfg(test)]
+#[test]
+fn a_worker_selects_the_local_width_but_keeps_frozen_position_routes() {
+    use novarocks_physical_plan::PipelineDopDomain;
+    let multi = PipelineDopDomain {
+        min: 2,
+        max: 64,
+        requires_power_of_two: false,
+    };
+    assert_eq!(
+        CompiledTaskOptions::WorkerLocal(10)
+            .select(multi)
+            .unwrap()
+            .get(),
+        10
+    );
+    assert!(CompiledTaskOptions::WorkerLocal(1).select(multi).is_err());
+    let single = PipelineDopDomain {
+        min: 1,
+        max: 1,
+        ..multi
+    };
+    assert_eq!(
+        CompiledTaskOptions::WorkerLocal(8)
+            .select(single)
+            .unwrap()
+            .get(),
+        1
+    );
+    let bound = NonZeroUsize::new(3).unwrap();
+    assert_eq!(
+        CompiledTaskOptions::Bound(bound).select(multi).unwrap(),
+        bound
+    );
+}
 
 #[cfg(test)]
 mod capability_tests {

@@ -493,6 +493,107 @@ pub(super) fn finish_original_body(
         body,
     })
 }
+
+// Reuse the private twelve-file input and selected reader grant of scan/multi-split-dop.
+pub(super) const SCAN_SQL: &str = "WITH SESSION task_concurrency = 1, max_drivers_per_task = 2 SELECT v FROM uea5d_dop_catalog.uea5d_dop_db.uea5d_dop_data";
+
+pub(super) fn verify_paused_scan(
+    context: &mut ScenarioContext,
+    selected: &super::connector::connector_control_plan::Selected,
+    session: &mut SqlSession,
+) -> Result<()> {
+    use novarocks_observation_markers::{
+        CONNECTOR_PAGE_SOURCE_OPEN, CONNECTOR_SCAN_OUTPUT_PRESSURE,
+    };
+    let before = super::connector::backend_log_snapshots(context)?;
+    let deadline = context.deadline();
+    let epoch = Instant::now();
+    let pending = session.submit(SCAN_SQL)?;
+    let (pending, binding) = selected.statement.arm_pending(context, pending, SCAN_SQL)?;
+    let mut census = Vec::new();
+    let mut pressure = None;
+    let result = pending.run_with_page_observer(
+        deadline,
+        |_, rows| {
+            if pressure.is_some() || rows == 0 {
+                return;
+            }
+            pressure = Some((|| -> Result<()> {
+                await_saturated_root(context, deadline, epoch, "scan-paused", &mut census, || {
+                    Ok(())
+                })?;
+                let samples = |context: &mut ScenarioContext| -> Result<Vec<(usize, bool)>> {
+                    let logs = super::connector::backend_log_snapshots(context)?;
+                    let added = super::connector::appended_since(&logs, &before, "paused scan")?;
+                    Ok(added
+                        .into_iter()
+                        .map(|log| {
+                            let mut paused = std::collections::BTreeSet::new();
+                            for line in log
+                                .lines()
+                                .filter(|line| line.contains(CONNECTOR_SCAN_OUTPUT_PRESSURE))
+                            {
+                                if let Some(slot) = line
+                                    .split_whitespace()
+                                    .find_map(|s| s.strip_prefix("slot="))
+                                {
+                                    if line.contains("paused=true") {
+                                        paused.insert(slot);
+                                    } else {
+                                        paused.remove(slot);
+                                    }
+                                }
+                            }
+                            (
+                                log.matches(CONNECTOR_PAGE_SOURCE_OPEN).count(),
+                                paused.len() == 2,
+                            )
+                        })
+                        .collect())
+                };
+                let mut held = samples(context)?;
+                while !held.iter().any(|&(opens, full)| full && opens < 4) {
+                    ensure!(
+                        epoch.elapsed() < Duration::from_secs(30) && Instant::now() < deadline,
+                        "no local scan handoff pressure before all readers opened: {held:?}"
+                    );
+                    std::thread::sleep(Duration::from_millis(25));
+                    held = samples(context)?;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                let after = samples(context)?;
+                ensure!(
+                    held.iter()
+                        .zip(&after)
+                        .any(|(&(a, full), &(b, still_full))| full
+                            && still_full
+                            && a < 4
+                            && a == b),
+                    "new scan reader while paused: {held:?} -> {after:?}"
+                );
+                Ok(())
+            })());
+        },
+        |_| {},
+    );
+    let drained = super::connector::connector_control_plan::settle_statement_observation(
+        context,
+        &binding,
+        result.is_ok(),
+        deadline,
+    );
+    let (rows, _) = result?;
+    drained?;
+    pressure.context("scan returned no page before EOF")??;
+    let mut values = sql::integer_column(&rows)?;
+    values.sort_unstable();
+    ensure!(
+        values.into_iter().eq(1..=1_200_000),
+        "resumed scan changed the row bag"
+    );
+    Ok(())
+}
+
 fn independent_progress(
     context: &mut ScenarioContext,
     deadline: Instant,

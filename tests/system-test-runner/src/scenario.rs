@@ -276,6 +276,7 @@ pub enum ScenarioFixture {
     InProcessRest,
     PrivateRest,
     PrivateMvRest,
+    PrivateStockRest,
     PrivateAggregateRest,
     PrivateWarehouseRest,
     PrivateLocalWarehouseRest,
@@ -292,7 +293,10 @@ impl ScenarioFixture {
     pub(crate) fn uses_selected_object_store(self) -> bool {
         matches!(
             self,
-            Self::PrivateMvRest | Self::PrivateAggregateRest | Self::PrivateWarehouseRest
+            Self::PrivateStockRest
+                | Self::PrivateMvRest
+                | Self::PrivateAggregateRest
+                | Self::PrivateWarehouseRest
         )
     }
 

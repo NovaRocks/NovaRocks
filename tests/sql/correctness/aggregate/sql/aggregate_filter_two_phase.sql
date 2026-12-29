@@ -104,7 +104,7 @@ FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 -- query 9
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
-WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', task_concurrency = 1
 SELECT g, approx_distinct(x) FILTER (WHERE keep_row) AS kept,
        approx_distinct(x, 2.3E-2) FILTER (WHERE keep_row) AS explicit_kept,
        approx_distinct(x % 2 = 0) FILTER (WHERE keep_row) AS kept_boolean,
@@ -161,7 +161,7 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- query 15
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
-WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', task_concurrency = 1
 SELECT g, bitwise_and_agg(x) FILTER (WHERE keep_row) AS band,
        bitwise_or_agg(x ORDER BY part_id DESC) AS bor,
        bitwise_xor_agg(x) FILTER (WHERE NOT keep_row) AS bxor,
@@ -194,7 +194,7 @@ FROM ${case_db}.filter_two_phase_padded GROUP BY g;
 -- @float_epsilon=1e-12
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
-WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', task_concurrency = 1
 SELECT g, geometric_mean(x ORDER BY part_id DESC) FILTER (WHERE keep_row) AS gm,
        skewness(x) FILTER (WHERE NOT keep_row) AS skew,
        kurtosis(x) FILTER (WHERE keep_row) AS excess,
@@ -365,7 +365,7 @@ FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 -- @non_trino=Trino's estimate changes when it merges partial states. The engines agree without them.
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
-WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', task_concurrency = 1
 SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(IF(x <= 251, x)) AS sparse_default,
        approx_distinct(IF(x <= 252, x)) AS crossing_default,

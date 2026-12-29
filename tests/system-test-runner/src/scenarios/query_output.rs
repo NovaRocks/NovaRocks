@@ -1370,9 +1370,9 @@ fn ordered_aggregate_pages(
         context.deadline(),
         &root,
     )?
-    .with_session(&[("x-trino-session", "novarocks_pipeline_dop=4")]);
+    .with_session(&[("x-trino-session", "task_concurrency=4")]);
     let explain = session.execute(format!(
-        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT', novarocks_pipeline_dop = 4 {query}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT', task_concurrency = 4 {query}"
     ))?;
     let mut plan = String::new();
     for row in &explain.rows {

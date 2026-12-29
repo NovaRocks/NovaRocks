@@ -114,11 +114,11 @@ WITH SESSION no_such_property = 1 SELECT CAST(1 AS integer);
 
 -- query 24
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET LOCAL novarocks_pipeline_dop = 1;
+SET LOCAL task_concurrency = 1;
 
 -- query 25
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SET novarocks_pipeline_dop = 1;
+SET task_concurrency = 1;
 
 -- query 26
 -- @non_trino=Trino refuses this with INCOMPATIBLE_CLIENT.

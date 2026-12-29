@@ -35,7 +35,7 @@ def resume_clean(p, c, name, served, old_s, state, leading):
     check(head(p, state) == leading and head(p, served) == old_s, "EXPLAIN committed a change")
     admin.sql(statement)
     check(len(steps(p, state, leading)) == int(advance), "wrong number of new T commits")
-    check(steps(p, served, old_s) == ["append", "delete"], "missing S replacement from a clean T")
+    check(steps(p, served, old_s) == ["overwrite"], "missing S replacement from a clean T")
     admin.expect(read, [["bulk", 20000], ["east", 3 if advance else 2], ["west", 1]])
     refresh_plan(admin, statement, "NoChange", False, "SourcesUnchanged")
     settled = head(p, state), head(p, served)

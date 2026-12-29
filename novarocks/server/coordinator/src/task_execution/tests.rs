@@ -234,7 +234,7 @@ impl TaskPlanSource for FakePlans<'_> {
         );
         Ok(TaskPlanFacts {
             fragment,
-            pipeline_dop: NonZeroUsize::new(2).expect("two is nonzero"),
+            width: NonZeroUsize::new(2).expect("two is nonzero").into(),
         })
     }
 }
@@ -1138,7 +1138,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
                     b"test.options",
                     wire::QueryOptions {
                         query_max_run_time_ms: Some(30_000),
-                        pipeline_dop: 1,
+                        task_concurrency: Some(1),
                         ..Default::default()
                     },
                 )),

@@ -124,7 +124,7 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
     assert_eq!(publication.inputs, expected_inputs);
     assert_eq!(publication.logical_result_rows, Some(740));
     let payload = encode_publication_payload(publication, b).unwrap();
-    assert_eq!(payload.len(), 27);
+    assert_eq!(payload.len(), 29 + expected_inputs.len() * 4);
     let standard = publication.refresh_state.as_ref().unwrap();
     assert_eq!(standard.source_states.len(), 1);
     assert_eq!(
@@ -140,7 +140,12 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
     );
     let set = keyed_publication_document_set(facts.versions(), publication).unwrap();
     assert_eq!(set.records.len(), 1);
-    assert_eq!(snapshot_record_frame(&set.records[0]).len(), 103);
+    assert_eq!(set.records[0].payload.as_ref(), payload.as_slice());
+    // "2.", the B identity in hexadecimal, ".", then unpadded base64url.
+    assert_eq!(
+        snapshot_record_frame(&set.records[0]).len(),
+        2 + 64 + 1 + (payload.len() * 4).div_ceil(3)
+    );
     let catalog = CatalogHandle::new(
         facts.source_revision().target.catalog_name.clone(),
         CatalogVersion::from_bytes([1; 32]),

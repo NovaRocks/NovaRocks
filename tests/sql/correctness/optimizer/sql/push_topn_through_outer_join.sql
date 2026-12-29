@@ -47,7 +47,7 @@ ANALYZE ${case_db}.topn_outer_right;
 
 SET SESSION novarocks_disable_optimizer_rules = '';
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -55,7 +55,7 @@ LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -65,7 +65,7 @@ LIMIT 5;
 
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughJoin';
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -75,7 +75,7 @@ LIMIT 5;
 
 SET SESSION novarocks_disable_optimizer_rules = '';
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l
@@ -83,7 +83,7 @@ LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY r.payload DESC
 LIMIT 5;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_left l

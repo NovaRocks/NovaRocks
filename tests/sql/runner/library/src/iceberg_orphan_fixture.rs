@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Runner-owned real orphan fixture for REST Catalog + MinIO cases.
+//! Runner-owned real orphan fixture for REST Catalog cases.
 //!
 //! The fixture intentionally does not accept a location from SQL. It resolves
 //! the table through REST Catalog, then writes a deterministic unreferenced
-//! object through OpenDAL. This keeps object-store credentials out of server
+//! object in the selected store. This keeps object-store credentials out of server
 //! state and makes the post-cleanup assertion test the same physical object.
 
 use std::env;
@@ -28,20 +28,29 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::config::FixtureStorageKind;
+use novarocks_cluster_harness::isolated_iceberg_rest::oss::OssFixtureObject;
 use novarocks_fs::{FileCancellation, FileErrorKind, FileIdentity, FsAccessHandle};
 
 use crate::fixture_object_store::{FixtureObjectStore, canonical_fixture_s3};
 use crate::namespace_guard::NamespaceGuard;
 
-#[derive(Clone, Debug)]
+enum Object {
+    Oss(OssFixtureObject),
+    Minio {
+        access: FsAccessHandle,
+        _storage: Arc<FixtureObjectStore>,
+    },
+}
+
 pub(crate) struct OrphanFixture {
-    access: FsAccessHandle,
-    _storage: Arc<FixtureObjectStore>,
+    object: Object,
     location: String,
 }
 
 pub(crate) fn install(
     target: &str,
+    storage_kind: FixtureStorageKind,
     guard: &NamespaceGuard,
     deadline: Instant,
 ) -> Result<OrphanFixture> {
@@ -65,7 +74,6 @@ pub(crate) fn install(
         !remaining.is_zero(),
         "original orphan fixture deadline expired"
     );
-    let endpoint = required_env("AWS_S3_ENDPOINT")?;
     let response: serde_json::Value = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -89,12 +97,6 @@ pub(crate) fn install(
         location,
     )?;
     let (bucket, prefix) = parse_s3_location(&location)?;
-    let access_key = required_env("AWS_S3_ACCESS_KEY_ID")?;
-    let secret_key = required_env("AWS_S3_SECRET_ACCESS_KEY")?;
-    let storage = Arc::new(
-        FixtureObjectStore::new(endpoint, access_key, secret_key)
-            .context("create MinIO FS fixture storage")?,
-    );
     let path = format!(
         "{}/data/novarocks-orphan-fixture-{}-{}.bin",
         prefix.trim_end_matches('/'),
@@ -102,24 +104,36 @@ pub(crate) fn install(
         table_name
     );
     let location = format!("s3://{bucket}/{path}");
+    const CONTENT: &str = "novarocks orphan fixture\n";
+    if storage_kind == FixtureStorageKind::NodeLocal {
+        let object = OssFixtureObject::put(&location, CONTENT.as_bytes(), deadline)?;
+        return Ok(OrphanFixture {
+            object: Object::Oss(object),
+            location,
+        });
+    }
+    let endpoint = required_env("AWS_S3_ENDPOINT")?;
+    let access_key = required_env("AWS_S3_ACCESS_KEY_ID")?;
+    let secret_key = required_env("AWS_S3_SECRET_ACCESS_KEY")?;
+    let storage = Arc::new(
+        FixtureObjectStore::new(endpoint, access_key, secret_key)
+            .context("create MinIO FS fixture storage")?,
+    );
     let access = runtime()?
         .block_on(async {
             let cancellation = FileCancellation::new().with_deadline(Some(deadline));
             let access = storage.resolve(&location, &cancellation).await?;
             storage
-                .overwrite(
-                    &access,
-                    &location,
-                    "novarocks orphan fixture\n",
-                    &cancellation,
-                )
+                .overwrite(&access, &location, CONTENT, &cancellation)
                 .await?;
             Ok::<_, anyhow::Error>(access)
         })
         .with_context(|| format!("write MinIO orphan fixture {path}"))?;
     Ok(OrphanFixture {
-        access,
-        _storage: storage,
+        object: Object::Minio {
+            access,
+            _storage: storage,
+        },
         location,
     })
 }
@@ -130,9 +144,19 @@ impl OrphanFixture {
     }
 
     pub(crate) fn assert_absent(&self) -> Result<()> {
-        let file = self
-            .access
-            .bind_location(&self.location, FileIdentity::new(&self.location, 0, None))?;
+        let access = match &self.object {
+            Object::Oss(object) => {
+                ensure!(
+                    !object.exists()?,
+                    "orphan fixture object remains at {}",
+                    self.location
+                );
+                return Ok(());
+            }
+            Object::Minio { access, .. } => access,
+        };
+        let file =
+            access.bind_location(&self.location, FileIdentity::new(&self.location, 0, None))?;
         let cancellation = FileCancellation::new();
         match runtime()?.block_on(file.stat(&cancellation)) {
             Ok(_) => bail!("orphan fixture object remains at {}", self.location),

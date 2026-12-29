@@ -39,13 +39,13 @@ ANALYZE ${case_db}.oq12_stats_mj_r;
 -- estimate, not the join order.
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=HASH JOIN
 -- @explain_contains=eq: [
 -- @explain_contains=k1
 -- @explain_contains=k2
 -- @explain_contains=oq12_stats_mj_l
 -- @explain_contains=oq12_stats_mj_r
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.k1, l.k2, COUNT(*) AS match_count
 FROM ${case_db}.oq12_stats_mj_l l
 INNER JOIN ${case_db}.oq12_stats_mj_r r

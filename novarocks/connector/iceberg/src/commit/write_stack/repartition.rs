@@ -797,10 +797,8 @@ mod tests {
     #[tokio::test]
     async fn full_replacement_can_publish_an_unpartitioned_spec_with_its_new_snapshot() {
         use crate::commit::fast_append::FastAppendPreparer;
-        use crate::commit::model::AddedContent;
-        use crate::commit::overwrite::preparer_tests::{
-            Fixture, data, raw_entries, raw_snapshot_entries,
-        };
+        use crate::commit::model::{AddedContent, ArtifactWriter};
+        use crate::commit::overwrite::preparer_tests::{Fixture, data, raw_snapshot_entries};
         use crate::commit::staging::{StagingBase, StagingEngine};
         use crate::iceberg::{
             TableRequirement, TableUpdate,
@@ -869,11 +867,7 @@ mod tests {
         .unwrap();
         engine.stage_change(prepared.prepared_change()).unwrap();
         engine
-            .stage(&crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh())
-            .await
-            .unwrap();
-        engine
-            .stage(&crate::commit::fast_append::FullRefreshAppendFixture(None))
+            .stage(&crate::commit::overwrite::ReplacementFixture(None))
             .await
             .unwrap();
         let after = engine.metadata().clone();
@@ -883,19 +877,30 @@ mod tests {
             after.partition_spec_by_id(original_spec_id),
             partitioned.partition_spec_by_id(original_spec_id),
         );
-        let appended = after.current_snapshot().unwrap();
-        let deleted = after
-            .snapshot_by_id(appended.parent_snapshot_id().unwrap())
-            .unwrap();
-        assert_eq!(deleted.parent_snapshot_id(), Some(parent));
+        let replacement_snapshot = after.current_snapshot().unwrap();
+        assert_eq!(replacement_snapshot.parent_snapshot_id(), Some(parent));
         assert_eq!(
-            deleted.summary().operation,
-            crate::iceberg::spec::Operation::Delete
+            replacement_snapshot.summary().operation,
+            crate::iceberg::spec::Operation::Overwrite
         );
-        assert_eq!(
-            appended.summary().operation,
-            crate::iceberg::spec::Operation::Append
-        );
+        let manifests =
+            crate::manifest::load_manifest_list(replacement_snapshot, attempt.file_io(), &after)
+                .await
+                .unwrap();
+        assert_eq!(manifests.entries().len(), 2);
+        for (spec, added, deleted) in [(original_spec_id, 0, 1), (unpartitioned_spec_id, 1, 0)] {
+            let manifest = manifests
+                .entries()
+                .iter()
+                .find(|entry| entry.partition_spec_id == spec)
+                .unwrap();
+            assert_eq!(
+                manifest.added_snapshot_id,
+                replacement_snapshot.snapshot_id()
+            );
+            assert_eq!(manifest.added_files_count, Some(added));
+            assert_eq!(manifest.deleted_files_count, Some(deleted));
+        }
         assert!(
             frozen
                 .requirements()
@@ -906,26 +911,26 @@ mod tests {
         assert!(frozen.updates().contains(&TableUpdate::SetDefaultSpec {
             spec_id: unpartitioned_spec_id,
         }));
-        assert!(
+        assert_eq!(
             frozen
                 .updates()
                 .iter()
-                .any(|update| matches!(update, TableUpdate::AddSnapshot { .. }))
+                .filter(|update| matches!(update, TableUpdate::AddSnapshot { .. }))
+                .count(),
+            1
         );
-        let deleted_entries = raw_snapshot_entries(&after, deleted, &attempt).await;
-        assert!(
-            deleted_entries
-                .iter()
-                .any(|entry| entry.data_file().file_path() == old
-                    && entry.status == ManifestStatus::Deleted)
-        );
-        let entries = raw_entries(&after, "main", &attempt).await;
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.data_file().file_path() == next
-                    && entry.status == ManifestStatus::Added)
-        );
+        let entries = raw_snapshot_entries(&after, replacement_snapshot, &attempt).await;
+        assert_eq!(entries.len(), 2);
+        for (path, status) in [
+            (old, ManifestStatus::Deleted),
+            (next, ManifestStatus::Added),
+        ] {
+            assert!(
+                entries.iter().any(|entry| {
+                    entry.data_file().file_path() == path && entry.status == status
+                })
+            );
+        }
         let no_op = replacement(prior_observation(&after), vec![]);
         assert!(
             preview_managed_repartition(&after, &no_op)

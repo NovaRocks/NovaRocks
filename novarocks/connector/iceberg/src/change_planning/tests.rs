@@ -223,8 +223,8 @@ fn exact_window_keeps_the_field_id_preserving_rename_rule() {
         .build()
         .expect("widened schema");
 
-    assert!(schema_differs_only_by_field_names(&previous, &renamed));
-    assert!(!schema_differs_only_by_field_names(&previous, &widened));
+    assert!(historical_projection_supported(&previous, &renamed));
+    assert!(!historical_projection_supported(&previous, &widened));
 }
 #[test]
 fn rename_only_identifier_sets_ignore_independent_hash_iteration_order() {
@@ -248,12 +248,12 @@ fn rename_only_identifier_sets_ignore_independent_hash_iteration_order() {
     };
     let original = schema("first", &[1, 2]);
     for _ in 0..64 {
-        assert!(schema_differs_only_by_field_names(
+        assert!(historical_projection_supported(
             &original,
             &schema("renamed", &[2, 1])
         ));
     }
-    assert!(!schema_differs_only_by_field_names(
+    assert!(!historical_projection_supported(
         &original,
         &schema("renamed", &[1])
     ));
@@ -537,15 +537,28 @@ fn current_change_window_uses_field_ids_across_add_drop_and_reorder() {
             .into_builder(None)
             .add_current_schema(current)
             .unwrap()
+            .set_ref(
+                "main",
+                crate::iceberg::spec::SnapshotReference::new(
+                    2,
+                    crate::iceberg::spec::SnapshotRetention::branch(None, None, None),
+                ),
+            )
+            .unwrap()
             .build()
             .unwrap()
             .metadata;
-        assert!(matches!(
-            prepare_change_window(&metadata, 1, 2, &request_context()).unwrap(),
-            ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
-                ConnectorChangeWindowNotIncrementalReason::SchemaChanged { snapshot_id: 2 },
-            )),
-        ));
+        let historical = prepare_change_window(&metadata, 1, 2, &request_context()).unwrap();
+        if to == 0 {
+            assert!(matches!(historical, ChangeWindowPlan::Endpoints { .. }));
+        } else {
+            assert!(matches!(
+                historical,
+                ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
+                    ConnectorChangeWindowNotIncrementalReason::SchemaChanged { snapshot_id: 2 },
+                )),
+            ));
+        }
         let ChangeWindowPlan::Endpoints { schema } = prepare_change_window_for_schema(
             &metadata,
             1,
@@ -693,17 +706,17 @@ fn history_proves_ancestry_before_schema_and_replace_before_evolution() {
                 (2, Some(1), Operation::Append, 0, &[]),
             ],
             1,
-            Some(NotIncremental(SchemaChanged { snapshot_id: 2 })),
+            None,
         ),
         (
-            "nearest structural change comes first",
+            "a transient intermediate schema does not change the endpoint pair",
             vec![
                 original.clone(),
                 (2, Some(1), Operation::Replace, 3, &[]),
                 (3, Some(2), Operation::Delete, 1, &[]),
             ],
             1,
-            Some(NotIncremental(SchemaChanged { snapshot_id: 3 })),
+            None,
         ),
         (
             "different branch despite intermediate schema evolution",
@@ -745,7 +758,7 @@ fn history_proves_ancestry_before_schema_and_replace_before_evolution() {
 }
 
 #[test]
-fn change_windows_still_require_the_reachable_from_snapshot_body() {
+fn replace_only_does_not_read_the_expired_lower_body() {
     let metadata = lineage_fixture(&[
         (1, None, Operation::Append, 0, &[]),
         (2, Some(1), Operation::Replace, 0, &[]),
@@ -758,10 +771,8 @@ fn change_windows_still_require_the_reachable_from_snapshot_body() {
     assert!(metadata.snapshot_by_id(1).is_none());
     assert!(matches!(
         prepare_change_window(&metadata, 1, 2, &request_context()).unwrap(),
-        ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
-            ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken {
-                from_snapshot_id: 1,
-            },
+        ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NetZero(
+            ConnectorChangeWindowNetZeroBasis::ReplaceOnly,
         )),
     ));
 }
@@ -1036,6 +1047,34 @@ fn delete_then_optimize_produces_both_visible_file_contributions() {
 }
 
 #[test]
+fn historical_partition_impact_uses_the_selected_field_name() {
+    let metadata = partition_metadata(FormatVersion::V2, true, "current_name");
+    let selected = data_schema(3, "selected_name", false);
+    let file = volume_file(&metadata, "selected", 20, 5, 100, DeleteFixture::Clean);
+    let facts = analyze_change_window(
+        &metadata,
+        &selected,
+        &[],
+        &[file],
+        |file| file,
+        &request_context(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let ConnectorChangeWindowFacts::Difference {
+        partition_impact: ConnectorChangeWindowPartitionImpact::Exact(impact),
+        ..
+    } = facts
+    else {
+        panic!("expected exact selected partition");
+    };
+    assert_eq!(
+        impact.added()[0].fields()[0].source_column(),
+        "selected_name"
+    );
+}
+
+#[test]
 fn a_whole_file_removal_retains_the_exact_removed_partition() {
     let metadata = volume_metadata(FormatVersion::V2, true);
     let file = volume_file(&metadata, "old", 10, 10, 100, DeleteFixture::Clean);
@@ -1222,6 +1261,7 @@ fn with_main_switches(metadata: &TableMetadata, switches: &[(i64, i64)]) -> Tabl
 #[test]
 fn source_evidence_dates_main_switches_independently_of_snapshot_creation() {
     use crate::snapshot_history::source_evidence;
+    use novarocks_connector_api::connector::ConnectorMvSourceChoice::Current;
     use novarocks_connector_api::connector::ConnectorMvSourceWindow;
 
     let metadata = metadata_with_snapshots(vec![
@@ -1233,23 +1273,35 @@ fn source_evidence_dates_main_switches_independently_of_snapshot_creation() {
     let t = 1_700_000_001_000;
     let ctx = request_context();
     let main = with_main_switches(&metadata, &[(1, t), (2, t + 5), (4, t + 10)]);
-    let evidence = source_evidence(&main, Some(1), 4, false, &ctx).unwrap();
+    let evidence = source_evidence(&main, Some(1), 4, Current, false, &ctx).unwrap();
     assert_eq!(evidence.relation, ConnectorMvSourceWindow::Advanced);
     assert_eq!(evidence.first_switch_ms, Some(t + 5));
     assert_eq!(evidence.first_change_ms, Some(t + 10));
     assert_eq!(
-        source_evidence(&main, None, 4, false, &ctx)
+        source_evidence(&main, None, 4, Current, false, &ctx)
             .unwrap()
             .first_change_ms,
         Some(t)
     );
+    for choice in [
+        novarocks_connector_api::connector::ConnectorMvSourceChoice::Branch("dev"),
+        novarocks_connector_api::connector::ConnectorMvSourceChoice::Tag("release"),
+        novarocks_connector_api::connector::ConnectorMvSourceChoice::Snapshot(4),
+    ] {
+        let evidence = source_evidence(&main, Some(1), 4, choice, false, &ctx).unwrap();
+        assert_eq!(evidence.relation, ConnectorMvSourceWindow::Advanced);
+        assert_eq!(
+            (evidence.first_switch_ms, evidence.first_change_ms),
+            (None, None)
+        );
+    }
     for switches in [
         vec![],
         vec![(2, t), (4, t + 10)],
         vec![(1, t), (2, t + 5), (1, t + 6), (4, t + 10)],
     ] {
         let main = with_main_switches(&metadata, &switches);
-        let evidence = source_evidence(&main, Some(1), 4, false, &ctx).unwrap();
+        let evidence = source_evidence(&main, Some(1), 4, Current, false, &ctx).unwrap();
         assert_eq!(evidence.relation, ConnectorMvSourceWindow::Advanced);
         assert!(!evidence.missing_body);
         assert_eq!(
@@ -1262,6 +1314,7 @@ fn source_evidence_dates_main_switches_independently_of_snapshot_creation() {
 #[test]
 fn source_evidence_distinguishes_missing_bodies_from_expired_lower_bounds() {
     use crate::snapshot_history::source_evidence;
+    use novarocks_connector_api::connector::ConnectorMvSourceChoice::Current;
     use novarocks_connector_api::connector::ConnectorMvSourceWindow;
     let ctx = request_context();
     for (operation, changed) in [(Operation::Replace, false), (Operation::Append, true)] {
@@ -1271,13 +1324,13 @@ fn source_evidence_distinguishes_missing_bodies_from_expired_lower_bounds() {
             &[(1, t), (2, t + 1), (3, t + 2)],
         );
         for partial in [true, false] {
-            let evidence = source_evidence(&metadata, Some(1), 3, partial, &ctx).unwrap();
+            let evidence = source_evidence(&metadata, Some(1), 3, Current, partial, &ctx).unwrap();
             assert_eq!(evidence.relation, ConnectorMvSourceWindow::Unproven);
             assert_eq!(evidence.observed_change, changed);
             assert_eq!(evidence.missing_body, partial);
             assert_eq!(evidence.first_switch_ms, Some(t + 1));
             assert_eq!(evidence.first_change_ms, None);
-            let evidence = source_evidence(&metadata, Some(2), 3, partial, &ctx).unwrap();
+            let evidence = source_evidence(&metadata, Some(2), 3, Current, partial, &ctx).unwrap();
             assert_eq!(evidence.first_switch_ms, Some(t + 2));
             assert_eq!(evidence.first_change_ms, changed.then_some(t + 2));
             assert_eq!(
@@ -1294,11 +1347,29 @@ fn source_evidence_distinguishes_missing_bodies_from_expired_lower_bounds() {
 }
 
 #[test]
+fn historical_retraction_needs_the_lower_body_even_with_a_complete_parent_edge() {
+    let metadata =
+        metadata_with_snapshots(vec![snapshot(102, Some(101), Operation::Delete, &[], 0)]);
+    assert!(matches!(
+        prepare_change_window(&metadata, 101, 102, &request_context()).unwrap(),
+        ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
+            ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken {
+                from_snapshot_id: 101
+            }
+        ))
+    ));
+}
+
+#[test]
 fn append_scan_requires_every_intermediate_edge_and_excludes_signed_changes() {
     let ctx = request_context();
     for operation in [Operation::Delete, Operation::Overwrite] {
         let metadata = metadata_with_snapshots(vec![snapshot(2, Some(1), operation, &[], 0)]);
-        assert!(append_scan(&metadata, 1, 2, false, &ctx).unwrap().is_none());
+        assert!(
+            append_scan(&metadata, 1, 2, metadata.current_schema(), false, &ctx)
+                .unwrap()
+                .is_none()
+        );
     }
     let metadata = metadata_with_snapshots(vec![
         snapshot(2, Some(1), Operation::Replace, &[], 0),
@@ -1306,18 +1377,24 @@ fn append_scan_requires_every_intermediate_edge_and_excludes_signed_changes() {
         snapshot(4, Some(3), Operation::Replace, &[], 0),
         snapshot(5, Some(4), Operation::Append, &[], 0),
     ]);
-    assert!(append_scan(&metadata, 0, 5, false, &ctx).unwrap().is_none());
-    let mixed = append_scan(&metadata, 1, 5, true, &ctx).unwrap().unwrap();
+    assert!(
+        append_scan(&metadata, 0, 5, metadata.current_schema(), false, &ctx)
+            .unwrap()
+            .is_none()
+    );
+    let mixed = append_scan(&metadata, 1, 5, metadata.current_schema(), true, &ctx)
+        .unwrap()
+        .unwrap();
     assert_eq!(mixed.snapshots.as_ref(), &[3, 5]);
     assert!(mixed.check_live_files);
     assert!(
-        !append_scan(&metadata, 1, 3, true, &ctx)
+        !append_scan(&metadata, 1, 3, metadata.current_schema(), true, &ctx)
             .unwrap()
             .unwrap()
             .check_live_files
     );
     assert!(
-        !append_scan(&metadata, 1, 5, false, &ctx)
+        !append_scan(&metadata, 1, 5, metadata.current_schema(), false, &ctx)
             .unwrap()
             .unwrap()
             .check_live_files
@@ -1338,7 +1415,7 @@ fn append_scan_requires_every_intermediate_edge_and_excludes_signed_changes() {
     .unwrap();
     stop.request_stop();
     assert_eq!(
-        append_scan(&metadata, 1, 5, true, &cancelled)
+        append_scan(&metadata, 1, 5, metadata.current_schema(), true, &cancelled)
             .unwrap_err()
             .kind(),
         ConnectorErrorKind::Cancelled

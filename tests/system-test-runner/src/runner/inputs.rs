@@ -133,16 +133,14 @@ impl Checks {
                 .into();
             let mut facts = scenario.bind_run_inputs(&mut |name| self.inspect(name))?;
             self.programs(&declaration, &mut facts)?;
-            let fixture = match declaration.fixture {
-                fixture if fixture.uses_selected_object_store() && OssConfig::selected()? => {
-                    self.input = "private OSS catalog".into();
-                    OssConfig::check_inputs()?;
-                    facts["storage"] = json!("aliyun-oss");
-                    ScenarioFixture::PrivateLocalMvRest
-                }
-                fixture => fixture,
-            };
-            if let Some(profile) = private_profile(fixture) {
+            let fixture = declaration.fixture;
+            let oss = fixture.uses_selected_object_store() && OssConfig::selected()?;
+            if oss {
+                self.input = "private OSS catalog".into();
+                OssConfig::check_inputs()?;
+                facts["storage"] = json!("aliyun-oss");
+            }
+            if let Some(profile) = private_profile(fixture, oss) {
                 if matches!(
                     profile,
                     PrivateRestInputs::Compose
@@ -304,10 +302,16 @@ fn executable(path: &Path) -> bool {
 }
 
 // Distinct native launch paths may have the same public fixture label.
-fn private_profile(fixture: ScenarioFixture) -> Option<PrivateRestInputs> {
+fn private_profile(fixture: ScenarioFixture, oss: bool) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
-        PrivateRest | PrivateMvRest | PrivateAggregateRest => Some(PrivateRestInputs::Compose),
+        PrivateStockRest if oss => Some(PrivateRestInputs::Local),
+        PrivateMvRest | PrivateAggregateRest | PrivateWarehouseRest if oss => {
+            Some(PrivateRestInputs::LocalMv)
+        }
+        PrivateRest | PrivateStockRest | PrivateMvRest | PrivateAggregateRest => {
+            Some(PrivateRestInputs::Compose)
+        }
         PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
         PrivateWarehouseRest
         | PrivateLocalWarehouseRest
@@ -332,6 +336,23 @@ pub(super) fn verify_handoff(path: &Path, actual: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_scenarios_can_use_shared_oss_without_private_minio_images() {
+        let registry = crate::scenarios::all();
+        for scenario in super::super::list_scenarios(&registry, true) {
+            let fixture = scenario.declaration().fixture;
+            let profile = private_profile(fixture, fixture.uses_selected_object_store());
+            assert!(
+                matches!(
+                    profile,
+                    None | Some(PrivateRestInputs::Local | PrivateRestInputs::LocalMv)
+                ),
+                "{} requires {profile:?} on OSS",
+                scenario.name()
+            );
+        }
+    }
 
     #[test]
     fn only_selected_consumers_require_external_inputs() {
@@ -373,11 +394,17 @@ mod tests {
         let manifest = scenario("connector/iceberg-manifest-pruning").declaration();
         assert!(manifest.programs.contains(&"java") && manifest.programs.contains(&"mvn"));
         assert_eq!(
-            private_profile(scenario("catalog/real-rest-listing").declaration().fixture),
+            private_profile(
+                scenario("catalog/real-rest-listing").declaration().fixture,
+                false
+            ),
             Some(PrivateRestInputs::Compose)
         );
         assert_eq!(
-            private_profile(scenario("limit/distributed-stages").declaration().fixture),
+            private_profile(
+                scenario("limit/distributed-stages").declaration().fixture,
+                false
+            ),
             Some(PrivateRestInputs::Local)
         );
     }

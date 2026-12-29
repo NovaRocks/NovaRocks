@@ -30,32 +30,32 @@ INSERT INTO ${case_db}.oq12_stats_join_r
 ANALYZE ${case_db}.oq12_stats_join_l;
 ANALYZE ${case_db}.oq12_stats_join_r;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=HASH JOIN
 -- @explain_contains=LEFT OUTER
 -- @explain_contains=oq12_stats_join_l
 -- @explain_contains=oq12_stats_join_r
 -- @explain_not_contains=Estimates: {rows: 1 (
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.k, r.flag
 FROM ${case_db}.oq12_stats_join_l l
 LEFT OUTER JOIN ${case_db}.oq12_stats_join_r r ON l.k = r.k;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=HASH JOIN
 -- @explain_contains=LEFT SEMI
 -- @explain_contains=oq12_stats_join_l
 -- @explain_contains=oq12_stats_join_r
 -- @explain_not_contains=Estimates: {rows: 1 (
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.k
 FROM ${case_db}.oq12_stats_join_l l
 WHERE EXISTS (SELECT 1 FROM ${case_db}.oq12_stats_join_r r WHERE l.k = r.k);
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=HASH JOIN
 -- @explain_contains=LEFT ANTI
 -- @explain_contains=oq12_stats_join_l
 -- @explain_contains=oq12_stats_join_r
 -- @explain_not_contains=Estimates: {rows: 1 (
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.k
 FROM ${case_db}.oq12_stats_join_l l
 WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.oq12_stats_join_r r WHERE l.k = r.k);

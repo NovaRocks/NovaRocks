@@ -223,7 +223,7 @@ pub(crate) async fn baseline_predecessors_original(
         let snapshot_id = io
             .snapshot_from_revision(
                 connector_control,
-                &source.table,
+                source.occurrence_id.get(),
                 &source.semantic_revision,
                 connector_context,
             )

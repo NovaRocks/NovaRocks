@@ -29,7 +29,7 @@ INSERT INTO ${case_db}.g3_bj_small VALUES ROW(1, 1000);
 ANALYZE ${case_db}.g3_bj_left;
 ANALYZE ${case_db}.g3_bj_right;
 ANALYZE ${case_db}.g3_bj_small;
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, a.v, b.w, ROW_NUMBER() OVER (PARTITION BY a.k ORDER BY a.v NULLS FIRST) AS rn
 FROM ${case_db}.g3_bj_left  a

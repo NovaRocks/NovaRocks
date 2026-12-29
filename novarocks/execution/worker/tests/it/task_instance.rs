@@ -77,10 +77,14 @@ fn descriptor() -> TaskDescriptor {
 fn a_task_instance_is_projected_from_each_fact_owner() {
     let descriptor = descriptor();
     let node_execution_options = QueryOptions {
-        pipeline_dop: Some(8),
+        task_concurrency: Some(8),
         ..QueryOptions::default()
     };
-    let instance = project_task_instance(&descriptor, node_execution_options);
+    let instance = project_task_instance(
+        &descriptor,
+        node_execution_options,
+        std::num::NonZeroUsize::new(3).unwrap(),
+    );
 
     assert_eq!(
         instance.query_id,
@@ -103,7 +107,7 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
         "the descriptor's parallelism, not the node execution's"
     );
     assert_eq!(
-        instance.query_options.pipeline_dop(),
+        instance.query_options.task_concurrency(),
         Some(8),
         "the node execution's options are taken as installed"
     );

@@ -1167,7 +1167,7 @@ Materialized view creation, discovery, administration, and dependency lifecycle
 - `sql-case:materialized-view/materialized_view_states_contract`
 - `sql-case:materialized-view/mv_lifecycle_edges`
 - `sql-case:materialized-view/mv_public_view_lifecycle`
-- `sql-case:materialized-view/mv_view_non_current_read_rejected`
+- `sql-case:materialized-view/mv_view_source_choices`
 - `sql-case:mv-storage/mv_catalog_discovery_isolation`
 - `sql-case:mv-storage/mv_catalog_isolation`
 
@@ -1358,6 +1358,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `system-scenario:mv/external-refresh-and-cold-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-source-roundtrip` · [definition](../system-test-runner/src/scenarios/mv_recovery/refresh_source_roundtrip.rs)
 
 **System secondary**
 

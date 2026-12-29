@@ -962,7 +962,7 @@ mod tests {
         );
         effects.append(SessionEffects::property(
             registry
-                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(2))
+                .prepare_sql("task_concurrency", SessionPropertyValue::Integer(2))
                 .unwrap(),
         ));
         let headers = session_effect_headers(&effects).unwrap();
@@ -974,7 +974,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "novarocks_sql_mode=A%2CB%3DC+%2B%E4%B8%AD",
-                "novarocks_pipeline_dop=2"
+                "task_concurrency=2"
             ]
         );
         assert!(!headers.contains_key("x-trino-set-catalog"));

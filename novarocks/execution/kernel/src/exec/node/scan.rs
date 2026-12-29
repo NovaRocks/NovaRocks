@@ -24,7 +24,7 @@ use crate::exec::chunk::Chunk;
 use crate::runtime::profile::RuntimeProfile;
 use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 
-/// A scan's single output stream, owned by the one driver that polls it.
+/// One output stream, owned by the driver that polls it.
 ///
 /// `Poll::Pending` registers the context's waker and is never end of
 /// stream; neither is an empty chunk. `Ready(None)` means no more chunks.
@@ -32,12 +32,18 @@ use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 pub trait ScanChunkStream:
     Stream<Item = crate::runtime::task::ExecutionResult<Chunk>> + Send
 {
-    /// Ends delivery and asks every operation of the scan to stop, before
-    /// returning.
+    /// A pending poll can continue an admitted page only while its split is
+    /// still held. Queue and capacity waits require a fresh intake decision.
+    /// A dedicated stream owns its input until the end.
+    fn has_current_split(&self) -> bool {
+        true
+    }
+
+    /// Ends this driver's delivery and asks its operations to stop.
     ///
-    /// The returned future is the only evidence that the scan exited. It
-    /// completes once the current split closed and every read-ahead ended, with
-    /// the first error among them; an error is still an exit. A cancellation
+    /// The returned future observes this driver's exit. The last driver also
+    /// observes shared read-ahead. It reports the first error among them.
+    /// An error is still an exit. A cancellation
     /// that the stop itself caused is not an error. File reads detached to the
     /// background are dropped, not waited for.
     fn close(self: Pin<Box<Self>>)
@@ -47,12 +53,11 @@ pub trait ScanChunkStream:
 /// A scan output stream owned by its driver.
 pub type ScanOutputStream = Pin<Box<dyn ScanChunkStream>>;
 
-/// Hands a scan's single output stream to the driver that runs it.
+/// Hands out the streams of an installed scan.
 pub trait ScanStreamSource: Send + Sync {
-    /// Hands the stream over, polled with `turn` in every driver turn and
+    /// Hands the single driver's stream over, polled with `turn` in every driver turn and
     /// reporting into the scan operator's own `profile`. A split that fails to
-    /// close while the scan still runs is reported to `failures`. A scan has
-    /// one stream: a second claim is refused, never a second reader.
+    /// close while the scan still runs is reported to `failures`.
     fn claim(
         &self,
         turn: ConnectorTurn,
@@ -60,17 +65,48 @@ pub trait ScanStreamSource: Send + Sync {
         construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
         failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> crate::runtime::task::ExecutionResult<ScanOutputStream>;
+
+    /// Each fixed local index claims its stream once. Dedicated sources have
+    /// only the first index.
+    fn claim_for_driver(
+        &self,
+        slot: usize,
+        turn: ConnectorTurn,
+        profile: Option<RuntimeProfile>,
+        construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
+    ) -> crate::runtime::task::ExecutionResult<ScanOutputStream> {
+        if slot != 0 {
+            return Err(novarocks_functions::KernelFailure::Internal(
+                novarocks_functions::KernelDiagnostic::new("invalid single scan driver index"),
+            )
+            .into());
+        }
+        self.claim(turn, profile, construction, failures)
+    }
+
+    /// Retires an installed index that never got a stream, for example when
+    /// the task stopped during a filter wait.
+    fn close_unclaimed(
+        &self,
+        _slot: usize,
+    ) -> BoxFuture<'static, crate::runtime::task::ExecutionResult<()>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
-/// One bound scan: the stream its driver polls, and the hooks through which
-/// the pipeline tells the scan about its consumer.
+/// One bound scan, its drivers' streams and the downstream demand hooks.
 pub trait ScanOp: Send + Sync {
-    /// The scan's one output stream. The pipeline runs a single driver that
-    /// polls it and hands its chunks to the target degree of parallelism.
+    /// The number of installed source drivers, independent of consumer DOP.
+    fn scan_width(&self) -> usize {
+        1
+    }
+
+    /// Shared source of the installed drivers' private output streams.
     fn stream_source(&self) -> Arc<dyn ScanStreamSource>;
 
-    /// Starts terminal cleanup of the scan's reads without waiting for them:
-    /// the scan's stream observes their exit when it is closed.
+    /// Stops new work and starts terminal cleanup without waiting. Each
+    /// installed slot observes its part of the exit when it closes.
     fn terminate(&self) -> crate::runtime::task::ExecutionResult<()> {
         Ok(())
     }
@@ -82,6 +118,11 @@ pub trait ScanOp: Send + Sync {
     /// work. The callback must not wait: output can stay queued while the
     /// downstream pipeline is blocked.
     fn on_output_backpressure(&self, _paused: bool) {}
+
+    /// A driver resuming does not clear another driver's pressure.
+    fn on_driver_backpressure(&self, _slot: usize, paused: bool) {
+        self.on_output_backpressure(paused);
+    }
 
     /// Reports one nonempty chunk actually taken by the scan's consumer.
     /// Producing a chunk is not progress at this boundary.

@@ -22,9 +22,9 @@
 SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
 
 -- query 2
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=TOP-N
 -- @explain_contains=Estimates: {rows: 
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT *
 FROM (
     SELECT id, score
@@ -44,8 +44,8 @@ LIMIT 2;
 SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN,PushTopNThroughProject,MergeConsecutiveTopN';
 
 -- query 4
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=TOP-N
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT *
 FROM (
     SELECT id, score

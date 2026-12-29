@@ -42,7 +42,7 @@ ANALYZE ${case_db}.date_dim;
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- Expected: CBO swaps to lineorder LEFT + date_dim RIGHT (BROADCAST, INNER).
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT lo.lo_orderkey, d.d_year
 FROM ${case_db}.date_dim d
@@ -53,7 +53,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- Without commutativity: cannot swap, date_dim stays LEFT and lineorder
 -- remains on the original right side.
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT lo.lo_orderkey, d.d_year
 FROM ${case_db}.date_dim d

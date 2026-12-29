@@ -18,6 +18,67 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::launch::tests::prepare_task_config;
+
+#[test]
+fn task_settings_keep_deployment_defaults_local_to_each_role() {
+    use novarocks_query::sql::session::registry::{
+        SessionPropertyOrigin, SessionPropertyRegistry, SessionPropertyValue,
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let threads = std::thread::available_parallelism().unwrap().get();
+    let fe_cpu = "novarocks.runtime.pipeline-exec-thread-pool-thread-num=3\n";
+    for (fe, be, fe_width, be_width, worker_threads) in [
+        ("task.concurrency=1\n", "", Some(1), None, threads),
+        (
+            "",
+            "task.concurrency=2\ntask.max-worker-threads=1\n",
+            None,
+            Some(2),
+            1,
+        ),
+    ] {
+        let coordinator = prepare_task_config(
+            fixture.path(),
+            ClusterRole::Coordinator,
+            &format!("{fe}task.max-worker-threads=1\ntask.max-drivers-per-task=1\n"),
+            fe_cpu,
+        )
+        .unwrap();
+        assert_eq!(coordinator.config.runtime.actual_exec_threads(), 3);
+        let baseline = coordinator.config.prepared_session_defaults.unwrap();
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        let session = registry.new_session_sql_state();
+        let settings = session.execution_settings();
+        assert_eq!(settings.task_concurrency(), None);
+        assert_eq!(settings.max_drivers_per_task(), None);
+        assert_eq!(settings.coordinator_task_concurrency(), fe_width);
+        for (name, value) in [
+            ("task_concurrency", fe_width),
+            ("max_drivers_per_task", None),
+        ] {
+            let property = registry
+                .lookup_system(name, SessionPropertyOrigin::Header)
+                .unwrap();
+            assert_eq!(
+                property.default_value(),
+                value.map(SessionPropertyValue::Integer).as_ref()
+            );
+        }
+        let worker = prepare_task_config(fixture.path(), ClusterRole::Worker, be, "").unwrap();
+        let runtime = worker.config.runtime;
+        assert_eq!(runtime.task_concurrency, be_width);
+        assert_eq!(runtime.driver_threads, worker_threads);
+        assert_eq!(runtime.max_drivers_per_task, i32::MAX);
+        let limit = worker
+            .report
+            .properties
+            .iter()
+            .find(|row| row.property == "task.max-drivers-per-task")
+            .unwrap();
+        assert_eq!(limit.runtime, RuntimeState::Effective(i32::MAX.to_string()));
+    }
+}
 
 fn invalid(content: Option<ContentOrigin>) -> Diagnostic {
     Diagnostic {

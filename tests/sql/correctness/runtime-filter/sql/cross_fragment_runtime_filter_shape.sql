@@ -55,7 +55,7 @@ SELECT count(*) AS cnt
 FROM ${case_db}.pir8_rf_probe p
 JOIN ${case_db}.pir8_rf_build b ON p.k = b.k;
 
--- @skip_trino=EXPLAIN prints the NovaRocks plan.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM ${case_db}.pir8_rf_probe p

@@ -184,6 +184,7 @@ pub enum HeartbeatOutcome {
 #[derive(Clone, Debug)]
 pub struct LiveWorkerTarget {
     worker_index: usize,
+    num_cores: u32,
     descriptor: WorkerProcessDescriptor,
     catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
     observation: Arc<dyn WorkerProcessObservationBinding>,
@@ -192,15 +193,21 @@ pub struct LiveWorkerTarget {
 impl LiveWorkerTarget {
     pub fn new(
         worker_index: usize,
+        num_cores: u32,
         descriptor: WorkerProcessDescriptor,
         observation: Arc<dyn WorkerProcessObservationBinding>,
     ) -> Self {
         Self {
             worker_index,
+            num_cores,
             descriptor,
             catalog_manifest: None,
             observation,
         }
+    }
+
+    pub const fn num_cores(&self) -> u32 {
+        self.num_cores
     }
 
     /// The exact registration selected with this descriptor and manifest.
@@ -217,7 +224,7 @@ impl LiveWorkerTarget {
                 Ok(WorkerProcessObservation::Current)
             }
         }
-        Self::new(worker_index, descriptor, Arc::new(Current))
+        Self::new(worker_index, 1, descriptor, Arc::new(Current))
     }
 
     /// Publish only an entire manifest verified for the descriptor's exact

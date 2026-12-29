@@ -318,7 +318,9 @@ pub struct SessionExecutionSettings {
     query_mem_limit_bytes: Option<i64>,
     cluster_memory: ClusterMemoryLimits,
 
-    pipeline_dop: Option<i32>,
+    task_concurrency: Option<i32>,
+    max_drivers_per_task: Option<i32>,
+    coordinator_task_concurrency: Option<i32>,
     enable_scan_datacache: bool,
     enable_populate_datacache: bool,
     runtime_filter_scan_wait_time_ms: Option<i64>,
@@ -334,7 +336,9 @@ impl Default for SessionExecutionSettings {
             worker_wait: WorkerWaitPolicy::default(),
             query_mem_limit_bytes: None,
             cluster_memory: ClusterMemoryLimits::default(),
-            pipeline_dop: None,
+            task_concurrency: None,
+            max_drivers_per_task: None,
+            coordinator_task_concurrency: None,
             enable_scan_datacache: true,
             enable_populate_datacache: true,
             runtime_filter_scan_wait_time_ms: None,
@@ -383,12 +387,17 @@ impl SessionExecutionSettings {
         &self.worker_wait
     }
 
-    pub const fn pipeline_dop(&self) -> Option<i32> {
-        self.pipeline_dop
+    /// Only the explicit request applies to ordinary tasks across workers.
+    pub const fn task_concurrency(&self) -> Option<i32> {
+        self.task_concurrency
     }
 
-    pub fn set_pipeline_dop(&mut self, value: i32) {
-        self.pipeline_dop = (value > 0).then_some(value);
+    pub const fn max_drivers_per_task(&self) -> Option<i32> {
+        self.max_drivers_per_task
+    }
+
+    pub const fn coordinator_task_concurrency(&self) -> Option<i32> {
+        self.coordinator_task_concurrency
     }
 
     pub const fn enable_scan_datacache(&self) -> bool {
@@ -485,13 +494,15 @@ mod tests {
     fn preserves_session_values_before_wire_projection() {
         let mut settings = SessionExecutionSettings::default();
         settings.set_query_max_run_time(Duration::from_secs(17));
-        settings.set_pipeline_dop(4);
+        settings.task_concurrency = Some(4);
+        settings.max_drivers_per_task = Some(3);
         settings
             .set_runtime_filter_scan_wait_time_ms(0)
             .expect("zero is valid");
 
         assert_eq!(settings.query_max_run_time(), Some(Duration::from_secs(17)));
-        assert_eq!(settings.pipeline_dop(), Some(4));
+        assert_eq!(settings.task_concurrency(), Some(4));
+        assert_eq!(settings.max_drivers_per_task(), Some(3));
         assert_eq!(settings.runtime_filter_scan_wait_time_ms(), Some(0));
     }
 

@@ -30,7 +30,6 @@ use crate::domain::refresh::strategy::{
 };
 use crate::domain::refresh::target_binding::MvTargetBinding;
 use crate::domain::rewrite::context::IcebergMvRewriteContext;
-use crate::persistence::codec::BindingDependency;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
     ConnectorChangeWindowPartitionImpact, ConnectorRequestContext,
@@ -181,9 +180,14 @@ async fn prepare_refresh_inner(
                 plan.contract.decision,
                 ExecutableRefreshDecision::NoChange | ExecutableRefreshDecision::MetadataOnly
             ) {
-            io.captured_sources().require(&base.table)?.object.clone()
+            io.captured_sources()
+                .occurrence(base.occurrence_id.get())?
+                .object
+                .clone()
         } else {
-            let observed = io.schema(source, &base.table, connector_context).await?;
+            let observed = io
+                .schema(source, base.occurrence_id.get(), connector_context)
+                .await?;
             observed.table_object_id().clone()
         };
         base_table_object_ids.insert(base.occurrence_id, object);
@@ -414,7 +418,7 @@ async fn prepare_refresh_inner(
         && let PreparedMvRefreshWork::DataProducing { admitted, .. }
         | PreparedMvRefreshWork::MetadataOnly { admitted, .. } = &mut work
     {
-        admitted.bind_refresh_record_inputs(refresh.refresh_start_ms, refresh.view_sources)?;
+        admitted.bind_refresh_record_inputs(refresh.refresh_start_ms)?;
     }
     Ok(MvRefreshPrepared {
         prepared: PreparedMvRefresh {
@@ -577,12 +581,6 @@ pub(crate) async fn capture_visible_refresh_analysis(
         purpose,
     )
     .await?;
-    if let Some(saved) = saved_binding {
-        crate::domain::persistence::source_bindings::validate_saved_nested_sources(
-            saved,
-            &captured_catalog.bindings,
-        )?;
-    }
     let mut analysis = crate::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
         captured_catalog
@@ -607,24 +605,19 @@ pub(crate) async fn capture_visible_refresh_analysis(
         io.captured_sources()
             .inherit_policies(&mut captured_catalog.catalog)?;
     }
-    let inherited = captured_catalog
-        .bindings
-        .mv
-        .mv_nested_view_reads()
-        .values()
-        .any(|upstream| upstream.policy_applied);
-    let applied = captured_catalog.catalog.policy_applied() || inherited;
+    let applied = captured_catalog.catalog.policy_applied();
     let previous = saved_binding
         .and_then(|binding| binding.view.as_ref())
         .is_some_and(|view| view.policy_applied);
     let mut policies = None;
-    if public.is_some() {
-        io.captured_sources().retain_definition(
-            captured_catalog.catalog.clone(),
-            captured_catalog.bindings.clone(),
-        );
-    }
-    if applied || previous {
+    let mut execution = captured_catalog.catalog.clone();
+    let mut eligible = 0;
+    let nested = analysis
+        .refresh_input
+        .view_dependencies()
+        .iter()
+        .any(|view| view.materialized);
+    if applied || previous || nested {
         let policy = super::definition_access::policy_analysis(
             ports,
             &captured_catalog.catalog,
@@ -633,15 +626,36 @@ pub(crate) async fn capture_visible_refresh_analysis(
             caller,
             connector_context,
         )?;
-        if let Some(public) = public {
+        let authorization = super::definition_access::definition_data_checks(
+            io,
+            ports,
+            &captured_catalog,
+            &analysis
+                .refresh_input
+                .create_persistence_facts()
+                .map_err(novarocks_sql::compiler::SqlCompileError::from)?,
+            &policy,
+            connector_context,
+        )
+        .await?;
+        analysis.access = authorization.checks;
+        eligible = authorization.storage.len();
+        for read in &authorization.storage {
+            execution.use_mv_storage(read.public_identity(), &read.public_table);
+        }
+        if let Some(public) = public
+            && (applied || previous)
+        {
             let (sources, freshness) = crate::domain::persistence::source_bindings::policy_sources(
                 public.identity.catalog_name.as_str(),
                 &policy,
+                &authorization.policy_storage,
                 &captured_catalog.bindings,
             )?;
             policies = Some(super::captured_sources::RefreshPolicies {
-                catalog: captured_catalog.catalog,
-                bindings: (!policy.bindings.is_empty()).then(|| captured_catalog.bindings.clone()),
+                catalog: execution.clone(),
+                bindings: (!policy.bindings.is_empty() || !authorization.policy_storage.is_empty())
+                    .then(|| captured_catalog.bindings.clone()),
                 sources,
                 freshness,
                 simple_scan: policy.simple_scan,
@@ -649,9 +663,13 @@ pub(crate) async fn capture_visible_refresh_analysis(
                 applied,
             });
         }
-        analysis.access = policy.access;
     }
     if public.is_some() {
+        io.captured_sources().retain_definition(
+            execution,
+            captured_catalog.bindings.clone(),
+            eligible,
+        );
         io.captured_sources().replace_policies(policies);
     }
     // Stored SQL positions do not refer to the submitted refresh statement.
@@ -1255,12 +1273,12 @@ async fn prepare_coordinator_first_refresh_write(
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
     // Saved SQL names the public view. The original capture carries the physical scan.
-    let sql_pin = if effective_binding.dependencies.iter().any(|dependency| {
-        matches!(
-            dependency,
-            BindingDependency::View { .. } | BindingDependency::NestedMvView { .. }
-        )
-    }) {
+    let sql_pin = if !effective_binding.dependencies.is_empty()
+        || effective_binding
+            .occurrences
+            .iter()
+            .any(|o| o.selection != crate::persistence::codec::ReadSelection::Current)
+    {
         sql_pin.with_captured_sources()
     } else {
         sql_pin
@@ -1425,7 +1443,7 @@ async fn pin_contract_bases(
             &named,
         )?;
         let (observed, exact_revision) = io
-            .current_revision(source, &base.table, connector_context)
+            .current_revision(source, base.occurrence_id.get(), connector_context)
             .await?;
         let object_id = observed.object_id().clone();
         let (persisted_object, _) = persist_exact_connector_revision(&exact_revision)
@@ -1679,10 +1697,7 @@ async fn prepare_aggregate_result_admission(
     admitted.bind_aggregate_snapshot(AggregatePublicationSnapshot {
         snapshot_id: state_snapshot,
     })?;
-    admitted.bind_refresh_record_inputs(
-        private.candidate.refresh_start_ms,
-        private.candidate.observed.view_sources.clone(),
-    )?;
+    admitted.bind_refresh_record_inputs(private.candidate.refresh_start_ms)?;
     Ok((intent, admitted))
 }
 
@@ -1859,7 +1874,7 @@ fn project_occurrence_window_facts(
     let (facts, _) = project_prepared_change_window_for_table_original(
         io,
         source.storage_observation(),
-        &base.table,
+        base.occurrence_id.get(),
         rewrite.previous_revision(base)?,
         from_snapshot_id,
         to_snapshot_id,
@@ -2210,7 +2225,7 @@ async fn estimate_content_admission(
             .ok_or("MV content statistics lost its exact source occurrence")?;
         SourceWidths::collect(
             &mut groups,
-            captured.require(&base.table)?,
+            captured.occurrence(base.occurrence_id.get())?,
             occurrence_id,
             metrics,
         );
@@ -2353,7 +2368,7 @@ async fn prepare_coordinator_incremental_write(
             &named,
         )?;
         let (observed, exact_revision) = io
-            .current_revision(source, &base.table, &connector_context)
+            .current_revision(source, base.occurrence_id.get(), &connector_context)
             .await?;
         let (persisted_object, _) = persist_exact_connector_revision(&exact_revision)
             .map_err(|error| format!("persist incremental-refresh source identity: {error}"))?;
@@ -2738,7 +2753,9 @@ async fn prepare_coordinator_incremental_write(
         let previous_snapshot_id = rewrite.previous_snapshot_id(base)?;
         let current_snapshot_id = rewrite.pinned_snapshot_id(base)?;
         let current_table_object_id = rewrite.pinned_table_object_id(base)?;
-        let observed = io.schema(source, &base.table, &connector_context).await?;
+        let observed = io
+            .schema(source, base.occurrence_id.get(), &connector_context)
+            .await?;
         if observed.table_object_id() != &current_table_object_id {
             return Err(format!(
                 "MV incremental refresh base table identity changed after planning for {}",

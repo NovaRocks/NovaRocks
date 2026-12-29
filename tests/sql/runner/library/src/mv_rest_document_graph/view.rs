@@ -17,6 +17,20 @@ pub(super) struct View<'a> {
     pub storage_table: &'a str,
 }
 
+impl View<'_> {
+    pub(super) fn verify_publication(&self, state: &super::RefreshState) -> Result<()> {
+        ensure!(
+            self.uuid == uuid(&state.view_uuid)?,
+            "refresh-state targets another V"
+        );
+        ensure!(
+            self.versions.contains(&i64::from(state.view_version_id)),
+            "P refresh-state names an unobserved V version"
+        );
+        Ok(())
+    }
+}
+
 pub(super) fn read(response: &Value) -> Result<View<'_>> {
     let metadata = &response["metadata"];
     let version = metadata["current-version-id"]

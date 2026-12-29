@@ -42,6 +42,7 @@ pub struct RpcTaskInstanceInput {
 pub fn project_task_instance(
     descriptor: &TaskDescriptor,
     query_options: QueryOptions,
+    pipeline_dop: NonZeroUsize,
 ) -> RpcTaskInstanceInput {
     let identity = descriptor.identity();
     RpcTaskInstanceInput {
@@ -49,7 +50,7 @@ pub fn project_task_instance(
         worker_process_id: identity.worker_process_id(),
         task_key: TaskKey::new(descriptor.task_key()),
         query_options,
-        pipeline_dop: descriptor.pipeline_dop(),
+        pipeline_dop,
         exchange_inputs: ExchangeInputAssignments::new(Arc::clone(
             descriptor.topology().inbound_index(),
         )),

@@ -18,12 +18,12 @@
 -- @order_sensitive=true
 -- Test Objective:
 -- 1. Validate CUBE semantics under multi-cast data stream sinks with pipeline parallelism.
--- 2. Prevent regressions where early EOS truncates exchange data when pipeline_dop > 1.
+-- 2. Prevent regressions where early EOS truncates exchange data when task_concurrency > 1.
 -- Test Flow:
--- 1. Force pipeline parallel execution with pipeline_dop = 5.
+-- 1. Force pipeline parallel execution with task_concurrency = 4.
 -- 2. Run a minimal CUBE query that triggers MULTI_CAST_DATA_STREAM_SINK and REPEAT paths.
 -- 3. Assert deterministic full result set with detail, subtotal, and grand-total rows.
-SET SESSION novarocks_pipeline_dop = 5;
+SET SESSION task_concurrency = 4;
 
 WITH t AS (
     SELECT 1 AS a, 'x' AS b
@@ -37,4 +37,6 @@ FROM t
 GROUP BY CUBE(a, b)
 ORDER BY a NULLS FIRST, b NULLS FIRST;
 
-SET SESSION novarocks_pipeline_dop = 0;
+-- query 3
+-- @expect_update_count=NULL
+RESET SESSION task_concurrency;

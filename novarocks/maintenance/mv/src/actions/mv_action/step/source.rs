@@ -1680,7 +1680,8 @@ mod receipt_migration_tests {
                             [55; 16],
                         ),
                     target: intent.target_object_id().clone(),
-                    delete_stage: None,
+                    operation:
+                        novarocks_connector_api::connector::ConnectorSnapshotOperation::Append,
                     records: Vec::new(),
                     repartition_effect: None,
                     refresh_state_digest: None,
