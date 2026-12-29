@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 pub(super) struct Roundtrip {
-    fixture: Mutex<Option<ManagedMvRestFixture>>,
+    fixture: Mutex<Option<(ManagedMvRestFixture, PublicationCatalogFixture)>>,
 }
 
 impl Scenario for Roundtrip {
@@ -37,10 +37,14 @@ impl Scenario for Roundtrip {
     }
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let rest = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
+        let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
+        proxy
+            .control()?
+            .begin_request_recording(&root.join("roundtrip-requests.jsonl"))?;
         let mut launch = rest.launch_catalog(
             &root.join("catalogs"),
             &["lake_a", "lake_b"],
-            rest.rest_uri(),
+            proxy.uri(),
             None,
             std::collections::BTreeMap::from([(
                 "iceberg.incremental-refresh-enabled".into(),
@@ -51,7 +55,7 @@ impl Scenario for Roundtrip {
         *self
             .fixture
             .lock()
-            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? = Some(rest);
+            .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))? = Some((rest, proxy));
         Ok(launch)
     }
     fn test_session_plan(
@@ -74,7 +78,7 @@ impl Scenario for Roundtrip {
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-        let rest = guard.as_ref().context("missing lake")?;
+        let (rest, proxy) = guard.as_ref().context("missing lake")?;
         let mut conn = connect(cx)?;
         for name in ["lake_a", "lake_b"] {
             require_preconfigured_catalog(&mut conn, name, cx.deadline())?;
@@ -88,6 +92,7 @@ impl Scenario for Roundtrip {
         select_catalog_and_database(cx, &mut conn, "lake_a")?;
         let mut lake = Lake {
             uri: rest.rest_uri(),
+            proxy: proxy.control()?,
             reader: StorageRowOracle::new(rest),
             files: physical_table::TableReader::new(rest),
             samples: Vec::new(),
@@ -134,19 +139,25 @@ impl Scenario for Roundtrip {
         Ok(())
     }
     fn teardown(&self) -> Result<()> {
-        if let Some(mut lake) = self
+        if let Some((mut lake, mut proxy)) = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?
             .take()
         {
-            lake.shutdown()?;
+            control_plan::with_cleanup(proxy.shutdown(), lake.shutdown())?;
         }
         Ok(())
     }
 }
 
+enum Refresh<'a> {
+    Session(&'a mut SqlSession),
+    MoveBranchBeforePublication(i64),
+}
+
 struct Lake<'a> {
+    proxy: FixtureControl,
     uri: &'a str,
     client: Client,
     reader: StorageRowOracle,
@@ -195,7 +206,7 @@ impl Lake<'_> {
     fn publish(
         &mut self,
         cx: &mut ScenarioContext,
-        conn: &mut SqlSession,
+        driver: Refresh<'_>,
         name: &str,
         sources: Vec<SourceState>,
         inputs: Vec<Option<i64>>,
@@ -205,7 +216,42 @@ impl Lake<'_> {
         let storage = CapturedStorage::capture(cx, self.uri, name)?;
         let before = storage.load(cx, self.uri)?;
         let start = now()?;
-        refresh(cx, conn, name)?;
+        match driver {
+            Refresh::Session(conn) => refresh(cx, conn, name)?,
+            Refresh::MoveBranchBeforePublication(to) => {
+                let hold = self.proxy.retain_mv_commit(
+                    "ns",
+                    &storage.name,
+                    RetainedMvCommit::Publication,
+                )?;
+                let actor = spawn_refresh(
+                    cx.sql_user().to_owned(),
+                    cx.trino_port(),
+                    "lake_a",
+                    name,
+                    cx.deadline(),
+                );
+                let movement = (|| -> Result<()> {
+                    wait_for_retained_mv_commit(
+                        cx,
+                        &actor,
+                        &hold,
+                        "hold publication after reading the original dev rows",
+                    )?;
+                    ensure!(before == storage.load(cx, self.uri)?);
+                    self.move_ref(cx, "dev", "branch", to, "advance-dev")?;
+                    let receipt = hold.finish()?;
+                    fs::write(
+                        cx.scenario_root().join("advance-dev-publication.json"),
+                        serde_json::to_vec_pretty(receipt.trace())?,
+                    )?;
+                    Ok(())
+                })();
+                let joined = actor.recv_timeout(cx.remaining("join refresh after advancing dev")?);
+                movement?;
+                joined??;
+            }
+        }
         let end = now()?;
         let doc = storage.load(cx, self.uri)?;
         let head = window_snapshot(&doc)?;
@@ -316,7 +362,11 @@ impl Lake<'_> {
                         && table.rows(main, &["k1", "v2"])?.len() == 3
                 );
             } else if step == 2 {
-                self.move_ref(cx, "dev", "branch", main, "advance-dev")?;
+                let sql = "SELECT freshness FROM system.metadata.materialized_views WHERE catalog_name='lake_a' AND schema_name='ns' AND name='choices'";
+                ensure!(
+                    mv_text_lines(&conn.execute(sql)?)? == [("STALE".to_owned(),)],
+                    "the next statement missed the branch movement"
+                );
                 branch = main;
             } else if step == 3 {
                 self.move_ref(cx, "saved", "tag", main, "move-saved")?;
@@ -340,7 +390,11 @@ impl Lake<'_> {
                 .collect::<Vec<_>>();
             self.publish(
                 cx,
-                conn,
+                if step == 1 {
+                    Refresh::MoveBranchBeforePublication(main)
+                } else {
+                    Refresh::Session(conn)
+                },
                 "choices",
                 sources,
                 inputs.map(Some).to_vec(),
@@ -444,7 +498,7 @@ impl Lake<'_> {
         conn.execute("CREATE MATERIALIZED VIEW mixed_counts GRACE PERIOD INTERVAL '0' SECOND AS SELECT 1 AS k1,count(*) AS v2 FROM mixed UNION ALL SELECT 2 AS k1,count(*) AS v2 FROM mixed FOR VERSION AS OF 'dev'")?;
         self.publish(
             cx,
-            conn,
+            Refresh::Session(conn),
             "mixed_counts",
             vec![
                 table_state(&doc, "lake_a", "mixed", None, Some("main"))?,
@@ -474,7 +528,7 @@ impl Lake<'_> {
         ensure!(main != dev && doc["refs"]["dev"]["snapshot-id"] == dev);
         self.publish(
             cx,
-            conn,
+            Refresh::Session(conn),
             "mixed_counts",
             vec![
                 table_state(&doc, "lake_a", "mixed", Some(main), Some("main"))?,
@@ -520,7 +574,7 @@ impl Lake<'_> {
             ];
             self.publish(
                 cx,
-                conn,
+                Refresh::Session(conn),
                 child,
                 sources,
                 vec![Some(main)],
