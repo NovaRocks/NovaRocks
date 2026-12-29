@@ -185,6 +185,8 @@ enum IcebergStorageAccess {
 
 #[derive(Clone)]
 enum DeploymentS3Material {
+    Aws(Arc<dyn novarocks_fs::AwsSigningProvider>),
+    Anonymous,
     Static(ObjectStoreSecretMaterial),
     Ecs(AliyunEcsRamRoleConfig),
 }
@@ -566,9 +568,17 @@ impl IcebergReadBinding {
         let (kind, material) = match storage.authority() {
             IcebergS3DeploymentAuthority::DefaultChain
             | IcebergS3DeploymentAuthority::WebIdentity
-            | IcebergS3DeploymentAuthority::Anonymous
-            | IcebergS3DeploymentAuthority::AssumeRole { .. } => {
-                return Err(invalid("AWS storage identity is not installed"));
+            | IcebergS3DeploymentAuthority::AssumeRole { .. } => (
+                "aws",
+                DeploymentS3Material::Aws(
+                    storage
+                        .aws
+                        .clone()
+                        .ok_or_else(|| invalid("AWS storage identity is not installed"))?,
+                ),
+            ),
+            IcebergS3DeploymentAuthority::Anonymous => {
+                ("anonymous", DeploymentS3Material::Anonymous)
             }
             IcebergS3DeploymentAuthority::Unbound => return Ok(()),
             IcebergS3DeploymentAuthority::Static(material) => {
@@ -1118,6 +1128,17 @@ impl IcebergReadBinding {
         }) = &self.storage_access
         {
             let access = match material {
+                DeploymentS3Material::Aws(provider) => ObjectStoreAccessContext::for_aws(
+                    endpoint_config.clone(),
+                    owner.clone(),
+                    provider.clone(),
+                    self.resources.object_store_provider_pool(),
+                ),
+                DeploymentS3Material::Anonymous => ObjectStoreAccessContext::for_anonymous_s3(
+                    endpoint_config.clone(),
+                    owner.clone(),
+                    self.resources.object_store_provider_pool(),
+                ),
                 DeploymentS3Material::Static(material) => {
                     ObjectStoreAccessContext::for_deployment_static(
                         endpoint_config.clone(),
@@ -1692,10 +1713,12 @@ fn uncredentialed_access_domain(
 fn deployment_s3_endpoint(
     storage: &IcebergS3Deployment,
 ) -> Result<ObjectStoreEndpointConfig, ConnectorError> {
+    let region = storage
+        .region()
+        .ok_or_else(|| invalid("Iceberg S3 region is unresolved"))?;
     let endpoint = match storage.endpoint() {
         Some(endpoint) => endpoint.to_owned(),
         None => {
-            let region = storage.region().unwrap_or("us-east-1");
             if !region
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
@@ -1714,7 +1737,7 @@ fn deployment_s3_endpoint(
         endpoint,
         enable_path_style_access: Some(storage.path_style_access()),
         protocol: storage.protocol(),
-        region: storage.region().map(str::to_owned),
+        region: Some(region.to_owned()),
         retry_max_times: None,
         retry_min_delay_ms: None,
         retry_max_delay_ms: None,

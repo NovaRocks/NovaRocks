@@ -59,6 +59,7 @@ pub struct IcebergS3Deployment {
     protocol: ObjectStoreProtocol,
     path_style_access: bool,
     authority: IcebergS3DeploymentAuthority,
+    pub(crate) aws: Option<std::sync::Arc<dyn novarocks_fs::AwsSigningProvider>>,
 }
 
 #[derive(Clone)]
@@ -82,6 +83,59 @@ pub enum IcebergS3DeploymentAuthority {
 }
 
 impl IcebergS3Deployment {
+    /// Called on the role runtime before publishing the catalog. Previews
+    /// only parse the declaration and never inspect AWS environment or IMDS.
+    pub async fn install_storage(&mut self) -> Result<(), novarocks_aws::IdentityError> {
+        use IcebergS3DeploymentAuthority as Auth;
+        use novarocks_aws::{AssumeRole, AwsIdentity, Credentials, Region};
+
+        if self.protocol != ObjectStoreProtocol::S3 {
+            return Ok(());
+        }
+        let region = novarocks_aws::resolve_region(self.region()).await?;
+        self.region = Some(region.as_ref().to_owned());
+        let identity = match &self.authority {
+            Auth::DefaultChain => AwsIdentity::default_chain(region),
+            Auth::WebIdentity => AwsIdentity::web_identity(region),
+            Auth::AssumeRole {
+                arn,
+                session_name,
+                external_id,
+                sts_endpoint,
+                sts_region,
+                base,
+            } => {
+                let sts_region = sts_region.clone().map(Region::new).unwrap_or(region);
+                let source = match base {
+                    Some(keys) => AwsIdentity::fixed(Credentials::new(
+                        keys.access_key_id.expose_secret(),
+                        keys.access_key_secret.expose_secret(),
+                        keys.session_token
+                            .as_ref()
+                            .map(|token| token.expose_secret().to_owned()),
+                        None,
+                        "S3StaticBase",
+                    )),
+                    None => AwsIdentity::default_chain(sts_region.clone()),
+                };
+                source
+                    .assume_role(AssumeRole {
+                        arn,
+                        session_name,
+                        external_id: external_id.as_deref(),
+                        endpoint: sts_endpoint.as_deref(),
+                        region: sts_region,
+                    })
+                    .await
+            }
+            Auth::Anonymous | Auth::Vended | Auth::Static(_) | Auth::Ecs(_) | Auth::Unbound => {
+                return Ok(());
+            }
+        };
+        self.aws = Some(std::sync::Arc::new(S3Provider(identity)));
+        Ok(())
+    }
+
     pub const fn role(&self) -> ClusterRole {
         self.role
     }
@@ -352,6 +406,7 @@ pub fn prepare_s3_deployment(
         protocol,
         path_style_access: input.path_style_access.unwrap_or(false),
         authority,
+        aws: None,
     }))
 }
 
@@ -363,4 +418,25 @@ fn secret(input: Option<&str>, key: &'static str) -> Result<SecretValue, Iceberg
             key,
             "requires a nonempty value when configuring static S3 credentials",
         ))
+}
+
+struct S3Provider(novarocks_aws::AwsIdentity);
+impl novarocks_fs::AwsSigningProvider for S3Provider {
+    fn credentials(
+        &self,
+    ) -> futures::future::BoxFuture<'_, novarocks_fs::FileResult<ObjectStoreSecretMaterial>> {
+        Box::pin(async move {
+            let value = self.0.credentials().await.map_err(|error| {
+                novarocks_fs::FileError::new(
+                    novarocks_fs::FileErrorKind::Permission,
+                    error.to_string(),
+                )
+            })?;
+            Ok(ObjectStoreSecretMaterial {
+                access_key_id: SecretValue::new(value.access_key_id()),
+                access_key_secret: SecretValue::new(value.secret_access_key()),
+                session_token: value.session_token().map(SecretValue::new),
+            })
+        })
+    }
 }
