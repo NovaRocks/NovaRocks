@@ -15,11 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Connector-private REST staged-table preparation.
-//!
-//! One control generation retains the exact concrete REST client used for
-//! ordinary metadata. Staging therefore neither rebuilds a client nor
-//! downcasts the generic catalog surface.
+//! Connector-private staged-table preparation. REST stages with the server.
+//! Native Glue keeps the definition local until the first snapshot is ready.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -57,6 +54,7 @@ use crate::iceberg::{
 };
 
 mod existing_layout;
+mod native;
 #[path = "staged_create/publication.rs"]
 mod publication;
 pub(crate) use existing_layout::{
@@ -72,10 +70,18 @@ use crate::metadata_context::IcebergMetadataContext;
 const EVIDENCE_VERSION: u16 = 2;
 const CTAS_OPERATION_MARKER: &str = "novarocks.ctas.operation-id";
 const CTAS_STAGING_NAMESPACE: &str = "_novarocks/ctas-staging/v1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StageSource {
+    Rest,
+    Native,
+}
+
 #[derive(Clone)]
-pub(crate) struct RestStagedTableCreate {
-    pub(crate) table: crate::iceberg::table::Table,
-    pub(crate) initialization_updates: Vec<TableUpdate>,
+struct StagedTableCreate {
+    source: StageSource,
+    table: crate::iceberg::table::Table,
+    initialization_updates: Vec<TableUpdate>,
     /// Changes layered over the exact REST initialization by canonical staging.
     publication_updates: Vec<TableUpdate>,
     location_refusal: Option<ConnectorError>,
@@ -440,7 +446,7 @@ fn prepare_rest_staged_table(
     namespace_name: &str,
     table_name: &str,
     table: PreparedStagedTable,
-) -> Result<RestStagedTableCreate, RestStagedPrepareFailure> {
+) -> Result<StagedTableCreate, RestStagedPrepareFailure> {
     // The generation-level twin of the operation-shaped CTAS admission. Both
     // gates decide the same thing from the same generation, and both must
     // decide it before anything is attempted.
@@ -749,7 +755,8 @@ fn prepare_rest_staged_table(
     }
     novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    Ok(RestStagedTableCreate {
+    Ok(StagedTableCreate {
+        source: StageSource::Rest,
         table,
         initialization_updates,
         publication_updates,
@@ -809,7 +816,7 @@ struct PreparedOperation {
     >,
     publication_id: novarocks_connector_types::LakePublicationId,
     handle_digest: [u8; 32],
-    staged: RestStagedTableCreate,
+    staged: StagedTableCreate,
     planning: Option<ConnectorStagedWritePlanningBinding>,
     write: Option<StagedWrite>,
     document_properties: Option<HashMap<String, String>>,
@@ -1111,6 +1118,36 @@ impl IcebergStagedCreateAdapter {
         );
     }
 
+    fn record_prepared(
+        &self,
+        request: &ConnectorStagedCreatePrepareRequest,
+        stage_publication: StagePublication,
+        staged: StagedTableCreate,
+        handle: ConnectorStagedTableHandle,
+    ) -> ConnectorStagedCreatePrepareOutcome {
+        let receipt = stage_publication.receipt.clone();
+        self.record_terminal(
+            request.operation_id,
+            OperationState::Prepared(PreparedOperation {
+                stage_publication,
+                final_publication: None,
+                publication_id: request.publication_id,
+                handle_digest: handle.digest(),
+                staged,
+                planning: None,
+                write: None,
+                document_properties: None,
+                publication: None,
+                publication_closed: false,
+            }),
+        );
+        ConnectorStagedCreatePrepareOutcome::Prepared {
+            handle,
+            receipt,
+            finalization: ExternalMutationFinalization::Complete,
+        }
+    }
+
     fn prepare_applied_unusable(
         &self,
         stage: &StagePublication,
@@ -1180,7 +1217,7 @@ async fn prepare_rest_staged_table_async(
     namespace_name: &str,
     table_name: &str,
     table: PreparedStagedTable,
-) -> Result<RestStagedTableCreate, RestStagedPrepareFailure> {
+) -> Result<StagedTableCreate, RestStagedPrepareFailure> {
     // The generation-level twin of the operation-shaped CTAS admission. Both
     // gates decide the same thing from the same generation, and both must
     // decide it before anything is attempted.
@@ -1482,7 +1519,8 @@ async fn prepare_rest_staged_table_async(
     }
     novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    Ok(RestStagedTableCreate {
+    Ok(StagedTableCreate {
+        source: StageSource::Rest,
         table,
         initialization_updates,
         publication_updates,
@@ -1536,6 +1574,16 @@ impl IcebergStagedCreateAdapter {
                 ),
             });
         }
+        let native = self.runtime.control_state().configuration().kind
+            == crate::catalog_config::IcebergCatalogKind::Glue;
+        if native && document_admission.is_some() {
+            return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
+                failure: ConnectorMutationFailure::new(
+                    ConnectorMutationFailureKind::Unsupported,
+                    "Glue does not support document-managed staged creation",
+                ),
+            });
+        }
         let typed = match prepare_typed_staged_table(
             &request,
             &self.runtime.control_state().configuration().warehouse_uri,
@@ -1555,7 +1603,11 @@ impl IcebergStagedCreateAdapter {
             receipt: self.receipt(
                 request.operation_id,
                 ConnectorStagedCreateReceiptPhase::Prepared,
-                ExternalMutationEffect::Applied,
+                if native {
+                    ExternalMutationEffect::NoOp
+                } else {
+                    ExternalMutationEffect::Applied
+                },
                 Bytes::copy_from_slice(&request.operation_id.to_bytes()),
             )?,
             evidence: self.evidence(
@@ -1576,6 +1628,12 @@ impl IcebergStagedCreateAdapter {
                 ));
             }
             operations.insert(request.operation_id, OperationState::Preparing);
+        }
+
+        if native {
+            return Ok(self
+                .prepare_native(&request, typed, stage_publication)
+                .await);
         }
 
         let result = prepare_rest_staged_table_async(
@@ -1682,26 +1740,7 @@ impl IcebergStagedCreateAdapter {
                         error.to_string(),
                     );
                 }
-                self.record_terminal(
-                    request.operation_id,
-                    OperationState::Prepared(PreparedOperation {
-                        stage_publication: stage_publication.clone(),
-                        final_publication: None,
-                        publication_id: request.publication_id,
-                        handle_digest: handle.digest(),
-                        staged,
-                        planning: None,
-                        write: None,
-                        document_properties: None,
-                        publication: None,
-                        publication_closed: false,
-                    }),
-                );
-                Ok(ConnectorStagedCreatePrepareOutcome::Prepared {
-                    handle,
-                    receipt: stage_publication.receipt.clone(),
-                    finalization: ExternalMutationFinalization::Complete,
-                })
+                Ok(self.record_prepared(&request, stage_publication, staged, handle))
             }
             Err(RestStagedPrepareFailure::Unsupported(message)) => {
                 self.operations
@@ -2282,6 +2321,16 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         &self,
         request: ConnectorStagedCreatePrepareRequest,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
+        if self.runtime.control_state().configuration().kind
+            == crate::catalog_config::IcebergCatalogKind::Glue
+        {
+            return self
+                .runtime
+                .resources()
+                .catalog_runtime()
+                .block_on(self.prepare_async_original(request))
+                .map_err(internal)?;
+        }
         if request.owner != self.owner()
             || request.table.catalog_name != self.descriptor.catalog_name
         {
@@ -2467,26 +2516,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                         error.to_string(),
                     );
                 }
-                self.record_terminal(
-                    request.operation_id,
-                    OperationState::Prepared(PreparedOperation {
-                        stage_publication: stage_publication.clone(),
-                        final_publication: None,
-                        publication_id: request.publication_id,
-                        handle_digest: handle.digest(),
-                        staged,
-                        planning: None,
-                        write: None,
-                        document_properties: None,
-                        publication: None,
-                        publication_closed: false,
-                    }),
-                );
-                Ok(ConnectorStagedCreatePrepareOutcome::Prepared {
-                    handle,
-                    receipt: stage_publication.receipt.clone(),
-                    finalization: ExternalMutationFinalization::Complete,
-                })
+                Ok(self.record_prepared(&request, stage_publication, staged, handle))
             }
             Err(RestStagedPrepareFailure::Unsupported(message)) => {
                 self.operations
@@ -3058,6 +3088,11 @@ fn publication_matches(
     expected_snapshot_id: Option<i64>,
 ) -> bool {
     let metadata = table.metadata();
+    // The fresh UUID survives later updates and snapshot expiration.
+    // Native Glue never writes a REST staging marker.
+    if prepared.staged.source == StageSource::Native {
+        return metadata.uuid() == prepared.staged.table.metadata().uuid();
+    }
     metadata.uuid() == prepared.staged.table.metadata().uuid()
         && metadata.location() == prepared.staged.table.metadata().location()
         && prepared
