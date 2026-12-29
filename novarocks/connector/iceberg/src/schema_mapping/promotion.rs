@@ -15,10 +15,31 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{ConnectorError, ConnectorErrorKind, NestedField, PrimitiveType, Type, invalid};
-use crate::iceberg::spec::{Literal, PrimitiveLiteral};
+use crate::iceberg::spec::{Literal, NestedField, PrimitiveLiteral, PrimitiveType, Type};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
-pub(super) fn promote_field(field: &mut NestedField, target: Type) -> Result<(), ConnectorError> {
+fn invalid(message: String) -> ConnectorError {
+    ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
+}
+
+/// A missing value is read in the receiving field's units. The writer
+/// default has no effect on the interpretation of an existing file.
+pub(crate) fn same_initial_default(
+    old: &NestedField,
+    new: &NestedField,
+) -> Result<bool, ConnectorError> {
+    match (&old.initial_default, &new.initial_default) {
+        (None, None) => Ok(true),
+        (Some(left), Some(right)) if old.field_type == new.field_type => Ok(left == right),
+        (Some(left), Some(right)) => {
+            let conversion = Promotion::resolve(&old.field_type, &new.field_type)?;
+            Ok(&conversion.literal(left, &old.name)? == right)
+        }
+        _ => Ok(false),
+    }
+}
+
+pub(crate) fn promote_field(field: &mut NestedField, target: Type) -> Result<(), ConnectorError> {
     if *field.field_type == target {
         return Ok(());
     }
@@ -98,5 +119,4 @@ impl Promotion {
 }
 
 #[cfg(test)]
-#[path = "promotion/tests.rs"]
 mod tests;

@@ -87,10 +87,16 @@ impl FileBinding<'_> {
                 old.id
             )
         };
-        if old.id != new.id || (new.required && !old.required) {
+        let present = self.present(old);
+        if old.id != new.id
+            || (new.required && !old.required && (present || new.initial_default.is_none()))
+        {
             return Err(incompatible());
         }
-        if !self.present(old) && old.initial_default != new.initial_default {
+        if !present
+            && !crate::schema_mapping::promotion::same_initial_default(old, new)
+                .map_err(|error| error.to_string())?
+        {
             return Err(format!(
                 "Iceberg registered file depends on the original default of field {}",
                 old.id

@@ -78,11 +78,10 @@ mod date_promotion;
 #[path = "catalog_mutation/keyed.rs"]
 mod keyed;
 #[path = "catalog_mutation/mapping.rs"]
-mod mapping;
+pub(super) mod mapping;
 #[path = "catalog_mutation/materialized_views.rs"]
 pub(super) mod materialized_views;
-#[path = "catalog_mutation/promotion.rs"]
-mod promotion;
+use crate::schema_mapping::promotion;
 #[path = "catalog_mutation/view_authorization.rs"]
 mod view_authorization;
 

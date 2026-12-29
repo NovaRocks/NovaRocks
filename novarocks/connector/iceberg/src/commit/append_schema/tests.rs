@@ -72,3 +72,25 @@ fn nested_fields_can_be_renamed_but_cannot_be_moved_between_parents() {
         assert!(file.structure(&original, &moved).is_err());
     }
 }
+
+#[test]
+fn missing_registered_values_follow_the_promoted_initial_default() {
+    let mut old = NestedField::optional(2, "rating", Type::Primitive(PrimitiveType::Int));
+    old.initial_default = Some(Literal::int(9));
+    let mut new = column(2);
+    new.initial_default = Some(Literal::long(9));
+    new.write_default = Some(Literal::long(16));
+    let absent = FileBinding {
+        version: FormatVersion::V3,
+        bound_leaves: Some(&[1]),
+    };
+    absent.field(&old, &new).unwrap();
+    new.initial_default = Some(Literal::long(16));
+    assert!(absent.field(&old, &new).is_err());
+    FileBinding {
+        version: FormatVersion::V3,
+        bound_leaves: Some(&[1, 2]),
+    }
+    .field(&old, &new)
+    .unwrap();
+}
