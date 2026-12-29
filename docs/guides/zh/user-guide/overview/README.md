@@ -41,7 +41,7 @@ NovaRocks 是一个用 Rust 实现的分析型 SQL 引擎。数据可以保存�
 
 | 领域 | 可以从哪里开始 | 什么条件会改变判断 |
 |---|---|---|
-| SQL 查询与写入 | [分组、连接与窗口](../sql-statements/select.md)、[表函数](../functions/table.md)、[按键合并](../sql-statements/merge-into.md) | 有条件支持。V2 可追加和删除，不能直接 UPDATE 或 MERGE。使用 V3 前先确认其他读者也能打开新文件 |
+| SQL 查询与写入 | [分组、连接与窗口](../sql-statements/select.md)、[表函数](../functions/table.md)、[按键合并](../sql-statements/merge-into.md) | 有条件支持。V2 主分支支持追加、删除、UPDATE 和 MERGE。使用 V3 前先确认其他读者也能打开新文件 |
 | 数据湖接入 | [接入第一张 Iceberg 表](../getting-started/first-iceberg-table.md)、[按存储选择配置](../storage/README.md) | Iceberg REST 可写，HMS 路径只读。能列出表名不保证能读数据，须在实际参与的计算节点核对存储访问 |
 | 数据管理 | [历史、分支与标签](../connectors/iceberg/branches-and-tags.md)、[维护](../connectors/iceberg/maintenance.md)、[增量读取](../connectors/iceberg/table-changes.md) | 看快照祖先关系、文件是否保留及变更类型。当前表可读不保证先前窗口还能续读 |
 | 物化视图 | [定义](../sql-statements/create-materialized-view.md)、[刷新和透明改写](../connectors/iceberg/mv-practice.md) | 创建、刷新、点名读、查询被改写分别验证。来源变化、权限和查询范围都可能影响命中 |

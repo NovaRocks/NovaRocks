@@ -3781,6 +3781,42 @@ fn prepare_logical_finish(operator: &mut dyn Operator, state: &RuntimeState) {
     operator.prepare().unwrap();
 }
 #[test]
+fn a_replacement_and_insert_publish_two_logical_changes_across_two_writers() {
+    use crate::exec::operators::{
+        logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
+    };
+    use novarocks_result_types::{LogicalChangeCounts, PerKind};
+    let state = IngressFixture::task_state(&RuntimeState::default());
+    let writers = UnionAllSharedState::with_watermark(1, 901, 1);
+    writers
+        .push_chunk(writer_rows(vec![row_count_row(0, 2), row_count_row(1, 1)]))
+        .unwrap();
+    writers.producer_finished();
+    let counts = IngressFixture::new(1, &state);
+    let factory = factory(2).with_logical_input(
+        writers,
+        PerKind {
+            write_counts: Some(counts.input()),
+            delete_verification: None,
+        },
+    );
+    let mut source = factory.create(1, 0);
+    prepare_logical_finish(source.as_mut(), &state);
+    counts.send(
+        0,
+        1,
+        Some(LogicalChangeCounts::try_new(1, 1, 0).unwrap()),
+        true,
+    );
+    let mut driver = TestDriver::new(source.as_mut(), &state);
+    let outputs = driver.collect_until_finished().unwrap();
+    assert_eq!(outputs.len(), 1);
+    let (kinds, _, rows, _) = finish_columns(&outputs[0]);
+    assert_eq!(kinds.value(0), RootRowKind::RowCount.to_wire());
+    assert_eq!(rows.value(0), 2);
+}
+
+#[test]
 fn typed_finish_cannot_replace_one_kinds_missing_source_with_another_complete_kind() {
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,

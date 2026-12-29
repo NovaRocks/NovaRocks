@@ -127,6 +127,7 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
     let path = directory.path().join("ranges.bin");
     std::fs::write(&path, b"abcdefghijklmnopqrst").expect("write fixture");
     let (cache, policy) = range_cache();
+    let physical = ConnectorIoBytes::default();
     let access = FsAccessResolver::new()
         .with_file_cache(cache.clone())
         .resolve_location(
@@ -134,9 +135,14 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
             path.to_string_lossy(),
             None,
         )
-        .expect("local access");
+        .expect("local access")
+        .with_physical_read_bytes(Some(&physical));
     let file = access
-        .bind(0, FileIdentity::new(path.to_string_lossy(), 20, None))
+        .bind(
+            0,
+            FileIdentity::new(path.to_string_lossy(), 20, None)
+                .with_generation(crate::FileGeneration::immutable([1; 16], 41)),
+        )
         .expect("bound fixture");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -193,6 +199,7 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
     let snapshot = metrics.snapshot();
     assert_eq!(snapshot.read_requests, 3);
     assert_eq!(snapshot.bytes_read, 60);
+    assert_eq!(physical.snapshot(), Some(60));
     assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 2));
     assert_eq!(cache.indexed_bytes(), 0);
 }
@@ -229,7 +236,11 @@ fn prepared_full_hit_needs_no_file_read_and_preserves_backing_capacity() {
         .expect("access")
         .with_physical_read_bytes(Some(&scan_bytes));
     let file = access
-        .bind(0, FileIdentity::new(path.to_string_lossy(), 12, None))
+        .bind(
+            0,
+            FileIdentity::new(path.to_string_lossy(), 12, None)
+                .with_generation(crate::FileGeneration::immutable([1; 16], 41)),
+        )
         .expect("bound file");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -292,7 +303,9 @@ fn prepared_partial_hit_fills_only_missing_spans() {
     let path = directory.path().join("prepared.bin");
     std::fs::write(&path, b"abcdefghijkl").expect("fixture");
     let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
-    let scan_bytes = task_bytes.child();
+    let external = ConnectorIoBytes::default();
+    let cached = ConnectorIoBytes::default();
+    let scan_bytes = task_bytes.child_with_read_sources(cached.clone(), external.clone());
     let (cache, policy) = range_cache();
     let access = FsAccessResolver::new()
         .with_file_cache(cache.clone())
@@ -304,7 +317,11 @@ fn prepared_partial_hit_fills_only_missing_spans() {
         .expect("access")
         .with_physical_read_bytes(Some(&scan_bytes));
     let file = access
-        .bind(0, FileIdentity::new(path.to_string_lossy(), 12, None))
+        .bind(
+            0,
+            FileIdentity::new(path.to_string_lossy(), 12, None)
+                .with_generation(crate::FileGeneration::immutable([1; 16], 41)),
+        )
         .expect("bound file");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -362,6 +379,9 @@ fn prepared_partial_hit_fills_only_missing_spans() {
     assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 1));
     assert_eq!(snapshot.read_requests, 1);
     assert!(cache.indexed_bytes() >= 12);
+    assert_eq!(task_bytes.snapshot(), Some(12));
+    assert_eq!(external.snapshot(), Some(12));
+    assert_eq!(cached.snapshot(), Some(0));
     let hot = runtime.block_on(reader.read_bytes_async(0, 12)).unwrap();
     assert_eq!(hot, b"abcdefghijkl"[..]);
     assert_eq!(cache.lookup(&file, 0, 12).unwrap().as_ptr(), hot.as_ptr());
@@ -371,8 +391,10 @@ fn prepared_partial_hit_fills_only_missing_spans() {
     assert_eq!(snapshot.read_requests, 1);
     assert_eq!(snapshot.bytes_read, 8);
     assert_eq!(snapshot.partial_prefetch_copy_bytes, 4);
-    assert_eq!(scan_bytes.snapshot(), Some(12));
-    assert_eq!(task_bytes.snapshot(), Some(12));
+    assert_eq!(scan_bytes.snapshot(), Some(20));
+    assert_eq!(task_bytes.snapshot(), Some(20));
+    assert_eq!(external.snapshot(), Some(12));
+    assert_eq!(cached.snapshot(), Some(8));
 }
 
 // Six decoder ranges coalesce into five cold groups. The prepared middle of
@@ -410,7 +432,8 @@ impl ColdReader {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("ranges.bin");
         std::fs::write(&path, INPUT).unwrap();
-        let identity = FileIdentity::new(path.to_string_lossy(), INPUT.len() as u64, None);
+        let identity = FileIdentity::new(path.to_string_lossy(), INPUT.len() as u64, None)
+            .with_generation(crate::FileGeneration::immutable([1; 16], 41));
         let physical_bytes = ConnectorIoBytes::default();
         // An empty exact-range cache also bypasses whole-small-file probing.
         let (cache, policy) = range_cache();

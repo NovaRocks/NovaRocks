@@ -126,6 +126,7 @@ fn columns_of(schema: &IcebergSchema, ids: &[i32]) -> Vec<IcebergColumnHandle> {
 struct Days {
     harness: Harness,
     schema: IcebergSchema,
+    accepted: ConnectorIoBytes,
     storage: ConnectorIoBytes,
     seen: std::cell::Cell<u64>,
     /// Bytes of the projected chunks of each row group, payload first.
@@ -144,13 +145,16 @@ impl Days {
     fn of(payload_bytes: [usize; 4]) -> Self {
         let mut harness = harness_of(|path| write_days(path, payload_bytes));
         let storage = ConnectorIoBytes::default();
+        let accepted = ConnectorIoBytes::default();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request")
-        .with_physical_read_bytes(storage.child());
+        .with_physical_read_bytes(
+            accepted.child_with_read_sources(ConnectorIoBytes::default(), storage.clone()),
+        );
         harness.binding = harness.binding.for_request(request);
         let spawner = Arc::clone(&harness.context.io_spawner);
         route_through(&mut harness, spawner);
@@ -165,6 +169,7 @@ impl Days {
         Self {
             harness,
             schema: days_schema(),
+            accepted,
             storage,
             seen: std::cell::Cell::new(0),
             chunks,
@@ -551,7 +556,9 @@ fn preparation_and_reading_follow_the_same_row_groups() {
     days.footer();
     days.read();
 
+    let before = days.accepted.snapshot().unwrap();
     let input = days.first_input(&split, &handle).expect("first input");
+    assert_eq!(days.accepted.snapshot(), Some(before));
     assert_eq!(days.read(), days.chunks[1][0], "prepared for G1");
     let filter = days.filter();
     let mut source = days.open(&split, &handle, opening(&filter, Some(input)));
@@ -560,8 +567,13 @@ fn preparation_and_reading_follow_the_same_row_groups() {
 
     wait_until_ready(|| source.advance_successor_preparation(PREPARATION_CAPACITY, 1));
     assert_eq!(days.read(), days.chunks[3][0], "prepared for G3");
+    assert_eq!(days.accepted.snapshot(), Some(before + days.group(1)));
     assert_eq!(drain_ids(&mut source), [10, 11]);
     assert_eq!(days.read(), days.group(3) - days.chunks[3][0]);
+    assert_eq!(
+        days.accepted.snapshot(),
+        Some(before + days.group(1) + days.group(3))
+    );
 }
 
 #[test]
@@ -750,6 +762,7 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
 
     // A filter that is exhausted after the split is bound accounts only for
     // the groups the condition had left.
+    let before = days.accepted.snapshot();
     let input = days.first_input(&split, &days.handle()).expect("input");
     days.read();
     let filter = days.filter();
@@ -767,6 +780,7 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
     assert_eq!(source.metrics().file.rows_decoded, 0);
     assert_eq!(days.read(), 0);
     source.close_reader().expect("close");
+    assert_eq!(days.accepted.snapshot(), before);
     assert!(source.prepared_input.is_none());
     assert_eq!(source.prepared_retained_capacity, 0);
 }

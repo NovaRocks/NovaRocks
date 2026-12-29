@@ -194,6 +194,7 @@ JOIN ${case_db}.i1_join_right r ON l.k = r.k;
 -- @skip_result_check=true
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity,JoinToHashJoin';
 
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @explain_contains=NEST LOOP JOIN
 -- @explain_not_contains=HASH JOIN
 SELECT l.k FROM ${case_db}.i1_join_left l JOIN ${case_db}.i1_join_right r ON l.k = r.k AND CAST(l.s AS BIGINT) = r.v ORDER BY l.k;

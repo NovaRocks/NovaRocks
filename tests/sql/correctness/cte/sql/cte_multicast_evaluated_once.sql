@@ -16,6 +16,7 @@
 -- under the License.
 
 -- query 1
+-- @non_trino=Trino expands each CTE reference and calls uuid twice.
 -- The 128 UUID values are shared by both consumers.
 WITH shared AS (
     SELECT CAST(uuid() AS VARCHAR) AS u FROM TABLE(sequence(1, 128))

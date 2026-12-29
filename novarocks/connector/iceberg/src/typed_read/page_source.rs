@@ -49,7 +49,7 @@ use novarocks_connector_api::connector::read_stack::{
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 use novarocks_connector_types::{ConnectorValue, ConnectorValueType, Domain, TupleDomain};
 use novarocks_fs::{
-    FileIdentity, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
+    BoundFile, FileIdentity, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
     FileReaderOptions, FsAccessHandle, ParquetLeafPredicate, ParquetMetadataInspection,
     ParquetPhysicalType, ParquetStatisticsSortOrder, ParquetStatisticsValue, PreparedFileInput,
     ReaderSizing, plan_parquet_input_ranges,
@@ -527,6 +527,29 @@ impl ReaderPageSourceWithRowPositions {
     }
 }
 
+/// A live data-file reference survives manifest rewrites. A path, size or
+/// the query's selected snapshot alone cannot identify its contents.
+type LiveFile = ([u8; 16], i64);
+type PinnedFiles = HashMap<
+    (StorageAccessDomainId, FileIdentity, LiveFile),
+    futures::future::Shared<
+        futures::future::BoxFuture<'static, Result<FileIdentity, ConnectorError>>,
+    >,
+>;
+
+pub(super) fn live_file(
+    domains: &super::delete_manager::DeleteDomainBindings,
+    split: &IcebergSplit,
+) -> Option<LiveFile> {
+    use super::delete_manager::DeleteDomainBindings;
+    let (DeleteDomainBindings::Single(domain) | DeleteDomainBindings::Window { to: domain, .. }) =
+        domains;
+    Some((
+        *domain.endpoint().table_uuid().as_bytes(),
+        split.added_snapshot_id()?,
+    ))
+}
+
 /// One immutable Parquet footer per exact file identity and access domain,
 /// shared by the splits of a scan.
 ///
@@ -536,11 +559,67 @@ impl ReaderPageSourceWithRowPositions {
 #[derive(Debug, Default)]
 pub struct ParquetFooterCache {
     entries: Mutex<FooterCache>,
+    pins: Mutex<PinnedFiles>,
 }
 
 impl ParquetFooterCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Only the immutable identity is shared within the scan. Each reader
+    /// binds its own request and authority, including after promotion.
+    pub(super) async fn bind_data(
+        &self,
+        binding: &IcebergReadBinding,
+        context: &FileReadContext,
+        path: &str,
+        size: u64,
+        live: Option<LiveFile>,
+    ) -> Result<BoundFile, ConnectorError> {
+        let access = binding
+            .resolve_reader_access([path], context, live.is_some())
+            .await?;
+        let raw = FileIdentity::new(path, size, None);
+        let file = access
+            .bind_location(path, raw.clone())
+            .map_err(map_file_error)?;
+        let Some((uuid, added)) = live.filter(|_| file.file_cache().is_some()) else {
+            return Ok(file);
+        };
+        // A speculative reader may stop polling at any yield. Any other
+        // split can drive the same HEAD to completion, without waiting for
+        // the preparation window to advance or sharing the first reader's access.
+        use futures::FutureExt;
+        let cancellation = context.bounded_cancellation();
+        let pin = self
+            .pins
+            .lock()
+            .map_err(|_| invalid("iceberg file pin lock failed"))?
+            .entry((file.access_domain(), raw, (uuid, added)))
+            .or_insert_with(|| {
+                let range = context.range.clone();
+                let stop = cancellation.clone();
+                async move {
+                    if let Some(range) = range {
+                        range.pin_generation(file, uuid, added, stop).await
+                    } else {
+                        file.pin_generation(uuid, added, &stop)
+                            .await
+                            .map(|file| file.identity().clone())
+                    }
+                    .map_err(map_file_error)
+                }
+                .boxed()
+                .shared()
+            })
+            .clone();
+        let identity = tokio::select! {
+            result = pin => result?,
+            error = cancellation.ended() => return Err(map_file_error(error)),
+        };
+        context.check_active().map_err(map_file_error)?;
+        access.bind_location(path, identity).map_err(map_file_error)
     }
 
     /// Read one data file's footer, or hand back the copy this scan already has.
@@ -559,6 +638,15 @@ impl ParquetFooterCache {
         let file = access
             .bind_location(path, FileIdentity::new(path, file_size, None))
             .map_err(map_file_error)?;
+        self.bound_footer(file, context, policy).await
+    }
+
+    async fn bound_footer(
+        &self,
+        file: BoundFile,
+        context: &FileReadContext,
+        policy: novarocks_fs::ParquetInterpretationPolicy,
+    ) -> Result<ParquetMetadataInspection, ConnectorError> {
         context.check_active().map_err(map_file_error)?;
         let key = (file.access_domain(), file.identity().clone(), policy);
         if let Some(cached) = self.lock()?.get(&key) {
@@ -623,6 +711,10 @@ pub struct IcebergReadRelation {
 }
 
 impl IcebergReadRelation {
+    pub(super) fn live_file(&self, split: &IcebergSplit) -> Option<LiveFile> {
+        live_file(&self.delete_domains, split)
+    }
+
     pub(super) async fn prepare_deletes(
         &self,
         split: &IcebergSplit,
@@ -1225,10 +1317,7 @@ impl SplitInputPlanner {
         let file = self
             .access_binding
             .resolve_access(&self.path)?
-            .bind_location(
-                &*self.path,
-                FileIdentity::new(&*self.path, self.file_size, None),
-            )
+            .bind_location(&*self.path, footer.identity().clone())
             .map_err(map_file_error)?;
         // The live filter can still change what is read, so plan whole column
         // ranges and leave exact pages to the reader that opens.
@@ -1740,27 +1829,35 @@ impl IcebergDataPageSource {
     /// Resolves the file's access, reads its footer and binds the split to
     /// it.
     async fn open(&mut self) -> Result<(), ConnectorError> {
-        let access = self
-            .access_binding
-            .resolve_access_for_locations_async([self.file.path()], &self.context)
+        let live = self
+            .snapshot
+            .as_ref()
+            .filter(|_| {
+                self.cache
+                    .as_ref()
+                    .is_some_and(novarocks_fs::DataCachePolicy::datacache_requested)
+            })
+            .and_then(|s| live_file(&s.domains, &s.split));
+        let file = self
+            .footers
+            .bind_data(
+                &self.access_binding,
+                &self.context,
+                self.file.path(),
+                self.file_size()?,
+                live,
+            )
             .await?;
         if self
             .snapshot
             .as_ref()
             .is_some_and(|s| s.split.file_format() == IcebergFileFormat::Orc)
         {
-            return self.open_orc(&access).await;
+            return self.open_orc(file).await;
         }
-        let file_size = self.file_size()?;
         let footer = self
             .footers
-            .footer_async(
-                &access,
-                &self.context,
-                self.file.path(),
-                file_size,
-                self.parquet_policy,
-            )
+            .bound_footer(file, &self.context, self.parquet_policy)
             .await?;
         self.open_with_footer(footer)
     }
@@ -2106,9 +2203,13 @@ impl IcebergDataPageSource {
         &mut self,
         row_groups: Option<Vec<u32>>,
     ) -> Result<SplitReader, ConnectorError> {
+        let shared = self
+            .footer
+            .as_ref()
+            .is_some_and(|footer| footer.identity().generation().is_some());
         let access = self
             .access_binding
-            .resolve_access_for_locations_async([self.file.path()], &self.context)
+            .resolve_reader_access([self.file.path()], &self.context, shared)
             .await?;
         let request = self.reader_request(&access, row_groups)?;
         novarocks_fs::open_file_reader_async(request, self.footer.as_ref())
@@ -2138,7 +2239,11 @@ impl IcebergDataPageSource {
         let file = access
             .bind_location(
                 self.file.path(),
-                FileIdentity::new(self.file.path(), file_size, None),
+                self.footer
+                    .as_ref()
+                    .ok_or_else(|| invalid("iceberg reader opened without a footer"))?
+                    .identity()
+                    .clone(),
             )
             .map_err(map_file_error)?;
         Ok(FileReadRequest {
@@ -2164,6 +2269,9 @@ impl IcebergDataPageSource {
     /// The prepared bytes the next reader starts from. A small file is held
     /// whole, and every later reader of the split reads from the same bytes.
     fn input_for_next_open(&mut self, file_size: u64) -> Option<PreparedFileInput> {
+        if let Some(input) = self.prepared_input.as_mut() {
+            input.accept();
+        }
         match &self.prepared_input {
             Some(input) if input.range() == (0..file_size) => Some(input.clone()),
             _ => self.prepared_input.take(),

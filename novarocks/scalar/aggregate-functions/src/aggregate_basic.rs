@@ -16,7 +16,9 @@
 // under the License.
 
 //! Inline selected lifecycle for AVG, COUNT_IF, Boolean folds and moments.
-//! Arithmetic order, empty states and intermediate encodings match the v1 owners.
+//! SQL moments keep double-precision state even for REAL results.
+
+mod window;
 
 use arrow_array::*;
 use arrow_buffer::i256;
@@ -71,6 +73,9 @@ impl BasicOperation {
     }
     fn boolean(self) -> bool {
         matches!(self, Self::Or | Self::And)
+    }
+    pub(super) fn is_moment(self) -> bool {
+        self.variance() || matches!(self, Self::CovPop | Self::CovSamp | Self::Corr)
     }
     fn variance(self) -> bool {
         matches!(
@@ -153,6 +158,8 @@ pub(super) fn validate_contract(
             Some(t @ DataType::Decimal256(..)) => t.clone(),
             _ => DataType::Float64,
         }
+    } else if op.arity() == 2 && types().all(|t| *t == DataType::Float32) {
+        DataType::Float32
     } else {
         DataType::Float64
     };
@@ -595,14 +602,14 @@ impl BasicComputation<'_> {
                 let BasicValue::Float(value) = value else {
                     return Err(internal("variance value domain differs"));
                 };
-                let old = next.count;
                 add_count(&mut next, 1)?;
                 let delta = value - next.x;
-                let r = delta / next.count as f64;
-                next.x += r;
-                next.m2 += old as f64 * delta * r;
+                next.x += delta / next.count as f64;
+                next.m2 += delta * (value - next.x);
             } else if let Some(second) = second {
-                let (BasicValue::Float(x), BasicValue::Float(y)) = (value, second) else {
+                // SQL uses (dependent, independent). C2 needs the old
+                // independent mean and the updated dependent mean.
+                let (BasicValue::Float(y), BasicValue::Float(x)) = (value, second) else {
                     return Err(internal("covariance value domain differs"));
                 };
                 add_count(&mut next, 1)?;
@@ -919,27 +926,23 @@ impl BasicComputation<'_> {
             *s = incoming;
             return Ok(());
         }
+        let na = s.count as f64;
+        let nb = incoming.count as f64;
+        add_count(s, incoming.count)?;
+        let n = s.count as f64;
+        let dx = incoming.x - s.x;
         if self.operation.variance() {
-            let delta = s.x - incoming.x;
-            let count_s = s.count as f64;
-            let count_in = incoming.count as f64;
-            let sum = count_s + count_in;
-            s.x = incoming.x + delta * (count_s / sum);
-            s.m2 = incoming.m2 + s.m2 + (delta * delta) * (count_in * count_s / sum);
-            add_count(s, incoming.count)?;
+            s.x = (nb * incoming.x + na * s.x) / n;
+            s.m2 = s.m2 + incoming.m2 + dx * dx * nb * na / n;
         } else {
-            let dx = s.x - incoming.x;
-            let dy = s.y - incoming.y;
-            let count = s.count + incoming.count;
-            let factor = s.count as f64 * incoming.count as f64 / count as f64;
-            s.x = incoming.x + dx * (s.count as f64 / count as f64);
-            s.y = incoming.y + dy * (s.count as f64 / count as f64);
-            s.m2 = incoming.m2 + s.m2 + dx * dy * factor;
+            let dy = incoming.y - s.y;
+            s.x += dx * nb / n;
+            s.y += dy * nb / n;
+            s.m2 = s.m2 + incoming.m2 + dx * dy * na * nb / n;
             if self.operation == BasicOperation::Corr {
-                s.m2x = incoming.m2x + s.m2x + dx * dx * factor;
-                s.m2y = incoming.m2y + s.m2y + dy * dy * factor;
+                s.m2x = s.m2x + incoming.m2x + na * nb * (dx * dx) / n;
+                s.m2y = s.m2y + incoming.m2y + na * nb * (dy * dy) / n;
             }
-            s.count = count;
         }
         Ok(())
     }
@@ -964,9 +967,11 @@ impl BasicComputation<'_> {
                 }
             }),
             CovPop => (s.count != 0).then(|| s.m2 / s.count as f64),
-            CovSamp => (s.count > 1).then(|| s.m2 / (s.count as f64 - 1.0)),
-            Corr => (!(s.count < 2 || s.m2x <= 0.0 || s.m2y <= 0.0))
-                .then(|| s.m2 / s.m2x.sqrt() / s.m2y.sqrt()),
+            CovSamp => (s.count > 1).then(|| s.m2 / (s.count - 1) as f64),
+            Corr => {
+                let value = s.m2 / s.m2x.sqrt() / s.m2y.sqrt();
+                value.is_finite().then_some(value)
+            }
             _ => None,
         }
     }
@@ -1202,6 +1207,9 @@ impl BasicComputation<'_> {
                         .with_precision_and_scale(*precision, *scale)
                         .map_err(BasicStateError::StateArrow)?,
                 )
+            } else if self.output_type == &DataType::Float32 {
+                let values = collect(&snapshot, w, |s| Ok(self.float_result(s).map(|v| v as f32)))?;
+                Arc::new(Float32Array::from(values))
             } else {
                 let values = collect(&snapshot, w, |s| Ok(self.float_result(s)))?;
                 Arc::new(Float64Array::from(values))

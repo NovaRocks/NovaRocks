@@ -556,6 +556,7 @@ ORDER BY id
 LIMIT 50;
 
 -- query 48
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- CROSS JOIN with multi-table FULL OUTER subqueries
 -- @order_sensitive=true
 SELECT main.id,
@@ -633,6 +634,7 @@ ORDER BY id, v1, v3
 LIMIT 50;
 
 -- query 52
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- 2-table FULL OUTER + presence status + COALESCE defaults
 -- @order_sensitive=true
 SELECT id,

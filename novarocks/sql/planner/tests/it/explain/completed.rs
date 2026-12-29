@@ -630,11 +630,8 @@ fn verbose_explain_distinguishes_multibyte_aliases_with_a_shared_prefix() {
     ));
 }
 
-/// Every node's kind and frozen `Estimates` text, inputs before the nodes that
-/// read them. The table `t` reports no row count, a sequence always has one.
-fn node_estimates(sql: &str) -> Vec<(&'static str, String)> {
-    use novarocks_physical_plan::AnnotationSubject;
-    let compiled = novarocks_sql_testkit::try_sql_source_with_optimizer_in(
+fn compile_table_source(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    novarocks_sql_testkit::try_sql_source_with_optimizer_in(
         installed![Numeric, Value, Aggregate],
         sql,
         &[arrow::datatypes::Field::new(
@@ -649,7 +646,64 @@ fn node_estimates(sql: &str) -> Vec<(&'static str, String)> {
             ..Default::default()
         },
     )
-    .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+    .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+}
+
+#[test]
+fn scan_bytes_are_scoped_to_verbose_analyze_scan_nodes() {
+    use novarocks_sql::compiler::{
+        SqlCompletedExplainProfile, SqlExplainNodeKey, render_completed_plan,
+    };
+
+    let compiled = compile_table_source("SELECT x FROM t LIMIT 5");
+    let plan = compiled.plan();
+    let render = |verbose, metrics: SqlExplainObservation<SqlExplainOperatorMetrics>| {
+        let mut operators = Vec::new();
+        let mut fragments = Vec::new();
+        for (id, fragment) in plan.fragments() {
+            fragments.push((*id, SqlExplainFragmentMetrics::new(1, 2).into()));
+            for node in fragment.nodes().keys() {
+                operators.push((SqlExplainNodeKey::new(*id, *node), metrics.clone()));
+            }
+        }
+        let profile = SqlCompletedExplainProfile::try_new(plan.version(), operators, fragments)
+            .expect("exact profile");
+        render_completed_plan(
+            plan,
+            &[],
+            ExplainLevel::Analyze { verbose },
+            Some(&profile),
+            ExplainRenderBudget::default(),
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+        .join("\n")
+    };
+    let metrics = SqlExplainOperatorMetrics::new(11, 12, None).with_scan_bytes(Some(0), Some(4096));
+    let ordinary = render(false, metrics.clone().into());
+    assert!(!ordinary.contains("bytesRead"), "{ordinary}");
+    let verbose = render(true, metrics.into());
+    assert_eq!(
+        verbose.matches("bytesReadFromCache").count(),
+        1,
+        "{verbose}"
+    );
+    assert!(verbose.contains("bytesReadFromCache=0B, bytesReadExternally=4096B"));
+    let partial = SqlExplainOperatorMetrics::new(1, 2, None).with_scan_bytes(None, Some(7));
+    let partial = render(true, partial.into());
+    assert!(partial.contains("bytesReadFromCache=unavailable, bytesReadExternally=7B"));
+    let missing = render(
+        true,
+        SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::RuntimeDidNotReport),
+    );
+    assert!(missing.contains("bytesReadFromCache=unavailable, bytesReadExternally=unavailable"));
+}
+
+/// Every node's kind and frozen `Estimates` text, inputs before the nodes that
+/// read them. The table `t` reports no row count, a sequence always has one.
+fn node_estimates(sql: &str) -> Vec<(&'static str, String)> {
+    use novarocks_physical_plan::AnnotationSubject;
+    let compiled = compile_table_source(sql);
     let plan = compiled.plan();
     let mut nodes = Vec::new();
     for fragment in plan.fragments().values() {

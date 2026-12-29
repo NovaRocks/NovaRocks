@@ -55,9 +55,9 @@ SELECT count(*) FROM lake.demo_shop."sales$snapshots";
 
 **如果第二次写入失去响应，就停在这里。** 先用[只读核查](lake-publication.md#只读检查一次追加)区分当前可见数据与原请求归属。下文整理和清理只用于已有确定结果的独占练习。
 
-## 先看版本限制，再执行整理
+## 先更新一行，再执行整理
 
-下面第一条故意在 V2 上发起 UPDATE，应收到要求 V3 的拒绝。确认失败和行集后再逐条执行后续语句。客户端遇错会停止时请分开执行。
+在 V2 主分支把第一笔金额从 100 改为 0。UPDATE 应影响一行。整理前记下最新快照号，整理后用相同排序比较当前值，再检查标签指向的历史合计。
 
 ```sql
 UPDATE lake.demo_shop.sales SET amount=0 WHERE id=1;
@@ -70,7 +70,7 @@ SELECT sum(amount) FROM lake.demo_shop.sales FOR VERSION AS OF 'base_300';
 SELECT operation,snapshot_id FROM lake.demo_shop."sales$snapshots";
 ```
 
-两次有序结果都应为 (1,100)、(2,200)、(3,300)。这次整理将两个小文件写成一个，指标依次是 2、0、1。整理清单还可能生成新快照，不要再按「最新一条」找初始写入。最后两次求和仍为 600 与 300。管理操作与逻辑数据变更的区别见[表过程](procedures.md)。
+两次有序结果都应为 (1,0)、(2,200)、(3,300)。文件数量受写入分布和整理选择影响。整理清单还可能生成新快照，不要再按「最新一条」找初始写入。当前合计为 500，标签上的历史合计仍为 300。管理操作与逻辑数据变更的区别见[表过程](procedures.md)。
 
 ## 清理独占对象
 

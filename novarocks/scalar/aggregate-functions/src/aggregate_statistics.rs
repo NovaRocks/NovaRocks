@@ -47,6 +47,39 @@ pub(super) fn register(
     use AggregateSemantics::*;
     use DataType::{Float32, Float64, Int64};
     for (name, meaning, description) in [
+        (
+            "var_samp",
+            UnivariateMoment,
+            "Returns the sample variance of the argument",
+        ),
+        (
+            "variance",
+            UnivariateMoment,
+            "Returns the sample variance of the argument",
+        ),
+        (
+            "var_pop",
+            UnivariateMoment,
+            "Returns the population variance of the argument",
+        ),
+        (
+            "stddev",
+            UnivariateMoment,
+            "Returns the sample standard deviation of the argument",
+        ),
+        (
+            "stddev_samp",
+            UnivariateMoment,
+            "Returns the sample standard deviation of the argument",
+        ),
+        (
+            "stddev_pop",
+            UnivariateMoment,
+            "Returns the population standard deviation of the argument",
+        ),
+        ("corr", BivariateMoment, ""),
+        ("covar_pop", BivariateMoment, ""),
+        ("covar_samp", BivariateMoment, ""),
         ("geometric_mean", GeometricMean, ""),
         ("skewness", Skewness, "Returns the skewness of the argument"),
         (
@@ -72,7 +105,10 @@ pub(super) fn register(
             );
             Ok(())
         };
-        if matches!(meaning, RegressionSlope | RegressionIntercept) {
+        if matches!(
+            meaning,
+            RegressionSlope | RegressionIntercept | BivariateMoment
+        ) {
             add(
                 2,
                 "(double,double)->double",
@@ -88,12 +124,18 @@ pub(super) fn register(
             }
         }
         let (declaration, resolver) = registration::parts(entries)?;
-        builder.register(aggregate_basic_owner::build(
-            name,
-            declaration,
-            resolver,
-            Statistic::empty(meaning),
-        )?)?;
+        let definition = match meaning {
+            UnivariateMoment | BivariateMoment => {
+                aggregate_basic_owner::definition(name, declaration, resolver)?
+            }
+            _ => aggregate_basic_owner::build(
+                name,
+                declaration,
+                resolver,
+                Statistic::empty(meaning),
+            )?,
+        };
+        builder.register(definition)?;
     }
     Ok(())
 }

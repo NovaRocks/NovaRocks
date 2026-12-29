@@ -2425,59 +2425,6 @@ impl<'a> super::AnalyzerContext<'a> {
             arg_types.fill(target.data_type().clone());
         }
 
-        let needs_statistical_float_args = matches!(
-            name.as_str(),
-            "corr"
-                | "covar_pop"
-                | "covar_samp"
-                | "var_pop"
-                | "var_samp"
-                | "variance"
-                | "variance_pop"
-                | "variance_samp"
-                | "stddev"
-                | "stddev_pop"
-                | "stddev_samp"
-        );
-        if needs_statistical_float_args {
-            for arg in &mut args_typed {
-                if matches!(
-                    arg.value_type.data_type(),
-                    DataType::Null | DataType::Decimal128(_, _) | DataType::Decimal256(_, _)
-                ) {
-                    let inner = std::mem::replace(
-                        arg,
-                        TypedExpr {
-                            kind: ExprKind::Literal(LiteralValue::Null),
-                            value_type: novarocks_scalar_types::FunctionValueType::new(
-                                DataType::Null,
-                                true,
-                            ),
-                        },
-                    );
-                    *arg = TypedExpr {
-                        kind: ExprKind::Cast {
-                            cast_mode: None,
-                            expr: novarocks_sql_parser::ast::AstBox::new(inner),
-                            target: DataType::Float64,
-                            decimal_overflow_policy: self
-                                .sql_semantics
-                                .sql_mode()
-                                .decimal_overflow_policy(),
-                        },
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Float64,
-                            true,
-                        ),
-                    };
-                }
-            }
-            arg_types = args_typed
-                .iter()
-                .map(|a| a.value_type.data_type().clone())
-                .collect();
-        }
-
         if name == "array_agg" && is_distinct && func.window.is_none() {
             if args_typed
                 .first()
@@ -4641,8 +4588,14 @@ fn statistical_aggregate_target(name: &str, args: &[TypedExpr]) -> Option<DataTy
     use novarocks_scalar_types::{ValueKind, trino_can_coerce_scalar};
     let candidates: &[DataType] = match (name, args.len()) {
         ("geometric_mean", 1) => &[Int64, Float32, Float64],
-        ("skewness" | "kurtosis", 1) => &[Int64, Float64],
-        ("regr_slope" | "regr_intercept", 2) => &[Float32, Float64],
+        (
+            "skewness" | "kurtosis" | "variance" | "var_pop" | "var_samp" | "stddev" | "stddev_pop"
+            | "stddev_samp",
+            1,
+        ) => &[Int64, Float64],
+        ("regr_slope" | "regr_intercept" | "covar_samp" | "covar_pop" | "corr", 2) => {
+            &[Float32, Float64]
+        }
         _ => return None,
     };
     candidates

@@ -893,7 +893,9 @@ impl ConnectorRequestContext {
         self
     }
 
-    /// Install the scan's observation capability alongside its I/O scope.
+    /// Install one scan binding's physical input and optional source recorders.
+    /// The scan stream reads this binding's total. Only its write-only
+    /// recorder should accompany the request into file operations.
     pub fn with_physical_read_bytes(mut self, bytes: super::ConnectorIoBytes) -> Self {
         self.physical_read_bytes = Some(bytes);
         self

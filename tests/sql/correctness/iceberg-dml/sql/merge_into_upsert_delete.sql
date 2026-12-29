@@ -42,6 +42,7 @@ INSERT INTO ${case_db}.t_merge_source VALUES
   ROW(3, 300, 'Shenzhen');
 
 -- query 2
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: capture the snapshot count immediately before the MERGE.
 SELECT count(*) AS snaps_before_merge
 FROM ${case_db}."t_merge_target$snapshots";
@@ -55,6 +56,7 @@ MERGE INTO ${case_db}.t_merge_target AS t
   WHEN NOT MATCHED THEN INSERT (city_id, population, city) VALUES (s.city_id, s.population, s.city);
 
 -- query 4
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: the MATCHED UPDATE and NOT-MATCHED INSERT fold into a
 -- single Iceberg snapshot, so snaps_after_merge - snaps_before_merge MUST be 1.
 SELECT count(*) AS snaps_after_merge
@@ -71,6 +73,7 @@ DELETE FROM ${case_db}.t_merge_target
 WHERE city_id = 1;
 
 -- query 7
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- The follow-up standalone DELETE is its own snapshot, so this count is
 -- snaps_after_merge + 1.
 SELECT count(*) AS snaps_after_delete

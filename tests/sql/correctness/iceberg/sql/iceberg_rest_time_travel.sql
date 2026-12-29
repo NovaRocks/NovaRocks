@@ -33,6 +33,7 @@ CREATE TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} (id INT, v INT);
 INSERT INTO ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- Pin the current state under a backup branch.
 CREATE BRANCH backup IN TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
@@ -55,12 +56,14 @@ SELECT id, v
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 8
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- FOR VERSION AS OF 'backup': only the pre-third-row state (2 rows).
 SELECT id, v
   FROM ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0}
   FOR VERSION AS OF 'backup' ORDER BY id;
 
 -- query 9
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- Cross-ref join: main (3 rows) LEFT JOIN backup (2 rows) on id.
 SELECT
   m.id AS main_id, m.v AS main_v,
@@ -77,6 +80,7 @@ SELECT
 PREPARE tt_prepared FROM SELECT id, v FROM ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0} FOR VERSION AS OF ? ORDER BY id;
 
 -- query 11
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 EXECUTE tt_prepared USING 'backup';
 
 -- query 12
@@ -95,6 +99,7 @@ DESCRIBE INPUT tt_prepared;
 DEALLOCATE PREPARE tt_prepared;
 
 -- query 16
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH backup IN TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
 

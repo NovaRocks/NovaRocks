@@ -119,9 +119,8 @@ pub const ALWAYS_BOUND_METADATA_COLUMNS: [IcebergMetadataColumn; 2] = [
 /// The metadata columns a row-lineage-bearing relation adds, in publication
 /// order.
 ///
-/// They are absent from a table without row lineage rather than bound and
-/// empty. A v3 file without `first_row_id` produces NULL for these columns;
-/// otherwise `_row_id` inherits `first_row_id + position`.
+/// Only V3 exposes these columns. A missing ID can inherit from an allocated
+/// range. The sequence can inherit from the file even without that range.
 pub const ROW_LINEAGE_METADATA_COLUMNS: [IcebergMetadataColumn; 2] = [
     IcebergMetadataColumn::RowId,
     IcebergMetadataColumn::LastUpdatedSequenceNumber,
@@ -1697,7 +1696,6 @@ fn row_lineage_column(
                 &schema,
                 batch.columns(),
                 row_count,
-                facts.file_first_row_id,
                 facts.data_sequence_number,
             )
         }

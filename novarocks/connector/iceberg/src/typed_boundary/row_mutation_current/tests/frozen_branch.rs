@@ -103,6 +103,16 @@ fn current_relation_keeps_admitted_schema_at_the_signed_branch_base() {
         .unwrap()
         .set_ref("archive", branch(41))
         .unwrap()
+        .set_ref(
+            "release",
+            crate::iceberg::spec::SnapshotReference::new(
+                41,
+                crate::iceberg::spec::SnapshotRetention::Tag {
+                    max_ref_age_ms: None,
+                },
+            ),
+        )
+        .unwrap()
         .add_schema(altered)
         .unwrap()
         .set_current_schema(-1)
@@ -149,6 +159,25 @@ fn current_relation_keeps_admitted_schema_at_the_signed_branch_base() {
         boundary.incarnation,
         boundary.runtime.clone(),
     );
+    for intent in [
+        ConnectorRowMutationIntent::Delete,
+        ConnectorRowMutationIntent::Update,
+        ConnectorRowMutationIntent::Merge {
+            effects: vec![novarocks_connector_types::ConnectorRowMutationEffect::Insert],
+        },
+    ] {
+        let refused = write.prepare_row_mutation(ConnectorRowMutationPreparationRequest {
+            table: observed.table.clone(),
+            target_ref: ConnectorWriteTargetRef::parse("release").unwrap(),
+            operation_id: ConnectorWriteOperationId::from_bytes([2; 16]),
+            intent,
+            context: context.clone(),
+        });
+        let Err(error) = refused else {
+            panic!("a named tag cannot be a mutation target")
+        };
+        assert!(error.message().contains("release is a tag"), "{error}");
+    }
     let ConnectorRowMutationPreparationOutcome::Prepared(signed) = write
         .prepare_row_mutation(ConnectorRowMutationPreparationRequest {
             table: observed.table.clone(),

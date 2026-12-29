@@ -93,11 +93,13 @@ fn replay(
                     engine: Engine::NovaRocks,
                     facts: target,
                     verdict: &pair.0,
+                    refusal_declared: checks[0].declares_refusal(target.ordinal),
                 },
                 Judged {
                     engine: Engine::Trino,
                     facts: reference,
                     verdict: &pair.1,
+                    refusal_declared: checks[1].declares_refusal(reference.ordinal),
                 },
             ],
         );
@@ -142,6 +144,29 @@ fn a_mark_does_not_let_an_unexpected_write_continue() {
     );
     assert_eq!(verdicts[0].0, Verdict::AsWritten);
     assert!(matches!(next, Next::Stop(reason) if reason.contains("trino contradicts")));
+}
+
+#[test]
+fn a_declared_refusal_under_another_name_does_not_stop_the_case() {
+    let declared = step(
+        "DROP TABLE t",
+        &["@expect_trino_error=NOT_SUPPORTED,USER_ERROR"],
+    );
+    let ours = refused(0, "NOT_SUPPORTED", "no");
+    let theirs = refused(0, "CATALOG_NOT_FOUND", "none");
+    let (_, next, verdicts) = replay(
+        &declared,
+        Effect::ChangesState,
+        std::slice::from_ref(&ours),
+        std::slice::from_ref(&theirs),
+    );
+    assert!(matches!(verdicts[0].1, Verdict::Contradicts(_)));
+    assert_eq!(next, Next::EndStep);
+
+    // Without the declaration the script expects the write to happen.
+    let plain = step("DROP TABLE t", &[]);
+    let (_, next, _) = replay(&plain, Effect::ChangesState, &[ours], &[theirs]);
+    assert!(matches!(next, Next::Stop(_)));
 }
 
 #[test]

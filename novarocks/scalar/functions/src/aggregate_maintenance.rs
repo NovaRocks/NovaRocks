@@ -1073,6 +1073,8 @@ pub enum AggregateSemantics {
     Kurtosis,
     RegressionSlope,
     RegressionIntercept,
+    UnivariateMoment,
+    BivariateMoment,
     ApproxSet,
     MergeHyperLogLog,
     QDigestAgg,
@@ -1107,6 +1109,8 @@ impl AggregateSemantics {
                 | Self::Kurtosis
                 | Self::RegressionSlope
                 | Self::RegressionIntercept
+                | Self::UnivariateMoment
+                | Self::BivariateMoment
                 | Self::ApproxSet
                 | Self::MergeHyperLogLog
                 | Self::NumericHistogram

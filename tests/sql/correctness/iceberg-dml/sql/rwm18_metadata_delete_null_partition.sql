@@ -41,11 +41,18 @@ SELECT count(*) AS data_manifests FROM ${case_db}."rwm18_null_shared$manifests" 
 EXPLAIN DELETE FROM ${case_db}.rwm18_null_shared WHERE part < 20;
 
 -- query 5
+-- @skip_trino=Trino also deletes the NULL partition.
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM ${case_db}.rwm18_null_shared WHERE part < 20;
 
 -- query 6
+-- @only_trino=true
+-- @skip_result_check=true
+DELETE FROM ${case_db}.rwm18_null_shared WHERE id = 2;
+
+-- query 7
+-- @non_trino=Trino ran another DELETE here and records it as overwrite.
 SELECT s.operation,
        CAST(element_at(s.summary, 'deleted-records') AS BIGINT) AS physical_rows,
        CAST(element_at(s.summary, 'deleted-data-files') AS BIGINT) > 0 AS removed_data_files,
@@ -54,41 +61,48 @@ FROM ${case_db}."rwm18_null_shared$snapshots" AS s
 JOIN ${case_db}."rwm18_null_shared$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
--- query 7
+-- query 8
 SELECT id, part FROM ${case_db}.rwm18_null_shared ORDER BY id;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.rwm18_null_separate (id BIGINT, part INTEGER)
 WITH (partitioning = ARRAY['part'], format_version = 3);
 
--- query 9
+-- query 10
 -- @skip_result_check=true
 INSERT INTO ${case_db}.rwm18_null_separate VALUES
   ROW(1, NULL);
 
--- query 10
+-- query 11
 -- @skip_result_check=true
 INSERT INTO ${case_db}.rwm18_null_separate VALUES
   ROW(2, 10),
   ROW(3, 30);
 
--- query 11
+-- query 12
 SELECT count(*) AS data_manifests FROM ${case_db}."rwm18_null_separate$manifests" WHERE content = 0;
 
--- query 12
+-- query 13
 -- @skip_result_check=true
 -- @result_contains=TableDelete
 -- @result_contains=rows:bigint
 -- @result_contains=constraint on [
 EXPLAIN DELETE FROM ${case_db}.rwm18_null_separate WHERE part < 20;
 
--- query 13
+-- query 14
+-- @skip_trino=Trino also deletes the NULL partition.
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM ${case_db}.rwm18_null_separate WHERE part < 20;
 
--- query 14
+-- query 15
+-- @only_trino=true
+-- @skip_result_check=true
+DELETE FROM ${case_db}.rwm18_null_separate WHERE id = 2;
+
+-- query 16
+-- @non_trino=Trino ran another DELETE here and records it as overwrite.
 SELECT s.operation,
        CAST(element_at(s.summary, 'deleted-records') AS BIGINT) AS physical_rows,
        CAST(element_at(s.summary, 'deleted-data-files') AS BIGINT) > 0 AS removed_data_files,
@@ -97,10 +111,10 @@ FROM ${case_db}."rwm18_null_separate$snapshots" AS s
 JOIN ${case_db}."rwm18_null_separate$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
--- query 15
+-- query 17
 SELECT id, part FROM ${case_db}.rwm18_null_separate ORDER BY id;
 
--- query 16
+-- query 18
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_null_shared;

@@ -89,12 +89,14 @@ SELECT sequence(early, late, INTERVAL '1' MONTH) AS forward,
 FROM endpoints;
 
 -- query 17
+-- @non_trino=Trino compares the sequence endpoints at microsecond precision.
 -- The endpoints share a microsecond. Direction uses their full precision.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT sequence(TIMESTAMP '2024-01-01 00:00:00.0000001',
                 TIMESTAMP '2024-01-01 00:00:00.0000002', INTERVAL '-1' MONTH);
 
 -- query 18
+-- @non_trino=Trino compares the sequence endpoints at microsecond precision.
 SELECT TRY(cardinality(sequence(TIMESTAMP '2024-01-01 00:00:00.0000002',
                                 TIMESTAMP '2024-01-01 00:00:00.0000001', INTERVAL '1' MONTH)))
            AS wrong_reverse;

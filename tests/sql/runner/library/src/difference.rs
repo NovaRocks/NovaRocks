@@ -113,6 +113,11 @@ impl ScriptCheck {
         }
     }
 
+    /// Whether the script says that this statement is refused.
+    pub(crate) fn declares_refusal(&self, ordinal: usize) -> bool {
+        ordinal + 1 == self.statements && self.step.meta.has_error_expectation()
+    }
+
     fn expected_refusal(
         &self,
         expected: &TrinoErrorExpectation,
@@ -195,6 +200,16 @@ pub(crate) struct Judged<'a> {
     pub engine: Engine,
     pub facts: &'a SqlStatementOutcome,
     pub verdict: &'a Verdict,
+    /// The script says that the statement is refused.
+    pub refusal_declared: bool,
+}
+
+impl Judged<'_> {
+    /// A declared refusal leaves the state the script expects, whatever the
+    /// error is called.
+    fn refused_as_declared(&self) -> bool {
+        self.refusal_declared && matches!(Ending::of(self.facts), Ending::Refused(_))
+    }
 }
 
 /// One engine completed the statement and the other refused it.
@@ -220,7 +235,9 @@ pub(crate) fn next_after(effect: Effect, judged: &[Judged<'_>]) -> Next {
     }
     if effect == Effect::ChangesState {
         for side in judged {
-            if let Verdict::Contradicts(reason) = side.verdict {
+            if let Verdict::Contradicts(reason) = side.verdict
+                && !side.refused_as_declared()
+            {
                 return Next::Stop(format!(
                     "{} contradicts the script on a statement that changes state: {reason}",
                     side.engine

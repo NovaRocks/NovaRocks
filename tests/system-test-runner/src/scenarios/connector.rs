@@ -1,6 +1,9 @@
 #[path = "storage_control_plan.rs"]
 mod storage_control_plan;
 
+#[path = "connector_scan_metrics.rs"]
+mod scan_metrics;
+
 #[path = "connector_control_plan.rs"]
 pub(super) mod connector_control_plan;
 
@@ -111,8 +114,8 @@ use novarocks_observation_markers::{
     TASK_SPLIT_NO_MORE,
 };
 const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
-const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
-const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+pub(super) const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -458,10 +461,18 @@ struct IcebergScanData {
 
 impl IcebergScanData {
     fn control_recipe() -> Recipe {
-        Recipe::statements(vec![Spec::observed(
-            count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
-            &[READER, GRPC],
-        )])
+        let mut specs = vec![
+            Spec::observed(
+                count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
+                &[READER, GRPC],
+            ),
+            Spec::observed(
+                sum_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
+                &[READER, GRPC],
+            ),
+        ];
+        specs.extend(scan_metrics::specs());
+        Recipe::statements(specs)
     }
 }
 
@@ -471,13 +482,34 @@ impl Scenario for IcebergScanData {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
+        let mut declaration = crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
                 "reader and Task protocol for the Iceberg scan",
-            ))
+            ));
+        use novarocks_test_functional_catalog::InputKind;
+        for (file, kind) in [
+            ("src/scenarios/connector_scan_metrics.rs", InputKind::Member),
+            (
+                "src/scenarios/trino_protocol/query_observation.rs",
+                InputKind::Container,
+            ),
+            (
+                "src/scenarios/connector_control_plan.rs",
+                InputKind::Container,
+            ),
+            (
+                "src/scenarios/sql_execution_controls.rs",
+                InputKind::Container,
+            ),
+        ] {
+            declaration
+                .owned_inputs
+                .push(crate::scenario::definition_input(file, kind));
+        }
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -488,9 +520,10 @@ impl Scenario for IcebergScanData {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config(&self, scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = connector_control_plan::launch_config();
         apply_reader_cache(&mut launch.config_overlay);
+        scan_metrics::policy(scenario_root, &mut launch)?;
         Ok(launch)
     }
 
@@ -545,14 +578,19 @@ impl Scenario for IcebergScanData {
             }
             // A count alone can be right while the values are not; the sum pins
             // which rows were read, not just how many.
-            let summed: Vec<i64> = control
-                .execute(query)
-                .and_then(connector_bigint_rows)
-                .context("sum values through the connector read")?;
+            let summed: Vec<i64> = connector_control_plan::query(
+                context,
+                &self.controls.take(1)?,
+                &mut control,
+                &query,
+            )
+            .and_then(|rows| connector_bigint_rows(rows).map_err(anyhow::Error::from))
+            .context("sum values through the connector read")?;
             if summed != [45_000_150_000] {
                 bail!("connector read summed {summed:?}, expected [45000150000]");
             }
 
+            scan_metrics::verify(context, &self.controls)?;
             context.action("assert splits reached more than one backend process");
             let logs =
                 wait_for_backend_logs(context, "observe connector split assignments", |logs| {
@@ -598,7 +636,7 @@ enum CacheRead {
 /// nothing cached, so its misses are the cost of loading each file once. Every
 /// later miss loads a file on one more Worker, and the total stops growing when
 /// all of them hold all files.
-fn warm_every_worker(
+pub(super) fn warm_every_worker(
     context: &mut ScenarioContext,
     control: &mut SqlSession,
     query: &str,
@@ -699,7 +737,7 @@ fn check_cache_profile(
     }
 }
 
-fn worker_memory_sample(text: &str, name: &str) -> Result<Option<i64>> {
+pub(super) fn worker_memory_sample(text: &str, name: &str) -> Result<Option<i64>> {
     let mut rows = text.lines().filter_map(|line| {
         let (key, value) = line.split_once(' ')?;
         (key.split('{').next() == Some(name)).then_some(value)
@@ -5601,7 +5639,7 @@ pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
     launch
 }
 
-fn apply_reader_cache(overlay: &mut CrossProcessConfigOverlay) {
+pub(super) fn apply_reader_cache(overlay: &mut CrossProcessConfigOverlay) {
     overlay.set(
         RoleTarget::AllBe,
         RoleFile::Sidecar,
@@ -6044,8 +6082,12 @@ fn catalog_sql_text(value: &str) -> String {
 }
 
 pub(super) fn local_rest_catalog_sql(catalog: &str, rest: &LocalWarehouseRestFixture) -> String {
-    let uri = catalog_sql_text(rest.uri());
-    let warehouse = catalog_sql_text(rest.warehouse_uri());
+    rest_catalog_sql(catalog, rest.uri(), rest.warehouse_uri())
+}
+
+pub(super) fn rest_catalog_sql(catalog: &str, uri: &str, warehouse: &str) -> String {
+    let uri = catalog_sql_text(uri);
+    let warehouse = catalog_sql_text(warehouse);
     format!(
         "CREATE CATALOG {catalog} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', \"iceberg.rest-catalog.uri\" = '{uri}', \"iceberg.rest-catalog.warehouse\" = '{warehouse}')"
     )

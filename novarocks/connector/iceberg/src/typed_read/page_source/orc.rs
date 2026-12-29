@@ -32,13 +32,9 @@ pub(super) fn admit(request: &IcebergPageSourceRequest<'_>) -> Result<(), Connec
 }
 
 impl IcebergDataPageSource {
-    pub(super) async fn open_orc(&mut self, access: &FsAccessHandle) -> Result<(), ConnectorError> {
+    pub(super) async fn open_orc(&mut self, file: BoundFile) -> Result<(), ConnectorError> {
         let checks = self.layout.predicate_checks(&self.effective_predicate)?;
-        let size = self.file_size()?;
         let path = self.file.path();
-        let file = access
-            .bind_location(path, FileIdentity::new(path, size, None))
-            .map_err(map_file_error)?;
         let request = FileReadRequest {
             file,
             format: FileFormat::Orc,

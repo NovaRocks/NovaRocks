@@ -1,0 +1,26 @@
+[package]
+name = "novarocks-mysql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+chrono.workspace = true
+mysql_async = { version = "=0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
+mysql_common = { version = "=0.37.3", default-features = false }
+arrow-schema.workspace = true
+novarocks-scalar-types.workspace = true
+novarocks-relational.workspace = true
+novarocks-secret.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

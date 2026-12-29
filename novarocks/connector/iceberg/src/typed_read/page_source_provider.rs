@@ -38,9 +38,9 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
-    BoundFile, CacheOptions, DataCachePolicy, FileIdentity, FileReadContext, FileReadRange,
-    FileReaderOptions, ParquetInterpretationPolicy, ParquetMetadataInspection, PreparedFileInput,
-    ReaderSizing, inspect_parquet_metadata_from_prepared, parquet_footer_range,
+    BoundFile, CacheOptions, DataCachePolicy, FileReadContext, FileReadRange, FileReaderOptions,
+    ParquetInterpretationPolicy, ParquetMetadataInspection, PreparedFileInput, ReaderSizing,
+    inspect_parquet_metadata_from_prepared, parquet_footer_range,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -110,9 +110,10 @@ struct IcebergPreparedPageSource {
     verification: Option<
         futures::future::BoxFuture<
             'static,
-            Result<super::delete_manager::VerifiedDeletes, ConnectorError>,
+            Result<(super::delete_manager::VerifiedDeletes, BoundFile), ConnectorError>,
         >,
     >,
+    bound_file: Option<BoundFile>,
     verified: Option<super::delete_manager::VerifiedDeletes>,
     table: super::table_handle::IcebergTableHandle,
     split: super::split::IcebergSplit,
@@ -173,8 +174,9 @@ impl IcebergPreparedPageSource {
     fn parse_prepared_footer(
         &mut self,
         file: BoundFile,
-        input: PreparedFileInput,
+        mut input: PreparedFileInput,
     ) -> Result<(), ConnectorError> {
+        input.accept();
         let inspection = inspect_parquet_metadata_from_prepared(
             file.clone(),
             input.clone(),
@@ -240,6 +242,9 @@ impl IcebergPreparedPageSource {
             let verification = self.verification.get_or_insert_with(|| {
                 let split = self.split.clone();
                 let table = self.table.clone();
+                let binding = self.access_binding.clone();
+                let footers = self.footers.clone();
+                let cache = DataCachePolicy::external(self.options.cache_options.clone());
                 let mut context = self.context.clone();
                 // Preparation is advanced by a synchronous host step. Yield
                 // back to it between chunks even for fully cached metadata.
@@ -247,14 +252,49 @@ impl IcebergPreparedPageSource {
                 async move {
                     let relation =
                         IcebergReadRelation::of_table(&table, split.partition_spec_id())?;
-                    relation.prepare_deletes(&split, &context).await
+                    let verified = relation.prepare_deletes(&split, &context).await?;
+                    let size = u64::try_from(split.file_size())
+                        .map_err(|_| invalid("negative iceberg file size"))?;
+                    let live = relation
+                        .live_file(&split)
+                        .filter(|_| cache.datacache_requested());
+                    let file = if live.is_some() && binding.has_file_cache() {
+                        // The host can poll preparation on a CPU thread without
+                        // a Tokio reactor. Keep authorization and the managed
+                        // metadata wait on the original file runtime. Dropping
+                        // preparation aborts this waiter, not another split's pin.
+                        let spawner = context.io_spawner.clone();
+                        let (send, receive) = tokio::sync::oneshot::channel();
+                        let mut job = spawner
+                            .spawn(Box::pin(async move {
+                                let result = footers
+                                    .bind_data(&binding, &context, split.path(), size, live)
+                                    .await;
+                                let _ = send.send(result);
+                            }))
+                            .map_err(map_file_error)?;
+                        job.drain().await.map_err(map_file_error)?;
+                        receive
+                            .await
+                            .map_err(|_| invalid("file binding lost its result"))??
+                    } else {
+                        binding
+                            .resolve_access(split.path())?
+                            .bind_location(
+                                split.path(),
+                                novarocks_fs::FileIdentity::new(split.path(), size, None),
+                            )
+                            .map_err(map_file_error)?
+                    };
+                    Ok((verified, file))
                 }
                 .boxed()
             });
             match verification.as_mut().now_or_never() {
                 None => return ConnectorPreparationProgress::Deferred,
                 Some(Err(error)) => return self.fail(error),
-                Some(Ok(verified)) => {
+                Some(Ok((verified, file))) => {
+                    self.bound_file = Some(file);
                     self.verification = None;
                     self.verified = Some(verified);
                 }
@@ -291,17 +331,11 @@ impl IcebergPreparedPageSource {
                             ));
                         }
                     };
-                    let access = match self.access_binding.resolve_access(self.split.path()) {
-                        Ok(access) => access,
-                        Err(error) => return self.fail(error),
-                    };
-                    let file = match access.bind_location(
-                        self.split.path(),
-                        FileIdentity::new(self.split.path(), file_size, None),
-                    ) {
-                        Ok(file) => file,
-                        Err(error) => return self.fail(map_file_error(error)),
-                    };
+                    let file = self
+                        .bound_file
+                        .as_ref()
+                        .expect("verified file binding")
+                        .clone();
                     let tail_length = if file_size <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES
                         && file_size <= remaining
                     {
@@ -327,7 +361,7 @@ impl IcebergPreparedPageSource {
                     mut candidate,
                 } => match candidate.advance(remaining) {
                     Ok(ConnectorPreparationProgress::Ready) => {
-                        let tail = match candidate.take_ready() {
+                        let mut tail = match candidate.take_ready() {
                             Ok(Some(tail)) => tail,
                             Ok(None) => {
                                 return self.fail(invalid(
@@ -336,6 +370,7 @@ impl IcebergPreparedPageSource {
                             }
                             Err(error) => return self.fail(error),
                         };
+                        tail.accept();
                         let required = match parquet_footer_range(&file, &tail) {
                             Ok(required) => required,
                             Err(error) => return self.fail(map_file_error(error)),
@@ -652,6 +687,7 @@ where
                 sizing: settings.sizing,
                 footers,
                 delete_manager: Arc::clone(&self.delete_manager),
+                bound_file: None,
                 verified: None,
                 verification: None,
                 phase: FuturePreparationPhase::Unstarted,

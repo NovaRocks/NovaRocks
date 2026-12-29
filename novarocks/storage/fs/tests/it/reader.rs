@@ -42,7 +42,18 @@ fn exact_range_cache_requires_the_same_worker_domain_file_version_and_geometry()
     let cache = file_cache(4096);
     let resolver = FsAccessResolver::new().with_file_cache(cache.clone());
     let fixture = Fixture::from_path_with_resolver(directory, path, &resolver);
-    let file = &fixture.file;
+    let file = &fixture
+        .file
+        .access()
+        .bind(
+            0,
+            fixture
+                .file
+                .identity()
+                .clone()
+                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
+        )
+        .unwrap();
     let location = file.identity().path();
     let cancellation = FileCancellation::new();
     let private = std::fs::read(location).unwrap();
@@ -80,13 +91,37 @@ fn exact_range_cache_requires_the_same_worker_domain_file_version_and_geometry()
             .bind(0, FileIdentity::new(location, size, mtime))
             .unwrap()
     };
-    assert!(cache.lookup(&version(9, Some(7)), 2, 4).is_none());
+    let different_size = file
+        .access()
+        .bind(
+            0,
+            FileIdentity::new(location, 9, Some(7))
+                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
+        )
+        .unwrap();
+    assert!(cache.lookup(&different_size, 2, 4).is_none());
+    for (table, added) in [([2; 16], 41), ([1; 16], 42)] {
+        let other = file
+            .access()
+            .bind(
+                0,
+                file.identity()
+                    .clone()
+                    .with_generation(novarocks_fs::FileGeneration::immutable(table, added)),
+            )
+            .unwrap();
+        assert!(cache.lookup(&other, 2, 4).is_none());
+    }
+    let weight = cache.indexed_bytes();
     let unversioned = version(8, None);
     cache
         .populate(&unversioned, 2, &private[2..6], &cancellation)
         .unwrap();
     assert!(cache.lookup(&version(8, Some(0)), 2, 4).is_none());
-    assert_eq!(cache.lookup(&unversioned, 2, 4).unwrap(), hit);
+    assert!(cache.lookup(&unversioned, 2, 4).is_none());
+    assert!(cache.lookup(&fixture.file, 2, 4).is_none());
+    assert_eq!(cache.indexed_bytes(), weight);
+    assert_eq!(cache.lookup(file, 2, 4).unwrap(), hit);
 }
 
 #[test]
@@ -594,7 +629,20 @@ fn pyarrow_range_fixture(resolver: &FsAccessResolver) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("ranges.parquet");
     std::fs::write(&path, bytes).unwrap();
-    Fixture::from_path_with_resolver(directory, path, resolver)
+    let mut fixture = Fixture::from_path_with_resolver(directory, path, resolver);
+    fixture.file = fixture
+        .file
+        .access()
+        .bind(
+            0,
+            fixture
+                .file
+                .identity()
+                .clone()
+                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
+        )
+        .unwrap();
+    fixture
 }
 
 /// Keep the footer outside the data request count. The first id chunk is
@@ -628,7 +676,10 @@ fn assert_id_read(
             .byte_range(),
         (4, 4505)
     );
-    let physical = ConnectorIoBytes::default();
+    let cached = ConnectorIoBytes::default();
+    let external = ConnectorIoBytes::default();
+    let physical =
+        ConnectorIoBytes::default().child_with_read_sources(cached.clone(), external.clone());
     request.file = fixture
         .file
         .access()
@@ -671,7 +722,9 @@ fn assert_id_read(
     assert_eq!(ids.iter().sum::<i64>(), 523_776);
     assert_eq!(metrics.read_requests, requests);
     assert_eq!(metrics.bytes_read, requests * 4505);
-    assert_eq!(physical.snapshot(), Some(requests * 4505));
+    assert_eq!(physical.snapshot(), Some(4505));
+    assert_eq!(cached.snapshot(), Some(hits * 4505));
+    assert_eq!(external.snapshot(), Some(requests * 4505));
     assert_eq!((metrics.cache_hits, metrics.cache_misses), (hits, misses));
 }
 
@@ -717,7 +770,11 @@ fn parquet_fill_only_preserves_lru_order_across_versions_and_domains() {
         resolver
             .resolve_location(StorageAccessDomainId::from_bytes([domain; 32]), &path, None)
             .unwrap()
-            .bind(0, FileIdentity::new(&path, 73_651, time))
+            .bind(
+                0,
+                FileIdentity::new(&path, 73_651, time)
+                    .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
+            )
             .unwrap()
     };
     fixture.file = bind(1, None);

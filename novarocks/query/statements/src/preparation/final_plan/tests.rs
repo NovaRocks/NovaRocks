@@ -579,6 +579,7 @@ impl SqlCompletionFactSource for ScanFacts {
         use novarocks_sql::planning::dml::DmlStatisticsEvidence;
 
         Ok(match needs {
+            SqlNeedBatch::RelationAccess { id, .. } => SqlFactBatch::RelationAccess(*id),
             SqlNeedBatch::MaterializedViews(needs) => SqlFactBatch::MaterializedViews(
                 needs
                     .iter()
@@ -656,7 +657,8 @@ impl SqlCompletionFactSource for ScanFacts {
                         ConnectorReadFact::negotiated_with_filter_disposition(
                             need,
                             novarocks_sql_testkit::connector_contract(need),
-                            Some(ReadPushdownDisposition::Exact),
+                            (!need.predicates().is_empty())
+                                .then_some(ReadPushdownDisposition::Exact),
                         )
                         .unwrap()
                     })
@@ -664,6 +666,112 @@ impl SqlCompletionFactSource for ScanFacts {
             ),
             other => panic!("unexpected request: {other:?}"),
         })
+    }
+}
+
+struct InterruptedRead {
+    scope: StatementContext,
+    cancel: bool,
+}
+
+#[async_trait]
+impl SqlCompletionFactSource for InterruptedRead {
+    type Access = ();
+
+    async fn resolve(
+        &self,
+        needs: &SqlNeedBatch,
+        taken: &ReadAccessSink<()>,
+    ) -> Result<SqlFactBatch, SqlCompileError> {
+        let facts = ScanFacts.resolve(needs, taken).await?;
+        if matches!(needs, SqlNeedBatch::ConnectorReads(_)) {
+            if self.cancel {
+                self.scope
+                    .cancel(novarocks_query_admission::CancellationReason::Requested);
+                return std::future::pending().await;
+            }
+            return Err(SqlCompileError::DeadlineExceeded);
+        }
+        Ok(facts)
+    }
+}
+
+async fn io_for_test(
+    sql: &str,
+    scope: &StatementContext,
+    source: Arc<dyn SqlCompletionFactSource<Access = ()>>,
+    taken: &ReadAccessSink<()>,
+) -> Result<Box<novarocks_sql::compiler::IoFacts>, FinalPlanCompletionError> {
+    let driver = FinalPlanCompletionDriver::new(source);
+    let request = request(
+        novarocks_functions::testkit::installed_bundles(&[
+            &novarocks_value_functions::ValueFunctions,
+        ]),
+        sql,
+        SqlCompileControl::unbounded(),
+        SqlCompileIntent::Query,
+    )
+    .require_relation_access();
+    let cpu = PureSqlCompletionCpuFixture;
+    let authorized = driver
+        .bind(request, scope, taken, &cpu)
+        .await
+        .unwrap()
+        .unwrap();
+    driver
+        .plan_io(
+            authorized,
+            novarocks_sql::compiler::OptimizerWorkerCount::UNKNOWN,
+            scope,
+            taken,
+            &cpu,
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn io_finishes_at_the_negotiated_inputs_and_leaves_reads_with_the_original_sink() {
+    for (sql, inputs) in [("SELECT 1", 0), ("SELECT k FROM lakehouse.db.orders", 1)] {
+        let (_root, scope) = scope();
+        let taken = ReadAccessSink::new();
+        let io = io_for_test(sql, &scope, Arc::new(ScanFacts), &taken)
+            .await
+            .unwrap();
+        assert_eq!(taken.into_taken().len(), inputs);
+        let body = io.encode(&SqlCompileControl::unbounded()).unwrap();
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            document["inputTableColumnInfos"].as_array().unwrap().len(),
+            inputs
+        );
+        assert!(document.get("outputTable").is_none());
+    }
+}
+
+#[tokio::test]
+async fn io_keeps_a_borrowed_read_on_negotiation_failure_and_cancellation() {
+    for cancel in [false, true] {
+        let (_root, scope) = scope();
+        let taken = ReadAccessSink::new();
+        let source = Arc::new(InterruptedRead {
+            scope: scope.clone(),
+            cancel,
+        });
+        let outcome =
+            io_for_test("SELECT k FROM lakehouse.db.orders", &scope, source, &taken).await;
+        if cancel {
+            assert!(matches!(
+                outcome,
+                Err(FinalPlanCompletionError::Cancelled { .. })
+            ));
+        } else {
+            assert!(matches!(
+                outcome,
+                Err(FinalPlanCompletionError::DeadlineExceeded)
+            ));
+        }
+        assert_eq!(taken.into_taken().len(), 1);
     }
 }
 

@@ -23,11 +23,9 @@
 //!
 //! # The inherit-vs-stored rule
 //!
-//! A file without `first_row_id` predates row-ID allocation. Both lineage
-//! columns are NULL for that file, including physically stored values, matching
-//! iceberg-rust and Iceberg Java. Once a file has `first_row_id`, each column
-//! resolves independently: stored non-null values win, NULL or absent values
-//! inherit the row position or the file's data sequence number.
+//! Each column prefers a stored non-null value. A missing row ID inherits
+//! from the file's allocation range, if any. The update sequence inherits
+//! from the data file even for rows written before the upgrade to V3.
 
 use arrow::array::{Array, ArrayRef, Int64Array};
 use arrow::datatypes::Schema;
@@ -161,8 +159,8 @@ fn stored_values<'a>(
 
 /// Resolve `_row_id` for every row of a batch.
 ///
-/// Without the file's `first_row_id`, every value is NULL. Otherwise a stored
-/// non-null value wins and every other row inherits `first_row_id + position`.
+/// Unallocated files leave missing IDs null. Allocated files fill them
+/// with `first_row_id + position`.
 ///
 /// `positions` are the rows' file-level absolute zero-based positions. They
 /// are required for allocated files because a batch-relative index is not a
@@ -175,10 +173,13 @@ pub(crate) fn synthesize_row_id(
     first_row_id: Option<i64>,
     positions: &[i64],
 ) -> Result<Vec<Option<i64>>, String> {
-    let Some(first_row_id) = first_row_id else {
-        return Ok(vec![None; num_rows]);
-    };
     let stored = stored_values(schema, columns, IcebergRowLineageColumn::RowId)?;
+    let Some(first_row_id) = first_row_id else {
+        return Ok(match stored {
+            Some(values) => values.iter().collect(),
+            None => vec![None; num_rows],
+        });
+    };
 
     if positions.len() != num_rows {
         return Err(format!(
@@ -207,19 +208,15 @@ pub(crate) fn synthesize_row_id(
 
 /// Resolve `_last_updated_sequence_number` for every row of a batch.
 ///
-/// Without `first_row_id`, every value is NULL. Otherwise a stored non-null
-/// value wins and every other row inherits the data file's own sequence number.
+/// A stored non-null value wins and every other row inherits the data file's
+/// own sequence number, independently of row ID allocation.
 /// That sequence fact is demanded only by a row that inherits.
 pub(crate) fn synthesize_last_updated_sequence_number(
     schema: &Schema,
     columns: &[ArrayRef],
     num_rows: usize,
-    first_row_id: Option<i64>,
     data_sequence_number: Option<i64>,
 ) -> Result<Vec<Option<i64>>, String> {
-    if first_row_id.is_none() {
-        return Ok(vec![None; num_rows]);
-    }
     let stored = stored_values(
         schema,
         columns,
@@ -244,140 +241,4 @@ pub(crate) fn synthesize_last_updated_sequence_number(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use arrow::datatypes::{DataType, Field};
-    use std::collections::HashMap;
-    use std::sync::Arc;
-
-    fn field_with_id(name: &str, id: i32, ty: DataType, nullable: bool) -> Field {
-        let mut metadata = HashMap::new();
-        metadata.insert(PARQUET_FIELD_ID_META_KEY.to_string(), id.to_string());
-        Field::new(name, ty, nullable).with_metadata(metadata)
-    }
-
-    fn schema_with_stored_row_id() -> Schema {
-        Schema::new(vec![
-            Field::new("id", DataType::Int64, false),
-            field_with_id(
-                "_row_id",
-                ICEBERG_RESERVED_FIELD_ID_ROW_ID,
-                DataType::Int64,
-                true,
-            ),
-            field_with_id(
-                "_last_updated_sequence_number",
-                ICEBERG_RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
-                DataType::Int64,
-                true,
-            ),
-        ])
-    }
-
-    #[test]
-    fn locates_stored_row_lineage_columns_by_field_id() {
-        let schema = schema_with_stored_row_id();
-        let indices = stored_row_lineage_indices(&schema);
-        assert_eq!(indices.row_id, Some(1));
-        assert_eq!(indices.last_updated_seq, Some(2));
-    }
-
-    #[test]
-    fn synthesize_row_id_uses_stored_and_fallback_values() {
-        let schema = schema_with_stored_row_id();
-        let columns = vec![
-            Arc::new(Int64Array::from(vec![100_i64, 200, 300])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![Some(42_i64), None, Some(7)])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![None, None, None])) as ArrayRef,
-        ];
-
-        assert_eq!(
-            synthesize_row_id(&schema, &columns, 3, Some(1000), &[0, 1, 2])
-                .expect("synthesis succeeds"),
-            vec![Some(42), Some(1001), Some(7)]
-        );
-    }
-
-    #[test]
-    fn synthesize_row_id_honors_positions() {
-        let schema = Schema::new(vec![Field::new("id", DataType::Int64, false)]);
-        let columns = vec![Arc::new(Int64Array::from(vec![100_i64, 200])) as ArrayRef];
-
-        assert_eq!(
-            synthesize_row_id(&schema, &columns, 2, Some(500), &[3, 9])
-                .expect("synthesis succeeds"),
-            vec![Some(503), Some(509)]
-        );
-    }
-
-    /// A missing allocation base nulls the entire column, even stored values.
-    #[test]
-    fn missing_first_row_id_nulls_both_lineage_columns() {
-        let schema = schema_with_stored_row_id();
-        let columns = vec![
-            Arc::new(Int64Array::from(vec![100_i64, 200])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![Some(42_i64), None])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![Some(11_i64), Some(12)])) as ArrayRef,
-        ];
-        assert_eq!(
-            synthesize_row_id(&schema, &columns, 2, None, &[]).unwrap(),
-            vec![None, None]
-        );
-        assert_eq!(
-            synthesize_last_updated_sequence_number(&schema, &columns, 2, None, Some(99)).unwrap(),
-            vec![None, None]
-        );
-    }
-
-    #[test]
-    fn synthesize_last_updated_sequence_uses_stored_and_fallback_values() {
-        let schema = schema_with_stored_row_id();
-        let columns = vec![
-            Arc::new(Int64Array::from(vec![100_i64, 200])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![None, None])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![Some(11_i64), None])) as ArrayRef,
-        ];
-
-        assert_eq!(
-            synthesize_last_updated_sequence_number(&schema, &columns, 2, Some(500), Some(99))
-                .expect("synthesis succeeds"),
-            vec![Some(11), Some(99)]
-        );
-    }
-
-    /// The two columns decide independently: a file may materialize one and
-    /// leave the other to inheritance, and neither answer may leak into the
-    /// other.
-    #[test]
-    fn each_row_lineage_column_falls_back_on_its_own() {
-        let schema = Schema::new(vec![
-            Field::new("id", DataType::Int64, false),
-            field_with_id(
-                "_last_updated_sequence_number",
-                ICEBERG_RESERVED_FIELD_ID_LAST_UPDATED_SEQUENCE_NUMBER,
-                DataType::Int64,
-                true,
-            ),
-        ]);
-        let columns = vec![
-            Arc::new(Int64Array::from(vec![100_i64, 200])) as ArrayRef,
-            Arc::new(Int64Array::from(vec![Some(11_i64), Some(12)])) as ArrayRef,
-        ];
-        let indices = stored_row_lineage_indices(&schema);
-        assert!(!indices.contains(IcebergRowLineageColumn::RowId));
-        assert!(indices.contains(IcebergRowLineageColumn::LastUpdatedSequenceNumber));
-
-        // `_row_id` is absent, so every row inherits it ...
-        assert_eq!(
-            synthesize_row_id(&schema, &columns, 2, Some(500), &[3, 9])
-                .expect("synthesis succeeds"),
-            vec![Some(503), Some(509)]
-        );
-        // ... while the stored `_last_updated_sequence_number` is preserved.
-        assert_eq!(
-            synthesize_last_updated_sequence_number(&schema, &columns, 2, Some(500), Some(99))
-                .expect("synthesis succeeds"),
-            vec![Some(11), Some(12)]
-        );
-    }
-}
+mod tests;

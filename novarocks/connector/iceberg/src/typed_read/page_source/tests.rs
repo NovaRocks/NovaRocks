@@ -446,6 +446,7 @@ fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
         deletes: options.deletes.into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(3),
+        added_snapshot_id: None,
         file_first_row_id: options.first_row_id,
         decryption_data: options.decryption,
         split_weight: SplitWeight::STANDARD,
@@ -1087,6 +1088,59 @@ fn a_closed_scan_reads_no_footer_and_asks_the_filter_nothing() {
         harness.footers.is_empty().expect("footer cache"),
         "a closed scan must not read a footer"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn demand_drives_a_suspended_preparations_generation_without_another_head() {
+    struct Inline;
+    impl novarocks_fs::FileCacheScope for Inline {
+        fn run(&self, step: &mut dyn FnMut()) {
+            step();
+        }
+    }
+
+    let runtime = tokio_runtime();
+    let mut context = read_context(&runtime);
+    let gate = GatedFileIoSpawner::closed(runtime.handle().clone());
+    let service = crate::typed_read::test_spawners::route_reads_through(&mut context, gate.clone());
+    let cache =
+        novarocks_fs::FileCache::new(std::num::NonZeroU64::new(1024).unwrap(), Arc::new(Inline));
+    let binding = IcebergReadBinding::new(
+        None,
+        FsAccessResolver::new().with_file_cache(cache),
+        context.runtime.clone(),
+        novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
+        context.io_spawner.clone(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.parquet");
+    let size = write_data_file(&path, 1);
+    let footers = ParquetFooterCache::new();
+    runtime.block_on(async {
+        let bind = || {
+            footers.bind_data(
+                &binding,
+                &context,
+                path.to_str().unwrap(),
+                size,
+                Some(([3; 16], 9)),
+            )
+        };
+        let mut speculative = std::pin::pin!(bind());
+        assert!(futures::poll!(&mut speculative).is_pending());
+        assert_eq!(gate.started(), 1);
+        gate.release(1);
+        let demand = tokio::time::timeout(Duration::from_secs(5), bind())
+            .await
+            .expect("no further preparation turn")
+            .unwrap();
+        assert!(demand.identity().generation().is_some());
+        let original = speculative.await.unwrap();
+        assert_eq!(original.identity(), demand.identity());
+        assert_eq!(gate.started(), 1);
+        service.drain().await.unwrap();
+    });
 }
 
 #[test]

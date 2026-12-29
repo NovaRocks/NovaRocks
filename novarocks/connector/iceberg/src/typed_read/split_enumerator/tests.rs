@@ -58,6 +58,7 @@ fn read_file(path: &str, size: i64, record_count: i64) -> IcebergReadFile {
         manifest_path: Some("m0.avro".to_string()),
         first_row_id: Some(500),
         data_sequence_number: Some(9),
+        added_snapshot_id: Some(47),
         manifest: std::sync::Arc::new(crate::read_model::IcebergDataFileMetadata {
             file_format: crate::iceberg::spec::DataFileFormat::Parquet,
             split_offsets: Vec::new(),
@@ -201,12 +202,11 @@ fn amount_column() -> IcebergColumnHandle {
 #[test]
 fn target_size_cutting_never_crosses_a_file_boundary() {
     let handle = handle_with(Some(100), BTreeSet::from([amount_column()]));
+    let mut unknown = read_file("b.parquet", 40, 4);
+    unknown.added_snapshot_id = None;
     let mut source = split_source_for(
         &handle,
-        vec![
-            planned(read_file("a.parquet", 250, 10)),
-            planned(read_file("b.parquet", 40, 4)),
-        ],
+        vec![planned(read_file("a.parquet", 250, 10)), planned(unknown)],
     );
     let splits = all_splits(&mut source, 16);
 
@@ -223,6 +223,12 @@ fn target_size_cutting_never_crosses_a_file_boundary() {
             ("b.parquet".to_string(), 0, 40),
         ]
     );
+    assert!(
+        splits[..3]
+            .iter()
+            .all(|s| s.added_snapshot_id() == Some(47))
+    );
+    assert_eq!(splits[3].added_snapshot_id(), None);
     // The 50-byte tail and the 40-byte file are never packed together.
     assert!(splits.iter().all(|split| split.length() <= 100));
 }
@@ -841,6 +847,7 @@ fn split_facts_are_copied_from_the_pinned_manifest_view() {
 
     assert_eq!(split.file_record_count(), 42);
     assert_eq!(split.data_sequence_number(), Some(9));
+    assert_eq!(split.added_snapshot_id(), Some(47));
     assert_eq!(split.file_first_row_id(), Some(500));
     assert_eq!(split.partition_spec_id(), 7);
     let schema = partitioned_schema();

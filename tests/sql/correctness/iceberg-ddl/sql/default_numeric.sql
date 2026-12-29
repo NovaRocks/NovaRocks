@@ -34,10 +34,12 @@ ALTER TABLE ${case_db}.t ADD COLUMN percentage DOUBLE DEFAULT 95.5;
 ALTER TABLE ${case_db}.t ADD COLUMN zero_v INT DEFAULT 0;
 ALTER TABLE ${case_db}.t ADD COLUMN neg_v INT DEFAULT -100;
 
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT id, name, score, salary, revenue, rating, percentage, zero_v, neg_v
 FROM ${case_db}.t ORDER BY id;
 
 INSERT INTO ${case_db}.t (id, name) VALUES ROW(3, 'charlie');
 
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT id, name, score, salary, revenue, rating, percentage, zero_v, neg_v
 FROM ${case_db}.t ORDER BY id;

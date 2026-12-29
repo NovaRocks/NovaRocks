@@ -16,10 +16,12 @@
 -- under the License.
 
 -- query 1
+-- @non_trino=Trino refuses this with SCHEMA_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW CREATE SCHEMA reject_ice.reject_ns;
 
 -- query 2
+-- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW CREATE FUNCTION reject_ice.reject_ns.f;
 
@@ -44,9 +46,11 @@ DESCRIBE trc7_missing_catalog.reject_ns.t;
 SHOW STATS FOR (SELECT 1 AS id);
 
 -- query 8
+-- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW CURRENT ROLES FROM reject_ice;
 
 -- query 9
+-- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW ROLE GRANTS FROM reject_ice;

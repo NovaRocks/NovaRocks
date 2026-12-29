@@ -174,6 +174,7 @@ INSERT INTO ${case_db}.test_all_type_not_null VALUES
 -- ============================================================
 
 -- query 22
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- inner join with subquery predicates on varchar/datetime/decimal columns
 -- @order_sensitive=false
 select * from
@@ -183,6 +184,7 @@ and t1d = 20 and t1f = 1.1 and id_datetime between TIMESTAMP '2021-01-01 00:00:0
 on t1.t1a > t2.t1a and t1.t1b = t2.t1b and t1.t1c > t2.t1c and t1.id_datetime < t2.id_datetime;
 
 -- query 23
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- left join with subquery predicates on varchar/datetime/decimal columns
 -- @order_sensitive=false
 select * from
@@ -192,6 +194,7 @@ and t1d = 20 and t1f = 1.1 and id_datetime between TIMESTAMP '2021-01-01 00:00:0
 on t1.t1a > t2.t1a and t1.t1b = t2.t1b and t1.t1c > t2.t1c and t1.id_datetime < t2.id_datetime;
 
 -- query 24
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- inner join with OR predicate and date comparison
 select * from
 (select * from ${case_db}.test_all_type where (t1d in (1, 2, 3) and id_date = DATE '2021-01-01') or (id_date > DATE '2021-04-01')) t1
@@ -199,6 +202,7 @@ inner join ${case_db}.test_all_type_not_null t2
 on t1.t1d > t2.t1d and t1.id_date = t2.id_date;
 
 -- query 25
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- left join with OR predicate and date comparison
 select * from
 (select * from ${case_db}.test_all_type where (t1d in (1, 2, 3) and id_date = DATE '2021-01-01') or (id_date > DATE '2021-04-01')) t1
@@ -206,6 +210,7 @@ left join ${case_db}.test_all_type_not_null t2
 on t1.t1d > t2.t1d and t1.id_date = t2.id_date;
 
 -- query 26
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- inner join with abs() function in join key
 -- @order_sensitive=false
 select * from
@@ -214,6 +219,7 @@ inner join ${case_db}.test_all_type_not_null t2
 on abs(t1.t1b + t1.t1d) = t2.t1b;
 
 -- query 27
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- left join with abs() function in join key
 -- @order_sensitive=false
 select * from
@@ -226,6 +232,7 @@ on abs(t1.t1b + t1.t1d) = t2.t1b;
 -- ============================================================
 
 -- query 28
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- inner join with reversed table order
 -- @order_sensitive=false
 select * from ${case_db}.test_all_type_not_null t2
@@ -234,6 +241,7 @@ and t1d = 20 and t1f = 1.1 and id_datetime between TIMESTAMP '2021-01-01 00:00:0
 on t1.t1a > t2.t1a and t1.t1b = t2.t1b and t1.t1c > t2.t1c and t1.id_datetime < t2.id_datetime;
 
 -- query 29
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- right join with reversed table order
 -- @order_sensitive=false
 select * from ${case_db}.test_all_type_not_null t2
@@ -246,6 +254,7 @@ on t1.t1a > t2.t1a and t1.t1b = t2.t1b and t1.t1c > t2.t1c and t1.id_datetime < 
 -- ============================================================
 
 -- query 30
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- inner join with aggregation subquery and HAVING predicate
 -- @order_sensitive=false
 select * from
@@ -254,6 +263,7 @@ inner join ${case_db}.test_all_type_not_null t2
 on t1.t1d = t2.t1d and t1.t1a = t2.t1a;
 
 -- query 31
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- left join with aggregation subquery and HAVING predicate
 -- @order_sensitive=false
 select * from

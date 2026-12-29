@@ -55,6 +55,7 @@ pub struct InsertDescriptionInput {
 }
 
 pub struct PreparedInsertDescription {
+    pub target: novarocks_catalog_types::naming::TableIdentity,
     pub bindings: Arc<crate::planning::WriteBindings>,
     pub query: novarocks_sql_parser::ast::Query,
     pub assignments: novarocks_sql::compiler::SqlWriteAssignments,

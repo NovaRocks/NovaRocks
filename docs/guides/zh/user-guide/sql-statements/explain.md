@@ -28,15 +28,24 @@ under the License.
 ```text
 EXPLAIN [ ( TYPE { LOGICAL | DISTRIBUTED } [, FORMAT TEXT ] ) ] query
 EXPLAIN (TYPE VALIDATE) statement
+EXPLAIN (TYPE IO [, FORMAT { TEXT | JSON } ]) statement
 ```
 
-单列 `Explain String` 逐行返回计划。可单独写 FORMAT TEXT。规划可以访问元数据，普通查询不执行数据扫描。当前不支持 TYPE IO 和 JSON、GRAPHVIZ 计划。
+单列 `Explain String` 逐行返回计划。可单独写 FORMAT TEXT。规划可以访问元数据，普通查询不执行数据扫描。当前不支持分布式 JSON 计划和 GRAPHVIZ。
 
 ## 校验语句
 
 `TYPE VALIDATE` 支持查询和 Iceberg INSERT，也可以在它后面使用 `EXECUTE` 或 `EXECUTE IMMEDIATE`。校验检查名称、类型、权限和写入目标，成功返回一列 `Valid`，只有一行布尔值 `true`。失败时客户端收到错误。重复指定选项时分别取第一个 TYPE 和第一个 FORMAT。校验忽略 FORMAT。
 
 校验会读取必要的目录信息，执行 LIMIT 等位置所需的参数计算。它不扫描数据，不写入表，也无法预判执行阶段的数据错误或提交冲突。INSERT 使用当前会话解析未限定的源表，目标分支必须可写。
+
+## 查看输入和目标
+
+`TYPE IO` 支持查询和 Iceberg INSERT，包括通过 EXECUTE 或 EXECUTE IMMEDIATE 提交的语句。省略 FORMAT、指定 TEXT 或 JSON 都返回一行一列 `Query Plan varchar(n)`。长度按 JSON 正文的 Unicode 码点数计算。规划会读取必要的元数据，止于分片前，不执行读写。
+
+- `inputTableColumnInfos` 列出优化后保留的输入。每项含表、静态列域与扫描估算。同一表的不同约束或估算会分别保留。常量查询可以没有输入。
+- `outputTable` 只出现在 INSERT 中。策略子查询也可能成为输入。若必须展示的表、列或条件受限，解释会失败。
+- `estimate` 给出整句的估算。未知项用字符串 `"NaN"`，已知的零用数字 0。INSERT 的源估算仅用于输入，写入根五项均未知。
 
 ## 示例
 
@@ -45,10 +54,11 @@ EXPLAIN (TYPE VALIDATE) statement
 ```sql
 EXPLAIN (TYPE VALIDATE) INSERT INTO sales VALUES (2, 12.5);
 EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'SELECT id FROM sales LIMIT ?' USING 1 + 1;
+EXPLAIN (TYPE IO) INSERT INTO sales SELECT id, total FROM sales WHERE id >= 2;
 EXPLAIN (TYPE LOGICAL, FORMAT TEXT) SELECT sum(id) FROM lake.demo_shop.sales;
 ```
 
-前两条各返回一个真值。最后一条计划中可以看到 SCAN、聚合和数据汇合。不要把行号当作时间或把扫描节点当成真实读取量。
+前两条各返回一个真值。第三条的输入和目标都是 `sales`，不会新增数据。最后一条返回逻辑计划。不要把行号当作时间或把扫描节点当成真实读取量。
 
 ## 估算行
 

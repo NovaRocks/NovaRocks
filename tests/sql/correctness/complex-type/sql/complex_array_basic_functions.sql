@@ -35,6 +35,7 @@ CREATE TABLE ${case_db}.quoted_values (id INTEGER, v VARCHAR) WITH (format_versi
 INSERT INTO ${case_db}.quoted_values VALUES (1,'"abc"'), (2,'""'), (3,'"é"');
 
 -- query 3
+-- @skip_trino=__array_element_at is a NovaRocks internal function.
 SELECT id, length(element_at(ARRAY[v], 1)) AS n,
        element_at(ARRAY[v],1) = v AS forward_ok,
        element_at(ARRAY[v],-1) = v AS reverse_ok,
@@ -46,6 +47,7 @@ SELECT id, length(element_at(ARRAY[v], 1)) AS n,
 FROM (VALUES (1,'"abc"'),(2,'""'),(3,'"é"')) AS t(id,v) ORDER BY id;
 
 -- query 4
+-- @skip_trino=__array_element_at is a NovaRocks internal function.
 SELECT id, length(element_at(ARRAY[v], 1)) AS n,
        element_at(ARRAY[v],1) = v AS forward_ok,
        element_at(ARRAY[v],-1) = v AS reverse_ok,
@@ -135,6 +137,7 @@ SELECT cardinality(ngrams(repeat(id,2000),1000))
 FROM ${case_db}.array_inputs WHERE id = 1;
 
 -- query 16
+-- @non_trino=Trino limits the array_union hash set to 4 MiB.
 -- The host admits both sides of Trino's representation-dependent 4 MiB boundary.
 SELECT id, cardinality(a) AS distinct_count, length(a[1]) AS payload_bytes,
        length(b[1]) AS try_bytes, a[1] = v AND b[1] = v AS intact
@@ -148,6 +151,7 @@ FROM (
 DROP TABLE ${case_db}.array_inputs;
 
 -- query 18
+-- @non_trino=Trino limits the array_union hash set to 4 MiB.
 -- Changing the JSON spelling can change Trino's size check for the same numeric key.
 WITH t(a) AS (SELECT CAST(CAST(DECIMAL '0.00000000001' AS VARIANT) AS JSON)),
      keys(a,b,pad) AS (SELECT a, json_parse(json_format(a)), CAST(rpad('x',4194280,'x') AS JSON) FROM t)
@@ -157,6 +161,7 @@ SELECT cardinality(array_union(ARRAY[a],ARRAY[pad])) AS direct_count,
 FROM keys;
 
 -- query 19
+-- @non_trino=Trino limits the array_union hash set to 4 MiB.
 -- The same VARIANT decimal may have different physical widths.
 WITH t(a,b,pad) AS (
     SELECT CAST(DECIMAL '1.0' AS VARIANT),

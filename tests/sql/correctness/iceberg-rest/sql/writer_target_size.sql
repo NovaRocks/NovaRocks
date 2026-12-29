@@ -25,6 +25,7 @@ INSERT INTO ice_rest.rwm13_roll_${uuid0}.t
 SELECT CAST(1 AS BIGINT), generate_series FROM TABLE(sequence(1, 20000)) AS generate_series(generate_series);
 
 -- query 2
+-- @non_trino=The number of files depends on the writers each engine starts.
 SELECT count(*) > 1 AS rolled, sum(record_count) AS rows_in_files
 FROM ice_rest.rwm13_roll_${uuid0}."t$files" WHERE content = 0;
 

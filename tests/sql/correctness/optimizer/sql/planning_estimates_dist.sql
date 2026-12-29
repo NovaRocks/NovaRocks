@@ -28,6 +28,7 @@ ANALYZE ${case_db}.i;
 ANALYZE ${case_db}.p;
 
 -- The whole plan is recorded, so every node shows its line and no other.
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN
 SELECT o.id, i.quantity FROM ${case_db}.o o
 JOIN ${case_db}.i i ON o.id = i.order_id JOIN ${case_db}.p p ON o.payment = p.id;
@@ -62,7 +63,9 @@ EXPLAIN ANALYZE VERBOSE
 SELECT o.id, i.quantity FROM ${case_db}.o o LEFT JOIN ${case_db}.i i ON o.id = i.order_id;
 
 -- A system table has no row count. Counting its rows still returns one row.
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN SELECT node_id FROM system.runtime.nodes;
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN SELECT count(*) FROM system.runtime.nodes;
 
 -- The count has a known size, but the scan below it is priced from a
@@ -78,6 +81,7 @@ EXPLAIN SELECT count(*) FROM system.runtime.nodes;
 EXPLAIN ANALYZE VERBOSE
 SELECT o.id, i.quantity FROM ${case_db}.o o JOIN ${case_db}.i i ON o.id = i.order_id
 JOIN (SELECT count(*) AS n FROM system.runtime.nodes) s ON o.id + i.quantity = s.n;
+-- @non_trino=The rows depend on the number of cluster nodes.
 SELECT o.id, i.quantity FROM ${case_db}.o o JOIN ${case_db}.i i ON o.id = i.order_id
 JOIN (SELECT count(*) AS n FROM system.runtime.nodes) s ON o.id + i.quantity = s.n
 ORDER BY o.id, i.quantity;

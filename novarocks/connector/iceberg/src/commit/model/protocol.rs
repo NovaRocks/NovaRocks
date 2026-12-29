@@ -238,7 +238,9 @@ impl CommitProtocol {
     pub(crate) const fn requires_target_branch(&self) -> bool {
         matches!(
             self,
-            Self::Truncate
+            Self::Append { .. }
+                | Self::RowDelta { .. }
+                | Self::Truncate
                 | Self::Delete
                 | Self::RewriteFiles { .. }
                 | Self::MvRefresh { .. }

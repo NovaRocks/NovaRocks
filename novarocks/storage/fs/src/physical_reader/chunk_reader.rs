@@ -131,7 +131,7 @@ pub(crate) struct BoundChunkReader {
 enum ReadTier {
     Ready(Bytes),
     SmallFile { start: usize, end: usize },
-    Remote,
+    Remote { missing: usize },
 }
 
 impl BoundChunkReader {
@@ -238,7 +238,9 @@ impl BoundChunkReader {
                     Some(whole) => whole.clone(),
                     None => {
                         let whole = self.fetch_bytes(0, self.small_file_length()?)?;
-                        let _ = self.small_file.set(whole);
+                        if self.small_file.set(whole).is_ok() {
+                            self.accept_small_file();
+                        }
                         self.small_file
                             .get()
                             .expect("small-file probe initialized")
@@ -248,9 +250,10 @@ impl BoundChunkReader {
                 self.context.check_active()?;
                 Ok(whole.slice(start..end))
             }
-            ReadTier::Remote => {
+            ReadTier::Remote { missing } => {
                 let bytes = self.fetch_bytes(start, length)?;
                 self.populate_cache(start, length, &bytes, populate_cache)?;
+                self.file.accept(missing, 0);
                 Ok(bytes)
             }
         }
@@ -268,15 +271,20 @@ impl BoundChunkReader {
                 let whole_length = self.small_file_length()?;
                 let whole = self
                     .small_file
-                    .get_or_try_init(|| self.fetch_bytes_async(0, whole_length))
+                    .get_or_try_init(|| async {
+                        let bytes = self.fetch_bytes_async(0, whole_length).await?;
+                        self.accept_small_file();
+                        Ok::<_, FileError>(bytes)
+                    })
                     .await?
                     .clone();
                 self.context.check_active()?;
                 Ok(whole.slice(start..end))
             }
-            ReadTier::Remote => {
+            ReadTier::Remote { missing } => {
                 let bytes = self.fetch_bytes_async(start, length).await?;
                 self.populate_cache(start, length, &bytes, populate_cache)?;
+                self.file.accept(missing, 0);
                 Ok(bytes)
             }
         }
@@ -301,11 +309,17 @@ impl BoundChunkReader {
             ));
         }
 
-        if let Some(input) = &self.prepared_input {
-            let prepared = input.range();
-            if start >= prepared.start && end <= prepared.end {
+        if length == 0 {
+            return Ok(ReadTier::Ready(Bytes::new()));
+        }
+        let mut missing = length;
+        if let Some(input) = &self.prepared_input
+            && let Some(overlap) = input.overlap(start..end)
+        {
+            missing -= (overlap.end - overlap.start) as usize;
+            if missing == 0 {
                 self.context.check_active()?;
-                let from = (start - prepared.start) as usize;
+                let from = (start - input.range().start) as usize;
                 return Ok(ReadTier::Ready(input.bytes().slice(from..from + length)));
             }
         }
@@ -325,7 +339,7 @@ impl BoundChunkReader {
             return Ok(ReadTier::SmallFile { start, end });
         }
 
-        if length != 0
+        if self.file.identity().generation().is_some()
             && self
                 .cache
                 .as_ref()
@@ -335,12 +349,21 @@ impl BoundChunkReader {
             if let Some(bytes) = cache.lookup(&self.file, start, length) {
                 self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
                 self.context.check_active()?;
+                self.file.accept(missing, missing);
                 return Ok(ReadTier::Ready(bytes));
             }
             self.metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
             self.context.check_active()?;
         }
-        Ok(ReadTier::Remote)
+        Ok(ReadTier::Remote { missing })
+    }
+
+    fn accept_small_file(&self) {
+        let covered = self
+            .prepared_input
+            .as_ref()
+            .map_or(0, |input| input.bytes().len());
+        self.file.accept(self.file_size() as usize - covered, 0);
     }
 
     fn small_file_length(&self) -> FileResult<usize> {
@@ -432,7 +455,7 @@ impl BoundChunkReader {
                 metrics
                     .partial_prefetch_copy_bytes
                     .fetch_add(partial_copy_bytes as u64, Ordering::Relaxed);
-                let result = request.result_ready().await;
+                let result = request.source_ready().await;
                 return match result {
                     Err(error) => Err(error),
                     Ok(bytes) => {
@@ -459,7 +482,7 @@ impl BoundChunkReader {
                 cancellation,
                 &spawner,
             )?;
-            let result = operation.result_ready().await;
+            let result = operation.source_ready().await;
             let drained = operation.drained().await;
             match result {
                 Err(error) => Err(error),

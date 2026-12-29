@@ -31,6 +31,7 @@ use crate::{
 /// The caller must also await `drained` or `stop_and_drain` before releasing a
 /// request slot or a buffer reservation associated with that operation.
 pub struct FileRangeOperation {
+    recorder: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
     cancellation: FileCancellation,
     result: Option<oneshot::Receiver<FileResult<Bytes>>>,
     task: FileIoJob,
@@ -47,12 +48,14 @@ impl FileRangeOperation {
         let cancellation = cancellation.child();
         let (sender, result) = oneshot::channel();
         let operation_cancellation = cancellation.clone();
+        let recorder = file.recorder().cloned();
         let task = spawner.spawn(Box::pin(async move {
-            let outcome = file.read(range, &operation_cancellation).await;
+            let outcome = file.read_source(range, &operation_cancellation).await;
             let _ = sender.send(outcome);
         }))?;
         Ok(Self {
             cancellation,
+            recorder,
             result: Some(result),
             task,
         })
@@ -107,6 +110,7 @@ impl FileRangeOperation {
         let cancellation = cancellation.child();
         let (sender, result) = oneshot::channel();
         let operation_cancellation = cancellation.clone();
+        let recorder = file.recorder().cloned();
         let task = spawner.spawn(Box::pin(async move {
             let outcome = async {
                 let mut filled = 0usize;
@@ -121,7 +125,7 @@ impl FileRangeOperation {
                     let segment_offset = offset
                         .checked_add(filled_u64)
                         .ok_or_else(|| FileError::invalid("range segment offset overflows"))?;
-                    file.read_into(
+                    file.read_source_into(
                         FileReadRange::Bounded {
                             offset: segment_offset,
                             length: segment_len_u64,
@@ -139,6 +143,7 @@ impl FileRangeOperation {
         }))?;
         Ok(Self {
             cancellation,
+            recorder,
             result: Some(result),
             task,
         })
@@ -148,6 +153,14 @@ impl FileRangeOperation {
     /// never a successful empty range. The receiver is awaited in place, so a
     /// dropped wait loses nothing and a later one receives the same outcome.
     pub async fn result_ready(&mut self) -> FileResult<Bytes> {
+        let bytes = self.source_ready().await?;
+        if let Some(recorder) = &self.recorder {
+            recorder.record(bytes.len() as u64);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) async fn source_ready(&mut self) -> FileResult<Bytes> {
         let receiver = self.result.as_mut().ok_or_else(|| {
             FileError::new(
                 FileErrorKind::Invalid,

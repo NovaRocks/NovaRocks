@@ -320,6 +320,7 @@ impl TaskExecutionMeasurements {
         let measurement = self.register(node, "scan")?;
         measurement.reader_opens.enable();
         measurement.reader_closes.enable();
+        measurement.read_sources.get_or_init(ReadSources::default);
         Some(measurement)
     }
 
@@ -414,7 +415,7 @@ impl TaskExecutionMeasurements {
         // six fixed64 fields with one-byte tags. No per-instance payload.
         const LANE_INPUT_BOUND: usize = 2 + 2 + 6 * 9;
         const BASE_ROW_BOUND: usize =
-            LANE_INPUT_BOUND + 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 4 * (24 + 24);
+            LANE_INPUT_BOUND + 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 6 * (24 + 24);
         let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
             .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
         let statistics = operators
@@ -447,10 +448,17 @@ pub struct OperatorMeasurement {
     output: Counter,
     reader_opens: Counter,
     reader_closes: Counter,
+    read_sources: OnceLock<ReadSources>,
     published: Counter,
     received: Counter,
     profile_alias: OnceLock<SafeDetail>,
     instances: Mutex<Option<Vec<novarocks_memory::MemoryTrackingObservation>>>,
+}
+
+#[derive(Default)]
+struct ReadSources {
+    cache: ConnectorIoBytes,
+    external: ConnectorIoBytes,
 }
 
 fn attach_diagnostics(
@@ -469,7 +477,12 @@ fn attach_diagnostics(
     for counter in profile.counters() {
         if matches!(
             counter.name().as_str(),
-            "readerCloses" | "readerOpens" | "receivedRows" | "rowsPublished"
+            "bytesReadExternally"
+                | "bytesReadFromCache"
+                | "readerCloses"
+                | "readerOpens"
+                | "receivedRows"
+                | "rowsPublished"
         ) {
             continue;
         }
@@ -549,6 +562,13 @@ impl OperatorMeasurement {
         self.output.add(rows);
     }
 
+    /// Each binding contributes its own physical input to the Task, while all
+    /// readers of this scan update the same pair of source counters.
+    pub fn bind_reader_input(&self, task_input: &ConnectorIoBytes) -> ConnectorIoBytes {
+        let sources = self.read_sources.get_or_init(ReadSources::default);
+        task_input.child_with_read_sources(sources.cache.clone(), sources.external.clone())
+    }
+
     pub fn reader_opened(&self) {
         self.reader_opens.add(1);
     }
@@ -583,6 +603,23 @@ impl OperatorMeasurement {
         }
         let mut metrics = Vec::new();
         let mut unavailable = false;
+        if let Some(sources) = self.read_sources.get() {
+            for (name, counter) in [
+                ("bytesReadExternally", &sources.external),
+                ("bytesReadFromCache", &sources.cache),
+            ] {
+                match counter
+                    .snapshot()
+                    .and_then(|bytes| i64::try_from(bytes).ok())
+                {
+                    Some(value) => metrics.push(OperatorCounter::new(
+                        SafeDetail::new(name).expect("bounded static metric name"),
+                        value,
+                    )),
+                    None => unavailable = true,
+                }
+            }
+        }
         for (name, counter) in [
             ("readerCloses", &self.reader_closes),
             ("readerOpens", &self.reader_opens),
@@ -610,137 +647,7 @@ impl OperatorMeasurement {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn memory_samples_integrate_known_intervals_and_preserve_absent_current() {
-        let now = Instant::now();
-        let mut samples = MemorySamples::default();
-        let initial = samples.sample(now, Some(8), 8);
-        let later = samples.sample(now + std::time::Duration::from_millis(2), Some(4), 10);
-        let missing = samples.sample(now + std::time::Duration::from_millis(4), None, 10);
-        let resumed = samples.sample(now + std::time::Duration::from_millis(6), Some(1), 10);
-        assert_eq!(initial.cumulative_user_memory_byte_millis(), Some(0.0));
-        assert_eq!(later.cumulative_user_memory_byte_millis(), Some(12.0));
-        assert_eq!(missing.memory_reservation_bytes(), None);
-        assert_eq!(missing.cumulative_user_memory_byte_millis(), Some(12.0));
-        assert_eq!(resumed.cumulative_user_memory_byte_millis(), Some(12.0));
-        assert_eq!(resumed.peak_memory_reservation_bytes(), Some(10));
-    }
-
-    fn counter(name: &str, value: i64) -> OperatorCounter {
-        OperatorCounter::new(SafeDetail::new(name).unwrap(), value)
-    }
-
-    #[test]
-    fn profile_diagnostics_cannot_replace_actual_operator_measurements() {
-        let task = TaskExecutionMeasurements::default();
-        let reader = task.scan_reader_measurement(2).unwrap();
-        let first = task.driver_operator(2, "scan", "ScanSource").unwrap();
-        let second = task.driver_operator(2, "scan", "ScanSource").unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-        assert!(Arc::ptr_eq(&first, &reader));
-        reader.reader_opened();
-        first.output_rows(2);
-        second.output_rows(7);
-
-        let (without_profile, _) = task.operator_snapshot();
-        task.attach_profile_diagnostics(vec![
-            OperatorStats::new(2, SafeDetail::new("ScanSource").unwrap())
-                .with_rows(99, 99)
-                .with_lane_inputs(novarocks_execution_types::LaneInputStats::NotApplicable)
-                .with_peak_memory_bytes(99)
-                .with_counters(vec![
-                    counter("readerOpens", 99),
-                    counter("ConnectorWholeFilesPruned", 3),
-                ]),
-        ]);
-        let (with_profile, truncated) = task.operator_snapshot();
-        assert!(!truncated);
-        assert_eq!(without_profile[0].lane_inputs(), None);
-        assert_eq!(
-            with_profile[0].lane_inputs(),
-            Some(novarocks_execution_types::LaneInputStats::NotApplicable)
-        );
-        assert_eq!(without_profile[0].input_rows(), Some(0));
-        assert_eq!(
-            with_profile[0].peak_memory_bytes(),
-            without_profile[0].peak_memory_bytes()
-        );
-        assert_eq!(without_profile[0].output_rows(), Some(9));
-        assert_eq!(
-            with_profile[0].input_rows(),
-            without_profile[0].input_rows()
-        );
-        assert_eq!(
-            with_profile[0].output_rows(),
-            without_profile[0].output_rows()
-        );
-        assert_eq!(
-            with_profile[0].counters(),
-            &[
-                counter("ConnectorWholeFilesPruned", 3),
-                counter("readerCloses", 0),
-                counter("readerOpens", 1),
-            ]
-        );
-    }
-
-    #[test]
-    fn auxiliary_registration_cannot_invent_an_instance_peak() {
-        let task = TaskExecutionMeasurements::default();
-        task.receiver_measurement(1).unwrap().received_rows(7);
-        task.register_profile_operator(&crate::runtime::profile::CompiledOperatorProfile {
-            label: "profile".to_owned(),
-            sources: Box::from([novarocks_local_program::DiagnosticSourceNodeId::new(2)]),
-        });
-        task.attach_profile_diagnostics(vec![
-            OperatorStats::new(2, SafeDetail::new("profile").unwrap()).with_peak_memory_bytes(12),
-        ]);
-        let (rows, truncated) = task.operator_snapshot();
-        assert!(!truncated);
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|row| row.peak_memory_bytes().is_none()));
-    }
-
-    #[test]
-    fn counter_clipping_preserves_the_independently_measured_peak() {
-        let sample =
-            OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_peak_memory_bytes(64);
-        let diagnostics = OperatorStats::new(1, SafeDetail::new("scan").unwrap())
-            .with_peak_memory_bytes(128)
-            .with_lane_inputs(novarocks_execution_types::LaneInputStats::single(7))
-            .with_counters(vec![counter("optional", 7)]);
-        let mut remaining = 0;
-        let actual = attach_diagnostics(sample, &diagnostics, &mut remaining);
-        assert_eq!(actual.peak_memory_bytes(), Some(64));
-        assert_eq!(actual.lane_inputs(), diagnostics.lane_inputs());
-        assert!(actual.counters().is_empty());
-        assert!(actual.counters_truncated());
-    }
-
-    #[test]
-    fn bounded_operator_inventory_keeps_the_stable_prefix_and_reports_missing_metrics() {
-        let task = TaskExecutionMeasurements::default();
-        for node in (1..=FINAL_TASK_INFO_MAX_OPERATORS as i32).rev() {
-            task.driver_operator(node, "scan", "scan").unwrap();
-        }
-        let reader = task.receiver_measurement(0).unwrap();
-        reader.received_rows(u64::MAX);
-        reader.received_rows(1);
-        let (rows, truncated) = task.operator_snapshot();
-        assert!(truncated);
-        assert_eq!(rows.len(), FINAL_TASK_INFO_MAX_OPERATORS);
-        assert_eq!(rows[0].plan_node_id(), 0);
-        assert!(rows[0].counters_truncated());
-        assert!(rows[0].counters().is_empty());
-        assert_eq!(
-            rows.last().unwrap().plan_node_id(),
-            FINAL_TASK_INFO_MAX_OPERATORS as i32 - 1
-        );
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod instance_tests;

@@ -50,6 +50,7 @@ FROM ${case_db}.t_analytic_range_unbounded_current
 ORDER BY grp, ord_key, v;
 
 -- query 4
+-- @non_trino=Trino refuses this with INVALID_WINDOW_FRAME.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT count(*) OVER (ORDER BY k RANGE BETWEEN a FOLLOWING AND b FOLLOWING)
 FROM (VALUES (BIGINT '9223372036854775807',BIGINT '1',BIGINT '-1')) t(k,a,b);

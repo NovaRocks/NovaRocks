@@ -127,12 +127,14 @@ USE ${case_db};
 SELECT coalesce(ai, null) FROM tc ORDER BY i;
 
 -- query 20
+-- @non_trino=Trino refuses this with TYPE_MISMATCH.
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 -- @expect_error=[sql.analyze.unknown_function] no matching declared overload
 -- IF on map columns
 SELECT if(i>2, ms, mi) FROM ${case_db}.tc ORDER BY i;
 
 -- query 21
+-- @non_trino=Trino refuses this with TYPE_MISMATCH.
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 -- @expect_error=[sql.analyze.unknown_function] no matching declared overload
 -- IF on array columns
@@ -144,12 +146,14 @@ USE ${case_db};
 SELECT if(ai is not null, map(['a', 'b'], [1, 2]), null) FROM tc ORDER BY i;
 
 -- query 23
+-- @non_trino=Trino refuses this with TYPE_MISMATCH.
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 -- @expect_error=[sql.analyze.unknown_function] no matching declared overload
 -- NULLIF on array columns
 SELECT nullif(ai, ass), ai, ass FROM ${case_db}.tc ORDER BY i;
 
 -- query 24
+-- @non_trino=Trino refuses this with TYPE_MISMATCH.
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 -- @expect_error=[sql.analyze.unknown_function] no matching declared overload
 -- NULLIF on map columns

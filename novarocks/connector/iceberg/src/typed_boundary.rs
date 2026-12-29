@@ -3841,9 +3841,6 @@ fn read_only_delete_ref(
             "iceberg ref: branch writes require Iceberg v3 tables",
         ));
     }
-    if reference != "main" {
-        crate::commit::model::validate_target_branch(metadata, reference).map_err(invalid)?;
-    }
     let snapshot = write_target_snapshot_id(metadata, reference)?;
     let schema = position_mutation_read_schema(metadata, reference, snapshot)?;
     if schema.schema_id() != metadata.current_schema_id() {

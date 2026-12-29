@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0453
+    scope: "UPDATE and MERGE version admission and inherited sequence numbers on unallocated files"
+    link: "ADR-0453-bind-iceberg-row-changes-to-the-target-version.md"
   - id: ADR-0430
     scope: "Evaluate lineage per maintenance algorithm. Keep the format rules for writes and duplicate-match checks."
     link: "ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md"

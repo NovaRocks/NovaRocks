@@ -281,6 +281,7 @@ pub struct ExplainInput {
 enum ExplainInputMode {
     SessionDetail,
     Validate,
+    Io,
     Analyze { verbose: bool },
 }
 
@@ -289,6 +290,13 @@ impl ExplainInput {
         Self {
             query,
             mode: ExplainInputMode::SessionDetail,
+        }
+    }
+
+    pub fn io(query: Box<Query>) -> Self {
+        Self {
+            query,
+            mode: ExplainInputMode::Io,
         }
     }
 

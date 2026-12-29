@@ -56,6 +56,7 @@ FROM ${case_db}.t_v3_merge_matched_delete_insert
 ORDER BY id;
 
 -- query 3
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: capture the snapshot count immediately before the MERGE.
 SELECT count(*) AS snaps_before
 FROM ${case_db}."t_v3_merge_matched_delete_insert$snapshots";
@@ -69,6 +70,7 @@ WHEN MATCHED THEN DELETE
 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v);
 
 -- query 5
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: the matched-DELETE (DV) and NOT-MATCHED INSERT fold into a
 -- single RowDeltaDvFromFiles snapshot, so snaps_after - snaps_before MUST be 1.
 SELECT count(*) AS snaps_after
@@ -81,6 +83,7 @@ FROM ${case_db}.t_v3_merge_matched_delete_insert
 ORDER BY id;
 
 -- query 7
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 -- Fresh-row-id gate: every surviving/added row carries a unique `_row_id`.
 SELECT COUNT(DISTINCT _row_id) AS distinct_row_ids, COUNT(*) AS total_rows
 FROM ${case_db}.t_v3_merge_matched_delete_insert;

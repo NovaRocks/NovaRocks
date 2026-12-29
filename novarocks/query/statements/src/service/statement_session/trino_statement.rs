@@ -114,6 +114,7 @@ impl CoordinatorQuerySession {
                             StatementKind::Query
                         }
                         TrinoQueryAction::Validate(_)
+                        | TrinoQueryAction::Io(_)
                         | TrinoQueryAction::Explain(_)
                         | TrinoQueryAction::ExplainAnalyze { .. } => StatementKind::Explain,
                     };
@@ -778,12 +779,27 @@ impl CoordinatorQuerySession {
             }
             Prep::ValidateInsert(node) => {
                 return self
-                    .execute_trino_insert(source, node, true, CommandEntry { statement, input })
+                    .execute_trino_insert(
+                        source,
+                        node,
+                        Some(crate::service::writes::ExplainInsertMode::Validate),
+                        CommandEntry { statement, input },
+                    )
+                    .await;
+            }
+            Prep::IoInsert(node) => {
+                return self
+                    .execute_trino_insert(
+                        source,
+                        node,
+                        Some(crate::service::writes::ExplainInsertMode::Io),
+                        CommandEntry { statement, input },
+                    )
                     .await;
             }
             Prep::Insert(node) => {
                 return self
-                    .execute_trino_insert(source, node, false, CommandEntry { statement, input })
+                    .execute_trino_insert(source, node, None, CommandEntry { statement, input })
                     .await;
             }
             Prep::Delete(node) => {
@@ -995,7 +1011,7 @@ impl CoordinatorQuerySession {
         &self,
         source: Arc<str>,
         node: ast::TrinoInsert,
-        validate: bool,
+        explain: Option<crate::service::writes::ExplainInsertMode>,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
         let CommandEntry {
@@ -1044,7 +1060,7 @@ impl CoordinatorQuerySession {
                 }
             }
         }
-        if validate {
+        if let Some(mode) = explain {
             let Some(family) = input.explain_family else {
                 return Ok(self.governed_typed_error(
                     internal_error("client statement requires an explicit presentation"),
@@ -1054,7 +1070,8 @@ impl CoordinatorQuerySession {
             let action =
                 self.service
                     .writes
-                    .validate_insert(crate::service::writes::ValidateInsertInput {
+                    .explain_insert(crate::service::writes::ExplainInsertInput {
+                        mode,
                         source,
                         node,
                         input,

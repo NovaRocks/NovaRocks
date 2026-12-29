@@ -34,9 +34,9 @@ use super::dependency::{self, Verdict};
 #[cfg(test)]
 use super::model::ObjectIdentity;
 use super::model::{
-    ArtifactReferences, ArtifactWriter, CleanupScope, CommitOperation, CommitProtocol,
-    FrozenRequest, IcebergCleanupReport, OperationIntent, PublicationOutcome, PublicationReport,
-    RequestShape, WindowValidation, validate_target_branch,
+    ArtifactReferences, ArtifactWriter, CleanupScope, CommitOperation, FrozenRequest,
+    IcebergCleanupReport, OperationIntent, PublicationOutcome, PublicationReport, RequestShape,
+    WindowValidation, validate_target_branch,
 };
 use super::operation::{IcebergCommitAttempt, IcebergCommitOperation};
 use super::staging::{PreparedChange, Preparer, StagingBase, StagingEngine};
@@ -409,8 +409,7 @@ async fn run_in_phase(
                             .await
                     };
                     let base = loaded.map_err(|error| {
-                        if (intent.protocol().requires_target_branch()
-                            || matches!(intent.protocol(), CommitProtocol::Append { .. }))
+                        if intent.protocol().requires_target_branch()
                             && error.kind() == ErrorKind::TableNotFound
                         {
                             return validation_failure(
@@ -574,7 +573,6 @@ async fn run_in_phase(
                             attempts: attempt_number + 1,
                         })
                     }
-                    (CommitOperation::Insert, _) => Some(CommitFailureKind::Rejected),
                     _ if intent.protocol().requires_target_branch() => {
                         Some(CommitFailureKind::Rejected)
                     }
@@ -723,15 +721,11 @@ async fn prepare(
     if let StagingBase::Existing { metadata, .. } = &base {
         if intent.target().uuid != Some(metadata.uuid()) {
             let message = "Iceberg commit target table UUID was replaced";
-            return Err(
-                if protocol.requires_target_branch()
-                    || matches!(protocol, CommitProtocol::Append { .. })
-                {
-                    validation_failure(protocol.operation(), message)
-                } else {
-                    ConnectorMutationFailure::new(ConnectorMutationFailureKind::Conflict, message)
-                },
-            );
+            return Err(if protocol.requires_target_branch() {
+                validation_failure(protocol.operation(), message)
+            } else {
+                ConnectorMutationFailure::new(ConnectorMutationFailureKind::Conflict, message)
+            });
         }
         if protocol.requires_target_branch() {
             validate_target_branch(metadata, intent.target_ref())

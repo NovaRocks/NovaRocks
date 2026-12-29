@@ -42,6 +42,7 @@ SET GLOBAL query_max_run_time = '1s';
 BEGIN;
 
 -- query 7
+-- @non_trino=Trino refuses this with INCOMPATIBLE_CLIENT.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 START TRANSACTION;
 
@@ -71,6 +72,7 @@ SET SESSION autocommit = FALSE;
 SET @@session.autocommit = 0;
 
 -- query 14
+-- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SET ROLE ALL IN reject_ice;
 
@@ -119,6 +121,7 @@ SET LOCAL task_concurrency = 1;
 SET task_concurrency = 1;
 
 -- query 26
+-- @non_trino=Trino refuses this with INCOMPATIBLE_CLIENT.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY;
 

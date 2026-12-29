@@ -304,6 +304,8 @@ impl SqlExplainLaneInput {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SqlExplainOperatorMetrics {
     lane_inputs: BTreeMap<String, SqlExplainLaneInput>,
+    bytes_read_from_cache: Option<u64>,
+    bytes_read_externally: Option<u64>,
     output_rows: i64,
     total_time_ns: i64,
     peak_mem_bytes: Option<u64>,
@@ -332,9 +334,17 @@ impl SqlExplainOperatorMetrics {
         self
     }
 
+    pub const fn with_scan_bytes(mut self, from_cache: Option<u64>, external: Option<u64>) -> Self {
+        self.bytes_read_from_cache = from_cache;
+        self.bytes_read_externally = external;
+        self
+    }
+
     pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: Option<u64>) -> Self {
         Self {
             lane_inputs: BTreeMap::new(),
+            bytes_read_from_cache: None,
+            bytes_read_externally: None,
             output_rows,
             total_time_ns,
             peak_mem_bytes,
@@ -2580,6 +2590,21 @@ fn render_nodes_iterative(
                 .get(&SqlExplainNodeKey::new(fragment_id, node.id))
         }) {
             render_operator_profile(observation, &pad, lines)?;
+            if matches!(context.level, ExplainLevel::Analyze { verbose: true })
+                && matches!(node.kind, NodeKind::Scan { .. })
+            {
+                let (cache, external) = match observation {
+                    SqlExplainObservation::Available(metrics) => {
+                        (metrics.bytes_read_from_cache, metrics.bytes_read_externally)
+                    }
+                    SqlExplainObservation::Unavailable(_) => (None, None),
+                };
+                lines.push(format_args!(
+                    "{pad}  bytesReadFromCache={}, bytesReadExternally={}",
+                    OptionalBytes(cache),
+                    OptionalBytes(external)
+                ))?;
+            }
         }
         pending.extend(
             node.inputs
@@ -2591,9 +2616,9 @@ fn render_nodes_iterative(
     Ok(())
 }
 
-struct OperatorPeak(Option<u64>);
+struct OptionalBytes(Option<u64>);
 
-impl fmt::Display for OperatorPeak {
+impl fmt::Display for OptionalBytes {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             Some(bytes) => write!(output, "{bytes}B"),
@@ -2665,7 +2690,7 @@ fn render_operator_profile(
             metrics.total_time_ns,
             metrics.total_time_min_ns,
             metrics.total_time_max_ns,
-            OperatorPeak(metrics.peak_mem_bytes),
+            OptionalBytes(metrics.peak_mem_bytes),
             metrics.build_ht_ns,
             metrics.search_ns,
             metrics.out_build_ns,

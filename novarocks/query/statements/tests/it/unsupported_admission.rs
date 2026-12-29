@@ -284,7 +284,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 195,
+        exercised, 194,
         "reconcile the statement gate with the grammar ledger"
     );
 }
@@ -498,8 +498,30 @@ fn explain_uses_the_first_type_and_format_before_checking_the_subject() {
             "{sql}"
         );
     }
+    for options in [
+        "TYPE IO, TYPE VALIDATE",
+        "TYPE IO, FORMAT TEXT",
+        "FORMAT JSON, TYPE IO, FORMAT GRAPHVIZ",
+    ] {
+        let query = format!("EXPLAIN ({options}) SELECT 1");
+        assert!(matches!(
+            admit_trino_statement(&query, parse_statement(&query).unwrap()),
+            Ok(TrinoStatementAction::Query(TrinoQueryAction::Io(_)))
+        ));
+        let insert = format!("EXPLAIN ({options}) INSERT INTO t VALUES 1");
+        assert!(matches!(
+            admit_trino_statement(&insert, parse_statement(&insert).unwrap()),
+            Ok(TrinoStatementAction::Prepare(
+                TrinoStatementPreparation::IoInsert(_)
+            ))
+        ));
+    }
     for (sql, refused) in [
-        ("EXPLAIN (TYPE IO, TYPE VALIDATE) SELECT 1", "TYPE IO"),
+        (
+            "EXPLAIN (TYPE IO, FORMAT GRAPHVIZ) SELECT 1",
+            "FORMAT GRAPHVIZ",
+        ),
+        ("EXPLAIN (TYPE IO) DELETE FROM t", "DELETE"),
         ("EXPLAIN (FORMAT JSON, FORMAT TEXT) SELECT 1", "FORMAT JSON"),
         (
             "EXPLAIN (FORMAT GRAPHVIZ, FORMAT TEXT) SHOW TABLES",

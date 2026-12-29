@@ -207,7 +207,7 @@ SET TIME ZONE 'UTC';
 
 | 语句族 | 形式和限制 |
 |---|---|
-| UPDATE、DELETE、MERGE INTO、TRUNCATE TABLE | [变更数据](../connectors/iceberg/dml.md)。UPDATE 与 MERGE 要求 V3。[有行过滤时](delete.md#按两种身份核对三笔订单)，不带 WHERE 的 DELETE 只删可见行，TRUNCATE 会清空全表。 |
+| UPDATE、DELETE、MERGE INTO、TRUNCATE TABLE | [变更数据](../connectors/iceberg/dml.md)。UPDATE 与 MERGE 支持 V2 主分支和 V3。[有行过滤时](delete.md#按两种身份核对三笔订单)，不带 WHERE 的 DELETE 只删可见行，TRUNCATE 会清空全表。 |
 | CREATE BRANCH、DROP BRANCH | [分支写入](../connectors/iceberg/branches-and-tags.md)。可用 `CREATE BRANCH dev IN TABLE t`。列举引用请查[元数据表](../connectors/iceberg/metadata-tables.md)，SHOW BRANCHES 和 FAST FORWARD 不支持。 |
 | CREATE VIEW、ALTER VIEW、SHOW CREATE VIEW、DROP VIEW | 缺省为 SECURITY DEFINER。用 SET AUTHORIZATION 更换所有者，切换模式用 CREATE OR REPLACE VIEW。普通视图不支持 ALTER VIEW RENAME 或 REFRESH。 |
 | CREATE、REFRESH、ALTER、DROP MATERIALIZED VIEW | [创建与刷新](../connectors/iceberg/materialized-views.md)。刷新从执行用户开始检查源对象权限。SET AUTHORIZATION 可更换所有者，不改变刷新身份。ALTER 的重命名、属性设置受定义和 Catalog 限制。通过 [ALTER MATERIALIZED VIEW EXECUTE](alter-materialized-view.md#手动维护-iceberg-存储) 整理文件、合并清单、过期快照或清理孤儿文件。 |
