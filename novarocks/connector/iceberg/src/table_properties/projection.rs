@@ -115,18 +115,6 @@ fn project_raw_table_property_inner(
                 invalid(format!("Unknown Iceberg table property '{canonical_name}'"))
             })?;
             match change {
-                BorrowedChange::Reset(DdlPropertyValue::Null)
-                    if matches!(
-                        canonical_name,
-                        "max_commit_retry"
-                            | "max_previous_versions"
-                            | "delete_after_commit_enabled"
-                    ) =>
-                {
-                    return Err(invalid(format!(
-                        "Iceberg {canonical_name} requires a catalog default"
-                    )));
-                }
                 BorrowedChange::Reset(DdlPropertyValue::Null) => {
                     vec![ConnectorPropertyChange::Unset {
                         key: Arc::from(key),

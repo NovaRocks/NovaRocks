@@ -493,8 +493,12 @@ async fn alter_table_metadata(
                         ..
                     } => {
                         validate_mv_property_target(&loaded.table, expected_mv.as_ref())?;
-                        let change =
-                            prepare_set_table_properties(metadata, properties, &request.context)?;
+                        let change = prepare_set_table_properties(
+                            metadata,
+                            properties,
+                            expected_mv.is_none() && mv_scope.is_none(),
+                            &request.context,
+                        )?;
                         if let Some(scope) = mv_scope {
                             let other = if let Some(peer) = &scope.peer {
                                 let peer_table = connector

@@ -383,6 +383,7 @@ fn commit_property_resets_require_the_bound_catalog_value() {
         ("delete_after_commit_enabled", Boolean(false), "false"),
     ] {
         let project = |change| {
+            validate_commit_property_reset(name, &change)?;
             project_partial_raw_table_property(name, &change, ExtraPropertyWrite::Alter, &Active)
         };
         assert!(project(DdlPropertyChange::Reset(Null)).is_err());

@@ -622,6 +622,7 @@ fn execute_existing_publication(
                             let change = prepare_set_table_properties(
                                 metadata,
                                 properties,
+                                expected_mv.is_none() && mv_scope.is_none(),
                                 &request.context,
                             )?;
                             if let Some(scope) = mv_scope {
@@ -2020,8 +2021,15 @@ fn validate_mv_property_target(
 fn prepare_set_table_properties(
     metadata: &crate::iceberg::spec::TableMetadata,
     properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyChange)],
+    base_table: bool,
     control: &dyn ConnectorOperationControl,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
+    if base_table {
+        for (name, change) in properties {
+            control.check_active()?;
+            crate::table_properties::validate_commit_property_reset(name, change)?;
+        }
+    }
     prepare_set_table_property_entries(metadata, properties.iter(), control)
 }
 
