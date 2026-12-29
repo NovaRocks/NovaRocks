@@ -47,6 +47,10 @@ impl Meter {
 }
 
 impl UsageSource for Meter {
+    fn memory_bytes(&self, _: &dyn Fn(i64, i64) -> u128) -> u128 {
+        0
+    }
+
     fn read_usage(&self) -> Usage {
         self.reads.fetch_add(1, Relaxed);
         let cpu_ms = self.value.lock().unwrap().cpu_ms;

@@ -19,7 +19,7 @@
 //! owns no statement, and advancement never calls a waiter or a connector.
 
 use crate::statement_error::StatementError;
-use crate::statement_usage::StatementUsageReader;
+use novarocks_query_admission::UsageSource;
 use novarocks_query_admission::{
     AdmissionConfig, AdmissionError, CancellationReason, DecisionOutcome, PlanningTimeLimit,
     QueryAdmission, StatementPlace, StatementScheduling,
@@ -431,7 +431,7 @@ impl StatementContext {
         &self,
         scheduling: StatementScheduling,
         class: Option<ResultWindowClass>,
-        usage: StatementUsageReader,
+        usage: impl UsageSource + 'static,
     ) -> Result<
         impl Future<Output = Result<Option<ResultWindowGrant>, AdmissionError>> + Send + use<>,
         AdmissionError,

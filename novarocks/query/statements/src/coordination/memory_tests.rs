@@ -208,7 +208,10 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             .await
             .unwrap();
         statement.freeze_memory_limits(limits);
+        use novarocks_query_admission::UsageSource;
         let place = statement.decision().clone();
+        let reader = place.admission_usage();
+        assert_eq!(reader.memory_bytes(&|_, _| unreachable!()), 0);
         let feedback = crate::coordination::feedback::StatementFeedback::bind(
             Some(statement.decision()),
             &Default::default(),
@@ -246,6 +249,12 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         )
         .unwrap();
         let both = [t.query, table_s.query_id()].into();
+        let lookup = |high, low| match novarocks_execution_types::QueryId::new(high, low) {
+            id if id == t.query => 9_u128 << 30,
+            id if id == table_s.query_id() => 4_u128 << 30,
+            _ => unreachable!(),
+        };
+        assert_eq!(reader.memory_bytes(&lookup), 9 << 30);
         let (end, installed) = install_with_memory(
             table_s,
             &handle,
@@ -256,6 +265,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         );
         feedback.as_ref().unwrap().associate_execution(t.query);
         assert_eq!(place.associated_executions(), both);
+        assert_eq!(reader.memory_bytes(&lookup), 13 << 30);
         let candidates = handle.memory_candidates(Default::default());
         assert_eq!(candidates.len(), 1);
         let candidate = candidates[0];
@@ -278,6 +288,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         assert!(statement.decision().first().is_none());
         table_t.finish(&handle).await;
         assert_eq!(place.associated_executions(), both);
+        assert_eq!(reader.memory_bytes(&lookup), 13 << 30);
         let failure = Failure::TotalLimit(13);
         if let Some(reason) = &first {
             assert_eq!(
@@ -313,6 +324,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
         }
         installed.finish(&handle).await;
         assert_eq!(place.associated_executions(), both);
+        assert_eq!(reader.memory_bytes(&lookup), 13 << 30);
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(decision)
@@ -321,6 +333,7 @@ async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_re
             .unwrap()
             .associate_execution(execution().query_id());
         assert!(place.associated_executions().is_empty());
+        assert_eq!(reader.memory_bytes(&lookup), 0);
         drop(lease);
     }
     assert_eq!(

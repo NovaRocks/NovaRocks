@@ -51,7 +51,7 @@ use crate::query_control::{
     ManagementCancellationRequest,
 };
 use crate::statement_error::StatementError;
-use crate::statement_usage::StatementUsageReader;
+use novarocks_query_admission::UsageSource;
 use novarocks_query_admission::{
     CancellationReason, ResourceGroup, StatementPlace, StatementScheduling,
 };
@@ -960,7 +960,7 @@ impl QueryControlService {
             &scope,
             window,
             scheduling,
-            registration.decision.usage_reader(),
+            registration.decision.admission_usage(),
         );
         let queue = match admitted {
             Ok(value) => value,
@@ -1278,7 +1278,7 @@ fn queue_original_query(
     scope: &StatementContext,
     class: Option<ResultWindowClass>,
     scheduling: StatementScheduling,
-    usage: StatementUsageReader,
+    usage: impl UsageSource + 'static,
 ) -> Result<SessionQueryAdmission, StatementError> {
     let pending = scope.submit(scheduling, class, usage)?;
     let place = scope.place().clone();
@@ -1453,7 +1453,7 @@ impl<'a> GovernedActionContext<'a> {
             self.scope,
             Some(slots.class),
             StatementScheduling { group, priority },
-            decision.usage_reader(),
+            decision.admission_usage(),
         );
         result.map_err(SessionQueryAdmissionError::Queue)
     }

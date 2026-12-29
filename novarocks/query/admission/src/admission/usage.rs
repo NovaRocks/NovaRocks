@@ -26,4 +26,8 @@ pub struct Usage {
 /// Admission samples outside its locks and retains only the reader.
 pub trait UsageSource: Send + Sync {
     fn read_usage(&self) -> Usage;
+
+    /// Sum the current balances of distinct installed executions. The lookup
+    /// reads a single immutable view, outside the admission lock.
+    fn memory_bytes(&self, lookup: &dyn Fn(i64, i64) -> u128) -> u128;
 }

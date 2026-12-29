@@ -1603,6 +1603,10 @@ async fn quota_return_keeps_the_actual_read_separate_from_the_pre_return_sample(
 
     struct LastUpdate(StatementUsageWriter);
     impl UsageSource for LastUpdate {
+        fn memory_bytes(&self, _: &dyn Fn(i64, i64) -> u128) -> u128 {
+            0
+        }
+
         fn read_usage(&self) -> Usage {
             self.0.add(5_000_000, 7);
             self.0.reader().read_usage()
