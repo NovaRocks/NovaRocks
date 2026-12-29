@@ -251,3 +251,26 @@ async fn native_create_freezes_version_zero_with_the_initial_append() {
     assert!(metadata.metadata_log().is_empty());
     assert_eq!(metadata.current_snapshot().unwrap().snapshot_id(), 11);
 }
+
+#[test]
+fn attribution_requires_an_exact_pointer_or_a_successor_in_the_same_table() {
+    use crate::commit::publication_descriptor::GluePublication;
+    let current = with_history(&[M0]);
+    let facts = GluePublication {
+        table_uuid: current.uuid(),
+        location: "s3://bucket/old/v8.metadata.json".into(),
+        snapshot: current.current_snapshot_id(),
+        previous: Some(M0.into()),
+        version: Some("42".into()),
+        expired: vec![],
+    };
+    assert!(facts.confirms(&current, Some(&facts.location)));
+    assert!(!facts.confirms(&current, Some(M0)));
+    let successor = with_history(&[M0, &facts.location]);
+    assert!(facts.confirms(&successor, Some("s3://bucket/old/v9.metadata.json")));
+    let other = GluePublication {
+        table_uuid: uuid::Uuid::new_v4(),
+        ..facts
+    };
+    assert!(!other.confirms(&successor, Some(&other.location)));
+}

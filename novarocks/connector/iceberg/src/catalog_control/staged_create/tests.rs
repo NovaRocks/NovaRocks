@@ -689,8 +689,6 @@ fn variant_and_json_columns_and_shredding_properties_refuse_ctas_before_any_requ
 pub(super) fn stage_http_adapter(
     server: &crate::rest_protocol::test_server::TestServer,
 ) -> (tokio::runtime::Runtime, IcebergStagedCreateAdapter) {
-    let executor = tokio::runtime::Runtime::new().unwrap();
-    let handle = executor.handle().clone();
     let configuration = crate::catalog_config::parse_catalog_configuration(
         "ice",
         &[
@@ -699,6 +697,14 @@ pub(super) fn stage_http_adapter(
         ],
     )
     .unwrap();
+    stage_adapter_for_configuration(configuration)
+}
+
+fn stage_adapter_for_configuration(
+    configuration: crate::catalog_config::IcebergCatalogConfiguration,
+) -> (tokio::runtime::Runtime, IcebergStagedCreateAdapter) {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let handle = executor.handle().clone();
     let binding = IcebergReadBinding::new(
         None,
         novarocks_fs::FsAccessResolver::new(),
@@ -2211,6 +2217,7 @@ fn native_glue_ctas_prepares_without_publishing_or_touching_a_foreign_table() {
             ),
             missing(),
             database(),
+            Reply::json(400, &json!({"__type":"AccessDeniedException"})),
         ],
     ));
     let url = server.url();
@@ -2229,21 +2236,7 @@ fn native_glue_ctas_prepares_without_publishing_or_touching_a_foreign_table() {
         })
     })
     .unwrap();
-    let executor = tokio::runtime::Runtime::new().unwrap();
-    let handle = executor.handle().clone();
-    let binding = IcebergReadBinding::new(
-        None,
-        novarocks_fs::FsAccessResolver::new(),
-        Arc::new(novarocks_fs::TokioFileIoRuntime::new(handle.clone())),
-        novarocks_fs::TokioRefreshExecutor::shared(handle.clone()),
-        Arc::new(novarocks_fs::TokioFileIoSpawner::new(handle.clone())),
-    );
-    let runtime = IcebergMetadataContext::try_new(
-        IcebergCatalogControlState::new(configuration),
-        IcebergMetadataResources::new(binding, handle),
-    )
-    .unwrap();
-    let adapter = adapter_for(Arc::new(runtime));
+    let (executor, adapter) = stage_adapter_for_configuration(configuration);
     let original = stage_http_request(&adapter, context());
     let id = original.operation_id;
     let result = executor.block_on(adapter.prepare_async(original)).unwrap();
@@ -2291,6 +2284,16 @@ fn native_glue_ctas_prepares_without_publishing_or_touching_a_foreign_table() {
         ConnectorStagedCreatePrepareOutcome::KnownUncommitted { .. }
     ));
     assert_eq!(std::fs::read(occupied.join("owned")).unwrap(), b"existing");
+    let denied = adapter
+        .prepare(stage_http_request(&adapter, context()))
+        .unwrap();
+    let ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure } = denied else {
+        panic!("Access denial must stop before location resolution");
+    };
+    assert_eq!(
+        failure.kind(),
+        ConnectorMutationFailureKind::PermissionDenied
+    );
     let requests = server.requests();
     let actions: Vec<_> = requests
         .iter()
@@ -2303,7 +2306,8 @@ fn native_glue_ctas_prepares_without_publishing_or_touching_a_foreign_table() {
             "AWSGlue.GetDatabase",
             "AWSGlue.GetTable",
             "AWSGlue.GetTable",
-            "AWSGlue.GetDatabase"
+            "AWSGlue.GetDatabase",
+            "AWSGlue.GetTable"
         ]
     );
 }

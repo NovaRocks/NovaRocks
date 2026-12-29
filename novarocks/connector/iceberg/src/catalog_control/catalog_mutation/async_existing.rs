@@ -550,8 +550,7 @@ async fn alter_table_metadata(
                     change,
                     &request.context,
                     loaded.glue.clone(),
-                )
-                .map_err(|error| invalid(error.to_string()))?;
+                )?;
                 let external = evidence(
                     connector,
                     request.operation_id,
