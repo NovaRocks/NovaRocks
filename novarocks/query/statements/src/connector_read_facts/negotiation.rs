@@ -2021,6 +2021,11 @@ fn assignments_for(
                 })?,
             None => unique_binding(bindings, column.name(), name)?,
         };
+        if column.is_row_count() && !binding.is_hidden() {
+            return Err(ConnectorReadError::Contract(format!(
+                "Expected a hidden row count column for {name}"
+            )));
+        }
         let assignment = ConnectorReadAssignment::try_new(
             format!("{READ_VARIABLE_PREFIX}{}", column.ordinal()),
             binding.column().clone(),

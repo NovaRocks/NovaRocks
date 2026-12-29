@@ -140,10 +140,15 @@ const CONNECTOR_BUILDERS: &[ConnectorBuilderDefinition] = &[
         connector_name: novarocks_mysql::CONNECTOR_NAME,
         control: Some(build_mysql_control_factory),
         execution: Some(build_mysql_execution_factory),
-        pure: None,
+        pure: Some(PureProgramEntry {
+            build: mysql_pure_program,
+            read: true,
+            write: false,
+            write_layout: false,
+        }),
         metadata_io_geometry: None,
         write_io_geometry: None,
-        read_io_geometry: None,
+        read_io_geometry: Some(novarocks_mysql::read_io_geometry),
         staged_create_source_bytes: None,
     },
     ConnectorBuilderDefinition {
@@ -562,6 +567,16 @@ fn iceberg_pure_program(
         Some(Arc::new(IcebergWriteRecipeCompiler)),
     )
     .with_write_layout(Arc::new(IcebergWriteLayoutRecipeCompiler))
+}
+
+fn mysql_pure_program(
+    connector: ConnectorName,
+) -> PureConnectorProgramDefinition<ConnectorCodecError> {
+    PureConnectorProgramDefinition::new(
+        connector,
+        Some(Arc::new(novarocks_mysql::ReadCompiler)),
+        None,
+    )
 }
 
 fn mysql_factory(config: &NovaRocksConfig) -> novarocks_mysql::role::Factory {
@@ -1147,7 +1162,15 @@ mod tests {
         let catalog = manifest
             .compose_pure_program_catalog()
             .expect("pure connector program catalogue");
-        assert_eq!(catalog.connector_count(), 1);
+        assert_eq!(catalog.connector_count(), 2);
+        let mysql = manifest
+            .builders
+            .iter()
+            .find(|builder| builder.connector_name.as_str() == "mysql")
+            .unwrap();
+        let ports = mysql.pure.expect("MySQL pure ports");
+        assert!(ports.read && !ports.write && !ports.write_layout);
+        assert!(mysql.read_io_geometry.is_some());
         let paimon = manifest
             .builders
             .iter()

@@ -1,0 +1,24 @@
+-- query 2
+-- types	bigint
+n
+0
+
+-- query 4
+-- types	bigint	bigint
+n	nonnull
+2	1
+
+-- query 5
+-- types	integer	integer	integer
+first_id	other_id	repeated_id
+7	9	7
+
+-- query 8
+-- types	bigint	bigint
+n	nonnull
+3	2
+
+-- query 9
+-- types	bigint
+n
+2

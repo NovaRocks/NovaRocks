@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+mysql_async = { version = "=0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-transport-io.workspace = true

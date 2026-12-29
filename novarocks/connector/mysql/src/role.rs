@@ -16,9 +16,14 @@
 // under the License.
 
 //! Static deployments are installed by exact catalog generation on each role.
+use crate::read::{Planning, Runtime, codec::Codec, pages};
 use crate::{CONNECTOR_NAME, config::Config, metadata::Catalog};
 use futures::future::BoxFuture;
+use novarocks_connector_api::connector::read_stack::adapter::{
+    PageSourceProviderFactoryAdapter, ReadRuntimeAdapter,
+};
 use novarocks_connector_api::connector::*;
+use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties,
     ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorName,
@@ -29,7 +34,7 @@ use std::{collections::BTreeMap, sync::Arc};
 fn unsupported() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Unsupported,
-        "MySQL data scans are not supported",
+        "MySQL requires typed connector reads",
     )
 }
 impl ConnectorScanPlanning for Catalog {
@@ -55,9 +60,15 @@ impl ConnectorScanPlanning for Catalog {
 impl ConnectorExecutionDistribution for Catalog {
     fn declaration(
         &self,
-        _context: &ConnectorRequestContext,
+        context: &ConnectorRequestContext,
     ) -> Result<LocalConnectorBinding, ConnectorError> {
-        Err(unsupported())
+        context.original_operation_control().check_active()?;
+        LocalConnectorBinding::try_new(
+            connector_name(),
+            self.key.catalog_name(),
+            self.key.incarnation(),
+            "default",
+        )
     }
 }
 
@@ -84,8 +95,20 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
         &self,
         p: &NormalizedCatalogProperties,
     ) -> Result<ConnectorExecutionRoleBinding, ConnectorMaterializationError> {
-        self.config(p.as_catalog_properties())?;
-        ConnectorExecutionRoleBinding::try_new(p.clone(), None, None).map_err(Into::into)
+        let properties = p.as_catalog_properties();
+        let config = self.config(properties)?;
+        let adapter = ReadRuntimeAdapter::new(Arc::new(Runtime {
+            binding: ConnectorReadBinding::new(properties.handle().clone(), connector_name()),
+            catalog: None,
+        }));
+        let read = ConnectorExecutionReadBinding::new(
+            Arc::new(PageSourceProviderFactoryAdapter::new(
+                adapter.clone(),
+                Arc::new(pages::Factory(config)),
+            )),
+            Arc::new(Codec(adapter)),
+        );
+        ConnectorExecutionRoleBinding::try_new(p.clone(), Some(read), None).map_err(Into::into)
     }
 }
 impl ConnectorControlRoleBindingFactory for Factory {
@@ -133,6 +156,19 @@ impl ConnectorCatalogControlFactory for Factory {
             ));
             use ConnectorSessionDefault::Public;
             use ConnectorSessionDefaultValue::{Enum, Integer};
+            let adapter = Arc::new(ReadRuntimeAdapter::new(Arc::new(Runtime {
+                binding: ConnectorReadBinding::new(
+                    properties_ref.handle().clone(),
+                    connector_name(),
+                ),
+                catalog: Some(catalog.clone()),
+            })));
+            let read = ConnectorControlReadBinding::new(
+                adapter.clone(),
+                adapter.clone(),
+                Some(Arc::new(Planning(adapter.clone()))),
+                Arc::new(Codec((*adapter).clone())),
+            );
             let control = ConnectorControlBinding::try_new(
                 descriptor,
                 incarnation,
@@ -153,7 +189,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 Arc::new(novarocks_access_control_rules::AllowAll),
                 properties,
                 Arc::new(control),
-                None,
+                Some(read),
                 None,
             )
             .map_err(Into::into)

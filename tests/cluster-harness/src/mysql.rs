@@ -236,6 +236,30 @@ impl MySqlBatch {
         })
     }
 
+    /// Record prepared execution independently of the connector. The log stays
+    /// inside this disposable batch. No production client can read it.
+    pub fn observe_statements(&self) -> Result<()> {
+        self.client.execute(
+            "root",
+            "mysql",
+            "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;",
+            Instant::now() + self.client.timeout,
+        )?;
+        Ok(())
+    }
+    pub fn executed_reads(&self) -> Result<NativeRows> {
+        let data=self.client.execute("root","mysql",
+            "SELECT thread_id, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type='Execute' AND user_host LIKE 'novarocks_ro[%';",
+            Instant::now()+self.client.timeout)?;
+        NativeRows::decode(&data)
+    }
+    pub fn reader_states(&self) -> Result<NativeRows> {
+        let data=self.client.execute("root","mysql",
+            "SELECT PROCESSLIST_ID AS connection_id, COALESCE(PROCESSLIST_STATE,'') AS state FROM performance_schema.threads WHERE PROCESSLIST_USER='novarocks_ro';",
+            Instant::now()+self.client.timeout)?;
+        NativeRows::decode(&data)
+    }
+
     /// Only the metadata fixture depends on the orders table.
     pub fn grant_order_id_only(&self) -> Result<()> {
         for side in [MySqlSide::Trino, MySqlSide::NovaRocks] {

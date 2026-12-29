@@ -19,7 +19,7 @@ use super::*;
 use crate::columns::ColumnFacts;
 use arrow_schema::DataType;
 use novarocks_scalar_types::{ValueKind, ValueLogicalType};
-fn parse(extra: &[(&str, &str)]) -> Result<Config> {
+pub(crate) fn parse(extra: &[(&str, &str)]) -> Result<Config> {
     let mut map = BTreeMap::from([
         ("connection-url".into(), "jdbc:mysql://db/".into()),
         ("connection-user".into(), "reader".into()),
