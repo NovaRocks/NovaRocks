@@ -139,7 +139,8 @@ pub(super) fn register(
         "stddev_samp",
     ] {
         Aggregate::exact(name, 1, "(any)->derived")
-            .display(&[("double", "double")])
+            .meaning(AggregateSemantics::StatisticalMoment)
+            .display(&[("bigint", "double"), ("double", "double")])
             .install(
                 builder,
                 effects(),
@@ -158,8 +159,9 @@ pub(super) fn register(
             )?;
     }
     for name in ["corr", "covar_pop", "covar_samp"] {
-        Aggregate::exact(name, 2, "(any,any)->f64")
-            .display(&[("double, double", "double")])
+        Aggregate::exact(name, 2, "(any,any)->derived")
+            .meaning(AggregateSemantics::StatisticalMoment)
+            .display(&[("real, real", "real"), ("double, double", "double")])
             .install(
                 builder,
                 effects(),
@@ -233,7 +235,7 @@ impl Fold for BasicOperation {
         false
     }
     fn supports_window_distinct(self) -> bool {
-        self == Self::CountIf
+        self == Self::CountIf || self.is_moment()
     }
     fn prepare(
         self,
@@ -259,6 +261,11 @@ impl Fold for BasicOperation {
                 contract,
                 true,
                 control,
+            );
+        }
+        if aggregate.operation.is_moment() && aggregate.contract.distinct() {
+            return super::aggregate_window_adapter::tracked::prepare_fold(
+                aggregate, contract, control,
             );
         }
         super::aggregate_window_adapter::prepare(aggregate, contract, control)
