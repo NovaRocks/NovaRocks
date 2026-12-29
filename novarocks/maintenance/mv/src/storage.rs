@@ -166,13 +166,21 @@ async fn complete_mv_storage_ancestry(
         return Ok(original);
     }
     let connector = planning.binding().metadata();
-    if connector.observed_read_references(&original, context)?.1 {
+    let (refs, complete) = connector.observed_read_references(&original, context)?;
+    if complete {
         return Ok(original);
     }
     let storage = planning.derive_document_storage_lease()?;
     let path = KeyedMvPublicationPath::observe(
         Some(snapshot),
-        |id| storage.project_keyed_snapshot(&original, id, true, context.clone()),
+        |id| {
+            // Refs can include parents named by another branch or tag. Project
+            // only those snapshots the connector actually loaded.
+            if refs.snapshot_ids().binary_search(&id).is_err() {
+                return Ok(None);
+            }
+            storage.project_keyed_snapshot(&original, id, true, context.clone())
+        },
         |message| ConnectorError::new(ConnectorErrorKind::CorruptData, message).into(),
     )?;
     if path.visited.is_empty() || !matches!(path.boundary, Err(MvHistoryEnd::MissingSnapshot(_))) {
