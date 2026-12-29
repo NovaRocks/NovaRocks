@@ -103,7 +103,8 @@ fn place_topn_candidate(
     let PhysicalPlanKind::TopN(topn) = &topn_node.kind else {
         return Ok(false);
     };
-    if topn.phase != TopNPhase::Partial || topn.items.len() != 1 {
+    // The boundary filter drops rows equal to the boundary, which are peers.
+    if topn.phase != TopNPhase::Partial || topn.items.len() != 1 || topn.with_ties {
         return Ok(false);
     }
     let Some(limit) = topn
@@ -970,6 +971,10 @@ mod tests {
                 Box::new(|plan| topn_mut(plan).offset = Some(1)),
             ),
             (
+                "ties kept",
+                Box::new(|plan| topn_mut(plan).with_ties = true),
+            ),
+            (
                 "multiple order keys",
                 Box::new(|plan| {
                     topn_mut(plan).items.push(sort_item(
@@ -1238,6 +1243,7 @@ mod tests {
                     nulls_first,
                 )],
                 limit: Some(10),
+                with_ties: false,
                 offset: Some(0),
                 phase: TopNPhase::Partial,
                 is_split: false,

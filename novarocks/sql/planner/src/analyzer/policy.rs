@@ -388,6 +388,7 @@ impl AnalyzerContext<'_> {
             body: QueryBody::Select(select),
             order_by: vec![],
             limit: None,
+            with_ties: false,
             offset: None,
             output_columns: output_columns.clone(),
             local_cte_ids: vec![],

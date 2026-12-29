@@ -407,6 +407,7 @@ mod tests {
             LogicalPlanKind::Limit(PlanLimitNode {
                 requires_order: false,
                 limit: None,
+                with_ties: false,
                 offset: None,
             }),
             vec![nested],
@@ -416,6 +417,7 @@ mod tests {
             LogicalPlanKind::Limit(PlanLimitNode {
                 requires_order: false,
                 limit: None,
+                with_ties: false,
                 offset: None,
             }),
             vec![inner],

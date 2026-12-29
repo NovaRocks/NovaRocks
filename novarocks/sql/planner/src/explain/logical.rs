@@ -208,6 +208,9 @@ fn visit(
                 DisplayFn(|out: &mut dyn fmt::Write| {
                     if let Some(limit) = node.limit {
                         write!(out, "limit={limit}")?;
+                        if node.with_ties {
+                            out.write_str(" with ties")?;
+                        }
                     }
                     if let Some(offset) = node.offset {
                         if node.limit.is_some() {

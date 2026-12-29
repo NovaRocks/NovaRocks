@@ -77,6 +77,7 @@ pub(super) fn plan_scoped_query(
         body,
         mut order_by,
         limit,
+        with_ties,
         offset,
         output_columns,
         local_cte_ids,
@@ -126,6 +127,7 @@ pub(super) fn plan_scoped_query(
         order_by,
         sort_keys,
         limit,
+        with_ties,
         offset,
         factory,
         control,
@@ -166,6 +168,7 @@ struct NestedSubqueryLayer {
     order_by: Vec<QuerySortItem>,
     output_columns: Vec<AnalyzedOutputField>,
     limit: Option<i64>,
+    with_ties: bool,
     offset: Option<i64>,
 }
 
@@ -184,6 +187,7 @@ fn plan_nested_subquery_chain(
             body,
             order_by,
             limit,
+            with_ties,
             offset,
             output_columns,
             local_cte_ids,
@@ -193,6 +197,7 @@ fn plan_nested_subquery_chain(
                 body,
                 order_by,
                 limit,
+                with_ties,
                 offset,
                 output_columns,
                 local_cte_ids,
@@ -211,6 +216,7 @@ fn plan_nested_subquery_chain(
                     order_by,
                     output_columns,
                     limit,
+                    with_ties,
                     offset,
                 });
                 current = query.into_inner();
@@ -221,6 +227,7 @@ fn plan_nested_subquery_chain(
                     body: QueryBody::Select(select),
                     order_by,
                     limit,
+                    with_ties,
                     offset,
                     output_columns,
                     local_cte_ids,
@@ -250,6 +257,7 @@ fn plan_nested_subquery_chain(
             layer.order_by,
             sort_keys,
             layer.limit,
+            layer.with_ties,
             layer.offset,
             factory,
             control,
@@ -285,6 +293,7 @@ fn apply_query_modifiers(
     order_by: Vec<QuerySortItem>,
     sort_keys: Vec<TypedExpr>,
     limit: Option<i64>,
+    with_ties: bool,
     offset: Option<i64>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
@@ -357,6 +366,7 @@ fn apply_query_modifiers(
         plan = LogicalPlanNode::new(
             LogicalPlanKind::Limit(PlanLimitNode {
                 limit,
+                with_ties,
                 offset,
                 requires_order,
             }),

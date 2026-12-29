@@ -1075,6 +1075,7 @@ Ordered Top-N selection belongs to sort; its optimizer rewrites belong to optimi
 **SQL primary**
 
 - `sql-case:limit/fetch_first`
+- `sql-case:limit/fetch_with_ties`
 - `sql-case:limit/limit_global_distributed`
 - `sql-case:limit/limit_offset_basic`
 

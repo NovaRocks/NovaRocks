@@ -259,6 +259,7 @@ fn optimize_limited_values(
             requires_order: false,
             limit: Some(rows),
             offset: None,
+            with_ties: false,
         };
         OptExpr::new(Operator::LogicalLimit(op), vec![input])
     };

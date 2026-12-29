@@ -153,6 +153,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         Operator::LogicalLimit(op) => LogicalPlanKind::Limit(PlanLimitNode {
             requires_order: op.requires_order,
             limit: op.limit,
+            with_ties: op.with_ties,
             offset: op.offset,
         }),
 

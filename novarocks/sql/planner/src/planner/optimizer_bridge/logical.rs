@@ -291,6 +291,7 @@ fn to_optimizer_expr_unchecked(
             let op = Operator::LogicalLimit(LimitOp {
                 requires_order: node.requires_order,
                 limit: node.limit,
+                with_ties: node.with_ties,
                 offset: node.offset,
             });
             OptExpr::new(op, vec![child])
@@ -694,6 +695,7 @@ pub(crate) fn to_logical_plan(
         Operator::LogicalLimit(op) => LogicalPlanKind::Limit(PlanLimitNode {
             requires_order: op.requires_order,
             limit: op.limit,
+            with_ties: op.with_ties,
             offset: op.offset,
         }),
         Operator::LogicalUnion(op) => LogicalPlanKind::Union(LogicalUnionNode {

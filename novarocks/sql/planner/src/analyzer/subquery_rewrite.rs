@@ -163,6 +163,7 @@ fn value_form_marker_query(
         }),
         order_by: Vec::new(),
         limit: None,
+        with_ties: false,
         offset: None,
         output_columns: vec![marker_output],
         local_cte_ids: Vec::new(),
@@ -1396,6 +1397,7 @@ impl<'a> AnalyzerContext<'a> {
             is_internal: false,
         }];
         modified_sub.limit = Some(1);
+        modified_sub.with_ties = false;
         let output_columns = modified_sub.output_columns.clone();
         let sub_rel = Relation::Subquery {
             query: novarocks_sql_parser::ast::AstBox::new(modified_sub),
@@ -1784,6 +1786,7 @@ impl<'a> AnalyzerContext<'a> {
             is_internal: false,
         }];
         resolved_sub.limit = Some(1);
+        resolved_sub.with_ties = false;
 
         let sub_rel = Relation::Subquery {
             query: novarocks_sql_parser::ast::AstBox::new(resolved_sub),
@@ -3108,6 +3111,7 @@ impl<'a> AnalyzerContext<'a> {
                     ctx.validate_grouping_calls(&select.group_by)?;
                 }
                 let limit = super::helpers::extract_limit(modifiers, ctx.prepared_parameters)?;
+                let with_ties = super::helpers::limit_keeps_ties(modifiers)?;
                 let offset = super::helpers::extract_offset(modifiers, ctx.prepared_parameters)?;
 
                 Ok((
@@ -3115,6 +3119,7 @@ impl<'a> AnalyzerContext<'a> {
                         body,
                         order_by,
                         limit,
+                        with_ties,
                         offset,
                         output_columns: cols,
                         local_cte_ids,
@@ -3127,6 +3132,7 @@ impl<'a> AnalyzerContext<'a> {
                 let order_by =
                     ctx.analyze_order_by(modifiers.order_by.as_ref(), set_expr, &cols, &body)?;
                 let limit = super::helpers::extract_limit(modifiers, ctx.prepared_parameters)?;
+                let with_ties = super::helpers::limit_keeps_ties(modifiers)?;
                 let offset = super::helpers::extract_offset(modifiers, ctx.prepared_parameters)?;
 
                 Ok((
@@ -3134,6 +3140,7 @@ impl<'a> AnalyzerContext<'a> {
                         body,
                         order_by,
                         limit,
+                        with_ties,
                         offset,
                         output_columns: cols,
                         local_cte_ids,

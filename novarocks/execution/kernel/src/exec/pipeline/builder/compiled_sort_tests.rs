@@ -57,6 +57,7 @@ pub(super) struct Key {
 pub(super) enum Shape {
     Sort,
     TopN { limit: u64, offset: u64 },
+    TopNWithTies { limit: u64, offset: u64 },
 }
 
 pub(super) fn sort_expr(expr: RootOrdinal, key: Key) -> SortExpr {
@@ -114,6 +115,9 @@ pub(super) fn program(keys: &[Key], shape: Shape) -> Arc<LocalProgram> {
             .unwrap(),
         Shape::TopN { limit, offset } => builder
             .add_top_n(sort, source, order, limit, offset, TopNPhase::Single)
+            .unwrap(),
+        Shape::TopNWithTies { limit, offset } => builder
+            .add_top_n_with_ties(sort, source, order, limit, offset, TopNPhase::Single)
             .unwrap(),
     }
     compile(package(builder, sort, ConstantPools::empty(), 1), 1)
@@ -221,7 +225,12 @@ fn compiled_single_topn_returns_the_exact_offset_window() {
         },
     );
     let ProgramNodeKind::Sort {
-        mode: novarocks_local_program::LocalSortMode::RowsTopN { limit, offset },
+        mode:
+            novarocks_local_program::LocalSortMode::RowsTopN {
+                limit,
+                offset,
+                with_ties: false,
+            },
         ..
     } = program.graph().nodes()[1].kind()
     else {
@@ -231,6 +240,37 @@ fn compiled_single_topn_returns_the_exact_offset_window() {
     let rows = int64_rows(&run(&program));
     assert_eq!(rows, oracle(&ROWS, &keys, Some(3), 2));
     assert_eq!(rows.len(), 3);
+}
+
+#[test]
+fn compiled_topn_with_ties_returns_the_whole_boundary_group() {
+    let run = |keys: &[Key], limit, offset| {
+        int64_rows(&run(&program(keys, Shape::TopNWithTies { limit, offset })))
+            .iter()
+            .map(|row| row[1].unwrap())
+            .collect::<Vec<_>>()
+    };
+    // NULL 2, 6 | -4 8 | 1 3, 7 | 2 5 | 3 1, 4
+    let nulls_first = [A_ASC_NULLS_FIRST];
+    for (limit, offset, expected) in [
+        (1, 0, vec![2, 6]),
+        // The offset takes part of the group, and what it skips stays skipped.
+        (1, 1, vec![6]),
+        (3, 1, vec![6, 8, 3, 7]),
+        (1, 3, vec![3, 7]),
+        (3, 0, vec![2, 6, 8]),
+        (6, 1, vec![6, 8, 3, 7, 5, 1, 4]),
+        (100, 6, vec![1, 4]),
+        (1, 8, vec![]),
+    ] {
+        assert_eq!(
+            run(&nulls_first, limit, offset),
+            expected,
+            "limit={limit} offset={offset}"
+        );
+    }
+    // A second key separates rows that share the first.
+    assert_eq!(run(&[A_ASC_NULLS_FIRST, B_DESC], 1, 0), [6]);
 }
 
 #[test]
@@ -361,7 +401,12 @@ fn partial_topn_runs_as_its_instance_prefix() {
     let program = try_compile(package(builder, topn, ConstantPools::empty(), 1), 1)
         .unwrap_or_else(|error| panic!("a row-count partial TopN compiles: {error}"));
     let ProgramNodeKind::Sort {
-        mode: novarocks_local_program::LocalSortMode::RowsTopN { limit, offset },
+        mode:
+            novarocks_local_program::LocalSortMode::RowsTopN {
+                limit,
+                offset,
+                with_ties: false,
+            },
         ..
     } = program.graph().nodes()[1].kind()
     else {

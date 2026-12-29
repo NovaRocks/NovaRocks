@@ -30,6 +30,7 @@ fn limit(limit: i64) -> Operator {
         requires_order: false,
         limit: Some(limit),
         offset: None,
+        with_ties: false,
     })
 }
 

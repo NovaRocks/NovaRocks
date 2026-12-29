@@ -107,6 +107,7 @@ fn logical_and_physical_lists_are_deduplicated_separately() {
         requires_order: false,
         limit: Some(1),
         offset: None,
+        with_ties: false,
     };
     let group = memo.new_group(MExpr {
         id: memo.next_expr_id(),
