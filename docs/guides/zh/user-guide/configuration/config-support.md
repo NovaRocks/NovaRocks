@@ -722,10 +722,10 @@
 | `http-server.authentication.oauth2.additional-audiences` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Additional trusted audiences |
 | `http-server.authentication.oauth2.audience` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Additional trusted audiences |
 | `http-server.authentication.oauth2.auth-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Authorization endpoint |
-| `http-server.authentication.oauth2.challenge-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.challenge-timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Authorization challenge lifetime |
 | `http-server.authentication.oauth2.client-id` | `config.properties` | coordinator | required |  | novarocks-server-process | OAuth2 Coordinator client identifier |
 | `http-server.authentication.oauth2.client-secret` | `config.properties` | coordinator | required |  | novarocks-server-process | OAuth2 Coordinator client secret |
-| `http-server.authentication.oauth2.domain-hint` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.domain-hint` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Account selection domain |
 | `http-server.authentication.oauth2.end-session-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Static end session endpoint |
 | `http-server.authentication.oauth2.issuer` | `config.properties` | coordinator | required |  | novarocks-server-process | OAuth2 Provider issuer |
 | `http-server.authentication.oauth2.jwks-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Public signing key endpoint |
@@ -741,7 +741,7 @@
 | `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `http-server.authentication.oauth2.refresh-tokens.secret-key` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `http-server.authentication.oauth2.scopes` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Requested scopes |
-| `http-server.authentication.oauth2.state-key` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.state-key` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 State signing secret |
 | `http-server.authentication.oauth2.token-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Token endpoint |
 | `http-server.authentication.oauth2.user-mapping.file` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 User mapping rules |
 | `http-server.authentication.oauth2.user-mapping.pattern` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 User mapping pattern |
