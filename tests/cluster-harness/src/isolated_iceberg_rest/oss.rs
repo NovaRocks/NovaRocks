@@ -139,6 +139,44 @@ fn sdk_command(python: &Path, config_path: &Path) -> Result<Command> {
     Ok(command)
 }
 
+/// One object under an existing SQL fixture table. The case owns only
+/// this file, never the service or cleanup of the shared warehouse.
+pub struct OssFixtureObject {
+    store: OssWarehouse,
+    location: String,
+}
+
+impl OssFixtureObject {
+    pub fn put(table: &str, location: &str, bytes: &[u8], deadline: Instant) -> Result<Self> {
+        let (config, config_path, python) = OssConfig::load()?;
+        let root = format!(
+            "s3://{}/{}/",
+            config.bucket,
+            config.root_prefix.trim_end_matches('/')
+        );
+        ensure!(
+            table.starts_with(&root),
+            "SQL fixture table is outside the OSS task"
+        );
+        let store = OssWarehouse {
+            config,
+            config_path,
+            python,
+            deadline,
+            warehouse: table.to_owned(),
+        };
+        store.write(location, bytes)?;
+        Ok(Self {
+            store,
+            location: location.to_owned(),
+        })
+    }
+
+    pub fn exists(&self) -> Result<bool> {
+        self.store.exists(&self.location)
+    }
+}
+
 impl OssWarehouse {
     pub fn start(root: &Path, deadline: Instant) -> Result<(Self, LocalWarehouseRestFixture)> {
         let (config, config_path, python) = OssConfig::load()?;

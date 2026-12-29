@@ -114,7 +114,6 @@ pub(crate) struct CaseRequirements {
     pub fault_profile: bool,
     pub publication_proxy: bool,
     pub mv_hook: bool,
-    pub requires_minio_static_credentials: bool,
     pub sources: BTreeMap<&'static str, Vec<ConditionSource>>,
 }
 
@@ -459,13 +458,6 @@ impl CaseRequirements {
                 self.source("rest_isolation", &at("MV document graph"));
                 self.publication_proxy = true;
                 self.source("publication_proxy", &at("MV REST mutation counts"));
-            }
-            if meta.iceberg_orphan_fixture.is_some() {
-                self.requires_minio_static_credentials = true;
-                self.source(
-                    "requires_minio_static_credentials",
-                    &at("Iceberg orphan fixture"),
-                );
             }
         }
         if let (Some(exact), Some(minimum)) = (self.conditions.real_backends, self.minimum_backends)

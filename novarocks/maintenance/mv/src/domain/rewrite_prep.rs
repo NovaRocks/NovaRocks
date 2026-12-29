@@ -709,7 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn binding_recovery_qualifies_the_same_index_revision_without_a_write() {
-        use crate::actions::mv_read_action::tests::source_projection_tests::SourceFixture;
+        use crate::actions::mv_read_action::tests::source_projection::SourceFixture;
         use crate::rewrite_index::{Candidate, RewriteIndex};
         use novarocks_catalog_types::naming::TableIdentity;
         use std::{sync::atomic::Ordering, time::Duration};

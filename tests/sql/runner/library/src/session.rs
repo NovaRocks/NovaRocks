@@ -2260,6 +2260,7 @@ mod session_tests {
                 },
             )),
             publication_catalog_control: None,
+            fixture_storage: crate::config::FixtureStorageKind::Minio,
             private_mv_rest: None,
             publication_service_control: None,
             results: None,

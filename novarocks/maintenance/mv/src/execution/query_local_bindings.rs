@@ -405,12 +405,11 @@ pub(crate) async fn freeze_imv_base_query_local_overlays_from_captured_inputs_or
             )?;
         validate_source_revisions_original(&materialization, std::iter::once(current))?;
         // Validate the original revision only when the receipt authorizes a From read.
-        if let Some(old) = previous.remove(&id) {
-            if let Some(receipt) = source.receipt(Some(&old.semantic_revision))
-                && receipt.permits(Projection::From)
-            {
-                validate_source_revisions_original(&materialization, std::iter::once(old))?;
-            }
+        if let Some(old) = previous.remove(&id)
+            && let Some(receipt) = source.receipt(Some(&old.semantic_revision))
+            && receipt.permits(Projection::From)
+        {
+            validate_source_revisions_original(&materialization, std::iter::once(old))?;
         }
     }
     if !previous.is_empty() {

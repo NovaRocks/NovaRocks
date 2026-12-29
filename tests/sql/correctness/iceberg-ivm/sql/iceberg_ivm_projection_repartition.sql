@@ -202,16 +202,15 @@ assert any(
 snapshots = {s["snapshot-id"]: s for s in metadata["snapshots"]}
 head = metadata["refs"]["main"]["snapshot-id"]
 assert head == metadata["current-snapshot-id"]
-append = snapshots[head]
-deleted = snapshots[append["parent-snapshot-id"]]
-previous = snapshots[deleted["parent-snapshot-id"]]
-assert append["summary"]["operation"] == "append"
-assert deleted["summary"]["operation"] == "delete"
+replacement = snapshots[head]
+previous = snapshots[replacement["parent-snapshot-id"]]
+assert replacement["summary"]["operation"] == "overwrite"
 assert previous["summary"]["operation"] == "append"
-record = "novarocks.doc.v2.record.novarocks.mv~publication"
-assert {s["snapshot-id"] for s in metadata["snapshots"] if record in s["summary"]} == {
-    previous["snapshot-id"], append["snapshot-id"]
-}
+assert replacement["sequence-number"] == previous["sequence-number"] + 1
+assert set(snapshots) == {previous["snapshot-id"], head}
+for snapshot in (previous, replacement):
+    assert snapshot["summary"]["novarocks.doc.v2.record.novarocks.mv~publication"]
+    assert snapshot["summary"]["refresh-state"]
 print("MV_AGGREGATE_REPARTITION_COMMITTED")
 PYTHON
 
