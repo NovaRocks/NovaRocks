@@ -1220,7 +1220,7 @@ fn an_establish_installs_the_query_options_for_every_task() {
     let node_execution = node_execution(1);
     let wire = proto::QueryOptions {
         query_memory_limit_per_node_bytes: Some(8192),
-        pipeline_dop: 3,
+        task_concurrency: Some(4),
         runtime_filter_wait_timeout_ms: Some(0),
         ..proto::QueryOptions::default()
     };
@@ -1242,7 +1242,7 @@ fn an_establish_installs_the_query_options_for_every_task() {
         options.runtime().query_memory_limit_per_node_bytes,
         Some(8192)
     );
-    assert_eq!(options.runtime().pipeline_dop(), Some(3));
+    assert_eq!(options.runtime().task_concurrency(), Some(4));
     assert_eq!(
         options.identity(),
         &crate::connector_scan_test_support::test_support::operation_identity()

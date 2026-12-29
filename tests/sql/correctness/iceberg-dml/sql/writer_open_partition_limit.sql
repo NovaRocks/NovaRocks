@@ -19,7 +19,7 @@
 
 -- query 1
 -- @skip_result_check=true
-SET SESSION novarocks_pipeline_dop = 1;
+SET SESSION task_concurrency = 1;
 CREATE TABLE ${case_db}.rwm13_open_limit (p BIGINT) WITH (partitioning = ARRAY['p']);
 
 -- query 2

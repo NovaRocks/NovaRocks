@@ -1163,6 +1163,7 @@ fn live_targets(state: &TopologyState) -> Vec<LiveWorkerTarget> {
         .map(|(membership_ordinal, facts)| {
             let target = LiveWorkerTarget::new(
                 membership_ordinal,
+                facts.num_cores,
                 facts.descriptor.clone(),
                 facts.observation.clone(),
             );

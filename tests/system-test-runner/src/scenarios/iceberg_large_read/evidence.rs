@@ -378,9 +378,14 @@ pub(in crate::scenarios) fn verify_dop(
         "missing distributed DOP dequeue evidence"
     );
     write(
-        context
-            .scenario_root()
-            .join(format!("dop-{dop}-window.json")),
+        context.scenario_root().join(format!(
+            "dop-{dop}-{}-window.json",
+            evidence
+                .iter()
+                .filter_map(|v| v["dequeued"].as_array())
+                .map(Vec::len)
+                .sum::<usize>()
+        )),
         json!({"frontend":fe,"backends":evidence}),
     )
 }

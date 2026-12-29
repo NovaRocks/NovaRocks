@@ -139,7 +139,7 @@ pub(super) fn await_dispatch(
 pub(super) fn loads() -> Vec<Load> {
     let sql = |first: &str, second: &str| {
         format!(
-            "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no AS k, rpad('x',64,chr(1)) AS payload FROM {first}.ns.input UNION ALL (SELECT row_no+{KEYS}, rpad('x',64,chr(1)) FROM {second}.ns.input LIMIT 262145) UNION ALL (SELECT row_no+{}, rpad('x',64,chr(1)) FROM memory_c.ns.input LIMIT 262145)",
+            "WITH SESSION task_concurrency = 1 SELECT row_no AS k, rpad('x',64,chr(1)) AS payload FROM {first}.ns.input UNION ALL (SELECT row_no+{KEYS}, rpad('x',64,chr(1)) FROM {second}.ns.input LIMIT 262145) UNION ALL (SELECT row_no+{}, rpad('x',64,chr(1)) FROM memory_c.ns.input LIMIT 262145)",
             2 * KEYS
         )
     };
@@ -153,7 +153,7 @@ pub(super) fn loads() -> Vec<Load> {
                     union_rows: true,
                 },
                 Query {
-                    sql: "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad(CAST(row_no AS VARCHAR),64,'x'),CAST(row_no AS VARCHAR))) FROM memory_a.ns.input".into(),
+                    sql: "WITH SESSION task_concurrency = 1 SELECT sum(strpos(rpad(CAST(row_no AS VARCHAR),64,'x'),CAST(row_no AS VARCHAR))) FROM memory_a.ns.input".into(),
                     expected: vec![KEYS],
                     union_rows: false,
                 },

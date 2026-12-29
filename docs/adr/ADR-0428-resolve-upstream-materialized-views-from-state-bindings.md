@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0450
+  - id: ADR-0451
     scope: "Resolve upstream names from public view versions. Keep visibility, NULL and empty sets."
-    link: "ADR-0450-publish-materialized-view-inputs-by-occurrence.md"
+    link: "ADR-0451-publish-materialized-view-inputs-by-occurrence.md"
 partially-supersedes:
   - id: ADR-0232
     scope: "Decision 7 only for reading upstream_materialized_views and returning NULL. Preserve row visibility, other columns and management authority."

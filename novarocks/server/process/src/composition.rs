@@ -930,7 +930,9 @@ fn backend_rpc_transport(
 fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntimeConfig {
     let runtime = &config.runtime;
     ExecutionRuntimeConfig {
-        driver_threads: runtime.actual_exec_threads(),
+        driver_threads: runtime.driver_threads,
+        task_concurrency: runtime.task_concurrency,
+        max_drivers_per_task: runtime.max_drivers_per_task,
         driver_time_slice:
             novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
         exchange_send_buffer_bytes: runtime.exchange_send_buffer_bytes,

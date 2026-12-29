@@ -804,7 +804,6 @@ struct SuiteRunContext {
     preview_lines: usize,
     verified_step_output: Option<Arc<verified_step::VerifiedStepOutput>>,
     update_expected: bool,
-    session_defaults: suite_manifest::SuiteSessionDefaults,
     case_input: Option<suite_manifest::CaseInputRecipe>,
     reference: novarocks_cluster_harness::reference_inputs::ResolvedReference,
     target_session_sql: Vec<String>,
@@ -813,8 +812,8 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
-    fixture_storage: config::FixtureStorageKind,
-    private_mv_rest: Option<(String, config::FixtureStorageKind)>,
+    private_mv_rest: Option<String>,
+    fixture_storage: Option<config::FixtureStorageKind>,
     publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
 }
@@ -833,7 +832,6 @@ impl SuiteRunContext {
             .or_else(|| (!options.db.is_empty()).then(|| options.db.clone()));
         ctx.query_timeout = options.query_timeout;
         ctx.auto_case_db = options.auto_case_db;
-        ctx.session_defaults = options.session.clone();
         ctx.case_input = options.case_input;
         ctx.reference = reference.cloned().unwrap_or_default();
         if self.engine == execution_plan::Engine::Trino {
@@ -955,7 +953,6 @@ struct CaseExecutionDefaults {
     db: String,
     query_timeout: u64,
     auto_case_db: bool,
-    session: suite_manifest::SuiteSessionDefaults,
     case_input: Option<suite_manifest::CaseInputRecipe>,
 }
 
@@ -979,7 +976,6 @@ fn effective_case_defaults(
             .or(conditions.query_timeout_secs)
             .unwrap_or(case_conditions::DEFAULT_QUERY_TIMEOUT_SECS),
         auto_case_db: conditions.auto_case_db.unwrap_or(false),
-        session: conditions.session.clone().unwrap_or_default(),
         case_input: conditions.case_input,
     }
 }
@@ -2027,7 +2023,6 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
             meta: &step.meta,
             cluster_owner: &ctx.cluster_owner,
             session_config: case_target_conn.clone(),
-            session_defaults: ctx.session_defaults.clone(),
             original_deadline: Some(step_deadline),
             complete_deadline: step_deadline + Duration::from_secs(10),
             query_timeout: ctx.query_timeout,
@@ -2065,7 +2060,6 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
                 meta: &step.meta,
                 cluster_owner: &ctx.cluster_owner,
                 session_config: case_target_conn.clone(),
-                session_defaults: ctx.session_defaults.clone(),
                 original_deadline: Some(step_deadline),
                 query_timeout: ctx.query_timeout,
                 sql: step.sql.clone(),
@@ -2091,7 +2085,6 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
                 meta: &step.meta,
                 cluster_owner: &ctx.cluster_owner,
                 session_config: case_target_conn.clone(),
-                session_defaults: ctx.session_defaults.clone(),
                 original_deadline: Some(step_deadline),
                 session_to_reconnect: target_session,
                 original_query: &mut original_query,
@@ -2136,7 +2129,6 @@ struct InflightPublicationCoordinatorKill<'a> {
     meta: &'a QueryMeta,
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
     session_config: ConnectionConfig,
-    session_defaults: suite_manifest::SuiteSessionDefaults,
     original_deadline: Option<Instant>,
     session_to_reconnect: &'a mut TrinoCaseSession,
     query_timeout: u64,
@@ -2155,7 +2147,6 @@ struct InflightPublicationConcurrentShell<'a> {
     meta: &'a QueryMeta,
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
     session_config: ConnectionConfig,
-    session_defaults: suite_manifest::SuiteSessionDefaults,
     original_deadline: Option<Instant>,
     query_timeout: u64,
     sql: String,
@@ -2173,7 +2164,6 @@ struct InflightPublicationServiceShell<'a> {
     meta: &'a QueryMeta,
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
     session_config: ConnectionConfig,
-    session_defaults: suite_manifest::SuiteSessionDefaults,
     original_deadline: Option<Instant>,
     complete_deadline: Instant,
     query_timeout: u64,
@@ -2194,7 +2184,6 @@ fn execute_target_query_with_inflight_publication_service_shell(
         meta,
         cluster_owner,
         session_config,
-        session_defaults,
         original_deadline,
         complete_deadline: _,
         query_timeout,
@@ -2209,32 +2198,27 @@ fn execute_target_query_with_inflight_publication_service_shell(
         original_deadline.map_or(action_deadline, |original| original.min(action_deadline));
     let thread_meta = meta.clone();
     let thread_server = Arc::clone(cluster_owner);
-    let query_thread =
-        std::thread::spawn(move || {
-            match TrinoCaseSession::new_with_session_defaults(
-                &session_config,
-                Some(deadline),
-                &session_defaults,
-            ) {
-                Ok(mut session) => {
-                    session.set_namespace_guard(namespace_guard);
-                    execute_target_query_with_fault(
-                        &thread_meta,
-                        &thread_server,
-                        &mut session,
-                        query_timeout,
-                        &sql,
-                        db.as_deref(),
-                        Some(deadline),
-                    )
-                }
-                Err(error) => SqlStepOutcome::infrastructure((
-                    false,
-                    None,
-                    format!("FAIL (runner service hold): open query session: {error:#}"),
-                )),
+    let query_thread = std::thread::spawn(move || {
+        match TrinoCaseSession::new_with_deadline(&session_config, Some(deadline)) {
+            Ok(mut session) => {
+                session.set_namespace_guard(namespace_guard);
+                execute_target_query_with_fault(
+                    &thread_meta,
+                    &thread_server,
+                    &mut session,
+                    query_timeout,
+                    &sql,
+                    db.as_deref(),
+                    Some(deadline),
+                )
             }
-        });
+            Err(error) => SqlStepOutcome::infrastructure((
+                false,
+                None,
+                format!("FAIL (runner service hold): open query session: {error:#}"),
+            )),
+        }
+    });
     if let Err(error) = hold.wait_until_held(deadline) {
         let _ = hold.release();
         let primary = match query_thread.join() {
@@ -2322,7 +2306,6 @@ fn execute_target_query_while_publication_service_holds_shell(
         meta,
         cluster_owner,
         session_config,
-        session_defaults,
         original_deadline,
         complete_deadline,
         query_timeout,
@@ -2359,11 +2342,7 @@ fn execute_target_query_while_publication_service_holds_shell(
         log,
         "    @publication_service_hold external request reached post-requirements boundary"
     );
-    let query_result = match TrinoCaseSession::new_with_session_defaults(
-        &session_config,
-        Some(deadline),
-        &session_defaults,
-    ) {
+    let query_result = match TrinoCaseSession::new_with_deadline(&session_config, Some(deadline)) {
         Ok(mut session) => {
             session.set_namespace_guard(namespace_guard);
             execute_target_query_with_fault(
@@ -2461,7 +2440,6 @@ fn execute_target_query_with_inflight_publication_concurrent_shell(
         meta,
         cluster_owner,
         session_config,
-        session_defaults,
         original_deadline,
         query_timeout,
         sql,
@@ -2478,32 +2456,27 @@ fn execute_target_query_with_inflight_publication_concurrent_shell(
     let thread_meta = meta.clone();
     let thread_server = Arc::clone(cluster_owner);
     let query_timeout = bounded_fault_query_timeout(query_timeout, Some(deadline));
-    let query_thread =
-        std::thread::spawn(move || {
-            match TrinoCaseSession::new_with_session_defaults(
-                &session_config,
-                Some(deadline),
-                &session_defaults,
-            ) {
-                Ok(mut session) => {
-                    session.set_namespace_guard(namespace_guard);
-                    execute_target_query_with_fault(
-                        &thread_meta,
-                        &thread_server,
-                        &mut session,
-                        query_timeout,
-                        &sql,
-                        db.as_deref(),
-                        Some(deadline),
-                    )
-                }
-                Err(error) => SqlStepOutcome::infrastructure((
-                    false,
-                    None,
-                    format!("FAIL (runner publication hold): open query session: {error:#}"),
-                )),
+    let query_thread = std::thread::spawn(move || {
+        match TrinoCaseSession::new_with_deadline(&session_config, Some(deadline)) {
+            Ok(mut session) => {
+                session.set_namespace_guard(namespace_guard);
+                execute_target_query_with_fault(
+                    &thread_meta,
+                    &thread_server,
+                    &mut session,
+                    query_timeout,
+                    &sql,
+                    db.as_deref(),
+                    Some(deadline),
+                )
             }
-        });
+            Err(error) => SqlStepOutcome::infrastructure((
+                false,
+                None,
+                format!("FAIL (runner publication hold): open query session: {error:#}"),
+            )),
+        }
+    });
 
     if let Err(error) = fault_guard.wait_until_entered(deadline) {
         let _ = fault_guard.release();
@@ -2580,7 +2553,6 @@ fn execute_target_query_with_inflight_publication_coordinator_kill(
         meta,
         cluster_owner,
         session_config,
-        session_defaults,
         original_deadline,
         session_to_reconnect,
         query_timeout,
@@ -2617,32 +2589,27 @@ fn execute_target_query_with_inflight_publication_coordinator_kill(
     let thread_meta = meta.clone();
     let thread_server = Arc::clone(cluster_owner);
     let query_timeout = bounded_fault_query_timeout(query_timeout, Some(deadline));
-    let query_thread =
-        std::thread::spawn(move || {
-            match TrinoCaseSession::new_with_session_defaults(
-                &session_config,
-                Some(deadline),
-                &session_defaults,
-            ) {
-                Ok(mut session) => {
-                    session.set_namespace_guard(namespace_guard);
-                    execute_target_query_with_fault(
-                        &thread_meta,
-                        &thread_server,
-                        &mut session,
-                        query_timeout,
-                        &sql,
-                        db.as_deref(),
-                        Some(deadline),
-                    )
-                }
-                Err(error) => SqlStepOutcome::infrastructure((
-                    false,
-                    None,
-                    format!("FAIL (runner publication hold): open query session: {error:#}"),
-                )),
+    let query_thread = std::thread::spawn(move || {
+        match TrinoCaseSession::new_with_deadline(&session_config, Some(deadline)) {
+            Ok(mut session) => {
+                session.set_namespace_guard(namespace_guard);
+                execute_target_query_with_fault(
+                    &thread_meta,
+                    &thread_server,
+                    &mut session,
+                    query_timeout,
+                    &sql,
+                    db.as_deref(),
+                    Some(deadline),
+                )
             }
-        });
+            Err(error) => SqlStepOutcome::infrastructure((
+                false,
+                None,
+                format!("FAIL (runner publication hold): open query session: {error:#}"),
+            )),
+        }
+    });
 
     if let Err(error) = fault_guard.wait_until_downstream_successful_hold(deadline) {
         let _ = fault_guard.release();
@@ -2980,7 +2947,7 @@ fn check_mv_rest_document_graph(
     let mut failed = false;
     if let Some(directive) = step.meta.mv_rest_document_graph.as_deref() {
         let graph_result = (|| -> anyhow::Result<_> {
-            let (rest_uri, storage) = ctx.private_mv_rest.as_ref().context(
+            let rest_uri = ctx.private_mv_rest.as_ref().context(
                 "MV REST document oracle requires the runner-owned private MV REST fixture",
             )?;
             let control = ctx.publication_catalog_control.as_ref().context(
@@ -2989,7 +2956,8 @@ fn check_mv_rest_document_graph(
             let report = mv_rest_document_graph::assert_graph(
                 rest_uri,
                 directive,
-                *storage,
+                ctx.fixture_storage
+                    .context("MV REST document oracle requires storage")?,
                 &ctx.shell_environment,
                 ctx.work_deadline(),
             )?;
@@ -3697,32 +3665,29 @@ fn run_case_observed(
     // --- Trino session ---
     let case_target_conn = binding.session.clone();
 
-    let mut target_session = match TrinoCaseSession::new_with_session_defaults(
-        &case_target_conn,
-        ctx.control_deadline(),
-        &ctx.session_defaults,
-    ) {
-        Ok(s) => s,
-        Err(exc) => {
-            preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-            drop_all_case_dbs(ctx, case_dbs, &mut log);
-            let _ = writeln!(
-                log,
-                "    ❌ failed to create target Trino session: {:#}",
-                exc
-            );
-            if ctx.fail_fast {
-                abort.store(true, Ordering::Relaxed);
+    let mut target_session =
+        match TrinoCaseSession::new_with_deadline(&case_target_conn, ctx.control_deadline()) {
+            Ok(s) => s,
+            Err(exc) => {
+                preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
+                drop_all_case_dbs(ctx, case_dbs, &mut log);
+                let _ = writeln!(
+                    log,
+                    "    ❌ failed to create target Trino session: {:#}",
+                    exc
+                );
+                if ctx.fail_fast {
+                    abort.store(true, Ordering::Relaxed);
+                }
+                preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
+                return CaseOutcome {
+                    case_id: case.case_id.clone(),
+                    status: CaseStatus::Fail,
+                    elapsed: case_elapsed,
+                    log,
+                };
             }
-            preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-            return CaseOutcome {
-                case_id: case.case_id.clone(),
-                status: CaseStatus::Fail,
-                elapsed: case_elapsed,
-                log,
-            };
-        }
-    };
+        };
 
     target_session.set_namespace_guard(binding.guard(ctx, &case_target_conn, false));
 
@@ -4106,9 +4071,9 @@ fn run_case_observed(
         let orphan_fixture = match step.meta.iceberg_orphan_fixture.as_deref() {
             Some(table) => match iceberg_orphan_fixture::install(
                 table,
+                ctx.fixture_storage
+                    .expect("orphan fixture requires REST storage"),
                 &binding.guard(ctx, &case_target_conn, step.meta.cleanup),
-                ctx.fixture_storage,
-                &ctx.shell_environment,
                 step_deadline,
             ) {
                 Ok(fixture) => {
@@ -6464,6 +6429,17 @@ fn check_selected_run_inputs(
         }
         if let (Ok(mut variant), Ok(profile)) = (storage_variant, profile_variant) {
             variant.profile = profile.profile;
+            if req.orphan_fixture
+                && effective_storage == Some(FixtureStorageKind::NodeLocal)
+                && !cli.dry_run
+                && let Err(error) =
+                    novarocks_cluster_harness::isolated_iceberg_rest::oss::OssConfig::check_inputs()
+            {
+                reject(
+                    format!("OSS orphan fixture: {error:#}"),
+                    &["orphan_fixture"],
+                );
+            }
             if let Some(storage) = effective_storage
                 && let Err(error) = FixtureEndpoints::check_source_storage(storage, file)
             {
@@ -7445,12 +7421,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
-                let private_mv_rest = variant.exclusive().then(|| {
-                    (
-                        mv_rest.clone().expect("exclusive REST endpoint"),
-                        variant.storage.expect("exclusive storage"),
-                    )
-                });
+                let fixture_storage = variant.storage;
+                let private_mv_rest = variant
+                    .exclusive()
+                    .then(|| mv_rest.clone().expect("exclusive REST endpoint"));
                 if let Some(control) = &publication_catalog_control {
                     let path = results_writer.publication_request_log(index + 1);
                     control.begin_request_recording(&path)?;
@@ -8373,12 +8347,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             preview_lines: cli.preview_lines,
                             verified_step_output: verified_step_output.clone(),
                             update_expected: cli.update_expected,
-                            session_defaults: suite
-                                .manifest
-                                .conditions
-                                .session
-                                .clone()
-                                .unwrap_or_default(),
                             case_input: suite.manifest.conditions.case_input,
                             reference: Default::default(),
                             target_session_sql: cli.target_session_sql.clone(),
@@ -8389,8 +8357,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             cluster_owner: Arc::clone(&cluster_owner),
                             failure_artifacts: Arc::clone(&failure_artifacts),
                             publication_catalog_control: publication_catalog_control.clone(),
-                            fixture_storage: variant.storage,
                             private_mv_rest: private_mv_rest.clone(),
+                            fixture_storage,
                             publication_service_control: publication_service_control.clone(),
                             results: Some(Arc::new({
                                 let (config, fact) = &suite_facts[&suite.name];
@@ -10459,7 +10427,6 @@ mod tests {
             preview_lines: 0,
             verified_step_output: None,
             update_expected: false,
-            session_defaults: crate::suite_manifest::SuiteSessionDefaults::default(),
             case_input: None,
             reference: Default::default(),
             target_session_sql: vec![],
@@ -10468,8 +10435,8 @@ mod tests {
             cluster_owner: Arc::new(Mutex::new(Box::new(ArtifactCapableServer))),
             failure_artifacts: artifacts,
             publication_catalog_control: None,
-            fixture_storage: crate::config::FixtureStorageKind::Minio,
             private_mv_rest: None,
+            fixture_storage: Some(crate::config::FixtureStorageKind::Minio),
             publication_service_control: None,
             results: None,
         };

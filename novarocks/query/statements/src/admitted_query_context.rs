@@ -1024,7 +1024,7 @@ mod tests {
         let mut inputs = SessionPropertyInputs::default();
         inputs.insert(
             registry
-                .prepare_system_header("novarocks_pipeline_dop", "2")
+                .prepare_system_header("task_concurrency", "2")
                 .unwrap(),
         );
         let context = RequestContext::admit(
@@ -1048,7 +1048,7 @@ mod tests {
             execution_inputs
         ));
         assert_eq!(
-            execution_inputs.raw_system_value("novarocks_pipeline_dop"),
+            execution_inputs.raw_system_value("task_concurrency"),
             Some("2")
         );
     }

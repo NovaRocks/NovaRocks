@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0450
+  - id: ADR-0451
     scope: "Publish one replacement snapshot. Keep main CAS, operation attribution and unknown results."
-    link: "ADR-0450-publish-materialized-view-inputs-by-occurrence.md"
+    link: "ADR-0451-publish-materialized-view-inputs-by-occurrence.md"
   - id: ADR-0282
     scope: "Current named observations and exact lake conditions replace old writer registration and startup grace."
     link: "ADR-0282-materialized-view-mutations-use-lake-evidence.md"

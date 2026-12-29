@@ -98,7 +98,7 @@ fn creation_decodes_wide_frozen_topology() {
         topology: Some(topology),
         identity: Some(encode_task_identity(identity(2, 3))),
         coordinator_process_id: encode_node_execution_ref(node_execution).coordinator_process_id,
-        pipeline_dop: 4,
+        width: Some(novarocks::task_descriptor::Width::Bound(4)),
     };
     let fragment = FrozenBytes::freeze_encoded(b"opaque fragment package".to_vec());
     let decode = |descriptor: novarocks::TaskDescriptor| -> Result<_, ProtocolError> {

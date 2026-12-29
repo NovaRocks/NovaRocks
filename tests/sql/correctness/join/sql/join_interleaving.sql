@@ -42,7 +42,7 @@ INSERT INTO ${case_db}.lineitem VALUES
 
 -- query 4
 -- @skip_result_check=true
-SET SESSION novarocks_pipeline_dop = 1;
+SET SESSION task_concurrency = 1;
 
 -- ============================================================
 -- chunk_size = 2, inequality join condition (<>)

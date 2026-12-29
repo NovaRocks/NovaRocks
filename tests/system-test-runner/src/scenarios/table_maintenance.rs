@@ -49,7 +49,7 @@ impl Scenario for OptimizeTargetReplacement {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!())
-            .with_fixture(ScenarioFixture::PrivateMvRest)
+            .with_fixture(ScenarioFixture::PrivateStockRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(

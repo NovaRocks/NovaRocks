@@ -36,7 +36,8 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 
 每个场景使用 `--timeout-secs` 的原期限。活跃场景把该期限传给实际私有 fixture 和角色启动，
 执行中沿用原控制授权，收尾保留实际子进程退出、资源拆除和失败响应。
-默认场景可用已配置的共享 OSS，REST 目录与湖前缀按运行隔离。显式 vended 场景在自己的 Compose 项目中创建并核对
+默认场景可以在独立的 REST 目录中使用任务共享的 OSS，或直接使用本地文件仓库。
+需要私有 Compose 的显式 vended 场景在该项目中创建并核对
 真实双 STS identity。使用共享服务的参照场景从所选 `runtime/local/env.sh` 和明确提供的
 角色目录或参照回执读取输入。
 
@@ -122,10 +123,9 @@ BE，再核对新进程、集群就绪与分布式 SQL。版本不符的放置�
 `exchange/unit-replay` 继续检查原生 BE 数据面的未知路由拒绝和有序重放。
 
 Most scenarios build their Iceberg warehouse on the local filesystem under
-the harness runtime directory. The vended credential scenarios require an
-isolated Iceberg REST and MinIO fixture. The default
-`table-maintenance/target-replacement` scenario uses a private REST catalog
-with the selected object store, including shared OSS.
+the harness runtime directory. On an OSS development host,
+`table-maintenance/target-replacement` uses the installed stock REST image
+with its own warehouse prefix on the shared store.
 Target replacement uses REST because it deliberately overlaps a held
 OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
@@ -343,18 +343,19 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 ### MV 改写候选对账
 
-使用 `--cluster-size 3` 和下列 `--member`，使用独立的 Java REST 目录与所选对象存储。每个读端与同湖对端独立启动，保留代理请求、同一启动代的发布记录和关闭证据。命中与未命中都核对 EXPLAIN 及关闭改写后的独立查询结果。
+使用 `--cluster-size 3` 和下列 `--member`，需要私有 Java REST 和 MinIO。每个读端与同湖对端独立启动，保留代理请求、同一启动代的发布记录和关闭证据。命中与未命中都核对 EXPLAIN 及关闭改写后的独立查询结果。
 
 - `system-scenario:mv/rewrite-index-restart-and-shutdown` 核对重启后首轮在途与发布后查询，以及休眠和响应未完时的 SIGTERM。
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
-### 默认 MV 恢复和表维护场景的共享对象存储
+### 独立 REST 目录与共享 OSS
 
 在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
-`private-mv-rest` 和 `private-aggregate-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
-每个湖独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
-同一场景重启前后的 FE 和对端共享该目录。一个场景使用两个独立湖时，各自的 catalog 只允许访问本湖前缀。角色使用 ECS RAM 身份，测试代理记录对象请求，
+`private-aggregate-rest`、`private-mv-rest` 和 `private-warehouse-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
+`private-stock-rest` 使用普通 REST 镜像。双目录的索引场景分别绑定独立的仓库前缀和访问范围。
+每个场景独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
+同一场景重启前后的 FE 和对端共享该目录。角色使用 ECS RAM 身份，测试代理记录对象请求，
 独立 SDK 复核文件。场景收尾关闭私有 REST，清理本场景前缀下的对象和未完成分片上传。
 不需要启动独占 SQL 项目。未配置 OSS 的本地环境继续使用原有 Compose 服务。
 

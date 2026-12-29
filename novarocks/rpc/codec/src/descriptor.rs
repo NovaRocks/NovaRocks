@@ -338,12 +338,24 @@ pub fn decode_task_descriptor(
         })?,
         coordinator_path,
     )?;
-    let pipeline_dop = NonZeroUsize::new(src.pipeline_dop as usize).ok_or_else(|| {
-        invalid(
-            path.clone().field("pipeline_dop"),
-            "pipeline parallelism must be nonzero",
+    use novarocks::task_descriptor::Width;
+    use novarocks_execution_types::descriptor::TaskWidth;
+    let width = match src.width.as_ref().ok_or_else(|| {
+        missing(
+            path.clone().field("width"),
+            "task descriptor requires a width choice",
         )
-    })?;
+    })? {
+        Width::WorkerLocal(_) => TaskWidth::WorkerLocal,
+        Width::Bound(value) => {
+            TaskWidth::Bound(NonZeroUsize::new(*value as usize).ok_or_else(|| {
+                invalid(
+                    path.clone().field("bound"),
+                    "bound task width must be nonzero",
+                )
+            })?)
+        }
+    };
 
     let topology = src.topology.as_ref().ok_or_else(|| {
         missing(
@@ -353,12 +365,7 @@ pub fn decode_task_descriptor(
     })?;
     let topology = decode_topology(topology, path.clone().field("topology"))?;
 
-    Ok(TaskDescriptor::new(
-        identity,
-        coordinator,
-        pipeline_dop,
-        topology,
-    ))
+    Ok(TaskDescriptor::new(identity, coordinator, width, topology))
 }
 
 pub fn encode_task_descriptor(value: &TaskDescriptor) -> novarocks::TaskDescriptor {
@@ -367,7 +374,14 @@ pub fn encode_task_descriptor(value: &TaskDescriptor) -> novarocks::TaskDescript
         coordinator_process_id: Some(crate::identity::encode_coordinator_process_id(
             value.coordinator_process_id(),
         )),
-        pipeline_dop: value.pipeline_dop().get() as u32,
+        width: Some(match value.width() {
+            novarocks_execution_types::descriptor::TaskWidth::WorkerLocal => {
+                novarocks::task_descriptor::Width::WorkerLocal(Default::default())
+            }
+            novarocks_execution_types::descriptor::TaskWidth::Bound(value) => {
+                novarocks::task_descriptor::Width::Bound(value.get() as u32)
+            }
+        }),
         topology: Some(encode_topology(value.topology())),
     }
 }

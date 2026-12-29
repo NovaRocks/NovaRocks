@@ -36,7 +36,7 @@ pub(super) struct StreamPreparationFlow {
     config: ScanPreparationConfig,
     timer: Arc<ScanPreparationTimer>,
     changed: tokio::sync::Notify,
-    failure_waker: futures::task::AtomicWaker,
+    failure_wakers: Box<[futures::task::AtomicWaker]>,
     state: Mutex<FlowState>,
 }
 
@@ -255,6 +255,7 @@ fn run_timer(receiver: mpsc::Receiver<TimerEntry>, observation: LaneShards) {
 
 struct FlowState {
     closed: bool,
+    paused_drivers: BTreeSet<usize>,
     paused_since: Option<Instant>,
     pause_epoch: u64,
     control_epoch: u64,
@@ -276,14 +277,18 @@ impl StreamPreparationFlow {
     pub(super) fn new(
         config: ScanPreparationConfig,
         timer: Arc<ScanPreparationTimer>,
+        width: usize,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
             timer,
             changed: tokio::sync::Notify::new(),
-            failure_waker: futures::task::AtomicWaker::new(),
+            failure_wakers: (0..width)
+                .map(|_| futures::task::AtomicWaker::new())
+                .collect(),
             state: Mutex::new(FlowState {
                 closed: false,
+                paused_drivers: BTreeSet::new(),
                 paused_since: None,
                 pause_epoch: 0,
                 control_epoch: 0,
@@ -438,7 +443,7 @@ impl StreamPreparationFlow {
         true
     }
 
-    pub(super) fn on_backpressure(self: &Arc<Self>, paused: bool) {
+    pub(super) fn on_backpressure(self: &Arc<Self>, slot: usize, paused: bool) {
         let now = Instant::now();
         if !paused {
             // A delayed timer must not turn an already-long pause into a
@@ -460,12 +465,12 @@ impl StreamPreparationFlow {
                 return;
             }
             if paused {
-                if state.paused_since.is_some() {
+                if !state.paused_drivers.insert(slot) || state.paused_drivers.len() > 1 {
                     return;
                 }
                 state.paused_since = Some(now);
             } else {
-                if state.paused_since.is_none() {
+                if !state.paused_drivers.remove(&slot) || !state.paused_drivers.is_empty() {
                     return;
                 }
                 state.paused_since = None;
@@ -523,7 +528,7 @@ impl StreamPreparationFlow {
                 drop(state);
                 discard_panic(payload);
                 self.stop();
-                self.failure_waker.wake();
+                self.wake_drivers();
                 break;
             }
         }
@@ -539,8 +544,22 @@ impl StreamPreparationFlow {
         });
     }
 
-    pub(super) fn poll_failure(&self, waker: &std::task::Waker) -> Option<ConnectorError> {
-        self.failure_waker.register(waker);
+    pub(super) fn wake_drivers(&self) {
+        for waker in &self.failure_wakers {
+            waker.wake();
+        }
+    }
+
+    pub(super) fn forget_driver(&self, slot: usize) {
+        drop(self.failure_wakers[slot].take());
+    }
+
+    pub(super) fn poll_failure(
+        &self,
+        slot: usize,
+        waker: &std::task::Waker,
+    ) -> Option<ConnectorError> {
+        self.failure_wakers[slot].register(waker);
         self.state
             .lock()
             .expect("connector preparation flow lock")
@@ -684,7 +703,7 @@ impl StreamPreparationFlow {
                 if !closed {
                     self.stop();
                 }
-                self.failure_waker.wake();
+                self.wake_drivers();
                 return;
             }
             if self

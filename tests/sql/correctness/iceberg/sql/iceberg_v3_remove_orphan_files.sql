@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Exercise real orphan cleanup on a table in the selected REST warehouse with GC
+-- Exercise real orphan cleanup on an isolated REST table in the selected object store with GC
 -- disabled, including the retained historical snapshot and a subsequent write.
 -- The dedicated Iceberg IVM case checks the materialized-view table guard.
 

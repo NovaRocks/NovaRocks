@@ -1,5 +1,5 @@
 ---
-id: ADR-0450
+id: ADR-0451
 title: "Publish materialized view inputs by occurrence"
 domain: [frontend-mv, provider-spi]
 status: active

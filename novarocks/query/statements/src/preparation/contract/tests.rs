@@ -142,22 +142,28 @@ fn encode_capability_refusal_is_not_a_contract_violation() {
 }
 
 #[test]
-fn completed_plan_dop_domain_uses_resolved_driver_width_not_backend_count() {
-    let explicit = QueryOptions {
-        pipeline_dop: Some(5),
+fn only_explicit_requests_cap_worker_parallelism() {
+    let mut options = QueryOptions {
+        coordinator_task_concurrency: Some(4),
         ..Default::default()
     };
+    let local = completed_plan_dop_domain(Some(&options)).unwrap();
+    assert_eq!(local.requested, 4);
+    assert_eq!(local.domain.select(10).unwrap(), 10);
+    options.task_concurrency = Some(4);
+    let explicit = completed_plan_dop_domain(Some(&options)).unwrap();
+    assert_eq!(explicit.domain.select(10).unwrap(), 4);
+    options.task_concurrency = Some(1);
     assert_eq!(
-        completed_plan_dop_domain(Some(&explicit))
+        completed_plan_dop_domain(Some(&options))
             .unwrap()
             .domain
             .max,
-        5
+        1
     );
-    assert_eq!(
-        completed_plan_dop_domain(None).unwrap().domain.max as i32,
-        super::calc_pipeline_dop(0)
-    );
+    let auto = completed_plan_dop_domain(None).unwrap();
+    assert!(auto.requested >= 2);
+    assert_eq!(auto.domain.max, novarocks_physical_plan::MAX_PIPELINE_DOP);
 }
 
 #[test]
@@ -166,7 +172,9 @@ fn resolution_preserves_explicit_execution_settings() {
         query_max_run_time_ms: Some(60_000),
         enable_profile: true,
         runtime_profile_report_interval: Some(7),
-        pipeline_dop: Some(8),
+        task_concurrency: Some(8),
+        max_drivers_per_task: Some(3),
+        coordinator_task_concurrency: None,
         query_memory_limit_per_node_bytes: Some(1 << 20),
         runtime_filter_scan_wait_time_ms: Some(250),
         runtime_filter_wait_timeout_ms: Some(5000),
@@ -194,7 +202,7 @@ fn resolution_preserves_explicit_execution_settings() {
     assert_eq!(runtime.query_max_run_time_ms, Some(60_000));
     assert!(runtime.enable_profile);
     assert_eq!(runtime.runtime_profile_report_interval, Some(7));
-    assert_eq!(runtime.pipeline_dop, Some(8));
+    assert_eq!(runtime.task_concurrency, Some(8));
     assert_eq!(runtime.query_memory_limit_per_node_bytes, Some(1 << 20));
     assert_eq!(runtime.runtime_filter_scan_wait_time_ms, Some(250));
     assert_eq!(runtime.runtime_filter_wait_timeout_ms, Some(5000));

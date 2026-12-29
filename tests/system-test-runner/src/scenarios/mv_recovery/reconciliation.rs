@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::scenario::{ScenarioHeavyReason, definition_input};
-use crate::scenarios::mv_uea7::ManagedCatalogs;
+use crate::scenarios::mv_uea7::{install_scoped_catalogs, oss_catalog, role_local_rest_catalog};
 use novarocks_cluster_harness::CrossProcessCluster;
 use novarocks_cluster_harness::publication_catalog::{
     CatalogRequestEvent, CatalogRequestObservation,
@@ -100,26 +100,61 @@ impl Lake {
 }
 
 fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<ScenarioLaunchConfig> {
-    let mut definitions = ManagedCatalogs::default();
+    let mut launch = ScenarioLaunchConfig::default();
+    let mut definitions = Vec::new();
+    let mut scopes = BTreeMap::new();
     for lake in lakes {
         let proxy = if peer { &lake.writer } else { &lake.reader };
-        definitions.add(
-            &lake.rest,
-            lake.catalog,
+        let name = lake.catalog;
+        let properties = BTreeMap::from([(
+            "iceberg.rest-catalog.view-endpoints-enabled".into(),
+            "true".into(),
+        )]);
+        if let Some(storage) = lake.rest.oss_warehouse() {
+            definitions.push(oss_catalog(
+                storage,
+                name,
+                proxy.uri(),
+                None,
+                properties,
+                true,
+                &mut scopes,
+            ));
+            continue;
+        }
+        let prefix = format!("NOVAROCKS_{}_S3", name.to_ascii_uppercase());
+        let access = format!("{prefix}_ACCESS_KEY_ID");
+        let secret = format!("{prefix}_SECRET_ACCESS_KEY");
+        let rest = lake.rest.rest_fixture()?;
+        let identity = rest.static_s3_identity();
+        for env in [
+            &mut launch.child_environment.fe,
+            &mut launch.child_environment.be,
+        ] {
+            env.insert(access.clone(), identity.access_key_id.clone());
+            env.insert(secret.clone(), identity.secret_access_key.clone());
+        }
+        let mut definition = role_local_rest_catalog(
+            name,
             proxy.uri(),
-            None,
-            BTreeMap::from([(
-                "iceberg.rest-catalog.view-endpoints-enabled".into(),
-                "true".into(),
-            )]),
+            &rest.endpoints().rest_mv_warehouse,
+            lake.rest.object_store_endpoint()?,
+            (&access, &secret),
+            properties,
         );
+        definition.extension = Some(BTreeMap::from([(
+            "iceberg.rest.view-storage-table.enabled".into(),
+            "true".into(),
+        )]));
+        definitions.push(definition);
     }
     let path = root.join(if peer {
         "peer-catalogs"
     } else {
         "reader-catalogs"
     });
-    let mut launch = definitions.launch(&path)?;
+    fs::create_dir(&path)?;
+    install_scoped_catalogs(&path, &mut launch, &definitions, &scopes)?;
     launch
         .config_overlay
         .set(RoleTarget::Fe, RoleFile::Sidecar, INTERVAL, interval);
@@ -207,15 +242,15 @@ impl Scenario for Reconciliation {
         let (member, detail) = match self.case {
             Case::Restart => (
                 restart::FILE,
-                "Two 1FE+3BE deployments with independent readers of private REST and the selected warehouse",
+                "Two 1FE+3BE deployments with independent readers of private REST and object storage",
             ),
             Case::External => (
                 external::FILE,
-                "Two 1FE+3BE deployments sharing Java REST and a warehouse through separate proxies",
+                "Two 1FE+3BE deployments sharing Java REST and object storage through separate proxies",
             ),
             Case::Partial => (
                 partial::FILE,
-                "Two 1FE+3BE deployments and two isolated REST catalogs and warehouses with four proxies",
+                "Two 1FE+3BE deployments and two isolated REST and object storage fixtures with four proxies",
             ),
         };
         let mut declaration=ScenarioDeclaration::member(member)

@@ -510,9 +510,8 @@ fn seed_capacity(context: &mut ScenarioContext, control: &mut SqlSession) -> Res
     }
     context.action("bounded large RHS fixture written");
     CAPACITY_SETTINGS.apply(control)?;
-    context.action(
-        "applied original novarocks_pipeline_dop=1 session property; batch size remains default",
-    );
+    context
+        .action("applied original task_concurrency=1 session property; batch size remains default");
     // Count the parsed JSON values and sum the original compact payload lengths
     // separately. The snapshot, pipeline settings and budget match the target.
     let produced = control.execute(format!(

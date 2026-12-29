@@ -3847,7 +3847,7 @@ impl Scenario for MvLakeRestart {
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let (fixture, launch) =
-            ManagedMvRestFixture::start_selected(scenario_root, "system_mv_restart", deadline)?;
+            ManagedMvRestFixture::start(scenario_root, "system_mv_restart", deadline)?;
 
         let mut slot = self
             .fixture
@@ -4269,13 +4269,15 @@ impl Scenario for MvRewriteBindingBarrier {
             .selective_projection
             .then(|| rest.object_proxy())
             .transpose()?;
-        let mut launch = rest.launch_catalog(
-            &scenario_root.join("managed-catalog"),
-            &["system_mv_rewrite_binding"],
-            endpoint,
-            objects.as_ref().map(S3WriteFault::endpoint),
-            std::collections::BTreeMap::new(),
-        )?;
+        let mut launch = match &objects {
+            Some(proxy) => rest.static_launch_with_s3(
+                &scenario_root.join("managed-catalog"),
+                "system_mv_rewrite_binding",
+                endpoint,
+                proxy.endpoint(),
+            )?,
+            None => rest.static_launch(scenario_root, "system_mv_rewrite_binding", endpoint)?,
+        };
         if objects.is_some() {
             disable_observation_caches(&mut launch);
         }
@@ -5467,7 +5469,7 @@ impl Scenario for MvFirstRefreshStaging {
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let (fixture, launch) =
-            ManagedMvRestFixture::start_selected(scenario_root, "system_mv_staging", deadline)?;
+            ManagedMvRestFixture::start(scenario_root, "system_mv_staging", deadline)?;
         let mut slot = self
             .fixture
             .lock()
@@ -5704,11 +5706,8 @@ impl Scenario for MvBaseIdentityReplacement {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) = ManagedMvRestFixture::start_selected(
-            scenario_root,
-            "system_mv_base_identity",
-            deadline,
-        )?;
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity", deadline)?;
 
         let mut slot = self
             .fixture

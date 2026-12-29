@@ -358,7 +358,7 @@ mod tests {
         let second = novarocks_cluster_types::testkit::worker_process_id();
         let query_options = QueryOptions {
             query_memory_limit_per_node_bytes: Some(4096),
-            pipeline_dop: 3,
+            task_concurrency: Some(4),
             ..QueryOptions::default()
         };
         let facts = AttemptCreationHeaderFacts::freeze(

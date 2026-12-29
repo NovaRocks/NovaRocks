@@ -518,7 +518,7 @@ pub struct KeyedMvPublicationPath {
     pub boundary: Result<KeyedSnapshotObservation, MvHistoryEnd>,
 }
 
-// Design: ADR-0450 (docs/adr/ADR-0450-publish-materialized-view-inputs-by-occurrence.md)
+// Design: ADR-0451 (docs/adr/ADR-0451-publish-materialized-view-inputs-by-occurrence.md)
 impl KeyedMvPublicationPath {
     pub fn observe<E>(
         start: Option<i64>,

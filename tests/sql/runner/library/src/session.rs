@@ -51,25 +51,8 @@ impl TrinoCaseSession {
         conn: &ConnectionConfig,
         deadline: Option<Instant>,
     ) -> Result<Self> {
-        Self::new_with_session_defaults(
-            conn,
-            deadline,
-            &crate::suite_manifest::SuiteSessionDefaults::default(),
-        )
-    }
-    pub(crate) fn new_with_session_defaults(
-        conn: &ConnectionConfig,
-        deadline: Option<Instant>,
-        defaults: &crate::suite_manifest::SuiteSessionDefaults,
-    ) -> Result<Self> {
-        defaults.validate()?;
         let client = Self::client(conn)?;
         let mut state = ClientSession::new(&conn.time_zone);
-        if let Some(dop) = defaults.pipeline_dop {
-            state
-                .properties
-                .insert("novarocks_pipeline_dop".into(), dop.to_string());
-        }
         state.catalog = conn.catalog.clone().filter(|v| !v.is_empty());
         if let Some(database) = conn.db.as_deref().filter(|value| !value.is_empty()) {
             Self::set_database_context(&mut state, database)?;
@@ -1490,28 +1473,25 @@ mod session_tests {
         let peer = Peer::start(vec![
             Reply::queued("/v1/statement", "/set"),
             Reply::json("GET", "/set", r#"{"id":"q","updateType":"SET SESSION"}"#)
-                .header("X-Trino-Set-Session", "novarocks_pipeline_dop=4")
+                .header("X-Trino-Set-Session", "task_concurrency=4")
                 .header("X-Trino-Set-Catalog", "cat")
                 .header("X-Trino-Set-Schema", "db"),
             Reply::queued("/v1/statement", "/select"),
             Reply::json("GET", "/select", &integer_result("v", 42)),
         ]);
         let mut session = peer.session();
-        let outcome = session.execute_query(
-            9,
-            "SET SESSION novarocks_pipeline_dop = 4; SELECT 42 AS v;",
-            None,
-        );
+        let outcome =
+            session.execute_query(9, "SET SESSION task_concurrency = 4; SELECT 42 AS v;", None);
         let (ok, execution, message) = outcome.summary();
         assert!(ok, "{message}");
         assert_eq!(execution.unwrap().typed_results.len(), 1);
-        assert_eq!(session.state.properties["novarocks_pipeline_dop"], "4");
+        assert_eq!(session.state.properties["task_concurrency"], "4");
         let requests = peer.finish();
-        assert_eq!(requests[0].body, "SET SESSION novarocks_pipeline_dop = 4");
+        assert_eq!(requests[0].body, "SET SESSION task_concurrency = 4");
         assert_eq!(requests[2].body, "SELECT 42 AS v");
         assert_eq!(requests[2].headers["x-trino-catalog"], "cat");
         assert_eq!(requests[2].headers["x-trino-schema"], "db");
-        assert!(requests[2].headers["x-trino-session"].contains("novarocks_pipeline_dop=4"));
+        assert!(requests[2].headers["x-trino-session"].contains("task_concurrency=4"));
         assert!(requests[2].headers["x-trino-session"].contains("query_max_run_time=9s"));
         assert_eq!(requests[2].headers["x-trino-time-zone"], "Asia/Shanghai");
     }
@@ -1632,20 +1612,16 @@ mod session_tests {
         assert_eq!(requests[1].method, "DELETE");
     }
     #[test]
-    fn suite_session_default_uses_headers_without_hidden_sql_and_survives_reconnect() {
+    fn reconnecting_submits_no_hidden_sql() {
         let peer = Peer::start(vec![
             Reply::queued("/v1/statement", "/one").keep_alive(),
             Reply::json("GET", "/one", &integer_result("v", 1)).keep_alive(),
             Reply::queued("/v1/statement", "/two").keep_alive(),
             Reply::json("GET", "/two", &integer_result("v", 2)).keep_alive(),
         ]);
-        let defaults = crate::suite_manifest::SuiteSessionDefaults {
-            pipeline_dop: Some(5),
-        };
-        let mut session = TrinoCaseSession::new_with_session_defaults(
+        let mut session = TrinoCaseSession::new_with_deadline(
             &peer.config(),
             Some(Instant::now() + Duration::from_secs(10)),
-            &defaults,
         )
         .unwrap();
         let outcome = session.execute_query(9, "SELECT 1", None);
@@ -1658,9 +1634,6 @@ mod session_tests {
         let requests = peer.finish();
         assert_eq!(requests.len(), 4);
         assert_ne!(requests[0].connection, requests[2].connection);
-        for request in &requests {
-            assert!(request.headers["x-trino-session"].contains("novarocks_pipeline_dop=5"));
-        }
         let submitted: Vec<_> = requests
             .iter()
             .filter(|request| request.method == "POST")
@@ -1670,36 +1643,31 @@ mod session_tests {
     }
 
     #[test]
-    fn successful_set_overrides_the_suite_default_across_reconnect() {
+    fn successful_set_survives_reconnect() {
         let peer = Peer::start(vec![
             Reply::queued("/v1/statement", "/set").keep_alive(),
             Reply::json("GET", "/set", r#"{"id":"q"}"#)
-                .header("X-Trino-Set-Session", "novarocks_pipeline_dop=4")
+                .header("X-Trino-Set-Session", "task_concurrency=4")
                 .keep_alive(),
             Reply::queued("/v1/statement", "/two").keep_alive(),
             Reply::json("GET", "/two", &integer_result("v", 2)).keep_alive(),
         ]);
-        let defaults = crate::suite_manifest::SuiteSessionDefaults {
-            pipeline_dop: Some(5),
-        };
-        let mut session = TrinoCaseSession::new_with_session_defaults(
+        let mut session = TrinoCaseSession::new_with_deadline(
             &peer.config(),
             Some(Instant::now() + Duration::from_secs(10)),
-            &defaults,
         )
         .unwrap();
-        let outcome = session.execute_query(9, "SET SESSION novarocks_pipeline_dop = 4", None);
+        let outcome = session.execute_query(9, "SET SESSION task_concurrency = 4", None);
         let (ok, _, message) = outcome.summary();
         assert!(ok, "{message}");
-        assert_eq!(session.state.properties["novarocks_pipeline_dop"], "4");
+        assert_eq!(session.state.properties["task_concurrency"], "4");
         session.reconnect().unwrap();
         let outcome = session.execute_query(9, "SELECT 2", None);
         let (ok, _, message) = outcome.summary();
         assert!(ok, "{message}");
         let requests = peer.finish();
         assert_eq!(requests.len(), 4);
-        assert!(requests[0].headers["x-trino-session"].contains("novarocks_pipeline_dop=5"));
-        assert!(requests[2].headers["x-trino-session"].contains("novarocks_pipeline_dop=4"));
+        assert!(requests[2].headers["x-trino-session"].contains("task_concurrency=4"));
         assert_ne!(requests[0].connection, requests[2].connection);
         let submitted: Vec<_> = requests
             .iter()
@@ -1708,7 +1676,7 @@ mod session_tests {
             .collect();
         assert_eq!(
             submitted,
-            vec!["SET SESSION novarocks_pipeline_dop = 4", "SELECT 2"]
+            vec!["SET SESSION task_concurrency = 4", "SELECT 2"]
         );
     }
 
@@ -1724,7 +1692,7 @@ mod session_tests {
         session
             .state
             .properties
-            .insert("novarocks_pipeline_dop".into(), "4".into());
+            .insert("task_concurrency".into(), "4".into());
         let outcome = session.execute_query(9, "SELECT 1", Some("chosen"));
         let (ok, _, message) = outcome.summary();
         assert!(ok, "{message}");
@@ -1739,7 +1707,7 @@ mod session_tests {
         assert_eq!(requests[2].connection, requests[3].connection);
         assert_ne!(requests[0].connection, requests[2].connection);
         assert_eq!(requests[2].headers["x-trino-schema"], "chosen");
-        assert!(requests[2].headers["x-trino-session"].contains("novarocks_pipeline_dop=4"));
+        assert!(requests[2].headers["x-trino-session"].contains("task_concurrency=4"));
     }
     #[test]
     fn full_utf8_trino_error_is_preserved_without_panicking() {
@@ -2248,7 +2216,6 @@ mod session_tests {
             preview_lines: 0,
             verified_step_output: None,
             update_expected: false,
-            session_defaults: Default::default(),
             target_session_sql: vec![],
             rewrite_explain_contains_as_not_contains: vec![],
             fail_fast: false,
@@ -2261,8 +2228,8 @@ mod session_tests {
                 },
             )),
             publication_catalog_control: None,
-            fixture_storage: crate::config::FixtureStorageKind::Minio,
             private_mv_rest: None,
+            fixture_storage: Some(crate::config::FixtureStorageKind::Minio),
             publication_service_control: None,
             results: None,
         };
@@ -3147,7 +3114,7 @@ mod session_tests {
     #[test]
     fn outer_conversion_proves_select_before_set_or_drop_as_a_complete_result() {
         for suffix in [
-            "SET SESSION novarocks_pipeline_dop = 5",
+            "SET SESSION task_concurrency = 4",
             "DROP TABLE boundary_table",
         ] {
             let mut replies = boundary_success_replies(1);
@@ -3962,8 +3929,7 @@ mod session_tests {
                 Some("-- query 1\n-- types\tbigint\nv\n7\n"),
                 (Box::new(BoundaryServer), |ctx| {
                     ctx.suite_name = "mv-storage".into();
-                    ctx.private_mv_rest =
-                        Some((rest_uri, crate::config::FixtureStorageKind::Minio));
+                    ctx.private_mv_rest = Some(rest_uri);
                     ctx.publication_catalog_control = control;
                 }),
             );
@@ -4023,7 +3989,7 @@ mod session_tests {
             None,
             (Box::new(BoundaryServer), |ctx| {
                 ctx.suite_name = "mv-storage".into();
-                ctx.private_mv_rest = Some((rest_uri, crate::config::FixtureStorageKind::Minio));
+                ctx.private_mv_rest = Some(rest_uri);
                 ctx.publication_catalog_control = Some(control);
             }),
         );
