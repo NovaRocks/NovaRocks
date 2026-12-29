@@ -114,7 +114,10 @@ impl Scenario for AwsStorageIdentity {
                 ("s3.iam-role".into(), ROLE.into()),
                 ("s3.sts.region".into(), "eu-central-1".into()),
                 ("s3.sts.endpoint".into(), sts.endpoint().into()),
-                ("s3.external-id".into(), "test-tenant".into()),
+                (
+                    "s3.external-id".into(),
+                    "${ENV:NOVA_AWS_TEST_EXTERNAL_ID}".into(),
+                ),
                 ("s3.path-style-access".into(), "true".into()),
             ]),
             extension: None,
@@ -126,6 +129,7 @@ impl Scenario for AwsStorageIdentity {
         env.fe.insert("AWS_ACCESS_KEY_ID".into(), "base-1".into());
         for role in [&mut env.fe, &mut env.be] {
             role.insert("AWS_SECRET_ACCESS_KEY".into(), "fixture-secret".into());
+            role.insert("NOVA_AWS_TEST_EXTERNAL_ID".into(), "test-tenant".into());
             role.insert("AWS_REGION".into(), "eu-west-1".into());
             role.insert("AWS_EC2_METADATA_DISABLED".into(), "true".into());
         }

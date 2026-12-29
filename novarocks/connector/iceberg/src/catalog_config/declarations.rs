@@ -349,7 +349,8 @@ const RULES: &[Rule] = rules! {
         => digest(DigestDefault::S3);
     "s3.external-id", ALL, Supported(Text), Unavailable, Role(Both),
         "External ID for S3 AssumeRole"
-        => binding(Binding::S3);
+        => binding(Binding::S3)
+        => sensitive();
     "s3.sts.endpoint", ALL, Supported(Text), Unavailable, Role(Both),
         "STS endpoint for S3 AssumeRole"
         => binding(Binding::S3);
