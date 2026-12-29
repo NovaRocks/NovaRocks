@@ -116,8 +116,10 @@ use novarocks_observation_markers::{
 const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
 const MANAGER_FILES: &str = "cache-manager.config-files";
 
+pub(super) mod cache_affinity;
+
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![
+    let mut scenarios: Vec<Box<dyn Scenario>> = vec![
         Box::new(DistributedReaderCancel::default()),
         Box::new(DistributedReaderKillConnection::default()),
         Box::new(CatalogFeRestartCache::default()),
@@ -151,7 +153,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(StaticPageIndexDefaults::default()),
         Box::new(IcebergScanData::default()),
         Box::new(MultiSplitDop::default()),
-    ]
+    ];
+    scenarios.extend(cache_affinity::scenarios());
+    scenarios
 }
 
 /// A D00 correctness receipt for real Iceberg splits at two requested driver
@@ -537,6 +541,7 @@ impl Scenario for IcebergScanData {
         let mut launch = connector_control_plan::launch_config();
         let directory = tempfile::tempdir_in(scenario_root)?;
         apply_reader_cache(directory.path(), &mut launch.config_overlay)?;
+        cache_affinity::disable_preference(&mut launch.config_overlay);
         *self
             .cache
             .lock()
@@ -4033,7 +4038,7 @@ impl Scenario for StaticCredentialGeneration {
         root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        static_credential_launch_config(&self.fixtures, root, deadline, false)
+        static_credential_launch_config(&self.fixtures, root, deadline, false, None)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -4085,6 +4090,7 @@ impl AccessDomainCacheIsolation {
                     sum_sql(catalog, COLLISION_DATABASE, COLLISION_TABLE),
                     &[READER, GRPC],
                 )
+                .with_split_windows()
             })
             .collect(),
         )
@@ -4102,9 +4108,10 @@ impl Scenario for AccessDomainCacheIsolation {
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "Authorize cold, warm and retained reads on the eligible worker",
+                "Authorize cold, warm and retained reads on the preferred workers",
             ));
         for path in [
+            "src/scenarios/connector/cache_affinity.rs",
             "src/scenarios/connector_scan_metrics.rs",
             "src/scenarios/connector_control_plan.rs",
             "src/scenarios/trino_protocol.rs",
@@ -4134,7 +4141,7 @@ impl Scenario for AccessDomainCacheIsolation {
         root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        static_credential_launch_config(&self.fixtures, root, deadline, true)
+        static_credential_launch_config(&self.fixtures, root, deadline, true, None)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -4192,6 +4199,7 @@ fn static_credential_launch_config(
     root: &Path,
     deadline: std::time::Instant,
     colliding: bool,
+    case: Option<cache_affinity::Case>,
 ) -> Result<ScenarioLaunchConfig> {
     let mut fixtures = fixtures
         .lock()
@@ -4253,10 +4261,16 @@ fn static_credential_launch_config(
             (green_definition.0, &rest[1], green.endpoint()),
         ],
         colliding,
+        case,
     )?;
     let cache = if colliding {
         let tree = tempfile::tempdir_in(root)?;
-        apply_reader_cache(tree.path(), &mut launch.config_overlay)?;
+        reader_cache(
+            tree.path(),
+            &mut launch.config_overlay,
+            case.is_some_and(cache_affinity::Case::zero_ttl),
+        )?;
+        cache_affinity::configure(case, &mut launch.config_overlay);
         Some(tree)
     } else {
         None
@@ -4426,8 +4440,31 @@ fn run_access_domain_cache_isolation(
         };
         let offset = store.request_count();
         let inactive = other.request_count();
-        context.action(format!("{label} on worker A"));
-        let external = scan_metrics::pinned_sum(context, controls.take(index)?, expected, cold)?;
+        context.action(label);
+        let selected = controls.take(index)?;
+        let token = selected.statement.token.clone();
+        let source = scan_metrics::aggregate(context, selected, expected)?;
+        let catalog = if index == 2 {
+            COLLISION_GREEN_CATALOG
+        } else {
+            COLLISION_BLUE_CATALOG
+        };
+        let inventory = cache_affinity::inventory(store, &canonical_data_paths)?;
+        let workers =
+            cache_affinity::verify(context, &token, catalog, &inventory, &[0, 1, 2], Some(1))?;
+        ensure!(
+            source.workers == workers,
+            "chosen workers did not read the collision data"
+        );
+        let external = source.external;
+        ensure!(
+            if cold {
+                external > 0
+            } else {
+                source.cached > 0 && external == 0
+            },
+            "unexpected cache reads: {source:?}"
+        );
         let delivered =
             observe_collision(context, store, offset, key, &canonical_data_paths, cold)?;
         ensure!(
@@ -4441,13 +4478,18 @@ fn run_access_domain_cache_isolation(
                 .any(|r| r.ordinal > inactive && r.method == "GET" && r.path.ends_with(".parquet")),
             "{label} used the wrong endpoint"
         );
-        let metrics = context.handle().worker_metrics_text(0)?;
-        ensure!(
-            disk_stat(&metrics, "retained")? > 0
-                && disk_stat(&metrics, "evictions")? == 0
-                && disk_stat(&metrics, "fill_failures")? == 0,
-            "{label} did not retain all pages"
-        );
+        for worker in 0..ACCEPTANCE_WORKERS {
+            if !workers.contains(&context.handle().worker_process_id(worker)?.to_string()) {
+                continue;
+            }
+            let metrics = context.handle().worker_metrics_text(worker)?;
+            ensure!(
+                disk_stat(&metrics, "retained")? > 0
+                    && disk_stat(&metrics, "evictions")? == 0
+                    && disk_stat(&metrics, "fill_failures")? == 0,
+                "{label} did not retain all pages"
+            );
+        }
     }
     assert_fixture_used_only_expected_key(
         "blue collision",
@@ -5583,6 +5625,15 @@ pub(super) fn apply_reader_cache(
     root: &Path,
     overlay: &mut CrossProcessConfigOverlay,
 ) -> Result<()> {
+    reader_cache(root, overlay, false)
+}
+
+fn reader_cache(
+    root: &Path,
+    overlay: &mut CrossProcessConfigOverlay,
+    zero_ttl: bool,
+) -> Result<()> {
+    let ttl = if zero_ttl { "fs.cache.ttl=0s\n" } else { "" };
     let root = root.canonicalize()?;
     for (role, name) in std::iter::once((RoleTarget::Fe, "fe".to_owned()))
         .chain((0..ACCEPTANCE_WORKERS).map(|i| (RoleTarget::Be(i), format!("be-{i}"))))
@@ -5595,7 +5646,7 @@ pub(super) fn apply_reader_cache(
         std::fs::write(
             &config,
             format!(
-                "cache-manager.name=alluxio\nfs.cache.directories={}\nfs.cache.max-sizes=128MB\n",
+                "cache-manager.name=alluxio\nfs.cache.directories={}\nfs.cache.max-sizes=128MB\n{ttl}",
                 pages.display()
             ),
         )?;
@@ -5640,6 +5691,11 @@ fn coordinator_metrics(context: &mut ScenarioContext) -> Result<String> {
 }
 
 pub(super) fn check_disk_managers(context: &mut ScenarioContext) -> Result<()> {
+    check_managers(context, false)
+}
+
+fn check_managers(context: &mut ScenarioContext, zero_ttl: bool) -> Result<()> {
+    let ttl = if zero_ttl { "fs.cache.ttl=0s\n" } else { "" };
     use crate::scenario::effective_property;
     let evidence: serde_json::Value =
         serde_json::from_slice(context.effective_launch_config_evidence().artifact_bytes())?;
@@ -5658,7 +5714,7 @@ pub(super) fn check_disk_managers(context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             std::fs::read_to_string(config)?
                 == format!(
-                    "cache-manager.name=alluxio\nfs.cache.directories={}\nfs.cache.max-sizes=128MB\n",
+                    "cache-manager.name=alluxio\nfs.cache.directories={}\nfs.cache.max-sizes=128MB\n{ttl}",
                     pages.display()
                 )
                 && stores.insert(pages.canonicalize()?),
@@ -5807,6 +5863,7 @@ fn static_credential_role_config(
     root: &Path,
     definitions: [(&str, &LocalWarehouseRestFixture, &str); 2],
     colliding: bool,
+    case: Option<cache_affinity::Case>,
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
     let credentials = [
@@ -5882,12 +5939,16 @@ fn static_credential_role_config(
                 .properties
                 .insert("fs.cache.enabled".into(), "true".into());
         }
+        if let Some(case) = case {
+            cache_affinity::install(case, root, &mut launch, &catalogs[0], &staging[0])?;
+            return Ok(launch);
+        }
         catalogs.extend(staging.iter().cloned());
         for (name, target, definitions) in [
             ("fe", RoleTarget::Fe, &catalogs),
             ("be-0", RoleTarget::Be(0), &catalogs),
-            ("be-1", RoleTarget::Be(1), &staging),
-            ("be-2", RoleTarget::Be(2), &staging),
+            ("be-1", RoleTarget::Be(1), &catalogs),
+            ("be-2", RoleTarget::Be(2), &catalogs),
         ] {
             PreparedRoleCatalogDirectory::prepare(
                 &root.join(format!("role-catalog-{name}")),

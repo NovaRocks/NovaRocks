@@ -61,6 +61,12 @@ impl Fixture {
             ..Default::default()
         };
         crate::scenarios::connector::apply_reader_cache(roles, &mut launch.config_overlay)?;
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            novarocks_cluster_harness::RoleFile::Config,
+            "node-scheduler.optimized-local-scheduling",
+            "false",
+        );
         let catalogs = [RoleCatalogFixture {
             name: "quota_iceberg".into(),
             properties: [

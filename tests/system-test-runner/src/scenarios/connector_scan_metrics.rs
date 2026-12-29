@@ -74,11 +74,11 @@ pub(super) fn policy(root: &Path, launch: &mut ScenarioLaunchConfig) -> Result<(
 }
 
 #[derive(Default, Debug, PartialEq)]
-struct Reads {
+pub(super) struct Reads {
     tasks: BTreeSet<(String, u64)>,
-    workers: BTreeSet<String>,
-    cached: u64,
-    external: u64,
+    pub(super) workers: BTreeSet<String>,
+    pub(super) cached: u64,
+    pub(super) external: u64,
 }
 
 fn reads(info: &Value) -> Result<Reads> {
@@ -194,7 +194,7 @@ fn finish(
     Ok(source)
 }
 
-fn aggregate(
+pub(super) fn aggregate(
     context: &mut ScenarioContext,
     selected: controls::Selected,
     expected: u64,
@@ -244,32 +244,6 @@ pub(super) fn warm(
         participants.extend(pass.workers);
     }
     anyhow::bail!("no fully cached pass on a previously observed worker set")
-}
-
-pub(super) fn pinned_sum(
-    context: &mut ScenarioContext,
-    selected: controls::Selected,
-    expected: u64,
-    cold: bool,
-) -> Result<u64> {
-    let process = context.handle().worker_process_id(0)?.to_string();
-    let source = aggregate(context, selected, expected)?;
-    ensure!(
-        source.workers == BTreeSet::from([process]),
-        "collision scan moved to another worker"
-    );
-    if cold {
-        ensure!(
-            source.external > 0,
-            "cold scan served without a source read"
-        );
-    } else {
-        ensure!(
-            source.cached > 0 && source.external == 0,
-            "warm scan fetched data: {source:?}"
-        );
-    }
-    Ok(source.external)
 }
 
 pub(super) fn verify(context: &mut ScenarioContext, controls: &controls::Owner) -> Result<()> {

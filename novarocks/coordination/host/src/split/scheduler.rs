@@ -451,7 +451,10 @@ impl SplitAssignmentScheduler {
             .map(|(scan, targets)| {
                 let assignment = ScanAssignment {
                     #[cfg(novarocks_dev_controls)]
-                    identities: targets.iter().map(|target| destinations[&target.task_key].task).collect(),
+                    identities: targets
+                        .iter()
+                        .map(|target| destinations[&target.task_key].task)
+                        .collect(),
                     #[cfg(novarocks_dev_controls)]
                     placed: 0,
                     affinity: ScanAffinity::new(
@@ -710,19 +713,24 @@ impl SplitAssignmentScheduler {
                         next: assignment.next_target,
                         chosen: index,
                         window_bytes,
-                        targets: assignment.targets.iter().enumerate().map(|(i, target)| {
-                            let task = &self.tasks[target];
-                            let state = &task.scans[scan];
-                            super::window::WindowTarget {
-                                node_id: assignment.affinity.worker(i).node_id.as_str(),
-                                task: assignment.identities[i],
-                                preferred: assignment.affinity.is_preferred(i),
-                                ready: state.is_needed() && state.has_room(window_bytes),
-                                needed: state.is_needed(),
-                                outstanding_weight: task.outstanding_weight,
-                                occupancy: state.occupancy(assignment.suffix.len()),
-                            }
-                        }).collect(),
+                        targets: assignment
+                            .targets
+                            .iter()
+                            .enumerate()
+                            .map(|(i, target)| {
+                                let task = &self.tasks[target];
+                                let state = &task.scans[scan];
+                                super::window::WindowTarget {
+                                    node_id: assignment.affinity.worker(i).node_id.as_str(),
+                                    task: assignment.identities[i],
+                                    preferred: assignment.affinity.is_preferred(i),
+                                    ready: state.is_needed() && state.has_room(window_bytes),
+                                    needed: state.is_needed(),
+                                    outstanding_weight: task.outstanding_weight,
+                                    usage: state.usage(),
+                                }
+                            })
+                            .collect(),
                     });
                 }
                 let split = assignment.suffix.pop_front().expect("nonempty suffix");

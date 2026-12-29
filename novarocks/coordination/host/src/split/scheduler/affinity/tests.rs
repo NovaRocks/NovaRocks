@@ -74,7 +74,12 @@ fn range_scores_and_membership_survive_permutation_restart_and_membership_change
 
     let replacement = worker("A", 8);
     assert_eq!(
-        scores(std::slice::from_ref(&replacement), "range-1", &mut Vec::new()).next(),
+        scores(
+            std::slice::from_ref(&replacement),
+            "range-1",
+            &mut Vec::new()
+        )
+        .next(),
         Some(0xd9c1_1d03_8e79_6d0b)
     );
     let mut restarted = scan(1, [c, replacement]);

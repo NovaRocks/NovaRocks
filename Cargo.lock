@@ -5681,6 +5681,7 @@ dependencies = [
  "toml",
  "tonic",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

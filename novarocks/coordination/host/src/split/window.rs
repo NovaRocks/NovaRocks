@@ -70,6 +70,12 @@ pub struct WindowDecision {
     pub send: Option<WindowSend>,
 }
 
+/// All splits charged at placement, including pending and already issued.
+pub struct WindowUsage {
+    pub weight: u64,
+    pub bytes: u64,
+}
+
 /// One frozen Task, immediately before placing the current head.
 pub struct WindowTarget<'a> {
     pub node_id: &'a str,
@@ -78,7 +84,7 @@ pub struct WindowTarget<'a> {
     pub ready: bool,
     pub needed: bool,
     pub outstanding_weight: u64,
-    pub occupancy: WindowOccupancy,
+    pub usage: WindowUsage,
 }
 
 pub struct SplitPlacement<'a> {
