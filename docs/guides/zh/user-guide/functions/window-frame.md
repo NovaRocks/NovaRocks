@@ -206,6 +206,24 @@ ORDER BY seq;
 
 累计人数依次是 1、2、2、3、3、3。最近三行的人数是 1、2、2、3、2、1。第 4 行移出第一次出现的 A，窗口里还有另一个 A。第 6 行的匿名访问不增加人数，但付款标记仍使 `has_payment` 从 0 变为 1。整分区回连只能复现范围固定的计数，不能用来计算这里的滚动人数。
 
+### 滚动去重求和与均值
+
+每个窗口帧里，相同的非空报价只参与一次计算。没有有效报价时，两列都返回 NULL。
+
+```sql
+SELECT seq, price, sum(DISTINCT price) OVER w AS total,
+       avg(DISTINCT price) OVER w AS mean_price
+FROM (VALUES (1,1),(2,1),(3,3),(4,NULL),(5,3),(6,1)) t(seq,price)
+WINDOW w AS (ORDER BY seq ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY seq;
+```
+
+最近三行的和依次为 1、1、4、4、3、4，均值为 1、1、2、2、3、2。第 4 行移出了第一笔 1，第二笔 1 还在帧内。到第 5 行，两笔 3 只贡献一次。使用 `EXCLUDE` 时只对保留的行去重，进入下一分区后重新计算。
+
+整数输入的和为 BIGINT，均值为 DOUBLE。REAL 和 DOUBLE 各自保留输入类型。DECIMAL(p,s) 的和为 DECIMAL(38,s)，均值为 DECIMAL(p,s)。[聚合函数](aggregate.md#avg)列出了舍入和扩大输入精度的示例。普通滑动聚合可能从前一帧撤回旧值，去重窗口移出旧值时会重新累加。浮点舍入和整数中间越界都受运算次序影响。
+
+窗口内的 SUM 和 AVG 接受一个数值实参。不能附加 `FILTER`、`IGNORE NULLS`、`RESPECT NULLS` 或嵌套窗口。分组去重策略不改变帧内去重规则。
+
 ### 按观测对去重
 
 同一读数可能对应不同的负载。计算读数的方差只对读数去重。计算协方差时，只要一列为 NULL，就跳过整对。两列的值都相同才算重复。

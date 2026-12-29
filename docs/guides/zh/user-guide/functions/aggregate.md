@@ -149,9 +149,9 @@ A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NUL
 
 <!-- doc:function -->
 
-`sum(bigint) → bigint`、`sum(decimal(p,s)) → decimal(38,s)`、`sum(double) → double`、`sum(real) → double`
+`sum(bigint) → bigint`、`sum(decimal(p,s)) → decimal(38,s)`、`sum(double) → double`、`sum(real) → real`
 
-累加非空数值，空输入或全部为空返回 NULL。定点输入按原小数位累加，整数总数需留意溢出。
+累加非空数值，空输入或全部为空返回 NULL。定点输入保留原小数位。BIGINT 每次相加、合并部分结果或从滑动帧撤回时都检查范围。即使最终的数学总和能表示，中间结果也可能越界。需要更宽的总和时，先转换输入，例如 `sum(CAST(x AS DECIMAL(38,0)))`。DECIMAL 在输出时检查 38 位精度，越界报错。
 
 `SELECT sum(x) FILTER (WHERE x>1) FROM (VALUES 1,2,3) t(x)` 得到 `5`。
 
@@ -159,9 +159,16 @@ A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NUL
 
 <!-- doc:function -->
 
-`avg(bigint) → double`、`avg(decimal(p,s)) → decimal(38,output_scale)`、`avg(double) → double`、`avg(real) → double`
+`avg(bigint) → double`、`avg(decimal(p,s)) → decimal(p,s)`、`avg(double) → double`、`avg(real) → real`
 
-分母按非空项计。没有有效值时返回 NULL。先用零替换 NULL 会改变分母。
+分母按非空项计。没有有效值时返回 NULL。先用零替换 NULL 会改变分母。DECIMAL 均值保留输入精度和小数位，恰好在两值中间时向远离零的一侧舍入。以下两列分别得到 `1.01` 和 `1.0050`。
+
+```sql
+SELECT avg(DISTINCT x), avg(DISTINCT CAST(x AS DECIMAL(12,4)))
+FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
+```
+
+分组和[窗口](window-frame.md#滚动去重求和与均值)使用相同的输入与结果类型。原来依赖均值自动扩大小数位的查询需要在聚合前扩大输入标度，聚合后转换无法恢复已舍去的数字。需要 DOUBLE 结果时，可在聚合前将 REAL 转为 DOUBLE。更新已有视图或写入语句时，先用 `typeof` 核对结果列，再调整视图定义和目标列。
 
 `SELECT avg(x) FROM (VALUES 1e0,3e0,NULL) t(x)` 得到 `2`。
 

@@ -66,7 +66,6 @@ pub enum AggregateMaintenanceAdmission {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AggregateReproducibility {
     FloatingAverageOrder,
-    DecimalAverageOrdinarySum,
     ExtremumRepresentative,
 }
 
@@ -75,9 +74,6 @@ impl fmt::Display for AggregateReproducibility {
         f.write_str(match self {
             Self::FloatingAverageOrder => {
                 "the original AVG uses order-sensitive floating-point accumulation"
-            }
-            Self::DecimalAverageOrdinarySum => {
-                "the original DECIMAL AVG needs a reproducible accumulator and rescale range"
             }
             Self::ExtremumRepresentative => {
                 "equal extremum values can have different visible representations"
@@ -366,7 +362,7 @@ impl AggregateMaintenanceContract {
         use AggregateMaintenanceAdmission::{RequiresReproducibility, Supported};
         use AggregateMaintenanceKind::{Reversible, Witness};
         use AggregateMaintenanceUnsupported as Unsupported;
-        use AggregateReproducibility::{DecimalAverageOrdinarySum, FloatingAverageOrder};
+        use AggregateReproducibility::FloatingAverageOrder;
         use Operation::*;
         if selected.argument_types.len() != arity {
             return Err(Unsupported::OrderedCall);
@@ -433,7 +429,14 @@ impl AggregateMaintenanceContract {
                     }
                     _ => return Err(Unsupported::StateStorageDomain),
                 };
-                (operation, Reversible, Supported, format)
+                // Wide totals do not preserve intermediate BIGINT overflow.
+                // Keep the storage layout, but rebuild checked sums from input.
+                let kind = if operation == IntegerSum {
+                    AggregateMaintenanceKind::Recompute
+                } else {
+                    Reversible
+                };
+                (operation, kind, Supported, format)
             }
             AggregateSemantics::Average if arity == 1 => match (data, result.data_type()) {
                 (
@@ -446,25 +449,18 @@ impl AggregateMaintenanceContract {
                     "avg-original-recompute-v1",
                 ),
                 (
-                    Some(DataType::Decimal128(precision, input_scale)),
+                    Some(DataType::Decimal128(_, input_scale)),
                     DataType::Decimal128(_, output_scale),
                 ) => {
-                    let exact_for_all_group_counts = decimal_average_exact_for_all_counts(
-                        *precision,
-                        *input_scale,
-                        *output_scale,
-                    );
+                    // A DECIMAL128 coefficient times a BIGINT count needs at
+                    // most 57 digits. AVG divides the wide sum at input scale.
                     (
                         DecimalAverage {
                             input_scale: *input_scale,
                             output_scale: *output_scale,
                         },
                         Reversible,
-                        if exact_for_all_group_counts {
-                            Supported
-                        } else {
-                            RequiresReproducibility(DecimalAverageOrdinarySum)
-                        },
+                        Supported,
                         "avg-decimal256-v1",
                     )
                 }
@@ -589,34 +585,6 @@ impl AggregateMaintenanceContract {
     pub fn admission(&self) -> AggregateMaintenanceAdmission {
         self.0.admission
     }
-
-    /// The complete builder can prove this conditional DECIMAL AVG
-    /// with its exact non-null cardinality before publishing any state.
-    /// The general maintenance admission and signed route stay conditional.
-    pub fn supports_complete_decimal_average_count_proof(&self) -> bool {
-        self.admission()
-            == AggregateMaintenanceAdmission::RequiresReproducibility(
-                AggregateReproducibility::DecimalAverageOrdinarySum,
-            )
-            && self.decimal_average_group_count_is_exact(1)
-    }
-
-    fn decimal_average_group_count_is_exact(&self, non_nulls: i64) -> bool {
-        let (
-            Operation::DecimalAverage {
-                input_scale,
-                output_scale,
-            },
-            Some(DataType::Decimal128(precision, _)),
-        ) = (
-            self.0.operation,
-            self.input().map(FunctionValueType::data_type),
-        )
-        else {
-            return false;
-        };
-        decimal_average_exact_for_count(*precision, input_scale, output_scale, non_nulls)
-    }
 }
 
 /// Bounded state maintenance can defer a group to the original aggregate.
@@ -703,7 +671,6 @@ pub enum AggregateStateInconsistency {
     InvalidBooleanCounts,
     NonzeroEmptySum,
     ImpossibleExactSum,
-    OrdinaryAverageSumOutOfRange,
     InvalidAverageEvidence,
     InvalidExtremaWitness,
     UnexpectedExtremumRetraction { rows: i64, non_nulls: i64 },
@@ -749,9 +716,6 @@ impl fmt::Display for AggregateStateInconsistency {
                 "aggregate sum exceeds the bound of its recorded input count and domain",
             ),
             Self::NonzeroEmptySum => f.write_str("empty aggregate sum has a nonzero state"),
-            Self::OrdinaryAverageSumOutOfRange => {
-                f.write_str("aggregate AVG sum is outside its ordinary accumulator domain")
-            }
             Self::InvalidAverageEvidence => {
                 f.write_str("ordinary BIGINT AVG value contradicts its contribution evidence")
             }
@@ -826,39 +790,7 @@ impl novarocks_failure_types::FailureProjection for BigintAverageReproducibility
 
 impl novarocks_failure_types::OuterFailureProjection for BigintAverageReproducibilityUnproven {}
 
-pub const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN: novarocks_failure_types::FailureReason =
-    novarocks_failure_types::FailureReason::new(
-        novarocks_failure_types::domain::KERNEL,
-        std::num::NonZeroU16::new(613).unwrap(),
-    );
-
-#[derive(Debug)]
-struct DecimalAverageReproducibilityUnproven {
-    non_nulls: i64,
-}
-
-impl fmt::Display for DecimalAverageReproducibilityUnproven {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "ordinary DECIMAL AVG has no exact accumulator and rescale proof for {} non-null values",
-            self.non_nulls
-        )
-    }
-}
-
-impl std::error::Error for DecimalAverageReproducibilityUnproven {}
-
-impl novarocks_failure_types::FailureProjection for DecimalAverageReproducibilityUnproven {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureFact::new(
-            novarocks_failure_types::FailureClass::Unsupported,
-            MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN,
-        )
-    }
-}
-
-impl novarocks_failure_types::OuterFailureProjection for DecimalAverageReproducibilityUnproven {}
+// Failure reason 613 is retired.
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AggregateMaintenanceError {
@@ -1004,40 +936,6 @@ pub fn extremum_admission(
     }
 }
 
-/// The ordinary DECIMAL128 AVG owner accumulates in i128 and scales before
-/// dividing. The group count is BIGINT. Check the worst legal same-sign sum
-/// and its scaled magnitude so no partition or merge order can overflow it.
-pub fn decimal_average_exact_for_all_counts(
-    precision: u8,
-    input_scale: i8,
-    output_scale: i8,
-) -> bool {
-    decimal_average_exact_for_count(precision, input_scale, output_scale, i64::MAX)
-}
-
-pub fn decimal_average_exact_for_count(
-    precision: u8,
-    input_scale: i8,
-    output_scale: i8,
-    non_nulls: i64,
-) -> bool {
-    if non_nulls <= 0 {
-        return non_nulls == 0;
-    }
-    let scale_delta = i32::from(output_scale) - i32::from(input_scale);
-    // The ordinary rounding owner constructs the factor even when scaling
-    // down, which never grows the magnitude.
-    let Some(factor) = 10_i128.checked_pow(scale_delta.unsigned_abs()) else {
-        return false;
-    };
-    let multiplier = if scale_delta > 0 { factor } else { 1 };
-    10_i128
-        .checked_pow(u32::from(precision))
-        .and_then(|limit| (limit - 1).checked_mul(i128::from(non_nulls)))
-        .and_then(|sum| sum.checked_mul(multiplier))
-        .is_some()
-}
-
 /// Optimizer and maintenance meaning of a particular selected overload.
 /// Lifecycle and state-format admission remain independent checks.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -1096,6 +994,8 @@ impl AggregateSemantics {
         matches!(
             self,
             Self::Count
+                | Self::Sum
+                | Self::Average
                 | Self::And
                 | Self::Or
                 | Self::Min

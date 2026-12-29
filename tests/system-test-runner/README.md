@@ -159,6 +159,8 @@ remove the generated runtime directory.
 
 `--only oauth/external-authentication` 复用上述输入，另需 Chromium、匹配的 chromedriver 和 certutil。设置三台 Worker 和 `--timeout-secs 900`，先执行 `--check-run-inputs`。该显式场景隔离浏览器目录与证书，核对 CLI 和 JDBC 默认打开与 PRINT、回调前缀、Cookie、轮询、取消和 SQL 表效果。不要收集浏览器历史、截图、原始请求或驱动输出。
 
+`--only oauth/refresh` 复用上述浏览器、参考服务和三台 Worker 输入。先用 `--check-run-inputs` 预检。独立 IdP 控制访问期限、令牌轮换、拒绝与端点中断。CLI 与 JDBC 探针分别核对轮询、业务重发、查询登记及写入结果。JDBC 在隔离目录中使用共享缓存，随参考镜像内的 Java 运行 `RefreshProbe.java`。此显式场景不进入默认批次。
+
 ## 受保护部署的显式验收
 
 `auth-g5/` 下的 `remote-auth`、`proxy`、`objects`、`views-mv`、`policies`、`nodes`、`gateway` 和 `errors` 都使用[四机指南](../../docs/guides/zh/user-guide/deployment/linux-cluster.md#四台主机启用密码与加密)的角色目录。每组独立创建临时凭据和私有 REST 湖。通过 `--list-declarations` 确认输入，先逐组加 `--check-run-inputs` 预检，再以相同选择和独立的空目录运行。例如在仓库根目录执行下面的代理检查，`runner` 指向开发构建的 System runner，`server` 指向解包后的正式程序。
@@ -350,7 +352,10 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
-### 独立 REST 目录与共享 OSS
+### 默认 System 场景的共享对象存储
+
+默认场景不依赖私有 MinIO。表维护的 `table-maintenance/target-replacement` 与 MV 恢复和改写场景一样，
+只隔离 REST 目录与仓库前缀。并发的 DROP 和 CREATE 仍与原 OPTIMIZE 访问同一个目录。
 
 在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
 `private-aggregate-rest`、`private-mv-rest` 和 `private-warehouse-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
@@ -358,7 +363,12 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 每个场景独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
 同一场景重启前后的 FE 和对端共享该目录。角色使用 ECS RAM 身份，测试代理记录对象请求，
 独立 SDK 复核文件。场景收尾关闭私有 REST，清理本场景前缀下的对象和未完成分片上传。
-不需要启动独占 SQL 项目。未配置 OSS 的本地环境继续使用原有 Compose 服务。
+不需要启动独占 SQL 项目。
+
+使用共享 MinIO 时也加载共享项目的 `env.sh`。角色和 REST 使用该环境提供的端点和凭证，
+每个 REST 目录分配工作树 MV 仓库下的 `system/<运行标识>/`。收尾先关闭本场景的 REST，
+再列举和删除本目录中的对象并复查。不启动场景专用的 MinIO 或 mc，也不停止共享服务。
+同一部署中的两个目录分别绑定各自的仓库前缀。
 
 ### MV 刷新与条件发布
 

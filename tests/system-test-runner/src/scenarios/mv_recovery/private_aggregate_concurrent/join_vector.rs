@@ -45,7 +45,7 @@ pub(super) fn verify(
     for sql in [
         "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
-            "CREATE TABLE {left} (k BIGINT, region VARCHAR, amount BIGINT) WITH (format_version=3)"
+            "CREATE TABLE {left} (k BIGINT, region VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3)"
         ),
         format!("CREATE TABLE {right} (k BIGINT) WITH (format_version=3)"),
         format!(
@@ -395,7 +395,7 @@ fn expected_bag((count, total): (i64, i64)) -> [Vec<TrinoValue>; 1] {
     [vec![
         TrinoValue::Text("east".into()),
         TrinoValue::Integer(count),
-        TrinoValue::Integer(total),
+        TrinoValue::Text(total.to_string()),
     ]]
 }
 

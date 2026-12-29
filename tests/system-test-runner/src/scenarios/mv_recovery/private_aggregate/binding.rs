@@ -166,7 +166,7 @@ pub(super) fn interrupted(
         "group-field",
         "mapping-twice",
     ] {
-        conn.execute("CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount BIGINT) WITH (format_version=3)")?;
+        conn.execute("CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3)")?;
         conn.execute(
             "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east',10),('east',20)",
         )?;
@@ -275,7 +275,7 @@ pub(super) fn interrupted(
                             TrinoValue::Text("east".into())
                         },
                         TrinoValue::Integer(if append { 3 } else { 2 }),
-                        TrinoValue::Integer(if append { 60 } else { 30 })
+                        TrinoValue::Text((if append { 60 } else { 30 }).to_string())
                     ]],
                     "unexpected recovered rows for {phase}: {rows:?}"
                 );
@@ -373,7 +373,7 @@ fn aligned_progress(
     expire: bool,
 ) -> Result<()> {
     use crate::scenarios::mv_uea7_documents::wire::Graph;
-    conn.execute("CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount BIGINT) WITH (format_version=3)")?;
+    conn.execute("CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3)")?;
     for amount in [10, 20] {
         conn.execute(format!(
             "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east',{amount})"
@@ -434,7 +434,7 @@ fn aligned_progress(
             rows == [vec![
                 TrinoValue::Text("east".into()),
                 TrinoValue::Integer(2),
-                TrinoValue::Integer(30)
+                TrinoValue::Text(30.to_string())
             ]]
         );
         ensure!(conn.execute(status)?.rows == [vec![TrinoValue::Text("FRESH".into())]]);

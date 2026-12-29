@@ -619,6 +619,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   去重统计窗口在 `aggregate_basic/window.rs` 按绑定类型读取代表行，见 [ADR-0453](docs/adr/ADR-0453-bind-statistical-arguments-before-window-deduplication.md)。
   布尔和极值窗口按保留段原序折叠。BY 在 `aggregate_by_core.rs` 只在键严格胜出时更新可空载荷，见 [ADR-0457](docs/adr/ADR-0457-reuse-strict-winners-for-distinct-extrema-windows.md)。
   `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
+  同目录 `aggregate_window_adapter/stream.rs` 的 `NumericFrames` 按重载和实际帧决定 SUM 与 AVG 的判重和累加次序。
+  类型与维护资格见 [ADR-0454](docs/adr/ADR-0454-keep-numeric-aggregate-order-and-result-types.md)。
   见 [ADR-0406](docs/adr/ADR-0406-share-typed-ordering-and-preserve-window-frames.md)。
 
 - `novarocks/scalar/functions/src/authoring/exact.rs` 用 `ExactPattern` 登记语法和转换用途。

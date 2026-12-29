@@ -77,9 +77,9 @@
 | [`atan`](math.md#atan) | scalar | `double` | `double` |
 | [`atan2`](math.md#atan2) | scalar | `double, double` | `double` |
 | [`avg`](aggregate.md#avg) | aggregate | `bigint` | `double` |
-| [`avg`](aggregate.md#avg) | aggregate | `decimal(p,s)` | `decimal(38,output_scale)` |
+| [`avg`](aggregate.md#avg) | aggregate | `decimal(p,s)` | `decimal(p,s)` |
 | [`avg`](aggregate.md#avg) | aggregate | `double` | `double` |
-| [`avg`](aggregate.md#avg) | aggregate | `real` | `double` |
+| [`avg`](aggregate.md#avg) | aggregate | `real` | `real` |
 
 ## B
 
@@ -638,7 +638,7 @@
 | [`sum`](aggregate.md#sum) | aggregate | `bigint` | `bigint` |
 | [`sum`](aggregate.md#sum) | aggregate | `decimal(p,s)` | `decimal(38,s)` |
 | [`sum`](aggregate.md#sum) | aggregate | `double` | `double` |
-| [`sum`](aggregate.md#sum) | aggregate | `real` | `double` |
+| [`sum`](aggregate.md#sum) | aggregate | `real` | `real` |
 
 ## T
 

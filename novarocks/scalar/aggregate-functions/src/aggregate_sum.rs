@@ -15,30 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact four-phase SUM with inline state.
+//! Four-phase SUM with inline state and one window update path.
 //!
-//! The value is the exact mathematical sum of a group's non-NULL inputs, and
-//! NULL when it has none. An exact sum never depends on the order rows arrive
-//! in, how batches split them, the driver count or the Partial/Final split:
-//! - BOOLEAN and integers up to BIGINT accumulate in i128 and travel as a
-//!   `Decimal128(38, 0)` intermediate;
-//! - LARGEINT and DECIMAL up to 128 bits accumulate in i256 and travel as a
-//!   `Decimal256(76, s)` intermediate.
-//!
-//! The only overflow is the result's, checked once when the final value is
-//! built: BIGINT and LARGEINT report an unmaskable numeric Data failure; DECIMAL checks 38
-//! digits and follows the call's frozen overflow policy, a numeric Data failure
-//! or NULL for that group. The running add is checked too; it can only fail
-//! past 2^64 rows of one group and then reports a numeric Data failure.
-//!
-//! FLOAT and DOUBLE accumulate IEEE doubles. Their rounding depends on the
-//! accumulation order, which this owner declares unordered: equal inputs in
-//! another order may round differently. DECIMAL256 has no SUM owner here.
+//! BIGINT checks each addition, merge and subtraction in arrival order.
+//! Its intermediate carrier remains Decimal128(38, 0). LARGEINT and DECIMAL
+//! retain the wide sum until finalization. REAL and DOUBLE accumulate in
+//! double precision and narrow only when building a REAL result.
 
 use super::aggregate_window_adapter::{FrameChange, FrameState, InlineAggregateWindowKernel};
 use arrow_array::{
-    Array, ArrayRef, Decimal128Array, Decimal256Array, FixedSizeBinaryArray, Float64Array,
-    Int64Array,
+    Array, ArrayRef, Decimal128Array, Decimal256Array, FixedSizeBinaryArray, Float32Array,
+    Float64Array, Int64Array,
 };
 use arrow_buffer::i256;
 use arrow_schema::DataType;
@@ -46,6 +33,7 @@ pub use novarocks_functions::aggregate_values::aggregate_sum::*;
 use novarocks_functions::kernel_control::{internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::*;
+use novarocks_scalar_types::DecimalOverflowPolicy;
 use std::sync::Arc;
 
 /// One group's state. `Empty` means no non-NULL input has arrived yet.
@@ -53,9 +41,13 @@ use std::sync::Arc;
 pub(super) enum SumState {
     #[default]
     Empty,
-    Narrow(i128),
+    Narrow(i64),
     Wide(i256),
-    Float(f64),
+    // A sliding sum can have a rounding residue even with no values left.
+    Float {
+        sum: f64,
+        present: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -121,18 +113,25 @@ fn accumulate(
         return Ok(());
     };
     let next = match (*state, contribution) {
-        (SumState::Empty, Contribution::Narrow(value)) => SumState::Narrow(value),
+        (SumState::Empty, Contribution::Narrow(value)) => SumState::Narrow(finish_bigint(value)?),
         (SumState::Narrow(sum), Contribution::Narrow(value)) => SumState::Narrow(
-            sum.checked_add(value)
-                .ok_or_else(|| KernelFailure::from(SumNumericFailure::ExactState))?,
+            sum.checked_add(finish_bigint(value)?)
+                .ok_or(SumNumericFailure::BigIntArithmetic)?,
         ),
         (SumState::Empty, Contribution::Wide(value)) => SumState::Wide(value),
         (SumState::Wide(sum), Contribution::Wide(value)) => SumState::Wide(
             sum.checked_add(value)
-                .ok_or_else(|| KernelFailure::from(SumNumericFailure::ExactState))?,
+                .ok_or(SumNumericFailure::ExactState)?,
         ),
-        (SumState::Empty, Contribution::Float(value)) => SumState::Float(value),
-        (SumState::Float(sum), Contribution::Float(value)) => SumState::Float(sum + value),
+        // Trino starts with positive zero, including for a first negative zero.
+        (SumState::Empty, Contribution::Float(value)) => SumState::Float {
+            sum: 0.0 + value,
+            present: true,
+        },
+        (SumState::Float { sum, .. }, Contribution::Float(value)) => SumState::Float {
+            sum: sum + value,
+            present: true,
+        },
         _ => return Err(internal("SUM state differs from its domain")),
     };
     work.step()?;
@@ -142,20 +141,34 @@ fn accumulate(
     Ok(())
 }
 
-/// Input values have already been widened, including the most negative
-/// BIGINT and LARGEINT. No intermediate result is narrowed during a move.
-fn subtract(state: SumState, contribution: Contribution) -> Result<SumState, KernelFailure> {
-    match (state, contribution) {
-        (SumState::Narrow(sum), Contribution::Narrow(value)) => sum
-            .checked_sub(value)
-            .map(SumState::Narrow)
-            .ok_or_else(|| SumNumericFailure::ExactState.into()),
-        (SumState::Wide(sum), Contribution::Wide(value)) => sum
-            .checked_sub(value)
-            .map(SumState::Wide)
-            .ok_or_else(|| SumNumericFailure::ExactState.into()),
-        _ => Err(internal("SUM retraction requires a matching exact state")),
-    }
+/// Subtract directly so even BIGINT MIN need not be negated.
+fn subtract(
+    state: SumState,
+    contribution: Contribution,
+    remaining: usize,
+) -> Result<SumState, KernelFailure> {
+    let next = match (state, contribution) {
+        (SumState::Narrow(sum), Contribution::Narrow(value)) => SumState::Narrow(
+            sum.checked_sub(finish_bigint(value)?)
+                .ok_or(SumNumericFailure::BigIntArithmetic)?,
+        ),
+        (SumState::Wide(sum), Contribution::Wide(value)) => SumState::Wide(
+            sum.checked_sub(value)
+                .ok_or(SumNumericFailure::ExactState)?,
+        ),
+        (SumState::Float { sum, .. }, Contribution::Float(value)) => {
+            return Ok(SumState::Float {
+                sum: sum - value,
+                present: remaining != 0,
+            });
+        }
+        _ => return Err(internal("SUM retraction requires a matching state")),
+    };
+    Ok(if remaining == 0 {
+        SumState::Empty
+    } else {
+        next
+    })
 }
 
 impl SumKernel {
@@ -189,8 +202,16 @@ impl InlineAggregateWindowKernel for SumKernel {
         Ok(*state)
     }
 
+    fn uses_numeric_frames(&self) -> bool {
+        true
+    }
+
     fn can_retract(&self) -> bool {
-        self.domain.accumulation() == SumAccumulation::Exact
+        true
+    }
+
+    fn can_remove(&self, state: &Self::State) -> bool {
+        !matches!(state, SumState::Float { sum, .. } if !sum.is_finite())
     }
 
     fn change_frame_row(
@@ -211,14 +232,10 @@ impl InlineAggregateWindowKernel for SumKernel {
                     state.non_null += 1;
                 }
                 FrameChange::Remove => {
-                    let remaining = subtract(state.value, value)?;
+                    let next = subtract(state.value, value, state.non_null - 1)?;
                     work.step()?;
                     state.non_null -= 1;
-                    state.value = if state.non_null == 0 {
-                        SumState::Empty
-                    } else {
-                        remaining
-                    };
+                    state.value = next;
                     #[cfg(test)]
                     tests::record_removal();
                 }
@@ -353,7 +370,7 @@ impl PreparedAggregateKernel for SumKernel {
                     for state in states {
                         values.push(match state {
                             SumState::Empty => None,
-                            SumState::Narrow(sum) => Some(*sum),
+                            SumState::Narrow(sum) => Some(i128::from(*sum)),
                             _ => return Err(internal("SUM state differs from its domain")),
                         });
                         work.step()?;
@@ -380,7 +397,13 @@ impl PreparedAggregateKernel for SumKernel {
                             as ArrayRef,
                     )
                 }
-                (SumDomain::Float, DataType::Float64) => build_float(states, rows, work),
+                (SumDomain::Float, DataType::Float64) => build_float(
+                    states,
+                    rows,
+                    work,
+                    std::convert::identity,
+                    Float64Array::from,
+                ),
                 _ => Err(internal("SUM intermediate carrier differs from its domain")),
             }
         })
@@ -394,7 +417,6 @@ impl PreparedAggregateKernel for SumKernel {
         I: ExactSizeIterator<Item = &'state SumState>,
     {
         let ty = self.final_value().data_type().clone();
-        let policy = self.contract.call().decimal_overflow_policy();
         observed(control, |work| {
             let rows = states.len();
             match (self.domain, &ty) {
@@ -403,7 +425,7 @@ impl PreparedAggregateKernel for SumKernel {
                     for state in states {
                         values.push(match state {
                             SumState::Empty => None,
-                            SumState::Narrow(sum) => Some(finish_bigint(*sum)?),
+                            SumState::Narrow(sum) => Some(*sum),
                             _ => return Err(internal("SUM state differs from its domain")),
                         });
                         work.step()?;
@@ -434,7 +456,9 @@ impl PreparedAggregateKernel for SumKernel {
                     for state in states {
                         values.push(match state {
                             SumState::Empty => None,
-                            SumState::Wide(sum) => finish_decimal(*sum, policy)?,
+                            SumState::Wide(sum) => {
+                                finish_decimal(*sum, DecimalOverflowPolicy::ReportError)?
+                            }
                             _ => return Err(internal("SUM state differs from its domain")),
                         });
                         work.step()?;
@@ -445,7 +469,16 @@ impl PreparedAggregateKernel for SumKernel {
                             as ArrayRef,
                     )
                 }
-                (SumDomain::Float, DataType::Float64) => build_float(states, rows, work),
+                (SumDomain::Float, DataType::Float32) => {
+                    build_float(states, rows, work, |value| value as f32, Float32Array::from)
+                }
+                (SumDomain::Float, DataType::Float64) => build_float(
+                    states,
+                    rows,
+                    work,
+                    std::convert::identity,
+                    Float64Array::from,
+                ),
                 _ => Err(internal("SUM result carrier differs from its domain")),
             }
         })
@@ -470,22 +503,24 @@ fn exact_rows(actual: usize, rows: usize) -> Result<(), KernelFailure> {
     Ok(())
 }
 
-fn build_float<'state, I: ExactSizeIterator<Item = &'state SumState>>(
+fn build_float<'state, T, A: Array + 'static, I: ExactSizeIterator<Item = &'state SumState>>(
     states: I,
     rows: usize,
     work: &mut EvaluationCheckpoints<'_>,
+    convert: impl Fn(f64) -> T,
+    build: impl FnOnce(Vec<Option<T>>) -> A,
 ) -> Result<ArrayRef, KernelFailure> {
     let mut values = reserve(rows, work)?;
     for state in states {
         values.push(match state {
-            SumState::Empty => None,
-            SumState::Float(sum) => Some(*sum),
+            SumState::Empty | SumState::Float { present: false, .. } => None,
+            SumState::Float { sum, present: true } => Some(convert(*sum)),
             _ => return Err(internal("SUM state differs from its domain")),
         });
         work.step()?;
     }
     exact_rows(values.len(), rows)?;
-    Ok(Arc::new(Float64Array::from(values)) as ArrayRef)
+    Ok(Arc::new(build(values)) as ArrayRef)
 }
 
 #[cfg(test)]

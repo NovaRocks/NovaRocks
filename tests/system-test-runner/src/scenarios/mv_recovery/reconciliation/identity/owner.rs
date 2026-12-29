@@ -58,7 +58,7 @@ impl Aggregate {
         let sibling = Captured::create(java, view("owner_mv_neighbor"))?;
         let start = Window::start(proxy)?;
         conn.execute(
-            "CREATE TABLE orders (region VARCHAR, amount BIGINT) WITH (format_version = 3)",
+            "CREATE TABLE orders (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version = 3)",
         )?;
         let initial = Captured::capture(java, table(SOURCE))?;
         Window::since(proxy, start)?.mutation(

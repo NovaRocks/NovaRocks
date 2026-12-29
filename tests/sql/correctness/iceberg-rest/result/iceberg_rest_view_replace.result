@@ -28,6 +28,18 @@ NULL	0.0
 NULL	0.0
 
 -- query 18
+-- types	decimal(10, 2)	real	decimal(38, 2)
+mean_id	real_mean	total_id
+1.50	1.5	3.00
+1.50	1.5	3.00
+
+-- query 20
+-- types	decimal(16, 8)	real	decimal(38, 2)
+mean_id	real_mean	total_id
+1.50000000	1.5	3.00
+1.50000000	1.5	3.00
+
+-- query 22
 -- types	integer	boolean	boolean	integer
 i	all_ok	also_all	best
 1	true	true	7

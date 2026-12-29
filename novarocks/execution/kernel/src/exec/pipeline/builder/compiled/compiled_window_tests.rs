@@ -1154,7 +1154,65 @@ fn sum_min_max_over_partitions_spanning_chunks_match_one_whole_chunk() {
 }
 
 #[test]
-fn sum_over_fails_the_query_only_for_a_frame_whose_result_overflows_bigint() {
+fn distinct_numeric_windows_share_order_but_keep_independent_frames_across_chunks() {
+    use WindowBound::{CurrentRow, Preceding, UnboundedPreceding};
+    let catalog = installed_catalog();
+    let input = [Some(1), Some(1), Some(3), None, Some(3), Some(1)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| vec![Some(1), Some(i as i64), x])
+        .chain([
+            vec![Some(2), Some(0), None],
+            vec![Some(2), Some(1), Some(7)],
+        ])
+        .collect::<Vec<_>>();
+    let distinct = |name, start| {
+        let mut call = Call::aggregate(name, &[Arg::Column(X)]).framed(
+            WindowFrameUnits::Rows,
+            start,
+            CurrentRow,
+        );
+        call.distinct = true;
+        call
+    };
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![
+            distinct("sum", Preceding(2)),
+            distinct("avg", UnboundedPreceding),
+            distinct("avg", Preceding(2)),
+        ],
+    };
+    let program = compile(package(&input, 3, &shape, &catalog, 1), &catalog, 1);
+    let (_, schema) = analytic(&program);
+    let batch = sorted_input(&input, &shape, schema);
+    for width in [1, 3, input.len()] {
+        let rows = table(&drive(&program, &batch, width));
+        let expected = [
+            (1, 1.0, 1.0),
+            (1, 1.0, 1.0),
+            (4, 2.0, 2.0),
+            (4, 2.0, 2.0),
+            (3, 2.0, 3.0),
+            (4, 2.0, 2.0),
+            (0, 0.0, 0.0),
+            (7, 7.0, 7.0),
+        ];
+        assert_eq!(rows.len(), expected.len());
+        for (row, (sum, prefix, rolling)) in rows.iter().zip(expected) {
+            let columns = if sum == 0 {
+                [None, None, None]
+            } else {
+                [int(Some(sum)), float(prefix), float(rolling)]
+            };
+            assert_eq!(row[3..], columns);
+        }
+    }
+}
+
+#[test]
+fn sum_over_checks_each_bigint_addition_including_within_peer_groups() {
     use WindowBound::{CurrentRow, UnboundedPreceding};
     let catalog = installed_catalog();
     let x = [Arg::Column(X)];
@@ -1192,8 +1250,7 @@ fn sum_over_fails_the_query_only_for_a_frame_whose_result_overflows_bigint() {
         ..running.clone()
     };
     check(&distinct_order, &current);
-    // The default frame over peers {1} and {2, 2}: the exact running state
-    // passes MAX + 1 between two frames, and neither frame overflows.
+    // Equal ordering keys still feed separate values into the accumulator.
     let peers = vec![
         vec![Some(1), Some(1), Some(i64::MAX)],
         vec![Some(1), Some(2), Some(1)],
@@ -1205,11 +1262,8 @@ fn sum_over_fails_the_query_only_for_a_frame_whose_result_overflows_bigint() {
     };
     for dop in [1, 4] {
         let program = compile(package(&peers, 3, &default, &catalog, 4), &catalog, dop);
-        let sums = table(&run(&program))
-            .into_iter()
-            .map(|row| row[3].clone())
-            .collect::<Vec<_>>();
-        assert_eq!(sums, vec![Some(i64::MAX.to_string()); 3], "DOP {dop}");
+        let error = try_run(&program).unwrap_err();
+        assert!(error.contains("sum result overflows BIGINT"), "{error}");
     }
 }
 

@@ -116,7 +116,7 @@ pub(crate) async fn run_until_shutdown(
         .config
         .management
         .primary_http
-        .initialize_authentication(shutdown)
+        .initialize_authentication(owner.config.management.node_version.as_str(), shutdown)
         .await
     {
         Ok(true) => {}

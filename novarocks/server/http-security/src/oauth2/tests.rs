@@ -30,6 +30,7 @@ fn settings(issuer: &str) -> OAuth2Settings {
     OAuth2Settings {
         issuer: issuer.into(),
         client_id: "fe".into(),
+        refresh: None,
         state_key: None,
         challenge_timeout: std::time::Duration::from_secs(900),
         domain_hint: None,
@@ -100,7 +101,10 @@ async fn discovery_keeps_the_selected_claims_source_and_explicit_token_endpoint(
         if logout {
             doc["end_session_endpoint"] = json!(format!("{issuer}/end"));
         }
-        let (result, ()) = tokio::join!(p.initialize(), reply(&listener, path, 200, doc));
+        let (result, ()) = tokio::join!(
+            p.initialize("test-version"),
+            reply(&listener, path, 200, doc)
+        );
         result.unwrap();
         let endpoints = p.active.get().unwrap();
         assert_eq!(
@@ -145,16 +149,19 @@ async fn temporary_discovery_failure_retries_but_wrong_issuer_fails_startup() {
         use_userinfo: true,
     });
     let p = provider(s);
-    let (result, ()) = tokio::join!(p.initialize(), async {
+    let (result, ()) = tokio::join!(p.initialize("test-version"), async {
         reply(&listener, path, 429, json!({})).await;
         reply(&listener, path, 200, json!({"issuer":"wrong"})).await;
     });
     assert!(result.unwrap_err().contains("issuer"));
     assert!(p.challenge().is_none());
-    let (result, ()) = tokio::join!(p.initialize(), reply(&listener, path, 403, json!({})));
+    let (result, ()) = tokio::join!(
+        p.initialize("test-version"),
+        reply(&listener, path, 403, json!({}))
+    );
     assert!(result.unwrap_err().contains("403"));
     assert!(p.challenge().is_none());
-    let mut init = Box::pin(p.initialize());
+    let mut init = Box::pin(p.initialize("test-version"));
     let (mut socket, _) = tokio::select! {
         connection=listener.accept()=>connection.unwrap(),
         _=&mut init=>panic!("unexpected discovery completion")
@@ -174,7 +181,12 @@ async fn discovery_timeout_never_publishes_static_overrides() {
         use_userinfo: true,
     });
     let p = provider(s);
-    assert!(p.initialize().await.unwrap_err().contains("timed out"));
+    assert!(
+        p.initialize("test-version")
+            .await
+            .unwrap_err()
+            .contains("timed out")
+    );
     assert!(p.challenge().is_none());
 }
 
@@ -209,7 +221,7 @@ async fn key_rotation_and_jwt_type_are_scoped_to_the_provider() {
     let mut s = settings(&issuer);
     s.jwt_type = Some("at+jwt".into());
     let p = provider(s);
-    p.initialize().await.unwrap();
+    p.initialize("test-version").await.unwrap();
     let mut tokens = Vec::new();
     for (n, kid) in [(1, "first"), (2, "second")] {
         let key = SigningKey::from_slice(&[n; 32]).unwrap();
@@ -238,3 +250,5 @@ async fn key_rotation_and_jwt_type_are_scoped_to_the_provider() {
 }
 
 mod browser;
+mod refresh;
+mod session;

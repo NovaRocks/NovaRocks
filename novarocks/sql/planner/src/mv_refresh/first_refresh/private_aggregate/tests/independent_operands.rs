@@ -67,7 +67,7 @@ fn inspect(plan: &LogicalPlanNode, shape: &mut DeltaShape) {
 #[test]
 fn private_aggregate_independent_operands_cancel_per_value_with_one_signed_scan() {
     let (query, catalog, layout) = fixture_with_sql(
-        "SELECT region, count(*) AS n, sum(value) AS amount, sum(k) AS keys, \
+        "SELECT region, count(*) AS n, sum(amount) AS amount, sum(fee) AS fees, \
                 count(flag) AS known, bool_and(flag) AS all_flags, avg(precise) AS mean \
          FROM ice.db.fact GROUP BY region",
     );

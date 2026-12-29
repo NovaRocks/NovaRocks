@@ -108,6 +108,11 @@
 | [`http-server.authentication.oauth2.oidc.discovery.timeout`](http-keys.md#http-serverauthenticationoauth2oidcdiscoverytimeout) | coordinator | supported |
 | [`http-server.authentication.oauth2.oidc.use-userinfo-endpoint`](http-keys.md#http-serverauthenticationoauth2oidcuse-userinfo-endpoint) | coordinator | supported |
 | [`http-server.authentication.oauth2.principal-field`](http-keys.md#http-serverauthenticationoauth2principal-field) | coordinator | supported |
+| [`http-server.authentication.oauth2.refresh-tokens`](http-keys.md#http-serverauthenticationoauth2refresh-tokens) | coordinator | supported |
+| [`http-server.authentication.oauth2.refresh-tokens.issued-token.audience`](http-keys.md#http-serverauthenticationoauth2refresh-tokensissued-tokenaudience) | coordinator | supported |
+| [`http-server.authentication.oauth2.refresh-tokens.issued-token.issuer`](http-keys.md#http-serverauthenticationoauth2refresh-tokensissued-tokenissuer) | coordinator | supported |
+| [`http-server.authentication.oauth2.refresh-tokens.issued-token.timeout`](http-keys.md#http-serverauthenticationoauth2refresh-tokensissued-tokentimeout) | coordinator | supported |
+| [`http-server.authentication.oauth2.refresh-tokens.secret-key`](http-keys.md#http-serverauthenticationoauth2refresh-tokenssecret-key) | coordinator | supported |
 | [`http-server.authentication.oauth2.scopes`](http-keys.md#http-serverauthenticationoauth2scopes) | coordinator | supported |
 | [`http-server.authentication.oauth2.state-key`](http-keys.md#http-serverauthenticationoauth2state-key) | coordinator | supported |
 | [`http-server.authentication.oauth2.token-url`](http-keys.md#http-serverauthenticationoauth2token-url) | coordinator | supported |

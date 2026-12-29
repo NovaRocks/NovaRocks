@@ -231,11 +231,7 @@ impl MvNumericOwner {
                     return Err(missing());
                 }
                 let input = raw(0)?;
-                MaintenanceSumInput::average(
-                    input,
-                    self.family == MvNumericKernel::AvgDecimalState,
-                )
-                .ok_or_else(missing)?;
+                MaintenanceSumInput::average(input).ok_or_else(missing)?;
                 Ok(RequestShape::Build {
                     layout: &self.narrow,
                     input: Some(input),
@@ -331,11 +327,7 @@ impl MvNumericOwner {
                 (
                     &input.request.arguments[..1],
                     MaintenanceSumInput::result_type(
-                        MaintenanceSumInput::average(
-                            value,
-                            self.family == MvNumericKernel::AvgDecimalState,
-                        )
-                        .expect("checked decimal AVG input"),
+                        MaintenanceSumInput::average(value).expect("checked decimal AVG input"),
                     )?,
                 )
             }
@@ -364,11 +356,7 @@ impl MvNumericOwner {
             AggregateMaintenancePreparationError::Binding(source) => binding_kernel(source),
             _ => invalid("MV numeric recipe differs from the exact ordinary aggregate"),
         })?;
-        let complete_count_proof = matches!(self.family, MvNumericKernel::AvgDecimalState)
-            && maintenance.supports_complete_decimal_average_count_proof();
-        if maintenance.admission() != AggregateMaintenanceAdmission::Supported
-            && !complete_count_proof
-        {
+        if maintenance.admission() != AggregateMaintenanceAdmission::Supported {
             return Err(invalid(
                 "MV numeric recipe lacks original aggregate reproducibility",
             ));

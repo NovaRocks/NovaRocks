@@ -259,9 +259,7 @@ pub fn canonical_agg_decimal_type(aggregate: &str, input: &DataType) -> Option<D
     };
     let result_scale = match aggregate {
         "sum" | "multi_distinct_sum" => *scale,
-        "avg" if *scale <= 6 => *scale + 6,
-        "avg" if *scale <= 12 => 12,
-        "avg" => *scale,
+        "avg" => return Some(input.clone()),
         _ => return None,
     };
     Some(DataType::Decimal128(38, result_scale))
@@ -471,14 +469,14 @@ mod tests {
     }
 
     #[test]
-    fn canonical_decimal_avg_uses_all_scale_bands() {
+    fn canonical_decimal_avg_preserves_input_precision_and_scale() {
         assert_eq!(
             canonical_agg_decimal_type("avg", &DataType::Decimal128(10, 3)),
-            Some(DataType::Decimal128(38, 9))
+            Some(DataType::Decimal128(10, 3))
         );
         assert_eq!(
             canonical_agg_decimal_type("avg", &DataType::Decimal128(20, 10)),
-            Some(DataType::Decimal128(38, 12))
+            Some(DataType::Decimal128(20, 10))
         );
         assert_eq!(
             canonical_agg_decimal_type("avg", &DataType::Decimal128(38, 13)),

@@ -133,6 +133,7 @@ pub(super) fn installed_catalog() -> PureEngineFunctionCatalog {
         ("count", FunctionKind::Aggregate),
         ("array_agg", FunctionKind::Aggregate),
         ("sum", FunctionKind::Aggregate),
+        ("avg", FunctionKind::Aggregate),
         ("min", FunctionKind::Aggregate),
         ("max", FunctionKind::Aggregate),
         (

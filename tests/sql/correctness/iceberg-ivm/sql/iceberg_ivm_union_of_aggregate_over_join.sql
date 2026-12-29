@@ -35,18 +35,19 @@
 -- between the aggregate and the join (Aggregate(Filter(Join))) is a separate,
 -- pre-existing join-delta limitation independent of branch-union composition.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.fact (
   id BIGINT NOT NULL,
   dim_id BIGINT,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 CREATE TABLE ice_rest.ns_${uuid0}.dim (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 USE ice_rest.ns_${uuid0};
 

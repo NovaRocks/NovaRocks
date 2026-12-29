@@ -211,3 +211,18 @@ Trino 484 作业客户端读取第一条 Bearer。需要自动取得令牌端点
 示例中的 `I` 代表随机 UUID，`H` 是其规范文本 UTF-8 字节的 SHA-256 小写十六进制摘要。浏览器只访问 `x_redirect_server`，收到 303 后到提供方登录。驱动在原 FE 上 GET `x_token_server`，单次最多等待 10 秒。200 JSON 只包含 `nextUri`、`token`、`error` 三者之一。收到 `nextUri` 时继续轮询。收到令牌后可 DELETE 轮询地址，再带 Bearer 重发原请求。DELETE 返回 200 空响应，已完成的结果在保留期内仍可重取。关闭窗口不会通知 FE 取消登录。
 
 **Browser and driver** · Give only the redirect URL to the browser. Poll the token URL on the original coordinator. Follow `nextUri` until the response contains a token or an error. Resubmit the SQL request with the returned Bearer token. A successful browser page alone does not confirm query execution. Suppress both URLs, callback parameters and cookies in access logs.
+
+## 仅轮询挑战
+
+[启用刷新](../security/README.md#交互会话续期)后，在访问令牌失效而 FE 会话仍有效时，OAuth2 可以只返回以下挑战。其他认证方法保留各自的挑战和顺序。
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer x_token_server="https://sql.example.com/lake/oauth2/token/I"
+```
+
+驱动直接轮询。取得新令牌后才重发请求，FE 不保存或重放待认证 SQL。收到 `error` 时本次调用结束，例如提供方明确拒绝刷新或返回的令牌校验失败。网络中断、响应不可解析、无法签发新会话时，FE 返回带跳转的完整挑战。
+
+原查询的 `nextUri` 仍按原地址、页序和保留期限处理 GET、HEAD 和 DELETE，无需访问提供方。按查询 ID 查看或终止查询需要当前身份。请像保护凭据一样保护原查询链接。
+
+**Poll-only challenge** · Poll the URL without opening a browser. Resubmit only after receiving a token. A terminal error ends this attempt. Network and parsing failures can require another browser login. Existing query pages, heartbeats and cancellations through the original continuation URL remain independent of renewal.

@@ -95,26 +95,48 @@ DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.moments_${uuid0};
 
 -- query 17
 -- @skip_result_check=true
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT avg(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS mean_id,
+         avg(DISTINCT CAST(id AS REAL)) OVER () AS real_mean,
+         sum(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS total_id
+  FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id <= 2;
+
+-- query 18
+SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+
+-- query 19
+-- @skip_result_check=true
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT avg(DISTINCT CAST(id AS DECIMAL(16,8))) OVER () AS mean_id,
+         avg(DISTINCT CAST(id AS REAL)) OVER () AS real_mean,
+         sum(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS total_id
+  FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id <= 2;
+
+-- query 20
+SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+
+-- query 21
+-- @skip_result_check=true
 CREATE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.checks_${uuid0} AS SELECT i, every(DISTINCT ok) OVER w AS all_ok, bool_and(DISTINCT ok) OVER w AS also_all,
        max_by(DISTINCT device, score) OVER w AS best
 FROM (VALUES (1,TRUE,7,9),(2,FALSE,NULL,10)) t(i,ok,device,score)
 WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING);
 
--- query 18
+-- query 22
 SELECT i, all_ok, also_all, best FROM ice_rest.iceberg_rest_vr_db_${uuid0}.checks_${uuid0} ORDER BY i;
 
--- query 19
+-- query 23
 -- @skip_result_check=true
 DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.checks_${uuid0};
 
--- query 20
+-- query 24
 -- @skip_result_check=true
 DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
 
--- query 21
+-- query 25
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
--- query 22
+-- query 26
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_vr_db_${uuid0};

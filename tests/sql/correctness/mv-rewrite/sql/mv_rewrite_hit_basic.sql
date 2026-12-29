@@ -30,6 +30,7 @@
 -- alternative would lose even though it is correctly injected. The rewrite is
 -- cost-based (a Cascades transformation, like StarRocks), not forced.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 
@@ -43,7 +44,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id BIGINT NOT NULL,
   region VARCHAR,
   day VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 
 -- query 4
@@ -65,7 +66,7 @@ USE ice_rest.ns_${uuid0};
 
 -- query 7
 -- @skip_result_check=true
-CREATE MATERIALIZED VIEW agg_mv AS SELECT region, day, COUNT(*) AS c, SUM(amount) AS s
+CREATE MATERIALIZED VIEW agg_mv AS SELECT region, day, COUNT(*) AS c, SUM(amount) AS s, SUM(id) AS id_sum
 FROM orders GROUP BY region, day;
 
 -- query 8
@@ -152,6 +153,18 @@ SELECT count(*) AS n FROM empty_t WHERE 1 / 0 > 0;
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 28
+-- The stored BIGINT result has the requested grouping keys.
+-- @skip_result_check=true
+-- @explain_contains=rewritten with mv: agg_mv
+SELECT region, day, SUM(id) FROM orders GROUP BY region, day;
+
+-- query 29
+-- Combining BIGINT subtotals could change which input first overflows.
+-- @skip_result_check=true
+-- @explain_not_contains=rewritten with mv
+SELECT region, SUM(id) FROM orders GROUP BY region;
+
+-- query 30
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
@@ -159,16 +172,16 @@ DROP MATERIALIZED VIEW IF EXISTS empty_count;
 DROP TABLE IF EXISTS empty_t;
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv;
 
--- query 29
+-- query 31
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
 
--- query 30
+-- query 32
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
--- query 31
+-- query 33
 -- @cleanup=true
 -- @skip_result_check=true

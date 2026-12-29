@@ -153,7 +153,7 @@ http-server.authentication.oauth2.principal-field=email
 http-server.authentication.oauth2.user-mapping.pattern=^([^@]+)@example[.]com$
 ```
 
-`analytics` 是 FE 的客户端标识。给[作业 CLI](../clients/cli.md#用作业身份查询) 或 [JDBC](../clients/jdbc.md#配置作业身份) 单独的服务账号，例如 `nightly`。作业只向 IdP 交付自己的秘密。若 IdP 在声明中返回 `email=etl@example.com`，上述规则映射为 `etl`。用 `SELECT current_user` 检查结果，再验证该用户的实际数据权限。SQL 登录不授予 Iceberg 目录权限。还可使用下述浏览器登录。当前只向驱动交付访问令牌，到期后需重新登录。
+`analytics` 是 FE 的客户端标识。给[作业 CLI](../clients/cli.md#用作业身份查询) 或 [JDBC](../clients/jdbc.md#配置作业身份) 单独的服务账号，例如 `nightly`。作业只向 IdP 交付自己的秘密。若 IdP 在声明中返回 `email=etl@example.com`，上述规则映射为 `etl`。用 `SELECT current_user` 检查结果，再验证该用户的实际数据权限。SQL 登录不授予 Iceberg 目录权限。还可使用下述浏览器登录。默认只向驱动交付访问令牌。需要交互会话续期时，按下文启用刷新。
 
 以下短名均带 `http-server.authentication.oauth2.` 前缀。
 
@@ -171,6 +171,25 @@ http-server.authentication.oauth2.user-mapping.pattern=^([^@]+)@example[.]com$
 `challenge-timeout` 默认 `15m`，最小 `1ms`。驱动默认只等两分钟。可设置 `domain-hint` 提示提供方选择账号。`state-key` 缺省时 FE 随机生成密钥。详见[配置说明](../configuration/http-keys.md#http-serverauthenticationoauth2state-key)。
 
 **Browser login** · Register the exact HTTPS callback above with the provider, including any public prefix. Configure the trusted proxy to strip that prefix once and forward the external scheme, host, port and prefix. Route both clients to the original FE. The `openid` scope enables ID token checks independently of discovery. NovaRocks scopes the temporary nonce cookie to the public callback path. Trino 484 uses the fixed callback path. Complete one login at a time in each browser. The FE challenge defaults to 15 minutes and the client waits two minutes by default. Check the query in the client even when the page reports success.
+
+### 交互会话续期
+
+在上面的 FE 配置中启用[刷新令牌](../configuration/http-keys.md#http-serverauthenticationoauth2refresh-tokens)。示例提供方要求申请 `offline_access`，请按实际授权策略设置范围。把独立的 Base64 编码 AES 密钥注入 FE 的 `SQL_SESSION_KEY` 环境变量。
+
+```properties
+http-server.authentication.oauth2.refresh-tokens=true
+http-server.authentication.oauth2.scopes=openid,email,offline_access
+http-server.authentication.oauth2.refresh-tokens.secret-key=${ENV:SQL_SESSION_KEY}
+http-server.authentication.oauth2.refresh-tokens.issued-token.timeout=1h
+```
+
+驱动把 FE 返回的加密会话当作 Bearer 使用。FE 会在签发时再次读取主体字段。比如配置 `principal-field=email`，UserInfo 只有 `sub` 时，启用刷新会在回调时返回 400，驱动轮询得到错误。关闭刷新时，驱动能取回访问令牌，重发 SQL 时才得到 401。
+
+会话有效期从每次签发开始计算。访问令牌先到期或当前声明已不可用时，有刷新材料的 FE 按部署的 `scopes` 请求续期。提供方没有发放刷新令牌、会话本身已过期或无法解封时，交互客户端需要重新登录。轮换密钥、改变签发者或受众、升级节点版本时也应预留重登窗口。相同密钥不能共享进行中的登录结果，也不保证跨引擎接受私有会话。
+
+选择短期访问令牌验证部署。在到期前后通过同一客户端分别运行 `SELECT current_user`，确认用户及权限。用实际令牌长度核对代理和 FE 的请求头上限，只记录 `Authorization` 的字节数。加密会话包含两种令牌时可能明显变长。观察服务端是否只在需要时请求刷新。作业自行获取的访问令牌继续由作业更新。
+
+**Session renewal** · Enable refresh on the coordinator and request the scopes required by your provider. Supply a separate Base64-encoded AES key through the environment. The coordinator issues a new protected session on each successful renewal. A key or version change can require a fresh login. Test both sides of access token expiry with the same client. Check the actual header size at every proxy without logging credentials.
 
 ### Bearer JWT 与撤钥
 
@@ -230,7 +249,7 @@ ACCEPT 也可写作 `true`。限制所有直连来源，清除外来的 `Forward
 
 | 范围 | 部署时的判断 |
 |---|---|
-| 客户端与认证 | 两端均区分有效 HTTP 与 HTTPS，支持上述自报、PASSWORD、JWT 路径和有序认证。FE 也支持 OAuth2 作业、预置访问令牌和浏览器登录。NovaRocks 只采用已注册的插件和配置键，Java 密钥库需先转 PEM |
+| 客户端与认证 | 两端均区分有效 HTTP 与 HTTPS，支持上述自报、PASSWORD、JWT 路径和有序认证。FE 也支持 OAuth2 作业、预置访问令牌、浏览器登录及交互会话续期。NovaRocks 只采用已注册的插件和配置键，Java 密钥库需先转 PEM |
 | 对象和查询 | 两端均区分认证、查询执行与对象权限。NovaRocks 在首次有效 GET 检查执行权。基表策略不保护独立的文件清单或原始变更，详见[权限边界](access.md#不同对象和操作的边界) |
 | 物化视图 | 刷新从执行用户开始。上游过期处理、默认宽限、存储和转让有[具体差别](access.md#与-trino-484-的差别)。私有状态、发布记录和透明改写须在 NovaRocks 单独检查 |
 | 节点和运维 | 公开信息与 worker 下线沿用 Trino 接口。NovaRocks 的 Data、Control、成员核验、`novarocks.properties`、管理清单及最终清理标记独立配置和检查 |

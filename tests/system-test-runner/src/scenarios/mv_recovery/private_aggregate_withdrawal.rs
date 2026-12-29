@@ -199,7 +199,9 @@ fn prepare_case(
         context,
         conn,
         "create an independent signed-window source",
-        &format!("CREATE TABLE {source} (region VARCHAR, amount BIGINT) WITH (format_version=3)"),
+        &format!(
+            "CREATE TABLE {source} (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3)"
+        ),
     )?;
     execute(
         context,
@@ -558,7 +560,7 @@ fn verify_missing(
     successor.execute("SET SESSION novarocks_enable_materialized_view_rewrite=false")?;
     let oracle=successor.execute(format!("SELECT region,COUNT(*),SUM(amount) FROM {} FOR VERSION AS OF {endpoint} GROUP BY region ORDER BY region",qualified(case.source())))?;
     let mut expected = expected_bag(Some(east));
-    expected[1][2] = TrinoValue::Integer(west);
+    expected[1][2] = TrinoValue::Text(west.to_string());
     ensure!(oracle.rows == expected);
     write_json(
         &prepared.artifact,
@@ -921,11 +923,11 @@ fn compare_visible(
 }
 
 fn expected_bag(east: Option<(i64, i64)>) -> Vec<Vec<TrinoValue>> {
-    let row = |region: &str, count, sum| {
+    let row = |region: &str, count, sum: i64| {
         vec![
             TrinoValue::Text(region.into()),
             TrinoValue::Integer(count),
-            TrinoValue::Integer(sum),
+            TrinoValue::Text(sum.to_string()),
         ]
     };
     let mut rows = Vec::new();

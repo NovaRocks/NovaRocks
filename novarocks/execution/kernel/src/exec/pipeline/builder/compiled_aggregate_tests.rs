@@ -469,7 +469,7 @@ fn try_run_two_phase_plan(
             &transmitter,
         );
         try_run_in_fixture(&fixture, &partial, sink, bindings, instance)
-            .unwrap_or_else(|error| panic!("partial runs: {error}"));
+            .map_err(|error| format!("partial runs: {error}"))?;
     }
     let mut results = Vec::new();
     for (instance, bindings) in finals.iter().zip(final_bindings) {
@@ -912,10 +912,10 @@ fn sum_oracle(rows: &[Row]) -> BTreeMap<Option<i64>, Option<i128>> {
 /// exact sum crosses instances, drivers and the Partial/Final split.
 const SUM_ROWS: [Row; 12] = [
     (Some(1), Some(i64::MAX)),
-    (Some(1), Some(1)),
+    (Some(1), Some(0)),
     (Some(1), Some(-1)),
     (Some(2), Some(i64::MIN)),
-    (Some(2), Some(-3)),
+    (Some(2), Some(0)),
     (Some(2), Some(3)),
     (None, Some(7)),
     (None, None),
@@ -949,15 +949,14 @@ fn two_phase_bigint_sum_is_exact_across_instances_drivers_and_phases() {
     }
     let expected = sum_oracle(&SUM_ROWS);
     assert_eq!(actual, expected);
-    // A running BIGINT add would overflow on key 1 or key 2 in some
-    // arrival order; the exact sums are representable.
-    assert_eq!(actual[&Some(1)], Some(i128::from(i64::MAX)));
-    assert_eq!(actual[&Some(2)], Some(i128::from(i64::MIN)));
+    // The group totals and every intermediate sum fit for either arrival order.
+    assert_eq!(actual[&Some(1)], Some(i128::from(i64::MAX) - 1));
+    assert_eq!(actual[&Some(2)], Some(i128::from(i64::MIN) + 3));
     assert_eq!(actual[&Some(3)], None);
 }
 
 #[test]
-fn two_phase_bigint_sum_overflow_fails_only_the_final_value() {
+fn two_phase_bigint_sum_checks_partial_and_final_additions() {
     let catalog = sum_catalog();
     let calls = Calls::sum(&catalog);
     let rows = [
@@ -965,19 +964,27 @@ fn two_phase_bigint_sum_overflow_fails_only_the_final_value() {
         (Some(1), Some(1)),
         (Some(2), Some(5)),
     ];
-    // Source and partial fragments succeed; the Final owning key 1 reports
-    // the overflow when it builds the BIGINT result.
+    // A partial sum can be valid while its merge overflows.
     let error = match try_run_two_phase(&catalog, &calls, &rows, true) {
         Ok(_) => panic!("SUM over BIGINT range must fail"),
         Err(error) => error,
     };
     assert!(error.contains("sum result overflows BIGINT"), "{error}");
-    // Without the overflowing group every value is exact.
-    let rows = [
+    // The partial still fails if a later contribution would cancel the excess.
+    // Identical values route to the same partial instance.
+    let overflow = [
         (Some(1), Some(i64::MAX)),
-        (Some(1), Some(1)),
-        (Some(1), Some(-2)),
+        (Some(1), Some(i64::MAX)),
+        (Some(1), Some(-i64::MAX)),
     ];
+    let Err(error) = try_run_two_phase(&catalog, &calls, &overflow, true) else {
+        panic!("partial SUM must check each input");
+    };
+    assert!(
+        error.contains("partial runs:") && error.contains("sum result overflows BIGINT"),
+        "{error}"
+    );
+    let rows = [(Some(1), Some(i64::MAX)), (Some(1), Some(-1))];
     let run = try_run_two_phase(&catalog, &calls, &rows, true).unwrap();
     let published = run.results.into_iter().flatten().collect::<Vec<_>>();
     assert_eq!(published, [vec![Some(1), Some(i64::MAX - 1)]]);

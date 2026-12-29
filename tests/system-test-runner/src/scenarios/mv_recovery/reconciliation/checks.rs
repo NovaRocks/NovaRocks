@@ -328,7 +328,7 @@ impl Target {
         require_preconfigured_catalog(sql, catalog, context.deadline())?;
         sql.execute(format!("CREATE SCHEMA IF NOT EXISTS {catalog}.{ns}"))?;
         sql.execute(format!("USE {catalog}.{ns}"))?;
-        sql.execute(format!("CREATE TABLE {name}_base (k1 INTEGER, day_id INTEGER, v2 BIGINT) WITH (format_version = 3)"))?;
+        sql.execute(format!("CREATE TABLE {name}_base (k1 INTEGER, day_id INTEGER, v2 DECIMAL(20,0)) WITH (format_version = 3)"))?;
         sql.execute(format!("INSERT INTO {name}_base SELECT CAST(number % 3 AS INTEGER), CAST(number % 2 AS INTEGER), CAST(number % 10 AS BIGINT) FROM TABLE(sequence(1, 1200)) t(number)"))?;
         Self::publish(context, sql, lake, ns, name)
     }
@@ -390,7 +390,7 @@ impl Target {
         hit: bool,
     ) -> Result<()> {
         let name = self.name;
-        let query = format!("SELECT k1, SUM(v2) FROM {name}_base GROUP BY k1");
+        let query = format!("SELECT k1, CAST(SUM(v2) AS BIGINT) FROM {name}_base GROUP BY k1");
         let session = |context: &mut ScenarioContext, enabled: bool| -> Result<SqlSession> {
             let mut sql = connect(context)?;
             sql.execute(format!("USE {}.{}", self.catalog, self.ns))?;

@@ -666,7 +666,7 @@ fn exact_sum_visits_at_most_twice_the_partition_size_for_monotone_frames() {
 }
 
 #[test]
-fn exact_sum_keeps_contiguous_state_across_empty_frames_and_moves_both_edges() {
+fn exact_sum_resets_on_empty_frames_and_moves_both_edges() {
     let values = int64s(&[
         Some(1),
         Some(2),
@@ -691,9 +691,9 @@ fn exact_sum_keeps_contiguous_state_across_empty_frames_and_moves_both_edges() {
     ]);
     take_work();
     let output = run_window(&kernel, &values, &frames).unwrap();
-    // Six initial adds, two removals, four additions. The tie and disjoint
+    // Six initial adds, six after reset, two removals, four additions. The tie and disjoint
     // frame each rebuild four rows. Empty and repeated frames do no work.
-    assert_eq!(take_work(), (20, 18, 2));
+    assert_eq!(take_work(), (26, 24, 2));
     assert_eq!(
         output.as_ref(),
         int64s(&[
@@ -725,13 +725,16 @@ fn removing_the_only_non_null_resets_sum_before_the_next_append() {
 }
 
 #[test]
-fn floating_sum_rebuilds_an_overlapping_suffix_without_subtracting_rounded_values() {
+fn floating_sum_retracts_when_the_overlap_exceeds_the_departing_range() {
     let values: ArrayRef = Arc::new(Float64Array::from(vec![1e30, 1.0, 0.0]));
     let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
     let suffix = ranges(&[(0, 3), (1, 3), (2, 3)]);
     take_work();
-    check(&fixture, &fixture.window(), &values, &suffix).unwrap();
-    assert_eq!(REMOVALS.get(), 0);
+    let result = run_window(&fixture.window(), &values, &suffix).unwrap();
+    assert_eq!(
+        result.as_any().downcast_ref::<Float64Array>().unwrap(),
+        &Float64Array::from(vec![1e30, 0.0, 0.0])
+    );
 }
 
 #[test]
@@ -767,24 +770,16 @@ fn cancelling_sum_during_retraction_stops_before_the_next_contribution() {
 
 fn assert_same_numeric_failure(actual: KernelFailure, expected: &KernelFailure) {
     use novarocks_failure_types::FailureProjection;
-    use std::error::Error;
     assert_eq!(
         actual.failure_fact(),
         DataFailureReason::NumericOutOfRange.failure_fact()
     );
     assert_eq!(actual.failure_fact(), expected.failure_fact());
     assert_eq!(actual.to_string(), expected.to_string());
-    let mut source = actual.source();
-    let mut conversion = false;
-    while let Some(error) = source {
-        conversion |= error.is::<std::num::TryFromIntError>();
-        source = error.source();
-    }
-    assert!(conversion);
 }
 
 #[test]
-fn sum_overflow_fails_only_a_frame_whose_own_result_overflows() {
+fn sum_checks_each_bigint_addition_and_only_completed_decimal_results() {
     let values = int64s(&[Some(i64::MAX), Some(1), Some(-1)]);
     let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
     let window = fixture.window();
@@ -800,21 +795,20 @@ fn sum_overflow_fails_only_a_frame_whose_own_result_overflows() {
         check(&fixture, &window, &values, &running).unwrap_err(),
         &overflow,
     );
-    // The same exact running state passes MAX + 1 between two frames; no
-    // frame ends there, so nothing overflows.
+    // Even if no result is requested between MAX + 1 and -1, the addition fails.
     let skipping = ranges(&[(0, 1), (0, 3), (0, 3)]);
-    let output = check(&fixture, &window, &values, &skipping).unwrap();
-    assert_eq!(
-        output.as_any().downcast_ref::<Int64Array>().unwrap(),
-        &Int64Array::from(vec![i64::MAX; 3])
+    assert_same_numeric_failure(
+        check(&fixture, &window, &values, &skipping).unwrap_err(),
+        &overflow,
     );
     let current = ranges(&[(0, 1), (1, 2), (2, 3)]);
     check(&fixture, &window, &values, &current).unwrap();
     let suffix = ranges(&[(0, 3), (1, 3), (2, 3)]);
-    let output = check(&fixture, &window, &values, &suffix).unwrap();
+    let reordered = int64s(&[Some(i64::MAX), Some(-1), Some(1)]);
+    let output = check(&fixture, &window, &reordered, &suffix).unwrap();
     assert_eq!(
         output.as_ref(),
-        int64s(&[Some(i64::MAX), Some(0), Some(-1)]).as_ref()
+        int64s(&[Some(i64::MAX), Some(0), Some(1)]).as_ref()
     );
     let second_overflows = int64s(&[Some(-1), Some(i64::MAX), Some(1)]);
     assert_same_numeric_failure(
@@ -831,16 +825,12 @@ fn sum_overflow_fails_only_a_frame_whose_own_result_overflows() {
         &overflow,
     );
 
-    // DECIMAL follows the frozen policy for that frame alone.
+    // The declared scale is checked on output under either session policy.
     let values = decimals(&[Some(MAX38), Some(1), Some(-1)], 38, 0);
     let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::OutputNull);
-    let output = check(&fixture, &fixture.window(), &values, &running).unwrap();
-    assert_eq!(
-        output.as_any().downcast_ref::<Decimal128Array>().unwrap(),
-        &Decimal128Array::from(vec![Some(MAX38), None, Some(MAX38)])
-            .with_precision_and_scale(38, 0)
-            .unwrap()
-    );
+    assert!(check(&fixture, &fixture.window(), &values, &running).is_err());
+    let output = check(&fixture, &fixture.window(), &values, &skipping).unwrap();
+    assert_eq!(output.as_ref(), decimals(&[Some(MAX38); 3], 38, 0).as_ref());
     let fixture = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
     let actual = check(&fixture, &fixture.window(), &values, &running).unwrap_err();
     use novarocks_failure_types::FailureProjection;

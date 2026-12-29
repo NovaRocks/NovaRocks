@@ -51,6 +51,8 @@ impl Catalog {
                 field("value", DataType::Int64, true),
                 field("flag", DataType::Boolean, true),
                 field("precise", DataType::Decimal128(10, 2), false),
+                field("amount", DataType::Decimal128(18, 2), true),
+                field("fee", DataType::Decimal128(18, 2), true),
                 field("floating_key", DataType::Float64, true),
                 field("region", DataType::Utf8View, true),
             ],
@@ -517,8 +519,19 @@ fn required_key_writes_nullable_private_state_on_build_and_change() {
 
 #[test]
 fn private_aggregate_incremental_preserves_a_signed_t_candidate() {
+    let (query, _, layout) = fixture();
+    assert_eq!(
+        private_aggregate_plan_availability(
+            sql_catalog![Collection, Value, Mv, Aggregate],
+            &query,
+            &layout,
+        ),
+        SqlMvPrivateAggregatePlanAvailability::Complete
+    );
     for input in [
-        fixture(),
+        fixture_with_sql(
+            "SELECT count(*) AS size, sum(amount) AS total, sum(amount) AS repeated FROM ice.db.fact GROUP BY k",
+        ),
         fixture_with_sql(
             "SELECT sum(precise) AS total, avg(precise) AS mean FROM ice.db.fact GROUP BY k",
         ),
@@ -669,8 +682,8 @@ fn private_aggregate_partition_rebuild_signs_only_the_proved_identity_scope() {
 #[test]
 fn private_aggregate_join_delta_keeps_occurrences_and_skips_a_net_zero_branch() {
     for sql in [
-        "SELECT count(*) AS n, sum(l.value) AS total FROM ice.db.fact AS l JOIN ice.db.fact AS r ON l.k = r.k GROUP BY l.k",
-        "SELECT count(*) AS n, sum(l.value) AS total FROM ice.db.fact AS l CROSS JOIN ice.db.fact AS r GROUP BY l.k",
+        "SELECT count(*) AS n, sum(l.amount) AS total FROM ice.db.fact AS l JOIN ice.db.fact AS r ON l.k = r.k GROUP BY l.k",
+        "SELECT count(*) AS n, sum(l.amount) AS total FROM ice.db.fact AS l CROSS JOIN ice.db.fact AS r GROUP BY l.k",
     ] {
         check_join_delta_windows(sql);
     }

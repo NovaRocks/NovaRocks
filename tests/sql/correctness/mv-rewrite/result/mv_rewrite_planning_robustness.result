@@ -23,7 +23,7 @@ Dairy	800	193200
 Snacks	800	193100
 
 -- query 24
--- types	varchar	bigint
+-- types	varchar	decimal(38, 0)
 region	s
 east	39600
 north	39600
