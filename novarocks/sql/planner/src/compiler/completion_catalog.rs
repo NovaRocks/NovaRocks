@@ -265,6 +265,10 @@ impl CatalogCompletionState {
         self.has_table_changes
     }
 
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "ConnectorIdentity hashes only immutable user and groups, excluding its allocation tracker"
+    )]
     pub(super) fn prepare_table_changes(
         &self,
         functions: std::sync::Arc<dyn super::SqlFunctionCatalog>,
@@ -460,6 +464,10 @@ impl CatalogCompletionState {
         self.discovery_round
     }
 
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "ConnectorIdentity hashes only immutable user and groups, excluding its allocation tracker"
+    )]
     pub(super) fn accept_facts(
         &mut self,
         facts: Box<[CatalogRelationFact]>,
@@ -1725,6 +1733,10 @@ impl FactBackedCatalog {
         Ok(())
     }
 
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "ConnectorIdentity hashes only immutable user and groups, excluding its allocation tracker"
+    )]
     fn try_new(
         current_catalog: Option<&str>,
         current_database: &str,

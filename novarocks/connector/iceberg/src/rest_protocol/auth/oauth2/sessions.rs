@@ -139,10 +139,13 @@ impl ChildSession {
                             .as_ref()
                             .map(|a| a.enter(CatalogActivityPhase::AuthorizationInitializer));
                         let result = async {
-                            if let Some(previous) = previous {
-                                if !refresh || previous.is_expired(Instant::now()) {
-                                    return Err(token_expired());
-                                }
+                            // A file operation may span the entire refresh window.
+                            // Renew a live child with its own token. After expiry
+                            // only the original authorized grant can re-establish it.
+                            if previous.is_some() && !refresh {
+                                return Err(token_expired());
+                            }
+                            if let Some(previous) = previous.filter(|token| !token.is_expired(Instant::now())) {
                                 let mut headers = config.token_request_headers();
                                 let grant = Grant::Exchange {
                                     subject: &previous,
@@ -175,6 +178,9 @@ impl ChildSession {
                                     (session.subject(&catalog, &version, issued), JWT_TYPE)
                                 }
                             };
+                            if parent.is_expired(Instant::now()) {
+                                return Err(token_expired());
+                            }
                             let mut headers = config.token_request_headers();
                             headers.insert(AUTHORIZATION, parent.header.clone());
                             let mut form = vec![
@@ -268,6 +274,41 @@ mod tests {
             &users.get(&a, Duration::ZERO),
             &users.get(&a, Duration::ZERO)
         ));
+    }
+
+    #[tokio::test]
+    async fn an_idle_user_resumes_through_the_original_grant_after_expiry() {
+        use crate::rest_protocol::test_server::{Reply,Script,TestServer};
+        let server = TestServer::start(Script::new()
+            .on("POST","/idp/token",Reply::token("fresh-user"))
+            .on("GET","/v1/config",Reply::json(200,&serde_json::json!({"defaults":{},"overrides":{}}))));
+        for enabled in [false,true] {
+            let owner=super::super::tests::owner(
+                ClusterRole::Coordinator,&server,crate::catalog_config::IcebergOAuth2DeploymentInput{
+                    token:Some("service"),token_refresh_enabled:Some(enabled),..Default::default()
+                }
+            );
+            crate::rest_protocol::configuration::establish(&owner,&Default::default()).await.unwrap();
+            let user=key(None);
+            let session=ChildSession::new(user.id());
+            let old=Token::new(SecretValue::new("expired-user"),ACCESS_TOKEN_TYPE.to_owned(),Instant::now(),Some(0)).unwrap();
+            session.token.get_or_attempt(|_|async move{Ok(old)}.boxed()).await.unwrap();
+            let parent=Token::new(SecretValue::new("service"),ACCESS_TOKEN_TYPE.to_owned(),Instant::now(),None).unwrap();
+            let grant=ChildGrant::User{session:user,catalog:"lake".into(),version:"published".into()};
+            let result=session.authorize(&owner,&RequestContext::for_read(),grant,parent).await;
+            if enabled {
+                assert_eq!(result.unwrap().header,"Bearer fresh-user");
+            } else {
+                assert!(result.is_err());
+                assert_eq!(server.count("POST","/idp/token"),0);
+            }
+        }
+        let requests=server.requests_to("POST","/idp/token");
+        assert_eq!(requests.len(),1);
+        assert_eq!(requests[0].header("authorization"),Some("Bearer service"));
+        let form=requests[0].form();
+        assert!(form.iter().any(|(key,value)|key=="subject_token_type" && value==JWT_TYPE));
+        assert!(!form.iter().any(|(_,value)|value=="expired-user"));
     }
 
     #[test]

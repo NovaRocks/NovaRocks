@@ -35,6 +35,11 @@ impl RestAuthOwner {
             Some(access.session_timeout_ms().to_string()),
         );
         if let Some(auth) = access.oauth2() {
+            // An explicit role-local endpoint wins over catalog defaults.
+            // Keep the actual URI private and resolve it after routing.
+            if auth.server_uri().is_some() {
+                merged.remove(PROP_OAUTH2_SERVER_URI);
+            }
             for (key, enabled) in [
                 (REFRESH, auth.token_refresh_enabled()),
                 (EXCHANGE, auth.token_exchange_enabled()),
@@ -47,6 +52,21 @@ impl RestAuthOwner {
                     Some(scope.expose_secret().to_owned()),
                 );
             }
+        }
+    }
+
+    pub(crate) fn apply_server_overrides(
+        &self,
+        merged: &mut HashMap<String, Option<String>>,
+        overrides: HashMap<String, Option<String>>,
+    ) {
+        merged.extend(overrides);
+        // A deleted endpoint selects Iceberg's default. It still has to
+        // match the destination authorized by this role.
+        if merged.get(PROP_OAUTH2_SERVER_URI).is_some_and(Option::is_none)
+            && self.has_deployed_oauth()
+        {
+            merged.insert(PROP_OAUTH2_SERVER_URI.to_owned(), Some("v1/oauth/tokens".to_owned()));
         }
     }
 

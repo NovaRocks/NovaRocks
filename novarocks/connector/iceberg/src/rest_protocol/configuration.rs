@@ -193,7 +193,7 @@ pub(crate) async fn establish_in(
     values.extend(properties.iter().map(|(k, v)| (k.clone(), Some(v.clone()))));
     values.insert("uri".into(), Some(owner.persistent().uri().to_owned()));
     owner.client_parameters(&mut values);
-    values.extend(config.overrides);
+    owner.apply_server_overrides(&mut values, config.overrides);
     let merged = values
         .into_iter()
         .filter_map(|(key, value)| value.map(|v| (key, v)))

@@ -68,7 +68,7 @@ impl ObjectSession {
                     .authorize(owner, context, grant.clone(), self.actor.clone())
                     .await?
             }
-            None if !self.actor.is_expired(Instant::now()) => self.actor.clone(),
+            None if self.actor.reusable(Instant::now(),owner.effective_policy().is_some_and(|p|p.refresh && p.exchange)) => self.actor.clone(),
             None => return owner.authorize_in(headers, context).await,
         };
         super::super::policy::delegation(headers, owner.persistent.vended);

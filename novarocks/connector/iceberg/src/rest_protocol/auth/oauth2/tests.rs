@@ -359,7 +359,7 @@ async fn discovery_applies_defaults_overrides_and_nulls_only_after_bootstrap() {
     let server=TestServer::start(Script::new()
         .on("POST",PATH,Reply::token("opaque-parent"))
         .on("GET","/v1/config",Reply::json(200,&serde_json::json!({
-            "defaults":{"scope":"server","token-refresh-enabled":"false","resource":"unused"},
+            "defaults":{"oauth2-server-uri":"https://unused.invalid/token","scope":"server","token-refresh-enabled":"false","resource":"unused"},
             "overrides":{"auth.session-timeout-ms":"0","token-exchange-enabled":"false","resource":null,"audience":"next"}
         }))));
     let fe = owner(

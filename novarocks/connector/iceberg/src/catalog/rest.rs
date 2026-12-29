@@ -1315,7 +1315,9 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 "Table load requires an admitted request context",
             )
         })?;
-        let loaded = self.listing.run(context, self.load_table(table)).await?;
+        let loaded = self.listing.run(context, self.load_table_for_read_with_snapshots(
+            table, binding.clone(), super::SnapshotLoading::All
+        )).await?;
         context.check_active()?;
         Ok(loaded)
     }
