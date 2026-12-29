@@ -1914,6 +1914,12 @@ impl Aggregation {
         );
         sum.physical_written_bytes = add(sum.physical_written_bytes, task.physical_written_bytes);
         sum.cpu_time_nanos = add(sum.cpu_time_nanos, task.cpu_time_nanos);
+        sum.blocked_drivers = add(sum.blocked_drivers, task.blocked_drivers);
+        sum.waiting_for_memory = match (sum.waiting_for_memory, task.waiting_for_memory) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        };
         if include_rows {
             sum.processed_rows = add(sum.processed_rows, task.processed_rows);
         }

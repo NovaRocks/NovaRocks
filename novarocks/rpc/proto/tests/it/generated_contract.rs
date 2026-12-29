@@ -1975,12 +1975,18 @@ fn split_progress_is_per_node_and_independent_of_the_delivery_receipt() {
     let resources = pool
         .get_message_by_name("novarocks.TaskResourceFacts")
         .unwrap();
-    assert!(resources.reserved_ranges().any(|range| range.contains(&1)));
-    assert!(
-        resources
-            .reserved_names()
-            .any(|name| name == "queued_splits")
-    );
+    for (number, name) in [
+        (1, "queued_splits"),
+        (2, "running_drivers"),
+        (4, "cpu_time_millis"),
+    ] {
+        assert!(
+            resources
+                .reserved_ranges()
+                .any(|range| range.contains(&number))
+        );
+        assert!(resources.reserved_names().any(|reserved| reserved == name));
+    }
     let ack = pool
         .get_message_by_name("novarocks.TaskSplitPlanNodeReceipt")
         .unwrap();

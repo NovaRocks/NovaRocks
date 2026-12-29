@@ -51,7 +51,11 @@ pub struct TaskExecutionMeasurements {
 impl Default for TaskExecutionMeasurements {
     fn default() -> Self {
         Self {
-            counters: Mutex::new(TaskExecutionCounters::no_work()),
+            counters: Mutex::new(TaskExecutionCounters {
+                blocked_drivers: None,
+                waiting_for_memory: None,
+                ..TaskExecutionCounters::no_work()
+            }),
             cpu_time_nanos: AtomicU64::new(0),
             #[cfg(test)]
             cpu_readings: OnceLock::new(),
