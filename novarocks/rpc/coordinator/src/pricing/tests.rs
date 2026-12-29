@@ -88,7 +88,7 @@ fn position_shard_creation_freezes_the_exact_priced_inbound_roster() {
                     fixture.coordinator,
                     fixture.backend,
                 ),
-                pipeline_dop: NonZeroUsize::new(1).unwrap(),
+                width: NonZeroUsize::new(1).unwrap().into(),
                 split_plan_nodes: Vec::new(),
             },
             &SERVICES,

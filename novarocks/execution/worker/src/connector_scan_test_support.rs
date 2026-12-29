@@ -575,7 +575,7 @@ mod tests {
     use crate::ConnectorReadDescriptor;
     use crate::RuntimeFilterSessionResolver;
     use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
-    use crate::connector_scan_source::ConnectorScanSource;
+    use crate::connector_scan_source::{ConnectorScanSource, TaskScanCapacity};
     use crate::read_attempt::ReceivedReadSplit;
     use arrow::array::{ArrayRef, Int64Array};
     use novarocks_cluster_types::UniqueId;
@@ -652,6 +652,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum PreparationMode {
         Supported,
+        WithRowGroups,
         Unsupported,
         FailOn(u64),
         /// Every read-ahead runs, then exits with this error of its split.
@@ -695,6 +696,14 @@ mod tests {
                 pages: pages.into(),
                 closes: Arc::clone(&self.closes),
                 close_error: None,
+                close_gate: None,
+                row_group: matches!(self.mode, PreparationMode::WithRowGroups).then(|| {
+                    Arc::new(ProbePreparationControl {
+                        retained: AtomicUsize::new(0),
+                        changed: tokio::sync::Notify::new(),
+                        exit: Ok(()),
+                    })
+                }),
             })
         }
     }
@@ -758,6 +767,10 @@ mod tests {
         ) -> Result<ConnectorPreparationProgress, ConnectorError> {
             self.provider
                 .record(format!("advance:{}", self.sequence_id));
+            if matches!(self.provider.mode, PreparationMode::WithRowGroups) {
+                self.provider
+                    .record(format!("remaining:{remaining_input_bytes}"));
+            }
             if remaining_input_bytes == 0 {
                 return Ok(ConnectorPreparationProgress::Deferred);
             }
@@ -823,6 +836,7 @@ mod tests {
                     ))
                 }
                 PreparationMode::Supported
+                | PreparationMode::WithRowGroups
                 | PreparationMode::FailOn(_)
                 | PreparationMode::FailExit(_) => Ok(ConnectorPreparationStart::Prepared(
                     Box::new(ProbePreparedSource {
@@ -970,6 +984,8 @@ mod tests {
         pages: std::collections::VecDeque<Option<SourcePage>>,
         closes: Arc<AtomicUsize>,
         close_error: Option<ConnectorError>,
+        close_gate: Option<Arc<tokio::sync::Notify>>,
+        row_group: Option<Arc<ProbePreparationControl>>,
     }
 
     impl tokio_stream::Stream for ScriptedPageStream {
@@ -1000,10 +1016,47 @@ mod tests {
             0
         }
 
+        fn successor_preparation_control(&self) -> Option<Arc<dyn ConnectorPreparationControl>> {
+            self.row_group
+                .clone()
+                .map(|control| control as Arc<dyn ConnectorPreparationControl>)
+        }
+
+        fn successor_preparation_candidate_count(&self) -> usize {
+            usize::from(
+                self.row_group
+                    .as_ref()
+                    .is_some_and(|control| !control.is_drained()),
+            )
+        }
+
+        fn advance_successor_preparation(
+            self: Pin<&mut Self>,
+            remaining_input_bytes: u64,
+            remaining_candidates: usize,
+        ) -> Result<ConnectorPreparationProgress, ConnectorError> {
+            let Some(control) = &self.row_group else {
+                return Ok(ConnectorPreparationProgress::Deferred);
+            };
+            if remaining_candidates > 0 && remaining_input_bytes >= 16 {
+                control.retained.store(16, Ordering::Release);
+            }
+            Ok(ConnectorPreparationProgress::Ready)
+        }
+
         fn close(self: Pin<Box<Self>>) -> CloseFuture {
+            if let Some(control) = &self.row_group {
+                control.request_stop();
+            }
             self.closes.fetch_add(1, Ordering::AcqRel);
             let result = self.close_error.clone().map_or(Ok(()), Err);
-            Box::pin(async move { result })
+            let gate = self.close_gate.clone();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                result
+            })
         }
     }
 
@@ -1016,6 +1069,7 @@ mod tests {
         turns: Mutex<Vec<ConnectorTurn>>,
         filter_columns: Mutex<Option<usize>>,
         close_error: Mutex<Option<ConnectorError>>,
+        close_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     }
 
     impl ScriptedStreamProvider {
@@ -1027,6 +1081,7 @@ mod tests {
                 turns: Mutex::new(Vec::new()),
                 filter_columns: Mutex::new(None),
                 close_error: Mutex::new(None),
+                close_gate: Mutex::new(None),
             })
         }
     }
@@ -1058,6 +1113,8 @@ mod tests {
                 pages: pages.into(),
                 closes: Arc::clone(&self.closes),
                 close_error: self.close_error.lock().unwrap().take(),
+                close_gate: self.close_gate.lock().unwrap().take(),
+                row_group: None,
             }))
         }
     }
@@ -1097,17 +1154,38 @@ mod tests {
         failures: Arc<TestSourceReports>,
     }
     fn claim(op: &Arc<dyn ScanOp>, turn: &ConnectorTurn) -> ObservedTestOutput {
+        claim_driver(op, 0, turn, None)
+    }
+
+    fn claim_driver(
+        op: &Arc<dyn ScanOp>,
+        slot: usize,
+        turn: &ConnectorTurn,
+        profile: Option<RuntimeProfile>,
+    ) -> ObservedTestOutput {
         let failures = Arc::new(TestSourceReports::default());
         let stream = op
             .stream_source()
-            .claim(
+            .claim_for_driver(
+                slot,
                 turn.clone(),
-                None,
+                profile,
                 actual_stream_test_factory(),
                 failures.clone(),
             )
             .expect("claim the scan's stream");
         ObservedTestOutput { stream, failures }
+    }
+
+    fn park(
+        output: &mut ObservedTestOutput,
+        host: &mut ConnectorTurnControl,
+        wake: &Arc<CountingWake>,
+    ) {
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let waker = std::task::Waker::from(wake.clone());
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(output.stream.as_mut().poll_next(&mut cx).is_pending());
     }
 
     /// Begins a fresh host turn per poll until the ready fixture returns
@@ -1759,26 +1837,328 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_hands_out_its_stream_once() {
+    fn each_installed_driver_claims_one_stream_and_observes_the_empty_seal() {
+        let queues = attempt_queues();
+        let queue = queues.queue(NODE).unwrap();
+        let task = TaskScanCapacity::new(2);
         let source = stream_source_with(
-            ScriptedStreamProvider::new(Vec::new()) as Arc<dyn ConnectorPageSourceProvider>,
-            attempt_queues(),
+            ScriptedStreamProvider::new(Vec::new()),
+            queues,
             request(StopSource::new().view()),
-        );
+        )
+        .with_scan_group(2, task.clone());
+        let op = bind(&source);
+        assert_eq!(op.scan_width(), 2);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        let mut streams = [claim(&op, &turn), claim_driver(&op, 1, &turn, None)];
+        for slot in [0, 1, 2] {
+            assert!(
+                op.stream_source()
+                    .claim_for_driver(
+                        slot,
+                        turn.clone(),
+                        None,
+                        actual_stream_test_factory(),
+                        streams[0].failures.clone(),
+                    )
+                    .is_err()
+            );
+        }
+        let wakes = [
+            Arc::new(CountingWake::default()),
+            Arc::new(CountingWake::default()),
+        ];
+        for (stream, wake) in streams.iter_mut().zip(&wakes) {
+            park(stream, &mut host, wake);
+            assert!(!stream.stream.has_current_split());
+        }
+        queue.offer_splits(NODE, Vec::new(), true).unwrap();
+        assert!(wakes.iter().all(|wake| wake.0.load(Ordering::Acquire) > 0));
+        for mut stream in streams {
+            assert!(next_item(&mut stream, &mut host).is_none());
+            close_now(stream);
+        }
+        assert!(queue.is_closed());
+        assert_eq!(task.peak(), 0);
+    }
+
+    #[test]
+    fn another_driver_promotes_the_next_split_and_finishes_before_the_slow_tail() {
+        let queues = attempt_queues();
+        let queue = queues.queue(NODE).unwrap();
+        let provider = PreparationProbeProvider::new(PreparationMode::Supported);
+        let task = TaskScanCapacity::new(2);
+        let bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
+        let source = stream_source_with(
+            provider.clone(),
+            queues,
+            request(StopSource::new().view()).with_physical_read_bytes(bytes.clone()),
+        )
+        .with_scan_group(2, task.clone());
         let op = bind(&source);
         let (mut host, turn) = ConnectorTurnControl::new();
-        host.begin(Instant::now() + Duration::from_secs(3600));
-        let stream = claim(&op, &turn);
-        let refused = op.stream_source().claim(
-            turn.clone(),
-            None,
-            actual_stream_test_factory(),
-            stream.failures.clone(),
+        let profiles = [RuntimeProfile::new("first"), RuntimeProfile::new("second")];
+        let mut a = claim_driver(&op, 0, &turn, Some(profiles[0].clone()));
+        let mut b = claim_driver(&op, 1, &turn, Some(profiles[1].clone()));
+        queue
+            .offer_splits(NODE, vec![scheduled_split(1), scheduled_split(2)], false)
+            .unwrap();
+        bytes.recorder().record(100);
+        assert_eq!(
+            chunk_values(&next_item(&mut a, &mut host).unwrap().unwrap()),
+            vec![1]
         );
-        assert!(
-            refused.is_err(),
-            "a second claim is refused, never a second reader"
+        assert_eq!(provider.events(), ["open:1", "prepare:2"]);
+        assert_eq!(queue.stats().dequeued_through, Some(2));
+        assert_eq!(task.peak(), 1, "preparation does not open a reader");
+
+        assert_eq!(
+            chunk_values(&next_item(&mut b, &mut host).unwrap().unwrap()),
+            vec![2]
         );
-        close_now(stream);
+        assert_eq!(queue.stats().dequeued_through, Some(2));
+        assert_eq!(task.peak(), 2);
+        let wake = Arc::new(CountingWake::default());
+        park(&mut b, &mut host, &wake);
+        assert!(!b.stream.has_current_split());
+        park(&mut b, &mut host, &wake);
+        let before = wake.0.load(Ordering::Acquire);
+        queue
+            .offer_splits(NODE, vec![scheduled_split(2), scheduled_split(3)], true)
+            .unwrap();
+        assert!(wake.0.load(Ordering::Acquire) > before);
+        bytes.recorder().record(7);
+        assert_eq!(drain_values(&mut b, &mut host), vec![3]);
+        close_now(b);
+        assert!(!queue.is_closed());
+        assert_eq!(queue.stats().duplicate_splits_skipped, 1);
+        assert_eq!(provider.closes.load(Ordering::Acquire), 2);
+        assert_eq!(drain_values(&mut a, &mut host), vec![11]);
+        bytes.recorder().record(3);
+        close_now(a);
+        assert!(queue.is_closed());
+        assert_eq!(provider.closes.load(Ordering::Acquire), 3);
+        assert_eq!(
+            provider.events(),
+            ["open:1", "prepare:2", "promote:2", "open:3"]
+        );
+        let merged = RuntimeProfile::merge_isomorphic_profiles(&profiles);
+        assert_eq!(merged.counter_value("ConnectorFileBytesRead"), Some(110));
+        assert_eq!(merged.counter_value("ConnectorPageSourcesOpened"), Some(3));
+        assert_eq!(merged.counter_value("ConnectorPeakActiveReaders"), Some(2));
+        assert_eq!(merged.counter_value("ConnectorPeakActiveSplits"), Some(2));
+        assert_eq!(
+            merged.counter_value("ConnectorTaskPeakActiveSplits"),
+            Some(2)
+        );
+        assert_eq!(merged.counter_value("ConnectorScanWidth"), Some(2));
+    }
+
+    #[test]
+    fn every_reader_and_its_row_groups_spend_the_same_preparation_window() {
+        let queues = attempt_queues();
+        let provider = PreparationProbeProvider::new(PreparationMode::WithRowGroups);
+        let source = stream_source_with(
+            provider.clone(),
+            queues.clone(),
+            request(StopSource::new().view()),
+        )
+        .with_scan_group(2, TaskScanCapacity::new(2));
+        let op = bind(&source);
+        let queue = queues.queue(NODE).unwrap();
+        queue
+            .offer_splits(NODE, (1..=8).map(scheduled_split).collect(), true)
+            .unwrap();
+        let (mut host, turn) = ConnectorTurnControl::new();
+        let mut a = claim(&op, &turn);
+        let mut b = claim_driver(&op, 1, &turn, None);
+        assert_eq!(
+            chunk_values(&next_item(&mut a, &mut host).unwrap().unwrap()),
+            vec![1]
+        );
+        // Of the four candidates, one is the first file's row group and
+        // only three are future splits. No duplicate window for driver B.
+        assert_eq!(queue.stats().dequeued_through, Some(4));
+        assert_eq!(
+            chunk_values(&next_item(&mut b, &mut host).unwrap().unwrap()),
+            vec![2]
+        );
+        assert_eq!(queue.stats().dequeued_through, Some(4));
+        // B promoted split 2 and filled its freed slot with another row
+        // group. Two row groups hold 16 bytes each, two claims one each.
+        let remaining = crate::ScanPreparationConfig::default().input_bytes_per_stream - 34;
+        let budgets = provider
+            .events()
+            .into_iter()
+            .filter(|event| event.starts_with("remaining:"))
+            .collect::<Vec<_>>();
+        assert_eq!(budgets, vec![format!("remaining:{remaining}"); 2]);
+        op.finish_demand();
+        assert!(next_item(&mut a, &mut host).is_none());
+        assert!(next_item(&mut b, &mut host).is_none());
+        close_now(a);
+        close_now(b);
+        assert_eq!(provider.closes.load(Ordering::Acquire), 2);
+        assert!(queue.is_closed());
+        assert!(!provider.events().iter().any(|event| event == "promote:3"));
+    }
+
+    #[test]
+    fn a_ready_driver_takes_input_before_the_other_driver_prepares_it() {
+        let queues = attempt_queues();
+        let provider = PreparationProbeProvider::new(PreparationMode::Supported);
+        let source = stream_source_with(
+            provider.clone(),
+            queues.clone(),
+            request(StopSource::new().view()),
+        )
+        .with_scan_group(2, TaskScanCapacity::new(2));
+        let op = bind(&source);
+        let (mut host, turn) = ConnectorTurnControl::new();
+        let mut a = claim(&op, &turn);
+        let mut b = claim_driver(&op, 1, &turn, None);
+        let waiting = Arc::new(CountingWake::default());
+        park(&mut b, &mut host, &waiting);
+        queues
+            .queue(NODE)
+            .unwrap()
+            .offer_splits(NODE, vec![scheduled_split(1), scheduled_split(2)], true)
+            .unwrap();
+        assert!(waiting.0.load(Ordering::Acquire) > 0);
+        assert_eq!(
+            chunk_values(&next_item(&mut a, &mut host).unwrap().unwrap()),
+            vec![1]
+        );
+        assert_eq!(drain_values(&mut b, &mut host), vec![2]);
+        assert_eq!(drain_values(&mut a, &mut host), vec![11]);
+        assert_eq!(provider.events(), ["open:1", "open:2"]);
+        close_now(a);
+        close_now(b);
+    }
+
+    #[test]
+    fn an_empty_group_does_not_reserve_capacity_and_return_wakes_another_group() {
+        let task = TaskScanCapacity::new(1);
+        let left = attempt_queues();
+        let right = attempt_queues();
+        let slow = ScriptedStreamProvider::new(vec![vec![None, Some(int_page(vec![4]))]]);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *slow.close_gate.lock().unwrap() = Some(gate.clone());
+        let fast = ScriptedStreamProvider::new(vec![vec![Some(int_page(vec![9]))]]);
+        let make = |provider: Arc<ScriptedStreamProvider>, queues| {
+            bind(
+                &stream_source_with(provider, queues, request(StopSource::new().view()))
+                    .with_scan_group(1, task.clone()),
+            )
+        };
+        let (mut host, turn) = ConnectorTurnControl::new();
+        let mut a = claim(&make(fast.clone(), left.clone()), &turn);
+        let mut b = claim(&make(slow.clone(), right.clone()), &turn);
+        let wake = Arc::new(CountingWake::default());
+        park(&mut a, &mut host, &wake);
+        assert!(!a.stream.has_current_split());
+        right
+            .queue(NODE)
+            .unwrap()
+            .offer_splits(NODE, vec![scheduled_split(1)], true)
+            .unwrap();
+        park(&mut b, &mut host, &wake);
+        assert!(b.stream.has_current_split());
+        let queue = left.queue(NODE).unwrap();
+        queue
+            .offer_splits(NODE, vec![scheduled_split(1)], true)
+            .unwrap();
+        park(&mut a, &mut host, &wake);
+        assert!(!a.stream.has_current_split());
+        assert_eq!(queue.stats().dequeued_through, None);
+        assert_eq!(fast.opens.load(Ordering::Acquire), 0);
+        assert_eq!(
+            chunk_values(&next_item(&mut b, &mut host).unwrap().unwrap()),
+            vec![4]
+        );
+        let closing = Arc::new(CountingWake::default());
+        park(&mut b, &mut host, &closing);
+        assert!(b.stream.has_current_split());
+        park(&mut a, &mut host, &wake);
+        assert_eq!(queue.stats().dequeued_through, None);
+        let before = wake.0.load(Ordering::Acquire);
+        gate.notify_one();
+        assert!(closing.0.load(Ordering::Acquire) > 0);
+        assert!(drain_values(&mut b, &mut host).is_empty());
+        assert!(wake.0.load(Ordering::Acquire) > before);
+        assert_eq!(drain_values(&mut a, &mut host), vec![9]);
+        close_now(b);
+        close_now(a);
+        assert_eq!(task.peak(), 1);
+        assert_eq!(slow.closes.load(Ordering::Acquire), 1);
+        assert_eq!(fast.closes.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_saved_error_is_delivered_to_the_promoting_driver_then_stops_its_sibling() {
+        let queues = attempt_queues();
+        let provider = PreparationProbeProvider::new(PreparationMode::FailOn(2));
+        let source = stream_source_with(
+            provider.clone(),
+            queues.clone(),
+            request(StopSource::new().view()),
+        )
+        .with_scan_group(2, TaskScanCapacity::new(2));
+        let op = bind(&source);
+        queues
+            .queue(NODE)
+            .unwrap()
+            .offer_splits(NODE, (1..=3).map(scheduled_split).collect(), true)
+            .unwrap();
+        let (mut host, turn) = ConnectorTurnControl::new();
+        let mut a = claim(&op, &turn);
+        let mut b = claim_driver(&op, 1, &turn, None);
+        assert_eq!(
+            chunk_values(&next_item(&mut a, &mut host).unwrap().unwrap()),
+            vec![1]
+        );
+        assert!(a.failures.runtime.error().is_none());
+        let cause = next_item(&mut b, &mut host).unwrap().expect_err("split 2");
+        assert!(cause.to_string().contains("sequence 2"));
+        // The driver must still be able to attach the operator site before
+        // aborting delivery on behalf of this failed poll.
+        assert!(b.failures.runtime.error().is_none());
+        op.terminate().unwrap();
+        assert!(next_item(&mut a, &mut host).is_none());
+        close_now(b);
+        close_now(a);
+        assert_eq!(provider.closes.load(Ordering::Acquire), 1);
+        assert!(!provider.events().iter().any(|event| event == "promote:3"));
+    }
+
+    #[test]
+    fn terminating_an_unclaimed_group_retires_every_slot_without_opening_a_reader() {
+        let task = TaskScanCapacity::new(2);
+        let queues = attempt_queues();
+        let provider = ScriptedStreamProvider::new(Vec::new());
+        let source = stream_source_with(
+            provider.clone(),
+            queues.clone(),
+            request(StopSource::new().view()),
+        )
+        .with_scan_group(2, task.clone());
+        let op = bind(&source);
+        let queue = queues.queue(NODE).unwrap();
+        let close = |slot| {
+            crate::execution_test_support::test_scan_stream_runtime()
+                .block_on(op.stream_source().close_unclaimed(slot))
+                .unwrap()
+        };
+        close(0);
+        assert!(!queue.is_closed());
+        queue
+            .offer_splits(NODE, vec![scheduled_split(1)], true)
+            .unwrap();
+        op.terminate().unwrap();
+        close(1);
+        assert!(queue.is_closed());
+        assert_eq!(queue.stats().dequeued_through, None);
+        assert_eq!(provider.opens.load(Ordering::Acquire), 0);
+        assert_eq!(task.peak(), 0);
     }
 }

@@ -39,7 +39,7 @@ VALUES ROW(2, ARRAY[2, 1], ARRAY[CAST(NULL AS INTEGER), 11]);
 
 -- query 4
 -- @skip_result_check=true
-SET SESSION novarocks_pipeline_dop = 3;
+SET SESSION task_concurrency = 4;
 
 -- query 5
 SELECT id, element_at(map_entries(MAP(entry_keys, entry_values)), 1)[1] AS first_key
@@ -94,7 +94,7 @@ FROM ${case_db}.b7a_map_grouping;
 
 -- query 12
 -- @skip_result_check=true
-RESET SESSION novarocks_pipeline_dop;
+RESET SESSION task_concurrency;
 
 -- query 13
 SELECT count(*) AS n FROM (VALUES (MAP(ARRAY[1,2],ARRAY[3,4])),(MAP(ARRAY[2,1],ARRAY[4,3]))) t(m) GROUP BY m;

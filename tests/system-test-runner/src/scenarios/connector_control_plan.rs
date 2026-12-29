@@ -592,10 +592,7 @@ impl Reader {
         let deadline = context.deadline();
         let mut conn = SqlSession::new(user, port, deadline)?;
         if let Some(dop) = dop {
-            conn.execute(format!(
-                "SET SESSION novarocks_pipeline_dop = {}",
-                dop.get()
-            ))?;
+            conn.execute(format!("SET SESSION task_concurrency = {}", dop.get()))?;
         }
         let pending = conn.submit(&selected.statement.sql)?;
         let id = pending.query_id.clone();
@@ -1007,7 +1004,12 @@ mod tests {
         assert_eq!(first.statement.sql, second.statement.sql);
         assert_ne!(first.statement.token, second.statement.token);
         assert!(owner.take(0).is_err());
-        assert!(owner.take(2).is_err());
+        let third = owner.take(2).unwrap();
+        assert_eq!(second.statement.sql, third.statement.sql);
+        assert_ne!(second.statement.token, third.statement.token);
+        let held = owner.take(3).unwrap();
+        assert_ne!(third.statement.sql, held.statement.sql);
+        assert!(owner.take(4).is_err());
     }
 
     #[test]

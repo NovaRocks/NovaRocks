@@ -907,12 +907,6 @@ impl FileRangeService {
         })
     }
 
-    /// How many units one source may run at once; a caller planning several
-    /// requests of one source gains nothing from submitting more at a time.
-    pub fn source_window(&self) -> usize {
-        self.source_window
-    }
-
     /// Binds one execution source to this service; see [`FileRangeBinding`].
     pub fn bind(
         self: &Arc<Self>,
@@ -1513,6 +1507,9 @@ impl FileRangeService {
 }
 
 #[cfg(test)]
+pub(crate) use tests::GateSpawner;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{FileIdentity, FileIoFuture, FileIoJob, FsAccessResolver};
@@ -1521,24 +1518,24 @@ mod tests {
     use tokio::runtime::Handle;
     use tokio::sync::{Notify, Semaphore};
 
-    struct GateSpawner {
+    pub(crate) struct GateSpawner {
         permits: Arc<Semaphore>,
         started: AtomicUsize,
         dispatched: Notify,
     }
 
     impl GateSpawner {
-        fn new() -> Arc<Self> {
+        pub(crate) fn new() -> Arc<Self> {
             Arc::new(Self {
                 permits: Arc::new(Semaphore::new(0)),
                 started: AtomicUsize::new(0),
                 dispatched: Notify::new(),
             })
         }
-        fn release(&self, count: usize) {
+        pub(crate) fn release(&self, count: usize) {
             self.permits.add_permits(count);
         }
-        fn started(&self) -> usize {
+        pub(crate) fn started(&self) -> usize {
             self.started.load(Ordering::SeqCst)
         }
     }
@@ -2501,13 +2498,21 @@ mod tests {
         };
         assert_eq!(spawner.started(), 1);
         partial.request_stop();
-        assert!(partial.result_ready().await.is_err());
-        let drain = tokio::spawn(async move { partial.drained().await });
-        tokio::task::yield_now().await;
-        assert!(!drain.is_finished());
+        assert_eq!(
+            partial.result_ready().await.unwrap_err().kind(),
+            FileErrorKind::Cancelled
+        );
+        assert!(futures::poll!(std::pin::pin!(partial.drained())).is_pending());
+        {
+            let state = service.state.lock().unwrap();
+            assert_eq!(state.active, 1);
+            assert_eq!(state.source_active[&scope(1, 1)], 1);
+            assert!(state.demand.is_empty(), "missing tail was cancelled");
+        }
         assert_eq!(spawner.started(), 1);
         spawner.release(1);
-        drain.await.expect("join drain").expect("physical exit");
+        partial.drained().await.expect("physical exit");
+        assert!(service.state.lock().unwrap().source_active.is_empty());
         service.close_admission();
         service.drain().await.expect("service drain");
     }
@@ -2609,11 +2614,13 @@ mod tests {
             b"abcd"
         );
         first.drained().await.expect("first exit");
-        for _ in 0..100 {
-            if spawner.started() >= 2 {
-                break;
-            }
-            tokio::task::yield_now().await;
+        while spawner.started() < 2 {
+            spawner.dispatched.notified().await;
+        }
+        {
+            let state = service.state.lock().unwrap();
+            assert_eq!(state.source_active[&scope(2, 1)], 1);
+            assert_eq!(state.prefetch.front(), Some(&speculative.id));
         }
         assert_eq!(spawner.started(), 2);
         spawner.release(1);
@@ -2769,18 +2776,21 @@ mod tests {
             b"abcd"
         );
         q1s1.drained().await.expect("first exit");
+        assert_eq!(service.state.lock().unwrap().source_active[&scope(2, 1)], 1);
         spawner.release(1);
         assert_eq!(
             q2s1.result_ready().await.expect("query rotation").as_ref(),
             b"mnop"
         );
         q2s1.drained().await.expect("query exit");
+        assert_eq!(service.state.lock().unwrap().source_active[&scope(1, 2)], 1);
         spawner.release(1);
         assert_eq!(
             q1s2.result_ready().await.expect("source rotation").as_ref(),
             b"ijkl"
         );
         q1s2.drained().await.expect("source exit");
+        assert_eq!(service.state.lock().unwrap().source_active[&scope(1, 1)], 1);
         spawner.release(1);
         assert_eq!(
             q1s1_next

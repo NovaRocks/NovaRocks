@@ -85,6 +85,31 @@ fn counting_observer(queue: &SplitQueue<TestSplit>) -> Arc<AtomicUsize> {
     counter
 }
 
+#[test]
+fn a_group_dequeue_commits_progress_before_notifying_outside_admission() {
+    let queue = queue();
+    queue
+        .offer_splits(NODE, vec![TestSplit::new(1, NODE, b"abc")], true)
+        .unwrap();
+    let lock = Arc::new(Mutex::new(()));
+    let admission = Arc::clone(&lock);
+    let observed = counting_observer(&queue);
+    let _subscription = queue.observable().subscribe(Arc::new(move || {
+        assert!(admission.try_lock().is_ok(), "dequeue re-entered admission");
+    }));
+    let guard = lock.lock().unwrap();
+    let (next, notification) = queue.poll_deferred();
+    assert!(matches!(next, SplitPoll::Ready(_)));
+    assert_eq!(queue.stats().dequeued_through, Some(1));
+    assert_eq!(queue.stats().queued_bytes, 0);
+    assert_eq!(observed.load(Ordering::Acquire), 0);
+    drop(guard);
+    drop(notification);
+    assert_eq!(observed.load(Ordering::Acquire), 1);
+    assert!(matches!(queue.poll(), SplitPoll::Exhausted));
+    assert_eq!(observed.load(Ordering::Acquire), 1);
+}
+
 #[cfg(novarocks_dev_controls)]
 #[test]
 fn reserved_consumption_keeps_original_input_for_live_duplicate_then_wakes_once() {

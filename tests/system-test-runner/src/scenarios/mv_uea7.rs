@@ -139,7 +139,7 @@ impl ManagedMvRestFixture {
             return Ok(None);
         }
         Ok(Some(Self {
-            rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline)?)),
+            rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline, true)?)),
             view_storage: true,
             recording: None,
         }))
@@ -183,7 +183,7 @@ impl ManagedMvRestFixture {
         catalog: &str,
         deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let fixture = Self::start_unbound(scenario_root, deadline)?;
+        let fixture = Self::start_with_selected_storage(scenario_root, deadline)?;
         let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
         Ok((fixture, launch))
     }
@@ -193,7 +193,19 @@ impl ManagedMvRestFixture {
         catalog: &str,
         deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let fixture = Self::start_stock_unbound(scenario_root, deadline)?;
+        let fixture = if OssConfig::selected()? {
+            Self {
+                rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(
+                    scenario_root,
+                    deadline,
+                    false,
+                )?)),
+                view_storage: false,
+                recording: None,
+            }
+        } else {
+            Self::start_stock_unbound(scenario_root, deadline)?
+        };
         let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
         Ok((fixture, launch))
     }
@@ -314,6 +326,7 @@ impl ManagedMvRestFixture {
                     rest_uri,
                     object_store_override,
                     properties,
+                    self.view_storage,
                 );
             }
         };
@@ -405,6 +418,20 @@ impl ManagedMvRestFixture {
         }
     }
 
+    pub(super) fn oss_warehouse(&self) -> Option<&OssWarehouse> {
+        match &self.rest {
+            ManagedStorage::Compose(_) => None,
+            ManagedStorage::Oss(storage) => Some(&storage.0),
+        }
+    }
+
+    pub(super) fn mv_warehouse(&self) -> &str {
+        match &self.rest {
+            ManagedStorage::Compose(rest) => &rest.endpoints().rest_mv_warehouse,
+            ManagedStorage::Oss(storage) => &storage.0.warehouse,
+        }
+    }
+
     pub(super) fn rest_uri(&self) -> &str {
         let endpoints = match &self.rest {
             ManagedStorage::Compose(rest) => rest.endpoints(),
@@ -433,14 +460,15 @@ impl ManagedMvRestFixture {
     }
 }
 
-fn oss_launch(
+pub(super) fn oss_catalog(
     storage: &OssWarehouse,
-    root: &Path,
     catalog: &str,
     rest_uri: &str,
     proxy: Option<&str>,
     mut properties: BTreeMap<String, String>,
-) -> Result<ScenarioLaunchConfig> {
+    view_storage: bool,
+    scopes: &mut BTreeMap<String, Vec<String>>,
+) -> RoleCatalogFixture {
     let region = &storage.config.region;
     // Only the local observation proxy needs to see the signed HTTP request.
     let scheme = if proxy.is_some() { "http" } else { "https" };
@@ -460,48 +488,59 @@ fn oss_launch(
         ("s3.region".into(), region.clone()),
         ("s3.path-style-access".into(), "false".into()),
     ]);
-    let scope = "storage-scope.json";
-    let definition = RoleCatalogFixture {
+    let scope = format!("storage-scope-{}.json", scopes.len());
+    scopes.insert(scope.clone(), vec![format!("{}/", storage.warehouse)]);
+    let mut extension = BTreeMap::from([
+        ("s3.storage-protocol".into(), "oss".into()),
+        ("s3.credential-source".into(), "aliyun-ecs-ram-role".into()),
+        ("s3.role-name".into(), storage.config.role_name.clone()),
+        ("s3.metadata.scope-prefixes-file".into(), scope.clone()),
+        ("s3.data.scope-prefixes-file".into(), scope),
+    ]);
+    if view_storage {
+        extension.insert(
+            "iceberg.rest.view-storage-table.enabled".into(),
+            "true".into(),
+        );
+    }
+    RoleCatalogFixture {
         name: catalog.into(),
         properties,
         trino_compatible: true,
-        extension: Some(BTreeMap::from([
-            (
-                "iceberg.rest.view-storage-table.enabled".into(),
-                "true".into(),
-            ),
-            ("s3.storage-protocol".into(), "oss".into()),
-            ("s3.credential-source".into(), "aliyun-ecs-ram-role".into()),
-            ("s3.role-name".into(), storage.config.role_name.clone()),
-            ("s3.metadata.scope-prefixes-file".into(), scope.into()),
-            ("s3.data.scope-prefixes-file".into(), scope.into()),
-        ])),
-    };
+        extension: Some(extension),
+    }
+}
+
+fn oss_launch(
+    storage: &OssWarehouse,
+    root: &Path,
+    catalog: &str,
+    rest_uri: &str,
+    proxy: Option<&str>,
+    properties: BTreeMap<String, String>,
+    view_storage: bool,
+) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
-    let scopes = BTreeMap::from([(scope.into(), vec![format!("{}/", storage.warehouse)])]);
-    for (name, target, env) in [
-        (
-            "role-catalog-fe",
-            RoleTarget::Fe,
+    let mut scopes = BTreeMap::new();
+    let definition = oss_catalog(
+        storage,
+        catalog,
+        rest_uri,
+        proxy,
+        properties,
+        view_storage,
+        &mut scopes,
+    );
+    if let Some(proxy) = proxy {
+        for env in [
             &mut launch.child_environment.fe,
-        ),
-        (
-            "role-catalog-be",
-            RoleTarget::AllBe,
             &mut launch.child_environment.be,
-        ),
-    ] {
-        if let Some(proxy) = proxy {
+        ] {
             env.insert("HTTP_PROXY".into(), proxy.into());
             env.insert("http_proxy".into(), proxy.into());
         }
-        let directory = PreparedRoleCatalogDirectory::prepare_with_scope_files(
-            &root.join(name),
-            std::slice::from_ref(&definition),
-            &scopes,
-        )?;
-        directory.apply_to_overlay(&mut launch.config_overlay, target);
     }
+    install_scoped_catalogs(root, &mut launch, &[definition], &scopes)?;
     Ok(launch)
 }
 
@@ -539,8 +578,25 @@ pub(super) fn install_role_local_catalogs(
     launch: &mut ScenarioLaunchConfig,
     catalogs: &[RoleCatalogFixture],
 ) -> Result<()> {
-    let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), catalogs)?;
-    let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), catalogs)?;
+    install_scoped_catalogs(root, launch, catalogs, &BTreeMap::new())
+}
+
+pub(super) fn install_scoped_catalogs(
+    root: &Path,
+    launch: &mut ScenarioLaunchConfig,
+    catalogs: &[RoleCatalogFixture],
+    scopes: &BTreeMap<String, Vec<String>>,
+) -> Result<()> {
+    let fe = PreparedRoleCatalogDirectory::prepare_with_scope_files(
+        &root.join("role-catalog-fe"),
+        catalogs,
+        scopes,
+    )?;
+    let be = PreparedRoleCatalogDirectory::prepare_with_scope_files(
+        &root.join("role-catalog-be"),
+        catalogs,
+        scopes,
+    )?;
     let overlay = &mut launch.config_overlay;
     fe.apply_to_overlay(overlay, RoleTarget::Fe);
     be.apply_to_overlay(overlay, RoleTarget::AllBe);

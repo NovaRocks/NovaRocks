@@ -372,20 +372,16 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 
 [case_conditions.imv_aggregate_filter_join_logical]
 catalogs = ["ice_rest", "ice_rest_mv"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.imv_aggregate_logical_cutover]
 catalogs = ["ice_rest", "ice_rest_mv"]
-session = { pipeline_dop = 5 }
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.imv_aggregate_nested_join_logical]
 catalogs = ["ice_rest", "ice_rest_mv"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.imv_join_aggregate_logical_cutover]
 catalogs = ["ice_rest", "ice_rest_mv"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.imv_projection_filter_cutover_basic]
 catalogs = ["ice_rest"]
@@ -393,11 +389,9 @@ rest_isolation = "mv"
 
 [case_conditions.imv_projection_filter_logical_cutover]
 catalogs = ["ice_rest", "ice_rest_mv"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.incremental_refresh_plan_shape]
 catalogs = ["ice_rest", "ice_rest_mv"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.mv_external_view_definition_reset]
 catalogs = ["ice_rest"]

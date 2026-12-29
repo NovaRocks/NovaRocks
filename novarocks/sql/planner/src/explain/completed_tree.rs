@@ -52,6 +52,7 @@ pub fn render_completed_plan_tree(
 ) -> Result<Vec<String>, SqlCompileError> {
     render_completed_plan_tree_with_display(
         plan,
+        false,
         &[],
         level,
         ExplainRenderBudget::default(),
@@ -62,6 +63,7 @@ pub fn render_completed_plan_tree(
 /// Render the completed operator tree with the FE evidence from this plan.
 pub fn render_completed_plan_tree_with_display(
     plan: &PhysicalPlan,
+    explicit_concurrency: bool,
     display: &[SqlDisplayAnnotation],
     level: ExplainLevel,
     budget: ExplainRenderBudget,
@@ -87,9 +89,32 @@ pub fn render_completed_plan_tree_with_display(
                     super::completed::StagePlacementDisplay(fragment.stage_placement())
                 ))?;
                 let dop = fragment.dop_domain();
+                let class = if dop.max == 1 {
+                    "single"
+                } else if dop.min > 1 {
+                    "multiple"
+                } else {
+                    "auto"
+                };
+                let minimum = if dop.min > 1 {
+                    format!(", min={}", dop.min)
+                } else {
+                    String::new()
+                };
+                let maximum = if dop.max > 1
+                    && (explicit_concurrency || dop.max < novarocks_physical_plan::MAX_PIPELINE_DOP)
+                {
+                    format!(", max={}", dop.max)
+                } else {
+                    String::new()
+                };
+                let alignment = if dop.requires_power_of_two {
+                    ", power-of-two=true"
+                } else {
+                    ""
+                };
                 out.push(format_args!(
-                    "  DRIVER DOMAIN: min={}, max={}, power-of-two={}",
-                    dop.min, dop.max, dop.requires_power_of_two
+                    "  DRIVER DOMAIN: {class}{minimum}{maximum}{alignment}"
                 ))?;
                 let distribution = fragment
                     .nodes()
@@ -126,6 +151,7 @@ fn render_tree_with_budget(
 ) -> Result<Vec<String>, SqlCompileError> {
     render_completed_plan_tree_with_display(
         plan,
+        false,
         &[],
         level,
         budget,

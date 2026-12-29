@@ -29,6 +29,7 @@ enum Constraint {
     Any,
     NonNegative,
     Positive,
+    PowerOfTwo,
     ExplainDetail,
     JoinDistribution,
     JoinReordering,
@@ -66,6 +67,9 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
             V::Bigint(v) => *v > 0,
             _ => false,
         },
+        Constraint::PowerOfTwo => {
+            matches!(value, V::Integer(v) if super::trino_484::positive_power_of_two(*v))
+        }
         Constraint::JoinDistribution => {
             matches!(value, V::Varchar(v) if v.parse::<JoinDistributionType>().is_ok())
         }
@@ -87,6 +91,7 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
     } else {
         Err(match constraint {
             Constraint::Positive => "Value must be positive",
+            Constraint::PowerOfTwo => "Expected a positive power of two",
             Constraint::JoinDistribution => "Expected BROADCAST, PARTITIONED, or AUTOMATIC",
             Constraint::JoinReordering => "Expected NONE, ELIMINATE_CROSS_JOINS, or AUTOMATIC",
             Constraint::ReorderedJoins => "Expected an integer from 2 to 62",
@@ -194,13 +199,23 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_pipeline_dop",
+        "task_concurrency",
         Integer,
-        execution.pipeline_dop().map(V::Integer),
-        "Pipeline parallelism; non-positive values select automatic parallelism",
-        Any,
+        baseline.task_concurrency.map(V::Integer),
+        "Requested local parallelism for computation in each task",
+        PowerOfTwo,
         |state, value| {
-            state.execution_settings.set_pipeline_dop(*value);
+            state.execution_settings.task_concurrency = Some(*value);
+        }
+    );
+    declaration!(
+        "max_drivers_per_task",
+        Integer,
+        None,
+        "Maximum active scan splits per task, subject to the worker limit",
+        Positive,
+        |state, value| {
+            state.execution_settings.max_drivers_per_task = Some(*value);
         }
     );
     declaration!(
@@ -498,6 +513,10 @@ pub(super) fn system_declarations(
     );
     for property in &mut values {
         match property.name.as_str() {
+            "task_concurrency" => {
+                property.default_visibility = baseline.task_concurrency_visibility;
+                property.default_source = Source::Deployment("task.concurrency");
+            }
             "required_workers_count" => {
                 property.default_visibility = baseline.required_workers_visibility;
                 property.default_source = Source::Deployment("query-manager.required-workers");

@@ -38,7 +38,7 @@ CROSS JOIN (VALUES
     (CAST(NULL AS BIGINT), false)
 ) AS seed(x, in_subset);
 
-SET SESSION novarocks_pipeline_dop = 4;
+SET SESSION task_concurrency = 4;
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast

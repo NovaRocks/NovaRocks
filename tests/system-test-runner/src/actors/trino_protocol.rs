@@ -996,7 +996,7 @@ mod tests {
         .with_session(&[
             (
                 "x-trino-session",
-                "novarocks_pipeline_dop=2,query_max_run_time=90s",
+                "task_concurrency=2,query_max_run_time=90s",
             ),
             ("x-trino-catalog", "old"),
             ("x-trino-schema", "old"),
@@ -1004,7 +1004,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append(
             "x-trino-set-session",
-            HeaderValue::from_static("novarocks_pipeline_dop=4"),
+            HeaderValue::from_static("task_concurrency=4"),
         );
         headers.append(
             "x-trino-set-session",
@@ -1028,7 +1028,7 @@ mod tests {
             vec![
                 (
                     "x-trino-session".into(),
-                    "novarocks_pipeline_dop=4,novarocks_sql_mode=A%2CB".into()
+                    "novarocks_sql_mode=A%2CB,task_concurrency=4".into()
                 ),
                 ("x-trino-catalog".into(), "new".into()),
                 ("x-trino-schema".into(), "ns".into())

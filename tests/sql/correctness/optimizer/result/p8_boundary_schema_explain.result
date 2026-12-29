@@ -4,7 +4,7 @@ Explain String
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
 0:PROJECT [k, sum(v)]
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
@@ -16,7 +16,7 @@ PLAN FRAGMENT 0
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 2

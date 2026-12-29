@@ -87,9 +87,7 @@ fn compile(
             compile_rpc_package_with_metadata_hosts_for_test(
                 &interpreter(),
                 &bytes,
-                CompiledTaskOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                },
+                CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                 &Control,
                 &mut type_host,
                 &mut project_host,
@@ -399,9 +397,7 @@ fn compile_window(
             compile_rpc_package_with_metadata_hosts_for_test(
                 &window_interpreter(),
                 &window_producer(),
-                CompiledTaskOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                },
+                CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                 &Control,
                 &mut type_host,
                 &mut project_host,

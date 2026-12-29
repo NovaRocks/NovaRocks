@@ -35,7 +35,7 @@
 // Design: ADR-0158 (docs/adr/ADR-0158-task-creation-is-frozen-once-and-replayed-by-identity.md)
 
 use std::collections::{BTreeMap, HashMap};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::graph::FrozenFragment;
@@ -409,7 +409,7 @@ pub struct TaskCreationSeed {
     fragment: Arc<dyn FrozenFragment>,
     identity: TaskIdentity,
     node_execution: NodeExecutionRef,
-    pipeline_dop: NonZeroUsize,
+    width: novarocks_execution_types::descriptor::TaskWidth,
     split_plan_nodes: Vec<PlanNodeId>,
 }
 
@@ -429,7 +429,7 @@ impl std::fmt::Debug for TaskCreationSeed {
 pub struct TaskCreationFacts {
     pub identity: TaskIdentity,
     pub node_execution: NodeExecutionRef,
-    pub pipeline_dop: NonZeroUsize,
+    pub width: novarocks_execution_types::descriptor::TaskWidth,
     pub split_plan_nodes: Vec<PlanNodeId>,
 }
 
@@ -448,7 +448,7 @@ impl TaskCreationSeed {
             services,
             identity: facts.identity,
             node_execution: facts.node_execution,
-            pipeline_dop: facts.pipeline_dop,
+            width: facts.width,
             split_plan_nodes: facts.split_plan_nodes,
         }
     }
@@ -488,7 +488,7 @@ impl TaskCreationSeed {
         Ok(TaskDescriptor::new(
             self.identity,
             self.node_execution.coordinator_process_id(),
-            self.pipeline_dop,
+            self.width,
             ExchangeTopology::try_new(outbound, inbound)?,
         ))
     }
@@ -502,8 +502,8 @@ impl TaskCreationSeed {
     pub fn edge(&self, id: ExchangeEdgeId) -> Result<&SharedEdge, GraphError> {
         self.topology.edge(id)
     }
-    pub fn pipeline_dop(&self) -> NonZeroUsize {
-        self.pipeline_dop
+    pub fn width(&self) -> novarocks_execution_types::descriptor::TaskWidth {
+        self.width
     }
 
     pub fn size_without_projection(&self) -> Result<usize, GraphError> {

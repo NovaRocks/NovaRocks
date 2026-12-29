@@ -105,8 +105,7 @@ const MUTATION_FAMILY: &str = "data_mutation";
 /// it leaves behind well below what the measured write will reach. The
 /// scenarios still derive that ceiling from the metrics rather than assume it.
 const SEED_ROWS_PER_FILE: i64 = 2_000;
-/// Two seeded files per backend, so the scan fragment reaches every backend
-/// and every driver of every instance has its own split to write from.
+/// Supply enough independent work to distribute the scan across workers.
 const SEED_FILES: i64 = 6;
 const SEED_ROWS: i64 = SEED_ROWS_PER_FILE * SEED_FILES;
 /// `SEED_ROWS * (SEED_ROWS + 1) / 2`, the sum of `1..=SEED_ROWS`.
@@ -534,29 +533,10 @@ pub(super) fn assert_initial_uncommitted(
     Ok(())
 }
 
-/// The degree of parallelism a write fragment runs at on this host.
-///
-/// `SET pipeline_dop` is accepted by the session but does not reach a write
-/// fragment's pipeline, so the degree is the backend's automatic one:
-/// `available_parallelism() / 2`, floored at one. The system harness runs the
-/// backends on this same host, so the runner can derive the exact expected
-/// value rather than guess at it -- and can say plainly when the host is too
-/// small for the claim under test instead of failing an assertion that reads
-/// like a product bug.
-fn require_multi_driver_host() -> Result<f64> {
-    let cores = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1);
-    let dop = (cores / 2).max(1);
-    if dop < 2 {
-        bail!(
-            "proving that degree of parallelism opens independent writers needs a host whose \
-             automatic write DOP is above one, but available_parallelism()={cores} resolves it to \
-             {dop}"
-        );
-    }
-    Ok(dop as f64)
-}
+// This unpartitioned INSERT reads a distributed table. Its writer fragment
+// admits multiple drivers. Pin the workers independently of the scan pool
+// and compare opens against that request, even on single-CPU hosts.
+const DATAFLOW_WRITERS: u32 = 2;
 
 // These decoders belong only to the writer fixture's declared SQL shapes.
 // They never infer a transport, stringify values or convert an unknown type.
@@ -1242,10 +1222,6 @@ impl Scenario for DistributedWriterDataflow {
         "connector/distributed-writer-dataflow"
     }
 
-    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
-        require_multi_driver_host().map(drop)
-    }
-
     fn launch_config_until(
         &self,
         scenario_root: &Path,
@@ -1270,6 +1246,12 @@ impl Scenario for DistributedWriterDataflow {
         )?;
         let mut launch = connector_launch_config();
         coordinator.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            "task.concurrency",
+            DATAFLOW_WRITERS.to_string(),
+        );
         for (index, catalog) in warmup.into_iter().enumerate() {
             let backend = PreparedRoleCatalogDirectory::prepare(
                 &scenario_root.join(format!("writer-catalogs-be-{index}")),
@@ -1286,7 +1268,7 @@ impl Scenario for DistributedWriterDataflow {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let expected_dop = require_multi_driver_host()?;
+        let expected_dop = f64::from(DATAFLOW_WRITERS);
         let baseline = resource_baseline(context)?;
         let user = context.sql_user().to_owned();
         let port = context.trino_port();
@@ -2864,7 +2846,7 @@ impl Scenario for DistributedWriterRowLevel {
 
         context.action("observe distributed position aggregation and the singleton materializer");
         control.execute(format!(
-            "SET SESSION novarocks_pipeline_dop={}",
+            "SET SESSION task_concurrency={}",
             row_level_contract::INITIAL_DELETE_DOP
         ))?;
         let before = all_write_counters(context)?;

@@ -37,7 +37,7 @@ CROSS JOIN (VALUES
     ('b', BIGINT '3', 'g')
 ) AS seed(side, k, label);
 
-SET SESSION novarocks_pipeline_dop = 4;
+SET SESSION task_concurrency = 4;
 SET SESSION join_distribution_type = 'PARTITIONED';
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 

@@ -697,13 +697,10 @@ impl TaskManifestBinding {
                 .map(|s| (s.task_key(), s.fragment_id(), s)),
             |submission| {
                 let execution = submission.execution_id();
-                let (fragment, pipeline_dop) = submission.into_creation_parts();
+                let (fragment, width) = submission.into_creation_parts();
                 self.validate_submission_fragment(execution, &fragment)
                     .map_err(|error| TaskExecutionError::Schedule(error.to_string()))?;
-                Ok(TaskPlanFacts {
-                    fragment,
-                    pipeline_dop,
-                })
+                Ok(TaskPlanFacts { fragment, width })
             },
         )
     }

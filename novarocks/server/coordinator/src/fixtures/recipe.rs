@@ -782,7 +782,7 @@ impl DormantAttemptOwner for RecipeDormant {
                             .task_key(),
                         actual.execution(),
                         fragment,
-                        NonZeroUsize::MIN,
+                        NonZeroUsize::MIN.into(),
                     )
                 })
                 .collect();

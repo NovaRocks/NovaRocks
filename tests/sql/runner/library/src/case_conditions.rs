@@ -19,7 +19,7 @@ use crate::execution_plan::Engine;
 use crate::parser::CaseSourceDefinition;
 use crate::preconfigured_catalogs::CatalogPurpose;
 use crate::suite_manifest::{
-    CaseInputRecipe, EnvInput, HeavyDeclaration, PreparedDatasetRequirement, SuiteSessionDefaults,
+    CaseInputRecipe, EnvInput, HeavyDeclaration, PreparedDatasetRequirement,
 };
 use anyhow::{Result, ensure};
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
@@ -112,8 +112,6 @@ pub struct CaseConditions {
     pub default_db: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_case_db: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<SuiteSessionDefaults>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -163,7 +161,7 @@ pub(crate) struct CaseRequirements {
     pub fault_profile: bool,
     pub publication_proxy: bool,
     pub mv_hook: bool,
-    pub requires_minio_static_credentials: bool,
+    pub orphan_fixture: bool,
     pub sources: BTreeMap<&'static str, Vec<ConditionSource>>,
 }
 
@@ -218,7 +216,6 @@ impl CaseConditions {
             default_catalog,
             default_db,
             auto_case_db,
-            session,
         );
         if case.is_some_and(|case| case.explicit_only == Some(false) && case.heavy.is_none()) {
             resolved.conditions.heavy = None;
@@ -253,7 +250,7 @@ impl CaseRequirements {
             || c.spark == Some(true)
             || self.publication_proxy
             || self.mv_hook
-            || self.requires_minio_static_credentials
+            || self.orphan_fixture
     }
 
     pub(crate) fn mysql_versions(&self) -> &[u8] {
@@ -292,9 +289,6 @@ impl CaseRequirements {
         );
         if let Some(heavy) = &c.heavy {
             ensure!(!heavy.detail.trim().is_empty(), "heavy requires detail");
-        }
-        if let Some(session) = &c.session {
-            session.validate()?;
         }
         if let Some(dataset) = &c.prepared_dataset {
             ensure!(
@@ -410,7 +404,6 @@ impl CaseRequirements {
         use_default!(query_timeout_secs, DEFAULT_QUERY_TIMEOUT_SECS);
         use_default!(auto_case_db, false);
         use_default!(explicit_only, false);
-        use_default!(session, SuiteSessionDefaults::default());
     }
 
     pub(crate) fn derive_from_source(
@@ -562,18 +555,15 @@ impl CaseRequirements {
                 self.source("exclusive", &at("publication service hold slot"));
                 self.source("runner_cross_process", &at("publication service hold"));
             }
+            if meta.iceberg_orphan_fixture.is_some() {
+                self.orphan_fixture = true;
+                self.source("orphan_fixture", &at("Iceberg orphan fixture"));
+            }
             if meta.mv_rest_document_graph.is_some() {
                 self.conditions.rest_isolation = Some(RestIsolation::Mv);
                 self.source("rest_isolation", &at("MV document graph"));
                 self.publication_proxy = true;
                 self.source("publication_proxy", &at("MV REST mutation counts"));
-            }
-            if meta.iceberg_orphan_fixture.is_some() {
-                self.requires_minio_static_credentials = true;
-                self.source(
-                    "requires_minio_static_credentials",
-                    &at("Iceberg orphan fixture"),
-                );
             }
         }
         if let (Some(exact), Some(minimum)) = (self.conditions.real_backends, self.minimum_backends)
@@ -665,6 +655,18 @@ mod tests {
             .derive_from_source(Path::new("case.sql"), sql, &definition)
             .unwrap();
         result
+    }
+
+    #[test]
+    fn orphan_observation_uses_the_selected_store() {
+        let req = derive(
+            "-- query 1\n-- @iceberg_orphan_fixture=ice_rest.ns.t\n-- @iceberg_orphan_fixture_absent=true\nALTER TABLE ice_rest.ns.t EXECUTE remove_orphan_files(retention_threshold => '7d');",
+            None,
+        );
+        assert!(req.orphan_fixture);
+        let choices = crate::run_variant::fixture_by_storage(&req);
+        assert_eq!(choices["aliyun-oss"], "shared-rest");
+        assert_eq!(choices["minio"], "shared-rest");
     }
 
     #[test]
@@ -810,7 +812,6 @@ mod tests {
             auto_case_db = true
             heavy = { reason = "cost", detail = "long verification" }
             env_inputs = [{ name = "FIXTURE", kind = "value" }]
-            session = { pipeline_dop = 5 }
             "#,
         )
         .unwrap();
@@ -819,7 +820,6 @@ mod tests {
             explicit_only = false
             auto_case_db = false
             env_inputs = []
-            session = {}
             "#,
         )
         .unwrap();
@@ -829,10 +829,6 @@ mod tests {
         assert_eq!(resolved.conditions.auto_case_db, Some(false));
         assert_eq!(resolved.conditions.heavy, None);
         assert_eq!(resolved.conditions.env_inputs, Some(vec![]));
-        assert_eq!(
-            resolved.conditions.session,
-            Some(SuiteSessionDefaults::default())
-        );
         assert_eq!(
             resolved.sources["env_inputs"],
             vec![ConditionSource::Manifest {
