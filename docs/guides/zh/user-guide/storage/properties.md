@@ -68,13 +68,60 @@ s3.storage-protocol=oss
 
 <!-- doc:config catalog/*.properties -->
 
-`s3.region=${ENV:AWS_REGION}`。非空地域文本，不提供统一的角色默认值。OSS 要求显式声明。签名或地域错误时核对桶、端点和区域三者。
+`s3.region=${ENV:AWS_REGION}`。非空地域文本。S3 缺省时按顺序查询本进程的 `AWS_REGION`、当前 AWS Profile 和 EC2 实例元数据。Profile 由 `AWS_PROFILE` 选择，默认 `default`。两份共享文件都设置区域时，凭据文件优先。自定义端点、匿名访问和 REST 下发凭据也需要区域。启动时无法解析区域会报错。OSS 要求显式声明。签名或地域错误时核对桶、端点和区域三者。
 
 ### `s3.path-style-access`
 
 <!-- doc:config catalog/*.properties -->
 
 `s3.path-style-access=true`。布尔，默认 false。true 将桶放入 URL 路径，false 使用虚拟主机式寻址。桶名解析失败、证书主机名不符时查这一项与 DNS。
+
+### `s3.auth-type`
+
+<!-- doc:config catalog/*.properties -->
+
+枚举，默认 `DEFAULT`。仅配置在 Catalog 文件中。选择 `DEFAULT` 时先用显式静态密钥对，缺少其中一项会报错。两项都未配置时，各角色依次查找环境变量、Web Identity、共享 Profile、容器凭据、EC2 实例角色。首次成功后复用该来源。续期失败或服务拒绝时不会换用其他账号。
+
+`IAM_ROLE` 通过 STS 取得目标角色。`WEB_IDENTITY` 只使用本机 `AWS_WEB_IDENTITY_TOKEN_FILE` 和 `AWS_ROLE_ARN`，可选 `AWS_ROLE_SESSION_NAME`。`ANONYMOUS` 发送无签名请求，适用于公开对象。后两种模式都不能同时配置静态凭据、外部 ID 或 STS 端点和区域。
+
+以下示例让各进程通过本机基础身份取得同一跨账号角色。将账号和角色名替换为信任策略允许的值。
+
+```properties
+fs.s3.enabled=true
+s3.region=eu-west-1
+s3.auth-type=IAM_ROLE
+s3.iam-role=arn:aws:iam::123456789012:role/orders-reader
+```
+
+### `s3.iam-role`
+
+<!-- doc:config catalog/*.properties -->
+
+目标 IAM 角色 ARN，无默认值。仅 `s3.auth-type=IAM_ROLE` 时必须设置。显式静态密钥对可用于签署 AssumeRole 请求，否则使用默认凭据链。
+
+### `s3.role-session-name`
+
+<!-- doc:config catalog/*.properties -->
+
+AssumeRole 会话名，默认 `trino-filesystem`。例如 `s3.role-session-name=orders-reader`。Web Identity 使用自身的环境配置。
+
+### `s3.external-id`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的外部 ID，无默认值。按目标角色信任策略提供。DEFAULT 模式单独配置该值不会触发 AssumeRole。
+
+### `s3.sts.endpoint`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的 STS 服务地址。未设置时由 AWS SDK 选择。只影响 AssumeRole，文件请求仍发往 S3 端点。
+
+### `s3.sts.region`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的 STS 签名区域，优先于 `s3.region`。两者都未配置时使用本机解析到的区域。
 
 ### `s3.aws-access-key`
 

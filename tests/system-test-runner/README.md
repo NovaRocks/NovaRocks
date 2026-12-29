@@ -340,7 +340,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按connector/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
 
-常规 Rust 使用 workspace/tests/bins 的 dev 构建和 nextest 逐测试进程。开发 cfg 决定能力是否编入，实际授权按角色和动作分别检查。默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/zh/developer-guide/testing/test-governance.md#原生-rust-执行进程回收与原始结果)。
+常规 Rust 使用 workspace/tests/bins 的 dev 构建和 nextest 逐测试进程。开发 cfg 决定能力是否编入，实际授权按角色和动作分别检查。默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。另有显式场景 `connector/aws-hms-read`，只验证独立的环境身份。将 `NOVA_AWS_HMS_RECEIPT` 指向 `tests/sql/fixtures/iceberg-hms/fixture.py prepare` 生成的独占回执，保留同一套 HMS 和 S3 变量。场景只读，命名空间及其同名 _new 兄弟仍由原 Spark 夹具调用 cleanup 回收。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/zh/developer-guide/testing/test-governance.md#原生-rust-执行进程回收与原始结果)。
 
 ### MV 改写候选对账
 
@@ -502,3 +502,8 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 - 在 `memory-*.json` 中分别检查 `failure`、原观察与 `physical_coverage`。只有 `covered` 且执行、结果、退出和清理均成功才能计为专项通过。`not-covered` 表示联合条件未出现，空值不能证明覆盖。日常仲裁通过不能推出物理联合条件成立。
 
 设计与开销见 [ADR-0409](../../docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。
+
+### AWS 存储身份
+
+默认场景 `connector/aws-storage-identity` 使用预置的 Iceberg REST 镜像与回环 S3，核对 FE 和三台 BE 的本机授权及单台拒绝。
+提供 `NOVA_AWS_EMULATOR_RESULT` 时，场景先按[镜像回执](../../docker/fixture-inputs/README.md#aws-emulator-独立输入)启动独占模拟器，独立签名探测 STS、Glue 和 S3，保存脱敏的能力记录并回收容器。任一探测失败都会使场景失败。未提供回执的结果只覆盖回环服务。

@@ -2071,7 +2071,11 @@ fn remaining_command_timeout(cap: Duration, deadline: Option<Instant>) -> Result
     );
     Ok(timeout)
 }
-fn run_docker_until(repo_root: &Path, args: &[&str], deadline: Option<Instant>) -> Result<Output> {
+pub(crate) fn run_docker_until(
+    repo_root: &Path,
+    args: &[&str],
+    deadline: Option<Instant>,
+) -> Result<Output> {
     let mut command = controlled_command("docker");
     command.current_dir(repo_root).args(args);
     let end = Instant::now() + remaining_command_timeout(FIXTURE_DOCKER_TIMEOUT, deadline)?;
@@ -2417,7 +2421,7 @@ fn encode_object_path(path: &str) -> String {
     encoded
 }
 
-fn aws_amz_timestamp() -> Result<String> {
+pub(crate) fn aws_amz_timestamp() -> Result<String> {
     let now = OffsetDateTime::now_utc();
     Ok(format!(
         "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
@@ -2430,7 +2434,12 @@ fn aws_amz_timestamp() -> Result<String> {
     ))
 }
 
-fn aws_v4_signing_key(secret: &str, date: &str, region: &str, service: &str) -> [u8; 32] {
+pub(crate) fn aws_v4_signing_key(
+    secret: &str,
+    date: &str,
+    region: &str,
+    service: &str,
+) -> [u8; 32] {
     let mut initial = b"AWS4".to_vec();
     initial.extend_from_slice(secret.as_bytes());
     let date_key = hmac_sha256(&initial, date.as_bytes());
@@ -2439,17 +2448,17 @@ fn aws_v4_signing_key(secret: &str, date: &str, region: &str, service: &str) -> 
     hmac_sha256(&service_key, b"aws4_request")
 }
 
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts arbitrary key sizes");
     mac.update(message);
     mac.finalize().into_bytes().into()
 }
 
-fn sha256_hex(value: &[u8]) -> String {
+pub(crate) fn sha256_hex(value: &[u8]) -> String {
     hex_encode(&Sha256::digest(value))
 }
 
-fn hex_encode(value: &[u8]) -> String {
+pub(crate) fn hex_encode(value: &[u8]) -> String {
     value.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

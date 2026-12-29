@@ -29,6 +29,20 @@
       },
       "version": "9.7.4.1"
     },
+    "aws-emulator": {
+      "version": "1.0.1425",
+      "local_only": true,
+      "variants": {
+        "linux/amd64": {
+          "platform": "linux/amd64",
+          "alias": "novarocks/fixture-aws-emulator:1.0.1425"
+        },
+        "linux/arm64": {
+          "platform": "linux/arm64",
+          "alias": "novarocks/fixture-aws-emulator:1.0.1425"
+        }
+      }
+    },
     "paimon-spark-base": {
       "source": "apache/spark",
       "variants": {

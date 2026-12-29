@@ -5808,6 +5808,7 @@ fn static_credential_role_config(
                 ),
                 ("fs.s3.enabled".into(), "true".into()),
                 ("s3.endpoint".into(), endpoint.into()),
+                ("s3.region".into(), "us-east-1".into()),
                 ("s3.path-style-access".into(), "true".into()),
                 (
                     "s3.aws-access-key".into(),
@@ -5959,7 +5960,7 @@ pub(super) fn create_catalog_table_and_data(
     Ok(())
 }
 
-fn create_static_catalog_table_and_data(
+pub(super) fn create_static_catalog_table_and_data(
     control: &mut SqlSession,
     catalog: &str,
     database: &str,

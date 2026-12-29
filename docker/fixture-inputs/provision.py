@@ -18,7 +18,7 @@ from fixture_inputs import (
     fixture_store, fixture_store_lock,
     helm_configmaps, inspect_image, load_inputs, read_json, read_recommendations, resolve_inputs,
     native_platform, require_relative, run, run_owned_check, sha256_bytes, sha256_file, validate_artifact,
-    write_trino_helm_directories,
+    verify_aws_emulator, write_trino_helm_directories,
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -188,7 +188,12 @@ class InputBuilder:
         item = self.inputs[kind][name]
         alias = item["alias"]
         info = inspect_image(alias)
-        if info is None:
+        if item.get("local_only"):
+            if info is None:
+                raise FixtureInputError(f"local fixture image required: {alias} (no automatic acquisition)")
+            if name == "aws-emulator":
+                verify_aws_emulator(info, item, timeout_seconds=self.timeout, work_dir=self.store / "builds")
+        elif info is None:
             if kind == "images":
                 source = self.image_sources.get(name, item["source"])
                 reference = f"{source}@{item['digest']}" if "digest" in item else f"{source}:{item['version']}"

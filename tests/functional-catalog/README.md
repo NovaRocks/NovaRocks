@@ -761,6 +761,10 @@ Iceberg metadata and data compatibility across engines
 
 - `sql-case:trino-reference/iceberg_table_changes_window`
 
+**System primary**
+
+- `system-scenario:connector/aws-hms-read` · [definition](../system-test-runner/src/scenarios/aws_hms.rs)
+
 ### `iceberg.metadata`
 
 Iceberg metadata projections and snapshot or manifest inspection
@@ -1498,6 +1502,7 @@ Object-store access and object read, write, and delete behavior
 **System primary**
 
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
