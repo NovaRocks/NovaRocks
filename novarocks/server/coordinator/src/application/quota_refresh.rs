@@ -17,6 +17,8 @@
 
 //! One serial refresh for every root in the coordinator's admission tree.
 
+pub(crate) mod memory;
+
 use super::workload_progress::ProgressExit;
 use novarocks_query_admission::QueryAdmission;
 use novarocks_resource_api::stop::StopToken;

@@ -252,6 +252,31 @@ fn cluster_memory_failed_read_retains_only_d2_evidence_not_trigger() {
     assert!(s.view.scores(&failed).queries.is_empty());
 }
 
+/// Drive the two private watch channels independently of the sampler timer.
+#[tokio::test]
+async fn membership_takes_priority_and_publication_closure_is_visible_before_the_next_read() {
+    let (members, membership) = watch::channel(());
+    let (publish, published) = watch::channel(Arc::default());
+    let mut source = Subscription {
+        topology: Arc::new(CoordinatorNodeManager::new_transient_for_test(1)),
+        published,
+        membership,
+    };
+    assert_eq!(source.current().version, 0);
+    publish.send_modify(|view| Arc::make_mut(view).version += 1);
+    members.send_replace(());
+    assert_eq!(source.changed_kind().await.unwrap(), Change::Membership);
+    assert_eq!(source.current().version, 1);
+    assert!(source.changed_kind().now_or_never().is_none());
+
+    publish.send_modify(|view| Arc::make_mut(view).version += 1);
+    assert_eq!(source.changed_kind().await.unwrap(), Change::Publication);
+    assert!(!source.is_closed());
+    drop(publish);
+    assert!(source.is_closed());
+    assert!(source.changed_kind().await.is_err());
+}
+
 #[tokio::test]
 async fn cluster_memory_pending_shutdown_retains_the_same_join() {
     let (stop, mut closing) = watch::channel(false);
