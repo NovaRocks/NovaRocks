@@ -5723,14 +5723,19 @@ fn check_managers(context: &mut ScenarioContext, zero_ttl: bool) -> Result<()> {
     }
     let count = context.handle().be_count();
     ensure!(stores.len() == count + 1, "missing role-local cache stores");
+    // A zero TTL installs the manager but never opens its directory for fills.
+    let expected = u64::from(!zero_ttl);
     loop {
-        let mut ready = disk_stat(&coordinator_metrics(context)?, "ready")? == 1;
+        let mut ready = disk_stat(&coordinator_metrics(context)?, "ready")? == expected;
         for index in 0..count {
             let metrics = context.handle().worker_metrics_text(index)?;
-            ready &= disk_stat(&metrics, "ready")? == 1;
+            ready &= disk_stat(&metrics, "ready")? == expected;
         }
         if ready {
-            context.action(format!("{} private Alluxio managers ready", stores.len()));
+            context.action(format!(
+                "{} private Alluxio managers ready={expected}",
+                stores.len()
+            ));
             return Ok(());
         }
         thread::sleep(

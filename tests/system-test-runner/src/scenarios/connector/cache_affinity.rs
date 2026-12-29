@@ -461,10 +461,22 @@ impl Scenario for Affinity {
             );
             if self.case.zero_ttl() {
                 ensure!(source > 0 && reads.cached == 0, "zero TTL reused data");
+                for i in 0..ACCEPTANCE_WORKERS {
+                    let metrics = context.handle().worker_metrics_text(i)?;
+                    ensure!(
+                        disk_stat(&metrics, "entries")? == 0
+                            && disk_stat(&metrics, "expanding")? == 0,
+                        "zero TTL populated worker {i}"
+                    );
+                }
             } else if warm {
                 ensure!(source == 0 && reads.cached > 0, "expected a warm read");
             } else if index == 1 || catalog == PIN {
-                ensure!(reads.cached == 0 && source > 0, "expected a cold read");
+                // The first footer can populate a page that later column reads
+                // use in this very query. Prove the cold fill at the endpoint.
+                let delivered =
+                    observe_collision(context, store, offset, STATIC_BLUE_KEY_ID, &paths, true)?;
+                ensure!(source > 0 && delivered == source, "expected a cold fill");
             }
             Ok(())
         };
