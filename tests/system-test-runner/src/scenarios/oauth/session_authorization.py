@@ -53,12 +53,16 @@ def configure(directory, root):
             dict(original_user="proxy", new_user="alice", allow=True),
             dict(original_user="alice", new_user="reporter|analyst", allow=True),
         ],
+        "schemas": [dict(user="monitor", owner=True)],
         "tables": [
             dict(user="monitor", privileges=PRIVILEGES),
             dict(group="east", table="orders", privileges=["SELECT"], filter="region = 'east'"),
             dict(group="reports", table="orders", privileges=["SELECT"],
                  columns=[dict(name="amount", mask="CAST(NULL AS BIGINT)")]),
             dict(user="alice|reporter", table="inv_view|def_view", privileges=["SELECT"]),
+            dict(user="alice", table="private_notes", privileges=["SELECT"]),
+            dict(user="alice", table="note_counts", privileges=["SELECT", "UPDATE"]),
+            dict(user="reporter", table="note_counts", privileges=["SELECT"]),
             dict(catalog="system", privileges=["SELECT"]),
         ],
         "queries": [dict(user="monitor", allow=["execute", "view", "kill"]), dict(allow=["execute"])],
@@ -82,7 +86,8 @@ def changed(headers):
 
 
 def submit(probe, jwt, sql, user, capability=True):
-    headers = {"X-Trino-User": user, "X-Trino-Original-User": "alice"}
+    headers = {"X-Trino-User": user, "X-Trino-Original-User": "alice",
+               "X-Trino-Catalog": "lake", "X-Trino-Schema": "sales_nova" if probe.nova else "sales_reference"}
     if capability:
         headers["X-Trino-Client-Capabilities"] = "SESSION_AUTHORIZATION"
     if user == "reporter":
@@ -128,6 +133,39 @@ def finish(probe, jwt, response, *, failure=None, effect=None):
     return page["id"], rows, schema
 
 
+def switch_while_running(probe, jwt, statement):
+    # Force dispatch before SET. Keep the running query under the first identity.
+    sql = ("SELECT sleep(60)" if probe.nova else
+           "SELECT sum(rand()) FROM UNNEST(sequence(1,10000)) a(i) "
+           "CROSS JOIN UNNEST(sequence(1,10000)) b(j) CROSS JOIN UNNEST(sequence(1,10000)) d(k)")
+    response = submit(probe, jwt, sql, "alice")
+    page = json.loads(response[2])
+    detail = "/v1/query/" + page["id"]
+    owner = {"X-Trino-User": "alice", "X-Trino-Original-User": "alice"}
+    other = {**owner, "X-Trino-User": "reporter"}
+    try:
+        while True:
+            check(page.get("nextUri"), "query ended before SET")
+            response = probe.request("GET", path(page["nextUri"]), jwt)
+            page = json.loads(response[2])
+            check(page.get("nextUri") and not changed(response[1]), "missing active cursor")
+            code, _, info = probe.request("GET", detail, jwt, headers=owner)
+            if code == 200 and json.loads(info)["state"] == "RUNNING":
+                break
+        set_id, _, _ = statement(SWITCH, effect="reporter")
+        for method in ("GET", "DELETE"):
+            check(probe.request(method, detail, jwt, headers=other)[0] == 403,
+                  "new user can manage old query")
+        code, _, info = probe.request("GET", detail, jwt, headers=owner)
+        check(code == 200 and json.loads(info)["state"] == "RUNNING", "denied cancellation took effect")
+        check(probe.request("DELETE", detail, jwt, headers=owner)[0] == 204, "owner cancellation")
+        finish(probe, jwt, response, failure="USER_CANCELED")
+        return set_id
+    finally:
+        if page.get("nextUri"):
+            probe.request("DELETE", path(page["nextUri"]), jwt)
+
+
 def protocol(probe, jwt, table, report):
     def statement(sql, user="alice", **expected):
         return finish(probe, jwt, submit(probe, jwt, sql, user), **expected)
@@ -145,28 +183,50 @@ def protocol(probe, jwt, table, report):
     check(status == (410 if probe.nova else 200), "proxy rejection registration")
     report["proxy_rejection"] = dict(first=posted["stats"]["state"], detail=status)
 
-    # Hold the original cursor across a successful change. Every continuation
-    # still belongs to the initial submission, independent of client state.
+    schema = table.rsplit(".", 1)[0]
+
+    def listing(user):
+        names = {row[0] for row in statement("SHOW TABLES FROM " + schema, user)[1]}
+        check("orders" in names and ("private_notes" in names) == (user == "alice"), "table visibility")
+
+    listing("alice")
     sql = "SELECT order_id, amount FROM " + table + " ORDER BY order_id"
-    old = submit(probe, jwt, sql, "alice")
-    check(old[0] == 200 and json.loads(old[2]).get("nextUri"), "missing original query")
-    set_id, _, _ = statement(SWITCH, effect="reporter")
-    old_id, rows, _ = finish(probe, jwt, old)
-    check(rows == [[101, 80]], "original query changed identity")
+    large = (f"SELECT order_id, amount, sequential_number, rpad('', 65536, 'x') FROM {table} "
+             "CROSS JOIN TABLE(sequence(1, 64)) ORDER BY sequential_number")
+    old = submit(probe, jwt, large, "alice")
+    try:
+        while not json.loads(old[2]).get("data"):
+            check(old[0] == 200 and json.loads(old[2]).get("nextUri"), "missing original cursor")
+            old = probe.request("GET", path(json.loads(old[2])["nextUri"]), jwt)
+        check(json.loads(old[2]).get("nextUri"), "expected more original query results")
+        set_id = switch_while_running(probe, jwt, statement)
+        old_id, rows, _ = finish(probe, jwt, old)
+    finally:
+        cursor = json.loads(old[2]).get("nextUri")
+        if cursor:
+            probe.request("DELETE", path(cursor), jwt)
+    check([r[:3] for r in rows] == [[101, 80, n] for n in range(1, 65)], "original query changed identity")
     visible = f"SELECT query_id FROM system.runtime.queries WHERE query_id = '{old_id}'"
     check(not statement(visible, "reporter")[1], "old query visible to new user")
-    status, _, _ = probe.request("GET", "/v1/query/" + old_id, jwt, headers={
-        "X-Trino-User": "reporter", "X-Trino-Original-User": "alice"})
-    check(status == 403, "new user can manage the original query")
+    listing("reporter")
     statement(DENIED, "reporter", failure="PERMISSION_DENIED")
     check(statement(WHO, "reporter")[1] == [["reporter", "reports"]], "denial changed user")
-    schema = table.rsplit(".", 1)[0]
     for relation, expected in [("orders", [[101, None], [102, None]]),
                                ("inv_view", [[101, None], [102, None]]),
-                               ("def_view", [[101, 80], [102, 90]])]:
+                               ("def_view", [[101, 80], [102, 120]])]:
         _, rows, columns = statement(sql.replace(table, schema + "." + relation), "reporter")
         check(rows == expected and columns[1]["type"] == "bigint", "policy identity or type")
+    read_mv = f"SELECT region, n FROM {schema}.note_counts"
+    refresh = f"REFRESH MATERIALIZED VIEW {schema}.note_counts"
+    if probe.nova:
+        check(statement(read_mv, "reporter")[1] == [["east", 1]], "stored MV read")
+        statement(refresh, "reporter", failure="PERMISSION_DENIED")
     reset_id, _, _ = statement(RESET, "reporter", effect=RESET)
+    listing("alice")
+    if probe.nova:
+        statement(refresh)
+        check(statement(read_mv)[1] == [["east", 1]], "MV refresh after RESET")
+        report["nova_mv"] = dict(reporter_read=True, reporter_refresh=False, alice_refresh=True)
     check(statement(sql)[1] == [[101, 80]], "reset did not restore the original filter")
     ownership = {}
     for kind, query_id, owner, group in [("old", old_id, "alice", "east"),
@@ -182,6 +242,8 @@ def protocol(probe, jwt, table, report):
     check(status == 200 and not changed(headers), "change on unclaimed command")
     status, headers, _ = probe.request("DELETE", path(json.loads(body)["nextUri"]), jwt)
     check(status == 204 and not changed(headers), "change on cancellation")
+    if probe.nova:
+        finish(probe, jwt, probe.request("GET", path(json.loads(body)["nextUri"]), jwt), failure="USER_CANCELED")
 
 
 def driver(probe, origin, table, mode, report):
@@ -189,6 +251,7 @@ def driver(probe, origin, table, mode, report):
     proxy = cli or mode == "proxy"
     jwt = token(probe.directory, "monitor", user="proxy" if proxy else "alice")
     observed = []
+    start = len(probe.calls)
 
     def record(method, _path, headers, _body):
         if method in ("HEAD", "POST"):
@@ -240,6 +303,8 @@ def driver(probe, origin, table, mode, report):
               "CLI connection state")
     else:
         check(proc.returncode == 0 and b"JDBC_OK" in proc.stdout, "JDBC connection state")
+        heads = [item for item in probe.calls[start:] if item["method"] == "HEAD"]
+        check(len(heads) == 1 and heads[0]["status"] == 200, "missing JDBC connection validation")
     posts = [r[1:] for r in observed if r[0] == "POST"]
     check(all(not any(r[1:]) for r in observed if r[0] == "HEAD"), "HEAD supplied a statement identity")
     original = None if mode == "omitted" else "alice"
@@ -262,14 +327,22 @@ def exercise(probe, origin, report):
     table = schema + ".orders"
 
     def admin(sql):
-        return probe.pages(sql, probe.monitor)
+        fields = {"X-Trino-Catalog": "lake", "X-Trino-Schema": schema.split(".")[1]}
+        response = probe.request("POST", PATH, probe.monitor, sql, fields)
+        return finish(probe, probe.monitor, response)[1]
 
     version = docker(*probe.run_args, "--rm", "--entrypoint", "/usr/bin/trino", probe.image, "--version")
     check(b"484" in version.stdout, "CLI reference version")
     admin("CREATE SCHEMA " + schema)
     try:
         admin(f"CREATE TABLE {table} (order_id BIGINT, region VARCHAR, amount BIGINT)")
-        admin(f"INSERT INTO {table} VALUES (101, 'east', 80), (102, 'west', 90)")
+        admin(f"INSERT INTO {table} VALUES (101, 'east', 80), (102, 'west', 120)")
+        admin(f"CREATE TABLE {schema}.private_notes (region VARCHAR)")
+        admin(f"INSERT INTO {schema}.private_notes VALUES ('east')")
+        if probe.nova:
+            admin(f"CREATE MATERIALIZED VIEW {schema}.note_counts GRACE PERIOD INTERVAL '0' SECOND "
+                  f"AS SELECT region, count(*) AS n FROM {schema}.private_notes GROUP BY region")
+            admin(f"REFRESH MATERIALIZED VIEW {schema}.note_counts")
         for security in ("INVOKER", "DEFINER"):
             name = "inv_view" if security == "INVOKER" else "def_view"
             admin(f"CREATE VIEW {schema}.{name} SECURITY {security} AS SELECT order_id, amount FROM {table}")
@@ -280,5 +353,8 @@ def exercise(probe, origin, report):
     finally:
         for view in ("inv_view", "def_view"):
             admin(f"DROP VIEW IF EXISTS {schema}.{view}")
+        if probe.nova:
+            admin(f"DROP MATERIALIZED VIEW IF EXISTS {schema}.note_counts")
+        admin(f"DROP TABLE IF EXISTS {schema}.private_notes")
         admin("DROP TABLE IF EXISTS " + table)
         admin("DROP SCHEMA " + schema)
