@@ -66,7 +66,7 @@ impl WriteStatementFamily for InsertFamily {
             resolved,
             Arc::clone(&input.command),
             &input.reference,
-            input.execution.clone(),
+            input.request.clone(),
             &context,
             crate::write_target::ConnectorWriteTargetBinding::new(
                 table,
@@ -314,7 +314,7 @@ struct PreparationInput {
     target: novarocks_catalog::resolver::ResolvedTableTarget,
     reference: String,
     context: ConnectorRequestContext,
-    execution: novarocks_query::admitted_query_context::QueryExecutionContext,
+    request: novarocks_query::admitted_query_context::RequestContext,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     begin_receiving: Arc<WriteBeginReceiving>,
 }
@@ -409,7 +409,7 @@ pub fn prepare(
         target,
         reference,
         context: context.clone(),
-        execution: input.context.execution().clone(),
+        request: input.context.clone(),
         planning_pin,
         bindings,
         begin_receiving: Arc::clone(&begin_receiving),

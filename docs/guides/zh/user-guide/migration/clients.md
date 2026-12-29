@@ -54,6 +54,10 @@ EXECUTE IMMEDIATE 'SELECT CAST(? AS INTEGER) + 1' USING 41;
 | [system.runtime.tasks](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/system.md#runtimetasks) | 目标没有可查询的同名任务表。按 [runtime.nodes、runtime.queries](../sql-statements/system-tables.md#运行和元数据)核对节点与语句，再按原 ID 查[查询详情](../administration/queries.md#查询详情与历史)。历史可能清退，任务明细可能裁剪。需要跨查询扫描完整任务明细的告警不能原样迁移 |
 | 目录枚举、列探测 | 从[系统表](../sql-statements/system-tables.md)查 `system.jdbc.tables`、`system.jdbc.columns` 和各 Catalog 的 `information_schema.columns`。以实际用户按 Schema 和表名缩小范围，抽查通配符、列序、显示类型和可见性。空结果还要排除权限和元数据加载失败 |
 
+### 核对跨 schema 的 INSERT
+
+`INSERT INTO dst.report SELECT id FROM orders` 用当前会话的 catalog 和 schema 查找 `orders`。此前跨 schema 写入可能读取目标 schema 下的同名表。若两张表都存在且列类型兼容，请核对历史写入的主键与来源。修复只影响之后的语句，不会重写历史数据。可以显式限定源表来指定数据来源。
+
 ## 取消与断线
 
 用只读查询各演练一次[运行中取消和完成后取消](../clients/http.md#同一个-204-两种终态)。前者应看到原查询的 USER_CANCELED 和工作退出。若完成在先，后到的 DELETE 即使返回 204 也可保留 FINISHED。还需检查工具究竟发送了取消请求、仅停止取数，还是在断线后自动重提。

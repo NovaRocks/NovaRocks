@@ -137,6 +137,14 @@ INSERT INTO ice_rest.dst_${uuid0}.report ("bad-name") VALUES 42;
 
 -- query 28
 -- @skip_result_check=true
+-- @db=ice_rest.${case_db}
+EXECUTE IMMEDIATE 'INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM orders OFFSET ? ROWS FETCH FIRST ? ROWS ONLY' USING 0, 1;
+
+-- query 29
+SELECT id FROM ice_rest.dst_${uuid0}.report ORDER BY id;
+
+-- query 30
+-- @skip_result_check=true
 DROP TABLE ice_rest.dst_${uuid0}.report;
 DROP TABLE ice_rest.dst_${uuid0}.orders;
 DROP TABLE ice_rest.${case_db}.orders;

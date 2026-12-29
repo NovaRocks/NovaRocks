@@ -32,7 +32,7 @@ use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault};
 use novarocks_connector_api::connector::{
     ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent,
 };
-use novarocks_query::admitted_query_context::QueryExecutionContext;
+use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
 use novarocks_query::preparation::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
@@ -119,19 +119,20 @@ pub async fn prepare_iceberg_write_async(
     resolved: ResolvedTable,
     command: Arc<crate::dml::insert::command::InsertCommand>,
     target_ref: &str,
-    execution: QueryExecutionContext,
+    request: RequestContext,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     write_target: crate::write_target::ConnectorWriteTargetBinding,
     table_bindings: Arc<crate::planning::WriteBindings>,
     begin_receiving: Arc<crate::write_session::WriteBeginReceiving>,
 ) -> Result<PreparedIcebergWrite, crate::dml::error::DmlExecutionError> {
+    let execution = request.execution();
     debug_assert_eq!(target.connector_name.as_str(), "iceberg");
     use super::target_policy::{self, Operation};
     let policies = target_policy::select(
         state,
         target,
         &write_target,
-        &execution,
+        execution,
         connector_context,
         Operation::Insert,
     )
@@ -149,7 +150,7 @@ pub async fn prepare_iceberg_write_async(
         write_target.metadata(),
         command.target_span,
     )?;
-    let cpu = super::planning_cpu::WritePlanningCpu::new(state, &execution)?;
+    let cpu = super::planning_cpu::WritePlanningCpu::new(state, execution)?;
     let query = cpu
         .run("insert_source", move |_| {
             let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
@@ -189,7 +190,7 @@ pub async fn prepare_iceberg_write_async(
         state,
         target,
         &write_target,
-        &execution,
+        execution,
         connector_context,
         target_ref,
         policies,
@@ -201,12 +202,11 @@ pub async fn prepare_iceberg_write_async(
     )?;
     Ok(finish_iceberg_prepared_write(
         state,
-        target,
         query,
         sql_write_input,
         insert_policy,
         table_bindings,
-        Some(execution),
+        request,
         connector_context,
         write_session,
     ))
@@ -242,23 +242,21 @@ fn bind_iceberg_session_write_input(
 
 fn finish_iceberg_prepared_write(
     state: &DmlExecutionKernel,
-    target: &ResolvedTableTarget,
     query: Query,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
     insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     table_bindings: Arc<crate::planning::WriteBindings>,
-    execution: Option<QueryExecutionContext>,
+    request: RequestContext,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     write_session: Arc<crate::write_session::ConnectorWriteSession>,
 ) -> PreparedIcebergWrite {
     let semantic_binding = FrozenIcebergWriteSemanticBinding {
         state: state.clone(),
-        target: target.clone(),
         query: Arc::new(query),
         insert_policy,
         sql_write_input,
         table_bindings,
-        execution,
+        request,
         connector_context: connector_context.clone(),
         write_session,
     };
@@ -343,13 +341,14 @@ impl PreparedIcebergWrite {
         query_options: Option<novarocks_execution_types::query_options::QueryOptions>,
     ) -> Result<crate::compiler::PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError>
     {
-        let execution = self.semantic_binding.execution.as_ref().ok_or_else(|| {
-            "async Iceberg write compilation requires the original admitted execution".to_string()
-        })?;
+        // Source names are resolved in the original session. The signed sink
+        // already identifies the target, including an explicitly named schema.
+        let request = &self.semantic_binding.request;
+        let execution = request.execution();
         crate::compiler::prepare_query_as_iceberg_write_with_write_session_async(
             &self.semantic_binding.state,
-            Some(&self.semantic_binding.target.catalog),
-            &self.semantic_binding.target.namespace,
+            request.session().current_catalog(),
+            request.session().current_database(),
             Arc::clone(&self.semantic_binding.query),
             self.semantic_binding.sql_write_input.clone(),
             true,
@@ -374,15 +373,14 @@ impl PreparedIcebergWrite {
 /// coordinator DML services drive production statement lifecycles.
 /// First-admission write semantics retained until its one round. It
 /// intentionally contains no fragments, splits, writer cohorts,
-/// Runtime-filter layout, schedule, bundle, or request.
+/// Runtime-filter layout, schedule, bundle, or dispatch request.
 struct FrozenIcebergWriteSemanticBinding {
     insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     state: DmlExecutionKernel,
-    target: ResolvedTableTarget,
     query: Arc<Query>,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
     table_bindings: Arc<crate::planning::WriteBindings>,
-    execution: Option<QueryExecutionContext>,
+    request: RequestContext,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     /// The one commit authority for this statement. Every round of this
     /// statement encodes the same sealed recipes from it.
