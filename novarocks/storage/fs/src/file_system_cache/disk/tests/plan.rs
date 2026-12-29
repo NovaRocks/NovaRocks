@@ -44,12 +44,21 @@ fn private_coverage_is_clipped_to_the_request() {
     assert!(holes(request.clone(), Some(2..14)).is_empty());
     assert!(holes(4..4, None).is_empty());
     for present in [None, Some(0..4), Some(8..8), Some(12..16)] {
-        assert_eq!(holes(request.clone(), present), [request.clone()]);
+        assert_eq!(
+            holes(request.clone(), present),
+            std::slice::from_ref(&request)
+        );
     }
     let left = 4..6;
     let right = 10..12;
-    assert_eq!(holes(request.clone(), Some(6..16)), [left.clone()]);
-    assert_eq!(holes(request.clone(), Some(0..10)), [right.clone()]);
+    assert_eq!(
+        holes(request.clone(), Some(6..16)),
+        std::slice::from_ref(&left)
+    );
+    assert_eq!(
+        holes(request.clone(), Some(0..10)),
+        std::slice::from_ref(&right)
+    );
     assert_eq!(holes(request, Some(6..10)), [left, right]);
 }
 
