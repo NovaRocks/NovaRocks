@@ -272,7 +272,7 @@ fn assert_rewrite_pushes_preserved_side(
         Operator::LogicalTopN(topn) => {
             assert_eq!(topn.limit, Some(10));
             assert_eq!(topn.offset, Some(0));
-            assert_eq!(topn.phase, TopNPhase::Final);
+            assert!(matches!(topn.phase, TopNPhase::Local { .. }));
             assert!(!topn.is_split);
         }
         other => panic!("expected pushed LogicalTopN, got {other:?}"),
@@ -579,7 +579,9 @@ fn stamps_props_when_reusing_existing_pushed_topn_group() {
             items: vec![item.clone()],
             limit: Some(10),
             offset: Some(0),
-            phase: TopNPhase::Final,
+            phase: TopNPhase::Local {
+                required: ColumnIdSet::single(ColumnId(1)),
+            },
             is_split: false,
         }),
         children: vec![left],
@@ -705,6 +707,7 @@ fn explore_finds_join_pushdown_after_project_pushdown() {
 #[test]
 fn project_then_join_pushdown_stays_hash_join_implementable() {
     let mut memo = Memo::new();
+    memo.topn_workers = Some(3.);
     let left = values_group(&mut memo, &[1]);
     let right = values_group(&mut memo, &[2]);
     memo.groups[left].logical_props = Some(LogicalProperties::new(
@@ -755,6 +758,34 @@ fn project_then_join_pushdown_stays_hash_join_implementable() {
     assert!(
         has_physical_hash_join_with_pushed_preserved_topn(&memo),
         "pushed join must stay hash-join implementable before post-explore stats derivation"
+    );
+    let local = memo
+        .groups
+        .iter()
+        .find(|g| {
+            g.logical_exprs.iter().any(|expr| {
+                expr.children == [left]
+                    && matches!(
+                        &expr.op,
+                        Operator::LogicalTopN(TopNOp {
+                            phase: TopNPhase::Local { .. },
+                            ..
+                        })
+                    )
+            })
+        })
+        .unwrap()
+        .logical_props
+        .as_ref()
+        .unwrap();
+    assert_eq!(local.row_count, 3.);
+    assert_eq!(
+        local.grounded_rows,
+        memo.groups[left]
+            .logical_props
+            .as_ref()
+            .unwrap()
+            .grounded_rows
     );
     crate::optimizer::stats::derive_group_statistics(
         &mut memo,
@@ -906,4 +937,154 @@ fn bound_outer_join_rule_preserves_throwing_condition_domain() {
             assert_rewrite_pushes_preserved_side(&memo, &out[0], left, right, 0);
         }
     }
+}
+
+#[test]
+fn local_topn_tracks_an_on_alias_to_a_throwing_projection() {
+    use crate::optimizer::cascades_rules::topn_compactness::PushTopNThroughProject;
+    for required_by_join in [true, false] {
+        let mut memo = Memo::new();
+        let source = values_group(&mut memo, &[1, 3]);
+        let projection =
+            project_passthrough_group(&mut memo, source, &[(1, 10, "score"), (3, 30, "division")]);
+        let numerator = sort_key(&mut memo, 1).expr;
+        let divisor = sort_key(&mut memo, 3).expr;
+        let division = memo.scalars.test_intern_operator(
+            BinOp::Div,
+            numerator,
+            divisor,
+            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        );
+        assert!(!memo.scalars.effects(division).can_share());
+        let Operator::LogicalProject(project) = &mut memo.groups[projection].logical_exprs[0].op
+        else {
+            unreachable!()
+        };
+        project.items[1].expr = division;
+        memo.groups[projection].logical_props = Some(LogicalProperties::new(
+            vec![output_column(10, "score"), output_column(30, "division")],
+            100.,
+        ));
+        let alias =
+            project_passthrough_group(&mut memo, projection, &[(10, 11, "s"), (30, 31, "j")]);
+        memo.groups[alias].logical_props = Some(LogicalProperties::new(
+            vec![output_column(11, "s"), output_column(31, "j")],
+            100.,
+        ));
+        let right = values_group(&mut memo, &[2]);
+        let condition = eq_condition(&mut memo, if required_by_join { 31 } else { 11 }, 2);
+        let join = join_group_with_condition(
+            &mut memo,
+            JoinKind::LeftOuter,
+            alias,
+            right,
+            Some(condition),
+        );
+        let key = sort_key(&mut memo, 11);
+        let request = topn_with_key(
+            &mut memo,
+            key,
+            Some(2),
+            Some(0),
+            TopNPhase::Local {
+                required: Default::default(),
+            },
+            false,
+            join,
+        );
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        let pushed = PushTopNThroughJoin
+            .apply(&request, &mut memo, &control)
+            .unwrap();
+        let joined = &memo.groups[pushed[0].children[0]].logical_exprs[0];
+        let local = memo.groups[joined.children[0]].logical_exprs[0].clone();
+        let first = PushTopNThroughProject
+            .apply(&local, &mut memo, &control)
+            .unwrap();
+        let remapped = memo.groups[first[0].children[0]].logical_exprs[0].clone();
+        let Operator::LogicalTopN(mapped) = &remapped.op else {
+            panic!("missing local reduction")
+        };
+        assert_eq!(
+            mapped.required_inputs(),
+            ColumnIdSet::single(ColumnId(if required_by_join { 30 } else { 10 }))
+        );
+        let second = PushTopNThroughProject
+            .apply(&remapped, &mut memo, &control)
+            .unwrap();
+        assert_eq!(second.is_empty(), required_by_join);
+    }
+}
+
+#[test]
+fn offset_union_candidates_can_continue_through_a_project_and_left_join() {
+    use crate::optimizer::operator::UnionOp;
+    let mut memo = Memo::new();
+    let left = values_group(&mut memo, &[1]);
+    let right = values_group(&mut memo, &[2]);
+    let condition = eq_condition(&mut memo, 1, 2);
+    let join =
+        join_group_with_condition(&mut memo, JoinKind::LeftOuter, left, right, Some(condition));
+    let project = project_passthrough_group(&mut memo, join, &[(1, 10, "score")]);
+    let other = values_group(&mut memo, &[20]);
+    let union = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalUnion(UnionOp {
+            all: true,
+            output_columns: vec![output_column(30, "score")],
+            child_output_columns: vec![
+                vec![output_column(10, "score")],
+                vec![output_column(20, "c20")],
+            ],
+        }),
+        children: vec![project, other],
+    });
+    let item = sort_key(&mut memo, 30);
+    let root = topn_group(
+        &mut memo,
+        item,
+        Some(2),
+        Some(1),
+        TopNPhase::Final,
+        false,
+        union,
+    );
+    let control = crate::optimizer::test_optimizer_control();
+    let input = OptimizerStatsInput::from_query_stats(&QueryStatsSnapshot::empty());
+    crate::optimizer::stats::derive_group_statistics(&mut memo, &input, control).unwrap();
+    let rules = crate::optimizer::cascades_rules::all_transformation_rules();
+    let options = crate::optimizer::options::OptimizerOptions::default_settings();
+    let recorder = crate::compiler::rule_statistics::RuleRecorder::default();
+    crate::optimizer::explore(&mut memo, &rules, &options, control, &recorder).unwrap();
+    let size = memo.groups.len();
+    crate::optimizer::explore(&mut memo, &rules, &options, control, &recorder).unwrap();
+    assert_eq!(memo.groups.len(), size);
+    let root_forms = &memo.groups[root].logical_exprs;
+    assert!(root_forms.iter().any(|expr| expr.children == [union]));
+    assert!(root_forms.iter().any(|expr| {
+        let Operator::LogicalTopN(op) = &expr.op else {
+            return false;
+        };
+        op.phase == TopNPhase::Final
+            && op.offset == Some(1)
+            && !op.is_split
+            && expr.children != [union]
+    }));
+    let expected = TopNPhase::Local {
+        required: ColumnIdSet::single(ColumnId(1)),
+    };
+    assert!(
+        memo.groups
+            .iter()
+            .flat_map(|group| &group.logical_exprs)
+            .any(|expr| {
+                let Operator::LogicalTopN(op) = &expr.op else {
+                    return false;
+                };
+                expr.children == [left]
+                    && op.limit == Some(3)
+                    && op.offset == Some(0)
+                    && op.phase == expected
+            })
+    );
 }

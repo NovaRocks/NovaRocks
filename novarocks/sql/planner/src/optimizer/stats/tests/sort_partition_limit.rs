@@ -122,3 +122,147 @@ fn sort_partition_limit_fallback_default_ndv_when_no_stats() {
         "expected 50.0 with default NDV, got {result}"
     );
 }
+
+#[test]
+fn window_and_local_estimates_keep_evidence_separate() {
+    use crate::optimizer::operator::{TopNOp, TopNPhase};
+    use crate::optimizer::statistics::{GroundedRows, Statistics};
+    let arena = ScalarArena::new();
+    let input = Statistics {
+        output_row_count: 100.,
+        grounded_rows: GroundedRows::known(100.),
+        ..Default::default()
+    };
+    let mut topn = TopNOp {
+        items: vec![],
+        limit: Some(7),
+        offset: Some(97),
+        phase: TopNPhase::Final,
+        is_split: false,
+    };
+    for (offset, expected) in [(97, 3.), (105, 0.), (0, 7.)] {
+        topn.offset = Some(offset);
+        let plain = super::super::window_statistics(input.clone(), topn.limit, topn.offset);
+        let final_stats = super::super::topn_statistics(&arena, input.clone(), &topn, Some(3.));
+        assert_eq!(plain.output_row_count, expected);
+        assert_eq!(final_stats.output_row_count, expected);
+    }
+    for phase in [
+        TopNPhase::Partial,
+        TopNPhase::Local {
+            required: Default::default(),
+        },
+    ] {
+        topn.phase = phase;
+        let partial = super::super::topn_statistics(&arena, input.clone(), &topn, Some(3.));
+        assert_eq!(partial.output_row_count, 21.);
+        assert_eq!(partial.grounded_rows, input.grounded_rows);
+        let unknown = super::super::topn_statistics(&arena, input.clone(), &topn, None);
+        assert_eq!(unknown.output_row_count, 100.);
+        let missing = Statistics {
+            grounded_rows: GroundedRows::MissingBase,
+            ..input.clone()
+        };
+        let fallback = super::super::topn_statistics(&arena, missing, &topn, Some(3.));
+        assert_eq!(fallback.grounded_rows, GroundedRows::MissingBase);
+        assert_eq!(fallback.output_row_count, 100.);
+    }
+}
+
+#[test]
+fn initial_limit_and_split_final_use_the_original_cardinality() {
+    use crate::optimizer::memo::LogicalProperties;
+    use crate::optimizer::operator::{LimitOp, SortOp, TopNOp, TopNPhase, ValuesOp};
+    for (rows, offset, limit, expected) in [
+        (1., 2, 2, 0.),
+        (100., 90, 20, 10.),
+        (30., 2, 2, 2.),
+        (30., 2, 0, 0.),
+    ] {
+        let mut memo = Memo::new();
+        memo.topn_workers = Some(3.);
+        let source = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalValues(ValuesOp {
+                rows: vec![],
+                columns: vec![],
+            }),
+            children: vec![],
+        });
+        memo.groups[source].logical_props = Some(LogicalProperties::new(vec![], rows));
+        let sort = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalSort(SortOp {
+                items: vec![],
+                analytic_partition_exprs: vec![],
+                partition_limit: None,
+                topn_type: None,
+            }),
+            children: vec![source],
+        });
+        let original = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalLimit(LimitOp {
+                requires_order: true,
+                limit: Some(limit),
+                offset: Some(offset),
+            }),
+            children: vec![sort],
+        });
+        let input = OptimizerStatsInput::from_query_stats(
+            &crate::optimizer::stats_input::QueryStatsSnapshot::empty(),
+        );
+        let control = crate::optimizer::test_optimizer_control();
+        derive_group_statistics(&mut memo, &input, control).unwrap();
+        assert_eq!(
+            memo.groups[original]
+                .logical_props
+                .as_ref()
+                .unwrap()
+                .row_count,
+            expected
+        );
+        if limit == 0 {
+            continue;
+        }
+        let partial = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalTopN(TopNOp {
+                items: vec![],
+                limit: Some(offset + limit),
+                offset: Some(0),
+                phase: TopNPhase::Partial,
+                is_split: false,
+            }),
+            children: vec![source],
+        });
+        let final_group = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalTopN(TopNOp {
+                items: vec![],
+                limit: Some(limit),
+                offset: Some(offset),
+                phase: TopNPhase::Final,
+                is_split: true,
+            }),
+            children: vec![partial],
+        });
+        derive_group_statistics(&mut memo, &input, control).unwrap();
+        assert_eq!(
+            memo.groups[partial]
+                .logical_props
+                .as_ref()
+                .unwrap()
+                .row_count,
+            rows.min(3. * (offset + limit) as f64)
+        );
+        assert_eq!(
+            memo.groups[final_group]
+                .logical_props
+                .as_ref()
+                .unwrap()
+                .row_count,
+            expected
+        );
+    }
+}

@@ -27,14 +27,19 @@ impl DeriveOutput for TopNOp {
     fn derive_output(
         &self,
         scalars: &ScalarArena,
-        _children: &[&PhysicalPropertySet],
+        children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
-        let distribution = match self.phase {
-            TopNPhase::Partial => DistributionSpec::Any,
-            TopNPhase::Final => DistributionSpec::Gather,
-        };
+        if !matches!(self.phase, TopNPhase::Final) {
+            // Sender-local order is not a global ordering. Reduction keeps
+            // each row on the same input partition.
+            let mut properties = PhysicalPropertySet::any();
+            if let Some(input) = children.first() {
+                properties.distribution = input.distribution.clone();
+            }
+            return properties;
+        }
         PhysicalPropertySet {
-            distribution,
+            distribution: DistributionSpec::Gather,
             ordering: ordering_from_scalar_sort_keys(scalars, &self.items),
         }
     }
@@ -47,8 +52,8 @@ impl DeriveRequired for TopNOp {
         _parent: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
-        let req = match (self.phase, self.is_split) {
-            (TopNPhase::Partial, _) => PhysicalPropertySet::any(),
+        let req = match (&self.phase, self.is_split) {
+            (TopNPhase::Partial | TopNPhase::Local { .. }, _) => PhysicalPropertySet::any(),
             (TopNPhase::Final, true) => PhysicalPropertySet::any(),
             (TopNPhase::Final, false) => PhysicalPropertySet::gather(),
         };

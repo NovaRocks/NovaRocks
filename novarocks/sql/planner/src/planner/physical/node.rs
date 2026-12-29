@@ -44,6 +44,8 @@ pub(crate) struct PhysicalTopNNode {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub phase: TopNPhase,
+    /// Allows sender-side candidates for a final request.
+    pub allow_split: bool,
     pub is_split: bool,
 }
 

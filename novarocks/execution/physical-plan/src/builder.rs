@@ -565,7 +565,6 @@ impl FragmentBuilder {
     }
 
     /// The receiving keys use imported values in the destination fragment.
-    #[allow(clippy::too_many_arguments)]
     pub fn add_exchange_source_with_ordering(
         &mut self,
         node: NodeId,

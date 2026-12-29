@@ -43,6 +43,8 @@ use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 use crate::runtime::runtime_state::RuntimeState;
 use tracing::debug;
 
+mod merge;
+
 struct ExchangeReceiverProgressState {
     receiver_observable: Option<std::sync::Weak<Observable>>,
     listeners: Vec<std::sync::Weak<Observable>>,
@@ -152,6 +154,7 @@ pub struct ExchangeOperatorFactory {
     node: ExchangeSourceIdentity,
     endpoint: Arc<ExchangeReceiveEndpoint>,
     receiver_progress: Arc<ExchangeReceiverProgress>,
+    merge: Option<Arc<merge::MergeConfig>>,
     position_shards: Option<Arc<PositionShardWriterSources>>,
     output_policy: ScanOutputPolicy,
     #[cfg(novarocks_dev_controls)]
@@ -176,6 +179,7 @@ impl ExchangeOperatorFactory {
             node: ExchangeSourceIdentity { node_id },
             endpoint,
             receiver_progress: Arc::new(ExchangeReceiverProgress::new()),
+            merge: None,
             position_shards: None,
             output_policy: ENGINE_OUTPUT_POLICY,
             #[cfg(novarocks_dev_controls)]
@@ -193,6 +197,23 @@ impl ExchangeOperatorFactory {
         self
     }
 
+    pub(crate) fn with_merge(
+        mut self,
+        node: &novarocks_local_program::ProgramNode,
+        demand: Option<(usize, usize)>,
+        prompt: bool,
+        error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
+    ) -> ExecutionResult<Self> {
+        self.merge = Some(Arc::new(merge::MergeConfig::bind(
+            node.output_layout(),
+            &node.stream().ordering,
+            demand,
+            prompt,
+            error,
+        )?));
+        Ok(self)
+    }
+
     pub(crate) fn with_position_shards(
         mut self,
         roster: Option<Arc<PositionShardWriterSources>>,
@@ -208,6 +229,10 @@ impl ExchangeOperatorFactory {
     pub(super) fn create_source(&self, driver_id: i32) -> (Box<dyn Operator>, Arc<Observable>) {
         let source_observable = Arc::new(Observable::new());
         self.receiver_progress.register(&source_observable);
+        if let Some(config) = &self.merge {
+            let source = merge::MergeSource::new(self, config.clone(), source_observable.clone());
+            return (Box::new(Source::new(source)), source_observable);
+        }
         let operator: Box<dyn Operator> = Box::new(Source::new(ExchangeOperator {
             name: self.name.clone(),
             node: self.node,

@@ -27,9 +27,25 @@ use crate::optimizer::topn_proof::TopNWindow;
 
 pub(crate) struct SplitTopN;
 
+/// A direct CTE consumer is attached to its original shared producer. It
+/// cannot acquire an exclusive ordered sender, even under a paired partial.
+pub(crate) fn direct_cte(memo: &Memo, children: &[usize]) -> bool {
+    let [input] = children else { return false };
+    let group = &memo.groups[*input];
+    group
+        .logical_exprs
+        .iter()
+        .chain(&group.physical_exprs)
+        .any(|m| {
+            matches!(
+                m.op,
+                Operator::LogicalCTEConsume(_) | Operator::PhysicalCTEConsume(_)
+            )
+        })
+}
+
 pub(crate) fn split_window(limit: Option<i64>, offset: Option<i64>) -> Option<TopNWindow> {
-    // Only UNION ALL computes a branch prefix for a non-zero offset.
-    TopNWindow::from_limit_offset(limit, offset).filter(|window| window.offset == 0)
+    TopNWindow::from_limit_offset(limit, offset)?.prefix()
 }
 
 impl Rule for SplitTopN {
@@ -54,32 +70,30 @@ impl Rule for SplitTopN {
         memo: &mut Memo,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
-        let _ = control;
-
         let Operator::LogicalTopN(src) = &expr.op else {
             return Ok(vec![]);
         };
         let Some(window) = split_window(src.limit, src.offset) else {
             return Ok(vec![]);
         };
-        if !self.matches(&expr.op) {
+        if !self.matches(&expr.op) || direct_cte(memo, &expr.children) {
             return Ok(vec![]);
         }
 
-        let partial_mexpr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalTopN(TopNOp {
+        let partial_group = super::topn_compactness::find_or_create_topn(
+            memo,
+            TopNOp {
                 items: src.items.clone(),
                 limit: Some(window.limit),
                 offset: Some(0),
                 phase: TopNPhase::Partial,
                 is_split: false,
-            }),
-            children: expr.children.clone(),
-        };
-        let partial_group = memo.new_group(partial_mexpr);
+            },
+            &expr.children,
+            control,
+        )?;
 
-        // FINAL with split flag, original limit/offset. Child = new partial group.
+        // The final retains the original window over the shared prefix group.
         let final_expr = NewExpr {
             op: Operator::LogicalTopN(TopNOp {
                 items: src.items.clone(),

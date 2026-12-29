@@ -378,7 +378,7 @@ impl TaskExecutionMeasurements {
         // six fixed64 fields with one-byte tags. No per-instance payload.
         const LANE_INPUT_BOUND: usize = 2 + 2 + 6 * 9;
         const BASE_ROW_BOUND: usize =
-            LANE_INPUT_BOUND + 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 4 * (24 + 24);
+            LANE_INPUT_BOUND + 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 6 * (24 + 24);
         let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
             .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
         let statistics = operators
@@ -413,6 +413,8 @@ pub struct OperatorMeasurement {
     reader_closes: Counter,
     published: Counter,
     received: Counter,
+    merged: Counter,
+    skipped: Counter,
     profile_alias: OnceLock<SafeDetail>,
     instances: Mutex<Option<Vec<novarocks_memory::MemoryTrackingObservation>>>,
 }
@@ -433,7 +435,12 @@ fn attach_diagnostics(
     for counter in profile.counters() {
         if matches!(
             counter.name().as_str(),
-            "readerCloses" | "readerOpens" | "receivedRows" | "rowsPublished"
+            "mergedRows"
+                | "readerCloses"
+                | "readerOpens"
+                | "receivedRows"
+                | "rowsPublished"
+                | "skippedRows"
         ) {
             continue;
         }
@@ -525,6 +532,13 @@ impl OperatorMeasurement {
         self.published.add(rows);
     }
 
+    pub(crate) fn merge_rows(&self, merged: u64, skipped: u64) {
+        self.merged.enable();
+        self.skipped.enable();
+        self.merged.add(merged);
+        self.skipped.add(skipped);
+    }
+
     pub(crate) fn received_rows(&self, rows: u64) {
         self.received.add(rows);
     }
@@ -548,10 +562,12 @@ impl OperatorMeasurement {
         let mut metrics = Vec::new();
         let mut unavailable = false;
         for (name, counter) in [
+            ("mergedRows", &self.merged),
             ("readerCloses", &self.reader_closes),
             ("readerOpens", &self.reader_opens),
             ("receivedRows", &self.received),
             ("rowsPublished", &self.published),
+            ("skippedRows", &self.skipped),
         ] {
             match counter.final_value() {
                 Ok(Some(value)) => match i64::try_from(value) {

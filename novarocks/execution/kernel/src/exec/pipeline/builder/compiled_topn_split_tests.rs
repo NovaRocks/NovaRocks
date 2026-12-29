@@ -18,7 +18,7 @@
 //! Row-count TopN and unordered LIMIT splits run end to end through compiled programs
 //! only. A Values fragment hashes its rows to two Partial TopN instances, each
 //! running two drivers; each instance keeps its own top `limit + offset` rows
-//! and a gather stream carries both prefixes to one Final TopN, which
+//! and an ordered gather (or a strict Final TopN) merges the prefixes and
 //! publishes the frozen window. The whole three-fragment plan is validated, so
 //! the two phases retain their own local windows.
 //!
@@ -273,6 +273,24 @@ fn hash(key: ValueId) -> Distribution {
     }
 }
 
+fn merge_keys(keys: &[Key], columns: [ValueId; 2]) -> Box<[novarocks_physical_plan::OrderingKey]> {
+    keys.iter()
+        .map(|key| novarocks_physical_plan::OrderingKey {
+            value: columns[key.column],
+            direction: if key.ascending {
+                SortDirection::Ascending
+            } else {
+                SortDirection::Descending
+            },
+            null_ordering: if key.nulls_first {
+                NullOrdering::First
+            } else {
+                NullOrdering::Last
+            },
+        })
+        .collect()
+}
+
 /// Imports `(a, b)` of `edge` into `builder` as an ExchangeSource at `node`.
 fn receive(
     builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
@@ -280,6 +298,7 @@ fn receive(
     edge: EdgeId,
     sources: [ValueId; 2],
     distribution: impl Fn([ValueId; 2]) -> Distribution,
+    order: &[Key],
 ) -> [ValueId; 2] {
     let imports = [0, 1].map(|column| {
         builder
@@ -293,13 +312,14 @@ fn receive(
             .unwrap()
     });
     builder
-        .add_exchange_source(
+        .add_exchange_source_with_ordering(
             node,
             edge,
             Box::from([(sources[0], imports[0]), (sources[1], imports[1])]),
             Box::from(imports),
             distribution(imports),
             RowMultiplicity::SingleCopy,
+            merge_keys(order, imports),
         )
         .unwrap();
     imports
@@ -340,7 +360,13 @@ fn edge(
 
 /// `Values(a, b) -> Stream(Hash[b])` | `ExchangeSource -> Partial ->
 /// Stream(Gather)` | `ExchangeSource -> Final -> Result`.
-fn plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> PhysicalPlan {
+fn plan(
+    keys: Option<&[Key]>,
+    limit: u64,
+    offset: u64,
+    filtered: bool,
+    strict: bool,
+) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let mut source = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
@@ -375,9 +401,14 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Physic
             &fixture_sources,
         );
     let partial_receiver = partial.reserve_node_id().unwrap();
-    let partial_columns = receive(&mut partial, partial_receiver, HASH_EDGE, columns, |c| {
-        hash(c[1])
-    });
+    let partial_columns = receive(
+        &mut partial,
+        partial_receiver,
+        HASH_EDGE,
+        columns,
+        |c| hash(c[1]),
+        &[],
+    );
     let imported = partial_columns;
     let (partial_input, partial_columns) = if filtered {
         use super::family_fixture::{boolean, constant_sources};
@@ -463,15 +494,26 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Physic
         &fixture_sources,
     );
     let final_receiver = last.reserve_node_id().unwrap();
+    let merging = keys.filter(|_| !strict);
     let final_columns = receive(
         &mut last,
         final_receiver,
         GATHER_EDGE,
         partial_columns,
         |_| Distribution::Singleton,
+        merging.unwrap_or_default(),
     );
     let final_root = last.reserve_node_id().unwrap();
     match keys {
+        Some(_) if merging.is_some() => last
+            .add_limit(
+                final_root,
+                final_receiver,
+                Some(limit),
+                offset,
+                LimitPhase::OrderedFinal,
+            )
+            .unwrap(),
         Some(keys) => {
             let order = sort_exprs(&mut last, final_root, final_columns, keys);
             last.add_top_n(
@@ -526,15 +568,21 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Physic
         hash(imported[1]),
     ))
     .unwrap();
-    // Gather: the edge carries every partial row to the one Final.
-    plan.add_edge(edge(
+    let mut gather = edge(
         GATHER_EDGE,
         (PARTIAL, partial_columns),
         (FINAL, final_receiver, final_columns),
         Distribution::Singleton,
         Distribution::Singleton,
-    ))
-    .unwrap();
+    );
+    gather.merge_keys = merging.map(|order| novarocks_physical_plan::MergeKeys {
+        source: merge_keys(order, partial_columns),
+        destination: merge_keys(order, final_columns),
+    });
+    if strict {
+        gather.delivery = novarocks_physical_plan::DeliveryRequirement::MustDrain;
+    }
+    plan.add_edge(gather).unwrap();
     plan.set_result_port(ResultPort {
         fragment: FINAL,
         output,
@@ -740,13 +788,13 @@ fn rows_of(chunk: &Chunk) -> Vec<Row> {
         .collect()
 }
 
-fn run(
+fn start(
     fixture: &Fixture,
     program: &Arc<LocalProgram>,
     sink: Box<dyn OperatorFactory>,
     bindings: ExchangeBindings,
     instance: UniqueId,
-) {
+) -> crate::exec::pipeline::executor::RunningPipelineExecution {
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     prepare_compiled_program_pipeline_execution(
         Arc::clone(program),
@@ -759,8 +807,6 @@ fn run(
     )
     .expect("compiled split fragment prepares drivers")
     .start()
-    .join()
-    .expect("compiled split fragment runs");
 }
 fn destination(
     fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
@@ -811,16 +857,22 @@ struct SplitRun {
 }
 
 fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
-    run_plan(keys, limit, offset, false)
+    run_plan(keys, limit, offset, false, false)
 }
 
 pub(super) fn filtered_limit_stages() -> ([Vec<Row>; 2], [Vec<Row>; 2], Vec<Row>) {
-    let run = run_plan(None, 2, 1, true);
+    let run = run_plan(None, 2, 1, true, false);
     (run.partial_inputs, run.partial_outputs, run.result)
 }
 
-fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> SplitRun {
-    let plan = plan(keys, limit, offset, filtered);
+fn run_plan(
+    keys: Option<&[Key]>,
+    limit: u64,
+    offset: u64,
+    filtered: bool,
+    strict: bool,
+) -> SplitRun {
+    let plan = plan(keys, limit, offset, filtered, strict);
     let mut packages = packages(&plan);
     let source = compile(packages.remove(&SOURCE).unwrap(), 1, false);
     let partial = compile(packages.remove(&PARTIAL).unwrap(), PARTIAL_DOP, false);
@@ -836,6 +888,23 @@ fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Sp
     ] {
         let graph = program.graph();
         let actual = graph.nodes()[graph.root().index()].kind();
+        if keys.is_some() && scope == LimitScope::WholeInput && !strict {
+            let ProgramNodeKind::Limit {
+                limit: Some(k),
+                offset: m,
+                scope: LimitScope::OrderedFinal,
+                input,
+            } = actual
+            else {
+                panic!("expected ordered final limit: {actual:?}")
+            };
+            assert_eq!((*k, *m), (bound, skipped));
+            assert_eq!(
+                program.exchange_inputs()[input].order,
+                novarocks_local_program::ExchangeInputOrder::MergeSorted
+            );
+            continue;
+        }
         match (keys, actual) {
             (
                 Some(_),
@@ -864,6 +933,7 @@ fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Sp
     assert_eq!(partial.graph().profile().pipeline_dop().get(), PARTIAL_DOP);
 
     let fixture = Fixture::new();
+    let measured = fixture.measured_state(FINAL_FINST);
     let transmitter = Arc::new(RecordingTransmitter {
         unit: fixture.transport.clone(),
         rows: Mutex::default(),
@@ -894,31 +964,15 @@ fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Sp
             .collect(),
         &transmitter,
     );
-    run(
+    start(
         &fixture,
         &source,
         sink,
         ExchangeBindings::default(),
         SOURCE_FINST,
-    );
-
-    for (ordinal, (instance, bindings)) in
-        PARTIAL_FINSTS.into_iter().zip(partial_bindings).enumerate()
-    {
-        let sink = stream_sink(
-            &fixture,
-            &partial,
-            instance,
-            vec![destination(
-                &fixture,
-                FINAL_FINST,
-                u32::try_from(ordinal).unwrap(),
-                u32::try_from(PARTIAL_FINSTS.len()).unwrap(),
-            )],
-            &transmitter,
-        );
-        run(&fixture, &partial, sink, bindings, instance);
-    }
+    )
+    .join()
+    .unwrap();
 
     let output = ResultSinkBuffer::new();
     let sink = materialize_compiled_sink(
@@ -932,7 +986,89 @@ fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> Sp
         crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     )
     .expect("compiled result sink");
-    run(&fixture, &last, sink, final_bindings, FINAL_FINST);
+    let receiver = final_bindings
+        .get(final_bindings.node_ids().next().unwrap())
+        .unwrap();
+    let run_partial = |ordinal: usize| {
+        let instance = PARTIAL_FINSTS[ordinal];
+        let bindings = partial_bindings[ordinal].clone();
+        let sink = stream_sink(
+            &fixture,
+            &partial,
+            instance,
+            vec![destination(
+                &fixture,
+                FINAL_FINST,
+                u32::try_from(ordinal).unwrap(),
+                u32::try_from(PARTIAL_FINSTS.len()).unwrap(),
+            )],
+            &transmitter,
+        );
+        start(&fixture, &partial, sink, bindings, instance)
+            .join()
+            .unwrap();
+    };
+    run_partial(0);
+    if !strict {
+        run_partial(1);
+    }
+    let running = start(&fixture, &last, sink, final_bindings, FINAL_FINST);
+    if strict {
+        // The second sender has delivered neither its data nor its End.
+        assert!(receiver.is_open());
+        assert!(running.conclusion().is_none());
+        run_partial(1);
+    }
+    running.join().unwrap();
+    if strict {
+        // A source records consumption. Only Task cleanup closes the
+        // retained endpoint which continues to answer retries until then.
+        assert!(receiver.unconsumed_required_stream().is_none());
+        let closes = receiver.stream_closes();
+        assert_eq!(closes.len(), 2);
+        assert!(closes.iter().all(|fact| matches!(
+            fact.disposition,
+            novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
+        )));
+        receiver.shut(crate::runtime::exchange::EndpointClose::Normal);
+        assert!(receiver.is_normally_closed());
+        assert_eq!(receiver.stream_closes(), closes);
+    }
+    if keys.is_some() && !strict {
+        let control = measured.error_state();
+        let counters = control.execution_measurements().unwrap();
+        let (operators, truncated) = counters.operator_snapshot();
+        assert!(!truncated);
+        let mut sources = operators
+            .iter()
+            .filter(|s| s.operator().as_str() == "remoteSource");
+        let source = sources
+            .next()
+            .expect("the receiver owns the fused measurement");
+        assert!(sources.next().is_none());
+        let receiver = last
+            .exchange_inputs()
+            .values()
+            .next()
+            .unwrap()
+            .receiver_node;
+        assert_eq!(source.plan_node_id(), receiver as i32);
+        let metric = |name: &str| {
+            source
+                .counters()
+                .iter()
+                .find(|c| c.name().as_str() == name)
+                .unwrap()
+                .value() as u64
+        };
+        let merged = ROWS.len().min(window);
+        let skipped = merged.min(offset);
+        assert_eq!(counters.snapshot().processed_rows, Some(merged as u64));
+        assert_eq!(metric("mergedRows"), merged as u64);
+        assert_eq!(metric("skippedRows"), skipped as u64);
+        assert_eq!(source.output_rows(), Some((merged - skipped) as u64));
+        assert!((merged as u64..=ROWS.len() as u64).contains(&metric("receivedRows")));
+    }
 
     SplitRun {
         partial_inputs: PARTIAL_FINSTS
@@ -1062,4 +1198,17 @@ fn split_topn_window_past_the_input_keeps_only_the_rows_that_exist() {
         run.partial_outputs.iter().map(Vec::len).sum::<usize>(),
         ROWS.len()
     );
+}
+
+#[test]
+fn strict_split_keeps_the_final_sort_and_reads_both_streams() {
+    let keys = [A_ASC_NULLS_LAST, B_DESC];
+    for (k, m) in [(0, 1), (1, 0), (4, 1)] {
+        let run = run_plan(Some(&keys), k, m, false, true);
+        assert_eq!(run.result, oracle(&ROWS, &keys, k as usize, m as usize));
+        for (input, output) in run.partial_inputs.iter().zip(&run.partial_outputs) {
+            assert!(!output.is_empty());
+            assert_window(output, input, &keys, (k + m) as usize, 0);
+        }
+    }
 }

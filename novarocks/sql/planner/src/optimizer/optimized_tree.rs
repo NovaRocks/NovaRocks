@@ -39,6 +39,7 @@ pub(crate) enum JoinExecutionDistribution {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlanExecutionProps {
+    pub topn_policy: super::options::TopNPolicy,
     pub output_property: PhysicalPropertySet,
     #[allow(
         dead_code,
@@ -55,6 +56,7 @@ pub(crate) struct PlanExecutionProps {
 impl Default for PlanExecutionProps {
     fn default() -> Self {
         Self {
+            topn_policy: Default::default(),
             output_property: PhysicalPropertySet::any(),
             child_output_properties: Vec::new(),
             join_distribution: None,

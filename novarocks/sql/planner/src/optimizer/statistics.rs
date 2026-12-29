@@ -399,6 +399,15 @@ impl Statistics {
         self.grounded_rows = self.grounded_rows.limited(bound);
     }
 
+    /// A planning worker count is an estimate. It never establishes a
+    /// semantic bound for broadcast admission or a missing base count.
+    pub(crate) fn estimated_candidates(&self, prefix: f64, workers: Option<f64>) -> f64 {
+        match workers {
+            Some(count) if self.rows_known() => self.output_row_count.min(prefix * count),
+            _ => self.output_row_count,
+        }
+    }
+
     /// False when the row count stands in for a base table count nobody reported.
     pub(crate) fn rows_known(&self) -> bool {
         self.grounded_rows != GroundedRows::MissingBase
@@ -407,18 +416,20 @@ impl Statistics {
     pub(crate) fn bytes_known(&self) -> bool {
         match self.grounded_rows {
             GroundedRows::MissingBase => false,
-            GroundedRows::UpperBound(_) => {
-                !self.row_layout.is_empty()
-                    && self.row_layout.iter().all(|id| {
-                        self.column_statistics.get(id).is_some_and(|column| {
-                            matches!(column.width, ColumnWidth::Fixed(_))
-                                || column.reported_width_source.is_some()
-                        })
-                    })
-            }
+            GroundedRows::UpperBound(_) => self.payload_width_known(),
             // Preserve the cost model's variable-width estimate for reported inputs.
             GroundedRows::Known(_) | GroundedRows::Unbounded => true,
         }
+    }
+
+    pub(crate) fn payload_width_known(&self) -> bool {
+        !self.row_layout.is_empty()
+            && self.row_layout.iter().all(|id| {
+                self.column_statistics.get(id).is_some_and(|column| {
+                    matches!(column.width, ColumnWidth::Fixed(_))
+                        || column.reported_width_source.is_some()
+                })
+            })
     }
 
     pub fn avg_row_size(&self) -> f64 {

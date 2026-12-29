@@ -120,3 +120,25 @@ fn top_n_non_column_sort_key_does_not_claim_ordering() {
     assert_eq!(out.ordering, OrderingSpec::Any);
     assert_eq!(out.distribution, DistributionSpec::Gather);
 }
+
+#[test]
+fn local_reduction_preserves_partitioning_without_global_order() {
+    let scalars = ScalarArena::new();
+    let op = TopNOp {
+        items: vec![],
+        limit: Some(2),
+        offset: Some(0),
+        phase: TopNPhase::Local {
+            required: Default::default(),
+        },
+        is_split: false,
+    };
+    let mut input = PhysicalPropertySet::any();
+    input.distribution =
+        DistributionSpec::shuffle_join([crate::column_id::ColumnId::new_for_test(1)]);
+    assert_eq!(op.derive_output(&scalars, &[&input]), input);
+    assert_eq!(
+        op.derive_required(&scalars, &PhysicalPropertySet::gather(), 1),
+        [PhysicalPropertySet::any()]
+    );
+}

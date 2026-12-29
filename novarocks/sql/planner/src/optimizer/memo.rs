@@ -64,6 +64,8 @@ pub(crate) struct Memo {
     /// owning deep `TypedExpr` trees.
     pub(crate) scalars: ScalarArena,
     pub(crate) hash_join_enabled: bool,
+    pub(crate) topn_policy: super::options::TopNPolicy,
+    pub(crate) topn_workers: Option<f64>,
     pub(crate) function_catalog: Option<Arc<dyn crate::compiler::SqlFunctionCatalog>>,
     /// Groups of inner joins that join reordering looked at: the written joins
     /// of every region and the subsets it enumerated.
@@ -86,6 +88,8 @@ impl Memo {
             factory: ColumnRefFactory::new(),
             scalars,
             hash_join_enabled: true,
+            topn_policy: Default::default(),
+            topn_workers: None,
             function_catalog: None,
             reordered_joins: HashSet::new(),
             next_expr_id: Cell::new(0),

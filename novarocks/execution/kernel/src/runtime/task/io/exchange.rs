@@ -177,6 +177,25 @@ pub(crate) mod test_support {
             })
         }
         pub(crate) fn state(&self, instance: UniqueId) -> Arc<RuntimeState> {
+            self.state_with(
+                instance,
+                crate::runtime::task_control::test_support::owner_for,
+            )
+        }
+
+        #[cfg(test)]
+        pub(crate) fn measured_state(&self, instance: UniqueId) -> Arc<RuntimeState> {
+            self.state_with(
+                instance,
+                crate::runtime::task_control::test_support::Owner::measured_for,
+            )
+        }
+
+        fn state_with(
+            &self,
+            instance: UniqueId,
+            owner: fn(TaskIdentity) -> Arc<crate::runtime::task_control::test_support::Owner>,
+        ) -> Arc<RuntimeState> {
             let mut states = self.states.lock().unwrap();
             if let Some(state) = states.get(&instance) {
                 return state.clone();
@@ -187,7 +206,7 @@ pub(crate) mod test_support {
                 TaskId::new(u32::try_from(states.len() + 1).unwrap()).unwrap(),
                 self.base.worker_process_id(),
             );
-            let owner = crate::runtime::task_control::test_support::owner_for(identity);
+            let owner = owner(identity);
             let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
                 owner.view(novarocks_execution_types::TaskFailurePhase::Execution),
             )));

@@ -139,7 +139,10 @@ fn place_topn_candidate(
     };
     let direct_partial = aggregate.mode == AggMode::Local
         && policy == AggregateTopNPlacementPolicy::GlobalAndDirectPartialUtf8;
+    // Grouped-state pruning has its own proof. Only the paired Rows
+    // sender can own a threshold over an already complete aggregation.
     if (aggregate.mode != AggMode::Global && !direct_partial)
+        || (!direct_partial && (topn.is_split || !topn.allow_split))
         || aggregate_node.children.len() != 1
         || aggregate.group_by.len() != 1
         || aggregate.output_layout.group_key_columns.len() != 1
@@ -490,10 +493,16 @@ mod tests {
             assert_eq!(aggregate_topn_builds(&global).len(), 1);
             assert_eq!(source_probes(&global).len(), 1);
         }
-        let mut local = eligible_direct_partial_plan(DataType::Utf8, true, true, false);
-        place_runtime_filters_for_compiled_test(&mut local, &SessionOptimizerSettings::default());
-        assert_eq!(aggregate_topn_builds(&local).len(), 1);
-        assert_eq!(source_probes(&local).len(), 1);
+        for allowed in [true, false] {
+            let mut local = eligible_direct_partial_plan(DataType::Utf8, true, true, false);
+            topn_mut(&mut local).allow_split = allowed;
+            place_runtime_filters_for_compiled_test(
+                &mut local,
+                &SessionOptimizerSettings::default(),
+            );
+            assert_eq!(aggregate_topn_builds(&local).len(), 1);
+            assert_eq!(source_probes(&local).len(), 1);
+        }
     }
 
     #[test]
@@ -980,6 +989,18 @@ mod tests {
                 }),
             ),
             (
+                "derived local prefix",
+                Box::new(|plan| topn_mut(plan).phase = TopNPhase::Local),
+            ),
+            (
+                "disabled ordinary sender",
+                Box::new(|plan| topn_mut(plan).allow_split = false),
+            ),
+            (
+                "grouped marker above a complete aggregation",
+                Box::new(|plan| topn_mut(plan).is_split = true),
+            ),
+            (
                 "final topn",
                 Box::new(|plan| topn_mut(plan).phase = TopNPhase::Final),
             ),
@@ -1232,6 +1253,7 @@ mod tests {
         };
         PhysicalPlanNode {
             kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+                allow_split: true,
                 items: vec![sort_item(
                     column(1, "key", data_type, false),
                     asc,

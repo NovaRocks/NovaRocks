@@ -367,6 +367,7 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
         ("join_distribution_type", "BROADCAST"),
         ("join_max_broadcast_table_size", "0B"),
         ("cost_estimation_worker_count", "16"),
+        ("use_partial_topn", "false"),
     ];
     for (name, value) in overrides {
         state
@@ -413,13 +414,14 @@ fn assign_through_every_entry(
 ) -> [(&'static str, Result<SessionSqlState, QueryServiceError>); 3] {
     use crate::session_effects::SessionEffects;
     use crate::sql::session::session_property_error;
-    use arrow::array::{ArrayRef, Int32Array, StringArray};
+    use arrow::array::{ArrayRef, BooleanArray, Int32Array, StringArray};
     use novarocks_scalar_types::FunctionValueType;
 
     let catalogs = NoCatalog {
         calls: AtomicUsize::new(0),
     };
     let array: ArrayRef = match value {
+        SessionPropertyValue::Boolean(value) => Arc::new(BooleanArray::from(vec![*value])),
         SessionPropertyValue::Integer(value) => Arc::new(Int32Array::from(vec![*value])),
         SessionPropertyValue::Varchar(value) => Arc::new(StringArray::from(vec![value.as_str()])),
         _ => panic!("unexpected fixture value"),
@@ -461,6 +463,63 @@ fn assign_through_every_entry(
         ("header", header),
         ("WITH SESSION", with_session),
     ]
+}
+
+#[test]
+fn partial_topn_is_hidden_applied_and_statement_local() {
+    let registry = registry();
+    let original = registry.new_session_sql_state();
+    let name = "use_partial_topn";
+    let property = registry
+        .lookup_system(name, SessionPropertyOrigin::Header)
+        .unwrap();
+    assert_eq!(property.support(), SessionPropertySupport::Applied);
+    assert!(property.hidden());
+    assert_eq!(
+        property.default_value(),
+        Some(&SessionPropertyValue::Boolean(true))
+    );
+    assert!(registry.prepare_system_header(name, "1").is_err());
+    let invalid = [
+        (name.into(), "false".into()),
+        ("cost_estimation_worker_count".into(), "0".into()),
+    ];
+    assert!(
+        registry
+            .prepare_header_inputs(
+                &invalid,
+                &NoCatalog {
+                    calls: AtomicUsize::new(0)
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(original.property_inputs().read_override(name), None);
+    for (entry, result) in assign_through_every_entry(
+        &registry,
+        &original,
+        name,
+        &SessionPropertyValue::Boolean(false),
+    ) {
+        let state = result.unwrap();
+        assert_eq!(
+            state.optimizer_settings.use_partial_topn,
+            Some(false),
+            "{entry}"
+        );
+        let [_, _, (_, override_result)] = assign_through_every_entry(
+            &registry,
+            &state,
+            name,
+            &SessionPropertyValue::Boolean(true),
+        );
+        assert_eq!(
+            override_result.unwrap().optimizer_settings.use_partial_topn,
+            Some(true)
+        );
+        assert_eq!(state.optimizer_settings.use_partial_topn, Some(false));
+    }
+    assert!(original.optimizer_settings.use_partial_topn.unwrap_or(true));
 }
 
 #[test]

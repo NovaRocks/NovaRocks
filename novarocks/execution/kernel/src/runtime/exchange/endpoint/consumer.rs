@@ -17,16 +17,19 @@
 //! The source operators' side of one receive endpoint: claim, decode, hand
 //! off and settle.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use novarocks_execution_types::exchange_stream::ExchangeUnitSequence;
 use novarocks_execution_types::failure::FailureProjection;
-use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
+use novarocks_execution_types::{
+    ExchangeDeliveryRequirement, ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity,
+    FragmentNodeId,
+};
 use tracing::debug;
 
-use super::{ExchangeReceiveEndpoint, Gate, Intake};
+use super::{DetachedInput, EndpointClose, ExchangeReceiveEndpoint, Gate, Intake, MergeHead};
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator::InputConstructionFactory;
 use crate::runtime::exchange::{
@@ -58,6 +61,7 @@ pub(crate) struct ExchangeInputHandoff {
     endpoint: Arc<ExchangeReceiveEndpoint>,
     consumer: u64,
     through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
+    final_retirement: Option<Arc<OnceLock<DetachedInput>>>,
     #[cfg(novarocks_dev_controls)]
     observe: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -66,6 +70,7 @@ impl std::fmt::Debug for ExchangeInputHandoff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExchangeInputHandoff")
             .field("through", &self.through)
+            .field("final_page", &self.final_retirement.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -78,9 +83,17 @@ impl ExchangeInputHandoff {
     }
 
     pub(crate) fn publish(self) -> crate::runtime::task::ExecutionResult<()> {
-        self.endpoint
-            .publish_handoffs(self.consumer, &self.through)
-            .map_err(ExchangeFailure::from)?;
+        if let Some(retirement) = self.final_retirement {
+            let receiver = ExchangeReceiverPin {
+                endpoint: self.endpoint,
+                consumer: self.consumer,
+                retirement: Some(retirement),
+            };
+            receiver.settle_merge(Some(&self.through))?;
+        } else {
+            self.endpoint
+                .publish_handoffs(self.consumer, &self.through)?;
+        }
         #[cfg(novarocks_dev_controls)]
         if let Some(observe) = self.observe {
             observe();
@@ -125,6 +138,9 @@ impl Drop for ActiveDecode<'_> {
 pub struct ExchangeReceiverPin {
     endpoint: Arc<ExchangeReceiveEndpoint>,
     consumer: u64,
+    // A final handoff may transfer the queue after the last source pull.
+    // Only the merging consumer and that handoff share this one-shot slot.
+    retirement: Option<Arc<OnceLock<DetachedInput>>>,
 }
 
 impl ExchangeReceiveEndpoint {
@@ -139,6 +155,7 @@ impl ExchangeReceiveEndpoint {
         Ok(ExchangeReceiverPin {
             endpoint: Arc::clone(self),
             consumer,
+            retirement: self.policy.merging().then(|| Arc::new(OnceLock::new())),
         })
     }
 
@@ -162,6 +179,12 @@ impl ExchangeReceiverPin {
         Ok(Arc::clone(
             &self.endpoint.consumer_intake()?.creation_factory,
         ))
+    }
+
+    pub(crate) fn local_schema(
+        &self,
+    ) -> Result<crate::exec::chunk::ChunkSchemaRef, ExchangeFailure> {
+        Ok(Arc::clone(&self.endpoint.consumer_intake()?.local_schema))
     }
 
     pub(crate) fn poll_unit(
@@ -201,9 +224,127 @@ impl ExchangeReceiverPin {
             endpoint: Arc::clone(&self.endpoint),
             consumer: self.consumer,
             through,
+            final_retirement: None,
             #[cfg(novarocks_dev_controls)]
             observe: None,
         }
+    }
+
+    /// Observe only the stream whose cursor is missing. Subscribe to the
+    /// endpoint observable and recheck before sleeping, as for normal intake.
+    pub(crate) fn merge_head(&self, source: ExchangeSource) -> Result<MergeHead, ExchangeFailure> {
+        let key = self.endpoint.key();
+        let stream =
+            ExchangeStreamIdentity::try_new(source, key.task, FragmentNodeId::new(key.node_id))
+                .map_err(exchange_contract)?;
+        let state = self.endpoint.state();
+        state.check_consumer()?;
+        state.window.merge_head(self.consumer, stream)
+    }
+
+    pub(crate) fn record_merge(&self, merged: u64, skipped: u64) {
+        if let Some(measurement) = &self.endpoint.measurement {
+            measurement.merge_rows(merged, skipped);
+        }
+    }
+
+    pub(crate) fn received_bytes(&self) -> u128 {
+        self.endpoint.state().stats.bytes_received
+    }
+
+    pub(crate) fn merge_refill_pending(&self) -> bool {
+        self.endpoint.state().window.refill_pending()
+    }
+
+    /// A grant continuation is runnable without claiming or decoding a Unit.
+    /// True means that the current data step must yield.
+    pub(crate) fn resume_merge_refill(&self) -> Result<bool, ExchangeFailure> {
+        self.endpoint.resume_merge_refill()
+    }
+
+    /// Even an empty list carries the final action when the last requested
+    /// row is in the middle of a Unit.
+    pub(crate) fn final_handoff(
+        &self,
+        through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
+    ) -> ExchangeInputHandoff {
+        let mut handoff = self.handoff(through);
+        handoff.final_retirement = Some(Arc::clone(
+            self.retirement
+                .as_ref()
+                .expect("final handoff requires a merge consumer"),
+        ));
+        handoff
+    }
+
+    /// A parent ended its demand for this exclusive merge input. Its
+    /// unaccepted page supplies no new handoff evidence.
+    pub fn end_merge_demand(&self) -> Result<(), ExchangeFailure> {
+        self.settle_merge(None)
+    }
+
+    fn settle_merge(
+        &self,
+        through: Option<&[(ExchangeStreamIdentity, ExchangeUnitSequence)]>,
+    ) -> Result<(), ExchangeFailure> {
+        let mut state = self.endpoint.state();
+        if state.gate == Gate::Closed {
+            return Ok(());
+        }
+        state.check_consumer()?;
+        let retirement = self
+            .retirement
+            .as_ref()
+            .ok_or_else(|| exchange_contract("only a merge input can end local merge demand"))?;
+        if self.endpoint.delivery() != ExchangeDeliveryRequirement::DemandDriven {
+            return Err(exchange_contract(
+                "a strict exchange input must drain to End",
+            ));
+        }
+        if let Some(through) = through {
+            state.window.retire_handoffs(
+                self.consumer,
+                ExchangeInputOrder::MergeSorted,
+                through,
+            )?;
+            if state.window.drained_streams() == self.endpoint.expected_senders() {
+                let intake = state.open_intake().expect("an open endpoint has intake");
+                drop(state);
+                self.endpoint.observable.defer_notify().arm();
+                // EOF includes the real Task memory check. A failure here
+                // must not be turned into a successful local withdrawal.
+                self.poll_drained_unit_eof(&ReceiverControl(&intake.control))?
+                    .ok_or_else(|| exchange_contract("final exchange handoff lost its End"))?;
+                return self.complete_input_consumption();
+            }
+        }
+        let closed = self
+            .endpoint
+            .detach(&mut state, EndpointClose::Normal)
+            .expect("an open endpoint owns its queue");
+        drop(state);
+        let retired = self.endpoint.publish_close(closed);
+        retirement
+            .set(retired)
+            .map_err(|_| exchange_contract("merge input retired twice"))
+    }
+
+    /// Release at most one detached Unit per source exit step. Publication
+    /// has returned (or the rejected handoff was discarded) before this runs.
+    pub fn release_retired(&mut self) -> bool {
+        let Some(slot) = &mut self.retirement else {
+            return true;
+        };
+        let Some(slot) = Arc::get_mut(slot) else {
+            return false;
+        };
+        if let Some(retired) = slot.get_mut()
+            && !retired.queue.release_one()
+        {
+            return false;
+        }
+        self.retirement = None;
+        true
     }
 
     fn poll_with_intake(

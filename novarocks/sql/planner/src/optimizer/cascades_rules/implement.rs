@@ -869,24 +869,14 @@ impl Rule for LimitToPhysical {
         let Operator::LogicalLimit(op) = &expr.op else {
             return Ok(vec![]);
         };
-        // If the Limit has a Sort directly underneath, SortLimitToTopN has
-        // already added an equivalent LogicalTopN to this same group; defer
-        // exclusively to that path. Producing both PhysicalLimit (here) and
-        // PhysicalTopN (via TopNToPhysical) is unsafe at large cost scales:
-        // the underlying join/agg cost dominates and f64 precision collapses
-        // the difference, so the search arbitrarily picks whichever
-        // alternative was inserted first. Fragment builder also asserts that
-        // PhysicalLimit never sits directly on a SORT_NODE; this skip keeps
-        // the assertion satisfied.
-        if op.limit.is_some() && expr.children.len() == 1 {
-            let child_group = &memo.groups[expr.children[0]];
-            let child_has_sort = child_group
-                .logical_exprs
-                .iter()
-                .any(|m| matches!(m.op, Operator::LogicalSort(_)));
-            if child_has_sort {
-                return Ok(vec![]);
-            }
+        // Yield only to an implementable equivalent TopN. Diagnostic rule
+        // switches and per-partition sorts still require a real Limit.
+        if let [child] = expr.children.as_slice()
+            && memo.groups[*child].logical_exprs.iter().any(|m| {
+                matches!(&m.op, Operator::LogicalSort(sort) if memo.topn_policy.can_convert(op.limit, sort.partition_limit))
+            })
+        {
+            return Ok(vec![]);
         }
 
         Ok(vec![NewExpr {
@@ -962,13 +952,7 @@ impl Rule for TopNToPhysical {
             return Ok(vec![]);
         };
         Ok(vec![NewExpr {
-            op: Operator::PhysicalTopN(TopNOp {
-                items: op.items.clone(),
-                limit: op.limit,
-                offset: op.offset,
-                phase: op.phase,
-                is_split: op.is_split,
-            }),
+            op: Operator::PhysicalTopN(op.clone()),
             children: expr.children.clone(),
         }])
     }

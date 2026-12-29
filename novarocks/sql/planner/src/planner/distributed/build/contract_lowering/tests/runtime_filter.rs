@@ -69,76 +69,96 @@ fn singleton_right_outer_runtime_filter_finishes_on_its_first_null_safe_key() {
 
 #[test]
 fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
-    let left = column(1, "left_key", DataType::Int64, false);
-    let nested_build = column(2, "nested_build", DataType::Int64, false);
-    let outer_probe = column(3, "outer_probe", DataType::Int64, false);
-    let inner = hash_join(
-        crate::common::JoinKind::Inner,
-        PhysicalHashJoinBuildSide::Right,
-        SqlJoinDistribution::Singleton,
-        Some(JoinExecutionMode::Singleton),
-        values(vec![left.clone()], vec![vec![literal_int(1)]]),
-        values(vec![nested_build.clone()], vec![vec![literal_int(2)]]),
-        vec![left.clone(), nested_build.clone()],
-    );
-    let outer = hash_join(
-        crate::common::JoinKind::Inner,
-        PhysicalHashJoinBuildSide::Left,
-        SqlJoinDistribution::Singleton,
-        Some(JoinExecutionMode::Singleton),
-        inner,
-        values(vec![outer_probe.clone()], vec![vec![literal_int(3)]]),
-        vec![left, nested_build, outer_probe],
-    );
-    let plan = finish_for_test(&outer).expect("nested singleton joins must finish");
-    let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-    let outer_node = fragment.nodes().get(&fragment.root()).unwrap();
-    let inner_node = fragment.nodes().get(&outer_node.inputs[0]).unwrap();
-    let filter_id = RuntimeFilterId::new(44);
-    let mut filters = vec![RuntimeFilter {
-        id: filter_id,
-        domain: RuntimeFilterDomain::Membership {
-            ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
-            null_semantics: RuntimeFilterNullSemantics::NeverMatches,
-        },
-        producer: RuntimeFilterProducer {
-            endpoint: RuntimeFilterEndpoint {
-                fragment: ROOT_FRAGMENT_ID,
-                node: outer_node.id,
-                values: Box::from([inner_node.output.columns[0]]),
+    for ordered in [false, true] {
+        let left = column(1, "left_key", DataType::Int64, false);
+        let nested_build = column(2, "nested_build", DataType::Int64, false);
+        let outer_probe = column(3, "outer_probe", DataType::Int64, false);
+        let probe = values(vec![left.clone()], vec![vec![literal_int(1)]]);
+        let probe = if ordered {
+            let distributed = redistribute(
+                probe,
+                RedistributeMode::Hash {
+                    cols: vec![left.column_id],
+                    source: crate::planner::physical::HashSource::ShuffleJoin,
+                },
+            );
+            super::ordering::topn_request(distributed, 5, 1, false)
+        } else {
+            probe
+        };
+        let inner = hash_join(
+            crate::common::JoinKind::Inner,
+            PhysicalHashJoinBuildSide::Right,
+            SqlJoinDistribution::Singleton,
+            Some(JoinExecutionMode::Singleton),
+            probe,
+            values(vec![nested_build.clone()], vec![vec![literal_int(2)]]),
+            vec![left.clone(), nested_build.clone()],
+        );
+        let outer = hash_join(
+            crate::common::JoinKind::Inner,
+            PhysicalHashJoinBuildSide::Left,
+            SqlJoinDistribution::Singleton,
+            Some(JoinExecutionMode::Singleton),
+            inner,
+            values(vec![outer_probe.clone()], vec![vec![literal_int(3)]]),
+            vec![left, nested_build, outer_probe],
+        );
+        let plan = finish_for_test(&outer).expect("nested singleton joins must finish");
+        let fragment_id = plan.result_port().unwrap().fragment;
+        let fragment = plan.fragments().get(&fragment_id).unwrap();
+        assert_eq!(
+            plan.edges().values().any(|edge| edge.merge_keys.is_some()),
+            ordered
+        );
+        let outer_node = fragment.nodes().get(&fragment.root()).unwrap();
+        let inner_node = fragment.nodes().get(&outer_node.inputs[0]).unwrap();
+        let filter_id = RuntimeFilterId::new(44);
+        let mut filters = vec![RuntimeFilter {
+            id: filter_id,
+            domain: RuntimeFilterDomain::Membership {
+                ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
+                null_semantics: RuntimeFilterNullSemantics::NeverMatches,
             },
-            apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
-                input_ordinal: 0,
+            producer: RuntimeFilterProducer {
+                endpoint: RuntimeFilterEndpoint {
+                    fragment: fragment_id,
+                    node: outer_node.id,
+                    values: Box::from([inner_node.output.columns[0]]),
+                },
+                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
+                    input_ordinal: 0,
+                },
+                target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
             },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
-        },
-        consumers: Box::from([RuntimeFilterConsumer {
-            endpoint: RuntimeFilterEndpoint {
-                fragment: ROOT_FRAGMENT_ID,
-                node: inner_node.id,
-                values: Box::from([inner_node.output.columns[0]]),
+            consumers: Box::from([RuntimeFilterConsumer {
+                endpoint: RuntimeFilterEndpoint {
+                    fragment: fragment_id,
+                    node: inner_node.id,
+                    values: Box::from([inner_node.output.columns[0]]),
+                },
+                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
+                    input_ordinal: 0,
+                },
+                capabilities: Box::default(),
+                activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
+                target: RuntimeFilterConsumerTarget::JoinProbeKey,
+            }]),
+            policy: RuntimeFilterPolicy {
+                max_contribution_bytes: 1024,
+                max_artifact_bytes: 4096,
             },
-            apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
-                input_ordinal: 0,
-            },
-            capabilities: Box::default(),
-            activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::JoinProbeKey,
-        }]),
-        policy: RuntimeFilterPolicy {
-            max_contribution_bytes: 1024,
-            max_artifact_bytes: 4096,
-        },
-    }];
+        }];
 
-    resolve_runtime_filter_activations(&mut filters, plan.fragments(), plan.edges()).unwrap();
+        resolve_runtime_filter_activations(&mut filters, plan.fragments(), plan.edges()).unwrap();
 
-    assert_eq!(
-        filters[0].consumers[0].activation,
-        RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
-        }
-    );
+        assert_eq!(
+            filters[0].consumers[0].activation,
+            RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
+                late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
+            }
+        );
+    }
 }
 
 #[test]
@@ -259,6 +279,7 @@ fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
         let right_key = column(2, "build_key", DataType::Int64, false);
         let probe = PhysicalPlanNode {
             kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+                allow_split: true,
                 items: vec![sort_item(&left_key, true, false)],
                 limit: Some(1),
                 offset: None,

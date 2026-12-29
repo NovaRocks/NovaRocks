@@ -194,7 +194,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("use_exact_partitioning", Kind::Boolean, false, Domain::Any, Effect::Tuning, "When enabled this forces data repartitioning unless the partitioning of upstream stage matches exactly what downstream stage expects"),
     property!("use_legacy_window_filter_pushdown", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Use legacy window filter pushdown optimizer"),
     property!("use_partial_distinct_limit", Kind::Boolean, true, Domain::Any, Effect::Tuning, "Use partial Distinct Limit"),
-    property!("use_partial_topn", Kind::Boolean, true, Domain::Any, Effect::Tuning, "Use partial TopN"),
+    property!("use_partial_topn", Kind::Boolean, true, Domain::Any, Effect::Applied, "Use partial TopN"),
     property!("use_preferred_write_partitioning", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Use preferred write partitioning"),
     property!("use_table_scan_node_partitioning", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Adapt plan to node pre-partitioned tables"),
     property!("writer_scaling_min_data_processed", Kind::DataSize, false, Domain::Any, Effect::Tuning, "Minimum amount of uncompressed output data processed by writers before writer scaling can happen"),

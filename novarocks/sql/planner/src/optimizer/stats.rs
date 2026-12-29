@@ -204,14 +204,31 @@ pub(crate) fn derive_statistics(
                 }
                 child
             }
-            Operator::LogicalTopN(topn) | Operator::PhysicalTopN(topn) => topn_statistics(
-                &memo.scalars,
+            Operator::LogicalTopN(topn) | Operator::PhysicalTopN(topn) => {
+                // A paired partial belongs to this final window. Recover
+                // the original input if this member is the representative.
+                let mut inputs = expr.children.as_slice();
+                if topn.is_split
+                    && topn.phase == super::operator::TopNPhase::Final
+                    && let [id] = inputs
+                    && let Some(partial) = memo.groups[*id].logical_exprs.first()
+                    && let Operator::LogicalTopN(p) = &partial.op
+                    && p.phase == super::operator::TopNPhase::Partial
+                    && !p.is_split
+                {
+                    inputs = partial.children.as_slice();
+                }
+                topn_statistics(
+                    &memo.scalars,
+                    child_statistics(memo, inputs, 0),
+                    topn,
+                    memo.topn_workers,
+                )
+            }
+            Operator::LogicalLimit(limit) | Operator::PhysicalLimit(limit) => window_statistics(
                 child_statistics(memo, &expr.children, 0),
-                topn,
-            ),
-            Operator::LogicalLimit(limit) | Operator::PhysicalLimit(limit) => limited_statistics(
-                child_statistics(memo, &expr.children, 0),
-                limit.limit.map(|n| n as f64),
+                limit.limit,
+                limit.offset,
             ),
             Operator::LogicalWindow(window) | Operator::PhysicalWindow(window) => {
                 derive_window_statistics_scalar(
@@ -400,16 +417,35 @@ fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
     child
 }
 
+fn window_statistics(mut child: Statistics, limit: Option<i64>, offset: Option<i64>) -> Statistics {
+    let skip = offset.unwrap_or(0).max(0) as f64;
+    if skip > 0. && child.rows_known() {
+        child.output_row_count = (child.output_row_count - skip).max(0.);
+        child.grounded_rows = child.grounded_rows.map(|n| (n - skip).max(0.));
+    }
+    limited_statistics(child, limit.map(|n| n as f64))
+}
+
 pub(crate) fn topn_statistics(
     arena: &ScalarArena,
     child: Statistics,
     topn: &super::operator::TopNOp,
+    workers: Option<f64>,
 ) -> Statistics {
-    let mut child = limited_statistics(
-        child,
-        topn.limit
-            .map(|n| n as f64 + topn.offset.unwrap_or(0) as f64),
-    );
+    use super::operator::TopNPhase;
+    let mut child = match &topn.phase {
+        TopNPhase::Final => window_statistics(child, topn.limit, topn.offset),
+        TopNPhase::Partial if topn.is_split => {
+            limited_statistics(child, topn.limit.map(|n| n as f64))
+        }
+        TopNPhase::Partial | TopNPhase::Local { .. } => {
+            let mut candidates = limited_statistics(child, None);
+            if let Some(n) = topn.limit {
+                candidates.output_row_count = candidates.estimated_candidates(n as f64, workers);
+            }
+            candidates
+        }
+    };
     for sort in &topn.items {
         if let Some(id) = grounded_column_id(arena, sort.expr)
             && let Some(stat) = child.column_statistics.get_mut(&id)

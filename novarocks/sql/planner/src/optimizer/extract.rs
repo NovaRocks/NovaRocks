@@ -185,6 +185,7 @@ fn extract_group(
         },
         output_columns: output_columns.clone(),
         execution_props: PlanExecutionProps {
+            topn_policy: memo.topn_policy,
             output_property: inner_output_property.clone(),
             child_output_properties: winner.child_outputs.clone(),
             join_distribution,
@@ -223,6 +224,7 @@ fn extract_group(
             },
             output_columns: output_columns.clone(),
             execution_props: PlanExecutionProps {
+                topn_policy: memo.topn_policy,
                 output_property: winner
                     .enforcers
                     .get(index + 1)

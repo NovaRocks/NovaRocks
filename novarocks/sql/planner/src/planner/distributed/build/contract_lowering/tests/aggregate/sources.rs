@@ -341,6 +341,7 @@ fn state_sources_grouped_topn_refuses_transported_state_without_a_rows_fallback(
         let column = child.output_columns[0].clone();
         PhysicalPlanNode {
             kind: PhysicalPlanKind::TopN(crate::planner::physical::PhysicalTopNNode {
+                allow_split: true,
                 items: vec![SortItem {
                     expr: reference(&column),
                     asc: true,
