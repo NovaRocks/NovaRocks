@@ -268,27 +268,15 @@ summary = current["summary"]
 prior = previous["summary"]
 publication = "novarocks.doc.v2.record.novarocks.mv~publication"
 write_session = "novarocks.write.session.v1"
-stage_key = "novarocks.mv.full-refresh-stage.v1"
 assert prior[publication] != summary[publication]
 changes = ("added-data-files", "deleted-data-files", "added-delete-files", "removed-delete-files")
 session = summary[write_session]
 parent = snapshots[current["parent-snapshot-id"]]
-if parent["snapshot-id"] == previous["snapshot-id"]:
-    assert summary["operation"] in ("delete", "overwrite")
-    assert int(summary.get("added-position-delete-files", 0)) > 0
-else:
-    stage = json.loads(parent["summary"][stage_key])
-    assert parent["parent-snapshot-id"] == previous["snapshot-id"]
-    assert parent["summary"]["operation"] == "delete" and summary["operation"] == "append"
-    assert stage["version"] == 1
-    assert stage["asserted_parent"] == previous["snapshot-id"]
-    assert stage["delete_snapshot"] == parent["snapshot-id"]
-    assert stage["append_snapshot"] == current["snapshot-id"]
-    assert len(stage["operation_id"]) == 16
-    assert bytes(stage["operation_id"]).hex() == session.replace("-", "")
-    assert write_session not in parent["summary"] and publication not in parent["summary"]
-    assert all(int(parent["summary"][key]) == 0 for key in (
-        "total-records", "total-data-files", "total-delete-files"))
+assert parent == previous and session and summary["refresh-state"]
+assert summary["operation"] in ("delete", "overwrite")
+if not int(summary.get("added-position-delete-files", 0)):
+    assert summary["operation"] == "overwrite"
+    assert int(summary["deleted-data-files"]) > 0 and int(summary["added-data-files"]) > 0
 assert any(int(summary.get(key, 0)) > 0 for key in changes)
 print("MV_DATA_PUBLICATION_CHAIN")
 ' "$checkpoint"
