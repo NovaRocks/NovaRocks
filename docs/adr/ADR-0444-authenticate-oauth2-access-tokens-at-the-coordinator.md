@@ -1,5 +1,5 @@
 ---
-id: ADR-0440
+id: ADR-0444
 title: "Authenticate OAuth2 access tokens at the coordinator"
 domain: [runtime-role, configuration]
 status: active
@@ -8,7 +8,7 @@ superseded-by: null
 related: [ADR-0334, ADR-0357, ADR-0362]
 date: 2026-12-29
 provenance:
-  - "discussion: 2026-12-29 OAUTH-01 access tokens and client credentials"
+  - "discussion: 2026-12-29 OAuth2 access tokens and client credentials"
 code-anchors:
   - "novarocks/server/process/src/deployment_config/http/oauth2.rs"
   - "novarocks/server/http-security/src/oauth2/mod.rs"
@@ -16,7 +16,7 @@ code-anchors:
   - "novarocks/query/trino-http/src/routes.rs"
 ---
 
-# ADR-0440：由协调节点验证 OAuth2 访问令牌
+# ADR-0444：由协调节点验证 OAuth2 访问令牌
 
 ## 问题
 
@@ -28,9 +28,9 @@ Trino 484 作业客户端使用第一条 Bearer 挑战。JWT 提供类型，OAut
 
 ## 考虑过的选项
 
-- 在 SQL 请求解析中交换令牌会让应用持有作业秘密，也无法覆盖管理请求。
-- 用同一个 JWT 验证策略处理两种方法无法表达不透明令牌和 UserInfo，也混淆了两者的受众规则。
-- 由 FE 的 HTTP 认证服务解释 OAuth2。复用传输与签名验证，为两种方法保留各自的声明判据。
+- **设计否决**　在 SQL 请求解析中交换令牌会让应用持有作业秘密，也无法覆盖管理请求。
+- **设计否决**　用同一个 JWT 验证策略处理两种方法无法表达不透明令牌和 UserInfo，也混淆了两者的受众规则。
+- **采用**　由 FE 的 HTTP 认证服务解释 OAuth2。复用传输与签名验证，为两种方法保留各自的声明判据。
 
 ## 裁决
 
