@@ -140,6 +140,12 @@ pub(crate) struct FrozenCatalogPublication {
     attribution: AttributionPlan,
 }
 impl FrozenCatalogPublication {
+    /// The first load must use the actual table returned by the CREATE.
+    pub(crate) fn returning_created_table(mut self) -> Self {
+        self.keep_document = true;
+        self
+    }
+
     pub(crate) fn drop_scope(&self) -> Option<DropPublicationScope> {
         if matches!(self.protocol, Protocol::Glue(..))
             || self.operation != CatalogOperation::DropTable

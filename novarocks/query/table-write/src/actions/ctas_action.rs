@@ -1500,7 +1500,15 @@ impl GovernedStatementAction for CtasAction {
     fn external_effect_disposition(
         &self,
     ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
-        (|| {
+        use novarocks_query::api::StatementExternalEffectDisposition;
+        let creation = self.source.as_ref().and_then(|source| {
+            source
+                .stage_effect
+                .as_ref()
+                .filter(|(receipt, _)| receipt.created_table())
+                .map(|_| StatementExternalEffectDisposition::KnownCommitted)
+        });
+        let load=(|| {
             let source = self.source.as_ref()?;
             let observation = source.controls.publication_original.observation();
             if observation.applied_receipt().is_some() {
@@ -1558,7 +1566,8 @@ impl GovernedStatementAction for CtasAction {
             }
             source.disposition
         })()
-        .map(novarocks_query::preparation::request::external_effect_from_lake)
+        .map(novarocks_query::preparation::request::external_effect_from_lake);
+        StatementExternalEffectDisposition::combine(creation, load)
     }
     fn handoff_residual_in(
         &mut self,

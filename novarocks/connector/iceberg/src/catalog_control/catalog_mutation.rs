@@ -6218,6 +6218,7 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: table.clone(),
                 columns: columns.to_vec(),
                 comment: None,
@@ -6250,6 +6251,7 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: ConnectorTableIdentity {
                     catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "atomic".into(),

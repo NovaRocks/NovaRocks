@@ -99,24 +99,30 @@ pub(crate) struct FrozenPublicationFacts {
     published_snapshot_id: Option<i64>,
 }
 
+pub(crate) enum CreateOrigin<'a> {
+    Staged,
+    Created,
+    Replace(Option<i64>, &'a str),
+}
+
 impl FrozenPublicationFacts {
     pub(crate) fn validate_create_target(
         &self,
         operation: OperationToken,
         identifier: &crate::iceberg::TableIdent,
         target: &crate::iceberg::spec::TableMetadata,
-        original: Option<(Option<i64>, &str)>,
+        original: CreateOrigin<'_>,
         published_snapshot_id: Option<i64>,
     ) -> Result<()> {
         self.validate(operation)?;
         let matches_base = match (original, &self.base) {
-            (None, Base::Create { uuid, location }) => {
+            (CreateOrigin::Staged, Base::Create { uuid, location }) => {
                 self.shape == Shape::Create
                     && *uuid == target.uuid()
                     && location == target.location()
             }
             (
-                Some((parent, path)),
+                CreateOrigin::Replace(parent, path),
                 Base::Existing {
                     uuid,
                     parent_snapshot_id,
@@ -127,6 +133,13 @@ impl FrozenPublicationFacts {
                     && *uuid == target.uuid()
                     && *parent_snapshot_id == parent
                     && metadata_location == path
+                    && published_snapshot_id.is_some()
+            }
+            // The first CREATE fixes the UUID. A later append may have
+            // legitimately advanced main before this load's successful attempt.
+            (CreateOrigin::Created, Base::Existing { uuid, .. }) => {
+                self.shape == Shape::SnapshotProducing
+                    && *uuid == target.uuid()
                     && published_snapshot_id.is_some()
             }
             _ => false,

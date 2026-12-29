@@ -73,6 +73,7 @@ fn seed_source(setup: &ConnectorCatalogMutationSession, selected_catalog_name: &
         .execute_operation(
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: source_table(selected_catalog_name),
                 columns,
                 comment: None,

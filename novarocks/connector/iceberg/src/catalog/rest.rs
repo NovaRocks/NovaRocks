@@ -1940,6 +1940,7 @@ mod tests {
         };
         let operations = [
             ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: table("present"),
                 columns: vec![ConnectorColumnDefinition {
                     comment: None,

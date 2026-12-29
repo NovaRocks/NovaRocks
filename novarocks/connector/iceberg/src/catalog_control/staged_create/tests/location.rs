@@ -26,11 +26,14 @@ use novarocks_failure_types::FailureProjection;
 use novarocks_failure_types::connector_reason::ICEBERG_FILESYSTEM_ERROR;
 use serde_json::json;
 
-fn catalog_server(
-    namespace: Option<&str>,
-    assigned: String,
-    plant_file_in_stage_location: bool,
-) -> TestServer {
+#[derive(Clone, Copy)]
+enum CreateResult {
+    Accepted,
+    PlantFile,
+    Conflict,
+}
+
+fn catalog_server(namespace: Option<&str>, assigned: String, response: CreateResult) -> TestServer {
     let namespace = namespace.map_or_else(|| json!({}), |location| json!({"location": location}));
     TestServer::start(
         Script::new()
@@ -44,10 +47,11 @@ fn catalog_server(
             .on_fn("POST", "/v1/namespaces/db/tables", move |request, _| {
                 let request: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
                 let location = request["location"].as_str().unwrap_or(&assigned);
-                if request["stage-create"] != true {
+                if matches!(response,CreateResult::Conflict) {
                     return Reply::status(409);
                 }
-                if plant_file_in_stage_location {
+                let staged=request["stage-create"] == true;
+                if matches!(response,CreateResult::PlantFile) {
                     let local = std::path::Path::new(location.strip_prefix("file://").unwrap());
                     std::fs::create_dir_all(local).unwrap();
                     std::fs::write(local.join("other-writer.parquet"), b"prior content").unwrap();
@@ -76,7 +80,7 @@ fn catalog_server(
                 .metadata;
                 Reply::json(
                     200,
-                    &json!({"metadata-location": null, "metadata": metadata}),
+                    &json!({"metadata-location": (!staged).then(||format!("{location}/metadata/v1.json")), "metadata": metadata}),
                 )
             }),
     )
@@ -137,7 +141,7 @@ fn assert_computed_location(location: &str, namespace: &str) {
 
 // Observes the original stage's location binding before any writer is opened.
 #[test]
-fn staged_create_uses_its_explicit_or_unique_location_and_leaves_catalog_default_unchecked() {
+fn ctas_stages_explicit_and_derived_locations_and_retains_an_immediate_create_receipt() {
     let root = tempfile::tempdir().unwrap();
     let explicit = format!("file://{}/explicit", root.path().display());
     let assigned = format!("file://{}/assigned", root.path().display());
@@ -154,14 +158,42 @@ fn staged_create_uses_its_explicit_or_unique_location_and_leaves_catalog_default
         (Some(namespace.as_str()), None),
         (None, None),
     ] {
-        let server = catalog_server(namespace, assigned.clone(), false);
+        let server = catalog_server(namespace, assigned.clone(), CreateResult::Accepted);
         let (executor, adapter) = stage_http_adapter(&server);
         let request = request_with_properties(&adapter, explicit, 2);
         let request_context = request.context.clone();
         let outcome = executor.block_on(adapter.prepare_async(request)).unwrap();
-        let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = outcome else {
-            panic!("rest stage with an admitted table location: {outcome:?}");
+        let ConnectorStagedCreatePrepareOutcome::Prepared {
+            handle, receipt, ..
+        } = outcome
+        else {
+            panic!("REST create with an admitted table location: {outcome:?}");
         };
+        let immediate = explicit.is_none() && namespace.is_none();
+        assert_eq!(receipt.created_table(), immediate);
+        let post = server.requests_to("POST", "/v1/namespaces/db/tables");
+        let body: serde_json::Value = serde_json::from_slice(&post[0].body).unwrap();
+        assert_eq!(body["stage-create"] == true, !immediate);
+        {
+            let operations = adapter.operations.lock().unwrap();
+            let Some(OperationState::Prepared(prepared)) = operations.get(&handle.operation_id())
+            else {
+                panic!("missing prepared table")
+            };
+            assert_eq!(
+                matches!(prepared.staged.base, CreateBase::Created),
+                immediate
+            );
+            if immediate {
+                assert_eq!(prepared.staged.table.metadata().location(), assigned);
+                assert_eq!(
+                    prepared.staged.table.metadata_location().unwrap(),
+                    format!("{assigned}/metadata/v1.json")
+                );
+                assert!(prepared.staged.initialization_updates.is_empty());
+                assert!(prepared.staged.publication_updates.is_empty());
+            }
+        }
         adapter
             .plan_write(ConnectorStagedWritePlanningRequest {
                 handle,
@@ -188,7 +220,7 @@ fn staged_create_rejects_a_nonempty_location_before_lending_a_writer() {
     let existing = root.path().join("existing.parquet");
     std::fs::write(&existing, b"prior content").unwrap();
     let location = format!("file://{}", root.path().display());
-    let server = catalog_server(None, location.clone(), false);
+    let server = catalog_server(None, location.clone(), CreateResult::Accepted);
     let (executor, adapter) = stage_http_adapter(&server);
     let request = request_with_properties(&adapter, Some(&location), 2);
     let context = request.context.clone();
@@ -237,7 +269,7 @@ fn staged_create_rejects_a_nonempty_location_before_lending_a_writer() {
 fn staged_create_checks_its_calculated_location_after_the_stage_response() {
     let root = tempfile::tempdir().unwrap();
     let namespace = format!("file://{}", root.path().display());
-    let server = catalog_server(Some(&namespace), namespace.clone(), true);
+    let server = catalog_server(Some(&namespace), namespace.clone(), CreateResult::PlantFile);
     let (executor, adapter) = stage_http_adapter(&server);
     let request = request_with_properties(&adapter, None, 2);
     let context = request.context.clone();
@@ -276,7 +308,7 @@ fn ordinary_create_uses_the_same_location_author_in_its_catalog_publication() {
         (None, None, false),
         (None, Some(nonempty.as_str()), true),
     ] {
-        let server = catalog_server(namespace, nonempty.clone(), false);
+        let server = catalog_server(namespace, nonempty.clone(), CreateResult::Conflict);
         let (_executor, adapter) = stage_http_adapter(&server);
         let original = request_with_properties(&adapter, explicit, 2);
         let properties = original
@@ -289,6 +321,7 @@ fn ordinary_create_uses_the_same_location_author_in_its_catalog_publication() {
             operation_id: original.operation_id,
             target: original.owner,
             operation: ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: original.table,
                 columns: original.columns,
                 comment: None,
@@ -335,4 +368,43 @@ fn ctas_accepts_all_create_table_format_versions() {
         let prepared = prepare_typed_staged_table(&request, "").unwrap();
         assert_eq!(prepared.format_version, format);
     }
+}
+
+#[test]
+fn replace_missing_stages_even_when_rest_assigns_the_location() {
+    let root = tempfile::tempdir().unwrap();
+    let assigned = format!("file://{}/assigned", root.path().display());
+    let server = catalog_server(None, assigned, CreateResult::Accepted);
+    let (_executor, adapter) = stage_http_adapter(&server);
+    let original = stage_http_request(&adapter, context());
+    let session = ordinary_ctas_lease(&adapter);
+    let storage = session
+        .prepare_ctas_target(
+            ctas_defaults(&session).into(),
+            None,
+            Some(novarocks_connector_api::connector::ConnectorReplacementTarget::Absent),
+            &original.context,
+        )
+        .unwrap();
+    let request = session
+        .prepare_typed_request(
+            original.publication_id,
+            original.operation_id,
+            original.table,
+            original.columns,
+            storage,
+            original.policy,
+            original.context,
+        )
+        .unwrap();
+    let outcome = adapter.prepare(request).unwrap();
+    let ConnectorStagedCreatePrepareOutcome::Prepared { receipt, .. } = outcome else {
+        panic!("replacement needs a staged target: {outcome:?}")
+    };
+    assert!(!receipt.created_table());
+    let posts = server.requests_to("POST", "/v1/namespaces/db/tables");
+    assert_eq!(posts.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!(body["stage-create"], true);
+    assert!(body["location"].is_null());
 }

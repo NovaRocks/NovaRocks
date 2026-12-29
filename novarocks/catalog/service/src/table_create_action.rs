@@ -74,7 +74,7 @@ pub fn should_create(
     table: &ConnectorTableIdentity,
     exists: bool,
 ) -> Result<bool, QueryServiceError> {
-    if !exists {
+    if !exists || node.save_mode == StatementSaveMode::Replace {
         return Ok(true);
     }
     if node.save_mode == StatementSaveMode::Ignore {
@@ -272,6 +272,7 @@ impl Action {
         &mut self,
         owner: &GovernedActionContext<'_>,
         binding: CatalogTablePropertyBinding,
+        replacement: Option<novarocks_connector_api::connector::ConnectorReplacementTarget>,
     ) -> Result<(), QueryServiceError> {
         let syntax = match self.pending.take().expect("one typed table property input") {
             TablePropertyInput::TrinoCreate(statement) => {
@@ -287,6 +288,7 @@ impl Action {
         self.create_target =
             matches!(&syntax, TrinoTablePropertySyntax::Create(_)).then(|| binding.table().clone());
         let input = TrinoTablePropertyCpuInput {
+            replacement,
             source: self.source.clone(),
             syntax,
             binding,
@@ -349,7 +351,7 @@ impl Action {
         Ok(())
     }
 
-    fn start_probe(&mut self, name: ObjectName) -> Result<(), QueryServiceError> {
+    fn start_probe(&mut self, name: ObjectName, replace: bool) -> Result<(), QueryServiceError> {
         let target = self
             .catalog
             .acquire_table_read_binding(&name, &self.context)
@@ -357,14 +359,17 @@ impl Action {
         let source =
             CatalogTableReadBinding::try_new(target.table().clone(), target.planning().clone())
                 .map_err(product_command_service_error)?;
-        self.exists = Some(TableExistsSource::try_new(
-            source,
-            self.command
-                .as_ref()
-                .expect("original table command")
-                .clone(),
-            self.cancellation.clone(),
-        )?);
+        self.exists = Some(
+            TableExistsSource::try_new(
+                source,
+                self.command
+                    .as_ref()
+                    .expect("original table command")
+                    .clone(),
+                self.cancellation.clone(),
+            )?
+            .for_replacement(replace),
+        );
         self.target = Some(target);
         self.phase = Phase::Probe;
         Ok(())
@@ -374,11 +379,16 @@ impl Action {
         &mut self,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<bool, QueryServiceError>> {
+    ) -> Poll<Result<crate::table_exists_source::TableObservation, QueryServiceError>> {
         let probe = self.exists.as_mut().expect("original target probe");
-        let result =
-            std::task::ready!(probe.poll_result(owner, cx)).map(|observation| observation.exists());
-        if matches!(result, Ok(false)) {
+        let result = std::task::ready!(probe.poll_result(owner, cx));
+        if result.as_ref().is_ok_and(|target| {
+            !target.exists()
+                || matches!(
+                    target,
+                    crate::table_exists_source::TableObservation::Replace(_)
+                )
+        }) {
             self.continued_io = Some(
                 probe
                     .take_completed_io()
@@ -398,37 +408,33 @@ impl Action {
             match self.phase {
                 Phase::Start => match self.pending.as_ref().expect("one table input") {
                     TablePropertyInput::TrinoCreate(node) => {
-                        if node.save_mode == StatementSaveMode::Replace {
-                            return Poll::Ready(Err(unsupported_statement(
-                                &self.source,
-                                node.span,
-                                "CREATE OR REPLACE TABLE",
-                            )));
-                        }
-                        self.start_probe(lower_object_name(&node.name))?;
+                        self.start_probe(
+                            lower_object_name(&node.name),
+                            node.save_mode == StatementSaveMode::Replace,
+                        )?;
                     }
                     TablePropertyInput::TrinoSet { name, .. } => {
                         let binding = self
                             .catalog
                             .acquire_table_property_binding(&lower_object_name(name), &self.context)
                             .map_err(product_command_service_error)?;
-                        self.start_trino_properties(owner, binding)?;
+                        self.start_trino_properties(owner, binding, None)?;
                     }
                 },
                 Phase::Probe => {
-                    let exists = std::task::ready!(self.poll_probe(owner, cx))?;
+                    let original = std::task::ready!(self.poll_probe(owner, cx))?;
                     let Some(TablePropertyInput::TrinoCreate(node)) = self.pending.as_ref() else {
                         unreachable!("same CREATE TABLE for the original target");
                     };
                     let target = self.target.take().expect("original table target");
-                    if !should_create(&self.source, node, target.table(), exists)? {
+                    if !should_create(&self.source, node, target.table(), original.exists())? {
                         self.phase = Phase::NoOp;
                         return Poll::Ready(Ok(()));
                     }
                     let (table, pin) = target.into_parts();
                     let binding = CatalogTablePropertyBinding::try_new(table, pin)
                         .map_err(product_command_service_error)?;
-                    self.start_trino_properties(owner, binding)?;
+                    self.start_trino_properties(owner, binding, original.into_replacement())?;
                 }
                 Phase::NoOp => return Poll::Ready(Ok(())),
                 Phase::TrinoProperties => {

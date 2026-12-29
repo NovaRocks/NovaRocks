@@ -390,6 +390,7 @@ impl Fixture {
             panic!("real CREATE TABLE input");
         };
         let input = TrinoTablePropertyCpuInput {
+            replacement: None,
             source: Arc::from(ddl),
             syntax: TrinoTablePropertySyntax::Create(statement),
             binding,
@@ -490,6 +491,7 @@ impl Fixture {
                 &novarocks_functions::testkit::TextIdentity,
             ]);
         let input = TrinoTablePropertyCpuInput {
+            replacement: None,
             source: Arc::from(sql),
             syntax: TrinoTablePropertySyntax::Set(properties),
             binding: CatalogTablePropertyBinding::try_new(table, pin).unwrap(),
@@ -821,6 +823,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
             .execute_operation(
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::CreateTable {
+                    replacement: None,
                     table: ConnectorTableIdentity {
                         catalog_name: selected_catalog_name.clone(),
                         namespace: Arc::from("atomic"),

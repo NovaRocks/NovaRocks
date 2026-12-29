@@ -308,7 +308,7 @@ pub(super) async fn stage(
         table: target,
         initialization_updates: Vec::new(),
         publication_updates: change.updates,
-        existing: Some(super::ReplacementBase {
+        base: super::CreateBase::Replace(super::ReplacementBase {
             metadata: Arc::new(table.metadata().clone()),
             metadata_location: location.to_owned(),
             requirements: change.requirements,

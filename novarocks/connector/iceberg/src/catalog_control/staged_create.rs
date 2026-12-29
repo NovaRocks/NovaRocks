@@ -85,16 +85,31 @@ struct ReplacementBase {
     requirements: Vec<crate::iceberg::TableRequirement>,
 }
 
-impl ReplacementBase {
-    fn identity(&self) -> (Option<i64>, &str) {
-        (self.metadata.current_snapshot_id(), &self.metadata_location)
+#[derive(Clone)]
+enum CreateBase {
+    Staged,
+    Created,
+    Replace(ReplacementBase),
+}
+
+impl CreateBase {
+    fn recovery(&self) -> crate::commit::recovery::CreateOrigin<'_> {
+        use crate::commit::recovery::CreateOrigin;
+        match self {
+            Self::Staged => CreateOrigin::Staged,
+            Self::Created => CreateOrigin::Created,
+            Self::Replace(original) => CreateOrigin::Replace(
+                original.metadata.current_snapshot_id(),
+                &original.metadata_location,
+            ),
+        }
     }
 }
 
 #[derive(Clone)]
-struct StagedTableCreate {
+pub(crate) struct StagedTableCreate {
     source: StageSource,
-    existing: Option<ReplacementBase>,
+    base: CreateBase,
     pub(crate) table: crate::iceberg::table::Table,
     pub(crate) initialization_updates: Vec<TableUpdate>,
     /// Changes layered over the exact REST initialization by canonical staging.
@@ -500,335 +515,6 @@ fn bind_typed_staged_table(
         schema,
         partition_spec,
         sort_order: None,
-    })
-}
-
-fn prepare_rest_staged_table(
-    runtime: &IcebergMetadataContext,
-    request_context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
-    stage_publication: Option<&StagePublication>,
-    operation_id: ConnectorStagedCreateOperationId,
-    publication_id: novarocks_connector_types::LakePublicationId,
-    namespace_name: &str,
-    table_name: &str,
-    table: PreparedStagedTable,
-) -> Result<StagedTableCreate, RestStagedPrepareFailure> {
-    // The generation-level twin of the operation-shaped CTAS admission. Both
-    // gates decide the same thing from the same generation, and both must
-    // decide it before anything is attempted.
-    let owner = Arc::clone(runtime.novarocks_catalog());
-    // Admission first. Everything below costs something -- a staging location,
-    // a namespace round trip -- and a catalog that cannot stage a create should
-    // not pay for any of it, nor have its real reason masked by whichever of
-    // those steps happens to fail first.
-    if let Err(reason) = owner.admit(
-        &crate::catalog::admission::CatalogAdmissionRequest::statement(
-            crate::catalog::admission::CatalogOperation::CreateTable(
-                crate::catalog::CatalogCreateIntent::CreateTableAsSelect,
-            ),
-            crate::catalog::CatalogTableName::new(namespace_name, table_name),
-        ),
-    ) {
-        return Err(RestStagedPrepareFailure::Unsupported(
-            reason.message().to_string(),
-        ));
-    }
-    let namespace_name = normalize_identifier(namespace_name)?;
-    let table_name = normalize_identifier(table_name)?;
-    let original = request_context.ok_or_else(|| {
-        RestStagedPrepareFailure::KnownUncommitted(
-            "REST staged create has no admitted request context".into(),
-        )
-    })?;
-    let PreparedStagedTable {
-        requested_location,
-        final_metadata_path,
-        format_version,
-        mut properties,
-        schema,
-        partition_spec,
-        sort_order,
-    } = table;
-    let target = crate::catalog::CatalogTableName::new(namespace_name.clone(), table_name.clone());
-    let location = runtime
-        .resources()
-        .catalog_runtime()
-        .block_on(owner.resolve_create_table_location(&target, requested_location, original))
-        .map_err(RestStagedPrepareFailure::KnownUncommitted)?
-        .map_err(|error| {
-            RestStagedPrepareFailure::StageUncommitted(failure_from_connector(error))
-        })?;
-    properties.insert(
-        "format-version".to_string(),
-        (format_version as u8).to_string(),
-    );
-    properties.insert(
-        CTAS_OPERATION_MARKER.to_string(),
-        publication_marker(publication_id),
-    );
-    let publication_properties = properties
-        .iter()
-        .filter(|(key, _)| !key.eq_ignore_ascii_case("format-version"))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<HashMap<_, _>>();
-    let creation = TableCreation::builder()
-        .name(table_name)
-        .schema(schema)
-        .location_opt(location.clone())
-        .sort_order_opt(sort_order)
-        .properties(properties)
-        .format_version(format_version);
-    let creation = if let Some(spec) = partition_spec {
-        creation.partition_spec(spec).build()
-    } else {
-        creation.build()
-    };
-    let stage = stage_publication.ok_or_else(|| {
-        RestStagedPrepareFailure::KnownUncommitted(
-            "REST staged create has no admitted publication journal".into(),
-        )
-    })?;
-    let frozen = crate::catalog::catalog_request::CatalogPublicationRequest::StageCreate {
-        namespace: crate::catalog::CatalogNamespaceName::new(namespace_name.clone()),
-        creation,
-    }
-    .freeze(operation_id.to_bytes())
-    .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
-    let entry = stage
-        .journal
-        .prepare_catalog_with_receipts(
-            stage.evidence.clone(),
-            crate::commit::attempt::observation::PublicationReceipts::staged_target(
-                stage.receipt.clone(),
-            ),
-            frozen.targets(),
-            frozen.request_bytes().to_vec(),
-            frozen.attribution().clone(),
-            original.clone(),
-        )
-        .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
-    let document = crate::catalog::catalog_request::CatalogResponseDocument::default();
-    let response = document.clone();
-    let journal = stage.journal.clone();
-    let staging_owner = Arc::clone(&owner);
-    let policy = stage.policy;
-    let preparation = original.clone();
-    let read_binding = runtime.resources().planning_binding().clone();
-    let sent = runtime.resources().catalog_runtime().block_on(async move {
-        journal
-            .publish_once(
-                preparation,
-                policy,
-                move |descriptor, generation, original| async move {
-                    staging_owner
-                        .prepare_catalog_publication(
-                            frozen,
-                            descriptor,
-                            generation,
-                            original,
-                            response,
-                            read_binding,
-                        )
-                        .await
-                },
-            )
-            .await
-    });
-    if let Err(error) = sent {
-        let _ = stage
-            .journal
-            .catalog_bridge_failure(format!("REST staged create runtime: {error}"));
-    } else if let Ok(Err(error)) = sent {
-        let _ = stage
-            .journal
-            .catalog_bridge_failure(format!("REST staged create invocation: {error}"));
-    }
-    match stage.journal.commit_outcome(entry) {
-        crate::catalog::error::CatalogOutcome::KnownCommitted { .. } => {}
-        crate::catalog::error::CatalogOutcome::Unsupported(reason) => {
-            return Err(RestStagedPrepareFailure::Unsupported(
-                reason.message().into(),
-            ));
-        }
-        crate::catalog::error::CatalogOutcome::KnownUncommitted { failure } => {
-            if failure.kind() == ConnectorMutationFailureKind::AlreadyExists {
-                return Err(RestStagedPrepareFailure::Conflict(failure));
-            }
-            return Err(RestStagedPrepareFailure::StageUncommitted(failure));
-        }
-        crate::catalog::error::CatalogOutcome::CommitUnknown { failure, .. } => {
-            return Err(RestStagedPrepareFailure::CommitUnknown(
-                failure.message().into(),
-            ));
-        }
-    }
-    // Decisive evidence is already recorded. Everything below is independent
-    // finalization and can only make the positively applied stage unusable.
-    let finalization = stage
-        .context(original)
-        .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    let _finalizing = stage.journal.finalization_activity(entry);
-    let bytes = document.take().ok_or_else(|| {
-        RestStagedPrepareFailure::AppliedButUnusable(
-            "REST stage-create response document is unavailable after attribution".into(),
-        )
-    })?;
-    let staged = owner
-        .materialize_staged_create_response(target, bytes)
-        .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
-        .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    let crate::catalog::StagedCreateMaterial {
-        table,
-        initialization_updates,
-        access_delegation,
-    } = staged;
-    let (table, initialization_updates) = if let Some(seed) =
-        access_delegation.into_vended_lease_seed()
-    {
-        let Some(request_context) = request_context else {
-            // The stage request has already reached the REST catalog, so
-            // this cannot be reported as an unsupported preflight.  T21
-            // intentionally refuses the possibly-created staged target
-            // without the query-attempt lease consumer; storing
-            // this secret in the staged table/handle would violate the
-            // confidential carrier boundary.
-            return Err(RestStagedPrepareFailure::AppliedButUnusable(
-                    "REST staged create returned vended credentials but no query-attempt lease consumer is installed".to_string(),
-                ));
-        };
-        let collection = request_context
-                .vended_credential_lease_collection()
-                .ok_or_else(|| RestStagedPrepareFailure::AppliedButUnusable(
-                    "REST staged create returned vended credentials but the request has no query-attempt lease consumer".to_string(),
-                ))?;
-        // A staged target is not yet addressable through load_table,
-        // so load-table-only delegation cannot renew its authority.
-        // The staging side effect may already exist at this point;
-        // report an unusable applied stage instead of returning a handle
-        // whose credentials can expire without a legal renewal path.
-        let refresh_scope = seed
-            .staged_refresh_scope()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let endpoints = runtime
-            .novarocks_catalog()
-            .vended_credential_refresh_catalog()
-            .ok_or_else(|| {
-                RestStagedPrepareFailure::AppliedButUnusable(
-                    "REST staged create vended refresh has no catalog owner".to_string(),
-                )
-            })?;
-        let binding = endpoints.established_binding().ok_or_else(|| {
-            RestStagedPrepareFailure::AppliedButUnusable(
-                "REST staged create has no established session".to_string(),
-            )
-        })?;
-        let announcement = crate::rest_protocol::routing::route_for_lease(
-            &binding,
-            &endpoints.route_admission(),
-            crate::rest_protocol::routing::RouteTarget::CredentialsEndpoint(
-                refresh_scope.endpoint(),
-            ),
-        )
-        .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let identity = table
-            .credential_table_identity()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let contribution = seed
-            .into_vended_s3_credential_lease_contribution()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?
-            .with_renewal_path(
-                novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
-                    routing: announcement,
-                    table: identity,
-                },
-            );
-        let contribution = contribution
-            .with_refresher(
-                endpoints.acquisition_owner(),
-                Arc::new(IcebergRestVendedS3LeaseRefresher::new(
-                    runtime
-                        .novarocks_catalog()
-                        .vended_credential_refresh_catalog()
-                        .ok_or_else(|| {
-                            RestStagedPrepareFailure::AppliedButUnusable(
-                                "REST staged create vended refresh has no catalog owner"
-                                    .to_string(),
-                            )
-                        })?,
-                    runtime.resources().catalog_runtime().clone(),
-                    refresh_scope,
-                )) as Arc<dyn ConnectorVendedS3CredentialLeaseRefresher>,
-            )
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        runtime
-            .collect_vended_s3_credentials(collection, contribution)
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let table = table
-            .materialize_for_request(
-                runtime
-                    .resources()
-                    .planning_binding()
-                    .for_request(finalization.clone()),
-            )
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        (table, initialization_updates)
-    } else {
-        let table = table
-            .into_static_table()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        (table, initialization_updates)
-    };
-    if location
-        .as_deref()
-        .is_some_and(|expected| table.metadata().location() != expected)
-    {
-        return Err(RestStagedPrepareFailure::AppliedButUnusable(
-            "REST stage-create returned a table at a different location".to_string(),
-        ));
-    }
-    let location_refusal = if let Some(location) = &location {
-        let binding = runtime
-            .resources()
-            .planning_binding()
-            .for_request(finalization.clone());
-        runtime
-            .resources()
-            .catalog_runtime()
-            .block_on(owner.check_create_table_location(location, &binding))
-            .map_err(RestStagedPrepareFailure::AppliedButUnusable)?
-            .err()
-    } else {
-        None
-    };
-    if let Some(expected) = &final_metadata_path
-        && table
-            .metadata()
-            .properties()
-            .get(WRITE_METADATA_PATH)
-            .map(String::as_str)
-            != Some(expected.as_str())
-    {
-        return Err(RestStagedPrepareFailure::AppliedButUnusable(
-            "REST stage returned a different write.metadata.path".into(),
-        ));
-    }
-    let mut publication_updates = Vec::new();
-    if !publication_properties.is_empty() {
-        publication_updates.push(TableUpdate::SetProperties {
-            updates: publication_properties,
-        });
-    }
-    novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
-        .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    Ok(StagedTableCreate {
-        source: StageSource::Rest,
-        existing: None,
-        table,
-        initialization_updates,
-        publication_updates,
-        location_refusal,
-        final_metadata_path,
     })
 }
 
@@ -1277,14 +963,19 @@ impl IcebergStagedCreateAdapter {
 
 async fn prepare_rest_staged_table_async(
     runtime: &IcebergMetadataContext,
-    request_context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
-    stage_publication: Option<&StagePublication>,
-    operation_id: ConnectorStagedCreateOperationId,
-    publication_id: novarocks_connector_types::LakePublicationId,
-    namespace_name: &str,
-    table_name: &str,
+    request: &ConnectorStagedCreatePrepareRequest,
+    stage: &mut StagePublication,
     table: PreparedStagedTable,
 ) -> Result<StagedTableCreate, RestStagedPrepareFailure> {
+    let namespace_name = request.table.namespace.as_ref();
+    let table_name = request.table.table.as_ref();
+    let original = &request.context;
+    let operation_id = request.operation_id;
+    let publication_id = request.publication_id;
+    let ordinary = request.ordinary_typed_properties()?;
+    let replace = ordinary
+        .and_then(ConnectorStagedCtasProperties::replacement)
+        .is_some();
     // The generation-level twin of the operation-shaped CTAS admission. Both
     // gates decide the same thing from the same generation, and both must
     // decide it before anything is attempted.
@@ -1307,11 +998,6 @@ async fn prepare_rest_staged_table_async(
     }
     let namespace_name = normalize_identifier(namespace_name)?;
     let table_name = normalize_identifier(table_name)?;
-    let original = request_context.ok_or_else(|| {
-        RestStagedPrepareFailure::KnownUncommitted(
-            "REST staged create has no admitted request context".into(),
-        )
-    })?;
     let PreparedStagedTable {
         requested_location,
         final_metadata_path,
@@ -1353,24 +1039,40 @@ async fn prepare_rest_staged_table_async(
     } else {
         creation.build()
     };
-    let stage = stage_publication.ok_or_else(|| {
-        RestStagedPrepareFailure::KnownUncommitted(
-            "REST staged create has no admitted publication journal".into(),
+    use crate::catalog::catalog_request::CatalogPublicationRequest;
+    use crate::commit::attempt::observation::PublicationReceipts;
+    let namespace = crate::catalog::CatalogNamespaceName::new(namespace_name.clone());
+    // A service-selected location forces ordinary CTAS to open an already
+    // visible table. A replacement of an absent name still uses assert-create.
+    let immediate = ordinary.is_some() && !replace && location.is_none();
+    let (frozen, receipts) = if immediate {
+        let frozen = CatalogPublicationRequest::CreateTable {
+            namespace,
+            creation,
+            no_op_if_exists: false,
+        }
+        .freeze(operation_id.to_bytes())
+        .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?
+        .returning_created_table();
+        stage.receipt = stage.receipt.clone().for_created_table()?;
+        (frozen, PublicationReceipts::same(stage.receipt.clone()))
+    } else {
+        let frozen = CatalogPublicationRequest::StageCreate {
+            namespace,
+            creation,
+        }
+        .freeze(operation_id.to_bytes())
+        .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
+        (
+            frozen,
+            PublicationReceipts::staged_target(stage.receipt.clone()),
         )
-    })?;
-    let frozen = crate::catalog::catalog_request::CatalogPublicationRequest::StageCreate {
-        namespace: crate::catalog::CatalogNamespaceName::new(namespace_name.clone()),
-        creation,
-    }
-    .freeze(operation_id.to_bytes())
-    .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
+    };
     let entry = stage
         .journal
         .prepare_catalog_with_receipts(
             stage.evidence.clone(),
-            crate::commit::attempt::observation::PublicationReceipts::staged_target(
-                stage.receipt.clone(),
-            ),
+            receipts,
             frozen.targets(),
             frozen.request_bytes().to_vec(),
             frozen.attribution().clone(),
@@ -1429,6 +1131,11 @@ async fn prepare_rest_staged_table_async(
             ));
         }
     }
+    if immediate {
+        runtime
+            .control_state()
+            .invalidate_table_cache(&namespace_name, &request.table.table);
+    }
     // Decisive evidence is already recorded. Everything below is independent
     // finalization and can only make the positively applied stage unusable.
     let finalization = stage
@@ -1453,17 +1160,7 @@ async fn prepare_rest_staged_table_async(
     let (table, initialization_updates) = if let Some(seed) =
         access_delegation.into_vended_lease_seed()
     {
-        let Some(request_context) = request_context else {
-            // The stage request has already reached the REST catalog, so
-            // this cannot be reported as an unsupported preflight.  T21
-            // intentionally refuses the possibly-created staged target
-            // without the query-attempt lease consumer; storing
-            // this secret in the staged table/handle would violate the
-            // confidential carrier boundary.
-            return Err(RestStagedPrepareFailure::AppliedButUnusable(
-                    "REST staged create returned vended credentials but no query-attempt lease consumer is installed".to_string(),
-                ));
-        };
+        let request_context = original;
         let collection = request_context
                 .vended_credential_lease_collection()
                 .ok_or_else(|| RestStagedPrepareFailure::AppliedButUnusable(
@@ -1548,19 +1245,24 @@ async fn prepare_rest_staged_table_async(
     };
     if location
         .as_deref()
-        .is_some_and(|expected| table.metadata().location() != expected)
+        .is_some_and(|expected| table.metadata().location() != expected.trim_end_matches('/'))
     {
         return Err(RestStagedPrepareFailure::AppliedButUnusable(
             "REST stage-create returned a table at a different location".to_string(),
         ));
     }
-    let location_refusal = if let Some(location) = &location {
+    let actual = table.metadata().location();
+    let location_refusal = if crate::catalog::create_location::should_check_empty(
+        replace,
+        location.as_deref(),
+        actual,
+    ) {
         let binding = runtime
             .resources()
             .planning_binding()
             .for_request(finalization.clone());
         owner
-            .check_create_table_location(location, &binding)
+            .check_create_table_location(actual, &binding)
             .await
             .err()
     } else {
@@ -1579,7 +1281,7 @@ async fn prepare_rest_staged_table_async(
         ));
     }
     let mut publication_updates = Vec::new();
-    if !publication_properties.is_empty() {
+    if !immediate && !publication_properties.is_empty() {
         publication_updates.push(TableUpdate::SetProperties {
             updates: publication_properties,
         });
@@ -1588,9 +1290,17 @@ async fn prepare_rest_staged_table_async(
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     Ok(StagedTableCreate {
         source: StageSource::Rest,
-        existing: None,
+        base: if immediate {
+            CreateBase::Created
+        } else {
+            CreateBase::Staged
+        },
         table,
-        initialization_updates,
+        initialization_updates: if immediate {
+            Vec::new()
+        } else {
+            initialization_updates
+        },
         publication_updates,
         location_refusal,
         final_metadata_path,
@@ -1601,6 +1311,14 @@ impl IcebergStagedCreateAdapter {
     async fn prepare_async_original(
         &self,
         request: ConnectorStagedCreatePrepareRequest,
+    ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
+        self.prepare_original(request, None).await
+    }
+
+    async fn prepare_original(
+        &self,
+        request: ConnectorStagedCreatePrepareRequest,
+        bridge: Option<&mut Option<StagePublication>>,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
         if request.owner != self.owner()
             || request.table.catalog_name != self.descriptor.catalog_name
@@ -1672,7 +1390,7 @@ impl IcebergStagedCreateAdapter {
                     novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }
                 )
             });
-        let stage_publication = StagePublication {
+        let mut stage_publication = StagePublication {
             journal: crate::commit::attempt::observation::PublicationJournal::for_runtime(
                 crate::commit::model::OperationToken::from_mutation(request.operation_id),
                 self.runtime.resources().catalog_runtime(),
@@ -1759,17 +1477,12 @@ impl IcebergStagedCreateAdapter {
                 .await);
         }
 
-        let result = prepare_rest_staged_table_async(
-            &self.runtime,
-            Some(&request.context),
-            Some(&stage_publication),
-            request.operation_id,
-            request.publication_id,
-            &request.table.namespace,
-            &request.table.table,
-            typed,
-        )
-        .await;
+        if let Some(retained) = bridge {
+            *retained = Some(stage_publication.clone());
+        }
+        let result =
+            prepare_rest_staged_table_async(&self.runtime, &request, &mut stage_publication, typed)
+                .await;
         match result {
             Ok(staged) => {
                 let finalization_context = match stage_publication.context(&request.context) {
@@ -2444,268 +2157,43 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         &self,
         request: ConnectorStagedCreatePrepareRequest,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
-        if self.runtime.control_state().configuration().kind
-            == crate::catalog_config::IcebergCatalogKind::Glue
-        || request
-            .ordinary_typed_properties()?
-            .and_then(ConnectorStagedCtasProperties::replacement)
-            .is_some()
-        {
-            return self
-                .runtime
-                .resources()
-                .catalog_runtime()
-                .block_on(self.prepare_async_original(request))
-                .map_err(internal)?;
-        }
-        if request.owner != self.owner()
-            || request.table.catalog_name != self.descriptor.catalog_name
-        {
-            return Err(invalid("Iceberg staged-create prepare has a foreign owner"));
-        }
-        request.validate_operation_identity()?;
-        let document_admission = match &request.mode {
-            ConnectorStagedCreateMode::OrdinaryTyped { .. } => None,
-            ConnectorStagedCreateMode::ApplicationDocumentManaged { admission, .. } => {
-                Some(admission.clone())
-            }
+        use novarocks_connector_api::connector::ExternalMutationOutcome;
+        let id = request.operation_id;
+        let mut retained = None;
+        let result = self
+            .runtime
+            .resources()
+            .catalog_runtime()
+            .block_on(self.prepare_original(request, Some(&mut retained)));
+        let message = match result {
+            Ok(prepared) => return prepared,
+            Err(message) => message,
         };
-        if let Err(error) = Self::validate_context(&request.context) {
-            return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                failure: failure_from_connector(error),
-            });
-        }
-        // Admission first, before an operation slot is reserved, a property map
-        // is built, or a staging location is derived. A catalog that cannot
-        // publish a CTAS target atomically has to say so here: past this point
-        // the caller starts its source, and a refusal would arrive after work
-        // that can no longer be taken back.
-        if let Err(unsupported) = self.runtime.novarocks_catalog().admit(
-            &crate::catalog::admission::CatalogAdmissionRequest::new(
-                crate::catalog::admission::CatalogOperation::CreateTable(
-                    crate::catalog::CatalogCreateIntent::CreateTableAsSelect,
-                ),
-                crate::catalog::CatalogTableName::new(
-                    Arc::clone(&request.table.namespace),
-                    Arc::clone(&request.table.table),
-                ),
-            ),
-        ) {
-            return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
-                    novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
-                    unsupported.message().to_string(),
-                ),
-            });
-        }
-        let typed = match prepare_typed_staged_table(
-            &request,
-            &self.runtime.control_state().configuration().warehouse_uri,
-        ) {
-            Ok(typed) => typed,
-            Err(error) => {
-                return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                    failure: failure_from_connector(error),
-                });
-            }
+        // A failed join cannot tell us whether the request reached REST.
+        // Keep the same journal across the synchronous boundary.
+        let Some(mut stage) = retained else {
+            return Err(internal(message));
         };
-        let stage_publication = StagePublication {
-            journal: crate::commit::attempt::observation::PublicationJournal::for_runtime(
-                crate::commit::model::OperationToken::from_mutation(request.operation_id),
-                self.runtime.resources().catalog_runtime(),
-            ),
-            receipt: self.receipt(
-                request.operation_id,
-                ConnectorStagedCreateReceiptPhase::Prepared,
-                ExternalMutationEffect::Applied,
-                Bytes::copy_from_slice(&request.operation_id.to_bytes()),
-            )?,
-            evidence: self.evidence(
-                request.operation_id,
-                "staged-create-prepare",
-                Bytes::copy_from_slice(&request.operation_id.to_bytes()),
-            )?,
-            policy: self.runtime.novarocks_catalog().evidence_policy(),
-        };
-        {
-            let mut operations = self
-                .operations
-                .lock()
-                .map_err(|error| internal(format!("staged-create operation lock: {error}")))?;
-            if operations.contains_key(&request.operation_id) {
-                return Err(invalid(
-                    "Iceberg staged-create operation ID is already reserved",
-                ));
+        match stage.journal.catalog_bridge_failure(message.clone()) {
+            ExternalMutationOutcome::KnownCommitted { receipt, .. } => {
+                stage.receipt = receipt;
+                self.prepare_applied_unusable(&stage, id, message)
             }
-            operations.insert(request.operation_id, OperationState::Preparing);
-        }
-
-        let result = prepare_rest_staged_table(
-            &self.runtime,
-            Some(&request.context),
-            Some(&stage_publication),
-            request.operation_id,
-            request.publication_id,
-            &request.table.namespace,
-            &request.table.table,
-            typed,
-        );
-        match result {
-            Ok(staged) => {
-                let finalization_context = match stage_publication.context(&request.context) {
-                    Ok(context) => context,
-                    Err(error) => {
-                        return self.prepare_applied_unusable(
-                            &stage_publication,
-                            request.operation_id,
-                            error.to_string(),
-                        );
-                    }
-                };
-                let _finalizing = stage_publication
-                    .journal
-                    .current_entry()
-                    .and_then(|entry| stage_publication.journal.finalization_activity(entry));
-                let payload = Bytes::copy_from_slice(uuid::Uuid::now_v7().as_bytes());
-                let handle = if let Some(admission) = document_admission {
-                    let managed_handle = (|| {
-                        let fields = prepared_document_field_bindings(
-                            staged.table.metadata(),
-                            &finalization_context,
-                        )?;
-                        let target = ConnectorPreparedCreateDocumentTarget::try_new(
-                            self.owner(),
-                            admission.catalog_handle().clone(),
-                            request.operation_id,
-                            request.table.clone(),
-                            novarocks_connector_types::ConnectorTableObjectId::try_new(
-                                Bytes::from(staged.table.metadata().uuid().to_string()),
-                            )?,
-                            crate::storage_inspector::exact_schema_version(
-                                staged.table.metadata().current_schema_id(),
-                            ),
-                            crate::storage_inspector::exact_partition_spec_version(
-                                staged.table.metadata().default_partition_spec_id(),
-                            ),
-                            crate::storage_inspector::exact_sort_order_version(
-                                staged.table.metadata().default_sort_order_id(),
-                            ),
-                            fields,
-                            crate::storage_inspector::prepared_create_partition_fields(
-                                staged.table.metadata(),
-                                &finalization_context,
-                            )?,
-                            payload.clone(),
-                        )?
-                        .with_locations(mv_storage_locations(staged.table.metadata()));
-                        ConnectorStagedTableHandle::try_new_document_managed(
-                            self.owner(),
-                            request.operation_id,
-                            payload.clone(),
-                            target,
-                        )
-                    })();
-                    match managed_handle {
-                        Ok(handle) => handle,
-                        Err(error) => {
-                            return self.prepare_applied_unusable(&stage_publication,
-                                request.operation_id,
-                                format!(
-                                    "freeze document-managed staged target after staged create: {error}"
-                                ),
-                            );
-                        }
-                    }
-                } else {
-                    match ConnectorStagedTableHandle::try_new(
-                        self.owner(),
-                        request.operation_id,
-                        payload.clone(),
-                    ) {
-                        Ok(handle) => handle,
-                        Err(error) => {
-                            return self.prepare_applied_unusable(
-                                &stage_publication,
-                                request.operation_id,
-                                format!("freeze staged target after staged create: {error}"),
-                            );
-                        }
-                    }
-                };
-                if let Err(error) =
-                    novarocks_connector_api::connector::ConnectorOperationControl::check_active(
-                        &finalization_context,
-                    )
-                {
-                    return self.prepare_applied_unusable(
-                        &stage_publication,
-                        request.operation_id,
-                        error.to_string(),
-                    );
-                }
-                Ok(self.record_prepared(&request, stage_publication, staged, handle))
-            }
-            Err(RestStagedPrepareFailure::Unsupported(message)) => {
+            ExternalMutationOutcome::KnownUncommitted { failure, .. } => {
                 self.operations
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&request.operation_id);
-                // The neutral outcome has no `Unsupported` arm, and it should
-                // not grow one: its arms answer a send question — did
-                // anything happen out there? — and a refusal answers "no",
-                // exactly like any other proven-uncommitted failure. The reason
-                // for the refusal rides in the failure kind, where callers that
-                // care about "cannot" versus "could not" already look.
-                Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                    failure: ConnectorMutationFailure::new(
-                        ConnectorMutationFailureKind::Unsupported,
-                        message,
-                    ),
-                })
-            }
-            Err(RestStagedPrepareFailure::Conflict(failure)) => {
-                self.operations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&request.operation_id);
-                Ok(ConnectorStagedCreatePrepareOutcome::Conflict { failure })
-            }
-            Err(RestStagedPrepareFailure::KnownUncommitted(message)) => {
-                self.operations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&request.operation_id);
-                Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                    failure: ConnectorMutationFailure::new(
-                        ConnectorMutationFailureKind::Unavailable,
-                        message,
-                    ),
-                })
-            }
-            Err(RestStagedPrepareFailure::StageUncommitted(failure)) => {
-                self.operations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&request.operation_id);
+                    .remove(&id);
                 Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure })
             }
-            Err(RestStagedPrepareFailure::CommitUnknown(message)) => {
+            ExternalMutationOutcome::CommitUnknown { failure, evidence } => {
                 self.record_terminal(
-                    request.operation_id,
+                    id,
                     OperationState::StageUnknown {
-                        _stage_publication: stage_publication.clone(),
+                        _stage_publication: stage,
                     },
                 );
-                Ok(ConnectorStagedCreatePrepareOutcome::CommitUnknown {
-                    failure: ConnectorMutationFailure::new(
-                        ConnectorMutationFailureKind::Unavailable,
-                        message,
-                    ),
-                    evidence: stage_publication.evidence.clone(),
-                })
-            }
-            Err(RestStagedPrepareFailure::AppliedButUnusable(message)) => {
-                self.prepare_applied_unusable(&stage_publication, request.operation_id, message)
+                Ok(ConnectorStagedCreatePrepareOutcome::CommitUnknown { failure, evidence })
             }
         }
     }
@@ -3152,11 +2640,7 @@ fn validate_publish_evidence(
             crate::commit::model::OperationToken::from_mutation(request_operation_id),
             ident,
             prepared.staged.table.metadata(),
-            prepared
-                .staged
-                .existing
-                .as_ref()
-                .map(ReplacementBase::identity),
+            prepared.staged.base.recovery(),
             evidence.expected_snapshot_id,
         )
         .map_err(|error| invalid(error.to_string()))?;
@@ -3239,7 +2723,7 @@ fn publication_matches(
                         .metadata_location()
                         .is_some_and(|uri| expected.contains_metadata_file(uri))
             })
-        && if prepared.staged.existing.is_some() {
+        && if !matches!(prepared.staged.base, CreateBase::Staged) {
             // A later replacement can supersede every table property. The
             // original root and its marker survive in snapshot history.
             expected_snapshot_id

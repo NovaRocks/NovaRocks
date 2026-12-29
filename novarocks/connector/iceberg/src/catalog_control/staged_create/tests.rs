@@ -189,7 +189,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
         handle_digest: [7u8; 32],
         staged: StagedTableCreate {
             source: StageSource::Rest,
-            existing: None,
+            base: CreateBase::Staged,
             table,
             initialization_updates: Vec::new(),
             publication_updates: Vec::new(),
@@ -775,7 +775,7 @@ fn rest_stage_same_name_preserves_the_typed_failure_for_both_policies() {
                 "/v1/namespaces/db",
                 Reply::json(
                     200,
-                    &serde_json::json!({"namespace": ["db"], "properties": {}}),
+                    &serde_json::json!({"namespace": ["db"], "properties":{"location":"s3://warehouse/db"}}),
                 ),
             )
             .on("POST", "/v1/namespaces/db/tables", Reply::status(409)),
@@ -824,7 +824,7 @@ fn an_attributed_stage_with_unusable_full_metadata_preserves_applied_and_refuses
                 "/v1/namespaces/db",
                 Reply::json(
                     200,
-                    &serde_json::json!({"namespace":["db"],"properties":{}}),
+                    &serde_json::json!({"namespace":["db"],"properties":{"location":"s3://warehouse/db"}}),
                 ),
             )
             .on(
@@ -1030,7 +1030,7 @@ fn an_undeclared_routing_header_refuses_a_vended_ctas_before_staging() {
                 "/v1/namespaces/db",
                 Reply::json(
                     200,
-                    &serde_json::json!({"namespace": ["db"], "properties": {}}),
+                    &serde_json::json!({"namespace": ["db"], "properties":{"location":"s3://warehouse/db"}}),
                 ),
             ),
     );

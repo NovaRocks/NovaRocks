@@ -149,7 +149,7 @@ fn a_replacement_does_not_follow_a_recreated_or_changed_table() {
 #[tokio::test]
 async fn empty_replacement_freezes_one_new_root_against_the_original_main() {
     use crate::commit::fast_append::FastAppendPreparer;
-    use crate::commit::recovery::FrozenPublicationFacts;
+    use crate::commit::recovery::{CreateOrigin, FrozenPublicationFacts};
     use crate::commit::staging::{StagingBase, StagingEngine};
     let fixture = Fixture::new();
     let old = fixture.metadata_with_data_and_delete_manifests().await;
@@ -211,18 +211,24 @@ async fn empty_replacement_freezes_one_new_root_against_the_original_main() {
             token,
             &id,
             &preview,
-            Some((Some(old_head), &path)),
+            CreateOrigin::Replace(Some(old_head), &path),
             Some(new_id),
         )
         .unwrap();
     assert!(
         facts
-            .validate_create_target(token, &id, &preview, Some((None, &path)), Some(new_id))
+            .validate_create_target(
+                token,
+                &id,
+                &preview,
+                CreateOrigin::Replace(None, &path),
+                Some(new_id)
+            )
             .is_err()
     );
     assert!(
         facts
-            .validate_create_target(token, &id, &preview, None, Some(new_id))
+            .validate_create_target(token, &id, &preview, CreateOrigin::Staged, Some(new_id))
             .is_err()
     );
 }

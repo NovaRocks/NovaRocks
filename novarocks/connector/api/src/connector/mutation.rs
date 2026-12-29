@@ -363,6 +363,7 @@ pub enum ConnectorCatalogMutationOperation {
         policy: DropPolicy,
     },
     CreateTable {
+        replacement: Option<super::ConnectorReplacementTarget>,
         table: ConnectorTableIdentity,
         columns: Vec<ConnectorColumnDefinition>,
         comment: Option<Arc<str>>,

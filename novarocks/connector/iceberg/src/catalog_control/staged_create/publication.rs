@@ -110,7 +110,32 @@ pub(super) fn create_intent(
             "Document-managed create requires a zero-row sealed write",
         ));
     }
-    if let Some(base) = &prepared.staged.existing {
+    if matches!(prepared.staged.base, CreateBase::Created) {
+        let table = &prepared.staged.table;
+        let metadata = table.metadata();
+        return OperationIntent::new(OperationIntentParts {
+            target: TableTarget {
+                ident: table.identifier().clone(),
+                uuid: Some(metadata.uuid()),
+            },
+            target_ref: "main".into(),
+            start: None,
+            changes: FileChanges::default(),
+            dependencies: vec![],
+            protocol: CommitProtocol::Append {
+                schema: metadata.current_schema().clone(),
+                output_spec_id: metadata.default_partition_spec_id(),
+            },
+            shape: RequestShape::SnapshotProducing,
+            summary: BTreeMap::from([(
+                CTAS_OPERATION_MARKER.into(),
+                publication_marker(prepared.publication_id),
+            )]),
+            token,
+        })?
+        .with_compact_stage(0);
+    }
+    if let CreateBase::Replace(base) = &prepared.staged.base {
         return replacement::intent(
             prepared.staged.table.identifier(),
             &base.metadata,
@@ -155,11 +180,10 @@ pub(super) fn create_prefix(
     }
     Ok(PreparedChange {
         updates,
-        requirements: prepared
-            .staged
-            .existing
-            .as_ref()
-            .map_or_else(Vec::new, |base| base.requirements.clone()),
+        requirements: match &prepared.staged.base {
+            CreateBase::Replace(base) => base.requirements.clone(),
+            CreateBase::Created | CreateBase::Staged => Vec::new(),
+        },
     })
 }
 
@@ -208,7 +232,27 @@ impl PublicationPreparer for CreatePublisher {
         attempt: &IcebergCommitAttempt,
     ) -> crate::iceberg::Result<StagingBase> {
         attempt.check_active()?;
-        if let Some(base) = &self.prepared.staged.existing {
+        if matches!(self.prepared.staged.base, CreateBase::Created) {
+            // Read fresh metadata on every append round. The intent still
+            // binds the response UUID, schema and spec that the writer used.
+            let catalog = self.adapter.runtime.novarocks_catalog();
+            let base = catalog
+                .load_commit_base_for_request(
+                    crate::catalog::CatalogTableName::from_identifier(
+                        self.prepared.staged.table.identifier(),
+                    ),
+                    attempt.file_io().clone(),
+                    crate::catalog::SnapshotLoading::All,
+                    attempt.read_binding(),
+                )
+                .await?;
+            attempt.check_active()?;
+            return Ok(StagingBase::Existing {
+                metadata: base.metadata,
+                metadata_location: base.metadata_location,
+            });
+        }
+        if let CreateBase::Replace(base) = &self.prepared.staged.base {
             return Ok(StagingBase::Existing {
                 metadata: base.metadata.as_ref().clone(),
                 metadata_location: base.metadata_location.clone(),
@@ -234,11 +278,7 @@ impl PublicationPreparer for CreatePublisher {
             operation.token(),
             request.identifier(),
             self.prepared.staged.table.metadata(),
-            self.prepared
-                .staged
-                .existing
-                .as_ref()
-                .map(ReplacementBase::identity),
+            self.prepared.staged.base.recovery(),
             request.ref_snapshot_after("main"),
         )?;
         let ident = request.identifier();
@@ -306,7 +346,7 @@ impl PublicationPreparer for CreatePublisher {
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
-        let expectation = (self.prepared.staged.source == StageSource::Rest && self.prepared.staged.existing.is_none())
+        let expectation = (self.prepared.staged.source == StageSource::Rest && matches!(self.prepared.staged.base, CreateBase::Staged))
             .then(|| publication_expectation(&self.prepared, request.ref_snapshot_after("main")));
         self.adapter
             .runtime
@@ -691,7 +731,7 @@ mod tests {
                 handle_digest: [9; 32],
                 staged: StagedTableCreate {
                     source: StageSource::Rest,
-                    existing: None,
+                    base: CreateBase::Staged,
                     table,
                     initialization_updates,
                     publication_updates: vec![TableUpdate::SetProperties {

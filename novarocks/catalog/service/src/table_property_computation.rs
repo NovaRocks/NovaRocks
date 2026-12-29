@@ -45,6 +45,7 @@ pub(crate) enum TrinoTablePropertySyntax {
 }
 
 pub(crate) struct TrinoTablePropertyCpuInput {
+    pub(crate) replacement: Option<novarocks_connector_api::connector::ConnectorReplacementTarget>,
     pub(crate) source: Arc<str>,
     pub(crate) syntax: TrinoTablePropertySyntax,
     pub(crate) binding: CatalogTablePropertyBinding,
@@ -62,6 +63,7 @@ pub(crate) enum TrinoTablePropertyOutput {
 }
 
 pub(crate) struct PreparedTrinoTableLike {
+    replacement: Option<novarocks_connector_api::connector::ConnectorReplacementTarget>,
     pub(crate) table: CreateTableSqlCommand,
     expanded: Vec<Vec<TableColumnDef>>,
     binding: CatalogTablePropertyBinding,
@@ -112,8 +114,14 @@ impl PreparedTrinoTableLike {
                 ));
             }
         }
-        freeze_create(self.binding, self.command, self.table, columns)
-            .map(TrinoTablePropertyOutput::Mutation)
+        freeze_create(
+            self.binding,
+            self.command,
+            self.table,
+            columns,
+            self.replacement,
+        )
+        .map(TrinoTablePropertyOutput::Mutation)
     }
 }
 
@@ -139,6 +147,7 @@ impl TrinoTablePropertyCpuInput {
     pub(crate) fn run(self) -> Result<TrinoTablePropertyOutput, QueryServiceError> {
         let Self {
             source,
+            replacement,
             syntax,
             binding,
             command,
@@ -158,6 +167,7 @@ impl TrinoTablePropertyCpuInput {
                 if !table.likes.is_empty() {
                     return Ok(TrinoTablePropertyOutput::Like(Box::new(
                         PreparedTrinoTableLike {
+                            replacement,
                             expanded: Vec::new(),
                             table,
                             binding,
@@ -167,7 +177,7 @@ impl TrinoTablePropertyCpuInput {
                 }
                 let columns = crate::statement::lower_semantic_create_table_columns(&table.columns)
                     .map_err(column_lowering_error)?;
-                freeze_create(binding, command, table, columns)
+                freeze_create(binding, command, table, columns, replacement)
                     .map(TrinoTablePropertyOutput::Mutation)
             }
             TrinoTablePropertySyntax::Set(properties) => {
@@ -207,6 +217,7 @@ fn freeze_create(
     command: CommandContext,
     prepared: CreateTableSqlCommand,
     columns: Vec<TableColumnDef>,
+    replacement: Option<novarocks_connector_api::connector::ConnectorReplacementTarget>,
 ) -> Result<PreparedTableMutationInput, QueryServiceError> {
     let columns = columns
         .iter()
@@ -230,9 +241,13 @@ fn freeze_create(
                 CreatePolicy::FailIfExists
             }
             novarocks_connector_types::CreateOrReplacePolicy::ReplaceIfExists => {
-                return Err(internal("replacement requires a bound target"));
+                if replacement.is_none() {
+                    return Err(internal("Replacement requires a bound target"));
+                }
+                CreatePolicy::FailIfExists
             }
         },
+        replacement,
     };
     freeze_mutation(binding, command, operation)
 }
