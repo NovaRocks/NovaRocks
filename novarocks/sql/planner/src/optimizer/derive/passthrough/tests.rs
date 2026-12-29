@@ -263,7 +263,6 @@ fn repeat_output_does_not_inherit_child_hash_distribution() {
     let op = RepeatOp {
         repeat_column_ref_list: vec![vec!["k".to_string()], vec![]],
         repeat_column_ref_ids: vec![vec![ColumnId(1)], vec![]],
-        grouping_ids: vec![0, 1],
         all_rollup_columns: vec!["k".to_string()],
         all_rollup_column_ids: vec![ColumnId(1)],
         grouping_key_aliases: vec![],

@@ -145,8 +145,6 @@ fn dedicated_grouping_reuses_original_repeat_and_public_type_author() {
     );
     let actual = actual.repeat.unwrap();
     let expected = expected.repeat.unwrap();
-    assert_eq!(actual.grouping_ids, vec![0, 1]);
-    assert_eq!(actual.grouping_ids, expected.grouping_ids);
     assert_eq!(actual.grouping_fn_args, expected.grouping_fn_args);
     assert_eq!(actual.grouping_fn_arg_ids, expected.grouping_fn_arg_ids);
     assert_eq!(actual.all_rollup_columns, vec!["k"]);
@@ -154,7 +152,8 @@ fn dedicated_grouping_reuses_original_repeat_and_public_type_author() {
         actual.repeat_column_ref_list,
         vec![vec!["k".to_owned()], Vec::<String>::new()]
     );
-    assert_eq!(actual.grouping_fn_args.len(), 1);
+    // The ordinal of the grouping set follows the authored call.
+    assert_eq!(actual.grouping_fn_args.len(), 2);
     assert_eq!(actual.grouping_fn_args[0].1, vec!["k"]);
     assert_eq!(actual.grouping_fn_ids, expected.grouping_fn_ids);
     assert_eq!(
@@ -3421,13 +3420,20 @@ fn empty_grouping_sets_keep_exact_repeat_multiplicity_and_count_binding() {
         );
         // This analyzer stage leaves the per-group ColumnId mapping unpopulated.
         assert!(repeat.repeat_column_ref_ids.is_empty());
-        assert_eq!(repeat.grouping_ids, vec![0; repeats]);
         assert!(repeat.all_rollup_columns.is_empty());
         assert!(repeat.all_rollup_column_ids.is_empty());
-        assert!(repeat.grouping_fn_args.is_empty());
+        // The ordinal of the set is the only key.
+        assert_eq!(
+            repeat.grouping_fn_args,
+            vec![("__grouping_set".to_owned(), Vec::new())]
+        );
         assert!(repeat.grouping_fn_arg_ids.is_empty());
-        assert!(repeat.grouping_fn_ids.is_empty());
-        assert!(select.group_by.is_empty());
+        assert_eq!(repeat.grouping_fn_ids.len(), 1);
+        assert_eq!(select.group_by.len(), 1);
+        assert_eq!(
+            grouping_fn_group_by_id(select, "__grouping_set"),
+            repeat.grouping_fn_ids[0].1
+        );
         assert!(select.has_aggregation);
         assert_eq!(select.projection.len(), 1);
         assert_eq!(query.output_columns.len(), 1);
@@ -3496,11 +3502,6 @@ fn test_group_by_rollup() {
         // Level 2: none active
         assert_eq!(repeat.repeat_column_ref_list[2].len(), 0);
 
-        // Grouping IDs
-        assert_eq!(repeat.grouping_ids[0], 0b00); // both active
-        assert_eq!(repeat.grouping_ids[1], 0b01); // b NULLed (least-significant bit)
-        assert_eq!(repeat.grouping_ids[2], 0b11); // both NULLed
-
         // All rollup columns
         assert_eq!(repeat.all_rollup_columns.len(), 2);
     } else {
@@ -3533,8 +3534,6 @@ fn test_group_by_rollup_output_columns() {
             2,
             "ROLLUP(a) should have 2 levels"
         );
-        assert_eq!(repeat.grouping_ids[0], 0b0); // active
-        assert_eq!(repeat.grouping_ids[1], 0b1); // NULLed
     } else {
         panic!("expected Select body with RepeatInfo");
     }
@@ -3557,7 +3556,12 @@ fn test_group_by_rollup_with_grouping() {
         // GROUPING(o_orderstatus) should be recorded. The name is an internal
         // placeholder (__grouping_fn_N) rather than the user alias — the alias
         // mapping is handled later by the planner when constructing PlanRepeatNode.
-        assert_eq!(repeat.grouping_fn_args.len(), 1);
+        // The ordinal of the grouping set follows the authored calls.
+        assert_eq!(repeat.grouping_fn_args.len(), 2);
+        assert_eq!(
+            repeat.grouping_fn_args[1],
+            ("__grouping_set".to_owned(), Vec::new())
+        );
         assert_eq!(repeat.grouping_fn_args[0].0, "__grouping_fn_0");
         assert_eq!(repeat.grouping_fn_args[0].1, vec!["o_orderstatus"]);
     } else {
@@ -3964,9 +3968,8 @@ fn nested_synthetic_selects_keep_their_own_grouping_analysis() {
             panic!("inner SELECT");
         };
         let repeat = inner.repeat.as_ref().expect("inner ROLLUP");
-        assert_eq!(repeat.grouping_ids, vec![0, 1]);
         assert_eq!(repeat.all_rollup_columns, vec!["k"]);
-        assert_eq!(repeat.grouping_fn_args.len(), 1);
+        assert_eq!(repeat.grouping_fn_args.len(), 2);
         assert_eq!(repeat.grouping_fn_args[0].1, vec!["k"]);
         assert_eq!(
             inner.projection[1].expr.value_type.data_type(),
@@ -4085,7 +4088,7 @@ fn grouping_arity_error_and_query_boundaries_are_original_and_local() {
 }
 
 #[test]
-fn grouping_order_by_late_call_keeps_distinct_default_mask_and_user_literal() {
+fn grouping_order_by_late_call_follows_the_set_ordinal_and_keeps_user_literal() {
     let resolved = parse_raw_and_analyze(
         sql_catalog![Numeric],
         "SELECT -9000, a FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a) ORDER BY grouping(t.a)",
@@ -4101,7 +4104,7 @@ fn grouping_order_by_late_call_keeps_distinct_default_mask_and_user_literal() {
     assert!(
         find_grouping_ref_id(
             &resolved.sort_key_expr(&resolved.order_by[0]),
-            "__grouping_fn_1"
+            "__grouping_fn_0"
         )
         .is_some()
     );
@@ -4315,7 +4318,7 @@ fn p1_grouping_marker_replaced_in_having_in_subquery_join_condition() {
 }
 
 #[test]
-fn p1_synthetic_grouping_does_not_replace_real_marker_literal() {
+fn grouping_set_ordinal_does_not_replace_a_user_literal() {
     let resolved = parse_and_analyze(
         sql_catalog![Numeric],
         "SELECT -9000 AS marker, k1 FROM t1 GROUP BY ROLLUP(k1)",
@@ -4330,11 +4333,11 @@ fn p1_synthetic_grouping_does_not_replace_real_marker_literal() {
             .expect("ROLLUP should produce RepeatInfo")
             .grouping_fn_args
             .iter()
-            .any(|(name, _)| name == "__grouping_fn_0"),
-        "ROLLUP without explicit GROUPING should still synthesize grouping_fn"
+            .any(|(name, _)| name == "__grouping_set"),
+        "ROLLUP without explicit GROUPING should still number its sets"
     );
     assert!(
-        find_grouping_ref_id(&sel.projection[0].expr, "__grouping_fn_0").is_none(),
+        find_grouping_ref_id(&sel.projection[0].expr, "__grouping_set").is_none(),
         "real -9000 literal must not be rewritten to synthetic grouping ColumnRef"
     );
     match &sel.projection[0].expr.kind {
@@ -4349,31 +4352,6 @@ fn typed_grouping_profile_borrows_real_keys_and_preserves_repeat_facts() {
         "SELECT k, grouping(k), sum(v) FROM (VALUES (1,10),(2,20)) t(k,v) GROUP BY ROLLUP(k)",
     )
     .unwrap();
-    let control = crate::compiler::SqlCompileControl::unbounded();
-    let ctx = AnalyzerContext {
-        grouping_scope: Default::default(),
-        purpose: QueryAnalysisPurpose::Ordinary,
-        effects: Default::default(),
-        view_stack: Default::default(),
-        control: &control,
-        constant_policy: crate::constant::test_constant_policy(),
-        materialized_values: None,
-        statement_relation: None,
-        prepared_parameters: None,
-        table_sequence: None,
-        catalog: &TestCatalog,
-        current_database: "default",
-        function_catalog: sql_catalog![Aggregate],
-        sql_semantics: Default::default(),
-        factory: std::rc::Rc::new(std::cell::RefCell::new(
-            crate::column_id::ColumnRefFactory::new(),
-        )),
-        ctes: Default::default(),
-        pending_ctes: Default::default(),
-        next_subquery_id: Default::default(),
-        collected_subqueries: Default::default(),
-        cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
-    };
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
         panic!("SELECT");
     };
@@ -4381,19 +4359,17 @@ fn typed_grouping_profile_borrows_real_keys_and_preserves_repeat_facts() {
         panic!("ROLLUP");
     };
     let original_key = &sets.sets[0][0];
-    let spec = ctx.extract_repeat_from_group_by(select).unwrap().unwrap();
-    assert_eq!(
-        spec.grouping_sets.iter().map(Vec::len).collect::<Vec<_>>(),
-        vec![1, 0]
-    );
-    assert!(std::ptr::eq(spec.all_group_by_exprs[0], original_key));
-    assert!(std::ptr::eq(spec.grouping_sets[0][0], original_key));
+    let spec = GroupingSpec::from_clause(&select.group_by)
+        .unwrap()
+        .unwrap();
+    assert_eq!(spec.keys.len(), 1);
+    assert!(std::ptr::eq(spec.keys[0].syntax, original_key));
+    assert!(spec.keys[0].column_only);
     let (actual, _, _) = analyze(sql_catalog![Aggregate], &query, &TestCatalog, "default").unwrap();
     let QueryBody::Select(actual) = actual.body else {
         panic!("resolved SELECT");
     };
     let repeat = actual.repeat.as_ref().unwrap();
-    assert_eq!(repeat.grouping_ids, vec![0, 1]);
     assert_eq!(repeat.all_rollup_columns, vec!["k"]);
     assert_eq!(
         actual.projection[0].expr.value_type.data_type(),
@@ -4405,40 +4381,25 @@ fn typed_grouping_profile_borrows_real_keys_and_preserves_repeat_facts() {
         panic!("SELECT");
     };
     let group = select.group_by.as_mut().unwrap();
-    group.distinct = true;
-    assert_eq!(
-        ctx.extract_repeat_from_group_by(select).unwrap_err().kind(),
-        crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
-    );
-    let group = select.group_by.as_mut().unwrap();
-    group.distinct = false;
     group
         .elements
         .push(ast::GroupingElement::Auto(ast::AutoGroupBy {
             span: group.span,
         }));
     assert_eq!(
-        ctx.extract_repeat_from_group_by(select).unwrap_err().kind(),
+        GroupingSpec::from_clause(&select.group_by)
+            .unwrap_err()
+            .kind(),
         crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
     );
     let group = select.group_by.as_mut().unwrap();
     group.elements.clear();
     assert_eq!(
-        ctx.extract_repeat_from_group_by(select).unwrap_err().kind(),
+        GroupingSpec::from_clause(&select.group_by)
+            .unwrap_err()
+            .kind(),
         crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
     );
-    let group = select.group_by.as_mut().unwrap();
-    group
-        .elements
-        .push(ast::GroupingElement::Simple(ast::SimpleGroupBy {
-            columns: ast::AstVec::new(),
-            span: group.span,
-        }));
-    assert_eq!(
-        ctx.extract_repeat_from_group_by(select).unwrap_err().kind(),
-        crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
-    );
-    assert!(ctx.collected_subqueries.borrow().is_empty());
 }
 
 #[test]
@@ -4498,12 +4459,11 @@ fn test_group_by_grouping_sets_with_grouping() {
             .as_ref()
             .expect("GROUPING SETS should produce RepeatInfo");
         assert_eq!(repeat.repeat_column_ref_list.len(), 2);
-        assert_eq!(repeat.grouping_ids, vec![0b11, 0b00]);
         assert_eq!(
             repeat.all_rollup_columns,
             vec!["o_orderstatus".to_string(), "o_orderpriority".to_string()]
         );
-        assert_eq!(repeat.grouping_fn_args.len(), 2);
+        assert_eq!(repeat.grouping_fn_args.len(), 3);
         assert_eq!(
             repeat.grouping_fn_args[0].1,
             vec!["o_orderstatus".to_string(), "o_orderpriority".to_string()]

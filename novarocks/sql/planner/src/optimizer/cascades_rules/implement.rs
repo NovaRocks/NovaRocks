@@ -1154,7 +1154,6 @@ impl Rule for RepeatToPhysical {
             op: Operator::PhysicalRepeat(RepeatOp {
                 repeat_column_ref_list: op.repeat_column_ref_list.clone(),
                 repeat_column_ref_ids: op.repeat_column_ref_ids.clone(),
-                grouping_ids: op.grouping_ids.clone(),
                 all_rollup_columns: op.all_rollup_columns.clone(),
                 all_rollup_column_ids: op.all_rollup_column_ids.clone(),
                 grouping_key_aliases: op.grouping_key_aliases.clone(),

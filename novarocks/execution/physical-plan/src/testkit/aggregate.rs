@@ -290,6 +290,7 @@ pub fn add_aggregate_with_grouping(
                     output,
                 }]),
                 grouping,
+                empty_groups: Box::new([]),
             },
         })
         .unwrap();

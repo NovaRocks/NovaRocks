@@ -41,6 +41,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 type Error = AggregateNodeCodecError;
 
 mod collections;
+mod empty_groups;
 pub(crate) use collections::{
     CollectionProjection, decode_collection_lookup_work, decode_collection_references,
     decode_collections, encode_collection_lookup_work, encode_collection_references,
@@ -78,6 +79,7 @@ type AggregateBody<'a> = (
     &'a [(novarocks_expression_types::RootOrdinal, p::ValueId)],
     &'a [p::AggregateCall],
     p::AggregateGrouping,
+    &'a [Box<[Option<i64>]>],
 );
 fn physical(input: &p::PhysicalNode) -> Result<AggregateBody<'_>, Error> {
     match &input.kind {
@@ -85,7 +87,8 @@ fn physical(input: &p::PhysicalNode) -> Result<AggregateBody<'_>, Error> {
             group_by,
             calls,
             grouping,
-        } => Ok((group_by, calls, *grouping)),
+            empty_groups,
+        } => Ok((group_by, calls, *grouping, empty_groups)),
         _ => Err(invalid("physical node is not Aggregate")),
     }
 }
@@ -179,8 +182,9 @@ fn encode_root_model(
     input: &p::PhysicalNode,
     e: &EncodedExpressions<'_, '_, '_>,
     roots: bool,
+    w: &mut CompileCheckpoints<'_>,
 ) -> Result<(Model, usize), Error> {
-    let (groups, calls, _) = physical(input)?;
+    let (groups, calls, _, empty_groups) = physical(input)?;
     let mut model = base_model(
         input.inputs.len(),
         input.required_inputs.len(),
@@ -195,6 +199,10 @@ fn encode_root_model(
             bytes::<p::AggregateCall>(calls.len())?,
         )?,
     )?;
+    let known = add(
+        known,
+        empty_groups::count_encode(empty_groups, &mut model, w)?,
+    )?;
     // This namespace count is admitted before its source lookup loop. The
     // original expression invoice includes the same aggregate source owners.
     model.delegated_work = encode_collection_lookup_work(groups, calls, e)?;
@@ -202,6 +210,7 @@ fn encode_root_model(
         encode_header_requests(input, &mut model)?;
         model.request::<wire::ExpressionOutput>(groups.len(), 1)?;
         model.request::<wire::AggregateCall>(calls.len(), 1)?;
+        empty_groups::request_encode(empty_groups, &mut model, w)?;
     }
     Ok((model, known))
 }
@@ -230,7 +239,7 @@ fn prepare_encode_core<'parent>(
     let mut early = if admit.is_some() && same && physical(input).is_ok() {
         // Only a successful original shape projection supplies known requests.
         // Ordinary malformed-shape diagnostics retain their original body order.
-        Some(encode_root_model(input, e, true)?)
+        Some(encode_root_model(input, e, true, w)?)
     } else {
         None
     };
@@ -247,11 +256,11 @@ fn prepare_encode_core<'parent>(
         },
         w,
     )?;
-    let (groups, calls, _) = completed(physical(input), w)?;
+    let (groups, calls, _, empty_groups) = completed(physical(input), w)?;
     let roots_prepared = early.is_some();
     let (mut model, known) = match early.take() {
         Some(roots) => roots,
-        None => encode_root_model(input, e, false)?,
+        None => encode_root_model(input, e, false, w)?,
     };
     node_gate(&model, source, values.count(), l.node, &mut admit)?;
     count_prefix(model.inputs, model.items, source, known, l.node, w)?;
@@ -262,6 +271,7 @@ fn prepare_encode_core<'parent>(
         encode_header_requests(input, &mut model)?;
         model.request::<wire::ExpressionOutput>(groups.len(), 1)?;
         model.request::<wire::AggregateCall>(calls.len(), 1)?;
+        empty_groups::request_encode(empty_groups, &mut model, w)?;
     }
     node_gate(&model, source, values.count(), l.node, &mut admit)?;
     let collection = CollectionProjection {
@@ -337,6 +347,7 @@ fn decode_root_model(
     e: &DecodedExpressions<'_, '_, '_>,
     a: &MaterializedAggregateBindings<'_, '_, '_>,
     roots: bool,
+    w: &mut CompileCheckpoints<'_>,
 ) -> Result<(Model, usize), Error> {
     let body = raw(input)?;
     let port = input
@@ -357,6 +368,15 @@ fn decode_root_model(
             bytes::<wire::AggregateCall>(body.calls.capacity())?,
         )?,
     )?;
+    let known = add(
+        known,
+        empty_groups::count_decode(
+            &body.empty_groups,
+            body.empty_groups.capacity(),
+            &mut base,
+            w,
+        )?,
+    )?;
     // Counts, types and emit each use the same actual count-sized lookup.
     // Admit all three passes before lending this immutable base to the child.
     base.delegated_work = decode_collection_lookup_work(&body.group_by, &body.calls, e, a)?;
@@ -367,6 +387,7 @@ fn decode_root_model(
             2,
         )?;
         base.request::<p::AggregateCall>(body.calls.len(), 2)?;
+        empty_groups::request_decode(&body.empty_groups, &mut base, w)?;
     }
     Ok((base, known))
 }
@@ -396,7 +417,7 @@ fn prepare_decode_core<'parent>(
     let mut early = if admit.is_some() && same && raw(input).is_ok() && input.output.is_some() {
         // Only a successful original shape projection supplies known requests.
         // Ordinary malformed-shape diagnostics retain their original body order.
-        Some(decode_root_model(input, e, a, true)?)
+        Some(decode_root_model(input, e, a, true, w)?)
     } else {
         None
     };
@@ -433,7 +454,7 @@ fn prepare_decode_core<'parent>(
     let roots_prepared = early.is_some();
     let (mut base, known) = match early.take() {
         Some(roots) => roots,
-        None => decode_root_model(input, e, a, false)?,
+        None => decode_root_model(input, e, a, false, w)?,
     };
     node_gate(&base, source, e.values().count(), l.node, &mut admit)?;
     count_prefix(base.inputs, base.items, source, known, l.node, w)?;
@@ -448,6 +469,7 @@ fn prepare_decode_core<'parent>(
             2,
         )?;
         base.request::<p::AggregateCall>(body.calls.len(), 2)?;
+        empty_groups::request_decode(&body.empty_groups, &mut base, w)?;
     }
     node_gate(&base, source, e.values().count(), l.node, &mut admit)?;
     let collection = CollectionProjection {
@@ -536,8 +558,9 @@ fn emit_encode(
 ) -> Result<wire::PhysicalNode, Error> {
     let (inputs, required_inputs, output_properties, output) =
         encode_header(input, source, l.node, w)?;
-    let (groups, calls, grouping) = physical(input)?;
+    let (groups, calls, grouping, empty_groups) = physical(input)?;
     let (group_by, emitted) = encode_collections(groups, calls, e, w)?;
+    let empty_groups = empty_groups::encode(empty_groups, w)?;
     let output = wire::PhysicalNode {
         expressions: None,
         id: input.id.get(),
@@ -549,6 +572,7 @@ fn emit_encode(
             group_by,
             calls: emitted,
             grouping: encode_grouping(grouping),
+            empty_groups,
         })),
     };
     w.step()?;
@@ -566,6 +590,7 @@ fn emit_decode(
         decode_header(input, source, l.node, w)?;
     let body = raw(input)?;
     let (group_by, calls) = decode_collections(&body.group_by, &body.calls, a, w)?;
+    let empty_groups = empty_groups::decode(&body.empty_groups, w)?;
     let output = p::PhysicalNode {
         expressions: None,
         id: p::NodeId::new(input.id),
@@ -577,6 +602,7 @@ fn emit_decode(
             group_by: boxed(group_by, w)?,
             calls: boxed(calls, w)?,
             grouping: decode_grouping(body.grouping)?,
+            empty_groups,
         },
     };
     // The AggregateBinding lives inline in each AggregateCall. No outer Box is

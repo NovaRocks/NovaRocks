@@ -217,6 +217,7 @@ fn complete_cross_fragment() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
                 group_by: Box::from([(group_key, imports[0])]),
                 calls: Box::default(),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         )
         .unwrap();
@@ -406,6 +407,7 @@ fn complete_multi_scan_union(local_groups: bool) -> Arc<FragmentPackage> {
                     group_by: Box::from([(key, union_key)]),
                     calls: Box::default(),
                     grouping: AggregateGrouping::Partial,
+                    empty_groups: Box::new([]),
                 },
             )
             .unwrap();
@@ -427,6 +429,7 @@ fn complete_multi_scan_union(local_groups: bool) -> Arc<FragmentPackage> {
                 group_by: Box::from([(key, union_key)]),
                 calls: Box::default(),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         )
         .unwrap();

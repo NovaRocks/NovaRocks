@@ -93,6 +93,13 @@ ORDER BY region NULLS LAST, item NULLS LAST;
 | 地区和商品、地区、总计 | `ROLLUP(region, item)` |
 | 上面三层再加跨地区的商品合计 | `CUBE(region, item)` |
 | 只要两个独立的小计和总计 | `GROUPING SETS ((region), (item), ())` |
+| 每个地区内的明细和小计，不要总计 | `region, ROLLUP(item)` |
+
+GROUP BY 可以并列写多个元素，结果取各元素分组集合的所有组合。`GROUP BY region, ROLLUP(item)` 相当于 `GROUPING SETS ((region, item), (region))`。组合后相同的集合各自输出一份，上例再写一个 `ROLLUP(item)` 时明细会出现三次。只要一份时写 `GROUP BY DISTINCT`，它按集合包含的列去重，不会合并真实的重复数据。
+
+空集合 `()` 汇总全部输入，没有输入行时仍返回一行，其中 `count` 为 0，`sum` 为 NULL。写几个空集合就有几行。
+
+ROLLUP、CUBE 和 GROUPING SETS 里只能写列名，表达式先放进派生表，否则报 `INVALID_COLUMN_REFERENCE`。并列的普通元素可以写表达式和序号。一条 GROUP BY 最多组合出 2048 个集合，超过时报 `TOO_MANY_GROUPING_SETS`。数量按书写的内容计算，DISTINCT 去重之前就检查。
 
 ## 让分组键跟随输出列
 

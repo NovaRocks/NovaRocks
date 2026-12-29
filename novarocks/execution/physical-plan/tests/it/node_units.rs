@@ -1088,6 +1088,7 @@ fn aggregate_filter(
                     output,
                 }]),
                 grouping,
+                empty_groups: Box::new([]),
             },
             expressions: None,
         })

@@ -3065,8 +3065,12 @@ condition,
             joined(grouping_values, ", ", |(input, output): &(ValueId, ValueId), formatter: &mut fmt::Formatter<'_>| write!(formatter, "v{}->v{}", input.get(), output.get())),
             joined(grouping_outputs, ", ", |output: &novarocks_physical_plan::GroupingOutput, formatter: &mut fmt::Formatter<'_>| write!(
                     formatter,
-                    "[{}]->v{}",
-                    format_value_ids(&output.arguments),
+                    "{}->v{}",
+                    if output.arguments.is_empty() {
+                        "ordinal".to_owned()
+                    } else {
+                        format!("[{}]", format_value_ids(&output.arguments))
+                    },
                     output.output.get()
                 ))
         )),

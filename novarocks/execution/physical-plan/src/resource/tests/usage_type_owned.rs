@@ -362,6 +362,7 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools) {
                         output: ValueId::new(0),
                     }]),
                     grouping: AggregateGrouping::Complete,
+                    empty_groups: Box::new([]),
                 },
             ),
         );

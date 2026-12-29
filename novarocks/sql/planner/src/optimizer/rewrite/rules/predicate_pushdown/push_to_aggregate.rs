@@ -216,6 +216,10 @@ pub(super) fn stable_group_keys<'a>(
     aggregate: &'a LogicalAggregateOp,
     input: &OptExpr,
 ) -> HashMap<ColumnId, &'a novarocks_scalar_types::FunctionValueType> {
+    // An empty group has no input row that a predicate could remove.
+    if !aggregate.output_layout.empty_groups.is_empty() {
+        return HashMap::new();
+    }
     let input_ids = collect_output_ids_opt(input);
     aggregate
         .group_by

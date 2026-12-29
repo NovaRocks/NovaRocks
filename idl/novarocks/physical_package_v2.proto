@@ -713,7 +713,13 @@ message AggregateNode {
   repeated ExpressionOutput group_by = 1;
   repeated AggregateCall calls = 2;
   AggregateGrouping grouping = 3;
+  // The groups that exist even without input rows, one per empty grouping set.
+  repeated EmptyGroup empty_groups = 4;
 }
+// One value for each grouping key, in key order.
+message EmptyGroup { repeated EmptyGroupKey keys = 1; }
+// An absent constant is NULL.
+message EmptyGroupKey { optional int64 constant = 1; }
 enum AggregateGrouping {
   AGGREGATE_GROUPING_UNSPECIFIED = 0;
   AGGREGATE_GROUPING_PARTIAL = 1;
@@ -917,6 +923,7 @@ message ValueMapping {
 }
 message GroupingOutput {
   optional uint32 output_value_id = 1;
+  // Without arguments, the output is the ordinal of the grouping set.
   repeated uint32 argument_value_ids = 2;
 }
 message GenerateSeriesNode {

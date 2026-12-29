@@ -218,7 +218,6 @@ fn repeat(child: PhysicalPlanNode, original: &OutputColumn) -> PhysicalPlanNode 
         kind: PhysicalPlanKind::Repeat(PlanRepeatNode {
             repeat_column_ref_list: vec![vec![original.name.clone()], vec![]],
             repeat_column_ref_ids: vec![vec![original.column_id], vec![]],
-            grouping_ids: vec![0, 1],
             all_rollup_columns: vec![original.name.clone()],
             all_rollup_column_ids: vec![original.column_id],
             grouping_key_aliases: vec![],

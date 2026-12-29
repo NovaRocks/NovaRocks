@@ -963,6 +963,7 @@ pub fn try_aggregate_topn_typed(
                 group_by: Box::from([(group_key, grouped)]),
                 calls: Box::default(),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         )
         .unwrap();

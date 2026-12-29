@@ -214,6 +214,7 @@ impl Fixture {
                     group_by: Box::default(),
                     calls: Box::default(),
                     grouping: AggregateGrouping::Complete,
+                    empty_groups: Box::new([]),
                 },
             )
             .unwrap();

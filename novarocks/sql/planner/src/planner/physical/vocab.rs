@@ -80,6 +80,10 @@ impl HashSource {
 pub(crate) struct AggregateOutputLayout {
     pub group_key_columns: Vec<OutputColumn>,
     pub aggregate_columns: Vec<OutputColumn>,
+    /// The groups that exist even without input rows, one per empty grouping
+    /// set. Each has a value for every key: NULL, or the constant that Repeat
+    /// writes for that set.
+    pub empty_groups: Vec<Vec<Option<i64>>>,
 }
 
 impl AggregateOutputLayout {
@@ -90,7 +94,13 @@ impl AggregateOutputLayout {
         Self {
             group_key_columns,
             aggregate_columns,
+            empty_groups: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_empty_groups(mut self, empty_groups: Vec<Vec<Option<i64>>>) -> Self {
+        self.empty_groups = empty_groups;
+        self
     }
 
     #[allow(

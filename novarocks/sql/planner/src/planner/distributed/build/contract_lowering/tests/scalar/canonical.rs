@@ -63,7 +63,6 @@ pub(in crate::planner::distributed::build) fn repeat_plan(nested: bool) -> Physi
         kind: PhysicalPlanKind::Repeat(PlanRepeatNode {
             repeat_column_ref_list: vec![vec![source.name.clone()], vec![]],
             repeat_column_ref_ids: vec![vec![source.column_id], vec![]],
-            grouping_ids: vec![0, 1],
             all_rollup_columns: vec![source.name.clone()],
             all_rollup_column_ids: vec![source.column_id],
             grouping_key_aliases: vec![],

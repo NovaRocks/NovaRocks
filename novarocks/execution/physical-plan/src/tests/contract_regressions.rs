@@ -1235,6 +1235,7 @@ fn grouped_runtime_filter_parent_fixture(nullable: bool) -> (Fragment, RuntimeFi
         group_by,
         calls,
         grouping: AggregateGrouping::Partial,
+        ..
     } = &aggregate.kind
     else {
         panic!("original partial aggregate required")

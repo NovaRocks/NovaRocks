@@ -1255,8 +1255,8 @@ fn p2_repeat_grouping_aggregate_outputs_follow_group_by_order() {
     let (project, aggregate) = root_project_over_aggregate(&plan);
     assert_eq!(
         aggregate.group_by.len(),
-        2,
-        "ROLLUP with GROUPING() should group by repeat key and grouping marker"
+        3,
+        "ROLLUP with GROUPING() should group by repeat key, grouping marker and set ordinal"
     );
     let group_ids = aggregate
         .group_by
@@ -2511,10 +2511,10 @@ fn plan_with_computed_repeat_key(sql: &str, key_index: usize) -> LogicalPlanNode
     let QueryBody::Select(select) = &mut resolved.body else {
         panic!("expected a SELECT");
     };
-    let [key, _mask] = select.group_by.as_mut_slice() else {
-        panic!("expected a ROLLUP key and its GROUPING mask");
+    let [key, _markers @ ..] = select.group_by.as_mut_slice() else {
+        panic!("expected a ROLLUP key and its grouping markers");
     };
-    // Keep the analyzed levels and mask. Supply the bound projection expression
+    // Keep the analyzed levels and markers. Supply the bound projection expression
     // as the key to exercise the planner's computed Repeat input directly.
     let computed_key = select.projection[key_index].expr.clone();
     assert_bound_binary_operator(&computed_key, OperatorFunction::Add, 1);

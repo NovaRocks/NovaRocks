@@ -106,6 +106,7 @@ fn lower_core_with_creation<H>(
         group_by,
         calls,
         grouping,
+        empty_groups,
     } = &node.kind
     else {
         return Err((FragmentCompileError::Invalid("Aggregate kind differs")).into());
@@ -214,6 +215,18 @@ fn lower_core_with_creation<H>(
             grouping: match grouping {
                 AggregateGrouping::Partial => CompiledAggregateGrouping::Partial,
                 AggregateGrouping::Complete => CompiledAggregateGrouping::Complete,
+            },
+            empty_groups: {
+                let mut groups = Vec::new();
+                reserve_vec(&mut groups, empty_groups.len(), work)?;
+                for group in empty_groups {
+                    let mut keys = Vec::new();
+                    reserve_vec(&mut keys, group.len(), work)?;
+                    keys.extend_from_slice(group);
+                    groups.push(keys.into_boxed_slice());
+                    work.step()?;
+                }
+                groups.into_boxed_slice()
             },
         },
     })

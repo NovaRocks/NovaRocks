@@ -673,7 +673,6 @@ fn rewrite_reserves_factory_for_repeat_grouping_output_ids() {
         op: Operator::PhysicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![vec!["a".to_string()]],
             repeat_column_ref_ids: vec![vec![ColumnId(1)]],
-            grouping_ids: vec![0, 1],
             all_rollup_columns: vec!["a".to_string()],
             all_rollup_column_ids: vec![ColumnId(1)],
             grouping_key_aliases: vec![],
@@ -716,7 +715,6 @@ fn rewrite_uses_seeded_factory_for_new_cse_columns() {
         op: Operator::PhysicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![vec!["a".to_string()]],
             repeat_column_ref_ids: vec![vec![ColumnId(1)]],
-            grouping_ids: vec![0, 1],
             all_rollup_columns: vec!["a".to_string()],
             all_rollup_column_ids: vec![ColumnId(1)],
             grouping_key_aliases: vec![],
@@ -1012,7 +1010,6 @@ fn insert_or_reuse_project_below_preserves_repeat_grouping_outputs() {
         op: Operator::PhysicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![vec!["a".to_string()]],
             repeat_column_ref_ids: vec![vec![ColumnId(101)]],
-            grouping_ids: vec![0, 1],
             all_rollup_columns: vec!["a".to_string()],
             all_rollup_column_ids: vec![ColumnId(101)],
             grouping_key_aliases: vec![],
@@ -1640,7 +1637,6 @@ fn rewrite_aggregate_cse_preserves_repeat_grouping_outputs_through_distribution(
         op: Operator::PhysicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![vec!["a".to_string()]],
             repeat_column_ref_ids: vec![vec![ColumnId(101)]],
-            grouping_ids: vec![0, 1],
             all_rollup_columns: vec!["a".to_string()],
             all_rollup_column_ids: vec![ColumnId(101)],
             grouping_key_aliases: vec![],

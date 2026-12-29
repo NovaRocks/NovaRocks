@@ -125,7 +125,6 @@ fn make_repeat(input: OptExpr) -> OptExpr {
         Operator::LogicalRepeat(RepeatOp {
             repeat_column_ref_list: vec![],
             repeat_column_ref_ids: vec![],
-            grouping_ids: vec![],
             all_rollup_columns: vec![],
             all_rollup_column_ids: vec![],
             grouping_key_aliases: vec![],

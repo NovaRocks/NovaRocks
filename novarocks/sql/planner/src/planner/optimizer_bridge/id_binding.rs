@@ -895,7 +895,6 @@ mod tests {
             op: Operator::PhysicalRepeat(RepeatOp {
                 repeat_column_ref_list: vec![vec!["a".to_string()], vec![]],
                 repeat_column_ref_ids: vec![vec![rollup_id], vec![]],
-                grouping_ids: vec![0, 1],
                 all_rollup_columns: vec!["a".to_string()],
                 all_rollup_column_ids: vec![rollup_id],
                 grouping_key_aliases: vec![],
@@ -1064,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn p3_distribution_over_repeat_preserves_grouping_ids() {
+    fn p3_distribution_over_repeat_preserves_grouping_outputs() {
         let input_id = ColumnId::new_for_test(1);
         let grouping_output_id = ColumnId::new_for_test(4);
         let repeat = repeat_over(

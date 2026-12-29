@@ -182,6 +182,7 @@ fn aggregate_topn_grouped_parent_matches_with(
         group_by: producer_keys,
         calls: producer_calls,
         grouping: crate::AggregateGrouping::Partial,
+        ..
     } = &aggregate.kind
     else {
         return Ok(false);

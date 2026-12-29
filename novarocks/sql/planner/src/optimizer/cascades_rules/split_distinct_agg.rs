@@ -83,6 +83,10 @@ impl Rule for SplitDistinctAgg {
         let Operator::LogicalAggregate(agg) = &expr.op else {
             return Ok(vec![]);
         };
+        // Deduplicating stages cannot carry a group that has no row.
+        if !agg.output_layout.empty_groups.is_empty() {
+            return Ok(vec![]);
+        }
         // Ordered calls own only a single-stage kernel. They share the
         // original raw rows with every other call in the aggregate.
         if agg

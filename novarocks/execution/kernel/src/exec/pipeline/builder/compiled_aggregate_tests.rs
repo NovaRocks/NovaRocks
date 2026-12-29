@@ -38,9 +38,9 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::FunctionValueType;
 
 use super::aggregate_fixture::{
-    Bound, CallSpec, LoopbackTransmitter, add_aggregate, bind, compile, destination, edge,
-    extrema_catalog, finish, hash, packages, receive, register, result_sink, stream_sink, try_run,
-    try_run_in_fixture, values,
+    Bound, CallSpec, LoopbackTransmitter, add_aggregate, add_aggregate_with_empty_groups, bind,
+    compile, destination, edge, extrema_catalog, finish, hash, packages, receive, register,
+    result_sink, stream_sink, try_run, try_run_in_fixture, values,
 };
 use super::family_fixture::{FixtureControl, cell, int64, int64_rows};
 use crate::exec::chunk::Chunk;
@@ -209,6 +209,7 @@ fn two_phase_plan(
     calls: &Calls,
     rows: &[Row],
     grouped: bool,
+    empty_groups: &[Box<[Option<i64>]>],
 ) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
@@ -251,12 +252,13 @@ fn two_phase_plan(
     } else {
         Vec::new()
     };
-    let (partial_node, partial_output) = add_aggregate(
+    let (partial_node, partial_output) = add_aggregate_with_empty_groups(
         &mut partial,
         partial_receiver,
         &groups,
         &calls.update(partial_inputs[1], true),
         AggregateGrouping::Partial,
+        empty_groups,
     );
     let partial = finish(
         partial,
@@ -375,8 +377,18 @@ struct TwoPhaseRun {
 }
 
 fn run_two_phase(rows: &[Row], grouped: bool) -> TwoPhaseRun {
+    run_two_phase_with_empty_groups(rows, grouped, &[])
+}
+
+fn run_two_phase_with_empty_groups(
+    rows: &[Row],
+    grouped: bool,
+    empty_groups: &[Box<[Option<i64>]>],
+) -> TwoPhaseRun {
     let catalog = extrema_catalog();
-    try_run_two_phase(&catalog, &Calls::extrema(&catalog), rows, grouped)
+    let calls = Calls::extrema(&catalog);
+    let plan = two_phase_plan(&catalog, &calls, rows, grouped, empty_groups);
+    try_run_two_phase_plan(&catalog, &plan, grouped)
         .unwrap_or_else(|error| panic!("final runs: {error}"))
 }
 
@@ -387,8 +399,16 @@ fn try_run_two_phase(
     rows: &[Row],
     grouped: bool,
 ) -> Result<TwoPhaseRun, String> {
-    let plan = two_phase_plan(catalog, calls, rows, grouped);
-    let mut packages = packages(&plan);
+    let plan = two_phase_plan(catalog, calls, rows, grouped, &[]);
+    try_run_two_phase_plan(catalog, &plan, grouped)
+}
+
+fn try_run_two_phase_plan(
+    catalog: &novarocks_functions::PureEngineFunctionCatalog,
+    plan: &PhysicalPlan,
+    grouped: bool,
+) -> Result<TwoPhaseRun, String> {
+    let mut packages = packages(plan);
     let source = compile(packages.remove(&SOURCE).unwrap(), catalog, 1, false);
     let partial = compile(packages.remove(&PARTIAL).unwrap(), catalog, DOP, false);
     let last = compile(packages.remove(&FINAL).unwrap(), catalog, DOP, true);
@@ -517,6 +537,88 @@ fn two_phase_grouped_aggregate_on_empty_input_publishes_no_group() {
 }
 
 #[test]
+fn two_phase_empty_group_is_complete_once_and_absorbs_rows_with_its_keys() {
+    let empty: [Box<[Option<i64>]>; 1] = [Box::new([None])];
+    let rows = |run: &TwoPhaseRun| {
+        let mut rows = run.results.concat();
+        rows.sort();
+        rows
+    };
+    // Every partial driver starts the group, so the states merge into one.
+    let run = run_two_phase_with_empty_groups(&[], true, &empty);
+    assert_eq!(
+        run.partial_outputs
+            .map(|outputs| outputs.iter().sum::<usize>()),
+        [DOP, DOP]
+    );
+    assert_eq!(rows(&run), [vec![None, Some(0), Some(0), None, None]]);
+
+    let run = run_two_phase_with_empty_groups(&[(Some(1), Some(5))], true, &empty);
+    assert_eq!(
+        rows(&run),
+        [
+            vec![None, Some(0), Some(0), None, None],
+            vec![Some(1), Some(1), Some(1), Some(5), Some(5)],
+        ]
+    );
+
+    let run = run_two_phase_with_empty_groups(&[(None, Some(5))], true, &empty);
+    assert_eq!(rows(&run), [vec![None, Some(1), Some(1), Some(5), Some(5)]]);
+}
+
+#[test]
+fn single_phase_empty_groups_keep_their_constants_and_input_order() {
+    let catalog = extrema_catalog();
+    let empty: [Box<[Option<i64>]>; 2] = [Box::new([Some(4)]), Box::new([Some(2)])];
+    for (keys, expected) in [
+        (vec![], vec![vec![Some(4), Some(0)], vec![Some(2), Some(0)]]),
+        (
+            vec![Some(2), None, Some(2)],
+            vec![
+                vec![Some(2), Some(2)],
+                vec![None, Some(1)],
+                vec![Some(4), Some(0)],
+            ],
+        ),
+    ] {
+        let rows = keys
+            .into_iter()
+            .map(|key| vec![cell(key)])
+            .collect::<Vec<_>>();
+        for pipeline_dop in [1, u32::try_from(DOP).unwrap()] {
+            let plan = grouped_count_plan_with_empty_groups(
+                &catalog,
+                int64(true),
+                &rows,
+                pipeline_dop,
+                &empty,
+            );
+            let program = compile(
+                packages(&plan).remove(&SOURCE).unwrap(),
+                &catalog,
+                usize::try_from(pipeline_dop).unwrap(),
+                true,
+            );
+            let output = ResultSinkBuffer::new();
+            try_run(
+                &program,
+                result_sink(&program, SOURCE_FINST, &output),
+                ExchangeBindings::default(),
+                SOURCE_FINST,
+            )
+            .unwrap_or_else(|error| panic!("single-phase aggregate runs: {error}"));
+            let mut actual = int64_rows(&output.take_chunks());
+            let mut expected = expected.clone();
+            if pipeline_dop > 1 {
+                actual.sort();
+                expected.sort();
+            }
+            assert_eq!(actual, expected, "dop {pipeline_dop}");
+        }
+    }
+}
+
+#[test]
 fn two_phase_group_less_count_min_max_publishes_exactly_one_row() {
     let run = run_two_phase(&ROWS, false);
     // Each partial driver emits exactly one state row, and the gathered
@@ -579,6 +681,16 @@ fn grouped_count_plan(
     rows: &[Vec<novarocks_functions::ConstantValue>],
     pipeline_dop: u32,
 ) -> PhysicalPlan {
+    grouped_count_plan_with_empty_groups(catalog, key_type, rows, pipeline_dop, &[])
+}
+
+fn grouped_count_plan_with_empty_groups(
+    catalog: &novarocks_functions::PureEngineFunctionCatalog,
+    key_type: FunctionValueType,
+    rows: &[Vec<novarocks_functions::ConstantValue>],
+    pipeline_dop: u32,
+    empty_groups: &[Box<[Option<i64>]>],
+) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
@@ -594,7 +706,7 @@ fn grouped_count_plan(
         std::slice::from_ref(&key_type),
         rows,
     );
-    let (node, _) = add_aggregate(
+    let (node, _) = add_aggregate_with_empty_groups(
         &mut only,
         values_node,
         &columns,
@@ -606,6 +718,7 @@ fn grouped_count_plan(
             distinct: false,
         }],
         AggregateGrouping::Complete,
+        empty_groups,
     );
     let only = finish(
         only,

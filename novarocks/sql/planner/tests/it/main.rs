@@ -36,6 +36,7 @@ mod fixtures;
 mod fold_observation;
 mod function_catalogue;
 mod group_by_auto;
+mod grouping_sets;
 mod iceberg;
 mod implementation_availability;
 mod json_grouping;

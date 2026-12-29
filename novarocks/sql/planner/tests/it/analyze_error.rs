@@ -63,6 +63,7 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.missing_order_by",
             "sql.analyze.invalid_order_by",
             "sql.analyze.invalid_window_reference",
+            "sql.analyze.too_many_grouping_sets",
             "sql.analyze.invalid_partition_by",
             "sql.analyze.invalid_window_frame",
             "sql.analyze.invalid_grace_period",

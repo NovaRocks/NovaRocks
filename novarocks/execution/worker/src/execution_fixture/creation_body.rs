@@ -513,6 +513,7 @@ impl Body {
                     group_by: Box::from([(key, input)]),
                     calls: Box::default(),
                     grouping: AggregateGrouping::Complete,
+                    empty_groups: Box::new([]),
                 },
             })
             .unwrap();

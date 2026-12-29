@@ -434,6 +434,7 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
                 group_by: Box::default(),
                 calls,
                 grouping: p::AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         ),
         node(
