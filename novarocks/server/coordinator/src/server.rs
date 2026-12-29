@@ -266,6 +266,17 @@ async fn build_coordinator_role_products(
         query_application_control.clone(),
     )
     .with_reclaimer(host.execution_process().reaper.clone());
+    #[cfg(novarocks_dev_controls)]
+    let query_control = if let Some((owner, bindings)) = host.test_session.as_ref()
+        .and_then(|s| s.statement.as_ref().zip(s.observation.as_ref())) {
+        let owner = Arc::downgrade(owner);
+        let bindings = Arc::downgrade(bindings);
+        query_control.with_admission_observer(Arc::new(move |decision, sql| {
+            if let Some((owner, bindings)) = owner.upgrade().zip(bindings.upgrade()) {
+                owner.observe_admission(&bindings, decision, sql);
+            }
+        }))
+    } else { query_control };
     host.install_statement_control(query_control.clone())?;
     host.serving_lifecycle().install_business(
         &query_application_control,

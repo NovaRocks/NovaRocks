@@ -480,8 +480,13 @@ impl ClientQueryTiming {
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+type AdmissionObserver = Arc<dyn Fn(&crate::cancellation::StatementDecision, &str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct QueryControlService {
+    #[cfg(novarocks_dev_controls)]
+    admission_observer: Option<AdmissionObserver>,
     reclaimer: Option<Arc<dyn crate::reclaim::QueryReclaimer>>,
     port: Arc<dyn QueryControlPort>,
 }
@@ -502,7 +507,15 @@ impl QueryControlService {
         Self {
             port,
             reclaimer: None,
+            #[cfg(novarocks_dev_controls)]
+            admission_observer: None,
         }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn with_admission_observer(mut self, observer: AdmissionObserver) -> Self {
+        self.admission_observer = Some(observer);
+        self
     }
 
     pub fn with_reclaimer(mut self, reclaimer: Arc<dyn crate::reclaim::QueryReclaimer>) -> Self {
@@ -1027,6 +1040,8 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
     ) -> Result<GovernedStatementRegistration, GovernedQueryStatementBeginError> {
+        #[cfg(novarocks_dev_controls)]
+        let original = statement_text.clone();
         let registration = self
             .port
             .begin_statement_with_governed_cancellation(
@@ -1038,6 +1053,10 @@ impl QueryControlService {
             .map_err(GovernedQueryStatementBeginError::QueryControl)?;
         if let Some(lifecycle) = self.port.client_query_lifecycle() {
             lifecycle.record_admission(registration.token(), scope.observation());
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(observe),Some(sql)) = (&self.admission_observer, original) {
+            observe(&registration.decision,&sql);
         }
         Ok(registration)
     }
