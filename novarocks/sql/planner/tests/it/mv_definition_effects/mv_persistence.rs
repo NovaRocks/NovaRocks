@@ -312,18 +312,25 @@ fn shared_policy_scan_keeps_row_filter_and_mask_requests_separate() {
     let protected = &report.occurrences[0];
     assert!(protected.row_filter && protected.column_mask);
     assert_eq!(protected.purpose, SqlMvReadPurpose::Definition);
-    let inputs = report.occurrences[1..]
-        .iter()
-        .filter_map(|read| Some((&read.purpose, read.source.as_ref()?)))
-        .collect::<Vec<_>>();
-    assert_eq!(inputs.len(), 2);
-    assert_eq!(inputs[0].1.binding, inputs[1].1.binding);
-    assert!(inputs.iter().any(|(purpose, source)| {
-        matches!(purpose, SqlMvReadPurpose::RowFilter { input: 0 })
-            && source.choice == Choice::Tag("Dev".into())
-    }));
-    assert!(inputs.iter().any(|(purpose, source)| {
-        matches!(purpose, SqlMvReadPurpose::ColumnMask { input: 0, column } if column == "amount")
-            && source.choice == Choice::Snapshot(101)
-    }));
+    // Policy analysis can visit the same subquery again while rewriting it.
+    // Every visit must agree on the binding and preserve its own request.
+    let mut binding = None;
+    let mut row_filter = false;
+    let mut mask = false;
+    for read in &report.occurrences[1..] {
+        let Some(source) = &read.source else { continue };
+        assert_eq!(*binding.get_or_insert(source.binding), source.binding);
+        match &read.purpose {
+            SqlMvReadPurpose::RowFilter { input: 0 } => {
+                assert_eq!(source.choice, Choice::Tag("Dev".into()));
+                row_filter = true;
+            }
+            SqlMvReadPurpose::ColumnMask { input: 0, column } if column == "amount" => {
+                assert_eq!(source.choice, Choice::Snapshot(101));
+                mask = true;
+            }
+            other => panic!("unexpected scan {source:?} for {other:?}"),
+        }
+    }
+    assert!(row_filter && mask);
 }
