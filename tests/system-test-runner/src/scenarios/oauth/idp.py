@@ -17,6 +17,7 @@
 
 """Per-run issuer. Test controls are private files, never HTTP routes."""
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -28,7 +29,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 def read(path):
@@ -78,6 +79,12 @@ def prepare(private):
     g1 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(g1)
     g1.prepare(private)
+    # The FE connects over loopback, while the reference container uses DNS.
+    conf = (private / "cert.conf").read_text().replace("DNS:auth.test", "DNS:auth.test,IP:127.0.0.1")
+    (private / "issuer.conf").write_text(conf)
+    openssl(private, "x509", "-req", "-days", "2", "-in", "server.csr", "-CA", "ca.pem",
+            "-CAkey", "ca.key", "-set_serial", "3", "-out", "issuer.pem",
+            "-extfile", "issuer.conf", "-extensions", "leaf")
     for name in ("nightly.secret", "server.secret", "internal.secret", "opaque", "missing"):
         (private / name).write_text(secrets.token_hex(32))
     (private / "groups").write_text("loaders:etl\nobservers:monitor\n")
@@ -116,12 +123,70 @@ class Provider(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def authorize(self, mode):
+        params = parse_qs(urlsplit(self.path).query)
+        callback = mode.get("callback")
+        oidc = mode.get("oidc")
+        if (not callback or not isinstance(self.connection, ssl.SSLSocket)
+                or params.get("redirect_uri") != [callback] or params.get("client_id") != ["analytics"]
+                or params.get("response_type") != ["code"] or not params.get("state")
+                or set(params.get("scope", [""])[0].split()) != ({"email", "openid"} if oidc else {"email"})
+                or bool(params.get("nonce")) != oidc or params.get("domain_hint") != ["example.com"]
+                or params.get("prompt") != ["select_account"]):
+            return self.reply("authorize", 400, {"error": "invalid_request"})
+        case = mode["case"]
+        if case == "close":
+            return self.reply("authorize", 200, {"pending": True})
+        params_out = dict(state=params["state"][0])
+        if case == "deny":
+            params_out["error"] = "access_denied"
+        else:
+            code = secrets.token_urlsafe(24)
+            with self.server.lock:
+                self.server.codes[code] = (mode, params.get("nonce", [None])[0])
+            params_out["code"] = code
+        self.server.event("authorize", 302, oidc=oidc)
+        self.send_response(302)
+        self.send_header("Location", callback + "?" + urlencode(params_out))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def exchange(self, fields):
+        private = self.server.private
+        app = b"analytics:" + (private / "server.secret").read_bytes()
+        if self.headers.get("Authorization") != "Basic " + base64.b64encode(app).decode():
+            return self.reply("exchange", 401, {"error": "invalid_client"})
+        with self.server.lock:
+            grant = self.server.codes.pop(fields.get("code", [""])[0], None)
+        if not grant or fields.get("redirect_uri") != [grant[0]["callback"]]:
+            return self.reply("exchange", 400, {"error": "invalid_grant"})
+        mode, nonce = grant
+        if mode["case"] == "exchange-failed":
+            return self.reply("exchange", 400, {"error": "invalid_grant"}, matched=True)
+        missing = mode["case"] == "missing"
+        if mode["local"]:
+            access = token(private, "first", email=None if missing else "etl@example.com")
+        else:
+            access = (private / ("missing" if missing else "opaque")).read_text()
+        payload = dict(access_token=access, token_type="Bearer", expires_in=3600)
+        if nonce:
+            digest = encode(hashlib.sha256(access.encode()).digest()[:16])
+            payload["id_token"] = token(private, "first", user="nightly", iss=mode["issuer"],
+                                        iat=int(time.time()), nonce=nonce, at_hash=digest)
+        self.reply("exchange", 200, payload, oidc=bool(nonce), matched=True)
+
     def do_GET(self):
         private = self.server.private
         route = urlsplit(self.path).path
         mode = read(private / "control.json")
         endpoints = read(private / "endpoints.json")
         issuer = endpoints["issuer"]
+        if route == "/favicon.ico" and "callback" in mode:
+            self.send_response(204)
+            self.end_headers()
+            return
+        if route == "/authorize":
+            return self.authorize(mode)
         if route == "/.well-known/openid-configuration":
             if mode.get("transient") and not self.server.retried.is_set():
                 self.server.retried.set()
@@ -156,6 +221,8 @@ class Provider(BaseHTTPRequestHandler):
         if route.path != "/token" or not isinstance(self.connection, ssl.SSLSocket):
             return self.reply("unexpected", 404, {})
         fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        if fields.get("grant_type") == ["authorization_code"]:
+            return self.exchange(fields)
         if (fields.get("grant_type") != ["client_credentials"]
                 or fields.get("client_id") != ["nightly"]
                 or fields.get("client_secret") != [(private / "nightly.secret").read_text()]):
@@ -188,7 +255,9 @@ def main(private, root):
                                               token=f"https://auth.test:{job.server_port}/token"))
         prepare(private)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(private / "server.pem")
+        ctx.load_cert_chain(private / "issuer.pem", private / "key.pem")
+        job.codes = {}
+        job.lock = threading.Lock()
         job.socket = ctx.wrap_socket(job.socket, server_side=True)
         worker = threading.Thread(target=job.serve_forever)
         worker.start()

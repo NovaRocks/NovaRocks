@@ -64,6 +64,18 @@ def configure(directory, phase):
             options["end-session-url"] = issuer + "/logout"
         if phase == "local-rotated":
             options["jwt-type"] = "at+jwt"
+    if phase.startswith("browser-"):
+        options.update({"auth-url": endpoints["token"].removesuffix("/token") + "/authorize",
+                        "token-url": endpoints["token"].replace("auth.test", "127.0.0.1"),
+                        "domain-hint": "example.com"})
+        if phase == "browser-prefix":
+            properties["http-server.process-forwarded"] = "ACCEPT"
+        if phase == "browser-local":
+            del options["userinfo-url"]
+        if phase == "browser-plain":
+            options["scopes"] = "email"
+        if phase == "browser-timeout":
+            options["challenge-timeout"] = "5s"
     if phase in ORDERS:
         properties["http-server.authentication.jwt.key-file"] = str(directory / "monitor.pem")
     properties.update({PREFIX + key: value for key, value in options.items()})
@@ -143,7 +155,7 @@ def stock(probe):
     directory, lake = probe.directory, probe.lake
     mount = directory / "stock"
     mount.mkdir()
-    for name in ("server.pem", "groups", "rules.json", "internal.secret", "server.secret"):
+    for name in ("server.pem", "ca.pem", "groups", "rules.json", "internal.secret", "server.secret"):
         (mount / name).write_bytes((directory / name).read_bytes())
     (mount / "lake.properties").write_text(f"""connector.name=iceberg
 iceberg.catalog.type=rest
@@ -166,6 +178,9 @@ s3.aws-secret-key={lake['secret']}
                        "http-server.https.keystore.path": "/probe/server.pem",
                        "http-server.authentication.allow-insecure-over-http": "false",
                        "web-ui.enabled": "false"})
+    if probe.phase == "browser-root":
+        properties[PREFIX + "auth-url"] = probe.authorize
+        properties["http-server.process-forwarded"] = "true"
     (mount / "extra").write_text("\n" + "".join(f"{k}={v}\n" for k, v in properties.items()))
     # Trino runs as its image user. Only the bind mount needs to be readable
     # by that UID. Its parent remains private to the scenario on the host.
@@ -184,7 +199,11 @@ export INTERNAL_SECRET=$(cat /probe/internal.secret)
 export SQL_OAUTH_CLIENT_SECRET=$(cat /probe/server.secret)
 cd /usr/lib/trino
 exec bin/launcher run --etc-dir /tmp/oauth"""
-    cid = docker(*probe.run_args, "-d", "-p", "127.0.0.1::8443", "--entrypoint", "/bin/bash",
+    if probe.phase == "browser-root":
+        boot = boot.replace("cd /tmp/oauth", """cd /tmp/oauth
+keytool -importcert -noprompt -alias provider -file /probe/ca.pem -keystore /tmp/provider.jks -storepass changeit
+printf '\\n-Djavax.net.ssl.trustStore=/tmp/provider.jks\\n-Djavax.net.ssl.trustStorePassword=changeit\\n' >> jvm.config""")
+    cid = docker(*probe.run_args, "--log-driver=none", "-d", "-p", "127.0.0.1::8443", "--entrypoint", "/bin/bash",
                  "--mount", f"type=bind,src={mount},dst=/probe,readonly",
                  probe.image, "-ec", boot).stdout.decode().strip()
     port = int(docker("port", cid, "8443/tcp").stdout.decode().splitlines()[0].split(":")[-1])
@@ -219,8 +238,12 @@ class Edge(BaseHTTPRequestHandler):
         skip = {"connection", "transfer-encoding", "content-length", "accept-encoding"}
         headers = {key: value for key, value in self.headers.items() if key.lower() not in skip}
         headers["Accept-Encoding"] = "identity"
-        status, response, data = request(probe.directory, probe.port, self.command, self.path,
+        flow = probe.flow
+        upstream = flow.before(self.command, self.path, headers) if flow else self.path
+        status, response, data = request(probe.directory, probe.port, self.command, upstream,
                                          body, headers)
+        if flow:
+            flow.after(self.command, self.path, status, response, data)
         item = dict(method=self.command, status=status, user="X-Trino-User" in self.headers,
                     original="X-Trino-Original-User" in self.headers,
                     bearer=self.headers.get("Authorization", "").startswith("Bearer "))
@@ -299,6 +322,7 @@ class Probe:
         self.etl = (directory / "opaque").read_text()
         self.monitor = (directory / "monitor.jwt").read_text()
         self.calls = []
+        self.flow = None
         self.leaked = False
         self.nova = True
 
@@ -311,6 +335,19 @@ class Probe:
             fields["Authorization"] = "Bearer " + bearer
         return request(self.directory, self.port, method, path, sql.encode(), fields)
 
+    def abandon_poll(self, path):
+        conn = connect(self.directory, self.port)
+        try:
+            conn.request("GET", path, headers={"Host": f"auth.test:{self.port}"})
+            conn.sock.settimeout(1)
+            try:
+                conn.getresponse()
+            except TimeoutError:
+                return
+            raise AssertionError("expected pending poll before disconnect")
+        finally:
+            conn.close()
+
     def challenge(self):
         status, headers, _ = self.request("POST", sql=SQL)
         check(status == 401, "anonymous SQL accepted")
@@ -320,9 +357,7 @@ class Probe:
         check(order == ORDERS.get(self.phase, "OAUTH2").split(","), "challenge order")
         oauth = challenges[order.index("OAUTH2")]
         fields = dict(re.findall(r'([a-z_]+)="([^"]*)"', oauth))
-        expected = {"x_token_endpoint", "scope"}
-        if not self.nova:
-            expected.update({"x_redirect_server", "x_token_server"})
+        expected = {"x_token_endpoint", "scope", "x_redirect_server", "x_token_server"}
         check(oauth.startswith("Bearer ") and set(fields) == expected, "OAuth challenge shape")
         check(fields["x_token_endpoint"] == self.endpoint and
               set(fields["scope"].split()) == {"email", "openid"}, "issuer hint")
@@ -518,7 +553,25 @@ class Probe:
         check(self.pages(SQL, token(self.directory, current, typ=typ)) == [["etl"]], "local mapping")
 
     def run(self):
-        if self.phase == "discovery":
+        if self.phase.startswith("browser-"):
+            from browser import exercise
+            if self.phase == "browser-root":
+                version = docker(*self.run_args, "--rm", "--entrypoint", "/usr/bin/trino",
+                                 self.image, "--version").stdout
+                check(b"484" in version, "Trino CLI version")
+                self.report["cli_version"] = "484"
+            self.authorize = read(self.directory / "properties.json")[PREFIX + "auth-url"]
+            self.endpoint = read(self.directory / "properties.json")[PREFIX + "token-url"]
+            with edge(self) as origin:
+                exercise(self, origin, JDBC)
+            if self.phase == "browser-root":
+                self.endpoint = read(self.directory / "endpoints.json")["token"]
+                self.port = stock(self)
+                self.nova = False
+                self.report = self.report.setdefault("reference", {})
+                with edge(self) as origin:
+                    exercise(self, origin, JDBC)
+        elif self.phase == "discovery":
             preview(self.directory)
             version = docker(*self.run_args, "--rm", "--entrypoint", "/usr/bin/trino",
                              self.image, "--version").stdout
@@ -572,7 +625,7 @@ def main(directory, root, action, phase, port):
     except Exception as error:
         report["failure"] = str(error) if type(error) is AssertionError else type(error).__name__
         report["lines"] = [frame.lineno for frame in traceback.extract_tb(error.__traceback__)
-                           if frame.filename == __file__]
+                           if Path(frame.filename).parent == Path(__file__).parent]
         raise SystemExit(1) from None
     finally:
         write(root / f"oauth-{phase}.json", report)
