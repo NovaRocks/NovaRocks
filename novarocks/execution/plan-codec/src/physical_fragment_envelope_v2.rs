@@ -871,6 +871,7 @@ fn emit_encode(
             effect_value_id: Some(effect.get()),
             routes: list(routes, w, |route, w| {
                 Ok(wire::ChangeStreamRoute {
+                    when_true_value_id:route.when_true.map(|id|id.get()),
                     route_id: token_vec(route.route_id.to_bytes(), w)?,
                     write_target_ordinal: route.write_target_ordinal.get(),
                     accepted_effects: list(&route.accepted_effects, w, |effect, _| {
@@ -985,6 +986,7 @@ fn emit_decode(
                     )?;
                     let requirements = decode_requirements(route.requirements.as_ref(), w)?;
                     Ok(p::ChangeStreamRoute {
+                        when_true:route.when_true_value_id.map(p::ValueId::new),
                         route_id,
                         write_target_ordinal,
                         accepted_effects,

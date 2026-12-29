@@ -549,6 +549,7 @@ fn writer_router_rechecks_cached_demand_before_the_pull_and_the_parent_transfer(
             SlotId::new(2),
             (0..2)
                 .map(|branch| StaticRouterRoute {
+when_true:None,
                     branch,
                     accepted_effects: Arc::from([ConnectorRowMutationEffect::Replace]),
                 })

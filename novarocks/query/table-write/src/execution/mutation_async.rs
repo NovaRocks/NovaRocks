@@ -80,7 +80,6 @@ pub async fn prepare_mutation_facts_async(
         .map(PreparedMutationFacts::Update),
         OwnedMutationStatement::Merge(statement) => finish_merge_mutation_preparation(
             statement,
-            current_catalog,
             target.clone(),
             target_ref.to_owned(),
             binding,
@@ -232,9 +231,7 @@ impl PreparedMutationFacts {
                     Self::Merge(p) => build_merge_mor_producer(
                         &p.target,
                         &p.stmt,
-                        p.current_catalog.as_deref(),
                         &p.target_columns,
-                        p.insert_columns_resolved.as_deref(),
                         &p.target_ref,
                         MutationIdentity::from_contract(facts.signed()?.match_contract())?,
                     )?,
@@ -633,24 +630,20 @@ fn bind_mutation_write_assignments(
     novarocks_sql::compiler::SqlCompileError,
 > {
     use novarocks_sql::compiler::{SqlCompileError, SqlWriteAssignmentSite, SqlWriteAssignments};
-    let layout = match kind {
-        DmlChangeStreamKind::Delete { .. }
-        | DmlChangeStreamKind::Merge {
-            matched_update: false,
-            not_matched_insert: false,
-            ..
-        } => return Ok(None),
-        DmlChangeStreamKind::Update { layout, .. } | DmlChangeStreamKind::Merge { layout, .. } => {
-            layout
-        }
+    let (layout,clauses) = match kind {
+        DmlChangeStreamKind::Delete { .. } => return Ok(None),
+        DmlChangeStreamKind::Update{layout,..}=>(layout,None),
+        DmlChangeStreamKind::Merge{layout,clauses,..}=>(layout,Some(clauses)),
     };
+    let data = clauses.is_none_or(|clauses| clauses.iter().any(|c|c.effect!=MergeEffect::Delete));
+    if !data && clauses.is_some_and(|clauses|clauses.len()==1){return Ok(None);}
     let invalid = |detail: &str| SqlCompileError::InvalidRequest(detail.into());
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
         return Err(invalid("generated mutation lost its exact SELECT source"));
     };
     let mut sites = Vec::new();
     for (target, column) in layout.columns.iter().enumerate() {
-        if !describe {
+        if !describe && data {
             let (input, storage) = declaration(target)?;
             sites.push(SqlWriteAssignmentSite::try_new(
                 column.before,
@@ -659,19 +652,29 @@ fn bind_mutation_write_assignments(
                 control,
             )?);
         }
-        for ordinal in [column.update, column.insert].into_iter().flatten() {
-            let Some(ast::SelectItem::SingleColumn(item)) = select.projection.get(ordinal) else {
-                return Err(invalid("mutation assignment lost its exact projection"));
-            };
-            let (input, storage) = declaration(target)?;
-            sites.push(
-                SqlWriteAssignmentSite::try_new(ordinal, input, storage, control)?
-                    .with_source_span(item.expression.span()),
-            );
+    }
+    let mut bind = |target:usize,ordinal:usize|->Result<(),SqlCompileError>{
+        let Some(ast::SelectItem::SingleColumn(item))=select.projection.get(ordinal) else{
+            return Err(invalid("mutation assignment lost its exact projection"));
+        };
+        let (input,storage)=declaration(target)?;
+        sites.push(SqlWriteAssignmentSite::try_new(ordinal,input,storage,control)?.with_source_span(item.expression.span()));
+        Ok(())
+    };
+    if let Some(clauses)=clauses {
+        for clause in clauses {
+            for &(target,ordinal) in &clause.values {bind(target,ordinal)?;}
+        }
+    }else {
+        for (target,column) in layout.columns.iter().enumerate(){
+            if let Some(ordinal)=column.update {bind(target,ordinal)?;}
         }
     }
     sites.sort_unstable_by_key(SqlWriteAssignmentSite::output_ordinal);
     let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), control)?;
+    let assignments=if let Some(clauses)=clauses{
+        assignments.for_merge(layout.clone(),clauses.clone())
+    }else{assignments};
     let assignments = if describe {
         assignments.for_mutation_description()
     } else {

@@ -262,6 +262,7 @@ pub fn finish_router_writer_fixture(
             FragmentSink::Router {
                 effect,
                 routes: Box::from([ChangeStreamRoute {
+when_true:None,
                     route_id: write_route_id(9),
                     write_target_ordinal: write_target_ordinal(0),
                     accepted_effects: Box::from([ConnectorRowMutationEffect::Insert]),

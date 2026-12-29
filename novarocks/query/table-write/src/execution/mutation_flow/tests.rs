@@ -92,29 +92,18 @@ fn merge_query_fixture(
     columns: &[ColumnDef],
     assignments: &[(&str, &str)],
     inserts: &[(&str, &str)],
-    matched_action: Option<i32>,
+    matched_action: Option<MergeEffect>,
     insert: bool,
 ) -> ast::Query {
-    build_merge_match_query(
-        test_relation(target),
-        build::ident(target_alias, false),
-        test_relation(source),
-        test_expr(on),
-        matched_predicate.map(test_expr),
-        insert_predicate.map(test_expr),
-        columns,
-        assignments
-            .iter()
-            .map(|(name, value)| (build::ident(*name, false), test_expr(value)))
-            .collect(),
-        inserts
-            .iter()
-            .map(|(name, value)| (build::ident(*name, false), test_expr(value)))
-            .collect(),
-        matched_action,
-        insert,
-        MutationIdentity::Lineage,
-    )
+    let values=|items:&[(&str,&str)]| items.iter().map(|(name,value)|(columns.iter().position(|c|c.name==*name).unwrap(),test_expr(value))).collect();
+    let mut clauses=Vec::new();
+    if let Some(effect)=matched_action {
+        clauses.push(MergeProjection{effect,predicate:matched_predicate.map(test_expr),values:if effect==MergeEffect::Replace{values(assignments)}else{vec![]}});
+    }
+    if insert {
+        clauses.push(MergeProjection{effect:MergeEffect::Insert,predicate:insert_predicate.map(test_expr),values:values(inserts)});
+    }
+    build_merge_match_query(test_relation(target),build::ident(target_alias,false),test_relation(source),test_expr(on),columns,clauses,MutationIdentity::Lineage)
     .unwrap()
     .0
 }
@@ -307,9 +296,7 @@ fn mor_lowering_preserves_admitted_ast_without_reading_source_spans() {
     let (expected, _, _) = build_merge_mor_producer(
         &iceberg_target(),
         &original,
-        Some("ice"),
         &columns,
-        None,
         "main",
         MutationIdentity::Lineage,
     )
@@ -317,9 +304,7 @@ fn mor_lowering_preserves_admitted_ast_without_reading_source_spans() {
     let (actual, _, _) = build_merge_mor_producer(
         &iceberg_target(),
         &lowered,
-        Some("ice"),
         &columns,
-        None,
         "main",
         MutationIdentity::Lineage,
     )
@@ -415,9 +400,7 @@ fn mor_generated_errors_point_to_user_expression_and_typed_assignment() {
         let (mut query, _, _) = build_merge_mor_producer(
             &iceberg_target(),
             &prepared,
-            Some("ice"),
             &[col("id"), col("v")],
-            None,
             "main",
             MutationIdentity::Lineage,
         )
@@ -574,18 +557,13 @@ fn typed_col(name: &str, data_type: DataType) -> ColumnDef {
 fn merge_actions_keep_clause_predicates_nested_in_original_order() {
     let matched = test_expr("s.v > 5 OR (s.v = 5 AND s.id > 0)");
     let inserted = test_expr("s.id > 10 AND (s.v > 0 OR s.v IS NULL)");
-    let (query, _) = build_merge_match_query(
+    let (query, _, _) = build_merge_match_query(
         test_relation("ice.db1.t AS t"),
         build::ident("t", false),
         test_relation("staging.s AS s"),
         test_expr("t.id = s.id"),
-        Some(matched.clone()),
-        Some(inserted.clone()),
         &[col("id"), col("v")],
-        Vec::new(),
-        Vec::new(),
-        Some(MERGE_ACTION_MATCHED_UPDATE),
-        true,
+        vec![MergeProjection{predicate:Some(matched.clone()),effect:MergeEffect::Replace,values:vec![]},MergeProjection{predicate:Some(inserted.clone()),effect:MergeEffect::Insert,values:vec![]}],
         MutationIdentity::Lineage,
     )
     .unwrap();
@@ -600,7 +578,7 @@ fn merge_actions_keep_clause_predicates_nested_in_original_order() {
                 if column
                     .alias
                     .as_ref()
-                    .is_some_and(|alias| alias.value == "__nr_merge_action") =>
+                    .is_some_and(|alias| alias.value == "__nr_merge_clause") =>
             {
                 Some(&column.expression)
             }
@@ -622,8 +600,8 @@ fn merge_actions_keep_clause_predicates_nested_in_original_order() {
         }))
     ));
     for (index, (original, guard, result)) in [
-        (&matched, true, MERGE_ACTION_MATCHED_UPDATE),
-        (&inserted, false, MERGE_ACTION_NOT_MATCHED_INSERT),
+        (&matched, true, 1),
+        (&inserted, false, 2),
     ]
     .into_iter()
     .enumerate()
@@ -672,7 +650,7 @@ fn merge_match_query_projects_nullable_target_columns() {
         &[col("id"), col("v")],
         &[("v", "s.v")],
         &[("id", "s.id"), ("v", "s.v")],
-        Some(MERGE_ACTION_MATCHED_UPDATE),
+        Some(MergeEffect::Replace),
         true,
     );
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
@@ -714,7 +692,7 @@ fn merge_match_query_projects_nullable_target_columns() {
             .expect("projected alias");
         assert!(expr.syntax_eq(&test_expr(expected)), "{alias}");
     }
-    assert!(select.projection.iter().any(|item| matches!(item, ast::SelectItem::SingleColumn(column) if column.alias.as_ref().is_some_and(|alias| alias.value == "__nr_merge_action"))));
+    assert!(select.projection.iter().any(|item| matches!(item, ast::SelectItem::SingleColumn(column) if column.alias.as_ref().is_some_and(|alias| alias.value == "__nr_merge_clause"))));
 }
 
 // ---- the merge-on-read write-session data plane ----------------------

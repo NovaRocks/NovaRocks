@@ -31,6 +31,7 @@ fn lowers_global_and_keyed_assertions_without_losing_their_subjects() {
             subquery_text: "select account_id from accounts".to_string(),
             desired_num_rows: Some(1),
             assertion: PlanRowCountAssertion::Le,
+            partition_keys:None,
             group_key_column_ids: Vec::new(),
             group_key_labels: Vec::new(),
             keyed_message_prefix: None,

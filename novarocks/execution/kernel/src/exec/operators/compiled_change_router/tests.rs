@@ -101,10 +101,12 @@ fn prepare(operator: &mut dyn Operator, state: &RuntimeState) {
 fn routes() -> Arc<[StaticRouterRoute]> {
     vec![
         StaticRouterRoute {
+when_true:None,
             branch: 0,
             accepted_effects: Arc::from([Effect::Insert, Effect::Replace]),
         },
         StaticRouterRoute {
+when_true:None,
             branch: 1,
             accepted_effects: Arc::from([Effect::Delete, Effect::Replace]),
         },
@@ -275,6 +277,7 @@ fn insert_only_routes_refuse_a_delete_effect() {
     let factory = CompiledChangeRouterFactory::new(
         SlotId(301),
         Arc::from([StaticRouterRoute {
+when_true:None,
             branch: 0,
             accepted_effects: Arc::from([Effect::Insert]),
         }]),

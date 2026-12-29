@@ -303,7 +303,7 @@ impl super::AnalyzerContext<'_> {
 
     pub(super) fn bind_write_source_query(
         &self,
-        query: crate::analysis::ResolvedQuery,
+        mut query: crate::analysis::ResolvedQuery,
         assignments: &crate::compiler::SqlWriteAssignments,
         syntax: &novarocks_sql_parser::ast::Query,
     ) -> Result<crate::analysis::ResolvedQuery, AnalyzeError> {
@@ -345,10 +345,11 @@ impl super::AnalyzerContext<'_> {
         } else {
             None
         };
+        let merge=assignments.merge.as_ref().map(|(layout,clauses)|self.merge_inputs(&query,layout,clauses)).transpose()?;
         let alias = "__nr_write_source";
         for (ordinal, field) in original.iter().enumerate() {
             self.check_control()?;
-            let source = TypedExpr {
+            let mut source = TypedExpr {
                 kind: ExprKind::ColumnRef {
                     column_id: field.column_id,
                     qualifier: Some(alias.to_owned()),
@@ -356,6 +357,8 @@ impl super::AnalyzerContext<'_> {
                 },
                 value_type: field.value_type.clone(),
             };
+            let guard=merge.as_ref().and_then(|m|m.assignments.get(&ordinal));
+            if let Some((_,rhs))=guard {source=rhs.clone();}
             let site = assignments
                 .at_observed(ordinal, || {
                     self.control.checkpoint(CompilePhase::Validate, 1)
@@ -386,6 +389,11 @@ impl super::AnalyzerContext<'_> {
                 }
                 None => source,
             };
+            let value=if let Some((condition,_))=guard{
+                merge::guarded(condition.clone(),value)?
+            }else if let Some(replacement)=merge.as_ref().and_then(|m|m.lineage.as_ref()).filter(|(index,_)|*index==ordinal){
+                replacement.1.clone()
+            }else{value};
             let column_id = if assignments.insert_policy.is_none()
                 && let ExprKind::ColumnRef { column_id, .. } = &value.kind
             {
@@ -409,6 +417,10 @@ impl super::AnalyzerContext<'_> {
                 output_name: field.name.clone(),
                 output_column_id: column_id,
             });
+        }
+        if let Some(merge)=merge{
+            merge.nest(self,&mut query,&mut projection,&mut output_columns)?;
+            original=query.output_columns.clone();
         }
         let assigned = ResolvedQuery {
             body: QueryBody::Select(ResolvedSelect {
@@ -522,3 +534,5 @@ fn original_analysis_error(error: SqlCompileError) -> AnalyzeError {
         }
     }
 }
+
+mod merge;

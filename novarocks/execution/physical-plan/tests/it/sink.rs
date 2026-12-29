@@ -96,6 +96,7 @@ fn route(
     input: ValueId,
 ) -> ChangeStreamRoute {
     ChangeStreamRoute {
+when_true:None,
         route_id,
         write_target_ordinal,
         accepted_effects: Box::from([ConnectorRowMutationEffect::Insert]),
@@ -396,6 +397,7 @@ fn router_allows_two_target_fields_to_read_one_value_identity() {
             FragmentSink::Router {
                 effect,
                 routes: Box::from([ChangeStreamRoute {
+when_true:None,
                     route_id: write_route_id(11),
                     write_target_ordinal: write_target_ordinal(0),
                     accepted_effects: Box::from([ConnectorRowMutationEffect::Insert]),
@@ -450,6 +452,7 @@ fn independent_fragment_rejects_invalid_router_identity_and_layout() {
             FragmentSink::Router {
                 effect: ValueId::new(999_721),
                 routes: Box::from([ChangeStreamRoute {
+when_true:None,
                     route_id: write_route_id(0),
                     write_target_ordinal: write_target_ordinal(1),
                     accepted_effects: Box::default(),
@@ -625,6 +628,7 @@ fn logical_summary_origin_requires_nonnull_int64_and_its_exact_counter_role() {
                 FragmentSink::Router {
                     effect,
                     routes: Box::from([ChangeStreamRoute {
+when_true:None,
                         route_id: write_route_id(9),
                         write_target_ordinal: write_target_ordinal(0),
                         accepted_effects: Box::from([ConnectorRowMutationEffect::Insert]),

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    DmlExecutionKernel, PreparedMergeMatchedAction,
+    DmlExecutionKernel,
     async_preparation::describe_mutation_write_assignments, build_merge_mor_producer,
-    mutation_description::admit_described_mutation_target, resolve_merge_insert_columns,
-    validate_update_assignments,
+    mutation_description::admit_described_mutation_target,
 };
 use crate::dml::error::DmlExecutionError;
 use crate::execution::{
@@ -21,23 +20,10 @@ pub async fn describe_merge(
         return Err("MERGE description requires the original MERGE statement".into());
     };
     let target = admit_described_mutation_target(state, &input).await?;
-    if let Some(clause) = &statement.matched
-        && let PreparedMergeMatchedAction::Update { assignments } = &clause.action
-    {
-        validate_update_assignments(assignments, &target.columns)
-            .map_err(DmlExecutionError::Analyze)?;
-    }
-    let insert_columns = statement
-        .not_matched
-        .as_ref()
-        .map(|clause| resolve_merge_insert_columns(&clause.action, &target.columns))
-        .transpose()?;
     let (mut query, kind, _) = build_merge_mor_producer(
         &target.target,
         statement,
-        input.request.session().current_catalog(),
         &target.columns,
-        insert_columns.as_deref(),
         &target.reference,
         super::MutationIdentity::from_contract(target.signed.match_contract())?,
     )?;

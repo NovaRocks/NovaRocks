@@ -20,8 +20,8 @@
 use crate::dml::error::DmlError;
 use crate::execution::mutation::{OwnedMutationStatement, RowMutationTarget};
 use crate::execution::mutation_flow::{
-    PreparedMergeClause, PreparedMergeMatchedAction, PreparedMergeNotMatchedAction,
-    PreparedMergeStatement, PreparedMutationAssignment, PreparedMutationSource,
+    PreparedMergeClause, PreparedMergeAction, PreparedMergeNotMatchedAction,
+    PreparedMergeStatement, PreparedMutationAssignment,
     PreparedUpdateStatement,
 };
 use novarocks_query::sql::dml_admission::DmlAdmissionError;
@@ -30,69 +30,8 @@ use novarocks_sql_parser::{
     ast::{self, TrinoMerge, TrinoMergeCase, TrinoUpdate},
 };
 
-enum MergeCaseShape {
-    Matched { supported: bool },
-    NotMatched { columns: usize, values: usize },
-}
-
-fn trino_merge_case_shape(clause: &TrinoMergeCase) -> (Span, MergeCaseShape) {
-    let shape = match clause {
-        TrinoMergeCase::Update { .. } | TrinoMergeCase::Delete { .. } => {
-            MergeCaseShape::Matched { supported: true }
-        }
-        TrinoMergeCase::Insert {
-            columns, values, ..
-        } => MergeCaseShape::NotMatched {
-            columns: columns.len(),
-            values: values.len(),
-        },
-    };
-    (clause.span(), shape)
-}
-
 fn merge_admit_error(source: &str, span: Span, message: &'static str) -> DmlError {
     DmlError::admit(DmlAdmissionError::MergeUnsupportedForm.to_user_error(source, span, message))
-}
-
-fn admit_merge_cases(
-    cases: impl Iterator<Item = (Span, MergeCaseShape)>,
-    source: &str,
-    statement_span: Span,
-) -> Result<(), DmlError> {
-    let mut matched = false;
-    let mut not_matched = false;
-    for (span, shape) in cases {
-        match shape {
-            MergeCaseShape::Matched { supported } => {
-                if matched || !supported {
-                    return Err(merge_admit_error(
-                        source,
-                        span,
-                        "MERGE WHEN MATCHED form is not supported",
-                    ));
-                }
-                matched = true;
-            }
-            MergeCaseShape::NotMatched { columns, values } => {
-                if not_matched || (columns != 0 && columns != values) {
-                    return Err(merge_admit_error(
-                        source,
-                        span,
-                        "MERGE WHEN NOT MATCHED form is not supported",
-                    ));
-                }
-                not_matched = true;
-            }
-        }
-    }
-    if !matched && !not_matched {
-        return Err(merge_admit_error(
-            source,
-            statement_span,
-            "MERGE requires at least one WHEN clause",
-        ));
-    }
-    Ok(())
 }
 
 pub fn prepare_trino_update_shape(
@@ -151,40 +90,12 @@ pub fn prepare_trino_merge_shape(
     if target.query_period.is_some() {
         return Err(unsupported_shape());
     }
-    let (input, alias) = merge_relation_base(statement.source).ok_or_else(unsupported_shape)?;
-    let input = match input {
-        ast::Relation::Table(table) if table.query_period.is_none() && table.branch.is_none() => {
-            PreparedMutationSource::Table {
-                span: table.name.span,
-                name: novarocks_sql::semantic::ObjectName {
-                    parts: table
-                        .into_inner()
-                        .name
-                        .parts
-                        .into_iter()
-                        .map(|part| part.value)
-                        .collect(),
-                },
-                alias,
-            }
-        }
-        ast::Relation::TableSubquery(subquery) if alias.is_some() => {
-            PreparedMutationSource::Query {
-                query: subquery.into_inner().query.into_box(),
-                alias,
-            }
-        }
-        _ => return Err(unsupported_shape()),
-    };
-    admit_merge_cases(
-        statement.cases.iter().map(trino_merge_case_shape),
-        source,
-        statement.span,
-    )?;
-
-    let mut matched = None;
-    let mut not_matched = None;
+    if statement.cases.is_empty() {
+        return Err(merge_admit_error(source,statement.span,"MERGE requires at least one WHEN clause"));
+    }
+    let mut clauses = Vec::with_capacity(statement.cases.len());
     for case in statement.cases {
+        let span=case.span();
         match case {
             TrinoMergeCase::Update {
                 condition,
@@ -196,9 +107,9 @@ pub fn prepare_trino_merge_shape(
                         "MERGE WHEN MATCHED UPDATE requires at least one assignment".to_owned(),
                     ));
                 }
-                matched = Some(PreparedMergeClause {
+                clauses.push(PreparedMergeClause { span,
                     predicate: condition,
-                    action: PreparedMergeMatchedAction::Update {
+                    action: PreparedMergeAction::Update {
                         assignments: assignments
                             .into_iter()
                             .map(|assignment| PreparedMutationAssignment {
@@ -211,9 +122,9 @@ pub fn prepare_trino_merge_shape(
                 });
             }
             TrinoMergeCase::Delete { condition, .. } => {
-                matched = Some(PreparedMergeClause {
+                clauses.push(PreparedMergeClause { span,
                     predicate: condition,
-                    action: PreparedMergeMatchedAction::Delete,
+                    action: PreparedMergeAction::Delete,
                 });
             }
             TrinoMergeCase::Insert {
@@ -222,12 +133,15 @@ pub fn prepare_trino_merge_shape(
                 values,
                 ..
             } => {
-                not_matched = Some(PreparedMergeClause {
+                if !columns.is_empty() && columns.len()!=values.len(){
+                    return Err(merge_admit_error(source,span,"MERGE INSERT column and value counts differ"));
+                }
+                clauses.push(PreparedMergeClause { span,
                     predicate: condition,
-                    action: PreparedMergeNotMatchedAction {
+                    action: PreparedMergeAction::Insert(PreparedMergeNotMatchedAction {
                         columns: columns.into_iter().map(|column| column.value).collect(),
                         values: values.into_inner(),
-                    },
+                    }),
                 });
             }
         }
@@ -237,10 +151,9 @@ pub fn prepare_trino_merge_shape(
         PreparedMergeStatement {
             table: RowMutationTarget::from_trino(target.name, target.branch),
             target_alias,
-            source: input,
+            source: statement.source,
             on: statement.predicate,
-            matched,
-            not_matched,
+            clauses,
         },
     )))
 }
@@ -290,75 +203,4 @@ mod trino_tests {
         assert_eq!(&sql[span.start()..span.end()], "id = 9");
     }
 
-    #[test]
-    fn trino_merge_preserves_an_authored_derived_source_and_both_existing_actions() {
-        let sql = "MERGE INTO c.s.dst@audit AS d USING (SELECT 1 AS id) AS s ON d.id = s.id \
-                   WHEN MATCHED AND s.id = 1 THEN UPDATE SET id = 7 \
-                   WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)";
-        let TrinoStatement::Merge(merge) = parser::parse_statement(sql).unwrap() else {
-            panic!("expected MERGE");
-        };
-        let OwnedMutationStatement::Merge(merge) = prepare_trino_merge_shape(merge, sql).unwrap()
-        else {
-            panic!("expected prepared MERGE");
-        };
-        let (name, reference) = merge.table.table_and_reference().unwrap();
-        assert_eq!(name.parts, ["c", "s", "dst"]);
-        assert_eq!(reference, "audit");
-        assert_eq!(merge.target_alias.unwrap().value, "d");
-        let PreparedMutationSource::Query {
-            query,
-            alias: Some(alias),
-        } = merge.source
-        else {
-            panic!("expected named derived source");
-        };
-        assert_eq!(alias.value, "s");
-        assert_eq!(&sql[query.span.start()..query.span.end()], "SELECT 1 AS id");
-        let matched = merge.matched.unwrap();
-        let span = matched.predicate.unwrap().span();
-        assert_eq!(&sql[span.start()..span.end()], "s.id = 1");
-        let PreparedMergeMatchedAction::Update { assignments } = matched.action else {
-            panic!("expected matched UPDATE");
-        };
-        assert_eq!(assignments[0].column, "id");
-        let insert = merge.not_matched.unwrap().action;
-        assert_eq!(insert.columns, ["id"]);
-        assert_eq!(insert.values.len(), 1);
-        let span = insert.values[0].span();
-        assert_eq!(&sql[span.start()..span.end()], "s.id");
-    }
-
-    #[test]
-    fn trino_merge_uses_the_existing_shape_error_and_first_clause_location() {
-        for (sql, anchor, message) in [
-            (
-                "MERGE INTO d USING s ON TRUE WHEN MATCHED THEN DELETE WHEN MATCHED AND TRUE THEN DELETE",
-                "WHEN MATCHED AND",
-                "MERGE WHEN MATCHED form is not supported",
-            ),
-            (
-                "MERGE INTO d USING s ON TRUE WHEN NOT MATCHED THEN INSERT (x, y) VALUES (1)",
-                "WHEN NOT MATCHED",
-                "MERGE WHEN NOT MATCHED form is not supported",
-            ),
-            (
-                "MERGE INTO d USING (SELECT 1) ON TRUE WHEN MATCHED THEN DELETE",
-                "MERGE",
-                "MERGE form is not supported by the current coordinator capability",
-            ),
-        ] {
-            let TrinoStatement::Merge(merge) = parser::parse_statement(sql).unwrap() else {
-                panic!("expected MERGE");
-            };
-            let error = prepare_trino_merge_shape(merge, sql).unwrap_err();
-            let error = error.user_error().unwrap();
-            assert_eq!(error.code().as_str(), "sql.admit.merge_unsupported_form");
-            assert_eq!(error.message(), message);
-            assert_eq!(
-                error.location().unwrap().column() as usize,
-                sql.find(anchor).unwrap() + 1
-            );
-        }
-    }
 }

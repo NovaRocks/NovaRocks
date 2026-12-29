@@ -391,6 +391,7 @@ impl StaticStreamBranch {
 
 #[derive(Clone, Debug)]
 pub struct StaticRouterRoute {
+    pub when_true:Option<SlotId>,
     pub branch: u32,
     pub accepted_effects: Arc<[novarocks_connector_types::ConnectorRowMutationEffect]>,
 }

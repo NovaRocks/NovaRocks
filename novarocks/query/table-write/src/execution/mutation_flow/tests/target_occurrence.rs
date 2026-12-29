@@ -100,15 +100,10 @@ fn mutation_targets_keep_their_binding_and_offer_equivalent_folded_endpoints() {
              ON t.id = src.id AND {on} WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v, src.d)"
         );
         let stmt = prepared_merge(&sql);
-        let inserts =
-            resolve_merge_insert_columns(&stmt.not_matched.as_ref().unwrap().action, &columns)
-                .unwrap();
         let (query, kind, assertion) = build_merge_mor_producer(
             &target,
             &stmt,
-            None,
             &columns,
-            Some(&inserts),
             "main",
             MutationIdentity::Lineage,
         )
@@ -408,15 +403,10 @@ fn deep_mutation_expressions_plan_or_are_refused_on_a_small_stack() {
             )
         } else {
             let stmt = prepared_merge(sql);
-            let inserts =
-                resolve_merge_insert_columns(&stmt.not_matched.as_ref().unwrap().action, &columns)
-                    .unwrap();
             build_merge_mor_producer(
                 &target,
                 &stmt,
-                None,
                 &columns,
-                Some(&inserts),
                 "main",
                 MutationIdentity::Lineage,
             )
@@ -649,9 +639,7 @@ fn merge_keeps_the_user_source_occurrence_and_drops_generated_target_inputs() {
     let (query, _, _) = build_merge_mor_producer(
         &iceberg_target(),
         &stmt,
-        Some("ice"),
         &[col("id"), col("v")],
-        None,
         "main",
         MutationIdentity::Lineage,
     )

@@ -96,6 +96,7 @@ fn fixture() -> (
     )];
     let units: Vec<Arc<CompiledExprSet>> = Vec::new();
     let routes = vec![StaticRouterRoute {
+when_true:None,
         branch: 0,
         accepted_effects: Arc::from([ConnectorRowMutationEffect::Insert]),
     }];
@@ -118,6 +119,7 @@ fn router_owns_only_connector_branches_and_does_not_imply_a_summary() {
         (1, vec![ConnectorRowMutationEffect::Delete]),
     ] {
         let route = StaticRouterRoute {
+when_true:None,
             branch,
             accepted_effects: accepted_effects.into(),
         };
@@ -144,6 +146,7 @@ fn repeated_router_target_requires_the_same_position_contribution_group() {
 
     let (_, units, mut routes) = fixture();
     routes.push(StaticRouterRoute {
+when_true:None,
         branch: 1,
         accepted_effects: Arc::from([ConnectorRowMutationEffect::Delete]),
     });

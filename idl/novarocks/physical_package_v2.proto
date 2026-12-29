@@ -1146,6 +1146,7 @@ message ChangeStreamRoute {
   reserved "partition_value_ids";
   optional uint32 edge_id = 6;
   WriteRouteRequirements requirements = 7;
+  optional uint32 when_true_value_id = 8;
 }
 // Both dimensions are mandatory and independent. Absent never means None.
 message WriteRouteRequirements {

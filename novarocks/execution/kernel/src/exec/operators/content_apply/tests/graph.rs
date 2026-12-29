@@ -354,6 +354,7 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             &units,
             expanded.slots()[1],
             vec![StaticRouterRoute {
+when_true:None,
                 branch: 0,
                 accepted_effects: Arc::from([Effect::Insert, Effect::Delete]),
             }],
