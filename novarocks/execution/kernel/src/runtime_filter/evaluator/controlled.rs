@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The installed controlled-query policy over the original scalar decoder
-//! and row loop. Public work and retained mask stock have separate lifetimes.
+//! Controlled mask custody for membership and ordered queries, plus the
+//! ordered scalar policy. Public work and mask stock have separate lifetimes.
 
 use super::*;
 use crate::exec::arrow_operation_budget::{ArrowOperationBudget, ArrowOperationShape};
@@ -47,10 +47,9 @@ impl ControlledRowOutcome {
         &self,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Option<RuntimeFilterRowEffect>, KernelFailure> {
-        let mut work = EvaluationCheckpoints::new(control);
-        work.flush()?;
-        let effect = self.outcome.effect_observed(|| work.step())?;
-        work.finish()?;
+        control.checkpoint(0)?;
+        let effect = self.outcome.effect();
+        control.checkpoint(u32::from(effect.is_some()))?;
         Ok(effect)
     }
 }

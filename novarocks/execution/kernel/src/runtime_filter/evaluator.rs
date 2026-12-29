@@ -202,31 +202,20 @@ impl RuntimeFilterRowOutcome {
     /// fail-open outcome cannot fabricate profile deltas for a version it did
     /// not evaluate.
     pub fn effect(&self) -> Option<RuntimeFilterRowEffect> {
-        match self.effect_observed(|| Ok::<(), std::convert::Infallible>(())) {
-            Ok(effect) => effect,
-            Err(impossible) => match impossible {},
-        }
-    }
-    fn effect_observed<E>(
-        &self,
-        mut observe: impl FnMut() -> Result<(), E>,
-    ) -> Result<Option<RuntimeFilterRowEffect>, E> {
         let RuntimeFilterRowEvaluation::Evaluated {
             mask,
             selected,
             logical_version,
         } = &self.evaluation
         else {
-            return Ok(None);
+            return None;
         };
-        observe()?;
-        let output_rows = *selected as u64;
-        Ok(Some(RuntimeFilterRowEffect {
+        Some(RuntimeFilterRowEffect {
             binding_id: self.binding_id,
             logical_version: *logical_version,
             input_rows: mask.len() as u64,
-            output_rows,
-        }))
+            output_rows: *selected as u64,
+        })
     }
 }
 

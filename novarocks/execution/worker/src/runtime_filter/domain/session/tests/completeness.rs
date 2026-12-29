@@ -942,6 +942,48 @@ fn broadcast_sends_complete_artifacts_but_keeps_unavailable_groups_local() {
     }
 }
 #[test]
+fn local_membership_publication_checks_query_memory_before_visibility() {
+    use crate::runtime_filter::participant::tests::with_publication_memory;
+
+    for over_limit in [false, true] {
+        with_publication_memory(over_limit, |memory| {
+            let filter = Filter::with(
+                BackendMaterializationOwner::DirectSource,
+                &[instance(37)],
+                ArtifactKind::ValueSet,
+                Some(memory.clone()),
+            );
+            // Enter the local publication boundary after reduction has completed.
+            let reduced = BackendReducedLogicalSnapshot::membership(
+                filter.session.channel().channel_id(),
+                LogicalVersion::FIRST,
+                ValueDomainDelta::new(MembershipValues::int64(KEYS), false),
+            );
+            let result = filter
+                .session
+                .publish_snapshot_to_consumers(&reduced, Some(LiveTerminal::Completed));
+            if over_limit {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    RuntimeFilterContractViolationKind::ResourceLimit
+                );
+                assert_eq!(
+                    error.failure_fact(),
+                    memory.failure().unwrap().failure_fact()
+                );
+                assert!(filter.local.try_outcome().is_none());
+                assert!(filter.remote().is_empty());
+            } else {
+                result.unwrap();
+                assert_eq!(filter.local(), Some(Learned::Artifact));
+                assert_eq!(filter.remote(), every_remote_group(Learned::Artifact));
+            }
+        });
+    }
+}
+
+#[test]
 fn a_recorded_memory_failure_refuses_a_complete_partition() {
     let manager = LocalMemoryManager::for_worker(1 << 25, 0, 1 << 24).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();

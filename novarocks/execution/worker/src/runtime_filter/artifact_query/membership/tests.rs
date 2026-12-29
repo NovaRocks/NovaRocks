@@ -278,16 +278,31 @@ fn membership_controlled_query_long_comparison_preserves_first_cause() {
 
 #[test]
 fn membership_controlled_integer_queries_observe_full_blocks_and_the_tail() {
-    for values in [MembershipValues::int64([1,2]), MembershipValues::int64([1, i64::MAX])] {
-        let (q,budget)=query(values,false,RuntimeFilterNullSemantics::NeverMatches);
-        for limit in [256,257] {
-            let control=Control{refuse_at:Some(limit),..Control::running()};
-            let mut words=[0;5];
-            assert_eq!(q.probe(MembershipValuesRef::Int64(&[1;257]),&mut words,Some(&control)),Err(RuntimeFilterControlledQueryError::Kernel(KernelFailure::Cancelled)));
-            assert_eq!(control.units.load(Ordering::SeqCst),limit);
+    for values in [
+        MembershipValues::int64([1, 2]),
+        MembershipValues::int64([1, i64::MAX]),
+    ] {
+        let (q, budget) = query(values, false, RuntimeFilterNullSemantics::NeverMatches);
+        for limit in [256, 257] {
+            let control = Control {
+                refuse_at: Some(limit),
+                ..Control::running()
+            };
+            let mut words = [0; 5];
+            assert_eq!(
+                q.probe(
+                    MembershipValuesRef::Int64(&[1; 257]),
+                    &mut words,
+                    Some(&control)
+                ),
+                Err(RuntimeFilterControlledQueryError::Kernel(
+                    KernelFailure::Cancelled
+                ))
+            );
+            assert_eq!(control.units.load(Ordering::SeqCst), limit);
         }
-        check(&q,MembershipValuesRef::Int64(&[1,0]),1);
+        check(&q, MembershipValuesRef::Int64(&[1, 0]), 1);
         drop(q);
-        assert_eq!(budget.retained_bytes(),0);
+        assert_eq!(budget.retained_bytes(), 0);
     }
 }

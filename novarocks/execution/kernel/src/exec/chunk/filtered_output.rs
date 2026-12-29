@@ -344,6 +344,30 @@ impl Chunk {
         control: &dyn KernelEvaluationControl,
         construction: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Option<Self>> {
+        self.filter_scan_controlled(truth, None, host, control, construction)
+    }
+
+    /// Runtime filters produce a non-null mask and its population count
+    /// together. The controlled evaluator retains that mask through this call.
+    pub(crate) fn filter_counted_scan_controlled(
+        self,
+        truth: &BooleanArray,
+        selected: usize,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+        construction: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<Option<Self>> {
+        self.filter_scan_controlled(truth, Some(selected), host, control, construction)
+    }
+
+    fn filter_scan_controlled(
+        self,
+        truth: &BooleanArray,
+        selected: Option<usize>,
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+        construction: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<Option<Self>> {
         if !self.chunk_schema().is_typed() || !self.source_authority().is_attached() {
             return Err(invalid(
                 "ordered scan filtering requires its actual typed source authority",
@@ -373,11 +397,18 @@ impl Chunk {
             authority.reserve_operation(source_custody_prefix_facts().requests().bytes())?;
         let mut work = EvaluationCheckpoints::new(control);
         work.flush()?;
-        let mut selected = 0usize;
-        for value in truth {
-            work.step()?;
-            selected += usize::from(value == Some(true));
-        }
+        let selected = match selected {
+            Some(count) => count,
+            None => {
+                let mut count = 0;
+                for value in truth {
+                    work.step()?;
+                    count += usize::from(value == Some(true));
+                }
+                count
+            }
+        };
+        // Direct scans publish no output for an empty batch.
         if selected == 0 {
             work.finish()?;
             return Ok(None);

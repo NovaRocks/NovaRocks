@@ -605,7 +605,8 @@ fn complete_once_never_submits_partial_snapshots_and_seals_once() {
         None,
     )
     .unwrap();
-    let (session, fixture, deliveries) = owned_complete_once_session(4096, profile.clone(), None);
+    let (session, fixture, deliveries) =
+        owned_complete_once_session(4096, profile.clone(), None, true);
     let contract = fixture.producer_contract();
     let binding_id = contract.binding_id();
     let RuntimeFilterExecutionContract::Membership(schema) = contract.contract() else {
@@ -694,6 +695,7 @@ fn owned_complete_once_session(
     max_artifact_bytes: usize,
     profile: ConsumerArtifactProfile,
     coordinator_budget: Option<usize>,
+    local_consumer: bool,
 ) -> (
     Arc<WorkerRuntimeFilterSession>,
     WorkerRuntimeFilterFixture,
@@ -725,7 +727,7 @@ fn owned_complete_once_session(
         schema,
         max_artifact_bytes,
         Some(producer),
-        [consumer],
+        local_consumer.then_some(consumer),
         [BackendOutboundMaterializationGroup::new(
             BackendMaterializationOwner::DirectSource,
             profile,
@@ -767,11 +769,16 @@ fn owned_complete_once_session(
 
 #[test]
 fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remotely() {
+    use crate::runtime_filter::artifact_query::WorkerMembershipQuery;
     use crate::runtime_filter::{
         codec::{artifact, leaf},
         domain::BackendEnvelopeKind,
     };
-    use novarocks_execution::runtime_filter::LivePollOutcome;
+    use novarocks_connector_types::ConnectorScalarValue::Int64;
+    use novarocks_execution::runtime_filter::{
+        LivePollOutcome, MembershipBatchQuery, MembershipValuesRef, RuntimeFilterQuery,
+    };
+
     for budget in [128, 4096] {
         let profile = ConsumerArtifactProfile::new(
             BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
@@ -779,7 +786,7 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
         )
         .unwrap();
         let (session, fixture, deliveries) =
-            owned_complete_once_session(budget, profile.clone(), None);
+            owned_complete_once_session(budget, profile.clone(), None, true);
         let contract = fixture.producer_contract().contract().clone();
         let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Live(subscription)) =
             session
@@ -881,13 +888,13 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
                 UnavailableReason::ResourceLimit
             );
         } else {
-            assert!(matches!(
-                subscription.poll_after(None),
-                LivePollOutcome::Updated {
-                    terminal: Some(LiveTerminal::Completed),
-                    ..
-                }
-            ));
+            let LivePollOutcome::Updated {
+                snapshot,
+                terminal: Some(LiveTerminal::Completed),
+            } = subscription.poll_after(None)
+            else {
+                panic!("the complete artifact must reach the local consumer")
+            };
             assert_eq!(delivery.kind(), BackendEnvelopeKind::FinalArtifact);
             let bundle = artifact::decode_artifact_bundle(
                 delivery.payload(),
@@ -901,8 +908,112 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
             )
             .unwrap();
             assert_eq!(bundle.version(), LogicalVersion::FIRST);
+            let RuntimeFilterQuery::Membership(local) = snapshot.query() else {
+                panic!("expected a membership snapshot")
+            };
+            let remote = WorkerMembershipQuery::membership_typed(&bundle, &schema).unwrap();
+            for query in [local.as_ref(), &remote as &dyn MembershipBatchQuery] {
+                let mut hits = [0];
+                query
+                    .probe(MembershipValuesRef::Int64(&[9, 4, 3, 10]), &mut hits, None)
+                    .unwrap();
+                assert_eq!(hits, [0b0101]);
+                assert_eq!(
+                    query.non_null_range_may_match(&Int64(4), &Int64(8)),
+                    Ok(false)
+                );
+                assert_eq!(
+                    query.non_null_range_may_match(&Int64(4), &Int64(9)),
+                    Ok(true)
+                );
+            }
         }
     }
+}
+
+#[test]
+fn live_consumers_share_an_index_until_the_last_reader_of_a_version_exits() {
+    use novarocks_execution::runtime_filter::{
+        LivePollOutcome, MembershipValuesRef, RuntimeFilterQuery,
+    };
+    use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
+
+    let profile = ConsumerArtifactProfile::new(
+        BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
+        None,
+    )
+    .unwrap();
+    let (session, fixture, _) = owned_complete_once_session(4096, profile, None, true);
+    let subscribe = || {
+        let contract = RuntimeFilterConsumerContract::membership_live(
+            RuntimeFilterBindingId::new(71),
+            RuntimeFilterChannelId::new(11),
+            RuntimeFilterLateApplyGranularity::Batch,
+            fixture.producer_contract().contract().clone(),
+        )
+        .unwrap();
+        let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Live(subscription)) =
+            session
+                .subscribe(
+                    instance(53),
+                    RuntimeFilterSubscriptionRequest::new(contract),
+                )
+                .unwrap()
+        else {
+            panic!("installed consumer must bind")
+        };
+        subscription
+    };
+    let first = subscribe();
+    let second = subscribe();
+    // Start at the private publication boundary to supply two reduced versions
+    // without changing completion policy for a real join.
+    let publish = |version, keys: [i64; 2]| {
+        session
+            .publish_snapshot_to_consumers(
+                &BackendReducedLogicalSnapshot::membership(
+                    session.channel().channel_id(),
+                    version,
+                    ValueDomainDelta::new(MembershipValues::int64(keys), false),
+                ),
+                None,
+            )
+            .unwrap();
+    };
+    publish(LogicalVersion::FIRST, [3, 9]);
+    let LivePollOutcome::Updated { snapshot: old, .. } = first.poll_after(None) else {
+        panic!("missing first version")
+    };
+    let LivePollOutcome::Updated { snapshot: peer, .. } = second.poll_after(None) else {
+        panic!("missing shared version")
+    };
+    assert!(Arc::ptr_eq(&old, &peer));
+    let RuntimeFilterQuery::Membership(query) = old.query() else {
+        panic!("expected membership")
+    };
+    let weak = Arc::downgrade(query);
+    let probe = |snapshot: &RuntimeFilterSnapshot| {
+        let RuntimeFilterQuery::Membership(query) = snapshot.query() else {
+            panic!("expected membership")
+        };
+        let mut hits = [0];
+        query
+            .probe(MembershipValuesRef::Int64(&[3, 9, 11]), &mut hits, None)
+            .unwrap();
+        hits
+    };
+    assert_eq!(probe(&old), [0b011]);
+    publish(LogicalVersion::new(2), [9, 11]);
+    let LivePollOutcome::Updated { snapshot: new, .. } =
+        first.poll_after(Some(LogicalVersion::FIRST))
+    else {
+        panic!("missing second version")
+    };
+    assert_eq!(probe(&new), [0b110]);
+    drop(old);
+    assert_eq!(probe(&peer), [0b011]);
+    drop(peer);
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]
@@ -940,7 +1051,7 @@ fn complete_once_feedback_range_includes_keys_after_artifact_exhaustion() {
         let profile =
             ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::ValueSet]), None).unwrap();
         let (session, fixture, deliveries) =
-            owned_complete_once_session(128, profile.clone(), Some(budget));
+            owned_complete_once_session(128, profile.clone(), Some(budget), true);
         let feedback = Arc::new(Feedback::default());
         let sink: Arc<dyn WorkerCoordinatorFeedbackSink> = feedback.clone();
         if !reverse {
@@ -1010,10 +1121,32 @@ fn complete_once_feedback_range_includes_keys_after_artifact_exhaustion() {
 }
 
 #[test]
+fn outbound_only_materialization_needs_no_local_membership_query() {
+    use crate::runtime_filter::domain::BackendEnvelopeKind;
+    use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
+
+    // This wire profile admits a value set but cannot install a local query.
+    let profile =
+        ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::ValueSet]), None).unwrap();
+    let (session, _, deliveries) = owned_complete_once_session(4096, profile, None, false);
+    let reduced = BackendReducedLogicalSnapshot::membership(
+        session.channel().channel_id(),
+        LogicalVersion::FIRST,
+        ValueDomainDelta::new(MembershipValues::int64([3, 9]), false),
+    );
+    session
+        .publish_snapshot_to_consumers(&reduced, Some(LiveTerminal::Completed))
+        .unwrap();
+    let sent = deliveries.0.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].kind(), BackendEnvelopeKind::FinalArtifact);
+}
+
+#[test]
 fn completed_materialization_rejects_artifact_query_contract_violation() {
     let profile =
         ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::ValueSet]), None).unwrap();
-    let (session, fixture, deliveries) = owned_complete_once_session(4096, profile, None);
+    let (session, fixture, deliveries) = owned_complete_once_session(4096, profile, None, true);
     let RuntimeFilterBindOutcome::Bound(producer) = session
         .open_producer(
             instance(37),

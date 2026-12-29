@@ -269,58 +269,6 @@ pub enum ResidentFilterIndex {
     },
 }
 
-impl ResidentFilterIndex {
-    /// Exact query for the retained numeric bitset representation. Bloom is
-    /// intentionally not exposed here: its scalar framing is typed and is
-    /// evaluated only by the later Worker artifact-query adapter.
-    #[allow(
-        dead_code,
-        reason = "Retained for staged Worker runtime-filter domain and materialization integration."
-    )]
-    pub fn bitset_contains_i64(
-        &self,
-        encoded: &[u8],
-        value: i64,
-    ) -> Result<Option<bool>, ArtifactContractError> {
-        let Self::Bitset {
-            min,
-            bit_count,
-            bits,
-        } = self
-        else {
-            return Ok(None);
-        };
-        if *bit_count == 0 || bits.end < bits.start || bits.end > encoded.len() {
-            return Err(ArtifactContractError::InvalidResidentFilterIndex);
-        }
-        let byte_len = usize::try_from(
-            (*bit_count)
-                .checked_add(7)
-                .and_then(|bits| bits.checked_div(8))
-                .ok_or(ArtifactContractError::ResidentSizeOverflow)?,
-        )
-        .map_err(|_| ArtifactContractError::ResidentSizeOverflow)?;
-        if byte_len != bits.end - bits.start {
-            return Err(ArtifactContractError::InvalidResidentFilterIndex);
-        }
-        let offset = match value.checked_sub(*min) {
-            Some(offset) if offset >= 0 => u64::try_from(offset).unwrap_or(u64::MAX),
-            _ => return Ok(Some(false)),
-        };
-        if offset >= *bit_count {
-            return Ok(Some(false));
-        }
-        let byte = encoded
-            .get(
-                bits.start
-                    + usize::try_from(offset / 8)
-                        .map_err(|_| ArtifactContractError::ResidentSizeOverflow)?,
-            )
-            .ok_or(ArtifactContractError::InvalidResidentFilterIndex)?;
-        Ok(Some((byte & (1 << (offset % 8))) != 0))
-    }
-}
-
 /// Worker-owned retained ordered-bound facts.  Keeping this alongside the
 /// canonical NRRG bytes prevents a later consumer from re-decoding plan state.
 #[derive(Clone, Debug)]
@@ -342,112 +290,6 @@ impl ResidentMembershipIndex {
             Self::EmptyDomain | Self::Fixed { .. } => Ok(0),
         }
     }
-
-    /// Exact primitive query for the fixed-width Int64 resident layout. Other
-    /// schema kinds remain typed capability-unsupported rather than falling
-    /// back to a logical-domain decode.
-    #[allow(
-        dead_code,
-        reason = "Retained for staged Worker runtime-filter domain and materialization integration."
-    )]
-    pub fn contains_i64(
-        &self,
-        encoded: &[u8],
-        needle: i64,
-    ) -> Result<Option<bool>, ArtifactContractError> {
-        let Self::Fixed {
-            tag: 5,
-            values,
-            count,
-            width: 8,
-        } = self
-        else {
-            return Ok(None);
-        };
-        let bytes = encoded
-            .get(values.clone())
-            .ok_or(ArtifactContractError::InvalidMembershipIndex)?;
-        if bytes.len()
-            != count
-                .checked_mul(8)
-                .ok_or(ArtifactContractError::ResidentSizeOverflow)?
-        {
-            return Err(ArtifactContractError::InvalidMembershipIndex);
-        }
-        let mut low = 0;
-        let mut high = *count;
-        while low < high {
-            let mid = low + (high - low) / 2;
-            let value = fixed_i64_at(bytes, mid)?;
-            match value.cmp(&needle) {
-                std::cmp::Ordering::Less => low = mid + 1,
-                std::cmp::Ordering::Equal => return Ok(Some(true)),
-                std::cmp::Ordering::Greater => high = mid,
-            }
-        }
-        Ok(Some(false))
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged Worker runtime-filter domain and materialization integration."
-    )]
-    pub fn range_may_match_i64(
-        &self,
-        encoded: &[u8],
-        min: i64,
-        max: i64,
-    ) -> Result<Option<bool>, ArtifactContractError> {
-        if min > max {
-            return Err(ArtifactContractError::InvalidMembershipIndex);
-        }
-        let Self::Fixed {
-            tag: 5,
-            values,
-            count,
-            width: 8,
-        } = self
-        else {
-            return Ok(None);
-        };
-        let bytes = encoded
-            .get(values.clone())
-            .ok_or(ArtifactContractError::InvalidMembershipIndex)?;
-        if bytes.len()
-            != count
-                .checked_mul(8)
-                .ok_or(ArtifactContractError::ResidentSizeOverflow)?
-        {
-            return Err(ArtifactContractError::InvalidMembershipIndex);
-        }
-        let mut offset = 0;
-        let mut high = *count;
-        while offset < high {
-            let mid = offset + (high - offset) / 2;
-            if fixed_i64_at(bytes, mid)? < min {
-                offset = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        Ok(Some(offset < *count && fixed_i64_at(bytes, offset)? <= max))
-    }
-}
-
-#[allow(
-    dead_code,
-    reason = "Retained for staged Worker runtime-filter domain and materialization integration."
-)]
-fn fixed_i64_at(bytes: &[u8], offset: usize) -> Result<i64, ArtifactContractError> {
-    let start = offset
-        .checked_mul(8)
-        .ok_or(ArtifactContractError::ResidentSizeOverflow)?;
-    let value = bytes
-        .get(start..start + 8)
-        .ok_or(ArtifactContractError::InvalidMembershipIndex)?;
-    Ok(i64::from_be_bytes(value.try_into().map_err(|_| {
-        ArtifactContractError::InvalidMembershipIndex
-    })?))
 }
 
 #[derive(Clone, Debug)]
@@ -725,16 +567,6 @@ pub enum ArtifactContractError {
     SchemaMismatch,
     EncodedSizeExceeded,
     ResidentSizeOverflow,
-    #[allow(
-        dead_code,
-        reason = "Retained for staged Worker runtime-filter domain and materialization integration."
-    )]
-    InvalidMembershipIndex,
-    #[allow(
-        dead_code,
-        reason = "Retained for staged Worker runtime-filter domain and materialization integration."
-    )]
-    InvalidResidentFilterIndex,
     RetentionCapacityExceeded,
     RetentionSizeMismatch,
 }
@@ -752,52 +584,6 @@ impl Error for ArtifactContractError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resident_membership_int64_queries_use_the_validated_lower_bound() {
-        let bytes = [1_i64, 7, 42]
-            .into_iter()
-            .flat_map(i64::to_be_bytes)
-            .collect::<Vec<_>>();
-        let index = ResidentMembershipIndex::Fixed {
-            tag: 5,
-            values: 0..bytes.len(),
-            count: 3,
-            width: 8,
-        };
-        assert_eq!(index.contains_i64(&bytes, 7).unwrap(), Some(true));
-        assert_eq!(index.contains_i64(&bytes, 8).unwrap(), Some(false));
-        assert_eq!(
-            index.range_may_match_i64(&bytes, 8, 41).unwrap(),
-            Some(false)
-        );
-        assert_eq!(
-            index.range_may_match_i64(&bytes, 8, 42).unwrap(),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn resident_bitset_rejects_invalid_layout_and_queries_valid_bits() {
-        let bytes = vec![0b0000_0101];
-        let index = ResidentFilterIndex::Bitset {
-            min: 10,
-            bit_count: 3,
-            bits: 0..1,
-        };
-        assert_eq!(index.bitset_contains_i64(&bytes, 10).unwrap(), Some(true));
-        assert_eq!(index.bitset_contains_i64(&bytes, 11).unwrap(), Some(false));
-        assert_eq!(index.bitset_contains_i64(&bytes, 12).unwrap(), Some(true));
-        assert!(matches!(
-            ResidentFilterIndex::Bitset {
-                min: 0,
-                bit_count: 9,
-                bits: 0..1,
-            }
-            .bitset_contains_i64(&bytes, 0),
-            Err(ArtifactContractError::InvalidResidentFilterIndex)
-        ));
-    }
 
     #[test]
     fn retained_artifact_lease_is_shared_and_released_once() {

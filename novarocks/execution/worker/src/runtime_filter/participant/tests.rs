@@ -17,6 +17,10 @@
 
 use super::*;
 use crate::runtime_filter::domain::{BackendParticipantIdentity, BackendRoutingShard};
+use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::AtomicPtr;
 
 fn install_for(query_id: UniqueId, deployment_epoch: u64) -> BackendParticipantInstall {
     let participant = BackendParticipantIdentity::new(query_id, deployment_epoch);
@@ -26,13 +30,66 @@ fn install_for(query_id: UniqueId, deployment_epoch: u64) -> BackendParticipantI
         .expect("channel-less install is a valid sealed install")
 }
 
+struct Backing<'a>(&'a AttributingAllocator<System>, AtomicPtr<u8>, Layout);
+
+impl Drop for Backing<'_> {
+    fn drop(&mut self) {
+        // SAFETY: this unique guard owns the original allocation.
+        unsafe { self.0.dealloc(*self.1.get_mut(), self.2) };
+    }
+}
+
+fn allocate(allocator: &AttributingAllocator<System>, bytes: usize) -> Backing<'_> {
+    let layout = Layout::from_size_align(bytes, 8).unwrap();
+    // SAFETY: the layout is valid and the guard owns the result.
+    let ptr = unsafe { allocator.alloc(layout) };
+    assert!(!ptr.is_null());
+    Backing(allocator, AtomicPtr::new(ptr), layout)
+}
+
+/// Install real query pressure without reporting a failure to the RF publisher.
+/// Its publication check must discover the limit after preparing a candidate.
+pub(in crate::runtime_filter) fn with_publication_memory(
+    over_limit: bool,
+    verify: impl FnOnce(&RuntimeFilterMemoryDelivery),
+) {
+    use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+
+    let limit = (ATTRIBUTION_THRESHOLD_BYTES * 4) as u64;
+    let manager = LocalMemoryManager::for_worker(limit * 4, 0, limit).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let context = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Named("RuntimeFilter"),
+        )
+        .unwrap();
+    let delivery = RuntimeFilterMemoryDelivery::for_context(context.clone());
+    let allocator = AttributingAllocator::new(System);
+    let bytes = if over_limit { limit * 2 } else { limit / 2 };
+    let pressure = context
+        .run(|| allocate(&allocator, bytes as usize))
+        .unwrap();
+    assert!(delivery.failure().is_none());
+    verify(&delivery);
+    drop(pressure);
+    assert_eq!(query.accounted_bytes(), 0);
+    if over_limit {
+        let failure = delivery
+            .failure()
+            .expect("publication must observe the limit");
+        let fact = failure.failure_fact();
+        assert_eq!(fact.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+        assert_eq!(fact.resource().unwrap().limit, Some(limit));
+        assert_eq!(delivery.check_publication().unwrap_err(), failure);
+    } else {
+        assert!(delivery.failure().is_none());
+    }
+}
+
 #[test]
 fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() {
     use novarocks_execution_types::failure::{FailureClass, FailureProjection, memory_reason};
-    use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
-    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::sync::atomic::AtomicPtr;
 
     let allocation_bytes = ATTRIBUTION_THRESHOLD_BYTES * 2;
     let limit = (allocation_bytes + allocation_bytes / 2) as u64;
@@ -46,22 +103,8 @@ fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() 
         .unwrap();
     let delivery = RuntimeFilterMemoryDelivery::for_context(context);
     let allocator = AttributingAllocator::new(System);
-    struct Backing<'a>(&'a AttributingAllocator<System>, AtomicPtr<u8>, Layout);
-    impl Drop for Backing<'_> {
-        fn drop(&mut self) {
-            // SAFETY: this unique guard owns the original allocation.
-            unsafe { self.0.dealloc(*self.1.get_mut(), self.2) };
-        }
-    }
-    let allocate = |bytes| {
-        let layout = Layout::from_size_align(bytes, 8).unwrap();
-        // SAFETY: the layout is valid and the guard owns the result.
-        let ptr = unsafe { allocator.alloc(layout) };
-        assert!(!ptr.is_null());
-        Ok::<_, ()>(Arc::new(Backing(&allocator, AtomicPtr::new(ptr), layout)))
-    };
     let accepted = delivery
-        .prepare(|| allocate(allocation_bytes))
+        .prepare(|| Ok::<_, ()>(Arc::new(allocate(&allocator, allocation_bytes))))
         .unwrap()
         .unwrap();
     let retained = query.accounted_bytes();
@@ -71,7 +114,7 @@ fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() 
     assert_eq!(query.accounted_bytes(), retained);
 
     let failure = delivery
-        .prepare(|| allocate(allocation_bytes))
+        .prepare(|| Ok::<_, ()>(Arc::new(allocate(&allocator, allocation_bytes))))
         .err()
         .expect("the retained output exceeds the shared query limit");
     assert_eq!(query.accounted_bytes(), retained);
@@ -97,7 +140,6 @@ fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() 
 
 #[test]
 fn participant_and_late_delivery_share_the_original_runtime_filter_scope() {
-    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     let id = UniqueId::new(0x7e57_0001, 0x7e57_0002);
     let manager = LocalMemoryManager::for_worker(1 << 25, 0, 1 << 24).unwrap();
     let query = manager

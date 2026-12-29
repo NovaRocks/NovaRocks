@@ -24,8 +24,8 @@ use super::*;
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
-use crate::runtime_filter::RuntimeFilterFailure;
-use arrow::array::StringArray;
+use crate::runtime_filter::{MembershipBatchQuery, MembershipValuesRef, RuntimeFilterFailure};
+use arrow::array::{Int32Array, StringArray};
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
@@ -34,6 +34,8 @@ use std::{
 struct Control {
     calls: AtomicUsize,
     refuse_at: Option<usize>,
+    work: AtomicUsize,
+    refuse_after: Option<usize>,
     cause: KernelFailure,
 }
 impl Control {
@@ -41,14 +43,17 @@ impl Control {
         Self {
             calls: AtomicUsize::new(0),
             refuse_at: None,
+            work: AtomicUsize::new(0),
+            refuse_after: None,
             cause: KernelFailure::Cancelled,
         }
     }
 }
 impl KernelEvaluationControl for Control {
-    fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+    fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {
         let ordinal = self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.refuse_at == Some(ordinal) {
+        let done = self.work.fetch_add(units as usize, Ordering::SeqCst) + units as usize;
+        if self.refuse_at == Some(ordinal) || self.refuse_after.is_some_and(|limit| done > limit) {
             Err(self.cause.clone())
         } else {
             Ok(())
@@ -178,9 +183,44 @@ fn evaluate(
     )
 }
 
+struct TextMembership;
+impl RuntimeFilterArtifactQuery for TextMembership {
+    fn data_type(&self) -> &DataType {
+        &DataType::Utf8View
+    }
+    fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        Ok(true)
+    }
+    fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        Ok(true)
+    }
+    fn non_null_range_may_match(
+        &self,
+        _: &ConnectorScalarValue,
+        _: &ConnectorScalarValue,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        panic!("unexpected range")
+    }
+}
+impl MembershipBatchQuery for TextMembership {
+    fn probe(
+        &self,
+        values: MembershipValuesRef<'_>,
+        hits: &mut [u64],
+        control: Option<&dyn KernelEvaluationControl>,
+    ) -> Result<(), RuntimeFilterControlledQueryError> {
+        let MembershipValuesRef::Utf8(text) = values else {
+            panic!("expected text")
+        };
+        assert_eq!(text, [Some("海"), None, None, Some("unused")]);
+        hits[0] = 1;
+        control.unwrap().checkpoint(text.len() as u32)?;
+        Ok(())
+    }
+}
 #[test]
 fn controlled_rows_use_the_installed_view_and_dictionary_layout() {
-    use arrow::array::{DictionaryArray, Int32Array, StringViewArray};
+    use arrow::array::{DictionaryArray, StringViewArray};
     use arrow::datatypes::Int32Type;
     let tracker = tracker();
     let query = Query {
@@ -201,6 +241,25 @@ fn controlled_rows_use_the_installed_view_and_dictionary_layout() {
         .unwrap(),
     );
     for carrier in [&order, &dictionary] {
+        let membership = super::super::membership::evaluate_membership_rows_controlled(
+            RuntimeFilterBindingId::new(7),
+            LogicalVersion::FIRST,
+            &TextMembership,
+            carrier,
+            expression_allocation_host(tracker.clone()),
+            &Control::running(),
+        )
+        .unwrap();
+        let RuntimeFilterRowEvaluation::Evaluated { mask, selected, .. } =
+            membership.outcome().evaluation()
+        else {
+            panic!("expected text membership")
+        };
+        assert_eq!(*selected, 3);
+        assert_eq!(
+            mask.values().iter().collect::<Vec<_>>(),
+            [true, true, true, false]
+        );
         let result = evaluate(&query, carrier, &tracker, &Control::running()).unwrap();
         let RuntimeFilterRowEvaluation::Evaluated { mask, .. } = result.outcome().evaluation()
         else {
@@ -406,4 +465,210 @@ fn controlled_row_evaluator_refuses_a_real_positive_host_limit_as_fatal_resource
     crate::runtime_filter::assert_real_tracker_capacity(&error, 1);
     assert_eq!(query.calls.load(Ordering::SeqCst), 0);
     assert_eq!(tracker.current(), 0);
+}
+
+struct Membership {
+    matches_null: bool,
+    partial_error: Option<RuntimeFilterArtifactQueryError>,
+}
+
+impl RuntimeFilterArtifactQuery for Membership {
+    fn data_type(&self) -> &DataType {
+        &DataType::Int32
+    }
+
+    fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        Ok(self.matches_null)
+    }
+
+    fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        Ok(true)
+    }
+
+    fn non_null_range_may_match(
+        &self,
+        _: &ConnectorScalarValue,
+        _: &ConnectorScalarValue,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        panic!("row evaluation must not query a connector range")
+    }
+}
+
+impl MembershipBatchQuery for Membership {
+    fn probe(
+        &self,
+        values: MembershipValuesRef<'_>,
+        hits: &mut [u64],
+        control: Option<&dyn KernelEvaluationControl>,
+    ) -> Result<(), RuntimeFilterControlledQueryError> {
+        let MembershipValuesRef::Int32(keys) = values else {
+            panic!("membership requires Int32")
+        };
+        let control = control.expect("the controlled path must keep its original control");
+        let mut work = EvaluationCheckpoints::new(control);
+        for (row, key) in keys.iter().enumerate() {
+            if *key == 4 {
+                hits[row / 64] |= 1 << (row % 64);
+                if let Some(cause) = self.partial_error {
+                    return Err(cause.into());
+                }
+            }
+            work.step()?;
+        }
+        work.finish()?;
+        Ok(())
+    }
+}
+
+fn evaluate_membership(
+    query: &Membership,
+    input: &ArrayRef,
+    tracker: &Arc<LayoutProbe>,
+    control: &Control,
+) -> ExecutionResult<ControlledRowOutcome> {
+    membership::evaluate_membership_rows_controlled(
+        RuntimeFilterBindingId::new(9),
+        LogicalVersion::new(5),
+        query,
+        input,
+        expression_allocation_host(tracker.clone()),
+        control,
+    )
+}
+
+#[test]
+fn controlled_membership_counts_only_logical_rows_and_retains_the_completed_mask() {
+    let tracker = tracker();
+    for rows in [0, 255, 256, 257] {
+        for matches_null in [false, true] {
+            let query = Membership {
+                matches_null,
+                partial_error: None,
+            };
+            let keys = (0..rows)
+                .map(|i| [Some(4), None, Some(1)][i % 3])
+                .collect::<Vec<_>>();
+            let input: ArrayRef = Arc::new(Int32Array::from(keys));
+            let result =
+                evaluate_membership(&query, &input, &tracker, &Control::running()).unwrap();
+            let RuntimeFilterRowEvaluation::Evaluated { mask, selected, .. } =
+                result.outcome().evaluation()
+            else {
+                panic!("the complete probe must produce a mask")
+            };
+            let expected: Vec<_> = (0..rows)
+                .map(|i| [true, matches_null, false][i % 3])
+                .collect();
+            assert_eq!(mask.values().iter().collect::<Vec<_>>(), expected);
+            assert_eq!(*selected, expected.iter().filter(|&&keep| keep).count());
+            assert_eq!(tracker.current(), mask.values().inner().capacity() as i64);
+            let effect = result
+                .effect_controlled(&Control::running())
+                .unwrap()
+                .unwrap();
+            assert_eq!(effect.binding_id(), RuntimeFilterBindingId::new(9));
+            assert_eq!(effect.logical_version(), LogicalVersion::new(5));
+            assert_eq!(effect.input_rows(), rows as u64);
+            assert_eq!(effect.output_rows(), *selected as u64);
+            drop(result);
+            assert_eq!(tracker.current(), 0);
+        }
+    }
+}
+
+#[test]
+fn controlled_membership_empty_and_all_null_still_require_authorization_and_control() {
+    let tracker = tracker();
+    let query = Membership {
+        matches_null: true,
+        partial_error: None,
+    };
+    for rows in [0, 257] {
+        let input: ArrayRef = Arc::new(Int32Array::new_null(rows));
+        let refused = Control {
+            refuse_at: Some(0),
+            ..Control::running()
+        };
+        let error = evaluate_membership(&query, &input, &tracker, &refused).unwrap_err();
+        assert_eq!(
+            error.cause(),
+            &ExecutionFailureCause::Kernel(KernelFailure::Cancelled)
+        );
+        assert_eq!(tracker.current(), 0);
+
+        let limited = LayoutProbe::new("membership-evaluation-limit");
+        limited.reject_above(1);
+        let error = evaluate_membership(&query, &input, &limited, &Control::running()).unwrap_err();
+        crate::runtime_filter::assert_real_tracker_capacity(&error, 1);
+        assert_eq!(limited.current(), 0);
+
+        let result = evaluate_membership(&query, &input, &tracker, &Control::running()).unwrap();
+        assert_eq!(
+            result.outcome().effect().unwrap().output_rows(),
+            rows as u64
+        );
+        drop(result);
+        assert_eq!(tracker.current(), 0);
+    }
+}
+
+#[test]
+fn controlled_membership_discards_partial_words_on_advisory_or_fatal_failure() {
+    let tracker = tracker();
+    let input: ArrayRef = Arc::new(Int32Array::from(vec![4; 257]));
+    for (cause, reason) in [
+        (
+            RuntimeFilterArtifactQueryError::Unsupported,
+            RuntimeFilterRowNotEvaluatedReason::ArtifactQueryUnsupported,
+        ),
+        (
+            RuntimeFilterArtifactQueryError::ResourceUnavailable,
+            RuntimeFilterRowNotEvaluatedReason::ResourceUnavailable,
+        ),
+    ] {
+        let query = Membership {
+            matches_null: false,
+            partial_error: Some(cause),
+        };
+        let result = evaluate_membership(&query, &input, &tracker, &Control::running()).unwrap();
+        assert_eq!(
+            result.outcome().evaluation(),
+            &RuntimeFilterRowEvaluation::NotEvaluated {
+                reason,
+                observed_version: LogicalVersion::new(5),
+            }
+        );
+        assert_eq!(result.effect_controlled(&Control::running()).unwrap(), None);
+        assert_eq!(tracker.current(), 0);
+    }
+    let query = Membership {
+        matches_null: false,
+        partial_error: Some(RuntimeFilterArtifactQueryError::ContractViolation),
+    };
+    let error = evaluate_membership(&query, &input, &tracker, &Control::running()).unwrap_err();
+    assert!(matches!(
+        error.cause(),
+        ExecutionFailureCause::RuntimeFilter(RuntimeFilterFailure::Contract(_))
+    ));
+    assert_eq!(tracker.current(), 0);
+
+    let query = Membership {
+        matches_null: false,
+        partial_error: None,
+    };
+    // Refuse the first full block, its one-row tail, or subsequent mask work.
+    for (limit, cause) in [
+        (255, KernelFailure::Cancelled),
+        (256, KernelFailure::DeadlineExceeded),
+        (257, KernelFailure::ResourceExhausted),
+    ] {
+        let control = Control {
+            refuse_after: Some(limit),
+            cause: cause.clone(),
+            ..Control::running()
+        };
+        let error = evaluate_membership(&query, &input, &tracker, &control).unwrap_err();
+        assert_eq!(error.cause(), &ExecutionFailureCause::Kernel(cause));
+        assert_eq!(tracker.current(), 0);
+    }
 }

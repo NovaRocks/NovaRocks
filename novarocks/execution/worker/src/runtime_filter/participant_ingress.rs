@@ -660,3 +660,6 @@ fn execution_placeholder_membership_schema() -> Result<RuntimeFilterMembershipSc
     RuntimeFilterMembershipSchema::new(&DataType::Boolean, RuntimeFilterNullSemantics::NeverMatches)
         .map_err(|_| ())
 }
+
+#[cfg(test)]
+mod tests;

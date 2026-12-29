@@ -72,6 +72,30 @@ fn resident_membership_queries_preserve_canonical_numeric_and_utf8_order() {
         Ok(true)
     );
 }
+
+#[test]
+fn integer_membership_distinguishes_holes_from_inclusive_endpoints() {
+    use ConnectorScalarValue::Int64;
+    let q = query(MembershipValues::int64([1, 7, 42]));
+    let mut hits = [0];
+    q.probe(MembershipValuesRef::Int64(&[7, 8]), &mut hits, None)
+        .unwrap();
+    assert_eq!(hits, [1]);
+    assert_eq!(q.non_null_range_may_match(&Int64(8), &Int64(41)), Ok(false));
+    assert_eq!(q.non_null_range_may_match(&Int64(8), &Int64(42)), Ok(true));
+
+    let q = query(MembershipValues::int64([10, 12]));
+    let mut hits = [0];
+    q.probe(MembershipValuesRef::Int64(&[10, 11, 12]), &mut hits, None)
+        .unwrap();
+    assert_eq!(hits, [0b101]);
+    assert_eq!(
+        q.non_null_range_may_match(&Int64(11), &Int64(11)),
+        Ok(false)
+    );
+    assert_eq!(q.non_null_range_may_match(&Int64(11), &Int64(12)), Ok(true));
+}
+
 #[test]
 fn membership_utf8_preserves_multibyte_values_across_windows() {
     for prefix in 253..=256 {
