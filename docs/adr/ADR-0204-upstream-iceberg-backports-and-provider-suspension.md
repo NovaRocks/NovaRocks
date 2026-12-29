@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0443
+  - id: ADR-0445
     scope: "ORC source selection and release prerequisite only"
-    link: "ADR-0443-align-orc-reader-dependencies.md"
+    link: "ADR-0445-align-orc-reader-dependencies.md"
 partially-supersedes:
   - id: ADR-0138
     scope: "Paimon vendor retention while suspended; authorized read-host boundaries remain required for restoration"

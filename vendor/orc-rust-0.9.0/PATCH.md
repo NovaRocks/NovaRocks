@@ -26,4 +26,4 @@ remain subject to the workspace advisory review.
 
 The FS maintainer removes this directory and the root patch together once
 a compatible registry release passes the active reader and connector
-checks in [ADR-0443](../../docs/adr/ADR-0443-align-orc-reader-dependencies.md).
+checks in [ADR-0445](../../docs/adr/ADR-0445-align-orc-reader-dependencies.md).
