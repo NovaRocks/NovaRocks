@@ -32,15 +32,20 @@ use std::{
 use tokio::time::Instant;
 
 mod memory;
+pub(super) mod statistics;
+use statistics::{Blocked, Relief, Update};
 use memory::Capacity;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct RequestId(u128);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct GroupId(usize);
 
 struct Group {
+    started: u64,
+    blocked: Blocked,
+    relief: Option<Relief>,
     parent: Option<GroupId>,
     attached: bool,
     children: HashMap<String, GroupId>,
@@ -75,6 +80,9 @@ impl Group {
         let hard_limit = settings.hard_concurrency_limit;
         Ok(Self {
             parent,
+            started: 0,
+            blocked: Blocked::default(),
+            relief: None,
             attached: false,
             children: HashMap::new(),
             policy,
@@ -123,6 +131,7 @@ mod refresh;
 pub use refresh::QuotaRefresh;
 
 struct Running {
+    bytes: u128,
     target: GroupId,
     source: Arc<dyn UsageSource>,
     applied: Usage,
@@ -138,6 +147,8 @@ struct Waiting {
 
 #[derive(Default)]
 pub(super) struct Queue {
+    summary: Option<crate::MemorySummary>,
+    update: Update,
     pub open: bool,
     roots: HashMap<String, GroupId>,
     groups: Vec<Group>,
@@ -159,7 +170,7 @@ pub(super) struct Queue {
 pub(super) enum Placement {
     Run(GroupId),
     Wait(GroupId),
-    Full(usize),
+    Full(usize, GroupId),
 }
 
 #[derive(Clone, Copy)]
@@ -275,7 +286,7 @@ impl Queue {
         Ok(if can_run {
             Placement::Run(target)
         } else if let Some(depth) = blocked {
-            Placement::Full(depth)
+            Placement::Full(depth, target)
         } else {
             Placement::Wait(target)
         })
@@ -329,12 +340,14 @@ impl Queue {
         };
         #[cfg(any(test, novarocks_dev_controls))]
         self.record_grant(id, target, _at, &request.observation);
+        self.grant_path(target, &request.observation);
         self.running.insert(
             id,
             Running {
                 target,
                 source: request.source().clone(),
                 applied: Usage::default(),
+                bytes: 0,
                 #[cfg(any(test, novarocks_dev_controls))]
                 observer: request.quota_observer.clone(),
             },
@@ -354,6 +367,7 @@ impl Queue {
         let observation = self.observe_sample(id, usage);
         self.apply(id, usage);
         let running = self.running.remove(&id).expect("original running position");
+        self.replace_memory(running.target, running.bytes, 0);
         let root = self.refresh(running.target, Change::Return);
         let at = Instant::now();
         #[cfg(any(test, novarocks_dev_controls))]
@@ -383,7 +397,13 @@ impl Queue {
                 }
                 Change::Return => group.usage.running -= 1,
             }
-            let Some(parent) = group.parent else {
+            if matches!(change, Change::Start | Change::Promote) {
+                group.started += 1;
+            }
+            let parent = group.parent;
+            self.commit_level(id);
+            let Some(parent) = parent else {
+                let group = &self.groups[id.0];
                 if queued == 0 && group.queued > 0 {
                     self.waiting_roots.insert(id);
                 } else if queued > 0 && group.queued == 0 {

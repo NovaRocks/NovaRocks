@@ -19,7 +19,7 @@
 //! lock, then report them only when the original execution has a target.
 //! History retains no observer. Running entries retain no statement owner.
 
-use super::{Group, GroupId, Queue, RequestId};
+use super::{GroupId, Queue, RequestId};
 use crate::{StatementAdmission, StatementPlace, Usage};
 use std::sync::{Arc, OnceLock};
 use tokio::time::Instant;
@@ -87,46 +87,7 @@ impl ObservedSample {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct QuotaGroup {
-    pub running: u32,
-    pub queued: u32,
-    pub hard_concurrency: u32,
-    pub effective_concurrency: u32,
-    pub cpu_blocked: bool,
-    pub scan_blocked: bool,
-    pub concurrency_full: bool,
-    pub spent_cpu_ms: i64,
-    pub spent_bytes: i64,
-    pub soft_cpu_ms: Option<u64>,
-    pub hard_cpu_ms: Option<u64>,
-    pub hard_bytes: Option<u64>,
-    pub cpu_rate: Option<i64>,
-    pub scan_rate: Option<i64>,
-}
-
-impl From<&Group> for QuotaGroup {
-    fn from(group: &Group) -> Self {
-        let limits = group.restrictions();
-        let quotas = group.quotas;
-        Self {
-            running: group.usage.running,
-            queued: group.queued,
-            hard_concurrency: limits.hard_concurrency,
-            effective_concurrency: limits.effective_concurrency,
-            cpu_blocked: limits.cpu_blocked,
-            scan_blocked: limits.scan_blocked,
-            concurrency_full: limits.concurrency_full,
-            spent_cpu_ms: group.spent.cpu_ms,
-            spent_bytes: group.spent.physical_bytes,
-            soft_cpu_ms: quotas.cpu.map(|cpu| cpu.soft_ms),
-            hard_cpu_ms: quotas.cpu.map(|cpu| cpu.hard_ms),
-            hard_bytes: quotas.scan.map(|scan| scan.hard_bytes),
-            cpu_rate: quotas.cpu.map(|cpu| cpu.per_second),
-            scan_rate: quotas.scan.map(|scan| scan.per_second),
-        }
-    }
-}
+use super::statistics::QuotaGroup;
 
 impl Queue {
     pub(super) fn observe_sample(&self, id: RequestId, read: Usage) -> Option<ObservedSample> {

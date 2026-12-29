@@ -43,8 +43,9 @@ mod usage;
 use delivery::Notifications;
 use rand::Rng;
 pub use tree::QuotaRefresh;
+pub use tree::statistics::*;
 #[cfg(any(test, novarocks_dev_controls))]
-pub use tree::observation::{QuotaEvent, QuotaEventKind, QuotaGroup, QuotaSample};
+pub use tree::observation::{QuotaEvent, QuotaEventKind, QuotaSample};
 use tree::{GroupId, Placement, Queue, RequestId};
 pub use usage::{MemorySummary, Usage, UsageSource};
 
@@ -58,6 +59,9 @@ pub struct StatementAdmission {
 
 #[derive(Debug, Default)]
 struct AdmissionEvents {
+    position: OnceLock<(std::sync::Weak<Scheduler>, RequestId)>,
+    blocked: OnceLock<Arc<AdmissionPath>>,
+    grant: OnceLock<Arc<AdmissionPath>>,
     submitted: OnceLock<(Instant, Option<Instant>)>,
     end: OnceLock<QueueEnd>,
     path: OnceLock<ResourceGroupPath>,
@@ -89,6 +93,8 @@ enum QueueEnd {
 /// A single projection cannot acquire later events while being serialized.
 #[derive(Clone, Debug)]
 pub struct AdmissionObservation {
+    pub blocked: Option<Arc<AdmissionPath>>,
+    pub grant: Option<Arc<AdmissionPath>>,
     submitted: Option<(Instant, Option<Instant>)>,
     end: Option<QueueEnd>,
     group: Option<ResourceGroupPath>,
@@ -169,6 +175,8 @@ impl StatementAdmission {
             end: self.events.end.get().copied(),
             submitted: self.events.submitted.get().copied(),
             decision: self.events.decision.get().cloned(),
+            grant: self.events.grant.get().cloned(),
+            blocked: self.events.blocked.get().cloned(),
             queued: self.events.queued_at.get().copied(),
             group: self.events.path.get().cloned(),
         }
@@ -465,12 +473,16 @@ impl StatementPlace {
                 .path
                 .set(path.clone())
                 .expect("one group per statement");
+            queue.begin_update(AdvanceSource::Direct);
             let placement = queue
                 .place(&path, selected, &mut parents)
                 .map_err(|error| self.request.reject(&mut state, error, Instant::now()))?;
             let at = Instant::now();
+            if let Placement::Wait(id) | Placement::Full(_, id) = &placement {
+                queue.blocked_path(*id, &self.request.observation);
+            }
             match placement {
-                Placement::Full(blocked_depth) => {
+                Placement::Full(blocked_depth, _) => {
                     let limit = match manager {
                         Manager::Default(_) => QueueLimit::Default,
                         Manager::File(_) => QueueLimit::File { blocked_depth },
@@ -491,6 +503,8 @@ impl StatementPlace {
                 Placement::Wait(target) => {
                     self.request.bind_usage(&usage);
                     let id = queue.request_id();
+                    self.request.observation.events.position.set((Arc::downgrade(&self.scheduler.0), id))
+                        .expect("one original position");
                     self.request
                         .observation
                         .events
@@ -509,6 +523,8 @@ impl StatementPlace {
                     }
                     self.request.bind_usage(&usage);
                     let id = queue.request_id();
+                    self.request.observation.events.position.set((Arc::downgrade(&self.scheduler.0), id))
+                        .expect("one original position");
                     self.request
                         .grant(&mut state, queue, id, Some(target), window, at);
                 }
@@ -614,6 +630,7 @@ impl StatementPlace {
             let root = match (&state.phase, sample) {
                 (Phase::Queued(id, _), None) if *id == original => {
                     let at = Instant::now();
+                    queue.begin_update(AdvanceSource::Withdrawal);
                     let root = queue.withdraw(original);
                     self.request.reject(&mut state, reason, at);
                     pending.wake.extend(state.waiter.take());
@@ -686,6 +703,11 @@ impl StatementPlace {
         id: RequestId,
         usage: Usage,
     ) -> GroupId {
+        queue.begin_update(if matches!(state.phase, Phase::Claimed(_)) {
+            AdvanceSource::Return
+        } else {
+            AdvanceSource::UnclaimedReturn
+        });
         let (root, at) = queue.release(id, usage, pending);
         state.phase = Phase::Returned;
         self.request.observation.record_release(at);
