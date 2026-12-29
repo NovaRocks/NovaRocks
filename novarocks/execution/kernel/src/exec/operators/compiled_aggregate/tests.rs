@@ -1088,11 +1088,16 @@ fn compiled_aggregate_output_variable_corr_intermediate_counts_inline_state_then
 }
 
 #[test]
-fn compiled_aggregate_output_later_sum_overflow_runs_only_on_demand_and_latches_finishing() {
-    use crate::exec::operators::family_fixture::constant_sources::i64;
+fn compiled_aggregate_output_later_decimal_sum_overflow_runs_only_on_demand_and_latches_finishing()
+{
+    use crate::exec::operators::family_fixture::constant_sources::decimal128;
+    use arrow::array::Decimal128Array;
     for withdraw in [true, false] {
-        let rows = [1, 2, 3, i64::MAX, i64::MAX].map(|value| vec![i64(value)]);
-        let (factory, input) = grouped_factory("sum", &[0], &[int64(false)], &rows, false);
+        // DECIMAL checks the final precision only when the page is requested.
+        let max = 10_i128.pow(38) - 1;
+        let rows = [1, 2, 3, max, max].map(|value| vec![decimal128(value)]);
+        let ty = FunctionValueType::new(DataType::Decimal128(38, 0), false);
+        let (factory, input) = grouped_factory("sum", &[0], &[ty], &rows, false);
         let (mut operator, control, tracker) = prepared_operator(factory);
         let state = RuntimeState::default();
         operator.apply_for_test(&state, input.clone()).unwrap();
@@ -1111,7 +1116,7 @@ fn compiled_aggregate_output_later_sum_overflow_runs_only_on_demand_and_latches_
                 operator.drive(&mut ctx.operator_step(3, PipelineOperation::Pull))
             })
             .unwrap_err();
-            assert_eq!(overflow.detail(), "sum result overflows BIGINT");
+            assert_eq!(overflow.detail(), "sum result overflows DECIMAL(38)");
             assert_eq!(
                 overflow.site().unwrap().operation,
                 PipelineOperation::Finishing
@@ -1123,13 +1128,11 @@ fn compiled_aggregate_output_later_sum_overflow_runs_only_on_demand_and_latches_
         assert!(operator.states.is_none());
         assert!(operator.key_table.is_none());
         drop(operator);
-        assert_eq!(
-            group_counts(&first),
-            [
-                vec![Some(1), Some(2), Some(3)],
-                vec![Some(1), Some(2), Some(3)]
-            ]
-        );
+        assert_eq!(first.columns().len(), 2);
+        for column in first.columns() {
+            let values = column.as_any().downcast_ref::<Decimal128Array>().unwrap();
+            assert!(values.iter().eq([Some(1), Some(2), Some(3)]));
+        }
         drop((first, state, control, input));
         assert_eq!(tracker.current(), 0);
     }

@@ -167,6 +167,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 - [ADR-0438](ADR-0438-keep-boundary-peers-by-rank-in-topn.md) — FETCH FIRST WITH TIES 为何按 rank 保留候选，哪些 TopN 优化可以沿用、哪些必须停用（active）
@@ -511,6 +512,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
 - [ADR-0449](ADR-0449-group-lateral-aggregates-by-a-row-key.md) — 读左列的 LATERAL 聚合为何按左行编号分组，空明细、参数错误和 LEFT 补行怎样处理（active）
 - [ADR-0448](ADR-0448-rewrite-lateral-queries-into-joins.md) — 读左列的 LATERAL 为何在构建逻辑计划时改写成连接，左连接的命中和求值范围怎样保住（active）

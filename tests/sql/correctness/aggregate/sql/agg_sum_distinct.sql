@@ -42,3 +42,8 @@ SELECT
 FROM ${case_db}.t_agg_sum_distinct
 GROUP BY g
 ORDER BY g;
+
+SELECT sum(DISTINCT CAST(v AS REAL)) AS real_total,
+       sum(DISTINCT CAST(v AS DECIMAL(10,2))) AS amount,
+       typeof(sum(DISTINCT CAST(v AS REAL))) AS real_type
+FROM ${case_db}.t_agg_sum_distinct;

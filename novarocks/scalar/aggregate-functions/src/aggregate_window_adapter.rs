@@ -24,13 +24,9 @@
 //! frame. An empty frame folds no row and emits the aggregate's value for a
 //! group without input (NULL for SUM, MIN and MAX).
 //!
-//! When the lower bound is unchanged and the upper bound advances, extend
-//! the previous inline state. Exact SUM can also remove rows from either
-//! edge when that costs less than rebuilding. With monotone bounds and no
-//! exclusions, it needs at most two row updates per partition row in total.
-//! The row cursor restores actual exclusions before moving the raw bounds
-//! and excludes again before finalization. Intermediate values stay wide.
-//! Non-invertible owners fold retained segments in original encounter order.
+//! SUM and AVG share the same frame transitions for complete and streamed
+//! partitions. A DISTINCT call owns its own key table. Only ordinary
+//! retractable overloads can subtract values or restore prior exclusions.
 //!
 //! Closed, single-segment consumers can also request a complete partition.
 //! That contract checks every result before selection and retains one copy
@@ -93,6 +89,12 @@ pub(super) enum FrameChange {
 pub(super) trait InlineAggregateWindowKernel: PreparedAggregateKernel {
     fn copy_state(&self, state: &Self::State) -> Result<Self::State, KernelFailure>;
 
+    fn supports_window_distinct(&self) -> bool {
+        false
+    }
+    fn can_remove(&self, _: &Self::State) -> bool {
+        false
+    }
     fn can_retract(&self) -> bool {
         false
     }
@@ -140,6 +142,7 @@ fn outside(range: WindowRowRange, kept: WindowRowRange) -> impl Iterator<Item = 
 }
 
 pub(super) struct PreparedAggregateWindow<K: InlineAggregateWindowKernel> {
+    key: Option<novarocks_value_arrays::hash_eq::PreparedKeyOperations>,
     aggregate: Arc<K>,
     contract: Arc<WindowCallContract>,
 }
@@ -175,9 +178,20 @@ pub(super) fn prepare<K: InlineAggregateWindowKernel>(
         }
         let distinct = source.distinct();
         work.step().map_err(compile_failure)?;
-        if distinct {
-            return Err(invalid("aggregate OVER DISTINCT has no window adapter"));
-        }
+        let key = if distinct {
+            if !aggregate.supports_window_distinct() || source.logical_argument_types().len() != 1 {
+                return Err(invalid("aggregate OVER DISTINCT has no window adapter"));
+            }
+            Some(crate::aggregate_distinct_key::prepare(
+                source
+                    .logical_argument_types()
+                    .next()
+                    .expect("one numeric input"),
+                &mut work,
+            )?)
+        } else {
+            None
+        };
         let ordered = !source.order_keys().is_empty();
         work.step().map_err(compile_failure)?;
         if ordered {
@@ -201,6 +215,7 @@ pub(super) fn prepare<K: InlineAggregateWindowKernel>(
         }
         work.flush().map_err(compile_failure)?;
         let prepared: Arc<dyn PreparedWindowKernel> = Arc::new(PreparedAggregateWindow {
+            key,
             aggregate,
             contract,
         });
@@ -218,6 +233,7 @@ struct AggregateWindowPartition<K: InlineAggregateWindowKernel> {
     prepared: Arc<PreparedAggregateWindow<K>>,
     /// One folded frame state per partition row.
     states: Box<[K::State]>,
+    _reservation: Option<novarocks_functions::opaque_memory::OpaqueReservation>,
     closed: bool,
 }
 
@@ -368,7 +384,47 @@ impl<K: InlineAggregateWindowKernel> PreparedWindowKernel for PreparedAggregateW
         &self.contract
     }
 
+    fn partition_retention(
+        &self,
+        rows: usize,
+    ) -> Result<novarocks_functions::WindowPartitionRetention, KernelFailure> {
+        use novarocks_functions::WindowPartitionRetention;
+        if self.key.is_some() {
+            return Ok(WindowPartitionRetention::AllocationTracked);
+        }
+        self.partition_retained_upper_bound(rows)
+            .map(|bytes| WindowPartitionRetention::RowBounded { bytes })
+    }
+
+    fn begin_partition_evaluated<'a>(
+        self: Arc<Self>,
+        input: WindowPartitionInput<'a>,
+        _: novarocks_functions::WindowInvocationContext,
+        host: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowKernelPartition + 'a>, novarocks_functions::WindowEvaluationFailure>
+    {
+        self.begin_with_allocator(input, host, control)
+            .map_err(Into::into)
+    }
+
     fn partition_retained_upper_bound(&self, rows: usize) -> Result<usize, KernelFailure> {
+        if self.key.is_some() {
+            return Err(invalid("DISTINCT numeric window requires a host allocator"));
+        }
+        Self::state_bytes(rows)
+    }
+    fn begin_partition<'a>(
+        self: Arc<Self>,
+        input: WindowPartitionInput<'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn WindowKernelPartition + 'a>, KernelFailure> {
+        self.begin_with_allocator(input, None, control)
+    }
+}
+
+impl<K: InlineAggregateWindowKernel> PreparedAggregateWindow<K> {
+    fn state_bytes(rows: usize) -> Result<usize, KernelFailure> {
         let heap = Layout::array::<K::State>(rows)
             .map_err(|_| KernelFailure::ResourceExhausted)?
             .size();
@@ -377,9 +433,10 @@ impl<K: InlineAggregateWindowKernel> PreparedWindowKernel for PreparedAggregateW
             .ok_or(KernelFailure::ResourceExhausted)
     }
 
-    fn begin_partition<'a>(
+    fn begin_with_allocator<'a>(
         self: Arc<Self>,
         input: WindowPartitionInput<'a>,
+        host: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn WindowKernelPartition + 'a>, KernelFailure> {
         observed(control, |work, control| {
@@ -391,9 +448,34 @@ impl<K: InlineAggregateWindowKernel> PreparedWindowKernel for PreparedAggregateW
                 ));
             }
             let rows = input.full_input().partition_rows();
-            self.partition_retained_upper_bound(rows)?;
+            let bytes = Self::state_bytes(rows)?;
+            let reservation = if self.key.is_some() {
+                let allocator = host
+                    .clone()
+                    .ok_or_else(|| invalid("DISTINCT numeric window requires a host allocator"))?;
+                Some(
+                    novarocks_functions::opaque_memory::OpaqueRetainedCharge::try_new(allocator)?
+                        .reserve_operation(bytes)?,
+                )
+            } else {
+                None
+            };
             let mut states = reserve(rows, work)?;
-            if rows > 0 {
+            if rows > 0 && self.aggregate.supports_window_distinct() {
+                let mut frames =
+                    stream::NumericFrames::new(&self, self.aggregate.create_state(control)?, host)?;
+                let mut grant = |n| n;
+                let mut budget = novarocks_functions::WindowWork::new(&mut grant);
+                for frame in input.retained_frames() {
+                    let novarocks_functions::WindowProgress::Complete(()) =
+                        frames.advance_frame(&input.full_input(), frame, &mut budget, control)?
+                    else {
+                        return Err(internal("unlimited numeric window work was exhausted"));
+                    };
+                    states.push(frames.snapshot()?);
+                    work.step()?;
+                }
+            } else if rows > 0 {
                 self.fold_frames(input, &mut states, work, control)?;
             }
             // Every frame's result is required, whatever output is demanded.
@@ -406,6 +488,7 @@ impl<K: InlineAggregateWindowKernel> PreparedWindowKernel for PreparedAggregateW
             work.flush()?;
             let partition = Box::new(AggregateWindowPartition {
                 prepared: self,
+                _reservation: reservation,
                 states,
                 closed: false,
             }) as Box<dyn WindowKernelPartition>;
@@ -467,6 +550,7 @@ impl<K: InlineAggregateWindowKernel> WindowKernelPartition for AggregateWindowPa
         self.closed = true;
         observed(control, |work, _| {
             self.states = Box::default();
+            self._reservation = None;
             work.step()
         })
     }

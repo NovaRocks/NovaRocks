@@ -352,7 +352,10 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
-### 独立 REST 目录与共享 OSS
+### 默认 System 场景的共享对象存储
+
+默认场景不依赖私有 MinIO。表维护的 `table-maintenance/target-replacement` 与 MV 恢复和改写场景一样，
+只隔离 REST 目录与仓库前缀。并发的 DROP 和 CREATE 仍与原 OPTIMIZE 访问同一个目录。
 
 在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
 `private-aggregate-rest`、`private-mv-rest` 和 `private-warehouse-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
@@ -360,7 +363,12 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 每个场景独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
 同一场景重启前后的 FE 和对端共享该目录。角色使用 ECS RAM 身份，测试代理记录对象请求，
 独立 SDK 复核文件。场景收尾关闭私有 REST，清理本场景前缀下的对象和未完成分片上传。
-不需要启动独占 SQL 项目。未配置 OSS 的本地环境继续使用原有 Compose 服务。
+不需要启动独占 SQL 项目。
+
+使用共享 MinIO 时也加载共享项目的 `env.sh`。角色和 REST 使用该环境提供的端点和凭证，
+每个 REST 目录分配工作树 MV 仓库下的 `system/<运行标识>/`。收尾先关闭本场景的 REST，
+再列举和删除本目录中的对象并复查。不启动场景专用的 MinIO 或 mc，也不停止共享服务。
+同一部署中的两个目录分别绑定各自的仓库前缀。
 
 ### MV 刷新与条件发布
 

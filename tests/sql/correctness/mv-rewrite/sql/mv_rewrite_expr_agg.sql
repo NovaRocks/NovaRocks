@@ -34,6 +34,7 @@
 --
 -- Data scale: ~2400 rows so the MV alternatives are a genuine cost win.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 
@@ -47,7 +48,7 @@ CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.t1 (
   k1 VARCHAR,
   k6 INT,
-  k9 BIGINT
+  k9 DECIMAL(20,0)
 ) WITH (format_version = 3);
 
 -- query 4

@@ -177,7 +177,8 @@ fn actual_numeric_overflow_and_canonical_width_failure_keep_distinct_facts_and_s
         error.failure_fact(),
         novarocks_functions::DataFailureReason::NumericOutOfRange.failure_fact()
     );
-    assert!(error.source().unwrap().is::<std::num::TryFromIntError>());
+    // Checked addition fails before any integer conversion.
+    assert!(error.source().is_none());
     let max = 10_i128.pow(38) - 1;
     let keys = OrderedKeys(vec![
         max.to_le_bytes().to_vec(),

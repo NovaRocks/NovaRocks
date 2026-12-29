@@ -519,9 +519,6 @@ fn stores_original_result(call: &SqlMvAggregateStateCall) -> bool {
 
 fn can_build_call(call: &SqlMvAggregateStateCall) -> bool {
     call.contract.admission() == AggregateMaintenanceAdmission::Supported
-        || call
-            .contract
-            .supports_complete_decimal_average_count_proof()
         || reproducibility::is_proof_bound_bigint_average(call)
 }
 

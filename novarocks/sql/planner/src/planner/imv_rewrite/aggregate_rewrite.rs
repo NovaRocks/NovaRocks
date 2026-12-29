@@ -2844,7 +2844,7 @@ mod tests {
                 crate::compiler::mv_rewrite::SqlImvAggregateVisibleColumn {
                     name: "a".to_string(),
                     value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Decimal128(38, 10),
+                        DataType::Decimal128(20, 4),
                         true,
                     ),
                 },
@@ -2924,7 +2924,7 @@ mod tests {
         ));
         assert_eq!(
             args[3].value_type.data_type().clone(),
-            DataType::Decimal128(38, 10)
+            DataType::Decimal128(20, 4)
         );
         assert!(args[3].value_type.nullable());
     }

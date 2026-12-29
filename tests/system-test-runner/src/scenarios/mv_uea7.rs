@@ -23,6 +23,7 @@ use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     FixtureObjectStore, IsolatedIcebergRestFixture, LocalWarehouseRestFixture,
     oss::{OssConfig, OssWarehouse},
+    shared_minio::{SharedMinio, SharedMvWarehouse},
 };
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -55,8 +56,6 @@ pub(super) fn mv_response_with_cleanup<T>(
     }
 }
 
-const ACCESS_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_ACCESS_KEY_ID";
-const SECRET_KEY_ENV: &str = "NOVAROCKS_UEA7_MV_S3_SECRET_ACCESS_KEY";
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Owns a private REST catalog and its isolated warehouse through teardown.
@@ -69,6 +68,7 @@ pub(super) struct ManagedMvRestFixture {
 
 enum ManagedStorage {
     Compose(Box<IsolatedIcebergRestFixture>),
+    Shared(Box<SharedMvWarehouse>),
     Oss(Box<(OssWarehouse, LocalWarehouseRestFixture)>),
 }
 
@@ -129,7 +129,13 @@ impl ManagedMvRestFixture {
     pub(super) fn start_with_selected_storage(root: &Path, deadline: Instant) -> Result<Self> {
         match Self::start_shared_warehouse(root, deadline)? {
             Some(rest) => Ok(rest),
-            None => Self::start_unbound(root, deadline),
+            None => Ok(Self {
+                rest: ManagedStorage::Shared(Box::new(
+                    SharedMinio::load()?.start(root, deadline, true)?,
+                )),
+                view_storage: true,
+                recording: None,
+            }),
         }
     }
 
@@ -147,6 +153,7 @@ impl ManagedMvRestFixture {
 
     pub(super) fn mv_object_store(&self) -> MvObjectStore {
         match &self.rest {
+            ManagedStorage::Shared(rest) => MvObjectStore::Local(rest.store()),
             ManagedStorage::Compose(rest) => MvObjectStore::Local(rest.object_store()),
             ManagedStorage::Oss(rest) => MvObjectStore::Oss(rest.0.clone()),
         }
@@ -155,6 +162,7 @@ impl ManagedMvRestFixture {
     pub(super) fn object_proxy(&self) -> Result<S3WriteFault> {
         let timeout = Duration::from_secs(30);
         match &self.rest {
+            ManagedStorage::Shared(rest) => S3WriteFault::start(rest.endpoint(), timeout),
             ManagedStorage::Compose(rest) => {
                 S3WriteFault::start(&rest.endpoints().minio_endpoint, timeout)
             }
@@ -166,6 +174,10 @@ impl ManagedMvRestFixture {
 
     pub(super) fn delayed_object_proxy(&self) -> Result<DelayedS3Proxy> {
         match &self.rest {
+            ManagedStorage::Shared(rest) => DelayedS3Proxy::start(DelayedS3Config {
+                downstream: rest.endpoint().to_owned(),
+                delay: Duration::ZERO,
+            }),
             ManagedStorage::Compose(rest) => DelayedS3Proxy::start(DelayedS3Config {
                 downstream: rest.endpoints().minio_endpoint.clone(),
                 delay: Duration::ZERO,
@@ -204,7 +216,15 @@ impl ManagedMvRestFixture {
                 recording: None,
             }
         } else {
-            Self::start_stock_unbound(scenario_root, deadline)?
+            Self {
+                rest: ManagedStorage::Shared(Box::new(SharedMinio::load()?.start(
+                    scenario_root,
+                    deadline,
+                    false,
+                )?)),
+                view_storage: false,
+                recording: None,
+            }
         };
         let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
         Ok((fixture, launch))
@@ -316,69 +336,33 @@ impl ManagedMvRestFixture {
     pub(super) fn launch_catalog(
         &self,
         declaration_root: &Path,
-        catalogs: &[&str],
+        names: &[&str],
         rest_uri: &str,
         object_store_override: Option<&str>,
         properties: BTreeMap<String, String>,
     ) -> Result<ScenarioLaunchConfig> {
-        std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
-        let rest = match &self.rest {
-            ManagedStorage::Compose(rest) => rest,
-            ManagedStorage::Oss(storage) => {
-                return oss_launch(
-                    &storage.0,
-                    declaration_root,
-                    catalogs,
-                    rest_uri,
-                    object_store_override,
-                    properties,
-                    self.view_storage,
-                );
-            }
-        };
-        let endpoints = rest.endpoints();
-        let warehouse = if self.view_storage {
-            &endpoints.rest_mv_warehouse
-        } else {
-            &endpoints.rest_warehouse
-        };
-        let mut definitions = Vec::with_capacity(catalogs.len());
-        for &catalog in catalogs {
-            let mut definition = role_local_rest_catalog(
+        let mut catalogs = ManagedCatalogs::default();
+        for &catalog in names {
+            catalogs.add(
+                self,
                 catalog,
                 rest_uri,
-                warehouse,
-                object_store_override.unwrap_or(&endpoints.minio_endpoint),
-                (ACCESS_KEY_ENV, SECRET_KEY_ENV),
+                object_store_override,
                 properties.clone(),
             );
-            definition.extension = self.view_storage.then(|| {
-                BTreeMap::from([(
-                    "iceberg.rest.view-storage-table.enabled".into(),
-                    "true".into(),
-                )])
-            });
-            definitions.push(definition);
         }
-        let mut launch = ScenarioLaunchConfig {
-            child_environment: Self::role_environment(rest),
-            ..Default::default()
-        };
-        install_role_local_catalogs(declaration_root, &mut launch, &definitions)?;
-        Ok(launch)
+        catalogs.install(declaration_root)
     }
 
-    fn role_environment(rest: &IsolatedIcebergRestFixture) -> CrossProcessChildEnvironment {
-        let identity = rest.static_s3_identity();
-        let mut child_environment = CrossProcessChildEnvironment::default();
-        for child in [&mut child_environment.fe, &mut child_environment.be] {
-            child.insert(ACCESS_KEY_ENV.to_string(), identity.access_key_id.clone());
-            child.insert(
-                SECRET_KEY_ENV.to_string(),
-                identity.secret_access_key.clone(),
-            );
+    pub(super) fn warehouse(&self) -> &str {
+        match &self.rest {
+            ManagedStorage::Shared(rest) => rest.warehouse(),
+            ManagedStorage::Compose(rest) if self.view_storage => {
+                &rest.endpoints().rest_mv_warehouse
+            }
+            ManagedStorage::Compose(rest) => &rest.endpoints().rest_warehouse,
+            ManagedStorage::Oss(storage) => &storage.0.warehouse,
         }
-        child_environment
     }
 
     /// Put a request recorder in front of this fixture's catalog and launch
@@ -424,26 +408,15 @@ impl ManagedMvRestFixture {
     pub(super) fn rest_fixture(&self) -> Result<&IsolatedIcebergRestFixture> {
         match &self.rest {
             ManagedStorage::Compose(rest) => Ok(rest),
-            ManagedStorage::Oss(_) => bail!("this fixture requires a local Compose object store"),
-        }
-    }
-
-    pub(super) fn oss_warehouse(&self) -> Option<&OssWarehouse> {
-        match &self.rest {
-            ManagedStorage::Compose(_) => None,
-            ManagedStorage::Oss(storage) => Some(&storage.0),
-        }
-    }
-
-    pub(super) fn mv_warehouse(&self) -> &str {
-        match &self.rest {
-            ManagedStorage::Compose(rest) => &rest.endpoints().rest_mv_warehouse,
-            ManagedStorage::Oss(storage) => &storage.0.warehouse,
+            ManagedStorage::Oss(_) | ManagedStorage::Shared(_) => {
+                bail!("this fixture requires a local Compose object store")
+            }
         }
     }
 
     pub(super) fn rest_uri(&self) -> &str {
         let endpoints = match &self.rest {
+            ManagedStorage::Shared(rest) => return rest.uri(),
             ManagedStorage::Compose(rest) => rest.endpoints(),
             ManagedStorage::Oss(storage) => return storage.1.uri(),
         };
@@ -459,6 +432,7 @@ impl ManagedMvRestFixture {
             recording.shutdown()?;
         }
         match &mut self.rest {
+            ManagedStorage::Shared(rest) => rest.shutdown(),
             ManagedStorage::Compose(rest) => rest
                 .shutdown()
                 .context("shutdown private managed MV REST fixture"),
@@ -470,7 +444,95 @@ impl ManagedMvRestFixture {
     }
 }
 
-pub(super) fn oss_catalog(
+/// A deployment may observe multiple lakes. Give each catalog its own
+/// warehouse scope, including when the ECS role and bucket are shared.
+#[derive(Default)]
+pub(super) struct ManagedCatalogs {
+    definitions: Vec<RoleCatalogFixture>,
+    scopes: BTreeMap<String, Vec<String>>,
+    environment: CrossProcessChildEnvironment,
+}
+
+impl ManagedCatalogs {
+    pub(super) fn add(
+        &mut self,
+        fixture: &ManagedMvRestFixture,
+        catalog: &str,
+        rest_uri: &str,
+        proxy: Option<&str>,
+        properties: BTreeMap<String, String>,
+    ) {
+        let (endpoint, identity) = match &fixture.rest {
+            ManagedStorage::Oss(storage) => {
+                if let Some(proxy) = proxy {
+                    for env in [&mut self.environment.fe, &mut self.environment.be] {
+                        env.insert("HTTP_PROXY".into(), proxy.into());
+                        env.insert("http_proxy".into(), proxy.into());
+                    }
+                }
+                self.definitions.push(oss_catalog(
+                    &storage.0,
+                    catalog,
+                    rest_uri,
+                    proxy,
+                    properties,
+                    fixture.view_storage,
+                    &mut self.scopes,
+                ));
+                return;
+            }
+            ManagedStorage::Compose(rest) => (
+                rest.endpoints().minio_endpoint.as_str(),
+                rest.static_s3_identity(),
+            ),
+            ManagedStorage::Shared(rest) => (rest.endpoint(), rest.identity().clone()),
+        };
+        let prefix = format!("NOVAROCKS_{}_S3", catalog.to_ascii_uppercase());
+        let access = format!("{prefix}_ACCESS_KEY_ID");
+        let secret = format!("{prefix}_SECRET_ACCESS_KEY");
+        for env in [&mut self.environment.fe, &mut self.environment.be] {
+            env.insert(access.clone(), identity.access_key_id.clone());
+            env.insert(secret.clone(), identity.secret_access_key.clone());
+        }
+        let mut definition = role_local_rest_catalog(
+            catalog,
+            rest_uri,
+            fixture.warehouse(),
+            proxy.unwrap_or(endpoint),
+            (&access, &secret),
+            properties,
+        );
+        definition.extension = fixture.view_storage.then(|| {
+            BTreeMap::from([(
+                "iceberg.rest.view-storage-table.enabled".into(),
+                "true".into(),
+            )])
+        });
+        self.definitions.push(definition);
+    }
+
+    pub(super) fn install(self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        std::fs::create_dir(root).context("create managed REST role input root")?;
+        let mut launch = ScenarioLaunchConfig {
+            child_environment: self.environment,
+            ..Default::default()
+        };
+        for (name, target) in [
+            ("role-catalog-fe", RoleTarget::Fe),
+            ("role-catalog-be", RoleTarget::AllBe),
+        ] {
+            let directory = PreparedRoleCatalogDirectory::prepare_with_scope_files(
+                &root.join(name),
+                &self.definitions,
+                &self.scopes,
+            )?;
+            directory.apply_to_overlay(&mut launch.config_overlay, target);
+        }
+        Ok(launch)
+    }
+}
+
+fn oss_catalog(
     storage: &OssWarehouse,
     catalog: &str,
     rest_uri: &str,
@@ -521,43 +583,6 @@ pub(super) fn oss_catalog(
     }
 }
 
-fn oss_launch(
-    storage: &OssWarehouse,
-    root: &Path,
-    catalogs: &[&str],
-    rest_uri: &str,
-    proxy: Option<&str>,
-    properties: BTreeMap<String, String>,
-    view_storage: bool,
-) -> Result<ScenarioLaunchConfig> {
-    let mut launch = ScenarioLaunchConfig::default();
-    let mut scopes = BTreeMap::new();
-    let mut definitions = Vec::with_capacity(catalogs.len());
-    for &catalog in catalogs {
-        let definition = oss_catalog(
-            storage,
-            catalog,
-            rest_uri,
-            proxy,
-            properties.clone(),
-            view_storage,
-            &mut scopes,
-        );
-        definitions.push(definition);
-    }
-    if let Some(proxy) = proxy {
-        for env in [
-            &mut launch.child_environment.fe,
-            &mut launch.child_environment.be,
-        ] {
-            env.insert("HTTP_PROXY".into(), proxy.into());
-            env.insert("http_proxy".into(), proxy.into());
-        }
-    }
-    install_scoped_catalogs(root, &mut launch, &definitions, &scopes)?;
-    Ok(launch)
-}
-
 pub(super) fn role_local_rest_catalog(
     name: &str,
     rest_uri: &str,
@@ -592,25 +617,8 @@ pub(super) fn install_role_local_catalogs(
     launch: &mut ScenarioLaunchConfig,
     catalogs: &[RoleCatalogFixture],
 ) -> Result<()> {
-    install_scoped_catalogs(root, launch, catalogs, &BTreeMap::new())
-}
-
-pub(super) fn install_scoped_catalogs(
-    root: &Path,
-    launch: &mut ScenarioLaunchConfig,
-    catalogs: &[RoleCatalogFixture],
-    scopes: &BTreeMap<String, Vec<String>>,
-) -> Result<()> {
-    let fe = PreparedRoleCatalogDirectory::prepare_with_scope_files(
-        &root.join("role-catalog-fe"),
-        catalogs,
-        scopes,
-    )?;
-    let be = PreparedRoleCatalogDirectory::prepare_with_scope_files(
-        &root.join("role-catalog-be"),
-        catalogs,
-        scopes,
-    )?;
+    let fe = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-fe"), catalogs)?;
+    let be = PreparedRoleCatalogDirectory::prepare(&root.join("role-catalog-be"), catalogs)?;
     let overlay = &mut launch.config_overlay;
     fe.apply_to_overlay(overlay, RoleTarget::Fe);
     be.apply_to_overlay(overlay, RoleTarget::AllBe);

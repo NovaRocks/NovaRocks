@@ -286,10 +286,10 @@ fn aggregate_maintenance_decimal_sum_persists_wide_negative_and_overflowing_valu
         sum: ExactSumI256V1::decode(encoded),
         non_nulls,
     };
-    assert_eq!(
-        bound.finish_numeric(restored, 2).unwrap(),
-        AggregateNumericResult::Decimal128(None)
-    );
+    assert!(matches!(
+        bound.finish_numeric(restored, 2),
+        Err(AggregateMaintenanceError::Kernel(_))
+    ));
     use novarocks_failure_types::FailureProjection;
     let Err(AggregateMaintenanceError::Kernel(maintained_overflow)) =
         strict.finish_numeric(restored, 2)
@@ -314,6 +314,71 @@ fn aggregate_maintenance_decimal_sum_persists_wide_negative_and_overflowing_valu
     assert_eq!(
         result,
         AggregateNumericResult::Decimal128(Some(oracle.value(0)))
+    );
+}
+
+#[test]
+fn aggregate_maintenance_checked_sum_rebuilds_and_decimal_average_divides_before_narrowing() {
+    use novarocks_failure_types::FailureProjection;
+    let integers: ArrayRef = Arc::new(Int64Array::from(vec![i64::MAX, 1, -1]));
+    let sum = contract(
+        "sum",
+        Some(DataType::Int64),
+        false,
+        DecimalOverflowPolicy::OutputNull,
+    );
+    assert_eq!(sum.kind(), AggregateMaintenanceKind::Recompute);
+    let mut checked = sum.numeric_delta().unwrap();
+    for row in [0, 1] {
+        checked
+            .add(Some(value(&integers, row)), 1, &Control)
+            .unwrap();
+        let result = checked.check_positive_sum();
+        if row == 0 {
+            result.unwrap();
+        } else {
+            let err = evaluate("sum", std::slice::from_ref(&integers), &[0, 1, 2]).unwrap_err();
+            assert_eq!(result.unwrap_err().failure_fact(), err.failure_fact());
+        }
+    }
+    let mut checked = sum.numeric_delta().unwrap();
+    for row in [0, 2, 1] {
+        checked
+            .add(Some(value(&integers, row)), 1, &Control)
+            .unwrap();
+        checked.check_positive_sum().unwrap();
+    }
+    let state = checked
+        .apply(sum.numeric_empty_state().unwrap(), 0, 3)
+        .unwrap();
+    assert_eq!(
+        sum.finish_numeric(state, 3).unwrap(),
+        AggregateNumericResult::BigInt(Some(i64::MAX))
+    );
+
+    let d = 10_i128.pow(38) - 1;
+    let decimals: ArrayRef = Arc::new(
+        Decimal128Array::from(vec![d, d - 1])
+            .with_precision_and_scale(38, 0)
+            .unwrap(),
+    );
+    let avg = contract(
+        "avg",
+        Some(decimals.data_type().clone()),
+        false,
+        DecimalOverflowPolicy::ReportError,
+    );
+    assert_eq!(avg.kind(), AggregateMaintenanceKind::Reversible);
+    let mut delta = avg.numeric_delta().unwrap();
+    for row in 0..2 {
+        delta.add(Some(value(&decimals, row)), 1, &Control).unwrap();
+    }
+    let state = delta
+        .apply(avg.numeric_empty_state().unwrap(), 0, 2)
+        .unwrap();
+    assert_eq!(
+        avg.finish_numeric(state, 2).unwrap(),
+        AggregateNumericResult::Decimal128(Some(d))
     );
 }
 
@@ -380,8 +445,8 @@ fn aggregate_maintenance_avg_keeps_original_floating_order_and_decimal_rounding(
     let maintained = average.finish_numeric(state, 3).unwrap();
     let oracle = evaluate("avg", &[decimals], &[0, 1, 2]).unwrap();
     let oracle = oracle.as_any().downcast_ref::<Decimal128Array>().unwrap();
-    assert_eq!(oracle.data_type(), &DataType::Decimal128(38, 7));
-    assert_eq!(oracle.value(0), -5_666_667);
+    assert_eq!(oracle.data_type(), &DataType::Decimal128(12, 1));
+    assert_eq!(oracle.value(0), -6);
     assert_eq!(
         maintained,
         AggregateNumericResult::Decimal128(Some(oracle.value(0)))

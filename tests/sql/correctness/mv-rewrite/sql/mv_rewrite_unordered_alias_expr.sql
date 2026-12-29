@@ -36,6 +36,7 @@
 --
 -- Data scale: ~2400 rows, NULL k2 rows included (excluded by the MV filter).
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 
@@ -49,7 +50,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.t1 (
   k2 VARCHAR,
   k3 BIGINT,
   k4 VARCHAR,
-  v1 BIGINT
+  v1 DECIMAL(20,0)
 ) WITH (format_version = 3);
 
 -- query 4

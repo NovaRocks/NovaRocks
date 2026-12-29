@@ -46,12 +46,18 @@
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
 | [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator | supported |
 | [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | worker | supported |
+| [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
 | [`s3.aws-access-key`](../storage/properties.md#s3aws-access-key) | coordinator, worker | supported |
 | [`s3.aws-secret-key`](../storage/properties.md#s3aws-secret-key) | coordinator, worker | supported |
 | [`s3.endpoint`](../storage/properties.md#s3endpoint) | coordinator, worker | supported |
+| [`s3.external-id`](../storage/properties.md#s3external-id) | coordinator, worker | supported |
+| [`s3.iam-role`](../storage/properties.md#s3iam-role) | coordinator, worker | supported |
 | [`s3.path-style-access`](../storage/properties.md#s3path-style-access) | coordinator, worker | supported |
 | [`s3.region`](../storage/properties.md#s3region) | coordinator, worker | supported |
+| [`s3.role-session-name`](../storage/properties.md#s3role-session-name) | coordinator, worker | supported |
 | [`s3.security-mapping.enabled`](../storage/properties.md#s3security-mappingenabled) | coordinator, worker | supported |
+| [`s3.sts.endpoint`](../storage/properties.md#s3stsendpoint) | coordinator, worker | supported |
+| [`s3.sts.region`](../storage/properties.md#s3stsregion) | coordinator, worker | supported |
 | [`security.config-file`](connector-keys.md#securityconfig-file) | coordinator | required |
 | [`security.json-pointer`](connector-keys.md#securityjson-pointer) | coordinator | supported |
 | [`security.refresh-period`](connector-keys.md#securityrefresh-period) | coordinator | supported |

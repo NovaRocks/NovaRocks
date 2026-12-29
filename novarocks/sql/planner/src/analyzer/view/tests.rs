@@ -799,6 +799,34 @@ fn stored_boundaries_wrap_stale_children_and_preserve_actual_control_or_source()
 }
 
 #[test]
+fn stored_numeric_aggregate_declarations_bind_after_result_type_changes() {
+    let query = novarocks_sql_parser::parser::parse_query("SELECT x FROM v").unwrap();
+    for (body, published) in [
+        (
+            "SELECT avg(CAST(1 AS DECIMAL(10,2))) AS x",
+            D::Decimal128(38, 8),
+        ),
+        (
+            "SELECT avg(DISTINCT CAST(1 AS REAL)) OVER () AS x",
+            D::Float64,
+        ),
+        ("SELECT sum(CAST(1 AS REAL)) AS x", D::Float64),
+    ] {
+        let view = catalog(declaration(
+            body,
+            "x",
+            FunctionValueType::new(published.clone(), true),
+        ));
+        let (resolved, _, _) =
+            crate::analyzer::analyze(sql_catalog![Aggregate], &query, &view, "db").unwrap();
+        assert_eq!(
+            resolved.output_columns[0].value_type.data_type(),
+            &published
+        );
+    }
+}
+
+#[test]
 fn numeric_assignment_preserves_public_type_for_select_values_and_set_roots() {
     for sql in [
         "SELECT CAST(1 AS INT) AS x",

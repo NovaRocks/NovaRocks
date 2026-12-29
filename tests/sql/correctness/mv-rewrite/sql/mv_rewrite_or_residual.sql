@@ -34,6 +34,7 @@
 -- raise the base scan cost without changing any expected in-range result, so
 -- the cost-based hit assertions can test matching rather than file layout.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 
@@ -47,7 +48,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.lineorder (
   lo_orderkey INT,
   lo_linenumber INT,
   lo_quantity INT,
-  lo_revenue INT
+  lo_revenue DECIMAL(20,0)
 ) WITH (format_version = 3);
 
 -- query 4

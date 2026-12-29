@@ -1,12 +1,12 @@
 -- query 10
--- types	varchar	bigint	bigint
+-- types	varchar	decimal(38, 0)	bigint
 region	s	c
 east	1800	400
 north	1800	400
 west	1800	400
 
 -- query 12
--- types	varchar	varchar	bigint
+-- types	varchar	varchar	decimal(38, 0)
 region	day	s
 east	d1	800
 east	d2	1000

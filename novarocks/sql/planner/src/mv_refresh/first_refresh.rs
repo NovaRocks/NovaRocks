@@ -4345,7 +4345,7 @@ mod tests {
         let calls = SqlAggregateCalls::extract(&query).unwrap();
         let target = Schema::new(vec![
             Field::new("k", DataType::Int32, true),
-            Field::new("a_d", DataType::Decimal128(38, 12), true),
+            Field::new("a_d", DataType::Decimal128(20, 4), true),
         ]);
         let prepared =
             prepare_fan_in_aggregate_first_refresh_write_sql_with_target_schema_and_input_types(
@@ -4363,7 +4363,7 @@ mod tests {
             .unwrap();
         use ast::SyntaxEq;
         let expected = novarocks_sql_parser::parser::parse_expression(
-            "avg_state_visible(\"state\".\"__agg_state_a_d_avg_sum\", \"state\".\"__agg_state_a_d_avg_count\", CAST(4 AS BIGINT), CAST(NULL AS DECIMAL(38,12)))",
+            "avg_state_visible(\"state\".\"__agg_state_a_d_avg_sum\", \"state\".\"__agg_state_a_d_avg_count\", CAST(4 AS BIGINT), CAST(NULL AS DECIMAL(20,4)))",
         ).unwrap();
         assert!(projection_expression(prepared.query(), "a_d").syntax_eq(&expected));
     }

@@ -221,7 +221,11 @@ impl StorageRowOracle {
                 expected
                     .iter()
                     .map(|&(region, count, total)| {
-                        vec![Cell::text(region), Cell::Long(count), Cell::Long(total)]
+                        vec![
+                            Cell::text(region),
+                            Cell::Long(count),
+                            Cell::Decimal(38, 0, i128::from(total)),
+                        ]
                     })
                     .collect(),
             ),

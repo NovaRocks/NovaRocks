@@ -46,7 +46,7 @@ user_id	cnt
 4	600
 
 -- query 18
--- types	integer	bigint
+-- types	integer	decimal(38, 0)
 user_id	total
 0	1804
 1	1798

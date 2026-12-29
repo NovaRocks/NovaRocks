@@ -95,12 +95,34 @@ DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.moments_${uuid0};
 
 -- query 17
 -- @skip_result_check=true
-DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT avg(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS mean_id,
+         avg(DISTINCT CAST(id AS REAL)) OVER () AS real_mean,
+         sum(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS total_id
+  FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id <= 2;
 
 -- query 18
+SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+
+-- query 19
+-- @skip_result_check=true
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} AS
+  SELECT avg(DISTINCT CAST(id AS DECIMAL(16,8))) OVER () AS mean_id,
+         avg(DISTINCT CAST(id AS REAL)) OVER () AS real_mean,
+         sum(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS total_id
+  FROM ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0} WHERE id <= 2;
+
+-- query 20
+SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+
+-- query 21
+-- @skip_result_check=true
+DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+
+-- query 22
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
--- query 19
+-- query 23
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_vr_db_${uuid0};

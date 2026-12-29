@@ -114,28 +114,173 @@ fn suffix_and_current_row_exclusion_have_linear_updates_across_segments() {
 }
 
 #[test]
-fn excluded_intermediate_overflow_is_wide_until_the_actual_frame() {
+fn distinct_excludes_before_checked_addition_but_plain_sum_removes_after_it() {
     use WindowFrameExclusion::*;
-    let input = int64s(&[Some(i64::MAX), Some(1), Some(-1)]);
+    let input = int64s(&[Some(i64::MAX), Some(1)]);
     let host = Arc::new(TrackedHost::default());
-    let kernel = Fixture::new("sum", nullable(&input), DecimalOverflowPolicy::ReportError)
-        .try_window(
-            Some(excluding(CurrentRow, WindowBound::UnboundedFollowing)),
-            false,
-            false,
-            &CompileControl::default(),
-        )
-        .unwrap();
-    let mut cursor = start(kernel, WindowClass::Partition, &host);
+    let fixture = Fixture::new("sum", nullable(&input), DecimalOverflowPolicy::ReportError);
     let view = Segments::new(&[input], &[], 1);
-    for (i, expected) in [0, i64::MAX - 1].into_iter().enumerate() {
-        assert_eq!(
-            i64_value(step(cursor.as_mut(), &view, frame(i, 0, 3, CurrentRow)).unwrap()),
-            Some(expected)
-        );
+    for distinct in [false, true] {
+        let kernel = fixture
+            .try_window(
+                Some(excluding(CurrentRow, WindowBound::UnboundedFollowing)),
+                false,
+                distinct,
+                &CompileControl::default(),
+            )
+            .unwrap();
+        let mut cursor = start(kernel, WindowClass::Partition, &host);
+        let first = step(cursor.as_mut(), &view, frame(0, 0, 2, CurrentRow));
+        if distinct {
+            assert_eq!(i64_value(first.unwrap()), Some(1));
+            assert_eq!(
+                i64_value(step(cursor.as_mut(), &view, frame(1, 0, 2, CurrentRow)).unwrap()),
+                Some(i64::MAX)
+            );
+        } else {
+            assert!(
+                first
+                    .unwrap_err()
+                    .to_string()
+                    .contains("sum result overflows BIGINT")
+            );
+        }
     }
-    assert!(step(cursor.as_mut(), &view, frame(2, 0, 3, CurrentRow)).is_err());
-    drop(cursor);
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
+fn numeric_distinct_replaces_departed_keys_and_extends_both_edges_once() {
+    use WindowFrameExclusion::NoOthers;
+    let host = Arc::new(TrackedHost::default());
+    for (input, starts, expected) in [
+        (
+            vec![Some(1), Some(1), Some(3), None, Some(3), Some(1)],
+            vec![0, 0, 0, 1, 2, 3],
+            vec![1, 1, 4, 4, 3, 4],
+        ),
+        (
+            vec![Some(1), Some(i64::MAX), Some(-1), None],
+            vec![0, 1, 1, 0],
+            vec![1, i64::MAX, i64::MAX - 1, i64::MAX],
+        ),
+    ] {
+        let values = int64s(&input);
+        let kernel = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError)
+            .try_window(None, false, true, &CompileControl::default())
+            .unwrap();
+        let view = Segments::new(&[values], &[], 1);
+        let mut cursor = start(kernel, WindowClass::Partition, &host);
+        for (i, first) in starts.into_iter().enumerate() {
+            let row = frame(i, first, i + 1, NoOthers);
+            for _ in 0..2 {
+                assert_eq!(
+                    i64_value(step(cursor.as_mut(), &view, row).unwrap()),
+                    Some(expected[i])
+                );
+            }
+        }
+    }
+    assert_eq!(host.live(), 0);
+}
+
+#[test]
+fn numeric_distinct_resumes_without_replaying_a_prefix_and_releases_on_failure() {
+    use WindowFrameExclusion::NoOthers;
+    use std::sync::atomic::Ordering::SeqCst;
+    let n = 512;
+    let data = int64s(&(0..n as i64).map(Some).collect::<Vec<_>>());
+    for name in ["sum", "avg"] {
+        let host = Arc::new(TrackedHost::default());
+        let view = Segments::new(std::slice::from_ref(&data), &[], 3);
+        let kernel = Fixture::new(name, nullable(&data), DecimalOverflowPolicy::ReportError)
+            .try_window(None, false, true, &CompileControl::default())
+            .unwrap();
+        let mut cursor = start(kernel.clone(), WindowClass::Partition, &host);
+        let initial = host.live();
+        for i in 0..n - 1 {
+            step(cursor.as_mut(), &view, frame(i, 0, i + 1, NoOthers)).unwrap();
+        }
+        // One key lookup and one numeric contribution per unique value.
+        assert_eq!(view.reads.get(), 2 * (n - 1));
+        assert!(host.live() > initial);
+        let rebuild = frame(n - 1, 1, n, NoOthers);
+        let mut no_more = |_| 0;
+        assert!(matches!(
+            cursor
+                .advance(
+                    &view,
+                    rebuild,
+                    &mut WindowWork::new(&mut no_more),
+                    &Control::default()
+                )
+                .unwrap(),
+            WindowProgress::Pending
+        ));
+        let control = Control {
+            refusal: Some((1, KernelFailure::Cancelled)),
+            ..Default::default()
+        };
+        assert_eq!(
+            controlled_step(cursor.as_mut(), &view, rebuild, &control).unwrap_err(),
+            WindowEvaluationFailure::Kernel(KernelFailure::Cancelled)
+        );
+        drop(cursor);
+        assert_eq!(host.live(), 0);
+
+        let mut cursor = start(kernel.clone(), WindowClass::Partition, &host);
+        host.refuse.store(true, SeqCst);
+        assert_eq!(
+            step(cursor.as_mut(), &view, frame(0, 0, n, NoOthers)).unwrap_err(),
+            WindowEvaluationFailure::Kernel(KernelFailure::ResourceExhausted)
+        );
+        drop(cursor);
+        assert_eq!(host.live(), 0);
+        host.refuse.store(false, SeqCst);
+        let mut cursor = start(kernel, WindowClass::Partition, &host);
+        step(cursor.as_mut(), &view, frame(0, 0, n, NoOthers)).unwrap();
+        view.reads.set(0);
+        step(cursor.as_mut(), &view, frame(1, 1, n, NoOthers)).unwrap();
+        assert_eq!(view.reads.get(), 2 * (n - 1));
+        drop(cursor);
+        assert_eq!(host.live(), 0);
+    }
+}
+
+#[test]
+fn floating_updates_depend_on_frame_overlap_and_distinct() {
+    use WindowFrameExclusion::NoOthers;
+    let host = Arc::new(TrackedHost::default());
+    for (name, distinct, last) in [
+        ("sum", false, 2.0),
+        ("sum", true, 3.0),
+        ("avg", false, 2.0 / 3.0),
+        ("avg", true, 1.0),
+    ] {
+        let values: ArrayRef = Arc::new(Float64Array::from(vec![1e16, 1.0, 0.0, 2.0]));
+        let kernel = Fixture::new(name, nullable(&values), DecimalOverflowPolicy::ReportError)
+            .try_window(None, false, distinct, &CompileControl::default())
+            .unwrap();
+        let view = Segments::new(&[values], &[], 1);
+        let mut cursor = start(kernel, WindowClass::Partition, &host);
+        for i in 0usize..4 {
+            let row = frame(i, i.saturating_sub(2), i + 1, NoOthers);
+            let WindowRowResult::Value(result) = step(cursor.as_mut(), &view, row).unwrap() else {
+                panic!("expected floating result")
+            };
+            if i == 3 {
+                assert_eq!(
+                    result
+                        .as_any()
+                        .downcast_ref::<Float64Array>()
+                        .unwrap()
+                        .value(0),
+                    last,
+                    "{name} distinct={distinct}"
+                );
+            }
+        }
+    }
     assert_eq!(host.live(), 0);
 }
 
@@ -543,11 +688,8 @@ fn segmented_suffix_exclusion_and_sliding_visit_bounds_at_work_page_scale() {
                 let expected = if sliding {
                     (non_null(n), non_null(n - 1000))
                 } else if exclusion == CurrentRow {
-                    // Direct first build, then restore the previous row and remove this one.
-                    (
-                        non_null(n) - non_null(1) + non_null(n - 1),
-                        non_null(n) - non_null(1),
-                    )
+                    // SUM builds the raw frame, then removes each excluded row.
+                    (non_null(n) + non_null(n - 1), non_null(n))
                 } else {
                     // The last suffix rebuilds when one row stays and one leaves.
                     (non_null(n) + non_null(n) - non_null(n - 1), non_null(n - 2))
@@ -564,7 +706,7 @@ fn segmented_suffix_exclusion_and_sliding_visit_bounds_at_work_page_scale() {
 }
 
 #[test]
-fn ties_group_and_fully_excluded_peers_use_only_actual_members() {
+fn ties_group_and_fully_excluded_peers_restore_the_raw_sum() {
     use WindowFrameExclusion::*;
     let input = int64s(&[Some(2), Some(3), Some(5)]);
     let host = Arc::new(TrackedHost::default());
@@ -618,7 +760,8 @@ fn ties_group_and_fully_excluded_peers_use_only_actual_members() {
         };
         assert_eq!(i64_value(step(cursor.as_mut(), &view, row).unwrap()), None);
     }
-    assert_eq!(take_work(), (0, 0, 0));
+    // Each peer restores all three values before applying EXCLUDE GROUP.
+    assert_eq!(take_work(), (18, 9, 9));
     drop(cursor);
     assert_eq!(host.live(), 0);
 }
@@ -725,7 +868,7 @@ fn segmented_exact_domains_exclude_in_their_original_type_and_preserve_zero() {
 }
 
 #[test]
-fn exact_sum_retracts_a_peer_group_without_narrowing_an_intermediate_result() {
+fn bigint_rebuilds_short_overlaps_and_checks_each_removal_for_long_ones() {
     use WindowFrameExclusion::NoOthers;
     let host = Arc::new(TrackedHost::default());
     let input = int64s(&[Some(-1), Some(1), Some(i64::MAX)]);
@@ -742,11 +885,11 @@ fn exact_sum_retracts_a_peer_group_without_narrowing_an_intermediate_result() {
     let view = Segments::new(&[input], &[], 1);
     let mut cursor = start(kernel, WindowClass::Partition, &host);
     take_work();
-    for (i, begin) in [0, 0, 2].into_iter().enumerate() {
-        let value = step(cursor.as_mut(), &view, frame(i, begin, 5, NoOthers)).unwrap();
-        assert_eq!(i64_value(value), Some(i64::MAX));
-    }
-    assert_eq!(take_work(), (7, 5, 2));
+    let first = step(cursor.as_mut(), &view, frame(0, 0, 5, NoOthers)).unwrap();
+    assert_eq!(i64_value(first), Some(i64::MAX));
+    // The overlap is three rows. Removing -1 overflows before +1 leaves.
+    let error = step(cursor.as_mut(), &view, frame(2, 2, 5, NoOthers)).unwrap_err();
+    assert!(error.to_string().contains("sum result overflows BIGINT"));
     drop(cursor);
     assert_eq!(host.live(), 0);
 }

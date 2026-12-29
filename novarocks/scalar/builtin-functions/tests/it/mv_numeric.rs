@@ -607,27 +607,21 @@ fn mv_numeric_cold_finalizer_returns_empty_finite_and_original_overflow() {
                     .unwrap(),
             ) as ArrayRef,
         ];
-        let output = finish_sum(
-            &catalog,
-            decimal.clone(),
+        for policy in [
             DecimalOverflowPolicy::OutputNull,
-            &lanes,
-        )
-        .unwrap();
-        let output = output.as_any().downcast_ref::<Decimal128Array>().unwrap();
-        assert_eq!((!output.is_null(0)).then(|| output.value(0)), expected);
-        if sum > arrow_buffer::i256::from_i128(max) {
-            let error = finish_sum(
-                &catalog,
-                decimal.clone(),
-                DecimalOverflowPolicy::ReportError,
-                &lanes,
-            )
-            .unwrap_err();
-            assert_eq!(
-                error.failure_fact(),
-                DataFailureReason::NumericOutOfRange.failure_fact()
-            );
+            DecimalOverflowPolicy::ReportError,
+        ] {
+            let output = finish_sum(&catalog, decimal.clone(), policy, &lanes);
+            if sum > arrow_buffer::i256::from_i128(max) {
+                assert_eq!(
+                    output.unwrap_err().failure_fact(),
+                    DataFailureReason::NumericOutOfRange.failure_fact()
+                );
+            } else {
+                let output = output.unwrap();
+                let output = output.as_any().downcast_ref::<Decimal128Array>().unwrap();
+                assert_eq!((!output.is_null(0)).then(|| output.value(0)), expected);
+            }
         }
     }
 }
@@ -694,32 +688,34 @@ fn mv_numeric_exact_decimal_average_retains_scale_and_ordinary_rounding() {
         &lanes,
     )
     .unwrap();
-    assert_eq!(output.data_type(), &DataType::Decimal128(38, 8));
+    assert_eq!(output.data_type(), &DataType::Decimal128(8, 2));
     assert_eq!(
         output
             .as_any()
             .downcast_ref::<Decimal128Array>()
             .unwrap()
             .value(0),
-        -333_333,
+        0,
     );
-    for unproved in [DataType::Int64, DataType::Decimal128(38, 2)] {
-        assert!(matches!(
-            MvNumericKernel::AvgDecimalState.bind(
-                catalog.metadata(),
-                request(&[value(unproved, true)]),
-                &Control,
-            ),
-            Err(FunctionBindingError::NoMatchingOverload)
-        ));
-    }
+    assert!(matches!(
+        MvNumericKernel::AvgDecimalState.bind(
+            catalog.metadata(),
+            request(&[value(DataType::Int64, true)]),
+            &Control
+        ),
+        Err(FunctionBindingError::NoMatchingOverload)
+    ));
+    MvNumericKernel::AvgDecimalState
+        .bind(
+            catalog.metadata(),
+            request(&[value(DataType::Decimal128(38, 2), true)]),
+            &Control,
+        )
+        .unwrap();
 }
 
 #[test]
-fn mv_numeric_conditional_decimal_average_proves_exact_complete_group_count() {
-    use novarocks_failure_types::FailureProjection;
-    use novarocks_functions::MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN;
-
+fn mv_numeric_decimal_average_retains_wide_sums_for_all_group_counts() {
     let catalog = sealed();
     let original = value(DataType::Decimal128(20, 4), true);
     let partial = build_aggregate(
@@ -769,19 +765,17 @@ fn mv_numeric_conditional_decimal_average_proves_exact_complete_group_count() {
         )
     };
     let result = finish(durable.column(0).clone(), 2, 3).unwrap();
-    assert_eq!(result.data_type(), &DataType::Decimal128(38, 10));
+    assert_eq!(result.data_type(), &DataType::Decimal128(20, 4));
     assert_eq!(
         result
             .as_any()
             .downcast_ref::<Decimal128Array>()
             .unwrap()
             .value(0),
-        1_502_500_000_000,
+        1_502_500,
     );
 
-    // An encoded zero sum alone cannot establish reproducibility. Use full
-    // merge and cold-finish paths to exercise the exact cardinality boundary.
-    let max_count = i64::try_from(i128::MAX / (10_i128.pow(20) - 1) / 10_i128.pow(6)).unwrap();
+    let max_count = i64::MAX;
     let zero = Arc::new(
         arrow_array::FixedSizeBinaryArray::try_from_iter([[0u8; 32]].into_iter()).unwrap(),
     ) as ArrayRef;
@@ -801,27 +795,13 @@ fn mv_numeric_conditional_decimal_average_proves_exact_complete_group_count() {
     };
     run_merge(&finalizer, &exchange(max_count));
     finish(zero.clone(), max_count, max_count).unwrap();
-    let refusal = try_run_merge(&finalizer, &exchange(max_count + 1)).unwrap_err();
-    let EvaluationFailure::Kernel(refusal) = refusal else {
-        panic!("the complete group bound is a typed kernel failure");
-    };
-    assert_eq!(
-        refusal.failure_fact().reason(),
-        MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN
-    );
-    let refusal = finish(zero, max_count + 1, max_count + 1).unwrap_err();
-    assert_eq!(
-        refusal.failure_fact().reason(),
-        MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN
-    );
-    assert!(matches!(
-        MvNumericKernel::AvgDecimalDelta.bind(
+    MvNumericKernel::AvgDecimalDelta
+        .bind(
             catalog.metadata(),
             request(&[original, value(DataType::Int64, false)]),
             &Control,
-        ),
-        Err(FunctionBindingError::NoMatchingOverload),
-    ));
+        )
+        .unwrap();
 }
 
 #[test]
@@ -921,7 +901,7 @@ fn mv_numeric_decimal_average_applies_exact_signed_group_delta() {
             .downcast_ref::<Decimal128Array>()
             .unwrap()
             .value(0),
-        -75_000_000
+        -75
     );
 }
 
@@ -2213,7 +2193,7 @@ fn mv_sum_finish_declares_invocation_data_and_does_not_publish_a_prefix() {
                 )
                 .unwrap();
                 let output = instance.evaluate_checked(selection, &inputs, &Control);
-                if selection.len() == 2 && policy == DecimalOverflowPolicy::ReportError {
+                if selection.len() == 2 {
                     assert_eq!(
                         output.unwrap_err().failure_fact(),
                         DataFailureReason::NumericOutOfRange.failure_fact()
@@ -2228,9 +2208,6 @@ fn mv_sum_finish_declares_invocation_data_and_does_not_publish_a_prefix() {
                         .unwrap();
                     assert_eq!(values.len(), selection.len());
                     assert_eq!(values.value(0), 17);
-                    if selection.len() == 2 {
-                        assert!(values.is_null(1));
-                    }
                 }
             }
             assert_eq!(host.outstanding(), 0);

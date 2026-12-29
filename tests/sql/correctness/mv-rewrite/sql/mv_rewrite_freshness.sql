@@ -26,6 +26,7 @@
 -- Data is scaled like the hit case so the pre-aggregated MV is a cost win when
 -- it is fresh (see mv_rewrite_hit_basic.sql for the rationale).
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 
@@ -39,7 +40,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id BIGINT NOT NULL,
   region VARCHAR,
   day VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 
 -- query 4

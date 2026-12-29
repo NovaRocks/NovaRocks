@@ -654,27 +654,13 @@ pub struct MaintenanceSumInput {
 }
 
 impl MaintenanceSumInput {
-    pub fn average(ty: &FunctionValueType, complete_count_proof: bool) -> Option<Self> {
+    pub fn average(ty: &FunctionValueType) -> Option<Self> {
         if ty.logical_type() != ValueLogicalType::Physical {
             return None;
         }
-        let DataType::Decimal128(precision, input_scale) = ty.data_type() else {
-            return None;
-        };
-        let DataType::Decimal128(output_precision, output_scale) =
-            novarocks_scalar_types::canonical_agg_decimal_type("avg", ty.data_type())?
-        else {
-            return None;
-        };
-        crate::aggregate_maintenance::decimal_average_exact_for_count(
-            *precision,
-            *input_scale,
-            output_scale,
-            if complete_count_proof { 1 } else { i64::MAX },
-        )
-        .then_some(Self {
+        Some(Self {
             width: 32,
-            result: DataType::Decimal128(output_precision, output_scale),
+            result: novarocks_scalar_types::canonical_agg_decimal_type("avg", ty.data_type())?,
             logical: ValueLogicalType::Physical,
         })
     }
