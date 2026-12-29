@@ -32,3 +32,44 @@ SELECT id, name, d, dt FROM ${case_db}.t ORDER BY id;
 
 INSERT INTO ${case_db}.t (id, name) VALUES ROW(3, 'charlie');
 SELECT id, name, d, dt FROM ${case_db}.t ORDER BY id;
+
+CREATE TABLE ${case_db}.before_promotion AS
+SELECT r.snapshot_id, f.file_path FROM ${case_db}."t$refs" r CROSS JOIN ${case_db}."t$files" f
+WHERE r.name = 'main' AND f.content = 0;
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+ALTER TABLE ${case_db}.t ALTER COLUMN d SET DATA TYPE TIMESTAMP(6);
+SELECT count(*) AS changed_files FROM ${case_db}.before_promotion b FULL JOIN (
+    SELECT r.snapshot_id, f.file_path FROM ${case_db}."t$refs" r CROSS JOIN ${case_db}."t$files" f
+    WHERE r.name = 'main' AND f.content = 0
+) a ON a.snapshot_id = b.snapshot_id AND a.file_path = b.file_path
+WHERE a.file_path IS NULL OR b.file_path IS NULL;
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+SELECT id, d, dt FROM ${case_db}.t ORDER BY id;
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+INSERT INTO ${case_db}.t (id, name) VALUES ROW(4, 'dora');
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+INSERT INTO ${case_db}.t (id, name, d) VALUES ROW(5, 'ella', NULL);
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+SELECT id, d, dt FROM ${case_db}.t ORDER BY id;
+DROP TABLE ${case_db}.before_promotion;
+DROP TABLE ${case_db}.t;
+
+CREATE TABLE ${case_db}.t (id INT) WITH (format_version = 3);
+INSERT INTO ${case_db}.t VALUES (1);
+ALTER TABLE ${case_db}.t ADD COLUMN d DATE DEFAULT '2300-01-01';
+CREATE TABLE ${case_db}.before_promotion AS
+SELECT r.snapshot_id, f.file_path FROM ${case_db}."t$refs" r CROSS JOIN ${case_db}."t$files" f
+WHERE r.name = 'main' AND f.content = 0;
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=DATE overflows the target timestamp at midnight
+ALTER TABLE ${case_db}.t ALTER COLUMN d SET DATA TYPE TIMESTAMP(9);
+SELECT count(*) AS changed_files FROM ${case_db}.before_promotion b FULL JOIN (
+    SELECT r.snapshot_id, f.file_path FROM ${case_db}."t$refs" r CROSS JOIN ${case_db}."t$files" f
+    WHERE r.name = 'main' AND f.content = 0
+) a ON a.snapshot_id = b.snapshot_id AND a.file_path = b.file_path
+WHERE a.file_path IS NULL OR b.file_path IS NULL;
+INSERT INTO ${case_db}.t (id) VALUES (2);
+SELECT id, d FROM ${case_db}.t ORDER BY id;
+DROP TABLE ${case_db}.before_promotion;
+DROP TABLE ${case_db}.t;

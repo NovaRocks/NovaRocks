@@ -167,8 +167,22 @@ fn whole_file_constants_need_no_object_but_cannot_bypass_delete_or_type_checks()
         vec![date_col.clone()],
         vec![date_col, id_column(&schema).remove(0)],
     ] {
-        let err = h.page_source(&split, &date_table, &columns).err().unwrap();
-        assert_eq!(err.kind(), ConnectorErrorKind::Unsupported);
+        let day_split = build_split(
+            &h.file_name,
+            SplitOptions {
+                partition_data_json: r#"{"version":1,"values":[{"int":-1}]}"#.to_owned(),
+                ..whole(&h)
+            },
+        );
+        let mut scan = h.page_source(&day_split, &date_table, &columns).unwrap();
+        let mut count = 0;
+        while let Some(page) = scan.next_page().unwrap() {
+            let (rows, values) = page.into_columns().unwrap();
+            let dates = values[0].as_any().downcast_ref::<Date32Array>().unwrap();
+            assert!(dates.iter().all(|v| v == Some(-1)));
+            count += rows;
+        }
+        assert_eq!(count, 4);
     }
     let split = build_split(
         path,
@@ -215,4 +229,270 @@ fn a_hidden_predicate_uses_the_assigned_slot_in_a_mixed_snapshot() {
         rows.extend(drain_ids(&mut scan));
     }
     assert_eq!(rows, [11, 0]);
+}
+
+fn scalar_schema(types: &[PrimitiveType]) -> IcebergSchema {
+    IcebergSchema::builder()
+        .with_fields(types.iter().enumerate().map(|(index, ty)| {
+            let id = i32::try_from(index + 1).unwrap();
+            Arc::new(NestedField::optional(
+                id,
+                if id == 2 {
+                    "region".to_owned()
+                } else {
+                    format!("c{id}")
+                },
+                ty.clone().into(),
+            ))
+        }))
+        .build()
+        .unwrap()
+}
+
+fn projected(schema: &IcebergSchema, ids: &[i32]) -> Vec<IcebergColumnHandle> {
+    ids.iter()
+        .map(|id| IcebergColumnHandle::base_column_of(schema, *id).unwrap())
+        .collect()
+}
+
+fn ticks(array: &ArrayRef, ty: PrimitiveType) -> Vec<Option<i64>> {
+    let declaration = crate::temporal::declaration(&ty).unwrap();
+    let values = novarocks_value_arrays::decode::PreparedTemporalArray::bind(
+        declaration,
+        array.as_ref(),
+        true,
+    )
+    .unwrap();
+    (0..array.len())
+        .map(|row| {
+            values
+                .value(row)
+                .unwrap()
+                .map(|v| crate::temporal::to_storage(declaration, v).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn trino_484_local_and_instant_writer_values_keep_their_distinct_seconds() {
+    use PrimitiveType::*;
+    let schema = scalar_schema(&[Long, Timestamp, Timestamptz, Time, Binary, Uuid, Date]);
+    let h = fixture("trino_events");
+    let split = build_split(&h.file_name, whole(&h));
+    let handle = table_handle(&schema, false);
+    let mut scan = h
+        .page_source(&split, &handle, &projected(&schema, &[2, 3, 4, 5, 6, 7]))
+        .unwrap();
+    let (rows, cols) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
+    assert_eq!(rows, 4);
+    assert_eq!(
+        ticks(&cols[0], Timestamp),
+        [Some(1), Some(1), Some(-1_999_999), None]
+    );
+    assert_eq!(
+        ticks(&cols[1], Timestamptz),
+        [Some(-1_999_999), Some(1), Some(-2_999_999), None]
+    );
+    assert_eq!(
+        ticks(&cols[2], Time),
+        [Some(1_500_000), Some(86_399_999_999), None, None]
+    );
+    let bytes = cols[3]
+        .as_any()
+        .downcast_ref::<arrow::array::BinaryArray>()
+        .unwrap();
+    let uuid = cols[4]
+        .as_any()
+        .downcast_ref::<FixedSizeBinaryArray>()
+        .unwrap();
+    assert_eq!(
+        bytes.value(0),
+        0x00112233445566778899aabbccddeeff_u128.to_be_bytes()
+    );
+    assert_eq!(bytes.value(0), uuid.value(0));
+    assert!(uuid.is_null(1));
+    assert!(bytes.value(1).is_empty());
+    assert!(bytes.is_null(2));
+    assert_eq!(
+        cols[5]
+            .as_any()
+            .downcast_ref::<Date32Array>()
+            .unwrap()
+            .value(0),
+        11016
+    );
+    assert!(scan.next_page().unwrap().is_none());
+}
+
+#[test]
+fn trino_484_reads_nanoseconds_across_the_epoch_and_dst() {
+    use PrimitiveType::*;
+    let schema = scalar_schema(&[Long, TimestampNs, TimestamptzNs]);
+    let table = versioned_table_handle(&schema, false, TupleDomain::all(), 3);
+    let h = fixture("trino_nano");
+    let split = build_split(&h.file_name, whole(&h));
+    let mut scan = h
+        .page_source(&split, &table, &projected(&schema, &[2, 3]))
+        .unwrap();
+    let (rows, cols) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
+    assert_eq!(rows, 4);
+    assert_eq!(
+        ticks(&cols[0], TimestampNs),
+        [
+            Some(-3_999_999_999),
+            Some(1_583_632_799_999_999_999),
+            Some(1_583_636_400_000_000_001),
+            None
+        ]
+    );
+    assert_eq!(
+        ticks(&cols[1], TimestamptzNs),
+        [
+            Some(-3_999_999_999),
+            Some(1_583_650_799_999_999_999),
+            Some(1_583_650_800_000_000_001),
+            None
+        ]
+    );
+}
+
+#[test]
+fn timestamp_identity_is_used_for_both_partition_only_and_mixed_reads() {
+    use PrimitiveType::*;
+    let schema = scalar_schema(&[Long, Timestamp]);
+    let table = table_handle(&schema, true);
+    let h = fixture("trino_events");
+    for (json, value) in [(r#"{"long":-999999}"#, Some(-999999)), ("null", None)] {
+        let split = build_split(
+            &h.file_name,
+            SplitOptions {
+                partition_data_json: format!(r#"{{"version":1,"values":[{json}]}}"#),
+                ..whole(&h)
+            },
+        );
+        for ids in [&[2][..], &[2, 1][..]] {
+            let mut scan = h
+                .page_source(&split, &table, &projected(&schema, ids))
+                .unwrap();
+            let (_, columns) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
+            assert_eq!(ticks(&columns[0], Timestamp), [value; 4]);
+        }
+    }
+}
+
+#[test]
+fn uuid_and_fixed_identity_preserve_partition_bytes_and_nulls() {
+    use PrimitiveType::*;
+    let h = fixture("orders_ids");
+    let bytes: Vec<u8> = (0..16).collect();
+    for (ty, encoded) in [
+        (
+            Uuid,
+            serde_json::json!({"uuid": "000102030405060708090a0b0c0d0e0f"}),
+        ),
+        (Fixed(16), serde_json::json!({"binary": bytes})),
+    ] {
+        let schema = scalar_schema(&[Long, ty.clone()]);
+        let table = table_handle(&schema, true);
+        for value in [encoded, serde_json::Value::Null] {
+            let split = build_split(
+                &h.file_name,
+                SplitOptions {
+                    partition_data_json: serde_json::json!({"version":1, "values":[value]})
+                        .to_string(),
+                    ..whole(&h)
+                },
+            );
+            for ids in [&[2][..], &[2, 1][..]] {
+                let mut scan = h
+                    .page_source(&split, &table, &projected(&schema, ids))
+                    .unwrap();
+                let mut seen = 0;
+                while let Some(page) = scan.next_page().unwrap() {
+                    let (rows, columns) = page.into_columns().unwrap();
+                    for index in 0..rows {
+                        let array = &columns[0];
+                        assert_eq!(array.is_null(index), value.is_null());
+                        if !value.is_null() {
+                            let actual = if ty == Uuid {
+                                array
+                                    .as_any()
+                                    .downcast_ref::<FixedSizeBinaryArray>()
+                                    .unwrap()
+                                    .value(index)
+                            } else {
+                                array
+                                    .as_any()
+                                    .downcast_ref::<arrow::array::BinaryArray>()
+                                    .unwrap()
+                                    .value(index)
+                            };
+                            assert_eq!(actual, bytes);
+                        }
+                    }
+                    seen += rows;
+                }
+                assert_eq!(seen, 4);
+            }
+        }
+    }
+}
+
+#[test]
+fn binary_encoding_is_checked_for_each_projected_binary_kind_only() {
+    use PrimitiveType::*;
+    let schema = scalar_schema(&[Long, Binary, Fixed(16), Uuid, Fixed(16), Time, Date]);
+    let table = table_handle(&schema, false);
+    let expected = (128_u8..144).collect::<Vec<_>>();
+    for encoding in 0..4 {
+        let h = fixture(&format!("scalars_{encoding}"));
+        let split = build_split(&h.file_name, whole(&h));
+        for id in [2, 3, 4, 5] {
+            let mut scan = h
+                .page_source(&split, &table, &projected(&schema, &[id]))
+                .unwrap();
+            if encoding % 2 == 1 {
+                let err = scan.next_page().unwrap_err();
+                assert_eq!(err.kind(), ConnectorErrorKind::CorruptData);
+                assert!(err.message().contains("incompatible encoding"), "{err}");
+                continue;
+            }
+            let (rows, columns) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
+            assert_eq!(rows, 4);
+            let values = &columns[0];
+            assert!(values.is_null(1));
+            for row in [0, 2, 3] {
+                let bytes = if id == 4 {
+                    values
+                        .as_any()
+                        .downcast_ref::<FixedSizeBinaryArray>()
+                        .unwrap()
+                        .value(row)
+                } else {
+                    values
+                        .as_any()
+                        .downcast_ref::<arrow::array::BinaryArray>()
+                        .unwrap()
+                        .value(row)
+                };
+                assert_eq!(bytes, expected);
+            }
+        }
+        let mut scan = h
+            .page_source(&split, &table, &projected(&schema, &[1, 6, 7]))
+            .unwrap();
+        let (_, values) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
+        assert_eq!(
+            ticks(&values[1], Time),
+            [Some(0), Some(1), Some(86_399_999_999), Some(1_234_567)]
+        );
+        assert_eq!(
+            values[2]
+                .as_any()
+                .downcast_ref::<Date32Array>()
+                .unwrap()
+                .value(3),
+            120530
+        );
+    }
 }

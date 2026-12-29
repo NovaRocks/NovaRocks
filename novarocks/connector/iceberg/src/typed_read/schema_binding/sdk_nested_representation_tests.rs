@@ -20,6 +20,7 @@ use crate::access_binding::IcebergReadBinding;
 use crate::commit::frozen_write::{FrozenDataWriteFacts, staged_write_context_from_frozen_facts};
 use arrow::array::{BinaryArray, ListArray, MapArray, StringArray, TimestampMicrosecondArray};
 use arrow::buffer::OffsetBuffer;
+use arrow::datatypes::TimeUnit;
 use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -239,6 +240,7 @@ async fn sdk_file_nested_binary_and_timestamptz_bind_to_sql_carriers() {
         IcebergColumnHandle::base_column_of(&table_schema, 6).unwrap(),
     ];
     let scan = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         table_schema: &table_schema,
         file_schema: &file_schema,
         name_mapping: None,

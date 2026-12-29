@@ -62,6 +62,7 @@ const MAX_STATS_DELETE_MEMBERS: usize = 256;
 const MAX_STATS_FIELD_COMPARISONS: usize = 1024;
 use sha2::{Digest, Sha256};
 pub(crate) mod change_window;
+mod manifest_decode;
 pub(crate) mod manifest_jobs;
 pub(crate) mod manifest_scan;
 #[cfg(test)]
@@ -1233,7 +1234,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'sta
             let manifest = match io {
                 Some(io) => {
                     let bytes = io.read(&descriptor.manifest_path).await?;
-                    crate::manifest::parse_manifest_checked(&bytes).map_err(|error| {
+                    manifest_decode::parse(&bytes, table.metadata().format_version()).map_err(|error| {
                         ReadFailure::Original(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure(error).into())
                     })?
                 }

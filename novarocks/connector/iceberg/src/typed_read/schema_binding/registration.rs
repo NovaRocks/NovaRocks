@@ -49,6 +49,7 @@ pub(crate) enum RegistrationPreviewError {
 pub(crate) fn preview_registration(
     footer: &ParquetMetadataInspection,
     table_schema: &Schema,
+    version: crate::iceberg::spec::FormatVersion,
     bound_leaf_ids: &mut Vec<i32>,
 ) -> Result<ResolvedParquetFields, RegistrationPreviewError> {
     use RegistrationPreviewError as Error;
@@ -66,28 +67,31 @@ pub(crate) fn preview_registration(
             // legal. The nested binding can validate only present roots.
             continue;
         };
-        let adaptation =
-            FieldAdaptation::bind(Some(fields.schema.field(slot)), target, table_schema).map_err(
-                |error| match error {
-                    AdaptationError::Invalid(error) => Error::Corrupt(error),
-                    AdaptationError::TypeMismatch {
+        let adaptation = FieldAdaptation::bind(
+            Some(fields.schema.field(slot)),
+            target,
+            table_schema,
+            Some(version),
+        )
+        .map_err(|error| match error {
+            AdaptationError::Invalid(error) => Error::Corrupt(error),
+            AdaptationError::TypeMismatch {
+                field,
+                source,
+                target,
+                ..
+            } => {
+                if unsupported_carrier(&source) {
+                    Error::UnsupportedCarrier { field, source }
+                } else {
+                    Error::TypeMismatch {
                         field,
                         source,
                         target,
-                        ..
-                    } => {
-                        if unsupported_carrier(&source) {
-                            Error::UnsupportedCarrier { field, source }
-                        } else {
-                            Error::TypeMismatch {
-                                field,
-                                source,
-                                target,
-                            }
-                        }
                     }
-                },
-            )?;
+                }
+            }
+        })?;
         if let Some(field) = adaptation.missing_required() {
             return Err(Error::MissingRequiredChild(field.to_owned()));
         }

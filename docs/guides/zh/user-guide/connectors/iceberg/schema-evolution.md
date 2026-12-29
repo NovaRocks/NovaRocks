@@ -69,12 +69,12 @@ ALTER TABLE t RENAME COLUMN address.zip TO postal_code;
 | `int` | `long` |
 | `float` | `double` |
 | `decimal(p1, s)` | `decimal(p2, s)` 其中 `p2 > p1`、scale 不变 |
-| `date` | `timestamp` |
+| `date` | 仅 V3，允许无时区的 TIMESTAMP(6) 或 TIMESTAMP(9) |
 
 ```sql
 ALTER TABLE t ALTER COLUMN c SET DATA TYPE BIGINT;             -- int → long
 ALTER TABLE t ALTER COLUMN price SET DATA TYPE DECIMAL(20, 4); -- precision 增加
-ALTER TABLE t ALTER COLUMN created_on SET DATA TYPE TIMESTAMP; -- date → timestamp
+ALTER TABLE t ALTER COLUMN created_on SET DATA TYPE TIMESTAMP(6); -- V3 日期提升到微秒
 
 -- 嵌套 STRUCT 内 widen
 ALTER TABLE t ALTER COLUMN address.zip SET DATA TYPE BIGINT;
@@ -83,6 +83,10 @@ ALTER TABLE t ALTER COLUMN address.zip SET DATA TYPE BIGINT;
 ALTER TABLE t ALTER COLUMN tags.element SET DATA TYPE BIGINT;
 
 ```
+
+V3 日期改列保留字段 ID、原快照和旧文件。旧 DATE 实列和日期默认值都按当天零点读取，不受会话时区影响。原 NULL 仍为 NULL。选择纳秒精度前要检查日期范围。例如，2300-01-01 的零点可以用微秒表示，无法用 64 位纳秒表示。超出范围的默认值会导致改列失败，已有文件中的越界值在读取时失败。
+
+改列还要检查当前及历史分区规则。identity 或 bucket 等变换不能直接沿用。按年、月、日分区可以保留日期边界，但当前分区写者只支持提升到微秒。旧 DATE 清单能提供可换算的统计边界。若外部工具改写了清单头，把列声明为时间戳却仍保留四字节日期边界，读取和 SHOW STATS 会报不支持。
 
 下列变更会 reject（与 spec 不安全方向一致）：
 

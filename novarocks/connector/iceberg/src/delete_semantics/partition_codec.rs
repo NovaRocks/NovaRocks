@@ -271,6 +271,25 @@ mod tests {
     }
 
     #[test]
+    fn time_partitions_must_be_in_the_day_before_filtering() {
+        let (schema, spec) = binding(PrimitiveType::Time);
+        for (micros, valid) in [
+            (-1, false),
+            (0, true),
+            (86_399_999_999, true),
+            (86_400_000_000, false),
+        ] {
+            let tuple = Struct::from_iter([Some(Literal::long(micros))]);
+            assert_eq!(TypedPartition::bind(&spec, &schema, &tuple).is_ok(), valid);
+            let json = format!(r#"{{"version":1,"values":[{{"long":{micros}}}]}}"#);
+            assert_eq!(
+                decode_partition_data_json(&spec, &schema, &json).is_ok(),
+                valid
+            );
+        }
+    }
+
+    #[test]
     fn duplicate_fields_unknown_tags_bad_width_and_wrong_types_fail() {
         let (schema, spec) = binding(PrimitiveType::Long);
         for json in [

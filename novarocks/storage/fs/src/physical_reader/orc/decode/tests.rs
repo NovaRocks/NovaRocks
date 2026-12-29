@@ -28,6 +28,10 @@ use orc_rust::reader::metadata::read_metadata_async;
 use super::*;
 
 fn first_decoder(name: &str) -> Box<dyn ArrayBatchDecoder> {
+    decoder(name, None)
+}
+
+fn decoder(name: &str, output: Option<DataType>) -> Box<dyn ArrayBatchDecoder> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/writer-corpus/orc")
         .join(format!("{name}.orc"));
@@ -43,7 +47,8 @@ fn first_decoder(name: &str) -> Box<dyn ArrayBatchDecoder> {
         .await
         .unwrap();
         let column = &stripe.columns()[0];
-        array_decoder_factory(column, &column.data_type().to_arrow_data_type(), &stripe).unwrap()
+        let output = output.unwrap_or_else(|| column.data_type().to_arrow_data_type());
+        array_decoder_factory(column, &output, &stripe).unwrap()
     })
 }
 
@@ -108,4 +113,24 @@ fn empty_struct_needs_an_explicit_length_and_validity() {
             Err(error) => panic!("unexpected empty STRUCT decoder error: {error}"),
         }
     }
+}
+
+#[test]
+fn sdk_wide_timestamp_requires_only_the_submillisecond_adjustment() {
+    let mut decoder = decoder("time_utc", Some(DataType::Decimal128(38, 9)));
+    let batch = decoder.next_batch(8, None).unwrap();
+    let values = batch.as_any().downcast_ref::<Decimal128Array>().unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [
+            Some(-1_000_000_000),
+            Some(-999_999_000),
+            None,
+            Some(-1_999_000_000),
+            Some(1_000),
+            Some(10_413_792_000_123_456_000),
+            Some(1_583_650_799_000_000_000),
+            Some(1_583_650_800_000_000_000),
+        ]
+    );
 }

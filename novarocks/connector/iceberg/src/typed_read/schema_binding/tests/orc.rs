@@ -173,6 +173,7 @@ fn physical_null_identity_null_mapping_and_defaults_have_distinct_sources() {
     let bind =
         |schema: &SchemaRef, identity: Option<&IcebergStruct>, mapping: Option<&NameMapping>| {
             bind_orc_columns(IcebergSchemaBindingRequest {
+                table_version: Some(crate::iceberg::spec::FormatVersion::V3),
                 name_mapping: mapping.cloned().map(Arc::new),
                 partition_spec: identity.map(|_| &spec),
                 partition_values: identity,
@@ -306,6 +307,48 @@ fn mapping_visits_identically_shaped_ordinary_struct_members() {
 }
 
 #[test]
+fn physical_decimal_is_rejected_only_when_selected() {
+    let table = IcebergSchema::builder()
+        .with_fields([
+            NestedField::required(1, "id", PrimitiveType::Long.into()).into(),
+            NestedField::optional(
+                2,
+                "price",
+                PrimitiveType::Decimal {
+                    precision: 9,
+                    scale: 2,
+                }
+                .into(),
+            )
+            .into(),
+        ])
+        .build()
+        .unwrap();
+    let schema = file(vec![
+        structure(None, &[("id", 1), ("price", 2)]),
+        node(4, Some(1)),
+        OrcType {
+            precision: Some(9),
+            scale: Some(2),
+            ..node(14, Some(2))
+        },
+    ])
+    .unwrap();
+    let binding =
+        bind_orc_columns(empty_binding_request(&table, &schema, &[handle(&table, 1)])).unwrap();
+    assert_eq!(binding.root_projection(), &[0]);
+    let error =
+        bind_orc_columns(empty_binding_request(&table, &schema, &[handle(&table, 2)])).unwrap_err();
+    assert_eq!(error.kind(), Unsupported);
+    assert!(
+        error
+            .message()
+            .contains("unsupported physical Iceberg ORC column price"),
+        "{error}"
+    );
+}
+
+#[test]
 fn duplicate_ids_and_malformed_attributes_are_data_errors() {
     let root = || structure(None, &[("id", 1)]);
     for (key, value) in [
@@ -335,7 +378,7 @@ fn duplicate_ids_and_malformed_attributes_are_data_errors() {
         bind_orc_columns(empty_binding_request(&table, &schema, &[handle(&table, 1)]))
             .unwrap_err()
             .kind(),
-        Unsupported
+        CorruptData
     );
 }
 
@@ -364,7 +407,7 @@ fn declaration_rejects_nested_paths_even_if_the_leaf_has_a_default() {
         Type::Primitive(PrimitiveType::Date),
     ))
     .unwrap();
-    assert_eq!(admit_orc_columns(&[date]).unwrap_err().kind(), Unsupported);
+    admit_orc_columns(&[date]).unwrap();
 }
 
 #[test]
@@ -433,4 +476,86 @@ fn collection_field_ids_include_elements_and_both_map_sides() {
     assert_eq!(field_id_for_arrow_field(entries).unwrap(), None);
     assert_eq!(nested(None).unwrap_err().kind(), CorruptData);
     assert_eq!(nested(Some(3)).unwrap_err().kind(), CorruptData);
+}
+
+#[test]
+fn orc_logical_markers_and_checked_leaf_values_precede_output() {
+    use super::super::orc_scalar::OrcScalar;
+    use arrow::array::{BinaryArray, Decimal128Array};
+    let physical = |kind, attributes: &[(&str, &str)]| {
+        let mut leaf = node(kind, Some(1));
+        for (key, value) in attributes {
+            attribute(&mut leaf, key, value);
+        }
+        file(vec![structure(None, &[("v", 1)]), leaf]).unwrap()
+    };
+    for (kind, attributes, ty) in [
+        (4, vec![], PrimitiveType::Time),
+        (4, vec![("iceberg.long-type", "LONG")], PrimitiveType::Time),
+        (8, vec![], PrimitiveType::Uuid),
+        (
+            8,
+            vec![("iceberg.binary-type", "FIXED")],
+            PrimitiveType::Fixed(16),
+        ),
+        (
+            8,
+            vec![("iceberg.binary-type", "FIXED"), ("iceberg.length", "15")],
+            PrimitiveType::Fixed(16),
+        ),
+        (
+            8,
+            vec![("iceberg.binary-type", "BINARY")],
+            PrimitiveType::Fixed(16),
+        ),
+        (
+            8,
+            vec![("iceberg.binary-type", "UUID")],
+            PrimitiveType::Binary,
+        ),
+        (9, vec![], PrimitiveType::Timestamptz),
+        (18, vec![], PrimitiveType::Timestamp),
+        (9, vec![], PrimitiveType::TimestampNs),
+        (
+            9,
+            vec![("iceberg.timestamp-unit", "MILLIS")],
+            PrimitiveType::Timestamp,
+        ),
+        (
+            18,
+            vec![("iceberg.timestamp-unit", "NANOS")],
+            PrimitiveType::Timestamptz,
+        ),
+    ] {
+        let schema = physical(kind, &attributes);
+        let error = OrcScalar::bind(schema.field(0), &ty).unwrap_err();
+        assert_eq!(error.kind(), CorruptData, "{kind} {ty}");
+        assert!(error.message().contains("field v"), "{error}");
+    }
+    let time = |v| Arc::new(Int64Array::from(vec![v])) as ArrayRef;
+    for v in [-1, 86_400_000_000] {
+        assert!(OrcScalar::Time.apply(&time(v), "clock", "v.orc").is_err());
+    }
+    let schema = physical(9, &[]);
+    let us = OrcScalar::bind(schema.field(0), &PrimitiveType::Timestamp)
+        .unwrap()
+        .unwrap();
+    let wide = |values: Vec<i128>| {
+        Arc::new(
+            Decimal128Array::from(values)
+                .with_precision_and_scale(38, 9)
+                .unwrap(),
+        ) as ArrayRef
+    };
+    assert!(us.apply(&wide(vec![1]), "t", "v.orc").is_err());
+    let ns = wide(vec![10_413_792_000_123_456_000]);
+    assert!(OrcScalar::Nanos.apply(&ns, "t", "v.orc").is_err());
+    let us = us.apply(&ns, "t", "v.orc").unwrap();
+    assert_eq!(
+        us.as_primitive::<arrow::datatypes::TimestampMicrosecondType>()
+            .value(0),
+        10_413_792_000_123_456
+    );
+    let bytes = Arc::new(BinaryArray::from(vec![None, Some(&b"short"[..])])) as ArrayRef;
+    assert!(OrcScalar::Fixed(16).apply(&bytes, "u", "v.orc").is_err());
 }

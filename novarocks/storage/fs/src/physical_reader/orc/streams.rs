@@ -112,15 +112,29 @@ impl StripeInput<'_> {
         let footer = StripeFooter::decode(message).map_err(|e| {
             FileError::with_source(FileErrorKind::Corrupt, "invalid ORC stripe footer", e)
         })?;
-        if let Some(zone) = &footer.writer_timezone {
-            // The upstream reader unconditionally unwraps a present zone.
-            zone.parse::<chrono_tz::Tz>().map_err(|_| {
-                FileError::unsupported(format!("unsupported ORC writer time zone {zone:?}"))
-            })?;
-        }
+        // The upstream reader unconditionally unwraps a present zone.
+        let writer_zone = footer
+            .writer_timezone
+            .as_deref()
+            .map(|zone| {
+                zone.parse::<chrono_tz::Tz>().map_err(|_| {
+                    FileError::unsupported(format!("unsupported ORC writer time zone {zone:?}"))
+                })
+            })
+            .transpose()?;
         for (id, ty) in self.file.facts.types.iter().enumerate().skip(1) {
             if !self.roots.contains_column_index(id) {
                 continue;
+            }
+            // The SDK converts local timestamps before exposing their value.
+            // Non-UTC conversion loses the sign at the epoch and can overflow
+            // chrono's date range. INSTANT always uses the UTC decoder.
+            if ty.kind == Kind::Timestamp as i32
+                && writer_zone.is_some_and(|zone| zone != chrono_tz::UTC)
+            {
+                return Err(FileError::unsupported(format!(
+                    "ORC TIMESTAMP column {id} needs a UTC writer time zone"
+                )));
             }
             let column = footer
                 .columns

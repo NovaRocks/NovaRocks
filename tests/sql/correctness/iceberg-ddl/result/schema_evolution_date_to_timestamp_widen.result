@@ -3,8 +3,100 @@
 id	occurred_on
 1	2026-01-15
 
--- query 4
+-- query 5
+-- types	integer	date
+id	occurred_on
+1	2026-01-15
+
+-- query 6
+-- types	bigint
+changed_files
+0
+
+-- query 10
+-- types	bigint
+changed_files
+0
+
+-- query 11
 -- types	integer	timestamp(6)
 id	occurred_on
-1	2026-01-15 00:00:00.000000
-2	2026-02-20 11:22:33.000000
+1	2000-02-29 00:00:00.000000
+2	1969-12-31 00:00:00.000000
+3	NULL
+
+-- query 12
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	NULL	0.0	NULL	1	3
+occurred_on	NULL	NULL	0.3333333333333333	NULL	1969-12-31 00:00:00.000000	2000-02-29 00:00:00.000000
+NULL	NULL	NULL	NULL	3.0	NULL	NULL
+
+-- query 14
+-- types	integer	timestamp(6)
+id	occurred_on
+1	2000-02-29 00:00:00.000000
+2	1969-12-31 00:00:00.000000
+3	NULL
+4	2026-02-20 11:22:33.123456
+
+-- query 15
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	NULL	0.0	NULL	1	4
+occurred_on	NULL	NULL	0.25	NULL	1969-12-31 00:00:00.000000	2026-02-20 11:22:33.123456
+NULL	NULL	NULL	NULL	4.0	NULL	NULL
+
+-- query 16
+-- types	bigint
+lost_files
+0
+
+-- query 20
+-- types	bigint
+changed_files
+0
+
+-- query 21
+-- types	integer	timestamp(9)
+id	occurred_on
+1	2000-02-29 00:00:00.000000000
+2	1969-12-31 00:00:00.000000000
+3	NULL
+
+-- query 22
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	NULL	0.0	NULL	1	3
+occurred_on	NULL	NULL	0.3333333333333333	NULL	1969-12-31 00:00:00.000000	2000-02-29 00:00:00.000000
+NULL	NULL	NULL	NULL	3.0	NULL	NULL
+
+-- query 24
+-- types	integer	timestamp(9)
+id	occurred_on
+1	2000-02-29 00:00:00.000000000
+2	1969-12-31 00:00:00.000000000
+3	NULL
+4	2026-02-20 11:22:33.123456000
+
+-- query 25
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	NULL	0.0	NULL	1	4
+occurred_on	NULL	NULL	0.25	NULL	1969-12-31 00:00:00.000000	2026-02-20 11:22:33.123456
+NULL	NULL	NULL	NULL	4.0	NULL	NULL
+
+-- query 26
+-- types	bigint
+lost_files
+0
+
+-- query 29
+-- types	integer	timestamp(6)
+id	occurred_on
+1	2000-02-29 00:00:00.000000
+
+-- query 32
+-- types	integer	date
+id	occurred_on
+1	2000-02-29

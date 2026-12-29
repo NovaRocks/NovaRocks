@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::schema_mapping::date_promotion::DatePromotion;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -212,7 +213,7 @@ impl ManifestWriteEncoding {
                 bounds_field(&self.schema, *id)
                     .and_then(|field| field.field_type.as_primitive_type())
                     .is_some_and(|target| {
-                        date_bound_promotion(self.version, value, target).is_some()
+                        DatePromotion::bind(self.version, value.data_type(), target).is_some()
                     })
             })
     }
@@ -420,41 +421,26 @@ fn bounds_fit_type(version: FormatVersion, value: &Datum, target: &PrimitiveType
         .is_ok_and(|bytes| Datum::try_from_bytes(&bytes, target.clone()).is_ok()))
 }
 
-type DateBoundPromotion = (i64, fn(i64) -> Datum);
-
-fn date_bound_promotion(
-    version: FormatVersion,
-    value: &Datum,
-    target: &PrimitiveType,
-) -> Option<DateBoundPromotion> {
-    match (version, value.data_type(), target) {
-        (FormatVersion::V3, PrimitiveType::Date, PrimitiveType::Timestamp) => {
-            Some((86_400_000_000, Datum::timestamp_micros))
-        }
-        (FormatVersion::V3, PrimitiveType::Date, PrimitiveType::TimestampNs) => {
-            Some((86_400_000_000_000, Datum::timestamp_nanos))
-        }
-        _ => None,
-    }
-}
-
 fn normalize_date_bound(
     version: FormatVersion,
     value: &Datum,
     target: &PrimitiveType,
 ) -> Result<Option<Datum>> {
-    let Some((ticks_per_day, timestamp)) = date_bound_promotion(version, value, target) else {
+    let Some(promotion) = DatePromotion::bind(version, value.data_type(), target) else {
         return Ok(None);
     };
     let PrimitiveLiteral::Int(days) = value.literal() else {
         return Err(invalid("DATE manifest bound must contain a day offset"));
     };
-    let ticks = i64::from(*days).checked_mul(ticks_per_day).ok_or_else(|| {
+    let ticks = promotion.midnight(*days).ok_or_else(|| {
         invalid(format!(
             "DATE manifest bound {days} days overflows {target}"
         ))
     })?;
-    Ok(Some(timestamp(ticks)))
+    Ok(Some(match promotion {
+        DatePromotion::Micros => Datum::timestamp_micros(ticks),
+        DatePromotion::Nanos => Datum::timestamp_nanos(ticks),
+    }))
 }
 
 fn normalize_bounds(
