@@ -308,7 +308,7 @@ pub fn ensure_column_id_not_regressed(current: i32, next: i32) -> Result<(), Str
 ///   could never commit.
 /// - UPDATE and every MERGE shape use merge-on-read after the version and writable
 ///   schema checks. Table write-mode properties do not choose execution policy.
-// Design: ADR-0452 (docs/adr/ADR-0452-bind-iceberg-row-changes-to-the-target-version.md)
+// Design: ADR-0453 (docs/adr/ADR-0453-bind-iceberg-row-changes-to-the-target-version.md)
 pub fn row_mutation_strategy_from_metadata(
     metadata: &TableMetadata,
     intent: &novarocks_connector_api::connector::ConnectorRowMutationIntent,

@@ -1281,7 +1281,7 @@ pub struct DmlChangeStreamStatisticsTarget {
 }
 
 /// SQL-only specification of a generated row-mutation producer.
-// Design: ADR-0452 (docs/adr/ADR-0452-bind-iceberg-row-changes-to-the-target-version.md)
+// Design: ADR-0453 (docs/adr/ADR-0453-bind-iceberg-row-changes-to-the-target-version.md)
 /// Exact match SELECT occurrences. Aliases are for display only.
 #[derive(Clone, Debug)]
 pub struct DmlMatchLayout {
