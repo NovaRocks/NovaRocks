@@ -3,13 +3,12 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::freshness::{
-    MvIneligibleReason, MvNamedRead, MvReadFreshness, MvStaleReason, rewrite_eligible,
-    route_named_read,
+    MvIneligibleReason, MvNamedRead, MvReadFreshness, rewrite_eligible, route_named_read,
 };
 
 use crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments;
@@ -27,8 +26,8 @@ use crate::domain::{
     analysis_adapter::analyze_mv_select_with_captured_catalog,
     refresh::definition::{is_definition_failure, read_stored_mv_query, stored_analysis_error},
     view_read::{
-        MvHistoricalRead, MvInventoryRead, MvSourceAssessment, MvStorageReadCandidate,
-        QualifiedMvStorageRead, connector_error, observe_mv_storage_candidate_in_query,
+        MvInventoryRead, MvSourceAssessment, MvStorageReadCandidate, QualifiedMvStorageRead,
+        connector_error, observe_mv_storage_candidate_in_query,
     },
 };
 use novarocks_catalog::query_catalog::relation::ConnectorQueryViewMaterialization;
@@ -55,7 +54,6 @@ pub use novarocks_catalog::completion_facts::ViewReadFunctions;
 
 enum ViewStorageUse<'a> {
     NamedRead,
-    Historical(MvHistoricalRead),
     Rewrite(&'a RewriteHit, &'a HashSet<TableIdentity>),
 }
 
@@ -109,7 +107,6 @@ impl<'r> StorageReader<'r> {
     pub async fn resolve_test_storage(
         &self,
         identity: TableIdentity,
-        historical: Option<MvHistoricalRead>,
     ) -> Result<bool, SqlCompileError> {
         use novarocks_sql::compiler::{CatalogLookupTarget, fixtures};
         use novarocks_sql::planning::catalog::TableLookupMode;
@@ -123,22 +120,13 @@ impl<'r> StorageReader<'r> {
         )
         .unwrap();
         let mut active = HashSet::new();
-        let fact = if let Some(edge) = historical {
-            self.resolve_historical_dependency(
-                &materializer,
-                &need,
-                false,
-                &HashMap::from([(identity, edge)]),
-                &mut active,
-            )
-            .await?
-        } else {
-            Some(
-                self.resolve_view_storage(&materializer, &need, false, true, &mut active)
-                    .await?,
-            )
-        };
-        Ok(fact.is_some_and(|fact| matches!(fact.outcome(), CatalogRelationOutcome::Resolved(_))))
+        let fact = self
+            .resolve_view_storage(&materializer, &need, false, true, &mut active)
+            .await?;
+        Ok(matches!(
+            fact.outcome(),
+            CatalogRelationOutcome::Resolved(_)
+        ))
     }
 
     pub fn resolve_view_storage<'a>(
@@ -168,52 +156,6 @@ impl<'r> StorageReader<'r> {
                     .map_err(|error| SqlCompileError::Compilation(error.to_string()));
             }
             materializer.complete_view_fact(fact)
-        })
-    }
-
-    fn resolve_historical_dependency<'a>(
-        &'a self,
-        materializer: &'a CatalogServiceMaterializer<'_>,
-        need: &'a CatalogRelationNeed,
-        complete_first: bool,
-        children: &'a HashMap<TableIdentity, MvHistoricalRead>,
-        active: &'a mut HashSet<TableIdentity>,
-    ) -> BoxFuture<'a, Result<Option<CatalogRelationFact>, SqlCompileError>> {
-        Box::pin(async move {
-            let fact = materializer
-                .resolve_relation_fact_with_coverage(need, complete_first, false)
-                .await?;
-            let expected = children.get(need.relation());
-            let CatalogRelationOutcome::View(definition) = fact.outcome() else {
-                return Ok(expected.is_none().then_some(fact));
-            };
-            if need.version().is_some() {
-                return Ok(expected.is_none().then_some(fact));
-            }
-            let Some(view) = materializer.retained_view(need)? else {
-                return Ok(expected.is_none().then_some(fact));
-            };
-            let expected = expected.or_else(|| children.get(&view.definition.identity));
-            let Some(expected) = expected else {
-                return Ok(Some(fact));
-            };
-            if !Arc::ptr_eq(definition, &view.definition) {
-                return Ok(None);
-            }
-            let Some(storage) = self
-                .qualify_view_storage(
-                    materializer,
-                    view,
-                    ViewStorageUse::Historical(expected.clone()),
-                    active,
-                )
-                .await?
-            else {
-                return Ok(None);
-            };
-            CatalogRelationFact::resolved(need, storage.public_table.clone())
-                .map(Some)
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))
         })
     }
 
@@ -353,13 +295,6 @@ impl<'r> StorageReader<'r> {
         control.check_active().map_err(connector_error)?;
         let bindings = self.relations.access.bindings();
         let cached = match &usage {
-            ViewStorageUse::Historical(edge) => bindings
-                .mv
-                .mv_historical_reads
-                .lock()
-                .await
-                .get(edge)
-                .cloned(),
             ViewStorageUse::NamedRead => bindings.mv.mv_view_reads.lock().await.get(&key).cloned(),
             ViewStorageUse::Rewrite(..) => None,
         };
@@ -384,14 +319,6 @@ impl<'r> StorageReader<'r> {
         control.check_active().map_err(connector_error)?;
         let qualified = result?.map(Arc::new);
         match usage {
-            ViewStorageUse::Historical(edge) => {
-                bindings
-                    .mv
-                    .mv_historical_reads
-                    .lock()
-                    .await
-                    .insert(edge, qualified.clone());
-            }
             ViewStorageUse::NamedRead => {
                 bindings
                     .mv
@@ -416,13 +343,8 @@ impl<'r> StorageReader<'r> {
             return Ok(None);
         };
         let context = self.relations.access.connector_context();
-        let expected = match usage {
-            ViewStorageUse::Historical(edge) => Some(edge),
-            ViewStorageUse::NamedRead | ViewStorageUse::Rewrite(..) => None,
-        };
         let Some(candidate) = observe_mv_storage_candidate_in_query(
             view,
-            expected,
             self.relations.access.bindings(),
             context.clone(),
             |object| {
@@ -446,7 +368,6 @@ impl<'r> StorageReader<'r> {
             return Ok(None);
         }
         let policy = match usage {
-            ViewStorageUse::Historical(_) => None,
             ViewStorageUse::NamedRead | ViewStorageUse::Rewrite(..) => {
                 Some(candidate.read_policy()?)
             }
@@ -505,15 +426,6 @@ impl<'r> StorageReader<'r> {
             .await?;
         let freshness = assessment.freshness;
         let serving = match usage {
-            ViewStorageUse::Historical(_) => matches!(
-                freshness,
-                MvReadFreshness::Exact
-                    | MvReadFreshness::Unknown { .. }
-                    | MvReadFreshness::Stale {
-                        reason: MvStaleReason::SourcesOlder,
-                        ..
-                    }
-            ),
             ViewStorageUse::NamedRead => {
                 self.apply_named_policy(&definition.identity, freshness, policy)?
             }
@@ -542,11 +454,11 @@ impl<'r> StorageReader<'r> {
         current: &MvKeyedObservedCurrentDocuments,
         definition: &SqlViewDefinition,
         functions: &ViewReadFunctions,
-        active: &mut HashSet<TableIdentity>,
+        _active: &mut HashSet<TableIdentity>,
         rewrite: bool,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
         let mut assessment = match self
-            .prove_view_sources(materializer, current, definition, functions, active)
+            .prove_view_sources(materializer, current, definition, functions)
             .await
         {
             Err(SqlCompileError::Analyze(cause)) if is_definition_failure(&cause) => {
@@ -596,7 +508,6 @@ impl<'r> StorageReader<'r> {
         current: &MvKeyedObservedCurrentDocuments,
         definition: &SqlViewDefinition,
         functions: &ViewReadFunctions,
-        active: &mut HashSet<TableIdentity>,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
         let context = self.relations.access.connector_context();
         let catalog = Some(definition.default_catalog.as_ref());

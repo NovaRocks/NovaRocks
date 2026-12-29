@@ -7,7 +7,7 @@ use super::*;
 use crate::persistence::keyed_documents::{
     MvCurrentDataEligibility, MvKeyedDocumentProjection, build_view_keyed_versions,
     keyed_view_fixture, resolve_current_view_documents,
-    resolve_current_view_documents_with_history, resolve_view_documents_at_snapshot,
+    resolve_current_view_documents_with_history,
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::KeyedDocumentView;
@@ -294,25 +294,6 @@ fn content_changes_and_expired_history_retain_distinct_absence_and_the_visited_p
             MvCurrentDataEligibility::Unattributed
         );
     }
-}
-
-#[test]
-fn a_historical_gap_does_not_borrow_the_heads_publication() {
-    let (catalog, view, public) = keyed_view_fixture(Some(19), true);
-    let observed = resolve_view_documents_at_snapshot(view, catalog, &public, 17, |id| {
-        assert_eq!(id, 17);
-        Ok(None)
-    })
-    .unwrap();
-    assert_eq!(observed.scan_snapshot, Some(17));
-    assert_eq!(observed.view.current_snapshot, Some(19));
-    assert!(observed.publication_snapshot_path.is_empty());
-    assert_eq!(
-        observed.publication_unavailable,
-        Some(MvPublicationUnavailable::MissingSnapshot(17))
-    );
-    assert!(observed.servable_publication().is_none());
-    assert!(MvKeyedDocumentProjection::try_from_current(observed).is_err());
 }
 
 #[test]

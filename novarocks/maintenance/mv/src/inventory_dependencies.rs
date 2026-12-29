@@ -16,10 +16,9 @@
 // under the License.
 
 //! Only a selected dependency column needs namespace observations. Match
-//! both the public view and its storage object against the persisted edge.
+//! the public name and UUID without opening an upstream storage table.
 use crate::domain::iceberg_guard::inventory::PublicMvViewCursor;
 use crate::persistence::codec::BindingDocument;
-use crate::storage::{NamedViewStorage, observe_public_view_storage};
 use novarocks_catalog::query_catalog::relation::observe_public_view;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorObjectKind};
@@ -59,12 +58,12 @@ pub fn unavailable_view_inventory_item(kind: ConnectorErrorKind) -> bool {
     )
 }
 
-type UpstreamViewStorage = BTreeMap<[u8; 16], String>;
+type PublicViewNames = BTreeSet<([u8; 16], String)>;
 
-fn upstream_view_storage(
+fn upstream_view_names(
     binding: &BindingDocument,
-) -> Result<BTreeMap<(String, String), UpstreamViewStorage>, SystemTableError> {
-    let mut namespaces = BTreeMap::<_, UpstreamViewStorage>::new();
+) -> Result<BTreeMap<(String, String), PublicViewNames>, SystemTableError> {
+    let mut namespaces = BTreeMap::<_, PublicViewNames>::new();
     for dependency in binding.dependencies.iter().filter(|view| view.materialized) {
         let [schema] = dependency.namespace.as_slice() else {
             continue;
@@ -75,15 +74,15 @@ fn upstream_view_storage(
         namespaces
             .entry((dependency.catalog.clone(), schema.clone()))
             .or_default()
-            .insert(uuid, dependency.name.clone());
+            .insert((uuid, dependency.name.clone()));
     }
     Ok(namespaces)
 }
 
-pub struct InventoryDependencies(BTreeMap<(String, String), UpstreamViewStorage>);
+pub struct InventoryDependencies(BTreeMap<(String, String), PublicViewNames>);
 impl InventoryDependencies {
     pub fn from_binding(binding: &BindingDocument) -> Result<Self, SystemTableError> {
-        upstream_view_storage(binding).map(Self)
+        upstream_view_names(binding).map(Self)
     }
     pub async fn resolve(
         self,
@@ -108,7 +107,7 @@ async fn upstream_names_in_namespace(
     context: ConnectorRequestContext,
     catalog: &str,
     schema: &str,
-    mut expected: UpstreamViewStorage,
+    mut expected: PublicViewNames,
     names: &mut BTreeSet<String>,
 ) -> Result<(), SystemTableError> {
     let mut views = PublicMvViewCursor::new(
@@ -135,34 +134,11 @@ async fn upstream_names_in_namespace(
             Err(error) if unavailable_view_inventory_item(error.kind()) => continue,
             Err(error) => return Err(error.into()),
         };
-        let ConnectorObjectKind::MaterializedView { storage_table } = &public.kind else {
-            continue;
-        };
-        if !expected
-            .get(&public.version.uuid)
-            .is_some_and(|name| name == public.identity.view.as_ref())
+        if matches!(public.kind, ConnectorObjectKind::MaterializedView { .. })
+            && public.metadata.is_ok()
+            && expected.remove(&(public.version.uuid, public.identity.view.to_string()))
         {
-            continue;
-        }
-        if public.metadata.is_err()
-            || storage_table.catalog.is_some()
-            || !matches!(storage_table.namespace.as_ref(), [name] if name.as_ref() == schema)
-        {
-            continue;
-        }
-        match observe_public_view_storage(pin.pin(), &public, context.clone(), None).await {
-            Ok(NamedViewStorage::Managed { .. }) => {
-                names.insert(format!("{catalog}.{schema}.{}", public.identity.view));
-                expected.remove(&public.version.uuid);
-            }
-            Ok(_) => {}
-            Err(error) => {
-                let error = system_mv_document_error(error);
-                if !matches!(&error, SystemTableError::Connector(error) if unavailable_view_inventory_item(error.kind()))
-                {
-                    return Err(error);
-                }
-            }
+            names.insert(format!("{catalog}.{schema}.{}", public.identity.view));
         }
     }
     Ok(())

@@ -15,8 +15,8 @@ use crate::freshness::{
 };
 use crate::persistence::codec::{BindingDocument, PublicationInput};
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
-    MvSourceMappingComparison, MvStorageObservationPort,
+    ConnectorRequestContext, ConnectorTableMetadata, MvSourceMappingComparison,
+    MvStorageObservationPort,
 };
 use novarocks_connector_types::ConnectorCanonicalReadPoint;
 use novarocks_sql::compiler::SqlCompileError;
@@ -25,30 +25,11 @@ use novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts;
 use super::source_bindings::MvObservedBinding;
 use crate::bindings::QueryTableBindingStore;
 use crate::domain::view_read::connector_error;
-use novarocks_catalog::connector::schema_creation::connector_schema_error;
-use novarocks_catalog::connector::schema_creation::with_schema_creation;
-
 pub(crate) struct SourceMappingProof {
     pub(crate) mappings: MvSourceMappings,
     pub(crate) changed: Option<u32>,
     pub(crate) difference: Option<MvIneligibleReason>,
     pub(crate) from: Vec<novarocks_connector_types::ConnectorExactSemanticRevision>,
-}
-
-pub(crate) async fn complete_observation(
-    pin: &ConnectorControlPlanningPin,
-    metadata: &ConnectorTableMetadata,
-    context: &ConnectorRequestContext,
-) -> Result<ConnectorTableMetadata, SqlCompileError> {
-    let connector = pin.binding().metadata();
-    let complete = connector
-        .complete_table_observation(metadata, context.clone())
-        .await
-        .map_err(connector_error)?;
-    with_schema_creation(context, |creation| {
-        connector.create_prepared_table(complete, creation)
-    })
-    .map_err(|error| connector_error(connector_schema_error(error)))
 }
 
 pub(crate) async fn source_observation(

@@ -759,25 +759,6 @@ pub fn resolve_current_view_documents_with_history(
     )
 }
 
-/// Project the original publication used by a historical nested MV edge. The
-/// retained metadata is unchanged, and a missing historical publication never
-/// acquires the head's records or publication eligibility.
-pub fn resolve_view_documents_at_snapshot(
-    view: KeyedDocumentView,
-    catalog: CatalogHandle,
-    public_view: &ConnectorCurrentView,
-    scan_snapshot: i64,
-    observe: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError>,
-) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
-    let search = resolve_refresh_state(Some(scan_snapshot), observe, true)?;
-    resolve_current_view_documents_impl(
-        view,
-        catalog,
-        public_view,
-        CurrentPublicationSelection::Search(Box::new(search)),
-    )
-}
-
 enum CurrentPublicationSelection {
     Head,
     Search(Box<MvPublicationSearch<MvNativeCarrier>>),

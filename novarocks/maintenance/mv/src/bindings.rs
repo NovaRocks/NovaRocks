@@ -51,12 +51,6 @@ pub struct MvBindings {
         >,
     >,
     pub mv_storage_pins: tokio::sync::Mutex<HashMap<MvStoragePinKey, MvStoragePin>>,
-    pub mv_historical_reads: tokio::sync::Mutex<
-        HashMap<
-            crate::domain::view_read::MvHistoricalRead,
-            Option<Arc<crate::domain::view_read::QualifiedMvStorageRead>>,
-        >,
-    >,
     pub mv_inventory_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_catalog_types::naming::TableIdentity,

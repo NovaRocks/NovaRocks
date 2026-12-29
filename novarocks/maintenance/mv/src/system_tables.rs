@@ -294,6 +294,7 @@ pub async fn project_rows(
                         }
                     }
                 }
+                bases.sort_unstable();
                 let upstream = if request.requires(8) {
                     Some(
                         source

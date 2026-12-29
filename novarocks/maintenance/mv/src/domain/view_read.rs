@@ -3,9 +3,7 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-use std::{collections::BTreeMap, sync::Arc};
-
-use tokio::sync::OnceCell;
+use std::collections::BTreeMap;
 
 use crate::freshness::{
     DependencyChanges, MV_GRACE_PERIOD_PROPERTY, MV_WHEN_STALE_PROPERTY, MvIneligibleReason,
@@ -17,7 +15,7 @@ use crate::persistence::{
     identity::DocumentRevision,
     keyed_documents::{
         MvKeyedObservedCurrentDocuments, MvPublicViewObservation,
-        resolve_current_view_documents_with_history, resolve_view_documents_at_snapshot,
+        resolve_current_view_documents_with_history,
     },
 };
 use bytes::Bytes;
@@ -43,27 +41,16 @@ use novarocks_catalog::query_catalog::relation::ConnectorQueryViewMaterializatio
 use novarocks_query::preparation::bindings::CatalogResolutionError;
 use novarocks_query::preparation::bindings::QueryFrozenReadInput;
 
-use super::persistence::mapping::{compare_source_mappings, complete_observation};
+use super::persistence::mapping::compare_source_mappings;
 use super::persistence::source_bindings::{
     MvNestedViewObservation, MvViewBindingInput, MvViewBindingTarget, observe_mv_view_binding,
 };
 use super::rewrite_prep::{bind_publication_snapshot, is_statement_control_failure};
 
-/// One physical child read recorded by a parent's publication.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct MvHistoricalRead {
-    pub identity: novarocks_catalog_types::naming::TableIdentity,
-    pub view_uuid: [u8; 16],
-    pub view_version_id: i32,
-    pub storage_object: ConnectorTableObjectId,
-    pub scan_snapshot: i64,
-}
-
 #[derive(Clone)]
 pub struct MvObservedStorageForRead {
     original: ConnectorTableMetadata,
     documents: KeyedDocumentView,
-    complete_original: Arc<OnceCell<Result<ConnectorTableMetadata, SqlCompileError>>>,
 }
 
 #[derive(Clone)]
@@ -207,12 +194,11 @@ pub async fn observe_mv_storage_candidate(
     let Some(pinned) = observe_original_storage(view, context.clone(), io).await? else {
         return Ok(None);
     };
-    project_storage_candidate(view, None, pinned, context)
+    project_storage_candidate(view, pinned, context)
 }
 
 pub async fn observe_mv_storage_candidate_in_query(
     view: &ConnectorQueryViewMaterialization,
-    expected: Option<&MvHistoricalRead>,
     bindings: &QueryTableBindingStore,
     context: ConnectorRequestContext,
     accept_storage: impl FnOnce(&novarocks_connector_types::ConnectorTableObjectId) -> bool,
@@ -220,13 +206,6 @@ pub async fn observe_mv_storage_candidate_in_query(
     let Some(public) = &view.current else {
         return Ok(None);
     };
-    if expected.is_some_and(|edge| {
-        edge.identity != view.definition.identity
-            || edge.view_uuid != public.version.uuid
-            || edge.view_version_id != public.version.version_id
-    }) {
-        return Ok(None);
-    }
     let key = (
         view.definition.identity.clone(),
         public.version.uuid,
@@ -240,7 +219,7 @@ pub async fn observe_mv_storage_candidate_in_query(
         .entry(key)
         .or_default()
         .clone();
-    let Some(mut pinned) = pinned
+    let Some(pinned) = pinned
         .get_or_init(|| observe_original_storage(view, context.clone(), None))
         .await
         .clone()?
@@ -252,21 +231,7 @@ pub async fn observe_mv_storage_candidate_in_query(
     if !accept_storage(&pinned.documents.object_id) {
         return Ok(None);
     }
-    if let Some(edge) = expected {
-        if edge.storage_object != pinned.documents.object_id {
-            return Ok(None);
-        }
-        if Some(edge.scan_snapshot) != pinned.documents.current_snapshot {
-            pinned.original = pinned
-                .complete_original
-                .get_or_init(|| {
-                    complete_governed_storage(&view.planning_pin, &pinned.original, context.clone())
-                })
-                .await
-                .clone()?;
-        }
-    }
-    project_storage_candidate(view, expected, pinned, context)
+    project_storage_candidate(view, pinned, context)
 }
 
 async fn observe_original_storage(
@@ -291,13 +256,11 @@ async fn observe_original_storage(
     Ok(Some(MvObservedStorageForRead {
         original: *original,
         documents: *documents,
-        complete_original: Arc::new(OnceCell::new()),
     }))
 }
 
 fn project_storage_candidate(
     view: &ConnectorQueryViewMaterialization,
-    expected: Option<&MvHistoricalRead>,
     pinned: MvObservedStorageForRead,
     context: ConnectorRequestContext,
 ) -> Result<Option<MvStorageReadCandidate>, SqlCompileError> {
@@ -323,52 +286,13 @@ fn project_storage_candidate(
             .map_err(connector_error)?;
     let observe =
         |snapshot| storage.project_keyed_snapshot(&original, snapshot, true, context.clone());
-    let current = if let Some(edge) = expected {
-        let current = resolve_view_documents_at_snapshot(
-            documents,
-            catalog,
-            public,
-            edge.scan_snapshot,
-            observe,
-        )
+    let current = resolve_current_view_documents_with_history(documents, catalog, public, observe)
         .map_err(document_error)?;
-        if current.scan_snapshot != Some(edge.scan_snapshot)
-            || current
-                .servable_publication()
-                .and_then(|publication| publication.refresh_state.as_ref())
-                .is_none_or(|state| state.view_version_id != edge.view_version_id)
-        {
-            return Ok(None);
-        }
-        current
-    } else {
-        resolve_current_view_documents_with_history(documents, catalog, public, observe)
-            .map_err(document_error)?
-    };
     Ok(Some(MvStorageReadCandidate {
         current,
         original,
         view: view.clone(),
     }))
-}
-
-async fn complete_governed_storage(
-    planning: &ConnectorControlPlanningPin,
-    original: &ConnectorTableMetadata,
-    context: ConnectorRequestContext,
-) -> Result<ConnectorTableMetadata, SqlCompileError> {
-    let context =
-        novarocks_query::preparation::request::context_for_planning_pin_typed(planning, context)
-            .map_err(connector_error)?;
-    let connector = planning.binding().metadata();
-    if connector
-        .observed_read_references(original, &context)
-        .map_err(connector_error)?
-        .1
-    {
-        return Ok(original.clone());
-    }
-    complete_observation(planning, original, &context).await
 }
 
 impl MvStorageReadCandidate {
