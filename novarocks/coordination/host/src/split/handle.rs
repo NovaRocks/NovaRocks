@@ -39,6 +39,16 @@ impl MeasuredSplit {
         self.encoded_len
     }
 
+    /// Only remotely readable splits can use a soft placement preference.
+    pub(super) fn remote_affinity_key(&self) -> Option<&str> {
+        let facts = self.split.facts();
+        if facts.remotely_accessible() {
+            facts.affinity_key()
+        } else {
+            None
+        }
+    }
+
     pub fn into_split(self) -> ConnectorReadSplit {
         self.split
     }

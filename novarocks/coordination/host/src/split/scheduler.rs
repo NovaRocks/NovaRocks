@@ -47,6 +47,7 @@ use novarocks_failure_types::SharedFailureCause;
 #[cfg(novarocks_dev_controls)]
 use super::window::{WindowDecision, WindowObserver, WindowSend};
 
+mod affinity;
 mod target;
 
 use target::{Seal, TargetScan};

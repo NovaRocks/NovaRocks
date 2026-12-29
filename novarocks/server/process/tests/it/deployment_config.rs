@@ -631,6 +631,71 @@ fn role_secrets_replace_the_builtin_namespace() {
     assert!(!format!("{invalid:#}").contains("private-unsupported-provider"));
 }
 
+const CACHE_HOSTS: &str = "node-scheduler.cache-preferred-hosts-count";
+const LOCAL_SCHEDULING: &str = "node-scheduler.optimized-local-scheduling";
+
+#[test]
+fn split_preferences_are_independent_of_worker_settings_and_cluster_size() {
+    let fe = Directory::role("fe");
+    let be = Directory::role("be");
+    for (count, enabled, worker) in [
+        (None, None, None),
+        (Some(1), Some(true), Some(false)),
+        (Some(2), Some(false), Some(true)),
+        (Some(4), None, Some(false)),
+        (Some(2_147_483_647_usize), Some(true), None),
+    ] {
+        let scheduling = |setting: Option<bool>| {
+            setting.map_or_else(String::new, |v| format!("{LOCAL_SCHEDULING}={v}\n"))
+        };
+        let mut settings = scheduling(enabled);
+        if let Some(n) = count {
+            settings.push_str(&format!("{CACHE_HOSTS}={n}\n"));
+        }
+        fe.config("fe", &settings);
+        be.config("be", &scheduling(worker));
+        for preview in [false, true] {
+            let ResolvedServerLaunch::Be(_) = be.prepare_launch(preview).unwrap() else {
+                panic!("expected BE")
+            };
+            let ResolvedServerLaunch::Fe(role) = fe.prepare_launch(preview).unwrap() else {
+                panic!("expected FE")
+            };
+            let runtime = &role.config.runtime;
+            assert_eq!(runtime.cache_preferred_hosts_count, count.unwrap_or(2));
+            assert_eq!(runtime.optimized_local_scheduling, enabled.unwrap_or(true));
+        }
+    }
+}
+
+#[test]
+fn split_preferences_validate_the_role_and_value_even_when_disabled() {
+    use DiagnosticKind::{InvalidValue, WrongBinding};
+    for (role, key, value, kind) in [
+        ("be", CACHE_HOSTS, "2", WrongBinding),
+        ("fe", CACHE_HOSTS, "0", InvalidValue),
+        ("fe", CACHE_HOSTS, "-1", InvalidValue),
+        ("fe", CACHE_HOSTS, "1.5", InvalidValue),
+        ("fe", CACHE_HOSTS, "2147483648", InvalidValue),
+        ("fe", LOCAL_SCHEDULING, "yes", InvalidValue),
+        ("be", LOCAL_SCHEDULING, "0", InvalidValue),
+    ] {
+        let fixture = Directory::role(role);
+        let mut settings = String::new();
+        if key == CACHE_HOSTS {
+            settings.push_str(&format!("{LOCAL_SCHEDULING}=false\n"));
+        }
+        settings.push_str(&format!("{key}={value}\n"));
+        fixture.config(role, &settings);
+        let error = fixture.refuses(role, kind, Some(key));
+        let line = if role == "fe" { 3 } else { 4 } + settings.lines().count();
+        assert_eq!(error.source.line, Some(line));
+        assert!(error.source.path.ends_with("config.properties"));
+        let preview = fixture.prepare_launch(true).err().expect("preview refused");
+        assert_eq!(preview.downcast_ref::<Diagnostic>(), Some(&error));
+    }
+}
+
 #[test]
 fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
     let fe = Directory::role("fe");
