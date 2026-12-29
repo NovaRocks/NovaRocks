@@ -684,3 +684,52 @@ async fn aws_validates_the_target_before_each_lookup_and_anonymous_never_signs()
     assert!(request.headers().get("x-amz-security-token").is_none());
     assert_eq!(provider.0.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
+
+#[tokio::test]
+async fn aws_sdk_keeps_provider_identity_through_rotation_and_returns_service_denial() {
+    let catalog = CatalogHandle::new(
+        CatalogName::parse("lake").unwrap(),
+        CatalogVersion::from_bytes([1; 32]),
+    );
+    let source = |provider: Arc<Rotating>| {
+        ObjectStoreCredentialSource::Aws(catalog.clone(), super::super::ProviderInstance(provider))
+    };
+    let provider = Arc::new(Rotating(Default::default()));
+    let installed = source(provider.clone());
+    let before = installed.identity();
+    assert_ne!(
+        before,
+        source(Arc::new(Rotating(Default::default()))).identity()
+    );
+    assert_ne!(
+        before,
+        ObjectStoreCredentialSource::Anonymous(catalog.clone()).identity()
+    );
+    let capture = CapturedHttp::default();
+    let (operator, _) = sdk_operator(
+        &endpoint("one", "https://objects.example.test", false),
+        &installed,
+        capture.clone(),
+    );
+    operator.stat("first").await.unwrap();
+    capture
+        .replies
+        .lock()
+        .unwrap()
+        .push_back((StatusCode::FORBIDDEN, None));
+    let denied = operator.stat("second").await.unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+    assert_eq!(before, source(provider).identity());
+    let requests = capture.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (index, (uri, headers)) in requests.iter().enumerate() {
+        assert_eq!(uri.host(), Some("one.objects.example.test"));
+        assert_eq!(headers["x-amz-security-token"], format!("session-{index}"));
+        assert!(
+            headers[header::AUTHORIZATION]
+                .to_str()
+                .unwrap()
+                .contains(&format!("Credential=access-{index}/"))
+        );
+    }
+}
