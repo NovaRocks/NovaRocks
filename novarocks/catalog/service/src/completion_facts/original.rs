@@ -64,6 +64,26 @@ impl<V: CatalogViews> ReadCatalog for CompletionFactOwners<V> {
     }
 }
 
+impl<V: CatalogViews> CompletionFactOwners<V> {
+    /// Attach a read source to the statement that already admitted a write target.
+    pub fn open_for_write(
+        &self,
+        requests: novarocks_query::read_catalog::ReadRequests,
+        bindings: &novarocks_query::preparation::bindings::BindingScope<
+            crate::query_bindings::StatementCatalog,
+            (),
+        >,
+    ) -> Arc<dyn OriginalCatalog> {
+        Arc::new(BoundCatalog::<V> {
+            owners: Self {
+                catalog_requests: requests,
+                ..self.clone()
+            },
+            bindings: Arc::new(bindings.with_storage(Default::default())),
+        })
+    }
+}
+
 struct BoundCatalog<V: CatalogViews> {
     owners: CompletionFactOwners<V>,
     bindings: Arc<QueryTableBindingStore<V>>,

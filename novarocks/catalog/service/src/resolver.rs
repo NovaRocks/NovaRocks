@@ -170,6 +170,41 @@ pub fn resolve_existing_table_target(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<ResolvedTableTarget, TargetResolutionError> {
+    resolve_observed_table_target(admission, name, current_catalog, current_database)
+        .map(|(target, _)| target)
+}
+
+/// Remember the target before acquiring its planning pin, then verify that
+/// the same generation still owns the name. Source and policy lookups use
+/// the same statement tables, including when a storage observer is attached.
+pub fn bind_write_target<P>(
+    admission: &impl CatalogAdmission,
+    name: &ObjectName,
+    current_catalog: Option<&str>,
+    current_database: &str,
+    bindings: &novarocks_query::preparation::bindings::BindingScope<
+        crate::query_bindings::StatementCatalog,
+        (),
+    >,
+    acquire: impl FnOnce(&str) -> Result<P, String>,
+) -> Result<(ResolvedTableTarget, P), TargetResolutionError> {
+    let (target, observed) =
+        resolve_observed_table_target(admission, name, current_catalog, current_database)?;
+    bindings.bind_catalog(&observed).map_err(str::to_owned)?;
+    let pin = acquire(&target.catalog)?;
+    bindings
+        .bind_catalog(&require_catalog_observation(admission, &target.catalog)?)
+        .map_err(str::to_owned)?;
+    Ok((target, pin))
+}
+
+/// Keep the admission generation when the same statement also binds a source.
+fn resolve_observed_table_target(
+    admission: &impl CatalogAdmission,
+    name: &ObjectName,
+    current_catalog: Option<&str>,
+    current_database: &str,
+) -> Result<(ResolvedTableTarget, crate::CatalogRuntimeObservation), TargetResolutionError> {
     let resolved = resolve_catalog_table_name(
         name.parts.as_slice(),
         // The local session catalog is used only to identify virtual
@@ -184,13 +219,16 @@ pub fn resolve_existing_table_target(
         return Err(missing_current_catalog_error("Table operation").into());
     }
 
-    let connector_name = require_catalog_admission(admission, &resolved.catalog)?;
-    Ok(ResolvedTableTarget {
-        connector_name,
-        catalog: resolved.catalog,
-        namespace: resolved.namespace,
-        table: resolved.table,
-    })
+    let observed = require_catalog_observation(admission, &resolved.catalog)?;
+    Ok((
+        ResolvedTableTarget {
+            connector_name: observed.connector_name.clone(),
+            catalog: resolved.catalog,
+            namespace: resolved.namespace,
+            table: resolved.table,
+        },
+        observed,
+    ))
 }
 
 #[derive(Debug)]
@@ -227,6 +265,13 @@ fn require_catalog_admission(
     admission: &impl CatalogAdmission,
     catalog: &str,
 ) -> Result<ConnectorName, String> {
+    require_catalog_observation(admission, catalog).map(|observation| observation.connector_name)
+}
+
+fn require_catalog_observation(
+    admission: &impl CatalogAdmission,
+    catalog: &str,
+) -> Result<crate::CatalogRuntimeObservation, String> {
     let Some(application) = admission.catalog_application() else {
         return Err(format!(
             "catalog `{catalog}` cannot be resolved without the coordinator catalog application"
@@ -237,7 +282,6 @@ fn require_catalog_admission(
     application
         .admit_catalog(&catalog_name)
         .require_ready(&catalog_name)
-        .map(|observation| observation.connector_name)
         .map_err(|error| error.to_string())
 }
 
@@ -477,5 +521,47 @@ mod tests {
         assert_eq!(target.catalog, "warehouse");
         assert_eq!(target.namespace, "sales");
         assert_eq!(target.table, "orders");
+    }
+
+    #[test]
+    fn source_and_policy_keep_the_write_targets_generation_after_installation() {
+        use novarocks_query::preparation::bindings::BindingScope;
+        let admission = TestCatalogAdmission {
+            application: Arc::new(ReadyCatalogApplication {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+            }),
+        };
+        let bindings =
+            BindingScope::<crate::query_bindings::StatementCatalog, ()>::try_new().unwrap();
+        let name = ObjectName {
+            parts: vec!["dst".into(), "report".into()],
+        };
+        bind_write_target(
+            &admission,
+            &name,
+            Some("lake"),
+            "src",
+            &bindings,
+            |catalog| {
+                assert_eq!(catalog, "lake");
+                assert!(
+                    bindings
+                        .bound_catalog(&CatalogName::parse(catalog).unwrap())
+                        .is_some()
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+        let installed = bindings.with_storage(());
+        let mut original = require_catalog_observation(&admission, "lake").unwrap();
+        installed.bind_catalog(&original).unwrap();
+        original.generation += 1;
+        assert_eq!(
+            installed.bind_catalog(&original),
+            Err("catalog generation changed while acquiring its planning pin")
+        );
+        let other = require_catalog_observation(&admission, "other").unwrap();
+        installed.bind_catalog(&other).unwrap();
     }
 }

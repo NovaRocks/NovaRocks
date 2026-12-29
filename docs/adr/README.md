@@ -498,6 +498,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0441](ADR-0441-validate-statements-at-the-authorized-analysis-boundary.md) — 校验何时完成授权，怎样复用 INSERT 目标声明且不打开写会话（active）
 - [ADR-0440](ADR-0440-sample-data-splits-before-assignment.md) — TABLESAMPLE SYSTEM 的一段是什么，为何在分配 Split 之前取舍，哪些关系可以抽样（active）
 - [ADR-0439](ADR-0439-sample-rows-with-a-filter-at-the-relation.md) — TABLESAMPLE BERNOULLI 为何就是关系上的易变过滤，比例怎样求值，CTE 的样本由谁共享（active）
 - [ADR-0438](ADR-0438-keep-boundary-peers-by-rank-in-topn.md) — FETCH FIRST WITH TIES 为何按 rank 保留候选，哪些 TopN 优化可以沿用、哪些必须停用（active）

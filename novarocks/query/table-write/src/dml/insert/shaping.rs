@@ -24,6 +24,7 @@ use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault, SqlType, validat
 use novarocks_sql_parser::{Span, ast, build, printer};
 
 use super::command::{literal_query, plain_function};
+use crate::dml::error::DmlExecutionError;
 use novarocks_scalar_types::FunctionValueType;
 
 /// Type direct row sources before their VALUES/UNION common-type analysis.
@@ -36,6 +37,7 @@ pub fn shape_insert_source(
     write_columns: &[ColumnDef],
 ) -> Result<Option<ast::Query>, String> {
     shape_insert_source_in(source, insert_columns, source_columns, write_columns, false)
+        .map_err(|e| e.to_string())
 }
 
 fn shape_insert_source_in(
@@ -44,7 +46,7 @@ fn shape_insert_source_in(
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
     typed_write: bool,
-) -> Result<Option<ast::Query>, String> {
+) -> Result<Option<ast::Query>, DmlExecutionError> {
     let uncontrolled_values = matches!(source.body.as_ref(), ast::SetExpr::Values(_))
         && source.functions.is_empty()
         && source.with.is_none()
@@ -123,10 +125,10 @@ fn shape_body(
     width: usize,
     columns: &[ColumnDef],
     typed_write: bool,
-) -> Result<(), String> {
+) -> Result<(), DmlExecutionError> {
     match body {
         ast::SetExpr::Table(_) => {
-            return Err("INSERT literal source does not support TABLE query bodies".to_string());
+            return Err("INSERT literal source does not support TABLE query bodies".into());
         }
         ast::SetExpr::Values(values) => {
             for row in &mut values.rows {
@@ -138,6 +140,7 @@ fn shape_body(
                 }
                 let row_span = row.span();
                 let syntax = shape_row(
+                    row_span,
                     cells.len(),
                     |index| cells.get(index),
                     mapping,
@@ -154,9 +157,10 @@ fn shape_body(
                 .iter()
                 .all(|item| matches!(item, ast::SelectItem::SingleColumn(_)))
             {
-                return Err("INSERT literal SELECT source only supports expressions".to_string());
+                return Err("INSERT literal SELECT source only supports expressions".into());
             }
             let expressions = shape_row(
+                select.span,
                 select.projection.len(),
                 |index| match select.projection.get(index) {
                     Some(ast::SelectItem::SingleColumn(column)) => Some(&column.expression),
@@ -205,7 +209,7 @@ fn shape_body(
                 || operation.corresponding.is_some()
             {
                 return Err(
-                    "INSERT literal source requires UNION ALL without CORRESPONDING".to_string(),
+                    "INSERT literal source requires UNION ALL without CORRESPONDING".into(),
                 );
             }
             for input in &mut operation.inputs {
@@ -231,17 +235,22 @@ fn values_row(cells: Vec<ast::Expr>, span: Span) -> ast::Expr {
 }
 
 fn shape_row<'a>(
+    span: Span,
     row_len: usize,
     cell: impl Fn(usize) -> Option<&'a ast::Expr>,
     mapping: &[Option<usize>],
     width: usize,
     columns: &[ColumnDef],
     typed_write: bool,
-) -> Result<Vec<ast::Expr>, String> {
+) -> Result<Vec<ast::Expr>, DmlExecutionError> {
     if row_len != width {
-        return Err(format!(
-            "insert column count mismatch: expected {width} values for column list, got {}",
-            row_len
+        return Err(DmlExecutionError::Analyze(
+            novarocks_sql::analyze_error::AnalyzeError::type_mismatch(
+                format!(
+                    "insert column count mismatch: expected {width} values for column list, got {row_len}"
+                ),
+                span,
+            ),
         ));
     }
     mapping
@@ -260,7 +269,7 @@ fn shape_row<'a>(
             let target = column
                 .declared_value_type()
                 .map_err(|error| error.to_string())?;
-            constrain_literal(expr, &target)
+            Ok(constrain_literal(expr, &target)?)
         })
         .collect()
 }
@@ -694,7 +703,7 @@ pub fn shape_typed_write_source(
     insert_columns: &[String],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
-) -> Result<Option<ast::Query>, String> {
+) -> Result<Option<ast::Query>, DmlExecutionError> {
     shape_insert_source_in(source, insert_columns, source_columns, write_columns, true)
 }
 

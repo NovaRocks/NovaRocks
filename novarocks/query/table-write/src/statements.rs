@@ -141,6 +141,12 @@ impl WriteStatements for WriteEngines {
             }
         }
     }
+    fn validate_insert(
+        &self,
+        explain: novarocks_query::service::writes::ValidateInsertInput,
+    ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
+        crate::explain_insert::prepare(self.insert_engine.explain_kernel(), explain)
+    }
     fn explain_delete(
         &self,
         explain: ExplainDeleteInput,

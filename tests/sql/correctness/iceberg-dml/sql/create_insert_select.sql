@@ -19,16 +19,117 @@
 -- Test Objective:
 -- 1. Validate CREATE TABLE and multi-row INSERT for primitive + nullable values on Iceberg.
 -- 2. Validate deterministic read-back for inserted rows.
+-- query 1
 DROP TABLE IF EXISTS ${case_db}.t_basic;
+-- query 2
 CREATE TABLE ${case_db}.t_basic (
   id BIGINT,
   name VARCHAR,
   qty BIGINT
 );
+-- query 3
 INSERT INTO ${case_db}.t_basic VALUES
   ROW(1, 'apple', 10),
   ROW(2, 'banana', 20),
   ROW(3, 'banana', NULL);
+-- query 4
 SELECT id, name, qty
 FROM ${case_db}.t_basic
 ORDER BY id;
+
+-- query 5
+-- @skip_result_check=true
+CREATE SCHEMA ice_rest.dst_${uuid0};
+CREATE TABLE ice_rest.dst_${uuid0}.orders (id BIGINT);
+CREATE TABLE ice_rest.${case_db}.orders (id BIGINT);
+CREATE TABLE ice_rest.dst_${uuid0}.report (id BIGINT);
+INSERT INTO ice_rest.${case_db}.orders VALUES 101;
+INSERT INTO ice_rest.dst_${uuid0}.orders VALUES 202;
+
+-- query 6
+-- @skip_result_check=true
+-- @db=ice_rest.${case_db}
+INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM orders;
+
+-- query 7
+-- @skip_result_check=true
+INSERT INTO ice_rest.dst_${uuid0}.report SELECT id + 1000 FROM ice_rest.${case_db}.orders;
+
+-- query 8
+-- @skip_result_check=true
+INSERT INTO ice_rest.dst_${uuid0}.report SELECT id + 2000 FROM ice_rest.dst_${uuid0}.orders;
+
+-- query 9
+SELECT id FROM ice_rest.dst_${uuid0}.report ORDER BY id;
+
+-- query 10
+-- @skip_result_check=true
+-- @db=ice_rest.${case_db}
+EXECUTE IMMEDIATE 'INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM t_basic ORDER BY id LIMIT ?' USING 1 + 1;
+
+-- query 11
+SELECT count(*) AS n FROM ice_rest.dst_${uuid0}.report;
+
+-- query 12
+-- @skip_result_check=true
+-- @db=ice_rest.${case_db}
+PREPARE copy_orders FROM INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM t_basic ORDER BY id LIMIT ?;
+
+-- query 13
+-- @db=ice_rest.${case_db}
+EXPLAIN (TYPE VALIDATE) EXECUTE copy_orders USING 1 + 1;
+
+-- query 14
+-- @db=ice_rest.${case_db}
+EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM t_basic ORDER BY id LIMIT ?' USING 1 + 1;
+
+-- query 15
+-- @skip_result_check=true
+DEALLOCATE PREPARE copy_orders;
+
+-- query 16
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report VALUES 1000;
+
+-- query 17
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (missing) VALUES 1;
+
+-- query 18
+-- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (id, id) VALUES (1,2);
+
+-- query 19
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (id) VALUES (1,2);
+
+-- query 20
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (id) SELECT * FROM ice_rest.${case_db}.t_basic;
+
+-- query 21
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report SELECT * FROM ice_rest.${case_db}.t_basic;
+
+-- query 22
+-- @skip_result_check=true
+DROP TABLE ice_rest.dst_${uuid0}.orders;
+CREATE TABLE ice_rest.dst_${uuid0}.orders (id VARCHAR);
+INSERT INTO ice_rest.dst_${uuid0}.orders VALUES 'not a number';
+
+-- query 23
+-- @db=ice_rest.${case_db}
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM orders;
+
+-- query 24
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM ice_rest.dst_${uuid0}.orders;
+
+-- query 25
+SELECT id FROM ice_rest.dst_${uuid0}.report ORDER BY id;
+
+-- query 26
+-- @skip_result_check=true
+DROP TABLE ice_rest.dst_${uuid0}.report;
+DROP TABLE ice_rest.dst_${uuid0}.orders;
+DROP TABLE ice_rest.${case_db}.orders;
+DROP SCHEMA ice_rest.dst_${uuid0};

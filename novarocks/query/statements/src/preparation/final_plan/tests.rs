@@ -401,6 +401,157 @@ async fn program_publication_rechecks_selected_sources_under_every_original_refu
     }
 }
 
+#[derive(Default)]
+struct AnalysisFacts {
+    checks: std::sync::Mutex<Vec<Vec<novarocks_sql::compiler::AccessRecord>>>,
+}
+
+#[async_trait]
+impl SqlCompletionFactSource for AnalysisFacts {
+    type Access = ();
+
+    async fn resolve(
+        &self,
+        needs: &SqlNeedBatch,
+        taken: &ReadAccessSink<()>,
+    ) -> Result<SqlFactBatch, novarocks_sql::compiler::SqlCompileError> {
+        use crate::system_tables::{SystemTableLookup, SystemTableRegistry};
+        use novarocks_sql::compiler::CatalogRelationFact;
+        use novarocks_sql::planning::catalog::{
+            SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
+        };
+        use novarocks_sql::system_table::SystemTableBinding;
+        match needs {
+            SqlNeedBatch::RelationAccess { id, relations } => {
+                self.checks.lock().unwrap().push(relations.to_vec());
+                Ok(SqlFactBatch::RelationAccess(*id))
+            }
+            SqlNeedBatch::CatalogRelations(batch) => {
+                let [need] = batch.as_ref() else {
+                    panic!("expected one catalog request per analysis round");
+                };
+                let fact = match need.relation().table.as_str() {
+                    "schemata" => {
+                        let registry = SystemTableRegistry::try_new([]).unwrap();
+                        let SystemTableLookup::Declared(table) = registry.declare(
+                            &SystemTableBinding::Catalog("iceberg".into()),
+                            "information_schema",
+                            "schemata",
+                        ) else {
+                            panic!("expected an information schema declaration");
+                        };
+                        CatalogRelationFact::system_table(need, Ok(table)).unwrap()
+                    }
+                    "owned_view" => {
+                        let view = SqlViewDefinition {
+                            execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
+                                owner: "alice".into(),
+                            },
+                            identity: need.relation().clone(),
+                            origin: SqlViewOrigin::Session,
+                            dialect: SqlViewDialect::Trino,
+                            version: "1".into(),
+                            raw_sql: "SELECT k FROM iceberg.db.orders".into(),
+                            default_catalog: "iceberg".into(),
+                            default_database: "db".into(),
+                            columns: vec![SqlViewColumn {
+                                name: "k".into(),
+                                value_type: novarocks_scalar_types::FunctionValueType::new(
+                                    arrow::datatypes::DataType::Int32,
+                                    true,
+                                ),
+                            }]
+                            .into(),
+                        };
+                        let mut fact = CatalogRelationFact::view(need, Arc::new(view)).unwrap();
+                        fact.set_view_owner(
+                            novarocks_access_control::AccessSubject::new("alice", vec![]).unwrap(),
+                        );
+                        fact
+                    }
+                    "orders" => return ScanFacts.resolve(needs, taken).await,
+                    name => panic!("unexpected catalog request for {name}"),
+                };
+                Ok(SqlFactBatch::CatalogRelations(
+                    vec![fact].into_boxed_slice(),
+                ))
+            }
+            _ => panic!("validation cannot request optimizer facts, reads or snapshots"),
+        }
+    }
+}
+
+async fn analyze(sql: &str) -> Vec<novarocks_sql::compiler::AccessRecord> {
+    use novarocks_sql::compiler::SqlFinalPlanEvent;
+    let (_root, scope) = scope();
+    let source = Arc::new(AnalysisFacts::default());
+    let driver = FinalPlanCompletionDriver::new(source.clone());
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = events.clone();
+    let control = SqlCompileControl::unbounded().with_final_plan_observer(Arc::new(move |event| {
+        observed.lock().unwrap().push(event);
+    }));
+    let request = request(
+        crate::completed_plan_fixture::identity_only(),
+        sql,
+        control,
+        SqlCompileIntent::Query,
+    )
+    .require_relation_access();
+    let taken = ReadAccessSink::new();
+    let authorized = driver
+        .bind(request, &scope, &taken, &PureSqlCompletionCpuFixture)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(authorized);
+    assert!(taken.into_taken().is_empty());
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            SqlFinalPlanEvent::AnalysisStarted,
+            SqlFinalPlanEvent::AnalysisFinished
+        ],
+        "{sql}"
+    );
+    let mut checks = source.checks.lock().unwrap();
+    assert_eq!(checks.len(), 1, "{sql}");
+    checks.pop().unwrap()
+}
+
+#[tokio::test]
+async fn binding_requires_one_access_check_even_without_table_reads() {
+    assert!(analyze("SELECT 1").await.is_empty());
+    assert!(
+        analyze("SELECT test_text_identity('text')")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn binding_system_tables_stops_after_declaration_and_access() {
+    analyze("SELECT schema_name FROM iceberg.information_schema.schemata").await;
+}
+
+#[tokio::test]
+async fn binding_definer_views_preserves_first_the_caller_then_the_delegated_owner() {
+    use novarocks_sql::compiler::{AccessTarget, CheckSubject};
+    let records = analyze("SELECT k FROM iceberg.db.owned_view").await;
+    let [view, base] = records.as_slice() else {
+        panic!("expected the view and its underlying relation");
+    };
+    assert_eq!(view.context.subject, CheckSubject::Statement);
+    assert!(!view.context.delegated);
+    assert!(base.context.delegated);
+    assert!(
+        matches!(&base.context.subject, CheckSubject::Explicit(owner) if owner.user() == "alice")
+    );
+    assert!(
+        matches!(&base.target, AccessTarget::Relation(read) if read.relation.table == "orders")
+    );
+}
+
 /// Drive the private completion loop and retain the original access on both
 /// kinds of root freeze. The scan also makes the display retention observable.
 struct ScanFacts;

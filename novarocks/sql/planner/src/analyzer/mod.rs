@@ -716,11 +716,25 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         collected_subqueries: std::cell::RefCell::new(Vec::new()),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
     };
-    let resolved = ctx.analyze_query(&query)?;
+    let resolved = ctx.analyze_query(&query).map_err(|error| {
+        // A generated column list on the INSERT projection names the source
+        // by position. Keep a user's own relation aliases and their locations.
+        if assignments.is_some_and(|sites| sites.insert_source)
+            && error.kind() == crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases
+            && error.span() == Some(query.span)
+        {
+            return crate::analyze_error::AnalyzeError::type_mismatch(
+                "INSERT source width does not match the target column list",
+                query.span,
+            );
+        }
+        error
+    })?;
     let resolved = match assignments {
         Some(assignments) => {
-            if prepared_parameters
-                .is_some_and(crate::compiler::SqlPreparedParameters::is_description)
+            if assignments.insert_source
+                || prepared_parameters
+                    .is_some_and(crate::compiler::SqlPreparedParameters::is_description)
             {
                 ctx.check_described_write_width(&resolved, assignments, query.span)?;
             }

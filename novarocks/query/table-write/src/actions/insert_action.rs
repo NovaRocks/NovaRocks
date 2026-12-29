@@ -82,6 +82,7 @@ impl WriteStatementFamily for InsertFamily {
         let resolved = crate::backend::ResolvedTable {
             columns: crate::execution::insert::insert_columns_from_connector_metadata(&table)?,
         };
+        check_columns(&input.command, &resolved)?;
         iceberg_writer::prepare_iceberg_write_async(
             &input.kernel,
             &input.target,
@@ -90,7 +91,11 @@ impl WriteStatementFamily for InsertFamily {
             &input.reference,
             input.execution.clone(),
             &context,
-            input.planning_pin.clone(),
+            crate::write_target::ConnectorWriteTargetBinding::new(
+                table,
+                input.planning_pin.clone(),
+            ),
+            Arc::clone(&input.bindings),
             Arc::clone(&input.begin_receiving),
         )
         .await
@@ -126,21 +131,18 @@ pub async fn describe(
     use novarocks_sql::compiler::{SqlWriteAssignmentSite, SqlWriteAssignments};
 
     let session = input.request.session();
-    let target = novarocks_catalog::resolver::resolve_existing_table_target(
+    let InsertTarget {
+        target,
+        pin,
+        bindings,
+    } = resolve_insert_target(
         kernel,
-        &novarocks_sql::semantic::ObjectName {
-            parts: input.command.target.parts,
-        },
+        input.command.target.parts.clone(),
         session.current_catalog(),
         session.current_database(),
     )
     .map_err(novarocks_catalog::resolver::TargetResolutionError::into_service)?;
     let internal = |message| QueryServiceError::new(QueryServiceErrorKind::Internal, message);
-    let pin = novarocks_catalog::connector::acquire_metadata_planning_pin(
-        kernel.connector_control().as_ref(),
-        &target.catalog,
-    )
-    .map_err(|cause| internal(cause.to_string()))?;
     let context =
         novarocks_query::preparation::request::context_for_planning_pin(&pin, input.connector)
             .map_err(internal)?;
@@ -190,20 +192,6 @@ pub async fn describe(
         columns: crate::execution::insert::insert_columns_from_connector_metadata(&table)
             .map_err(internal)?,
     };
-    if let Some(name) = input.command.columns.iter().find(|name| {
-        !resolved
-            .columns
-            .iter()
-            .any(|column| column.name.eq_ignore_ascii_case(name))
-    }) {
-        return Err(QueryServiceError::from_user_error(
-            AnalyzeError::unknown_column(
-                format!("INSERT target has no column '{name}'"),
-                input.command.source.span,
-            )
-            .to_user_error(Some(&input.source)),
-        ));
-    }
     let write_target = crate::write_target::ConnectorWriteTargetBinding::new(table, pin);
     use crate::execution::target_policy::{self, Operation};
     let project = |error: crate::dml::error::DmlExecutionError| {
@@ -211,6 +199,7 @@ pub async fn describe(
             dml_result::<()>(Err(error.into_dml_error(Some(&input.source)))).unwrap_err(),
         )
     };
+    check_columns(&input.command, &resolved).map_err(project)?;
     let policies = target_policy::select(
         kernel,
         &target,
@@ -235,8 +224,9 @@ pub async fn describe(
         &input.command.columns,
         &input.command.source,
         write_target.metadata(),
+        input.target_span,
     )
-    .map_err(internal)?;
+    .map_err(project)?;
     let ConnectorWriteInputRequest::Data { fields } = fields else {
         return Err(internal(
             "INSERT description expected its ordinary data field declaration".to_owned(),
@@ -260,8 +250,8 @@ pub async fn describe(
         .collect::<Result<Vec<_>, _>>()?;
     let mut assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), &input.control)
         .map_err(|cause| internal(cause.to_string()))?;
+    assignments.mark_insert_source();
     if !policies.filters.is_empty() {
-        let bindings = crate::planning::WriteBindings::try_new().map_err(internal)?;
         if let Some(policy) = iceberg_writer::insert_policy(
             kernel,
             &target,
@@ -278,10 +268,80 @@ pub async fn describe(
             assignments.set_insert_policy(policy);
         }
     }
-    Ok(PreparedInsertDescription { query, assignments })
+    Ok(PreparedInsertDescription {
+        query,
+        assignments,
+        bindings,
+    })
+}
+
+fn check_columns(
+    command: &crate::dml::insert::command::InsertCommand,
+    table: &crate::backend::ResolvedTable,
+) -> Result<(), crate::dml::error::DmlExecutionError> {
+    use crate::dml::error::DmlExecutionError;
+    use novarocks_sql::analyze_error::AnalyzeError;
+    let mut seen = std::collections::HashSet::new();
+    for (name, &span) in command.columns.iter().zip(&command.column_spans) {
+        if !table
+            .columns
+            .iter()
+            .any(|column| column.name.eq_ignore_ascii_case(name))
+        {
+            return Err(DmlExecutionError::Analyze(AnalyzeError::unknown_column(
+                format!("INSERT target has no column '{name}'"),
+                span,
+            )));
+        }
+        if !seen.insert(novarocks_catalog_types::naming::normalize_identifier(name)?) {
+            return Err(DmlExecutionError::Analyze(
+                AnalyzeError::duplicate_column_name(
+                    format!("Duplicate INSERT column '{name}'"),
+                    span,
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct InsertTarget {
+    target: novarocks_catalog::resolver::ResolvedTableTarget,
+    pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    bindings: Arc<crate::planning::WriteBindings>,
+}
+
+// As for reads, a pin retains the actual runtime. The name binding also
+// prevents a policy or a later source lookup from switching generations.
+fn resolve_insert_target(
+    kernel: &crate::kernel::DmlExecutionKernel,
+    parts: Vec<String>,
+    catalog: Option<&str>,
+    database: &str,
+) -> Result<InsertTarget, novarocks_catalog::resolver::TargetResolutionError> {
+    let bindings = Arc::new(crate::planning::WriteBindings::try_new()?);
+    let (target, pin) = novarocks_catalog::resolver::bind_write_target(
+        kernel,
+        &novarocks_sql::semantic::ObjectName { parts },
+        catalog,
+        database,
+        &bindings,
+        |name| {
+            novarocks_catalog::connector::acquire_metadata_planning_pin(
+                kernel.connector_control().as_ref(),
+                name,
+            )
+        },
+    )?;
+    Ok(InsertTarget {
+        target,
+        pin,
+        bindings,
+    })
 }
 
 struct PreparationInput {
+    bindings: Arc<crate::planning::WriteBindings>,
     kernel: crate::kernel::DmlExecutionKernel,
     command: Arc<crate::dml::insert::command::InsertCommand>,
     target: novarocks_catalog::resolver::ResolvedTableTarget,
@@ -307,15 +367,15 @@ pub fn prepare(
         crate::dml::insert::InsertTargetRef::Main => "main".to_owned(),
         crate::dml::insert::InsertTargetRef::Branch(name) => name,
     };
-    let target = novarocks_catalog::resolver::resolve_existing_table_target(
+    let InsertTarget {
+        target,
+        pin: planning_pin,
+        bindings,
+    } = resolve_insert_target(
         &kernel,
-        &novarocks_sql::semantic::ObjectName { parts: name.parts },
+        name.parts,
         input.context.session().current_catalog(),
         input.context.session().current_database(),
-    )?;
-    let planning_pin = novarocks_catalog::connector::acquire_metadata_planning_pin(
-        kernel.connector_control().as_ref(),
-        &target.catalog,
     )?;
     let stack = kernel
         .connector_control_host()
@@ -383,6 +443,7 @@ pub fn prepare(
         context: context.clone(),
         execution: input.context.execution().clone(),
         planning_pin,
+        bindings,
         begin_receiving: Arc::clone(&begin_receiving),
     });
     Ok(write_action::prepare::<InsertFamily>(WriteStatementStart {

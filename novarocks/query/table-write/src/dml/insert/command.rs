@@ -21,6 +21,8 @@ use novarocks_sql_parser::{ast, printer};
 /// Coordinator command retaining the parser's complete source and numeric text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InsertCommand {
+    pub target_span: novarocks_sql_parser::Span,
+    pub column_spans: Vec<novarocks_sql_parser::Span>,
     pub target: InsertTargetName,
     pub columns: Vec<String>,
     pub source: Box<ast::Query>,

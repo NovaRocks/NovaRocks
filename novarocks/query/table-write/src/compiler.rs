@@ -34,6 +34,7 @@ pub async fn prepare_query_as_iceberg_write_with_write_session_async(
     current_database: &str,
     query: Arc<Query>,
     sink: novarocks_sql::planning::dml::DmlWritePlanInput,
+    insert_source: bool,
     insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     table_bindings: Arc<WriteBindings>,
     query_opts: Option<QueryOptions>,
@@ -97,6 +98,9 @@ pub async fn prepare_query_as_iceberg_write_with_write_session_async(
             },
             move |sink, control| {
                 let mut assignments = sink.root_write_assignments(control)?;
+                if insert_source && let Some(sites) = assignments.as_mut() {
+                    Arc::make_mut(sites).mark_insert_source();
+                }
                 if let Some(policy) = insert_policy {
                     let sites = assignments.as_mut().ok_or_else(|| {
                         novarocks_sql::compiler::SqlCompileError::InvalidRequest(

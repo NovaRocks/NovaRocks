@@ -60,6 +60,13 @@ pub fn prepare_trino_insert_shape(
         });
     Ok((
         command::InsertCommand {
+            target_span: statement.table.span,
+            column_spans: statement
+                .columns
+                .iter()
+                .flatten()
+                .map(|column| column.span)
+                .collect(),
             target: InsertTargetName { parts },
             columns: statement
                 .columns
