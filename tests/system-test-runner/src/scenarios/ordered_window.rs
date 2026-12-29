@@ -485,6 +485,30 @@ fn queries() -> Vec<Case> {
             },
         });
     }
+    // Equal pairs come from different files. On row four the duplicate
+    // becomes the representative after the first occurrence leaves.
+    cases.push(Case {
+        sort: "Full",
+        sql: format!(
+            "SELECT id, var_pop(DISTINCT y) OVER w, covar_samp(DISTINCT y,x) OVER w,
+                    round(covar_pop(DISTINCT y,x) OVER w, 6),
+                    covar_samp(DISTINCT CAST(y AS REAL),CAST(x AS REAL)) OVER w
+             FROM (SELECT id, tenant, IF(v=8,3e0,1e0) AS y,
+                          CASE v WHEN 2 THEN 3e0 WHEN 8 THEN 4e0 ELSE 2e0 END AS x
+                   FROM {LEDGER}) t
+             WINDOW w AS (PARTITION BY tenant ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+             ORDER BY id"
+        ),
+        expected: (0..4 * TENANTS)
+            .map(|id| match id % 4 {
+                0 => json!([id, 0.0, null, 0.0, null]),
+                1 | 2 => json!([id, 0.0, 0.0, 0.0, 0.0]),
+                _ => json!([id, 1.0, 1.0, 0.666667, 1.0]),
+            })
+            .collect(),
+        exchanges: 1,
+        distribution: Distribution::DistributedHash,
+    });
     // Final TopN establishes a single, ordered producer without an H.
     cases.push(Case {
         sort:"Full",

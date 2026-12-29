@@ -1520,3 +1520,30 @@ fn row_unnest_in_a_saved_view_can_change_the_operand_without_changing_the_header
     };
     assert_eq!(unnest.output_columns[0].value_type.data_type(), &D::Int32);
 }
+
+#[test]
+fn saved_covariance_view_checks_the_declared_type_after_real_selection() {
+    let outer = novarocks_sql_parser::parser::parse_query("SELECT c FROM v").unwrap();
+    let rebind = |declared| {
+        let source = catalog(declaration(
+            "SELECT covar_samp(y,x) OVER () AS c FROM (VALUES (16777216,0),(16777217,0)) t(y,x)",
+            "c",
+            FunctionValueType::new(declared, true),
+        ));
+        crate::analyzer::analyze(
+            sql_catalog![Aggregate, Value, Conversion],
+            &outer,
+            &source,
+            "db",
+        )
+        .map(|(query, _, _)| query)
+    };
+    for expected in [D::Float32, D::Float64] {
+        let query = rebind(expected.clone()).unwrap();
+        assert_eq!(query.output_columns[0].value_type.data_type(), &expected);
+    }
+    assert_eq!(
+        rebind(D::Boolean).unwrap_err().kind(),
+        AnalyzeErrorKind::ViewIsStale
+    );
+}

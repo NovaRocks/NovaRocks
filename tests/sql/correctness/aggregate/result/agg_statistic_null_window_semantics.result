@@ -24,7 +24,7 @@ var_samp_is_null	variance_samp_is_null	stddev_samp_is_null
 true	true	true
 
 -- query 6
--- types	integer	decimal(10, 2)	double	double
+-- types	integer	decimal(10, 2)	real	double
 no	k	covar_samp_window	var_samp_window
 1	10.00	NULL	NULL
 2	10.00	NULL	NULL
@@ -56,3 +56,30 @@ true	0.0
 -- types	bigint	boolean	boolean
 n	mean_nan	skew_nan
 21	true	true
+
+-- query 12
+-- types	double	double
+exact_keys	rounded_keys
+0.0	NULL
+0.0	NULL
+
+-- query 13
+-- types	real	double	real	varchar
+implicit_pair	wide_pair	ordinary_pair	pair_type
+NULL	0.0	0.0	real
+NULL	0.0	0.0	real
+
+-- query 14
+-- types	double	double	double
+signed_zero	pairs	constant_y
+NULL	0.0	NULL
+NULL	0.0	NULL
+NULL	0.0	NULL
+
+-- query 15
+-- types	double	double
+sample_v	sample_d
+1.0	1.0
+1.0	1.0
+1.0	1.0
+1.0	1.0

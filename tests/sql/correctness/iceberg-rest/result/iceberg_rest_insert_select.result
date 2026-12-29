@@ -14,3 +14,9 @@ id	region	amount
 -- types	bigint
 n
 5
+
+-- query 10
+-- types	real	double
+narrow_pair	wide_pair
+NULL	0.0
+NULL	0.0

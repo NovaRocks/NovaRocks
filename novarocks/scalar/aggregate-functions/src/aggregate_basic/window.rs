@@ -20,6 +20,7 @@ use super::*;
 use crate::aggregate_window_adapter::tracked::{FrameFold, WindowChannel};
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 
+// Design: ADR-0449 (docs/adr/ADR-0449-bind-statistical-arguments-before-window-deduplication.md)
 impl FrameFold for BasicKernel {
     fn window_add(
         &self,

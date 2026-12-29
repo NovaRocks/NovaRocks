@@ -3,3 +3,9 @@
 id	uname
 1	ALICE
 2	BOB
+
+-- query 7
+-- types	real	double
+narrow_pair	wide_pair
+NULL	0.0
+NULL	0.0

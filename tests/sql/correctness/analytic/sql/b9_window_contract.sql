@@ -669,6 +669,40 @@ FROM (
 ) ranked GROUP BY a ORDER BY a;
 
 -- query 105
+WITH samples(i,y,x) AS (
+  VALUES (1,1e0,2e0),(2,1e0,3e0),(3,1e0,2e0),(4,3e0,4e0),
+         (5,NULL,4e0),(6,3e0,NULL),(7,NULL,NULL))
+SELECT i, var_pop(DISTINCT y) OVER w AS vy,
+       round(covar_pop(DISTINCT y,x) OVER w,6) AS cp,
+       covar_samp(DISTINCT y,x) OVER w AS cs,
+       round(corr(DISTINCT y,x) OVER w,6) AS r
+FROM samples WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+
+-- query 106
+SELECT i, round(corr(DISTINCT y,x) OVER w,6) AS r,
+       is_nan(covar_pop(DISTINCT y,x) OVER w) AS cp_nan,
+       is_nan(var_samp(DISTINCT y) OVER w) AS vs_nan
+FROM (VALUES (1,DOUBLE 'NaN',1e0),(2,DOUBLE 'NaN',1e0),
+             (3,DOUBLE 'Infinity',2e0),(4,2e0,3e0),(5,4e0,5e0)) t(i,y,x)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+
+-- query 107
+SELECT i, variance(DISTINCT v) OVER w AS s,
+       stddev_samp(DISTINCT v) OVER w AS d,
+       stddev_pop(DISTINCT v) OVER w AS p,
+       stddev(DISTINCT v) OVER w AS alias_d
+FROM (VALUES (1,10),(2,10),(3,12)) t(i,v)
+WINDOW w AS (ORDER BY v GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP)
+ORDER BY i;
+
+-- query 108
+SELECT i, var_samp(DISTINCT x ORDER BY i) OVER () AS sample_v,
+       var_pop(DISTINCT x) OVER (ORDER BY i) AS population_v
+FROM (VALUES (1,7),(2,7)) t(i,x) ORDER BY i;
+
+-- query 109
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;
