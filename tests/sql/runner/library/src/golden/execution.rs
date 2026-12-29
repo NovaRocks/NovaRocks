@@ -36,15 +36,26 @@ pub(crate) fn render_row(columns: &[Column], row: &[TrinoValue]) -> Result<Vec<S
         .collect()
 }
 
-pub(crate) fn check_columns(columns: &[Column]) -> Result<()> {
-    for column in columns {
+pub(crate) fn checked_columns(columns: &[Column]) -> Result<Vec<Column>> {
+    let mut columns = columns.to_vec();
+    for column in &mut columns {
+        let parsed = parse_type(&column.type_name)?;
+        // Trino 484 ProtocolUtil sends NUMBER as a bare varchar signature
+        // for clients without NUMBER. Use the same unbounded type as goldens.
+        if column.type_name == "varchar"
+            && column.type_signature.raw_type == "varchar"
+            && column.type_signature.arguments.is_empty()
+        {
+            column.type_signature = parsed;
+            continue;
+        }
         ensure!(
-            parse_type(&column.type_name)? == column.type_signature,
+            parsed == column.type_signature,
             "Trino column type text differs from its signature: {}",
             column.type_name
         );
     }
-    Ok(())
+    Ok(columns)
 }
 
 pub fn blocks_from_results(results: &[StatementResult]) -> Result<Vec<Block>> {
@@ -52,11 +63,11 @@ pub fn blocks_from_results(results: &[StatementResult]) -> Result<Vec<Block>> {
         .iter()
         .filter(|result| result.is_result_set())
         .map(|result| {
-            check_columns(&result.columns)?;
+            let columns = checked_columns(&result.columns)?;
             let rows = result
                 .rows
                 .iter()
-                .map(|row| render_row(&result.columns, row))
+                .map(|row| render_row(&columns, row))
                 .collect::<Result<Vec<_>>>()?;
             Ok(Block::Typed {
                 types: result
@@ -323,6 +334,22 @@ mod tests {
             update_type: None,
             update_count: None,
         }
+    }
+
+    #[test]
+    fn bare_varchar_signature_matches_only_unbounded_varchar() {
+        let mut wire = result("varchar", vec![vec![V::Text("12.01".into())]]);
+        wire.columns[0].type_signature.arguments.clear();
+        let blocks = blocks_from_results(std::slice::from_ref(&wire)).unwrap();
+        assert_eq!(
+            Relation::from_result(&wire).unwrap(),
+            Relation::from_block(&blocks[0]).unwrap()
+        );
+        wire.columns[0].type_name = "varchar(5)".into();
+        assert!(Relation::from_result(&wire).is_err());
+        wire.columns[0].type_name = "varchar".into();
+        wire.columns[0].type_signature = parse_type("varchar(5)").unwrap();
+        assert!(Relation::from_result(&wire).is_err());
     }
 
     #[test]

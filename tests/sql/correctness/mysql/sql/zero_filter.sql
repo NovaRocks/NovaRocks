@@ -37,7 +37,6 @@ SELECT id, dt FROM mysql_zero.${mysql_db}.dates ORDER BY id;
 
 -- query 5
 -- @only_trino=true
--- @skip_result_check=true
 SELECT id FROM mysql_zero.${mysql_db}.dates WHERE dt IS NULL ORDER BY id;
 
 -- query 6
@@ -60,7 +59,6 @@ SELECT id FROM mysql_zero.${mysql_db}.dates WHERE dt IS NULL ORDER BY id;
 
 -- query 9
 -- @only_trino=true
--- @skip_result_check=true
 SELECT count(dt) AS present_count FROM mysql_zero.${mysql_db}.dates;
 
 -- query 10

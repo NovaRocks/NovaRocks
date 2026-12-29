@@ -43,7 +43,6 @@ FROM mysql.${mysql_db}.amounts ORDER BY customer_code;
 
 -- query 7
 -- @only_trino=true
--- @skip_result_check=true
 SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY customer_code;
 
 -- query 8

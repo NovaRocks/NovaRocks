@@ -31,7 +31,7 @@ use novarocks_test_trino_client::{
 };
 use serde::Serialize;
 
-use super::execution::check_columns;
+use super::execution::checked_columns;
 use super::{Block, parse_cell, parse_type, render_cell};
 
 /// Largest number of columns, cells or rows printed for one difference.
@@ -87,7 +87,7 @@ impl Relation {
             "statement {} returned no relation",
             result.query_id
         );
-        check_columns(&result.columns)?;
+        let columns = checked_columns(&result.columns)?;
         ensure!(
             result
                 .rows
@@ -96,7 +96,7 @@ impl Relation {
             "Trino result width differs from its columns"
         );
         Ok(Self {
-            columns: result.columns.clone(),
+            columns,
             rows: result.rows.clone(),
         })
     }
