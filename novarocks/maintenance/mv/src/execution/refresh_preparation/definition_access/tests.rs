@@ -34,7 +34,7 @@ use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuEx
 use novarocks_query_admission::*;
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 
-use crate::actions::mv_read_action::tests::source_projection_tests::SourceFixture;
+use crate::actions::mv_read_action::tests::source_projection::SourceFixture;
 use crate::domain::application::{
     MvApplicationError, MvCreateStatement, MvCreateStorage, MvRefreshRequest, MvRefreshRequestMode,
 };
