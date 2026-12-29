@@ -437,7 +437,11 @@ fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
     build_split_at(name, options, None)
 }
 
-fn build_split_at(name: &str, options: SplitOptions, added_snapshot_id: Option<i64>) -> IcebergSplit {
+fn build_split_at(
+    name: &str,
+    options: SplitOptions,
+    added_snapshot_id: Option<i64>,
+) -> IcebergSplit {
     IcebergSplit::try_new(IcebergSplitParams {
         path: name.to_owned(),
         start: options.start,

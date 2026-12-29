@@ -279,7 +279,9 @@ fn staged_parquet_file(
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while prepared.advance_stages(file_size) != ConnectorPreparationProgress::Ready {
-        if promote_after_io && let FuturePreparationPhase::Tail { candidate, .. } = &mut prepared.phase {
+        if promote_after_io
+            && let FuturePreparationPhase::Tail { candidate, .. } = &mut prepared.phase
+        {
             while candidate.advance(file_size).unwrap() != ConnectorPreparationProgress::Ready {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();

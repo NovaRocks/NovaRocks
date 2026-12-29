@@ -185,7 +185,11 @@ impl IcebergPreparedPageSource {
             columns: &self.columns,
             delete_mode: &super::delete_manager::DeleteEvaluationMode::ExcludeDeleted,
             footer,
-            file: self.bound_file.as_ref().expect("verified file binding").clone(),
+            file: self
+                .bound_file
+                .as_ref()
+                .expect("verified file binding")
+                .clone(),
             context: self.context.clone(),
             budget: self.sizing,
             reader_options: self.options.reader_options,
@@ -496,8 +500,14 @@ impl IcebergPreparedPageSource {
         // range and has not been consumed by the reader.
         let phase = std::mem::replace(&mut self.phase, FuturePreparationPhase::Ready);
         match phase {
-            FuturePreparationPhase::Tail { file, mut candidate }
-            | FuturePreparationPhase::Footer { file, mut candidate } => {
+            FuturePreparationPhase::Tail {
+                file,
+                mut candidate,
+            }
+            | FuturePreparationPhase::Footer {
+                file,
+                mut candidate,
+            } => {
                 if let Some(input) = candidate.take_ready()? {
                     let required = parquet_footer_range(&file, &input).map_err(map_file_error)?;
                     if let FileReadRange::Bounded { offset, .. } = required

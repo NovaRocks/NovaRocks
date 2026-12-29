@@ -1309,7 +1309,9 @@ impl SplitInputPlanner {
     ) -> Result<Option<PlannedInput>, ConnectorError> {
         // A small file is retained whole when its footer is read. A second
         // speculative range would duplicate that work.
-        if row_groups.is_empty() || read.file.identity().file_size() <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES {
+        if row_groups.is_empty()
+            || read.file.identity().file_size() <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES
+        {
             return Ok(None);
         }
         let file = read.file.clone();

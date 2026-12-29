@@ -188,13 +188,15 @@ impl Days {
 
     fn bound(&self, split: &IcebergSplit, relation: &IcebergReadRelation) -> BoundFile {
         let h = &self.harness;
-        h._runtime.block_on(h.footers.bind_data(
-            &h.binding,
-            &h.context,
-            &h.file_name,
-            h.file_size,
-            relation.live_file(split),
-        )).unwrap()
+        h._runtime
+            .block_on(h.footers.bind_data(
+                &h.binding,
+                &h.context,
+                &h.file_name,
+                h.file_size,
+                relation.live_file(split),
+            ))
+            .unwrap()
     }
 
     fn footer(&self) -> ParquetMetadataInspection {
@@ -278,7 +280,13 @@ impl Days {
             .expect("verified keys");
         let file = self.bound(split, &relation);
         let h = &self.harness;
-        let footer = h._runtime.block_on(h.footers.bound_footer(file.clone(), &h.context, SCAN_POLICY)).unwrap();
+        let footer = h
+            ._runtime
+            .block_on(
+                h.footers
+                    .bound_footer(file.clone(), &h.context, SCAN_POLICY),
+            )
+            .unwrap();
         let planned = plan_iceberg_prepared_input(PreparedInputRequest {
             verified: &verified,
             relation: &relation,
@@ -569,11 +577,17 @@ fn hot_large_file_preparation_reuses_authorized_pages_for_both_row_groups() {
     let h = &mut days.harness;
     assert!(h.file_size > novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES);
     h.binding = h.binding.clone().for_disk_test(&h._directory);
-    let split = build_split_at(&h.file_name, SplitOptions::whole_file(h.file_size, 12), Some(9));
+    let split = build_split_at(
+        &h.file_name,
+        SplitOptions::whole_file(h.file_size, 12),
+        Some(9),
+    );
     let handle = days.handle();
     for cold in [true, false] {
         let before = days.accepted.snapshot().unwrap();
-        let input = days.first_input(&split, &handle).expect("prepared first group");
+        let input = days
+            .first_input(&split, &handle)
+            .expect("prepared first group");
         let mut source = days.open(&split, &handle, opening(&days.filter(), Some(input)));
         assert_eq!(next_ids(&mut source), [3, 4]);
         wait_until_ready(|| source.advance_successor_preparation(PREPARATION_CAPACITY, 1));
@@ -802,7 +816,9 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
     let filter = days.filter();
     let mut source = days.reader(&split, &days.handle(), opening(&filter, Some(input)));
     let relation = IcebergReadRelation::of_table(&days.handle(), 0).unwrap();
-    source.open_with_footer(days.bound(&split, &relation), days.footer()).expect("bound split");
+    source
+        .open_with_footer(days.bound(&split, &relation), days.footer())
+        .expect("bound split");
     filter.reject_everything();
     drained(&mut source);
     let pruned = source.pruned_row_groups().iter();

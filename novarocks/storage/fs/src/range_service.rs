@@ -312,7 +312,8 @@ impl FileRangeBinding {
         reference: crate::FileReference,
         cancellation: FileCancellation,
     ) -> FileResult<crate::FileIdentity> {
-        self.pin_wait(file, cancellation, StatOperation::Pin(reference)).await
+        self.pin_wait(file, cancellation, StatOperation::Pin(reference))
+            .await
     }
 
     /// Resolve an unknown metadata length and its read condition in one
@@ -324,7 +325,9 @@ impl FileRangeBinding {
         cancellation: FileCancellation,
     ) -> FileResult<BoundFile> {
         let file = access.bind_location(path, crate::FileIdentity::new(path, 0, None))?;
-        let identity = self.pin_wait(file, cancellation, StatOperation::Metadata).await?;
+        let identity = self
+            .pin_wait(file, cancellation, StatOperation::Metadata)
+            .await?;
         access.bind_location(path, identity)
     }
 
@@ -1679,7 +1682,10 @@ impl FileRangeService {
                                 StatOutput::Size(file.stat(&cancellation).await?)
                             }
                             StatOperation::Metadata => {
-                                let pinned = file.access().bind_metadata(file.identity().path(), &cancellation).await?;
+                                let pinned = file
+                                    .access()
+                                    .bind_metadata(file.identity().path(), &cancellation)
+                                    .await?;
                                 StatOutput::Pinned(Box::new(pinned.identity().clone()))
                             }
                             StatOperation::Pin(reference) => {

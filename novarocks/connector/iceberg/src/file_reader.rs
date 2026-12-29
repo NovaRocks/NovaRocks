@@ -479,7 +479,11 @@ fn read_range(
         }
         let file = match (known_size(file_size), access.page_reference()) {
             (None, Some(novarocks_fs::FileReference::Metadata)) => match &context.range {
-                Some(binding) => binding.bind_metadata(&access, &path, cancellation.clone()).await?,
+                Some(binding) => {
+                    binding
+                        .bind_metadata(&access, &path, cancellation.clone())
+                        .await?
+                }
                 None => access.bind_metadata(&path, &cancellation).await?,
             },
             (size, _) => {
