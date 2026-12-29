@@ -228,7 +228,13 @@ fn remote_membership_checks_memory_before_commit_and_retains_one_broadcast_copy(
                 panic!("expected membership")
             };
             let discarded = Arc::downgrade(query);
-            assert_eq!(send(FIRST, 0).status(), BackendAcceptStatus::Accepted);
+            let verdict = send(FIRST, 0);
+            assert_eq!(
+                verdict.status(),
+                BackendAcceptStatus::Accepted,
+                "{:?}",
+                verdict.rejection_reason()
+            );
             let LivePollOutcome::Updated {
                 snapshot: original,
                 terminal: Some(LiveTerminal::Completed),

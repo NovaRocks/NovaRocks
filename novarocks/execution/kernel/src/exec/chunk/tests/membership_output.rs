@@ -45,7 +45,17 @@ fn input(rows: usize, source: Option<&Arc<LayoutProbe>>) -> Chunk {
         &[FunctionValueType::new(DataType::Int32, false)],
     );
     if let Some(tracker) = source {
-        input.attach_test_source(tracker);
+        if rows == 0 {
+            // An empty slice can still retain its nonempty source allocation.
+            let source =
+                crate::exec::pipeline::async_writer::tests::test_output(tracker, size_of::<i32>())
+                    .into_shared_source();
+            input
+                .attach_connector_source_holds(Arc::new(vec![source]))
+                .unwrap();
+        } else {
+            input.attach_test_source(tracker);
+        }
     }
     input
 }

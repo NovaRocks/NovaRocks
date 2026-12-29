@@ -55,7 +55,13 @@ pub(in crate::runtime_filter) fn with_publication_memory(
 ) {
     use novarocks_execution_types::failure::{FailureProjection, memory_reason};
 
-    let limit = (ATTRIBUTION_THRESHOLD_BYTES * 4) as u64;
+    // The successful delivery must have room for both the decoded artifact
+    // and the ingress replay maps, including their first allocated nodes.
+    let limit = if over_limit {
+        (ATTRIBUTION_THRESHOLD_BYTES * 4) as u64
+    } else {
+        1 << 20
+    };
     let manager = LocalMemoryManager::for_worker(limit * 4, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     let context = query
@@ -66,7 +72,11 @@ pub(in crate::runtime_filter) fn with_publication_memory(
         .unwrap();
     let delivery = RuntimeFilterMemoryDelivery::for_context(context.clone());
     let allocator = AttributingAllocator::new(System);
-    let bytes = if over_limit { limit * 2 } else { limit / 2 };
+    let bytes = if over_limit {
+        limit * 2
+    } else {
+        (ATTRIBUTION_THRESHOLD_BYTES * 2) as u64
+    };
     let pressure = context
         .run(|| allocate(&allocator, bytes as usize))
         .unwrap();
