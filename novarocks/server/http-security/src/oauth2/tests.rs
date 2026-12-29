@@ -250,4 +250,5 @@ async fn key_rotation_and_jwt_type_are_scoped_to_the_provider() {
 }
 
 mod browser;
+mod refresh;
 mod session;

@@ -16,9 +16,9 @@
 // under the License.
 
 //! Exchange the code and validate the provider response before any SQL identity mapping.
+use super::session::Grant;
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use novarocks_secret::SecretValue;
 use url::form_urlencoded::Serializer;
 
 #[derive(Deserialize)]
@@ -26,6 +26,7 @@ struct TokenResponse {
     access_token: String,
     token_type: String,
     id_token: Option<String>,
+    refresh_token: Option<String>,
     expires_in: Option<Value>,
 }
 
@@ -57,7 +58,12 @@ fn expiration(
     from_provider.into_iter().chain(from_claims).min()
 }
 
-fn valid_id(c: &Map<String, Value>, s: &OAuth2Settings, nonce: &str, now: f64) -> Option<()> {
+fn valid_id(
+    c: &Map<String, Value>,
+    s: &OAuth2Settings,
+    nonce: Option<&str>,
+    now: f64,
+) -> Option<()> {
     let client = s.client_id.as_str();
     let skew = s.max_clock_skew.as_secs_f64().round();
     let audience = match c.get("aud")? {
@@ -68,13 +74,20 @@ fn valid_id(c: &Map<String, Value>, s: &OAuth2Settings, nonce: &str, now: f64) -
     (audience
         && c.get("iss")?.as_str()? == s.issuer
         && !c.get("sub")?.as_str()?.is_empty()
-        && c.get("nonce")?.as_str()? == nonce
+        && nonce.is_none_or(|expected| c.get("nonce").and_then(Value::as_str) == Some(expected))
         && c.get("azp").is_none_or(|azp| azp == client)
         && c.get("iat")?.as_f64()? <= now + skew
         && c.get("exp")?.as_f64()? > now - skew
         && c.get("nbf")
             .is_none_or(|nbf| nbf.as_f64().is_some_and(|t| t <= now + skew)))
     .then_some(())
+}
+
+pub(super) enum ExchangeFailure {
+    /// No parsed OAuth response to deliver. The client can log in again.
+    Unavailable,
+    /// The provider denied this grant or the returned tokens failed validation.
+    Rejected,
 }
 
 impl Provider {
@@ -87,26 +100,72 @@ impl Provider {
         code: &str,
         callback: &str,
         nonce: Option<&str>,
-    ) -> Option<SecretValue> {
-        let endpoints = self.active.get()?;
+    ) -> Option<Grant> {
+        let form = Serializer::new(String::new())
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code", code)
+            .append_pair("redirect_uri", callback)
+            .finish();
+        if self.oidc() && nonce.is_none() {
+            return None;
+        }
+        self.exchange(form, nonce).await.ok()
+    }
+
+    pub(super) async fn refresh_grant(&self, refresh: &str) -> Result<Grant, ExchangeFailure> {
+        let form = Serializer::new(String::new())
+            .append_pair("grant_type", "refresh_token")
+            .append_pair("refresh_token", refresh)
+            .append_pair("scope", &self.settings.scopes.join(" "))
+            .finish();
+        let mut grant = self.exchange(form, None).await?;
+        if grant.refresh.is_none() {
+            grant.refresh = Some(refresh.to_owned());
+        }
+        Ok(grant)
+    }
+
+    async fn exchange(&self, form: String, nonce: Option<&str>) -> Result<Grant, ExchangeFailure> {
+        use ExchangeFailure::{Rejected, Unavailable};
+        let endpoints = self.active.get().ok_or(Unavailable)?;
         let settings = &self.settings;
         let basic = STANDARD.encode(format!(
             "{}:{}",
             component(&settings.client_id),
             component(settings.client_secret.expose_secret())
         ));
-        let form = Serializer::new(String::new())
-            .append_pair("grant_type", "authorization_code")
-            .append_pair("code", code)
-            .append_pair("redirect_uri", callback)
-            .finish();
-        let body = crate::jwt::fetch::exchange_code(&endpoints.token, &basic, &form)
+        let (status, body) = crate::jwt::fetch::token_response(&endpoints.token, &basic, &form)
             .await
-            .ok()?;
-        if !body.trim_ascii_start().starts_with(b"{") {
-            return None;
+            .map_err(|_| Unavailable)?;
+        let mut json: Map<String, Value> =
+            serde_json::from_slice(&body).map_err(|_| Unavailable)?;
+        if json
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|e| !e.is_empty())
+        {
+            return Err(Rejected);
         }
-        let response: TokenResponse = serde_json::from_slice(&body).ok()?;
+        if status != http::StatusCode::OK {
+            return Err(Unavailable);
+        }
+        if settings.refresh.is_none() {
+            json.remove("refresh_token");
+        }
+        let response: TokenResponse =
+            serde_json::from_value(Value::Object(json)).map_err(|_| Unavailable)?;
+        self.validate_grant(endpoints, response, nonce)
+            .await
+            .ok_or(Rejected)
+    }
+
+    async fn validate_grant(
+        &self,
+        endpoints: &Endpoints,
+        response: TokenResponse,
+        nonce: Option<&str>,
+    ) -> Option<Grant> {
+        let settings = &self.settings;
         let now = SystemTime::now();
         let access = response.access_token;
         if !response.token_type.eq_ignore_ascii_case("Bearer") || access.is_empty() {
@@ -120,7 +179,7 @@ impl Provider {
             valid_id(
                 &claims,
                 settings,
-                nonce?,
+                nonce,
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .ok()?
@@ -128,8 +187,12 @@ impl Provider {
             )?;
         }
         let claims = self.access_claims(&access).await?;
-        expiration(response.expires_in.as_ref(), &claims, now)?;
-        Some(SecretValue::new(access))
+        let expires = expiration(response.expires_in.as_ref(), &claims, now)?;
+        Some(Grant {
+            access,
+            expires,
+            refresh: response.refresh_token.filter(|t| !t.is_empty()),
+        })
     }
 }
 

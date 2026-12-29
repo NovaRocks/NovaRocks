@@ -18,7 +18,9 @@
 //! Provider lifetime follows the FE role. Discovery publishes all endpoints together.
 mod callback;
 mod exchange;
+mod refresh;
 mod results;
+pub(crate) use refresh::{Inspection, Renewal};
 mod session;
 use crate::{
     config::OAuth2Settings,
