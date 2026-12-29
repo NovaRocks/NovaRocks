@@ -96,8 +96,8 @@ mod tests {
             let families = families(&coordinator,vec![ExportedGroup{stats,waiting:0}]);
             let text = prometheus::TextEncoder::new().encode_to_string(&families).unwrap();
             let id = resource_group_id(coordinator.process_id(),0);
-            assert!(text.contains(&format!("started_queries_total{{group_id=\\\"{id}\\\"}} 2")));
-            assert!(text.contains("policy=\\\"query_priority\\\""));
+            assert!(text.contains(&format!("started_queries_total{{group_id=\"{id}\"}} 2")));
+            assert!(text.contains("policy=\"query_priority\""));
             assert!(!text.contains(process));
             assert!(!text.contains("hard_cpu_limit"));
             id

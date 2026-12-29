@@ -23,40 +23,33 @@ use serde_json::json;
 use super::*;
 
 #[test]
-fn checks_capabilities_even_on_unreferenced_subgroups() {
-    for (mut child, field, task) in [
-        (json!({"softMemoryLimit":"1GB"}), "softMemoryLimit", "RG-07"),
-        (json!({"softMemoryLimit":"80%"}), "softMemoryLimit", "RG-07"),
-        (json!({"jmxExport":true}), "jmxExport", "RG-07"),
+fn configured_limits_and_export_are_local_to_the_actual_group() {
+    use novarocks_query_admission::SoftMemoryLimit::{Bytes,Fraction};
+    for (value,expected) in [
+        (json!("80%"), Fraction(0.8)), (json!("80.5%"),Fraction(0.805)),
+        (json!("0B"), Bytes(0)), (json!("0%"),Fraction(0.0)),
+        (json!("24GB"), Bytes(24<<30)),(json!(null),Fraction(1.0)),
     ] {
-        child["name"] = json!("unused");
-        child["hardConcurrencyLimit"] = json!(1);
         let bytes = serde_json::to_vec(&json!({
-            "cpuQuotaPeriod":"1h", "physicalDataScanQuotaPeriod":"1h",
             "rootGroups":[
-                {"name":"active", "hardConcurrencyLimit":1},
-                {"name":"other", "hardConcurrencyLimit":1, "subGroups":[child]}
+                {"name":"active","hardConcurrencyLimit":1,"softMemoryLimit":value,"jmxExport":true},
+                {"name":"other","hardConcurrencyLimit":1,"subGroups":[
+                    {"name":"unused","hardConcurrencyLimit":1,"jmxExport":true}
+                ]}
             ],
             "selectors":[{"group":"active"}]
-        }))
-        .unwrap();
-        let Err((kind, error)) = prepare(&bytes) else {
-            panic!("unexpectedly accepted {field}");
-        };
-        assert_eq!(
-            kind,
-            DiagnosticKind::Unsupported(Impact::ResourceProtection)
-        );
-        assert_eq!(
-            error.path,
-            Some(format!("rootGroups[1].subGroups[0].{field}"))
-        );
-        assert!(error.reason.contains(task), "{error}");
+        })).unwrap();
+        let manager = prepare(&bytes).unwrap();
+        let settings = select(&*manager,"test").unwrap().unwrap().configure().unwrap();
+        assert_eq!(settings.soft_memory_limit,expected);
+        assert!(settings.jmx_export);
+        let admission = novarocks_query_admission::QueryAdmission::with_manager(manager,std::task::Waker::wake);
+        assert!(admission.exported_groups().is_empty());
     }
 }
 
 #[test]
-fn file_validation_precedes_capability_checks() {
+fn cpu_limit_still_requires_a_period() {
     let bytes = br#"{
         "rootGroups":[
             {"name":"first","hardConcurrencyLimit":1,"jmxExport":true},
@@ -73,7 +66,7 @@ fn file_validation_precedes_capability_checks() {
 }
 
 #[test]
-fn accepts_inactive_values_and_periods_without_quotas() {
+fn omitted_and_explicit_full_limits_are_equivalent() {
     let bytes = br#"{
         "cpuQuotaPeriod":"1h", "physicalDataScanQuotaPeriod":"1h",
         "rootGroups":[
@@ -84,9 +77,14 @@ fn accepts_inactive_values_and_periods_without_quotas() {
             {"name":"defaults","hardConcurrencyLimit":1,"softMemoryLimit":"100%","jmxExport":false},
             {"name":"decimal","hardConcurrencyLimit":1,"softMemoryLimit":"100.0%"}
         ],
-        "selectors":[{"group":"defaults"}]
+        "selectors":[{"source":"omitted","group":"omitted"},{"source":"unset","group":"unset"},{"source":"decimal","group":"decimal"},{"group":"defaults"}]
     }"#;
-    prepare(bytes).unwrap();
+    let manager = prepare(bytes).unwrap();
+    for source in ["omitted","unset","defaults","decimal"] {
+        let settings = select(&*manager,source).unwrap().unwrap().configure().unwrap();
+        assert_eq!(settings.soft_memory_limit,novarocks_query_admission::SoftMemoryLimit::Fraction(1.0));
+        assert!(!settings.jmx_export);
+    }
 }
 
 fn select(

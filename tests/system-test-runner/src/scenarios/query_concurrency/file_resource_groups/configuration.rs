@@ -147,7 +147,7 @@ pub(super) fn rejected_preview(context: &ScenarioContext) -> Result<()> {
     )?;
     fs::write(root.join("resource-groups.properties"), PROPERTIES)?;
     let mut invalid: Value = serde_json::from_str(GROUPS)?;
-    invalid["rootGroups"][0]["softMemoryLimit"] = json!("80%");
+    invalid["rootGroups"][0]["softMemoryLimit"] = json!("101%");
     fs::write(
         root.join("groups.json"),
         serde_json::to_vec_pretty(&invalid)?,
@@ -183,9 +183,7 @@ pub(super) fn rejected_preview(context: &ScenarioContext) -> Result<()> {
             && report["outcome"] == "rejected"
             && diagnostic["key"] == "resource-groups.config-file"
             && diagnostic["content"]["path"] == "rootGroups[0].softMemoryLimit"
-            && diagnostic["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("RG-07"))
+            && diagnostic["content"]["reason"] == "The percentage cannot be greater than 100%"
             && !root.join("data").exists(),
         "unexpected resource group rejection: {diagnostic}"
     );
