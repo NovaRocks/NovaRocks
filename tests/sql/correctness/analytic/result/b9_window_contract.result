@@ -413,3 +413,36 @@ a	n	first_number	last_number	correct_rank
 1	2	1	2	true
 2	2	1	2	true
 3	2	1	2	true
+
+-- query 105
+-- types	integer	double	double	double	double
+i	vy	cp	cs	r
+1	0.0	0.0	NULL	NULL
+2	0.0	0.0	0.0	NULL
+3	0.0	0.0	0.0	NULL
+4	1.0	0.666667	1.0	0.866025
+5	1.0	1.0	2.0	1.0
+6	0.0	0.0	NULL	NULL
+7	0.0	NULL	NULL	NULL
+
+-- query 106
+-- types	integer	double	boolean	boolean
+i	r	cp_nan	vs_nan
+1	NULL	true	NULL
+2	NULL	true	NULL
+3	NULL	true	true
+4	NULL	true	true
+5	1.0	false	false
+
+-- query 107
+-- types	integer	double	double	double	double
+i	s	d	p	alias_d
+1	NULL	NULL	NULL	NULL
+2	NULL	NULL	NULL	NULL
+3	NULL	NULL	0.0	NULL
+
+-- query 108
+-- types	integer	double	double
+i	sample_v	population_v
+1	NULL	0.0
+2	NULL	0.0

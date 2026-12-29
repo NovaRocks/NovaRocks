@@ -73,12 +73,34 @@ SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0} ORDER BY id;
 
 -- query 12
 -- @skip_result_check=true
-DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+CREATE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.moments_${uuid0} AS SELECT covar_samp(DISTINCT y,x) OVER () AS narrow_pair,
+       covar_samp(DISTINCT CAST(y AS DOUBLE),CAST(x AS DOUBLE)) OVER () AS wide_pair
+FROM (VALUES (16777216,0),(16777217,0)) t(y,x);
 
 -- query 13
+SELECT narrow_pair,wide_pair FROM ice_rest.iceberg_rest_vr_db_${uuid0}.moments_${uuid0};
+
+-- query 14
+-- @skip_result_check=true
+CREATE OR REPLACE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.moments_${uuid0} AS SELECT covar_samp(DISTINCT CAST(y AS REAL),x) OVER () AS narrow_pair,
+       covar_samp(DISTINCT CAST(y AS DOUBLE),CAST(x AS DOUBLE)) OVER () AS wide_pair
+FROM (VALUES (16777216,0),(16777217,0)) t(y,x);
+
+-- query 15
+SELECT narrow_pair,wide_pair FROM ice_rest.iceberg_rest_vr_db_${uuid0}.moments_${uuid0};
+
+-- query 16
+-- @skip_result_check=true
+DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.moments_${uuid0};
+
+-- query 17
+-- @skip_result_check=true
+DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+
+-- query 18
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
--- query 14
+-- query 19
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_vr_db_${uuid0};

@@ -14,3 +14,15 @@ id
 id
 1
 2
+
+-- query 13
+-- types	real	double
+narrow_pair	wide_pair
+NULL	0.0
+NULL	0.0
+
+-- query 15
+-- types	real	double
+narrow_pair	wide_pair
+NULL	0.0
+NULL	0.0
