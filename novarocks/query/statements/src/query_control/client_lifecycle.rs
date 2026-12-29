@@ -371,7 +371,7 @@ impl ClientQueryRegistration {
     /// The one interpretation of this statement's progress. It follows the facts
     /// that were entered and never the order of the states. Reading it takes no
     /// registry lock, so a page can be encoded with it.
-    // Design: ADR-0438 (docs/adr/ADR-0438-report-statement-progress-and-usage-from-the-original-statement.md)
+    // Design: ADR-0444 (docs/adr/ADR-0444-report-statement-progress-and-usage-from-the-original-statement.md)
     pub fn state(&self) -> ClientQueryState {
         let sample = self
             .decision()

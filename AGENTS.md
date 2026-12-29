@@ -396,7 +396,7 @@ SQL client
   独立于可选详情提供原语句 CPU 毫秒和物理输入字节。见 [ADR-0416](docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)。
   同一份计量还保管 Driver、内存和完全阻塞的判断。语句状态由
   `novarocks/query/statements/src/query_control/client_lifecycle.rs` 的 `StatementProgress` 按已发生的事件得出，
-  系统表、详情和新分页都从这里读，见 [ADR-0438](docs/adr/ADR-0438-report-statement-progress-and-usage-from-the-original-statement.md)。
+  系统表、详情和新分页都从这里读，见 [ADR-0444](docs/adr/ADR-0444-report-statement-progress-and-usage-from-the-original-statement.md)。
 
 - `novarocks/query/statements/src/session_control.rs::queue_original_query` 提交原语句的选择。
   `novarocks/query/admission/src/admission.rs::StatementPlace::submit` 正式接收时发布分段路径。
