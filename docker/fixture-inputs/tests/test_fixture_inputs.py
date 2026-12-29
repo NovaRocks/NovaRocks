@@ -35,7 +35,7 @@ with (root/'commands').open('a') as f: f.write(json.dumps(args)+'\n')
 mode=os.environ['FAKE_DOCKER_MODE']; cid='a'*64
 if args[:2]==['image','inspect']:
     if (root/'alias').exists() or (args[2]=='source:42' and (root/'source').exists()):
-        print(json.dumps({'Id':'sha256:actual'}))
+        print(json.dumps({'Id':'sha256:actual', 'Os':'linux', 'Architecture':'amd64'}))
     else:
         print('Error: No such image: '+args[2],file=sys.stderr);sys.exit(1)
 elif args[0]=='pull':
@@ -49,7 +49,8 @@ elif args[0]=='run':
     if mode=='command-fail':
         print('check failed',file=sys.stderr);sys.exit(7)
     if mode!='remains': (root/'present').unlink()
-    print('wrong version' if mode=='mismatch' else 'Trino CLI 42')
+    if mode=='aws': print('Version: 1.0.1425\nRelease date: fixture\nCommit: fixture')
+    else: print('wrong version' if mode=='mismatch' else 'Trino CLI 42')
 elif args[:2]==['rm','-f']:
     if mode=='cleanup-fail':
         print('cannot remove owned container',file=sys.stderr);sys.exit(3)
@@ -90,6 +91,48 @@ else: sys.exit(13)
                     })
                     for kind in ("artifacts", "derived_images", "python_environments"):
                         self.assertEqual(recipe[kind], {})
+
+    def test_aws_emulator_requires_an_explicit_local_image(self):
+        for arch in ("amd64", "arm64"):
+            recipe = inputs.load_inputs(ROOT / "versions.json", platform=f"linux/{arch}", consumer="aws-emulator")
+            self.assertEqual(set(recipe["images"]), {"aws-emulator"})
+            self.assertFalse(recipe["artifacts"] or recipe["derived_images"])
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with self.fake_docker(root), self.assertRaisesRegex(inputs.FixtureInputError, "local fixture"):
+                    self.builder(root, recipe).prepare("aws-emulator")
+                self.assertEqual([cmd[0] for cmd in self.commands(root)], ["image"])
+
+    def test_aws_emulator_checks_the_bound_id_offline(self):
+        recipe = inputs.load_inputs(ROOT / "versions.json", platform="linux/amd64", consumer="aws-emulator")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            builder = self.builder(root, recipe)
+            with self.fake_docker(root, mode="mismatch", alias=True), self.assertRaisesRegex(
+                    inputs.FixtureInputError, "version mismatch"):
+                builder.prepare("aws-emulator")
+            with self.fake_docker(root, mode="aws", alias=True):
+                result = builder.prepare("aws-emulator")
+            self.assertEqual(result["images"]["aws-emulator"]["image_id"], "sha256:actual")
+            checks = [cmd for cmd in self.commands(root) if cmd[0] == "run"]
+            self.assertEqual(len(checks), 2)
+            for cmd in checks:
+                self.assertEqual(cmd[-4:], ["--network", "none", "sha256:actual", "--version"])
+                self.assertEqual(cmd[cmd.index("--pull") + 1], "never")
+            self.assertFalse((root / "present").exists())
+
+    def test_aws_emulator_interrupted_start_removes_only_the_owned_container(self):
+        recipe = inputs.load_inputs(ROOT / "versions.json", platform="linux/amd64", consumer="aws-emulator")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            builder = self.builder(root, recipe)
+            builder.timeout = 3
+            with self.fake_docker(root, mode="timeout", alias=True), self.assertRaisesRegex(
+                    inputs.FixtureInputError, "timed out.*cleanup=confirmed absent"):
+                builder.prepare("aws-emulator")
+            self.assertEqual([cmd for cmd in self.commands(root) if cmd[0] == "rm"],
+                             [["rm", "-f", "a" * 64]])
+            self.assertFalse((root / "present").exists())
 
     def test_directory_image_is_an_independent_native_input(self):
         for arch in ("arm64", "amd64"):

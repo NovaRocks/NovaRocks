@@ -124,3 +124,24 @@ NOVA_FIXTURE_TEST_GRADLE=/absolute/path/gradle-8.14.3/bin/gradle \
 ```
 
 Gradle 合约只在显式提供 host Gradle 时运行；普通单元入口不要求安装它。首次空白机器构建、真实 Java 互操作和 SQL 正确性均须由实际消费者另行取证，不能用单元通过或诊断报告代替。现行裁决见 [ADR-0155](../../docs/adr/ADR-0155-fixture-provisioning-and-offline-verification.md)。
+
+## AWS Emulator 独立输入
+
+[AWS Docker 指南](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html)说明上游只提供 Linux 包和自建镜像的方法。运行者事先准备以 `aws-emulator` 为入口的本地镜像，并按 `images.aws-emulator` 对应平台的别名标记。供应工具只检查本机的别名、平台和实际二进制版本，缺失时直接报错。版本探针关闭网络，启动时只使用回执中的实际镜像 ID 和 `--pull=never`。该输入不引入 Spark。
+
+```bash
+docker/fixture-inputs/provision.sh --consumer aws-emulator --result "$attempt/aws-emulator.json"
+export NOVA_AWS_EMULATOR_RESULT="$attempt/aws-emulator.json"
+```
+
+场景将回执路径交给 `AwsEmulator::start`。每次启动独占 Docker 网络、容器、桶、前缀与凭据目录，容器仅向宿主机发布 `127.0.0.1` 上的同号端口，传入 `--telemetry off --auth on -p <port>`。按[上游说明](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html)，只信任本次启动生成的 `ca.pem`，从同目录的 `emulator_credentials` 读取临时身份。传给测试进程的回执不含凭据。场景使用显式区域、文件和回环端点，清除继承的 AWS 身份来源并禁用 EC2 元数据访问。回收前先结束使用该目录的进程。
+
+| 探测 | 观察内容 |
+|---|---|
+| HTTPS | `GET /__admin/health` 表示启动就绪 |
+| STS | `GetCallerIdentity` 返回账号与 ARN |
+| Glue | 创建及读取库、表，核对名称，删除表与库 |
+| S3 | 建桶、写入、独立读取并逐字节对照、删除对象 |
+| 收尾 | `finish` 检查分段上传和对象列表，按本次标签删除容器和网络，核对退出并删除私有目录 |
+
+`nr-aws-*-capabilities.json` 保留镜像 ID、各次探测的 HTTP 状态和读回结论。没有收到响应的 API 不记录 HTTP 状态。资源登记保留清理结果。受控失答、过期、拒绝和并发响应使用单独的 `AwsProtocol` 回环服务，仅验证客户端行为。模拟器探测也不证明真实 AWS 权限策略或 Glue REST 支持。
