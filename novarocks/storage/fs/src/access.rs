@@ -1108,6 +1108,29 @@ impl Debug for FileGeneration {
 }
 
 impl FileGeneration {
+    pub(crate) fn update_digest(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+
+        hash.update(self.table_uuid);
+        hash.update(self.added_snapshot_id.to_le_bytes());
+        match &self.condition {
+            None => hash.update([0]),
+            Some(ReadCondition::Version(version)) => {
+                hash.update([1]);
+                hash.update(version.as_bytes());
+            }
+            Some(ReadCondition::ETag(tag)) => {
+                hash.update([2]);
+                hash.update(tag.as_bytes());
+            }
+            #[cfg(unix)]
+            Some(ReadCondition::Local(version)) => {
+                hash.update([3]);
+                version.update_digest(hash);
+            }
+        }
+    }
+
     /// The caller guarantees this location cannot change while referenced.
     pub fn immutable(table_uuid: [u8; 16], added_snapshot_id: i64) -> Self {
         Self {

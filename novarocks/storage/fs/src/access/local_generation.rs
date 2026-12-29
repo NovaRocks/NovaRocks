@@ -123,6 +123,18 @@ impl BoundFile {
 }
 
 impl LocalGeneration {
+    pub(super) fn update_digest(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+
+        hash.update(self.device.to_le_bytes());
+        hash.update(self.inode.to_le_bytes());
+        hash.update(self.length.to_le_bytes());
+        for (seconds, nanos) in [self.modified, self.changed] {
+            hash.update(seconds.to_le_bytes());
+            hash.update(nanos.to_le_bytes());
+        }
+    }
+
     async fn observe(file: &File) -> FileResult<Option<Self>> {
         let metadata = file
             .metadata()
