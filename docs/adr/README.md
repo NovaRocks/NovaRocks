@@ -429,6 +429,7 @@ code-anchors:
 - [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) — 查询停止后谁去各台 Worker 取最终统计，取不到时结果、EXPLAIN ANALYZE 和资源释放各等多久（active，部分替代 ADR-0312 裁决 2 的诊断期限和 ADR-0350 裁决 6 的诊断窗口与单次读取）
 - [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md) — 谁决定取批、选址和关源，慢源怎样不拖住其他源和取消，作业 panic 后源怎么处理（active，部分替代 ADR-0370 第 4 条的取批循环 panic 处理）
 - [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) — Root 读取短暂失败时怎样恢复，查询在哪一刻算成功，关闭节点要不要先等结果读取停下（active，部分替代 ADR-0350 第 5 条的读取封口）
+- [ADR-0461](ADR-0461-prefer-stable-workers-for-cacheable-splits.md) — FE 在合格目标内选择稳定的首选 Worker，首选窗口满时如何继续派发（active，部分替代分片选址版 ADR-0390 第 1 条）
 - [ADR-0390](ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md) — 扫描的 Split 如何按各 Worker 未取走的权重选址，窗口多大、在哪里检查，为何各目标独立投递与封口（active，部分替代 Split 投递版 ADR-0347 第 6 条）
 - [ADR-0389](ADR-0389-derive-upstream-demand-from-edge-closures.md) — FE 如何只凭各条边的关闭记录判断上游是否还被需要，停供后丢弃哪些更新，以及 Task 状态为何不含 FLUSHING（active，沿用 ADR-0379 的发送结清与节点关闭）
 - [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md) — 长状态订阅为何固定使用 4 条连接且不限流数，连接窗口和保活时长怎样与它配合（active，部分替代 ADR-0350 第 3、4 条和 ADR-0360 第 2 条）
