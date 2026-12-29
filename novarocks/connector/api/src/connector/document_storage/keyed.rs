@@ -443,7 +443,6 @@ pub struct KeyedSnapshotObservation {
     pub records: Vec<ConnectorSnapshotRecord>,
     /// Immutable connector witness on a combined slot and table-property snapshot.
     pub slot_storage_effect_digest: Option<[u8; 32]>,
-    pub full_refresh_stage_witness: Option<String>,
     pub managed_repartition_effect: Option<String>,
 }
 fn check_publication_pair(standard: bool, private: bool) -> Result<(), ConnectorError> {
@@ -541,20 +540,12 @@ pub struct KeyedSendRecord {
     pub envelope: Bytes,
 }
 
-/// The non-receipt snapshot selected alongside the final append.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyedSendDeleteStage {
-    pub snapshot: i64,
-    pub witness: String,
-}
-
-/// The original operation and group. Individual snapshot IDs do not prove
-/// publication. The sealed record or stage witness must also be observed.
+/// The selected snapshot must carry the frozen operation and record frames.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyedSnapshotSend {
     pub target: ConnectorTableObjectId,
     pub operation_id: crate::connector::ConnectorMutationOperationId,
-    pub delete_stage: Option<KeyedSendDeleteStage>,
+    pub operation: super::ConnectorSnapshotOperation,
     pub records: Vec<KeyedSendRecord>,
     pub repartition_effect: Option<String>,
     pub refresh_state_digest: Option<[u8; 32]>,

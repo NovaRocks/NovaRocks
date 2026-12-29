@@ -92,7 +92,21 @@ pub(super) async fn prepare_replacement(
     files: ReplacementFiles<'_>,
     witness: Option<(String, String)>,
 ) -> crate::iceberg::Result<super::staging::PreparedChange> {
-    let (sources, live) = view.observe_live_sources().await?;
+    let partial = intent.protocol().is_partition_replace();
+    let (sources, live, scope) = if partial {
+        let sources = view.target_sources().await?.ok_or_else(|| {
+            super::new_manifests::commit_validation_error_for(
+                super::model::CommitOperation::RefreshMaterializedView,
+                "MV partition replacement lost its original main",
+            )
+        })?;
+        let (entries, scope) =
+            super::filter_delete::replacement_entries(view, &sources, intent).await?;
+        (Some(sources), entries, scope)
+    } else {
+        let (sources, live) = view.observe_live_sources().await?;
+        (sources, live, None)
+    };
     let removed = live.values().collect::<Vec<_>>();
     let snapshot_id = view.stage_snapshot_id()?;
     let (added, counters) = match files {
@@ -137,14 +151,30 @@ pub(super) async fn prepare_replacement(
             "Repartition witness conflicts with an existing snapshot fact",
         ));
     }
-    let manifests = super::manifest_transform::ordinary_manifests(
-        view,
-        snapshot_id,
-        sources.as_ref(),
-        &removed,
-        added,
-    )
-    .await?
+    let manifests = match (&sources, &scope) {
+        (Some(sources), Some(scope)) => {
+            super::manifest_transform::ordinary_manifests_scoped(
+                view,
+                snapshot_id,
+                sources,
+                &removed,
+                added,
+                scope,
+                false,
+            )
+            .await?
+        }
+        _ => {
+            super::manifest_transform::ordinary_manifests(
+                view,
+                snapshot_id,
+                sources.as_ref(),
+                &removed,
+                added,
+            )
+            .await?
+        }
+    }
     .into_snapshot_manifests(&mut summary);
     prepare_snapshot_change_with_summary(
         view,
@@ -153,7 +183,11 @@ pub(super) async fn prepare_replacement(
         operation,
         manifests,
         summary,
-        SnapshotSummaryMode::FullOverwrite(counters),
+        if partial {
+            SnapshotSummaryMode::Inherit
+        } else {
+            SnapshotSummaryMode::FullOverwrite(counters)
+        },
     )
     .await
 }
@@ -302,21 +336,8 @@ pub(super) async fn prepare_filtered_delete_snapshot_change(
     snapshot_id: i64,
     manifests: super::manifest_transform::OrdinaryManifests,
     removed: &[&super::manifest_sources::LocatedEntry],
-    full_refresh: bool,
 ) -> crate::iceberg::Result<super::staging::PreparedChange> {
     let mut properties = snapshot_file_summary_with_mode(&[], removed, true)?;
-    if (full_refresh || intent.protocol().is_partition_replace())
-        && matches!(
-            intent.protocol(),
-            super::model::CommitProtocol::MvRefresh { .. }
-        )
-    {
-        use super::mv_send::{FULL_REFRESH_STAGE_SUMMARY_KEY, FullRefreshStageWitness};
-        properties.insert(
-            FULL_REFRESH_STAGE_SUMMARY_KEY.to_owned(),
-            FullRefreshStageWitness::prepare(view, snapshot_id)?,
-        );
-    }
     let manifests = manifests.into_snapshot_manifests(&mut properties);
     prepare_snapshot_change_with_summary(
         view,
@@ -325,11 +346,7 @@ pub(super) async fn prepare_filtered_delete_snapshot_change(
         Operation::Delete,
         manifests,
         properties,
-        if full_refresh {
-            SnapshotSummaryMode::FullRefreshDelete
-        } else {
-            SnapshotSummaryMode::FilteredDelete
-        },
+        SnapshotSummaryMode::FilteredDelete,
     )
     .await
 }
@@ -338,8 +355,6 @@ pub(super) enum SnapshotSummaryMode {
     Inherit,
     Truncate,
     FilteredDelete,
-    FullRefreshDelete,
-    FullRefreshAppend,
     FullOverwrite(super::write_stack::receiving::compact::AddedCounters),
 }
 
@@ -365,14 +380,9 @@ pub(super) async fn prepare_snapshot_change_with_summary(
         SnapshotSummaryMode::Inherit => {
             finalize_snapshot_summary(properties, parent_summary, false)
         }
-        SnapshotSummaryMode::Truncate | SnapshotSummaryMode::FullRefreshDelete => {
-            finalize_snapshot_summary(properties, None, true)
-        }
+        SnapshotSummaryMode::Truncate => finalize_snapshot_summary(properties, None, true),
         SnapshotSummaryMode::FilteredDelete => {
             super::helpers::finalize_filtered_delete_summary(properties, parent_summary)
-        }
-        SnapshotSummaryMode::FullRefreshAppend => {
-            finalize_snapshot_summary(properties, None, false)
         }
         SnapshotSummaryMode::FullOverwrite(counters) => {
             let mut totals = finalize_snapshot_summary(properties, None, true);
@@ -385,14 +395,8 @@ pub(super) async fn prepare_snapshot_change_with_summary(
     if let Some(total) = exact_records {
         finalized.insert("total-records".into(), total);
     }
-    let intermediate_delete = matches!(summary_mode, SnapshotSummaryMode::FullRefreshDelete)
-        || (operation == Operation::Delete && intent.protocol().is_partition_replace());
-    let properties = if intermediate_delete {
-        finalized
-    } else {
-        merge_snapshot_summary_properties(finalized, intent.summary())
-            .map_err(to_iceberg_unexpected)?
-    };
+    let properties = merge_snapshot_summary_properties(finalized, intent.summary())
+        .map_err(to_iceberg_unexpected)?;
     let list = super::staging::write_manifest_list(
         view.artifacts(),
         metadata,
@@ -1271,15 +1275,8 @@ pub(crate) mod preparer_tests {
             metadata: TableMetadata,
             intent: &OperationIntent,
         ) -> (TableMetadata, FrozenRequest) {
-            self.stage_all(
-                metadata,
-                intent,
-                &[
-                    &crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh(),
-                    &crate::commit::fast_append::FullRefreshAppendFixture(None),
-                ],
-            )
-            .await
+            self.stage_all(metadata, intent, &[&ReplacementFixture(None)])
+                .await
         }
 
         async fn stage_all(
@@ -1684,24 +1681,28 @@ pub(crate) mod preparer_tests {
         );
         let (after, _) = fixture.stage_full_refresh(base, &intent).await;
         let snapshot = after.current_snapshot().unwrap();
-        assert_eq!(snapshot.summary().operation, Operation::Append);
+        assert_eq!(snapshot.summary().operation, Operation::Overwrite);
         assert_eq!(snapshot.row_range(), Some((5, 2)));
-        let deletion = after
-            .snapshot_by_id(snapshot.parent_snapshot_id().unwrap())
-            .unwrap();
-        assert_eq!(deletion.summary().operation, Operation::Delete);
-        assert_eq!(deletion.parent_snapshot_id(), Some(start));
+        assert_eq!(snapshot.parent_snapshot_id(), Some(start));
+        for (key, expected) in [
+            ("total-records", "2"),
+            ("total-delete-files", "0"),
+            ("total-data-files", "1"),
+            ("total-position-deletes", "0"),
+        ] {
+            assert_eq!(snapshot.summary().additional_properties[key], expected);
+        }
         assert_eq!(
-            deletion.summary().additional_properties["removed-files-size"],
+            snapshot.summary().additional_properties["removed-files-size"],
             "68"
         );
         assert_eq!(
-            deletion.summary().additional_properties["removed-delete-files"],
+            snapshot.summary().additional_properties["removed-delete-files"],
             "2"
         );
         let entries = raw_snapshot_entries(
             &after,
-            deletion,
+            snapshot,
             &fixture.operation.begin_attempt().unwrap(),
         )
         .await;
@@ -1713,7 +1714,7 @@ pub(crate) mod preparer_tests {
         assert!(
             deleted
                 .iter()
-                .all(|e| e.snapshot_id == Some(deletion.snapshot_id())
+                .all(|e| e.snapshot_id == Some(snapshot.snapshot_id())
                     && e.sequence_number == Some(1)
                     && e.file_sequence_number == Some(1))
         );
@@ -1726,7 +1727,7 @@ pub(crate) mod preparer_tests {
     }
 
     #[tokio::test]
-    async fn full_refresh_always_publishes_delete_then_append() {
+    async fn full_refresh_selects_append_then_delete_from_actual_file_changes() {
         let fixture = Fixture::new();
         let base = fixture.metadata(FormatVersion::V3);
         let intent = fixture.intent(
@@ -1742,23 +1743,18 @@ pub(crate) mod preparer_tests {
             base.current_snapshot().unwrap().summary().operation,
             Operation::Append
         );
+        let start = base.current_snapshot_id();
         let intent = fixture.intent(&base, "main", Vec::new());
         let (after, _) = fixture.stage_full_refresh(base, &intent).await;
-        let appended = after.current_snapshot().unwrap();
-        assert_eq!(appended.summary().operation, Operation::Append);
-        let deleted = after
-            .snapshot_by_id(appended.parent_snapshot_id().unwrap())
-            .unwrap();
-        assert_eq!(deleted.summary().operation, Operation::Delete);
+        let snapshot = after.current_snapshot().unwrap();
+        assert_eq!(after.snapshots().len(), 2);
+        assert_eq!(snapshot.parent_snapshot_id(), start);
+        assert_eq!(snapshot.summary().operation, Operation::Delete);
         assert_eq!(
-            deleted.summary().additional_properties["total-records"],
+            snapshot.summary().additional_properties["total-records"],
             "0"
         );
-        assert_eq!(
-            appended.summary().additional_properties["total-records"],
-            "0"
-        );
-        assert_eq!(appended.row_range(), Some((3, 0)));
+        assert_eq!(snapshot.row_range(), Some((3, 0)));
     }
 
     #[tokio::test]
@@ -1888,13 +1884,8 @@ pub(crate) mod preparer_tests {
         let (after, _) = fixture.stage_full_refresh(base, &intent).await;
         assert_eq!(after.current_snapshot().unwrap().row_range(), Some((0, 2)));
         assert_eq!(after.next_row_id(), 2);
-        let appended = after.current_snapshot().unwrap();
-        let deleted = after
-            .snapshot_by_id(appended.parent_snapshot_id().unwrap())
-            .unwrap();
         let entries =
-            raw_snapshot_entries(&after, deleted, &fixture.operation.begin_attempt().unwrap())
-                .await;
+            raw_entries(&after, "main", &fixture.operation.begin_attempt().unwrap()).await;
         let old = entries
             .iter()
             .find(|e| e.data_file().file_path() == "s3://b/historic.parquet")
@@ -2027,25 +2018,14 @@ pub(crate) mod preparer_tests {
         );
         let (after_overwrite, _) = fixture.stage_full_refresh(after_append, &intent).await;
         let snapshot = after_overwrite.current_snapshot().unwrap();
-        let deleted = after_overwrite
-            .snapshot_by_id(snapshot.parent_snapshot_id().unwrap())
-            .unwrap();
+        assert_eq!(snapshot.summary().operation, Operation::Overwrite);
         let removed =
-            crate::manifest::load_manifest_list(deleted, attempt.file_io(), &after_overwrite)
-                .await
-                .unwrap();
-        let appended =
             crate::manifest::load_manifest_list(snapshot, attempt.file_io(), &after_overwrite)
                 .await
                 .unwrap();
         assert_eq!(removed.entries().len(), 2);
-        assert_eq!(appended.entries().len(), 1);
-        assert_eq!(
-            appended.entries()[0].added_snapshot_id,
-            snapshot.snapshot_id()
-        );
         assert!(removed.entries().iter().all(|descriptor| {
-            descriptor.added_snapshot_id == deleted.snapshot_id()
+            descriptor.added_snapshot_id == snapshot.snapshot_id()
                 && after
                     .entries()
                     .iter()
@@ -2055,21 +2035,10 @@ pub(crate) mod preparer_tests {
             ("manifests-created", "2"),
             ("manifests-kept", "0"),
             ("manifests-replaced", "2"),
-            ("deleted-data-files", "4"),
             ("deleted-records", "17"),
-            ("total-records", "0"),
-        ] {
-            assert_eq!(
-                deleted.summary().additional_properties[property],
-                expected,
-                "{property}"
-            );
-        }
-        for (property, expected) in [
-            ("manifests-created", "1"),
             ("added-data-files", "1"),
             ("added-records", "11"),
-            ("deleted-data-files", "0"),
+            ("deleted-data-files", "4"),
             ("total-records", "11"),
         ] {
             assert_eq!(
@@ -2201,7 +2170,14 @@ pub(crate) mod preparer_tests {
                 next.current_snapshot().unwrap().summary().operation,
                 Operation::Append
             );
-            assert_eq!(request.artifacts().references().len(), 2);
+            assert_eq!(request.artifacts().references().len(), 1);
+            assert_eq!(
+                next.current_snapshot()
+                    .unwrap()
+                    .summary()
+                    .additional_properties["novarocks.doc.v2.record.novarocks.test~publication"],
+                "2.-.YQ"
+            );
             base = next;
         }
     }

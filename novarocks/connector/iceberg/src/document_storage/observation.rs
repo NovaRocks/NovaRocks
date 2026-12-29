@@ -691,7 +691,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
             identity: UnknownCommitIdentity::SnapshotSend(Box::new(KeyedSnapshotSend {
                 target: request.object_id,
                 operation_id: evidence.operation_id(),
-                delete_stage: None,
+                operation: novarocks_connector_api::connector::ConnectorSnapshotOperation::Delete,
                 records: vec![KeyedSendRecord {
                     owner: record.owner,
                     name: record.name,

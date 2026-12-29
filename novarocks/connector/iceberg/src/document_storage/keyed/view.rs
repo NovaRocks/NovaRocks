@@ -392,6 +392,15 @@ pub(crate) fn validate_record_binding(
     Ok(())
 }
 
+pub(crate) fn snapshot_operation(operation: &Operation) -> ConnectorSnapshotOperation {
+    match operation {
+        Operation::Append => ConnectorSnapshotOperation::Append,
+        Operation::Delete => ConnectorSnapshotOperation::Delete,
+        Operation::Overwrite => ConnectorSnapshotOperation::Overwrite,
+        Operation::Replace => ConnectorSnapshotOperation::Replace,
+    }
+}
+
 pub(crate) fn project_snapshot_scope(
     snapshot: &crate::iceberg::spec::Snapshot,
     current: bool,
@@ -399,12 +408,7 @@ pub(crate) fn project_snapshot_scope(
 ) -> Result<KeyedSnapshotObservation, KeyedDocumentReadError> {
     let summary = &snapshot.summary().additional_properties;
     let standard = summary.get(refresh_state::SUMMARY_KEY);
-    let operation = match snapshot.summary().operation {
-        Operation::Append => ConnectorSnapshotOperation::Append,
-        Operation::Delete => ConnectorSnapshotOperation::Delete,
-        Operation::Overwrite => ConnectorSnapshotOperation::Overwrite,
-        Operation::Replace => ConnectorSnapshotOperation::Replace,
-    };
+    let operation = snapshot_operation(&snapshot.summary().operation);
     let records = if include_private_records {
         parse_snapshot_records(summary, current)?
     } else {
@@ -423,9 +427,6 @@ pub(crate) fn project_snapshot_scope(
             .get(crate::commit::slot_change::SLOT_STORAGE_EFFECT_SUMMARY_KEY)
             .and_then(|value| DocumentIdentity::parse_hex(value).ok())
             .map(DocumentIdentity::to_bytes),
-        full_refresh_stage_witness: summary
-            .get(crate::commit::mv_send::FULL_REFRESH_STAGE_SUMMARY_KEY)
-            .cloned(),
         managed_repartition_effect: summary
             .get(crate::commit::write_stack::control::MANAGED_REPARTITION_EFFECT_SUMMARY_KEY)
             .cloned(),

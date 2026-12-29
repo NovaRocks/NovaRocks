@@ -800,7 +800,6 @@ fn cold_result_reads_root_history_and_current_with_own_state_identity_and_layout
                 refresh_state_digest: None,
                 records: old_records,
                 slot_storage_effect_digest: None,
-                full_refresh_stage_witness: None,
                 managed_repartition_effect: None,
             }],
             refs: BTreeMap::new(),

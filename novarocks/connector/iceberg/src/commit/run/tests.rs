@@ -1248,7 +1248,7 @@ fn actual_snapshot_updates(fixture: &Fixture) -> Vec<crate::iceberg::spec::Snaps
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence() {
     let fixture = keyed_fixture().await;
-    // The full replacement has both stages even with no parent and no rows.
+    // A zero-row publication advances the head exactly once even without a parent.
     for expected_parent in [None, Some(())] {
         let prepared = prepare_keyed(
             &fixture,
@@ -1283,26 +1283,11 @@ async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence()
             .and_then(|v| v.snapshot_id())
             .unwrap();
         let snapshots = actual_snapshot_updates(&fixture);
-        let [deleted, appended] = snapshots.as_slice() else {
-            panic!("Full refresh must publish both snapshots");
+        let [appended] = snapshots.as_slice() else {
+            panic!("An empty publication must write one snapshot");
         };
-        assert_eq!(deleted.parent_snapshot_id(), prepared.base_snapshot_id);
-        assert_eq!(
-            deleted.summary().operation,
-            crate::iceberg::spec::Operation::Delete
-        );
-        assert_eq!(
-            deleted.summary().additional_properties["total-records"],
-            "0"
-        );
-        assert!(
-            !deleted
-                .summary()
-                .additional_properties
-                .contains_key(ICEBERG_WRITE_SESSION_MARKER_PROPERTY)
-        );
         assert_eq!(appended.snapshot_id(), id);
-        assert_eq!(appended.parent_snapshot_id(), Some(deleted.snapshot_id()));
+        assert_eq!(appended.parent_snapshot_id(), prepared.base_snapshot_id);
         assert_eq!(
             appended.summary().operation,
             crate::iceberg::spec::Operation::Append
@@ -1318,7 +1303,6 @@ async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence()
                 .contains_key(ICEBERG_WRITE_SESSION_MARKER_PROPERTY)
         );
         for (key, value) in &prepared.records {
-            assert!(!deleted.summary().additional_properties.contains_key(key));
             assert_eq!(
                 appended.summary().additional_properties.get(key),
                 Some(value)
@@ -1334,10 +1318,7 @@ async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence()
             commits[0].ref_requirements,
             vec![("main".into(), prepared.base_snapshot_id)]
         );
-        assert_eq!(
-            commits[0].ref_updates,
-            vec![("main".into(), deleted.snapshot_id()), ("main".into(), id)]
-        );
+        assert_eq!(commits[0].ref_updates, vec![("main".into(), id)]);
         let updates = fixture.catalog.raw_updates();
         let properties: HashMap<_, _> = updates
             .iter()
@@ -1371,7 +1352,7 @@ async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn keyed_full_zero_output_deletes_then_appends_an_empty_snapshot() {
+async fn keyed_full_zero_output_publishes_a_single_delete_with_records() {
     let fixture = keyed_fixture().await;
     append_snapshot_for_test(
         fixture.connector.clone(),
@@ -1393,22 +1374,24 @@ async fn keyed_full_zero_output_deletes_then_appends_an_empty_snapshot() {
         ExternalMutationOutcome::KnownCommitted { .. }
     ));
     let snapshots = actual_snapshot_updates(&fixture);
-    let [deleted, appended] = snapshots.as_slice() else {
-        panic!("Full refresh must publish a deletion and an empty append");
+    let [deleted] = snapshots.as_slice() else {
+        panic!("Full refresh must delete the original rows in one snapshot");
     };
     assert_eq!(
         deleted.summary().operation,
         crate::iceberg::spec::Operation::Delete
     );
+    assert_eq!(deleted.parent_snapshot_id(), prepared.base_snapshot_id);
     assert_eq!(
-        appended.summary().operation,
-        crate::iceberg::spec::Operation::Append
-    );
-    assert_eq!(appended.parent_snapshot_id(), Some(deleted.snapshot_id()));
-    assert_eq!(
-        appended.summary().additional_properties["total-records"],
+        deleted.summary().additional_properties["total-records"],
         "0"
     );
+    for (key, value) in &prepared.records {
+        assert_eq!(
+            deleted.summary().additional_properties.get(key),
+            Some(value)
+        );
+    }
     let committed = fixture
         .catalog
         .load_table(fixture.table.identifier())
@@ -1419,7 +1402,7 @@ async fn keyed_full_zero_output_deletes_then_appends_an_empty_snapshot() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_original_append() {
+async fn full_refresh_lost_reply_recovers_only_the_original_publication() {
     let fixture = publication_fixture(FormatVersion::V2, false, true, None).await;
     let prepared = prepare_keyed(&fixture, b"result").await;
     let control = write_control(&fixture);
@@ -1431,19 +1414,16 @@ async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_origin
         panic!("the applied send reply was lost");
     };
     let snapshots = actual_snapshot_updates(&fixture);
-    let [deleted, append] = snapshots.as_slice() else {
-        panic!("the original send must publish two snapshots");
+    let [append] = snapshots.as_slice() else {
+        panic!("Full refresh must publish one snapshot");
     };
-    let mut marked = snapshots.iter().filter(|snapshot| {
-        snapshot
+    assert!(
+        append
             .summary()
             .additional_properties
             .contains_key(ICEBERG_WRITE_SESSION_MARKER_PROPERTY)
-    });
-    assert_eq!(marked.next().unwrap().snapshot_id(), append.snapshot_id());
-    assert!(marked.next().is_none());
-    assert_eq!(append.parent_snapshot_id(), Some(deleted.snapshot_id()));
-    assert_eq!(deleted.parent_snapshot_id(), prepared.base_snapshot_id);
+    );
+    assert_eq!(append.parent_snapshot_id(), prepared.base_snapshot_id);
     let storage = fixture
         .catalog
         .load_table(fixture.table.identifier())
@@ -1463,30 +1443,26 @@ async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_origin
     };
     assert_eq!(selection.snapshot, append.snapshot_id());
     assert_eq!(selection.parent, prepared.base_snapshot_id);
-    let witness = &deleted.summary().additional_properties
-        [crate::commit::mv_send::FULL_REFRESH_STAGE_SUMMARY_KEY];
-    let proof: serde_json::Value = serde_json::from_str(witness).unwrap();
-    assert_eq!(proof["delete_snapshot"], deleted.snapshot_id());
-    assert_eq!(proof["append_snapshot"], append.snapshot_id());
-    assert_eq!(proof["table_uuid"], storage.metadata().uuid().to_string());
-
-    let mut without_append = serde_json::to_value(storage.metadata()).unwrap();
-    without_append["snapshots"]
+    let observed = original
+        .attribution
+        .observe_table_metadata(storage.metadata())
+        .unwrap();
+    assert!(original.attribution.matches_observation(&observed));
+    let mut conflicting = serde_json::to_value(storage.metadata()).unwrap();
+    let changed = conflicting["snapshots"]
         .as_array_mut()
         .unwrap()
-        .retain(|snapshot| snapshot["snapshot-id"] != append.snapshot_id());
-    without_append["current-snapshot-id"] = deleted.snapshot_id().into();
-    without_append["refs"]["main"]["snapshot-id"] = deleted.snapshot_id().into();
-    let without_append = serde_json::from_value(without_append).unwrap();
-    assert!(matches!(
-        original.attribution.observe_table_metadata(&without_append),
-        Some(
-            crate::commit::publication_descriptor::PositiveAttributionObservation::KeyedSnapshot {
-                observed: crate::commit::mv_send::KeyedSnapshotObservation::Delete { .. },
-                ..
-            }
-        )
-    ));
+        .iter_mut()
+        .find(|snapshot| snapshot["snapshot-id"] == append.snapshot_id())
+        .unwrap();
+    changed["summary"]["operation"] = "replace".into();
+    let conflicting = serde_json::from_value(conflicting).unwrap();
+    assert!(
+        original
+            .attribution
+            .observe_table_metadata(&conflicting)
+            .is_none()
+    );
     let ExternalMutationOutcome::KnownCommitted { receipt, .. } = control
         .reconcile_write(ConnectorWriteSessionReconcileRequest {
             commit: plan.commit_session(),
@@ -1845,7 +1821,7 @@ async fn assert_keyed_unknown_retains_artifacts(fixture: Fixture, prepared: Prep
         assert!(std::path::Path::new(path.strip_prefix("file://").unwrap()).exists());
     }
     let lists = actual_snapshot_updates(&fixture);
-    assert_eq!(lists.len(), if full { 2 } else { 1 });
+    assert_eq!(lists.len(), 1);
     assert!(
         lists
             .iter()
@@ -1854,13 +1830,7 @@ async fn assert_keyed_unknown_retains_artifacts(fixture: Fixture, prepared: Prep
     let append = lists.last().unwrap();
     assert_eq!(append.summary().additional_properties["added-records"], "1");
     if full {
-        let deleted = &lists[0];
-        assert_eq!(deleted.parent_snapshot_id(), prepared.base_snapshot_id);
-        assert_eq!(append.parent_snapshot_id(), Some(deleted.snapshot_id()));
-        assert_eq!(
-            deleted.summary().additional_properties["total-records"],
-            "0"
-        );
+        assert_eq!(append.parent_snapshot_id(), prepared.base_snapshot_id);
         assert_eq!(append.summary().additional_properties["total-records"], "1");
     }
     assert_eq!(
@@ -1919,18 +1889,14 @@ async fn keyed_full_refresh_conflict_with_zero_retries_cleans_owned_files() {
     assert_eq!(failure.failure_fact().reason(), COMMIT_TRANSACTION_CONFLICT);
     assert_eq!(fixture.catalog.commits().len(), 1);
     let snapshots = actual_snapshot_updates(&fixture);
-    let [deleted, appended] = snapshots.as_slice() else {
-        panic!("one rejected Full request contains two snapshots");
+    let [appended] = snapshots.as_slice() else {
+        panic!("One rejected Full request contains one snapshot");
     };
-    assert_eq!(
-        deleted.summary().operation,
-        crate::iceberg::spec::Operation::Delete
-    );
     assert_eq!(
         appended.summary().operation,
         crate::iceberg::spec::Operation::Append
     );
-    assert_eq!(appended.parent_snapshot_id(), Some(deleted.snapshot_id()));
+    assert_eq!(appended.parent_snapshot_id(), prepared.base_snapshot_id);
     assert!(!std::path::Path::new(data.strip_prefix("file://").unwrap()).exists());
     for snapshot in snapshots {
         let list = std::path::Path::new(snapshot.manifest_list().strip_prefix("file://").unwrap());
@@ -2057,58 +2023,19 @@ async fn assert_keyed_branch_publication(
     let snapshots = actual_snapshot_updates(fixture);
     let published = snapshots.last().expect("publication snapshot");
     assert_eq!(published.snapshot_id(), snapshot_id);
+    assert_exact_target_mutation(
+        fixture,
+        prepared.base_snapshot_id,
+        expected_updates,
+        snapshot_id,
+    );
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(published.parent_snapshot_id(), prepared.base_snapshot_id);
     if prepared.declaration.technique() == ConnectorManagedPublicationTechnique::Full {
-        let [deleted, append] = snapshots.as_slice() else {
-            panic!("Full publication requires a delete followed by append");
-        };
-        assert_eq!(commits.len(), 1);
         assert_eq!(
-            commits[0].uuid_requirements,
-            vec![fixture.table.metadata().uuid()]
-        );
-        assert_eq!(
-            commits[0].ref_requirements,
-            vec![("main".into(), prepared.base_snapshot_id)]
-        );
-        assert_eq!(commits[0].update_kinds, expected_updates);
-        assert_eq!(
-            commits[0].ref_updates,
-            vec![
-                ("main".into(), deleted.snapshot_id()),
-                ("main".into(), snapshot_id)
-            ]
-        );
-        assert_eq!(deleted.parent_snapshot_id(), prepared.base_snapshot_id);
-        assert_eq!(append.parent_snapshot_id(), Some(deleted.snapshot_id()));
-        assert_eq!(
-            deleted.summary().operation,
-            crate::iceberg::spec::Operation::Delete
-        );
-        assert_eq!(
-            append.summary().operation,
+            published.summary().operation,
             crate::iceberg::spec::Operation::Append
         );
-        assert!(
-            !deleted
-                .summary()
-                .additional_properties
-                .contains_key(ICEBERG_WRITE_SESSION_MARKER_PROPERTY)
-        );
-        assert!(
-            prepared
-                .records
-                .keys()
-                .all(|key| !deleted.summary().additional_properties.contains_key(key))
-        );
-    } else {
-        assert_exact_target_mutation(
-            fixture,
-            prepared.base_snapshot_id,
-            expected_updates,
-            snapshot_id,
-        );
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(published.parent_snapshot_id(), prepared.base_snapshot_id);
     }
     for requirement in ["assert-current-schema-id", "assert-default-spec-id"] {
         assert!(commits[0].requirement_kinds.contains(&requirement));
@@ -2359,8 +2286,6 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
             "set-default-spec",
             "add-snapshot",
             "set-snapshot-ref",
-            "add-snapshot",
-            "set-snapshot-ref",
             "set-properties",
         ],
     )
@@ -2423,14 +2348,13 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
     };
     assert_eq!(receipt.resulting_row_count(), Some(1));
     let snapshots = actual_snapshot_updates(&fixture);
-    let [deleted, appended] = snapshots.as_slice() else {
-        panic!("Full refresh must publish both snapshots");
+    let [appended] = snapshots.as_slice() else {
+        panic!("Full refresh must publish exactly one snapshot");
     };
-    assert_eq!(deleted.parent_snapshot_id(), Some(snapshot_id));
-    assert_eq!(appended.parent_snapshot_id(), Some(deleted.snapshot_id()));
+    assert_eq!(appended.parent_snapshot_id(), Some(snapshot_id));
     assert_eq!(
-        deleted.summary().additional_properties["total-records"],
-        "0"
+        appended.summary().operation,
+        crate::iceberg::spec::Operation::Append
     );
     assert_eq!(
         appended.summary().additional_properties["total-records"],
@@ -2446,6 +2370,100 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
         expected.spec_id()
     );
     assert_eq!(live_data_paths(&fixture, &after).await, [path]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keyed_repartition_replaces_live_files_across_specs_in_one_snapshot() {
+    use crate::iceberg::spec::{ManifestStatus, Operation};
+    let fixture = keyed_fixture().await;
+    append_snapshot_for_test(
+        fixture.connector.clone(),
+        fixture.table.clone(),
+        vec![written_file(&fixture.table, "repartition-old")],
+        "main".into(),
+        BTreeMap::new(),
+    )
+    .await
+    .unwrap();
+    let original = fixture
+        .catalog
+        .load_table(fixture.table.identifier())
+        .await
+        .unwrap();
+    let old = live_data_paths(&fixture, &original).await;
+    assert_eq!(old.len(), 1);
+    let original_spec = original.metadata().default_partition_spec_id();
+    let prepared =
+        prepare_keyed_variant(&fixture, ConnectorManagedPublicationTechnique::Full, true).await;
+    let output_spec = prepared
+        .declaration
+        .expected_committed_partitioning()
+        .unwrap()
+        .spec_id();
+    assert_ne!(original_spec, output_spec);
+    fixture.catalog.clear();
+    let control = write_control(&fixture);
+    let plan = control
+        .begin_write(keyed_begin_shape(
+            &prepared,
+            ConnectorManagedPublicationShape::Data,
+        ))
+        .unwrap();
+    let (request, path) = keyed_data_finish(&fixture, &plan, &prepared).await;
+    let ExternalMutationOutcome::KnownCommitted { receipt, .. } =
+        control.finish_write(request).unwrap()
+    else {
+        panic!("Repartition must replace the original live files");
+    };
+    let snapshots = actual_snapshot_updates(&fixture);
+    let [snapshot] = snapshots.as_slice() else {
+        panic!("Repartition must publish one snapshot");
+    };
+    assert_eq!(
+        snapshot.parent_snapshot_id(),
+        original.metadata().current_snapshot_id()
+    );
+    assert_eq!(snapshot.summary().operation, Operation::Overwrite);
+    assert_eq!(receipt.resulting_row_count(), Some(1));
+    assert_eq!(
+        receipt
+            .committed_version()
+            .and_then(|version| version.snapshot_id()),
+        Some(snapshot.snapshot_id())
+    );
+    let after = fixture
+        .catalog
+        .load_table(fixture.table.identifier())
+        .await
+        .unwrap();
+    assert_eq!(after.metadata().default_partition_spec_id(), output_spec);
+    assert_eq!(live_data_paths(&fixture, &after).await, [path.clone()]);
+    let list = crate::manifest::load_manifest_list(snapshot, after.file_io(), after.metadata())
+        .await
+        .unwrap();
+    assert_eq!(list.entries().len(), 2);
+    for (spec, name, status) in [
+        (original_spec, &old[0], ManifestStatus::Deleted),
+        (output_spec, &path, ManifestStatus::Added),
+    ] {
+        let file = list
+            .entries()
+            .iter()
+            .find(|file| file.partition_spec_id == spec)
+            .unwrap();
+        assert_eq!(file.added_snapshot_id, snapshot.snapshot_id());
+        let bytes = after
+            .file_io()
+            .new_input(&file.manifest_path)
+            .unwrap()
+            .read()
+            .await
+            .unwrap();
+        let manifest = crate::iceberg::spec::Manifest::parse_avro(&bytes).unwrap();
+        assert_eq!(manifest.entries().len(), 1);
+        assert_eq!(manifest.entries()[0].status(), status);
+        assert_eq!(manifest.entries()[0].data_file().file_path(), name.as_str());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

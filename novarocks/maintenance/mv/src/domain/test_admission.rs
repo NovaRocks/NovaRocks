@@ -38,7 +38,6 @@ pub fn fixture_head_snapshot(
         refresh_state_digest: None,
         records: view.current_records.clone(),
         slot_storage_effect_digest: None,
-        full_refresh_stage_witness: None,
         managed_repartition_effect: None,
     })
 }
