@@ -280,9 +280,9 @@ fn pressure_interrupts_an_inventory_between_directories() {
             recovery.suspend(&dirs, false);
         }
     });
-    recovery.run(pass).unwrap();
+    recovery.run_if(pass, || true).unwrap();
     assert!(dirs.iter().all(|dir| !dir.ready()));
-    recovery.run(&dirs).unwrap();
+    recovery.run_if(&dirs, || true).unwrap();
     assert!(dirs.iter().all(|dir| dir.ready()));
 }
 
@@ -303,4 +303,21 @@ fn a_failed_inventory_can_retry_without_blocking_other_directories() {
     store.recover().unwrap();
     assert!(store.snapshot()[0].ready);
     assert!(store.read(key(4), 4, 0, &mut [0; 4]));
+}
+
+#[test]
+fn pressure_recovery_waits_for_clearance_and_never_reopens_stopped_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let store = DiskStore::open(config(&root, &[65536])).unwrap();
+    store.recover().unwrap();
+    assert!(store.snapshot()[0].ready);
+    store.set_pressure(true);
+    store.recover().unwrap();
+    assert!(!store.snapshot()[0].ready);
+    store.set_pressure(false);
+    assert!(store.snapshot()[0].ready);
+    store.set_pressure(true);
+    store.stop();
+    store.set_pressure(false);
+    assert!(!store.snapshot()[0].ready);
 }

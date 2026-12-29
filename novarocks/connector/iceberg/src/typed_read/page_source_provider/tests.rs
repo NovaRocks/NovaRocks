@@ -251,7 +251,6 @@ fn staged_parquet_file(
                 enable_parquet_reader_page_index: true,
                 ..Default::default()
             },
-            ..IcebergPageSourceProviderOptions::default()
         },
     );
     let mut prepared = IcebergPreparedPageSource {

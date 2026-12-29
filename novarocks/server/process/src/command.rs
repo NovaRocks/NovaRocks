@@ -233,6 +233,7 @@ async fn run_backend(
     let started_at = Instant::now();
     install_storage(&mut role).await?;
     let worker = composition::compose_role_worker_resources(&role.config, runtime.clone())?;
+    let disk = worker.filesystem.disk_store().cloned();
     let scan_io = start_backend_scan_io(&role.config, &worker.memory)?;
     let backend = match composition::compose_worker_server_config(
         &role.config,
@@ -271,6 +272,7 @@ async fn run_backend(
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let mut shutdown = crate::roles::worker::WorkerShutdown {
+        disk,
         signal: termination.stop(),
         graceful: graceful_shutdown(&role.config, termination.request()),
         activity: None,
@@ -341,6 +343,7 @@ async fn run_all_in_one(
     install_storage(&mut fe).await?;
     install_storage(&mut be).await?;
     let worker = composition::compose_role_worker_resources(&be.config, runtime.clone())?;
+    let disk = worker.filesystem.disk_store().cloned();
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let coordinator = composition::compose_coordinator_role_config(
@@ -397,6 +400,7 @@ async fn run_all_in_one(
     let backend_scan_io = scan_io.services();
     let (backend_stop_tx, signal) = role_stop_channel();
     let mut backend_stop = crate::roles::worker::WorkerShutdown {
+        disk,
         signal,
         graceful: graceful_shutdown(&be.config, backend_stop_tx.clone()),
         activity: None,

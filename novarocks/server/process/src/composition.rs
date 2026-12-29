@@ -784,6 +784,7 @@ pub(crate) fn compose_coordinator_role_config(
         .authentication
         .with_access_control(connector_control.access_control());
     Ok(CoordinatorRoleConfig {
+        disk: filesystem.disk_store().cloned(),
         application: CoordinatorApplicationOpenConfig {
             coordination,
             execution,
@@ -971,12 +972,13 @@ pub fn compose_connector_file_planning_resources(
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<FsAccessResources> {
     let resources = compose_connector_file_resources(runtime, Default::default())?;
-    install_cache_managers(config, resources)
+    install_cache_managers(config, resources, Default::default())
 }
 
 fn install_cache_managers(
     config: &NovaRocksConfig,
     resources: FsAccessResources,
+    observation: novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
 ) -> anyhow::Result<FsAccessResources> {
     let memory = config.prepared_cache_managers.memory;
     let size = memory.max_size(config.runtime.effective_process_mem_limit_bytes()?);
@@ -985,13 +987,30 @@ fn install_cache_managers(
         memory.max_content_length,
         memory.ttl,
     );
-    Ok(resources.with_memory_store(std::sync::Arc::new(store)))
+    let resources = resources.with_memory_store(std::sync::Arc::new(store));
+    let Some(settings) = &config.prepared_cache_managers.disk else {
+        return Ok(resources);
+    };
+    let disk = novarocks_fs::file_system_cache::disk::DiskStore::open_on(
+        settings.clone(),
+        observation,
+        resources.file_io_spawner().clone(),
+        config.runtime.actual_data_runtime_threads(),
+    )
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Cannot initialize Alluxio cache directories ({:?})",
+            error.kind()
+        )
+    })?;
+    Ok(resources.with_disk_store(disk))
 }
 
 fn cache_observation(
     resources: &FsAccessResources,
 ) -> Option<novarocks_node_management::node_metrics::CacheObservation> {
     let memory = resources.memory_store()?.clone();
+    let disk = resources.disk_store().cloned();
     Some(std::sync::Arc::new(move |metrics| {
         let sample = memory.snapshot();
         metrics.manager(
@@ -1022,13 +1041,49 @@ fn cache_observation(
                 ],
             );
         }
+        if let Some(store) = &disk {
+            let sample = store.snapshot();
+            let sum =
+                |value: fn(&novarocks_fs::file_system_cache::disk::DirectorySnapshot) -> u64| {
+                    sample.iter().map(value).fold(0u64, u64::saturating_add)
+                };
+            metrics.manager(
+                "alluxio",
+                &[
+                    ("capacity", store.capacity()),
+                    ("retained", sum(|dir| dir.used)),
+                    ("expanding", sum(|dir| dir.reserved)),
+                    ("entries", sum(|dir| dir.entries as u64)),
+                    ("evictions", sum(|dir| dir.evictions)),
+                    ("fill_failures", sum(|dir| dir.fill_failures)),
+                    ("ready", sum(|dir| u64::from(dir.ready))),
+                    ("scanned", sum(|dir| dir.scanned)),
+                ],
+            );
+            for (catalog, stats) in store.catalog_stats() {
+                metrics.catalog(
+                    "alluxio",
+                    &catalog,
+                    &[
+                        ("hit", stats.hits),
+                        ("miss", stats.misses),
+                        ("bypass", stats.bypasses),
+                    ],
+                    &[
+                        ("cache", stats.bytes_read_from_cache),
+                        ("external", stats.bytes_read_externally),
+                        ("failed", stats.failed_read_bytes),
+                    ],
+                );
+            }
+        }
     }))
 }
 
 pub(crate) struct WorkerResources {
     layout: novarocks_memory::protection::WorkerMemoryLayout,
     pub(crate) memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
-    filesystem: FsAccessResources,
+    pub(crate) filesystem: FsAccessResources,
 }
 
 pub(crate) fn compose_role_worker_resources(
@@ -1037,7 +1092,11 @@ pub(crate) fn compose_role_worker_resources(
 ) -> anyhow::Result<WorkerResources> {
     let mut worker =
         compose_worker_resources(config.runtime.effective_worker_memory_layout()?, runtime)?;
-    worker.filesystem = install_cache_managers(config, worker.filesystem)?;
+    let lanes = worker.memory.create_service_observation();
+    let observation = novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(
+        move |step| lanes.run_service(step),
+    );
+    worker.filesystem = install_cache_managers(config, worker.filesystem, observation)?;
     Ok(worker)
 }
 

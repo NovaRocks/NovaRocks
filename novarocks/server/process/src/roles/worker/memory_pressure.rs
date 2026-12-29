@@ -53,6 +53,7 @@ impl Stop {
 type Result = std::result::Result<(), WorkerApplicationError>;
 
 pub(super) struct Supervisor {
+    disk: Option<std::sync::Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
     request: RoleStopRequest,
     task: JoinHandle<Result>,
     #[cfg(novarocks_dev_controls)]
@@ -101,6 +102,7 @@ impl Supervisor {
         });
         Self {
             request,
+            disk: None,
             task,
             #[cfg(novarocks_dev_controls)]
             pages: None,
@@ -108,6 +110,9 @@ impl Supervisor {
     }
 
     pub(super) fn stop(&self) {
+        if let Some(store) = &self.disk {
+            store.stop();
+        }
         self.request.request();
         #[cfg(novarocks_dev_controls)]
         if let Some(pages) = &self.pages {
@@ -252,6 +257,7 @@ pub(super) fn install(
     host: &super::WorkerApplicationHost,
     memory: Arc<LocalMemoryManager>,
     observation: WorkerPressureObservation,
+    disk: Option<std::sync::Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
 ) -> Supervisor {
     let worker = Worker {
         process: host.process_descriptor().process_id(),
@@ -276,6 +282,7 @@ pub(super) fn install(
     let (pages, sampler) = pages::install(role, host, layout, origin, &worker.memory);
     #[cfg(novarocks_dev_controls)]
     let mut cycle = 0u64;
+    let manager = disk.clone();
     let supervisor = Supervisor::start(role, move |stop| {
         #[cfg(novarocks_dev_controls)]
         let started = Instant::now();
@@ -315,6 +322,13 @@ pub(super) fn install(
                 result
             },
         ) {
+            if let Some(store) = &manager {
+                match pressure::classify(layout, &decision.before) {
+                    InitialReading::Purge => store.set_pressure(true),
+                    InitialReading::Direct => store.set_pressure(false),
+                    InitialReading::Unavailable => {}
+                }
+            }
             if let Some(report) = &protection {
                 tracing::warn!(
                     process=%worker.process,
@@ -350,8 +364,9 @@ pub(super) fn install(
             sampler.completed_cycle();
         }
     });
-    #[cfg(novarocks_dev_controls)]
     let supervisor = Supervisor {
+        disk,
+        #[cfg(novarocks_dev_controls)]
         pages,
         ..supervisor
     };

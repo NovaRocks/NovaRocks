@@ -647,7 +647,6 @@ where
                 context: self.context.clone(),
                 options: IcebergPageSourceProviderOptions {
                     reader_options: settings.reader_options,
-                    ..self.options.clone()
                 },
                 parquet_policy: settings.parquet_policy,
                 sizing: settings.sizing,

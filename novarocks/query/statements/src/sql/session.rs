@@ -315,7 +315,7 @@ pub use novarocks_coordination::memory::ClusterMemoryLimits;
 ///
 /// This type deliberately contains no protocol DTO. MySQL and role
 /// adapters project this state into their own validated wire contracts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionExecutionSettings {
     explain_detail: ExplainDetail,
     query_max_run_time: Option<Duration>,
@@ -329,24 +329,6 @@ pub struct SessionExecutionSettings {
     coordinator_task_concurrency: Option<i32>,
     runtime_filter_scan_wait_time_ms: Option<i64>,
     runtime_filter_wait_timeout_ms: Option<i32>,
-}
-
-impl Default for SessionExecutionSettings {
-    fn default() -> Self {
-        Self {
-            explain_detail: ExplainDetail::default(),
-            query_max_run_time: None,
-            query_max_planning_time: None,
-            worker_wait: WorkerWaitPolicy::default(),
-            query_mem_limit_bytes: None,
-            cluster_memory: ClusterMemoryLimits::default(),
-            task_concurrency: None,
-            max_drivers_per_task: None,
-            coordinator_task_concurrency: None,
-            runtime_filter_scan_wait_time_ms: None,
-            runtime_filter_wait_timeout_ms: None,
-        }
-    }
 }
 
 impl SessionExecutionSettings {

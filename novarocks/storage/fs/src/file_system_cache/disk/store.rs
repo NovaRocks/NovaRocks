@@ -145,6 +145,14 @@ impl Directory {
         }
     }
 
+    pub(super) fn needs_inventory(&self) -> bool {
+        if self.capacity == 0 || self.ttl.is_zero() {
+            return false;
+        }
+        let state = self.state();
+        !state.stopped && !state.stats.ready
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.state().stats.ready
     }
@@ -248,6 +256,9 @@ impl Directory {
                     .saturating_sub(used)
                     .saturating_sub(state.stats.reserved);
                 if entry.len <= available && !state.index.recent.contains_key(&key) {
+                    if state.index.recent.try_reserve(1).is_err() {
+                        return Err(io::Error::from(io::ErrorKind::OutOfMemory));
+                    }
                     state.index.insert(key, entry);
                     used += entry.len;
                     continue;
@@ -482,6 +493,12 @@ impl PageFill {
         state.stats.reserved -= len;
         state.stats.used += len;
         if state.generation == self.generation && !state.index.recent.contains_key(&self.key) {
+            if state.index.recent.try_reserve(1).is_err() {
+                state.stats.fill_failures += 1;
+                drop(state);
+                directory.shrink();
+                return;
+            }
             state.index.insert(self.key, entry);
         } else {
             drop(state);

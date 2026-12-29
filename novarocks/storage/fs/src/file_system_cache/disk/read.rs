@@ -101,6 +101,9 @@ impl DiskStore {
         scope: DiskScope,
         allowed: Option<Range<u64>>,
     ) -> Arc<DiskBinding> {
+        // Retry optional index memory on a later authorized input, never on
+        // metrics collection or in the allocator's pressure callback.
+        self.resume();
         let counters = self.observation.run(|| {
             self.meters
                 .lock()
@@ -141,7 +144,7 @@ impl DiskStore {
 
 // The range service owns the job and window until the underlying I/O exits.
 // Hand off the executor core while doing synchronous positioned disk I/O.
-fn local_io<T>(step: impl FnOnce() -> T) -> T {
+pub(super) fn local_io<T>(step: impl FnOnce() -> T) -> T {
     if tokio::runtime::Handle::try_current()
         .is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
     {
