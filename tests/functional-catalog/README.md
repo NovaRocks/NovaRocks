@@ -432,6 +432,7 @@ Writer placement, partition routing, batching, and result delivery
 
 **System secondary**
 
+- `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 
 ### `exchange.flow`
@@ -755,6 +756,10 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/variant_write_rejected`
 - `sql-case:iceberg-compatibility/writer_wide_page`
 - `sql-case:iceberg-hms/iceberg_hms_read_only_compatibility`
+
+**System primary**
+
+- `system-scenario:connector/aws-hms-read` · [definition](../system-test-runner/src/scenarios/aws_hms.rs)
 
 **SQL secondary**
 
@@ -1493,6 +1498,7 @@ Object-store access and object read, write, and delete behavior
 **System primary**
 
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 

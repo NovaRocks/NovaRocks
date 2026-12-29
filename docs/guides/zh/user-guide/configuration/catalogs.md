@@ -55,6 +55,8 @@ under the License.
 
 [对象存储](../storage/README.md)的端点、地域和访问权限需要按角色配置。找不到 Catalog 时，先检查文件名、启用状态和预检输出。找不到匹配的计算节点时，再对照各角色的文件及重启记录。能列库但读文件失败时，检查 BE 到存储的路径和权限。见[完整接入与错误对照](../getting-started/first-iceberg-table.md)。
 
+使用 [S3 身份配置](../storage/properties.md#s3auth-type) 时，FE 和 BE 均从本机解析文件凭据。REST 目录的 OAuth2 令牌仅用于目录访问。启用目录下发的文件凭据后，各角色仍在本机确定 S3 端点、区域和寻址方式。HMS 保留只读限制。
+
 ## 开发动态目录
 
 开发构建的 FE 可在 `config.properties` 选择 `catalog.management=dynamic` 与 `catalog.store=memory`。BE 选择 `catalog.management=dynamic` 并省略 `catalog.store`。此模式用 `CREATE CATALOG` 和 `DROP CATALOG` 管理该 FE 进程中的开发目录。FE 重启后重新执行创建。发布构建在启动预检拒绝动态模式。

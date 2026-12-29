@@ -266,7 +266,7 @@
 | `parquet.writer.row-group-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `parquet.writer.validation-percentage` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `s3.application-id` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `s3.auth-type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `s3.auth-type` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Authentication mode for accessing S3 |
 | `s3.aws-access-key` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local S3 access key |
 | `s3.aws-secret-key` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local S3 secret key |
 | `s3.canned-acl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
@@ -278,21 +278,21 @@
 | `s3.endpoint` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | S3 service endpoint |
 | `s3.exclusive-create` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `s3.expect-continue-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `s3.external-id` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `s3.external-id` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | External ID for S3 AssumeRole |
 | `s3.http-proxy` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.http-proxy.non-proxy-hosts` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.http-proxy.password` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.http-proxy.preemptive-basic-auth` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.http-proxy.secure` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.http-proxy.username` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `s3.iam-role` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `s3.iam-role` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | IAM role ARN for S3 access |
 | `s3.max-connections` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.max-error-retries` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.path-style-access` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Use path-style S3 requests |
 | `s3.region` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | S3 region |
 | `s3.requester-pays` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.retry-mode` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `s3.role-session-name` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `s3.role-session-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role session name for S3 AssumeRole |
 | `s3.security-mapping.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide an equivalent role-local S3 security mapping |
 | `s3.signer-type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.socket-connect-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
@@ -303,8 +303,8 @@
 | `s3.sse.type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.storage-class` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.streaming.part-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `s3.sts.endpoint` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `s3.sts.region` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `s3.sts.endpoint` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | STS endpoint for S3 AssumeRole |
+| `s3.sts.region` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | STS region for S3 AssumeRole |
 | `s3.tcp-keep-alive` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.use-web-identity-token-credentials-provider` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `security.config-file` | `catalog/*.properties` | coordinator | required |  | novarocks-iceberg | Catalog authorization JSON file or URL |
