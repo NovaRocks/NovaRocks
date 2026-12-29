@@ -157,7 +157,7 @@ async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window
     }
 }
 
-use crate::query::mv_read_action::tests::source_projection_tests::SourceFixture;
+use crate::query::mv_read_action::tests::source_projection::SourceFixture;
 use novarocks_connector_api::connector::ConnectorMvSourceWindow;
 use novarocks_mv::freshness::MvIneligibleReason;
 
