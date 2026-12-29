@@ -852,4 +852,79 @@ fn vended_object_store_uses_the_request_resolver_instead_of_static_credentials()
     cancel.cancel();
     assert!(runtime.block_on(check()).is_err());
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+    // Even a request that would not need to sign a GET must be admitted
+    // before a lookup. A refusal must not be recorded as a cache miss.
+    let mut metadata = binding.clone();
+    let store = Arc::new(MemoryStore::new(4096, 128, Duration::from_secs(30)));
+    metadata.resources = metadata.resources.with_memory_store(store.clone());
+    metadata.metadata_scope = Some(MemoryScope::new(
+        vended_catalog_properties().handle().clone(),
+    ));
+    let io = crate::fs_io::metadata_file_io("", metadata);
+    let input = io.new_input("s3://warehouse/table/data.parquet").unwrap();
+    assert!(runtime.block_on(input.metadata()).is_err());
+    assert!(runtime.block_on(input.read()).is_err());
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 4);
+    assert!(store.snapshot().catalogs.is_empty());
+}
+
+#[tokio::test]
+async fn immutable_input_pins_authorized_bytes_between_length_reservation_and_delivery() {
+    let runtime = tokio::runtime::Handle::current();
+    let mut binding = IcebergReadBinding::new(
+        None,
+        FsAccessResolver::new(),
+        Arc::new(TokioFileIoRuntime::new(runtime.clone())),
+        novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
+        Arc::new(TokioFileIoSpawner::new(runtime)),
+    );
+    let store = Arc::new(MemoryStore::new(4096, 8, Duration::from_secs(3600)));
+    binding.resources = binding.resources.with_memory_store(store.clone());
+    binding.metadata_scope = Some(MemoryScope::new(CatalogHandle::new(
+        CatalogName::parse("lake").unwrap(),
+        CatalogVersion::from_bytes([2; 32]),
+    )));
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("manifest.avro");
+    let path = format!("file://{}", file.display());
+    std::fs::write(&file, b"manifest").unwrap();
+    let io = crate::fs_io::metadata_file_io(&path, binding.clone());
+    let cold = io.new_input(&path).unwrap();
+    assert_eq!(cold.metadata().await.unwrap().size, 8);
+    assert_eq!(store.snapshot().retained_bytes, 0);
+    assert_eq!(
+        &cold.reader().await.unwrap().read(1..3).await.unwrap()[..],
+        b"an"
+    );
+    assert_eq!(store.snapshot().catalogs["lake"].bytes_read_externally, 8);
+    std::fs::remove_file(&file).unwrap();
+    let hot = io.new_input(&path).unwrap();
+    assert!(!hot.exists().await.unwrap());
+    assert_eq!(hot.metadata().await.unwrap().size, 8);
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    let cancelled = crate::fs_io::metadata_file_io(&path, binding.for_request(context))
+        .new_input(&path)
+        .unwrap();
+    stop.request_stop();
+    assert!(cancelled.metadata().await.is_err());
+    assert!(cancelled.read().await.is_err());
+    let direct = crate::fs_io::metadata_file_io(&path, binding.with_metadata_cache_enabled(false));
+    assert!(direct.new_input(&path).unwrap().metadata().await.is_err());
+    store.invalidate(&path);
+    assert_eq!(store.snapshot().retained_bytes, 0);
+    assert_eq!(&hot.read().await.unwrap()[..], b"manifest");
+    let reader = hot.reader().await.unwrap();
+    assert!(reader.read(7..9).await.is_err());
+    assert_eq!(&reader.read(3..8).await.unwrap()[..], b"ifest");
+    assert!(io.new_input(&path).unwrap().read().await.is_err());
+    let stats = &store.snapshot().catalogs["lake"];
+    assert_eq!(stats.fills, 1);
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.bytes_read_from_cache, 13);
 }

@@ -20,6 +20,7 @@ mod access_path;
 mod async_reader;
 mod common;
 mod dictionary_representation;
+mod file_system_cache;
 mod lifecycle;
 mod native_oss;
 mod parquet_policy;

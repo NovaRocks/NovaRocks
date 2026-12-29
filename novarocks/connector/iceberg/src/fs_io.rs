@@ -39,6 +39,7 @@ use novarocks_connector_api::connector::ConnectorIoBytesRecorder;
 use crate::access_binding::IcebergReadBinding;
 
 mod managed_create;
+mod metadata_input;
 use managed_create::{ManagedWriteObjects, supports_managed_create};
 
 /// Unit-test observation of original storage requests; no product control route is installed.
@@ -201,6 +202,8 @@ impl IcebergFsAccess {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct IcebergFileSystemFactory {
     #[serde(skip, default)]
+    immutable_metadata: bool,
+    #[serde(skip, default)]
     binding: Option<IcebergReadBinding>,
     #[serde(skip, default)]
     admission: Option<Arc<dyn IcebergWriteAdmission>>,
@@ -215,6 +218,7 @@ pub struct IcebergFileSystemFactory {
 impl IcebergFileSystemFactory {
     pub fn new(binding: IcebergReadBinding) -> Self {
         Self {
+            immutable_metadata: false,
             binding: Some(binding),
             admission: None,
             creation: None,
@@ -233,7 +237,10 @@ impl StorageFactory for IcebergFileSystemFactory {
                 "Iceberg filesystem factory has no admitted storage capability",
             )
         })?;
+        let input =
+            (self.immutable_metadata && binding.metadata_store().is_some()).then(Default::default);
         Ok(Arc::new(IcebergFsStorage {
+            input,
             binding: Some(binding),
             admission: self.admission.clone(),
             creation: self.creation.clone(),
@@ -245,6 +252,8 @@ impl StorageFactory for IcebergFileSystemFactory {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct IcebergFsStorage {
+    #[serde(skip, default)]
+    input: Option<metadata_input::InputSlot>,
     #[serde(skip, default)]
     binding: Option<IcebergReadBinding>,
     #[serde(skip, default)]
@@ -260,6 +269,7 @@ pub struct IcebergFsStorage {
 impl IcebergFsStorage {
     pub fn new(binding: IcebergReadBinding) -> Self {
         Self {
+            input: None,
             binding: Some(binding),
             admission: None,
             creation: None,
@@ -378,6 +388,11 @@ impl Storage for IcebergFsStorage {
         self.check_read_active("metadata")?;
         let _io = optional_io_permit(self.admission.as_ref()).await?;
         let _phase = self.non_http_phase(path).await?;
+        if let Some(input) = self.prepared_input(path).await? {
+            let size = input.size().await?;
+            self.check_read_active("metadata")?;
+            return Ok(FileMetadata { size });
+        }
         let (access, relative_path) = self.resolve_path("metadata", path).await?;
         let result = access.operator().stat(&relative_path).await;
         self.check_read_active("metadata")?;
@@ -397,6 +412,9 @@ impl Storage for IcebergFsStorage {
         self.check_read_active("read")?;
         let _io = optional_io_permit(self.admission.as_ref()).await?;
         let _phase = self.non_http_phase(path).await?;
+        if let Some(input) = self.prepared_input(path).await? {
+            return input.read(None, self.read_control().as_ref()).await;
+        }
         let (access, relative_path) = self.resolve_path("read", path).await?;
         let result = access.operator().read(&relative_path).await;
         self.check_read_active("read")?;
@@ -413,9 +431,14 @@ impl Storage for IcebergFsStorage {
         note_test_storage_request("read", path);
         self.check_read_active("reader")?;
         let _io = optional_io_permit(self.admission.as_ref()).await?;
-        let (access, relative_path) = self.resolve_path("reader", path).await?;
+        let input = self.prepared_input(path).await?;
+        let (access, relative_path) = match &input {
+            Some(prepared) => (prepared.access.clone(), prepared.relative()?.to_owned()),
+            None => self.resolve_path("reader", path).await?,
+        };
         self.check_read_active("reader")?;
         Ok(Box::new(IcebergFsFileRead {
+            input,
             access,
             relative_path,
             control: self.read_control(),
@@ -451,6 +474,7 @@ impl Storage for IcebergFsStorage {
         // A sent single PUT is awaited to actual exit. Cancellation cannot
         // drop its future and pretend that its external write stopped.
         let written = bs.len() as u64;
+        let _invalidate = self.invalidation(path, false);
         op.write(&relative_path, bs).await.map_err(|e| {
             Error::new(
                 ErrorKind::Unexpected,
@@ -554,6 +578,7 @@ impl Storage for IcebergFsStorage {
                 Error::new(ErrorKind::Unexpected, "original stream custody refused")
                     .with_source(error)
             })?;
+        let invalidation = self.invalidation(path, false);
         let mut writer = match op.writer(&relative_path).await {
             Ok(writer) => writer,
             Err(error) => {
@@ -586,6 +611,7 @@ impl Storage for IcebergFsStorage {
             }
         }
         Ok(Box::new(IcebergFsFileWrite {
+            invalidation,
             writer: Some(writer),
             permit,
             _phase: phase,
@@ -608,6 +634,7 @@ impl Storage for IcebergFsStorage {
         }
         let _phase = self.non_http_phase(path).await?;
         let (access, relative_path) = self.resolve_path("delete", path).await?;
+        let _invalidate = self.invalidation(path, false);
         access
             .operator()
             .delete(&relative_path)
@@ -636,6 +663,7 @@ impl Storage for IcebergFsStorage {
         }
         let _phase = self.non_http_phase(path).await?;
         let (access, relative_path) = self.resolve_path("delete_prefix", path).await?;
+        let _invalidate = self.invalidation(path, true);
         access
             .operator()
             .delete_with(&relative_path)
@@ -660,7 +688,11 @@ impl Storage for IcebergFsStorage {
     }
 
     fn new_input(&self, path: &str) -> Result<InputFile> {
-        Ok(InputFile::new(self.storage_arc(), path.to_string()))
+        let mut storage = self.clone();
+        // The SDK shares a Storage across a table. Only clones of this input
+        // may share a pinned metadata read across the caller's reservation.
+        storage.input = self.input.as_ref().map(|_| Default::default());
+        Ok(InputFile::new(Arc::new(storage), path.to_string()))
     }
 
     fn new_output(&self, path: &str) -> Result<OutputFile> {
@@ -669,6 +701,7 @@ impl Storage for IcebergFsStorage {
 }
 
 struct IcebergFsFileRead {
+    input: Option<Arc<metadata_input::PreparedRead>>,
     binding: Option<IcebergReadBinding>,
     location: String,
     access: IcebergFsAccess,
@@ -727,6 +760,9 @@ impl FileRead for IcebergFsFileRead {
                 })?,
             None => None,
         };
+        if let Some(input) = &self.input {
+            return input.read(Some(range), self.control.as_ref()).await;
+        }
         let operator = self.access.operator();
         let relative_path = self.relative_path.clone();
         let result = operator
@@ -750,6 +786,7 @@ impl FileRead for IcebergFsFileRead {
 }
 
 struct IcebergFsFileWrite {
+    invalidation: Option<metadata_input::Invalidation>,
     writer: Option<crate::opendal::Writer>,
     permit: Option<WritePermit>,
     _phase: Option<novarocks_connector_api::connector::ConnectorIoPermit>,
@@ -1071,6 +1108,7 @@ impl FileWrite for IcebergFsFileWrite {
     // immutable-length checks. S3 may report zero on close, so successful writes
     // author the size; any nonzero storage report must agree with that count.
     async fn close(&mut self) -> Result<FileMetadata> {
+        let _invalidate = self.invalidation.take();
         if self.permit.is_none() {
             let mut writer = self
                 .writer
@@ -1136,6 +1174,7 @@ pub(crate) fn build_admitted_file_io_for_location(
 ) -> FileIO {
     let _ = location;
     FileIOBuilder::new(Arc::new(IcebergFileSystemFactory {
+        immutable_metadata: false,
         binding: Some(binding),
         admission: Some(admission),
         creation: None,
@@ -1168,6 +1207,7 @@ pub(crate) fn build_managed_file_io(
         ));
     }
     Ok(FileIOBuilder::new(Arc::new(IcebergFileSystemFactory {
+        immutable_metadata: false,
         binding: Some(binding),
         admission: None,
         creation: Some(ManagedWriteObjects {
@@ -1195,6 +1235,16 @@ pub(crate) fn build_task_writer_file_io(
     .build()
 }
 
+/// SDK file inputs for an already selected immutable Iceberg metadata graph.
+/// Writers, import readers and reclamation use the ordinary FileIO below.
+pub(crate) fn metadata_file_io(_location: &str, binding: IcebergReadBinding) -> FileIO {
+    FileIOBuilder::new(Arc::new(IcebergFileSystemFactory {
+        immutable_metadata: true,
+        ..IcebergFileSystemFactory::new(binding)
+    }))
+    .build()
+}
+
 pub fn build_file_io_for_location(location: &str, binding: IcebergReadBinding) -> FileIO {
     // FileIO construction is lazy: the SDK asks the storage to resolve paths
     // only when actual IO starts, so this helper stores credentials here and
@@ -1210,7 +1260,10 @@ pub fn build_storage_factory_for_location(
     // StorageFactory construction is lazy for the same reason FileIO is: keep
     // credentials here and resolve concrete operators per IO call.
     let _ = location;
-    Arc::new(IcebergFileSystemFactory::new(binding))
+    Arc::new(IcebergFileSystemFactory {
+        immutable_metadata: true,
+        ..IcebergFileSystemFactory::new(binding)
+    })
 }
 
 pub fn resolve_access_for_location(
@@ -1584,6 +1637,7 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::Release);
         (
             super::IcebergFsFileWrite {
+                invalidation: None,
                 writer: Some(writer),
                 permit: Some(permit),
                 _phase: None,
@@ -2366,6 +2420,7 @@ pub(crate) mod manifest_stream_tests {
                 return Err(abort_after_failure(&mut writer, error, Some(&permit)).await);
             }
             Ok(Box::new(IcebergFsFileWrite {
+                invalidation: None,
                 writer: Some(writer),
                 permit: Some(permit),
                 _phase: None,
