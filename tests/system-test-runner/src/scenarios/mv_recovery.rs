@@ -469,8 +469,8 @@ impl Scenario for MvExternallyTriggeredRefresh {
         )?;
         let upstream = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
         let upstream_commits = proxy.mutation_counts("ns", &orders_storage);
-        let upstream_snapshot = window_snapshot(&upstream)?;
         let root = load_metadata(context, &rest, "ns", "orders")?;
+        let root_snapshot = window_snapshot(&root)?;
         ensure!(
             super::mv_uea7_documents::wire::Graph::from_metadata(&upstream)?
                 .record_snapshot_watermarks(&window_record(&upstream)?)?
@@ -482,7 +482,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             .map(|target| CapturedStorage::capture(context, &rest, target))
             .into_iter()
             .collect::<Result<Vec<_>>>()?;
-        context.action("refresh two downstream targets independently from the same upstream P");
+        context.action("refresh two downstream targets independently from the same current leaf");
         let actors = targets.map(|target| {
             spawn_refresh(
                 context.sql_user().to_owned(),
@@ -504,9 +504,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "downstream refresh sent an upstream mutation"
         );
         for (target, storage) in targets.into_iter().zip(&storage) {
-            let label = format!("{target}-published-upstream");
+            let label = format!("{target}-expanded-upstream");
             let current = window_metadata(context, &rest, &storage.name, &label)?;
-            require_window_metadata_watermark(&current, upstream_snapshot)?;
+            require_window_metadata_watermark(&current, root_snapshot)?;
             let summary = private_aggregate::summary(&current, window_snapshot(&current)?)?;
             let refresh =
                 novarocks_cluster_harness::mv_snapshot_oracle::RefreshState::from_summary(summary)?
@@ -514,18 +514,23 @@ impl Scenario for MvExternallyTriggeredRefresh {
             ensure!(
                 refresh.table_snapshot(
                     Self::CATALOG,
-                    upstream["table-uuid"]
+                    root["table-uuid"]
                         .as_str()
-                        .context("upstream S has no UUID")?,
+                        .context("root source has no UUID")?,
                     Some("main"),
-                )? == Some(upstream_snapshot),
-                "downstream did not record the actual named upstream scan"
+                )? == Some(root_snapshot)
+                    && refresh.source_states.len() == 2
+                    && refresh.source_states.iter().any(|source| matches!(
+                        source, novarocks_cluster_harness::mv_snapshot_oracle::SourceState::View { catalog, name, .. }
+                            if catalog == Self::CATALOG && name == "orders_mv"
+                    )),
+                "downstream should record the upstream view and its current leaf"
             );
             storage.assert_rows(
                 context,
                 &row_reader,
                 &current,
-                &[(1, 10), (2, 20), (3, 30), (4, 40)],
+                &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
                 ["k1", "v2"],
                 &label,
             )?;
@@ -543,8 +548,8 @@ impl Scenario for MvExternallyTriggeredRefresh {
             context,
             &mut conn,
             "SELECT k1, v2 FROM system_mv_external.ns.downstream_peer_mv ORDER BY k1",
-            &[(1, 10), (2, 20), (3, 30), (4, 40)],
-            "read the peer's original publication with default grace",
+            &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
+            "read the peer's independent publication with default grace",
         )?;
         require_read_only_catalog_requests(&proxy, public_read_offset)?;
         conn.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
