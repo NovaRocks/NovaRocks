@@ -204,8 +204,20 @@ impl SqlPreparedParameters {
 enum ContextKind {
     Limit,
     Offset,
+    FetchFirst,
     Version,
     Timestamp,
+}
+
+impl ContextKind {
+    const fn row_count_clause(self) -> Option<&'static str> {
+        match self {
+            Self::Limit => Some("LIMIT"),
+            Self::Offset => Some("OFFSET"),
+            Self::FetchFirst => Some("FETCH FIRST"),
+            Self::Version | Self::Timestamp => None,
+        }
+    }
 }
 
 pub struct PreparedContextNeed<'a> {
@@ -220,7 +232,7 @@ impl PreparedContextNeed<'_> {
     }
 
     pub fn is_row_count(&self) -> bool {
-        matches!(self.kind, ContextKind::Limit | ContextKind::Offset)
+        self.kind.row_count_clause().is_some()
     }
 
     pub fn input(&self) -> RequiredConstantInput<'_> {
@@ -248,19 +260,15 @@ impl PreparedContextNeed<'_> {
             spelling: value.to_string(),
             parsed_value: value,
         };
-        if self.is_row_count() {
-            let keyword = if self.kind == ContextKind::Limit {
-                "LIMIT"
-            } else {
-                "OFFSET"
-            };
+        if let Some(keyword) = self.kind.row_count_clause() {
             let count = value.int64_observed(phase, control)?.ok_or_else(|| {
                 AnalyzeError::invalid_argument(
                     format!("{keyword} count must not be NULL"),
                     self.span(),
                 )
             })?;
-            if count < 0 {
+            // Written and bound FETCH FIRST counts share one range check.
+            if count < 0 && self.kind != ContextKind::FetchFirst {
                 return Err(AnalyzeError::numeric_out_of_range(
                     format!("{keyword} count must not be negative"),
                     self.span(),
@@ -337,6 +345,12 @@ impl Visit for ContextPlaces<'_> {
 
     fn visit_offset(&mut self, node: &ast::Offset) {
         self.visit_contextual_expression(&node.row_count, ContextKind::Offset);
+    }
+
+    fn visit_fetch_first(&mut self, node: &ast::FetchFirst) {
+        if let Some(row_count) = &node.row_count {
+            self.visit_contextual_expression(row_count, ContextKind::FetchFirst);
+        }
     }
 
     fn visit_query_period(&mut self, node: &ast::QueryPeriod) {

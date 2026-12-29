@@ -23,7 +23,7 @@ use novarocks_sql::compiler::{
     PreparedParameterError, SqlCompileControl, SqlCompileError, SqlPreparedParameters,
 };
 use novarocks_sql_parser::{
-    ast::TrinoStatement,
+    ast::{self, TrinoStatement},
     parser::{parse_expression, parse_statement},
 };
 use novarocks_sql_testkit::sql_fixture_constant_policy;
@@ -105,6 +105,66 @@ fn row_counts_reject_null_and_negative_facts_at_their_use_site() {
         assert_eq!(error.code().as_str(), code);
         assert_eq!(error.span(), Some(parameters.positions()[0]));
     }
+}
+
+#[test]
+fn fetch_first_counts_follow_their_own_parameter() {
+    let source = "SELECT ? OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+    let statement = parse_statement(source).unwrap();
+    let query = statement_query(&statement);
+    let arguments = ["7", "1", "2"].map(|argument| parse_expression(argument).unwrap());
+    let parameters =
+        SqlPreparedParameters::bind(&statement, arguments.to_vec(), Arc::from("USING 7, 1, 2"))
+            .unwrap();
+    let needs = parameters.contextual_needs(query);
+    assert_eq!(
+        needs.iter().map(|need| need.span()).collect::<Vec<_>>(),
+        &parameters.positions()[1..]
+    );
+    assert!(needs.iter().all(|need| need.is_row_count()));
+
+    // One statement takes other counts in its next execution.
+    for expected in [2, 3, 0, -1] {
+        let completed = parameters
+            .with_contextual_values(
+                query,
+                vec![count(Some(1)), count(Some(expected))],
+                &SqlCompileControl::unbounded(),
+            )
+            .unwrap()
+            .complete_query(query.clone())
+            .unwrap();
+        let ast::SetExpr::Select(select) = completed.body.as_ref() else {
+            panic!("select");
+        };
+        let Some(ast::QueryLimit::FetchFirst(fetch)) = &select.modifiers.limit else {
+            panic!("FETCH FIRST");
+        };
+        assert!(matches!(
+            &fetch.row_count,
+            Some(ast::Expr::Literal(ast::Literal {
+                kind: ast::LiteralKind::Long { parsed_value, .. },
+                ..
+            })) if *parsed_value == expected
+        ));
+    }
+
+    let error = parameters
+        .with_contextual_values(
+            query,
+            vec![count(Some(1)), count(None)],
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap_err();
+    let SqlCompileError::Analyze(error) = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(error.code().as_str(), "sql.analyze.invalid_argument");
+    assert_eq!(error.message(), "FETCH FIRST count must not be NULL");
+    assert_eq!(error.span(), Some(parameters.positions()[2]));
+
+    let statement = parse_statement("SELECT 1 FETCH FIRST ROW ONLY").unwrap();
+    assert!(SqlPreparedParameters::positions_in(&statement).is_empty());
 }
 
 #[test]

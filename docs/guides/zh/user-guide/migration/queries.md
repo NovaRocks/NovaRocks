@@ -90,7 +90,7 @@ ORDER BY region, item NULLS LAST;
 |---|---|
 | `sum(n) FILTER (WHERE ...) OVER (...)` | 两端共同限制。普通聚合可以用 FILTER。保留明细时改用 [sum(CASE WHEN ... THEN n END) OVER](results.md#窗口与数组序号)。所有行都不满足时检查 NULL |
 | `COUNT(DISTINCT id) OVER (...)` | [484 的窗口用例](https://github.com/trinodb/trino/blob/484/core/trino-main/src/test/java/io/trino/sql/query/TestWindow.java#L284-L314)包含 DISTINCT 聚合。保留原分区、排序和帧即可计算[累计与滚动人数](../functions/window-frame.md#累计与滚动去重计数)。`COUNT_IF(DISTINCT p) OVER (...)` 只在帧内存在 TRUE 时返回 1，否则返回 0。其他聚合按函数核对 |
-| `OFFSET … FETCH FIRST n ROWS ONLY` | 目标拒绝 FETCH FIRST。明确排序和数量后用 `OFFSET … LIMIT n`。两端升降序默认都是 NULLS LAST |
+| `OFFSET … FETCH FIRST n ROWS ONLY` | 可以直接使用，数量的默认值和错误与源端一致。两端升降序默认都是 NULLS LAST |
 | `FETCH FIRST n ROWS WITH TIES` | 没有对应子句。无 OFFSET 时按原键取 [rank() <= n](results.md#先确定哪几行会入选)。窗口内不能多加唯一键，否则并列行会被拆开。已有 OFFSET 时，先依原次序跳过行再核实并列边界 |
 | `UNION ALL`、`CORRESPONDING` | 按位置对齐的 UNION ALL 保留重复。目标拒绝 CORRESPONDING，先显式投影同名列并对齐次序、类型与列名 |
 
