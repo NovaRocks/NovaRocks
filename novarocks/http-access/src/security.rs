@@ -89,6 +89,19 @@ pub trait WebUiViewers: Send + Sync {
 pub struct Challenges(pub(crate) std::sync::Arc<[HeaderValue]>);
 
 impl Challenges {
+    /// Materialize request-specific fields only on an actual challenge.
+    pub fn resolve_oauth2(
+        &mut self,
+        original: &HeaderValue,
+        value: impl FnOnce() -> Option<HeaderValue>,
+    ) -> Result<(), AuthenticationError> {
+        if let Some(index) = self.0.iter().position(|v| v == original) {
+            std::sync::Arc::make_mut(&mut self.0)[index] =
+                value().ok_or(AuthenticationError::InvalidOrigin)?;
+        }
+        Ok(())
+    }
+
     pub fn basic() -> Self {
         Self::for_methods(&[Method::Password], None)
     }

@@ -544,7 +544,32 @@ impl Authenticator for RoleAuthentication {
         origin: &novarocks_http_access::PublicOrigin,
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, Error> {
-        let secure = origin.secure;
+        let result = self
+            .authenticate_methods(headers, origin.secure, purpose)
+            .await;
+        if let Err(Error::Unauthorized(mut challenges)) = result {
+            if let Some(login) = &self.login {
+                let hint = self
+                    .config
+                    .oauth2
+                    .as_ref()
+                    .and_then(|p| p.challenge())
+                    .ok_or(Error::Unavailable)?;
+                challenges.resolve_oauth2(hint, || login.challenge(origin))?;
+            }
+            return Err(Error::Unauthorized(challenges));
+        }
+        result
+    }
+}
+
+impl RoleAuthentication {
+    async fn authenticate_methods(
+        &self,
+        headers: &HeaderMap,
+        secure: bool,
+        purpose: IdentityUse,
+    ) -> Result<RequestIdentity, Error> {
         let config = &self.config;
         if purpose != IdentityUse::Statement
             && (!secure || config.fixed_https)

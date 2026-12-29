@@ -17,10 +17,14 @@
 
 //! Explicit OAuth interoperability scenarios.
 mod access_tokens;
+mod external_authentication;
 mod fixture;
 
 use crate::scenario::Scenario;
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![Box::new(access_tokens::AccessTokens::default())]
+    vec![
+        Box::new(access_tokens::AccessTokens::default()),
+        Box::new(external_authentication::ExternalAuthentication::default()),
+    ]
 }

@@ -1233,6 +1233,75 @@ async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
     assert!(prepared.start(0).is_err());
     prepared.initialize().await.unwrap();
     let role = prepared.start(0).unwrap();
+    use axum::{Extension, Router, body::Body, routing::get};
+    use novarocks_http_access::{
+        AccessLevel, ConnectionFacts, ForwardedPolicy, HttpAccess, HttpRole,
+    };
+    use tower::ServiceExt;
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+    let router = access
+        .route(
+            Router::new(),
+            "/sql",
+            AccessLevel::Statement,
+            get(|| async { "unexpected" }),
+        )
+        .merge(role.oauth2_routes(access));
+    let auth: std::sync::Arc<dyn Authenticator> = role.clone();
+    let app = access.finish(router).layer(Extension(auth));
+    let request = |uri: &str| {
+        http::Request::get(uri)
+            .header("host", "sql.example:8443")
+            .extension(ConnectionFacts {
+                tls: true,
+                peer: "127.0.0.1:1234".parse().unwrap(),
+            })
+    };
+    let conflict = app
+        .clone()
+        .oneshot(
+            request("/sql")
+                .header("x-forwarded-proto", "http")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), 400);
+    assert!(
+        !conflict
+            .headers()
+            .contains_key(http::header::WWW_AUTHENTICATE)
+    );
+    let mut previous = None;
+    for _ in 0..2 {
+        let denial = app
+            .clone()
+            .oneshot(request("/sql").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(denial.status(), 401);
+        let challenge = &denial.headers()[http::header::WWW_AUTHENTICATE];
+        assert!(challenge.is_sensitive() && previous.as_ref() != Some(challenge));
+        previous = Some(challenge.clone());
+        let fields = challenge.to_str().unwrap().split('"').collect::<Vec<_>>();
+        let initiate = fields[1].strip_prefix("https://sql.example:8443").unwrap();
+        assert!(fields[3].starts_with("https://sql.example:8443/oauth2/token/"));
+        assert!(fields[5] == url.join("token").unwrap().as_str() && fields[7] == "openid");
+        let answer = app
+            .clone()
+            .oneshot(request(initiate).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 303);
+        assert!(
+            answer.headers()[http::header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Path=/oauth2/callback;")
+        );
+    }
+    let timer = role.login_timer().unwrap();
     let mut headers = HeaderMap::new();
     headers.insert("authorization", "Bearer opaque".parse().unwrap());
     assert_eq!(
@@ -1258,7 +1327,7 @@ async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
     assert_eq!(id.principal, "etl@example.com");
     assert_eq!(id.mapped_user, "etl");
     assert_eq!(id.user, "etl");
-    role.shutdown().await;
+    tokio::join!(timer, role.shutdown());
 }
 
 fn origin(secure: bool) -> &'static novarocks_http_access::PublicOrigin {
