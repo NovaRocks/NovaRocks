@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use http::{Method, StatusCode};
 use novarocks_cluster_harness::aws_protocol::*;
 use reqwest::blocking::Client;
