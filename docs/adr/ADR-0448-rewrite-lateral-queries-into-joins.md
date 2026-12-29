@@ -1,5 +1,5 @@
 ---
-id: ADR-0445
+id: ADR-0448
 title: "Rewrite LATERAL queries into joins while building the logical plan"
 domain: [sql-compiler]
 status: active

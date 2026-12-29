@@ -100,6 +100,7 @@ fn group(child: LogicalPlanNode, names: &[&str]) -> LogicalPlanNode {
                 })
                 .collect(),
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![child],
         None,

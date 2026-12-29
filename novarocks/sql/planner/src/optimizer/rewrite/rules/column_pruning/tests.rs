@@ -327,6 +327,7 @@ fn aggregate_group_key_prunes_unselected_agg_arg_from_scan() {
             ],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![scan],
         None,

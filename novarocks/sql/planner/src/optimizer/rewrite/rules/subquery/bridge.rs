@@ -114,6 +114,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
                 output_columns: op.output_layout.full_output_columns(),
                 already_pushed: false,
                 empty_groups: op.output_layout.empty_groups.clone(),
+                determined_keys: op.output_layout.determined_keys.clone(),
             })
         }
 
