@@ -396,6 +396,62 @@ fn empty_files_are_unconstrained_even_with_identity_and_two_zero_counts() {
 }
 
 #[test]
+fn orc_timestamp_keys_ignore_writer_bounds_before_identity_and_delete_matching() {
+    use crate::iceberg::spec::{DataContentType, DataFileBuilder};
+    for (ty, stored) in [
+        (PrimitiveType::Timestamp, Datum::timestamp_micros(-999_999)),
+        (
+            PrimitiveType::Timestamptz,
+            Datum::timestamptz_micros(-999_999),
+        ),
+        (
+            PrimitiveType::TimestampNs,
+            Datum::timestamp_nanos(-999_999_999),
+        ),
+        (
+            PrimitiveType::TimestamptzNs,
+            Datum::timestamptz_nanos(-999_999_999),
+        ),
+    ] {
+        let (schema, spec) = single_field(ty);
+        let handle = table(&schema, &spec);
+        let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
+        let binding = ColumnBinding::bind(&schema, &handle, &column)
+            .unwrap()
+            .unwrap();
+        let bounds = HashMap::from([(1, stored)]);
+        let mut metrics = facts_for_int_bounds(1, 1);
+        metrics.lower_bounds.clone_from(&bounds);
+        metrics.upper_bounds.clone_from(&bounds);
+        metrics.file_format = DataFileFormat::Orc;
+        let partition = Struct::from_iter([Some(Literal::long(1))]);
+        let input = file(&schema, &spec, partition.clone(), 10, metrics);
+        let raw = binding.facts(&input, None).unwrap();
+        assert!(raw.lower.is_none() && raw.upper.is_none() && !raw.may_have_null);
+        let identity = binding.facts(&input, Some(&spec)).unwrap();
+        assert!(identity.point.is_some());
+        let data = DataFileBuilder::default()
+            .content(DataContentType::Data)
+            .file_path("a".to_owned())
+            .file_format(DataFileFormat::Orc)
+            .file_size_in_bytes(20)
+            .record_count(10)
+            .partition(partition)
+            .null_value_counts(HashMap::from([(1, 0)]))
+            .lower_bounds(bounds.clone())
+            .upper_bounds(bounds)
+            .build()
+            .unwrap();
+        let captured =
+            crate::read_snapshot::manifest_metrics_for_metadata(&data, &schema, || Ok::<_, ()>(()))
+                .unwrap();
+        let key = captured.get(1).unwrap();
+        assert_eq!(key.null_count, Some(0));
+        assert!(key.lower_bound.is_none() && key.upper_bound.is_none());
+    }
+}
+
+#[test]
 fn identity_must_agree_with_the_complete_local_bounds() {
     let (schema, spec) = single_field(PrimitiveType::Int);
     let handle = table(&schema, &spec);

@@ -1725,6 +1725,14 @@ pub(super) mod tests {
 
         let complete = negotiate(partitioned_handle());
         let ordinary = negotiate(partitioned_handle().with_static_manifest_pruning());
+        let full = negotiate(
+            partitioned_handle()
+                .with_read_purpose(ConnectorReadRelationPurpose::OrdinaryFullTableScan),
+        );
+        assert!(!complete.ordinary_table_query());
+        assert!(ordinary.ordinary_table_query());
+        assert!(full.ordinary_table_query());
+        assert!(!full.allows_static_manifest_pruning());
         assert!(!complete.allows_static_manifest_pruning());
         assert!(ordinary.allows_static_manifest_pruning());
         assert!(ordinary.clone().allows_static_manifest_pruning());

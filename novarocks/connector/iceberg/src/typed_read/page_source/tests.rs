@@ -40,6 +40,7 @@ use parquet::file::properties::WriterProperties;
 use super::*;
 
 mod dictionary_output;
+mod orc_reads;
 mod output_policy;
 mod pruning;
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema as IcebergSchema, Transform, Type};
@@ -471,11 +472,19 @@ fn harness(groups: usize) -> Harness {
 
 /// A harness over a data file this test wrote itself.
 fn harness_of(write: impl FnOnce(&Path) -> u64) -> Harness {
+    file_harness(write, row_group_offsets)
+}
+
+fn file_harness(
+    write: impl FnOnce(&Path) -> u64,
+    offsets: impl FnOnce(&Path) -> Vec<u64>,
+) -> Harness {
     let runtime = tokio_runtime();
     let directory = tempfile::tempdir().expect("temporary directory");
+    // A suffix is not a format hint, including when this harness writes ORC.
     let data_path = directory.path().join("data.parquet");
     let file_size = write(&data_path);
-    let offsets = row_group_offsets(&data_path);
+    let offsets = offsets(&data_path);
     let context = read_context(&runtime);
     let access_binding = read_binding(&runtime);
     let delete_manager = Arc::new(DeleteManager::new(access_binding.clone(), context.clone()));
