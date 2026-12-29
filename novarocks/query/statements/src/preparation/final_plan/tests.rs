@@ -545,7 +545,7 @@ async fn binding_definer_views_preserves_first_the_caller_then_the_delegated_own
     assert!(!view.context.delegated);
     assert!(base.context.delegated);
     assert!(
-        matches!(&base.context.subject, CheckSubject::Explicit(owner) if owner.user() == "alice")
+        matches!(&base.context.subject, CheckSubject::Explicit(owner) if owner.user().as_ref() == "alice")
     );
     assert!(
         matches!(&base.target, AccessTarget::Relation(read) if read.relation.table == "orders")
