@@ -1980,6 +1980,8 @@ pub enum SqlMvReadPurpose {
 /// index supplies the exact subject, delegation, relation and required columns.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct SqlMvAccessOccurrence {
+    /// Connector origin for replaying the body of this view occurrence.
+    pub definition_subject: CheckSubject,
     /// The enclosing view's index in this access list. An output policy
     /// belongs outside the body of the view it protects.
     pub parent_view: Option<usize>,

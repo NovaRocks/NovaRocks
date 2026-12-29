@@ -1392,10 +1392,8 @@ impl<'a> super::AnalyzerContext<'a> {
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         if crate::compiler::table_changes::is_table_changes(&invocation.name) {
-            let context = self.factory.borrow().access.context();
-            let resolved =
-                self.catalog
-                    .resolve_table_changes(invocation, None, None, &context.subject)?;
+            let subject = self.factory.borrow().access.catalog_subject();
+            let resolved = self.catalog.resolve_table_changes(invocation, None, None, &subject)?;
             self.factory
                 .borrow_mut()
                 .access

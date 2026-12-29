@@ -497,9 +497,14 @@ impl SqlCapturedCatalog {
 
     /// Analyze a stored subtree against this statement's definition entries.
     /// Its callers' policies are checked independently of the persisted binding.
-    pub fn for_stored_definition(&self, catalog: &str, database: &str) -> Self {
+    pub fn for_stored_definition(
+        &self,
+        catalog: &str,
+        database: &str,
+        subject: &super::CheckSubject,
+    ) -> Self {
         let mut local = self.clone();
-        local.catalog.in_stored_definition(catalog, database);
+        local.catalog.in_stored_definition(catalog, database, subject);
         local
     }
 

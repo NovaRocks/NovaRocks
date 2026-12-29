@@ -171,9 +171,11 @@ pub(crate) async fn definition_data_checks(
             &definition.identity,
         )
         .map_err(|e| MvApplicationError::from_compile(e.into()))?;
-        let catalog = captured
-            .catalog
-            .for_stored_definition(&definition.default_catalog, &definition.default_database);
+        let catalog = captured.catalog.for_stored_definition(
+            &definition.default_catalog,
+            &definition.default_database,
+            &site.definition_subject,
+        );
         let local = crate::domain::analysis_adapter::analyze_mv_select_with_captured_catalog(
             Some(&definition.default_catalog),
             &catalog,

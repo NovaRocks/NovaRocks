@@ -445,6 +445,12 @@ mod stored {
                 assert_eq!(session_string(schema), "saved");
                 assert_eq!(session_string(table), "ice");
                 let snapshot = session_string(start).parse::<i64>().unwrap();
+                let subject = if snapshot == 1 {
+                    CheckSubject::Statement
+                } else {
+                    CheckSubject::Explicit(owner())
+                };
+                assert_eq!(need.invocation().subject(), &subject);
                 snapshots.push(snapshot);
                 let columns = [
                     "order_id",

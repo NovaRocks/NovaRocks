@@ -790,6 +790,7 @@ async fn refresh_and_explain_check_policy_inputs_before_freshness_and_keep_polic
 fn matched_masks_protect_only_the_enclosing_definition_paths() {
     use novarocks_sql::compiler::{SqlMvAccessOccurrence, SqlMvReadPurpose};
     let site = |parent_view| SqlMvAccessOccurrence {
+        definition_subject: Default::default(),
         parent_view,
         definition_view: None,
         purpose: SqlMvReadPurpose::Definition,

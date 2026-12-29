@@ -55,7 +55,7 @@ pub(super) struct CatalogCompletionState {
     root_references: Vec<Reference>,
     discovery: policies::Discovery,
     pub(super) policy_root: super::CheckContext,
-    view_references: HashMap<TableIdentity, Vec<Reference>>,
+    view_references: HashMap<(TableIdentity, super::CheckSubject), Vec<Reference>>,
     discovered_views: HashMap<TableIdentity, std::sync::Arc<crate::catalog::SqlViewDefinition>>,
     root_local_view_shadow: bool,
     definition_target: Option<TableIdentity>,
@@ -212,13 +212,14 @@ impl CatalogCompletionState {
         catalog.policies = Default::default();
         for fact in &self.facts {
             if !matches!(fact.outcome(), CatalogRelationOutcome::Resolved(_))
+                || fact.subject() != &super::CheckSubject::Statement
                 || fact.selection_key().is_some()
                 || !(fact.allows_local_view_shadow() || fact.is_definition_context())
             {
                 continue;
             }
             let mut key = CatalogFactKey::from_fact(fact);
-            let Some(entry) = catalog.entries.remove(&key) else {
+            let Some(entry) = catalog.entries.get(&key).cloned() else {
                 continue;
             };
             key.local_view_shadow = false;
@@ -232,6 +233,9 @@ impl CatalogCompletionState {
         let mut seen = HashSet::new();
         self.facts
             .iter()
+            // Candidate discovery is a statement-level lookup. A definer's
+            // access alone cannot authorize a lookup in the caller's catalog.
+            .filter(|fact| fact.subject() == &super::CheckSubject::Statement)
             .filter(|fact| matches!(fact.outcome(), CatalogRelationOutcome::Resolved(_)))
             .map(|fact| fact.relation())
             .filter(|relation| seen.insert(*relation))
@@ -273,7 +277,7 @@ impl CatalogCompletionState {
         if !self.has_table_changes {
             return Ok(Box::default());
         }
-        use super::table_changes::{CallSource, TableChangesPlanningInput, prepare_calls};
+        use super::table_changes::{CallSource, StoredCallContext, TableChangesPlanningInput, prepare_calls};
         let catalog = self.completed_catalog()?;
         let snapshot = super::SqlPlannerTableSnapshot::new(&catalog);
         let input = TableChangesPlanningInput {
@@ -314,7 +318,7 @@ impl CatalogCompletionState {
                         SqlCompileError::InvalidRequest("too many table_changes calls".into())
                     })?;
                 needs.extend(prepare_calls(
-                    CallSource::Policy(&expression.expression, relation, subject),
+                    CallSource::Policy(&expression.expression, relation, &expression.catalog_subject),
                     Some(&relation.catalog),
                     &relation.namespace,
                     None,
@@ -333,16 +337,14 @@ impl CatalogCompletionState {
                 let Some(subject) = incoming.for_view(view, &catalog)? else {
                     continue;
                 };
-                // One statement resolves each owner once. The statement snapshot
-                // remains distinct even when its user also owns a view.
-                let owner = match &subject {
-                    super::CheckSubject::Statement => None,
-                    super::CheckSubject::Explicit(identity) => Some(identity.user().clone()),
+                let Some(catalog_subject) = key.key.subject.for_view(view, &catalog)? else {
+                    continue;
                 };
-                if !seen.insert((&view.identity, owner)) {
+                let body = (view.identity.clone(), catalog_subject.clone());
+                if !seen.insert(body.clone()) {
                     continue;
                 }
-                if let Some(children) = self.view_references.get(&view.identity) {
+                if let Some(children) = self.view_references.get(&body) {
                     pending.push_back((children, subject.clone()));
                 }
                 let Ok(query) = novarocks_sql_parser::parser::parse_query(&view.raw_sql) else {
@@ -364,7 +366,11 @@ impl CatalogCompletionState {
                     Some(&view.default_catalog),
                     &view.default_database,
                     None,
-                    Some((view, &subject)),
+                    Some(StoredCallContext {
+                        view,
+                        argument_subject: &subject,
+                        catalog_subject: &catalog_subject,
+                    }),
                     &input,
                     next,
                 )?);
@@ -468,7 +474,7 @@ impl CatalogCompletionState {
             return self.accept_policies(facts, control);
         }
         // Validate only the outstanding batch before retaining any of it.
-        FactBackedCatalog::try_new(
+        let batch = FactBackedCatalog::try_new(
             self.current_catalog.as_deref(),
             &self.current_database,
             self.lookup_mode,
@@ -500,10 +506,18 @@ impl CatalogCompletionState {
                         "one stored-view version returned conflicting definition facts".into(),
                     ));
                 }
+            } else {
+                self.discovered_views.insert(key, view.clone());
+            }
+            if self.definition_target.as_ref() == Some(&view.identity) {
                 continue;
             }
-            self.discovered_views.insert(key, view.clone());
-            if self.definition_target.as_ref() == Some(&view.identity) {
+            let Some(subject) = fact.subject().for_view(view, &batch)? else {
+                continue;
+            };
+            // A shared INVOKER body can have different callers in the same query.
+            let body = (view.identity.clone(), subject.clone());
+            if self.view_references.contains_key(&body) {
                 continue;
             }
             // Invalid stored syntax belongs to the actual view-reference
@@ -547,6 +561,7 @@ impl CatalogCompletionState {
             )
             .observed(control)?;
             child.exact_catalog = true;
+            child.subject = subject;
             child.qualifications = Some(&self.qualifications);
             child.keys = std::mem::take(&mut collector.keys);
             // Invalid saved syntax is diagnosed by the view analyzer. The
@@ -555,7 +570,7 @@ impl CatalogCompletionState {
             child.collect_query(&query, &CteScope::default())?;
             self.has_table_changes |= child.has_table_changes;
             self.view_references
-                .insert(view.identity.clone(), std::mem::take(&mut child.references));
+                .insert(body, std::mem::take(&mut child.references));
             let keys = std::mem::take(&mut child.keys);
             let (needs, next) = child.finish()?;
             collector.keys = keys;
@@ -697,6 +712,7 @@ struct CatalogNeedCollector<'a> {
     current_database: &'a str,
     lookup_mode: TableLookupMode,
     exact_catalog: bool,
+    subject: super::CheckSubject,
     defer_semantic_refusals: bool,
     work: Option<novarocks_scalar_types::CompileCheckpoints<'a>>,
     next_need_ordinal: u32,
@@ -721,6 +737,7 @@ impl<'a> CatalogNeedCollector<'a> {
             current_database,
             lookup_mode,
             exact_catalog: false,
+            subject: super::CheckSubject::Statement,
             defer_semantic_refusals: false,
             work: None,
             next_need_ordinal: first_need_ordinal,
@@ -1346,6 +1363,7 @@ impl<'a> CatalogNeedCollector<'a> {
             return Ok(());
         }
         let mut key = CatalogFactKey::new(relation.clone(), target);
+        key.subject = self.subject.clone();
         key.local_view_shadow = local_view_shadow;
         key.definition_context =
             self.exact_catalog && matches!(target, CatalogLookupTarget::Table { .. });
@@ -1369,6 +1387,7 @@ impl<'a> CatalogNeedCollector<'a> {
         })?;
         let need = CatalogRelationNeed::try_new(id, relation, target)
             .map_err(|error| SqlCompileError::InvalidRequest(error.to_string()))?
+            .with_subject(self.subject.clone())
             .with_selection(selection)
             .with_quoted_metadata_binding(binding);
         let need = if self.exact_catalog {
@@ -1505,6 +1524,7 @@ struct CatalogFactKey {
     target: CatalogTargetKey,
     local_view_shadow: bool,
     definition_context: bool,
+    subject: super::CheckSubject,
     selection: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     quoted_metadata_binding: Option<LocalConnectorBindingKey>,
 }
@@ -1513,6 +1533,7 @@ impl CatalogFactKey {
     fn from_need(need: &CatalogRelationNeed) -> Self {
         let mut key = Self::new(need.relation().clone(), need.target());
         key.local_view_shadow = need.allows_local_view_shadow();
+        key.subject = need.subject().clone();
         key.definition_context = need.is_definition_context();
         key.selection = need.selection_key().cloned();
         key.quoted_metadata_binding = need.quoted_metadata_binding().cloned();
@@ -1521,6 +1542,7 @@ impl CatalogFactKey {
     fn from_fact(fact: &CatalogRelationFact) -> Self {
         let mut key = Self::new(fact.relation().clone(), fact.target());
         key.local_view_shadow = fact.allows_local_view_shadow();
+        key.subject = fact.subject().clone();
         key.definition_context = fact.is_definition_context();
         key.selection = fact.selection_key().cloned();
         key.quoted_metadata_binding = fact.quoted_metadata_binding().cloned();
@@ -1533,6 +1555,7 @@ impl CatalogFactKey {
             target: CatalogTargetKey::from(target),
             local_view_shadow: false,
             definition_context: false,
+            subject: super::CheckSubject::Statement,
             selection: None,
             quoted_metadata_binding: None,
         }
@@ -1586,6 +1609,7 @@ pub(super) struct FactBackedCatalog {
     current_database: Box<str>,
     lookup_mode: TableLookupMode,
     root_local_view_shadow: bool,
+    root_subject: super::CheckSubject,
     definition_target: Option<TableIdentity>,
     entries: HashMap<CatalogFactKey, CatalogEntry>,
     pub(super) policies: std::sync::Arc<policies::PolicyBindings>,
@@ -1642,7 +1666,13 @@ impl FactBackedCatalog {
         }
     }
 
-    pub(super) fn in_stored_definition(&mut self, catalog: &str, database: &str) {
+    pub(super) fn in_stored_definition(
+        &mut self,
+        catalog: &str,
+        database: &str,
+        subject: &super::CheckSubject,
+    ) {
+        self.root_subject = subject.clone();
         self.current_catalog = Some(catalog.into());
         self.current_database = database.into();
         self.root_local_view_shadow = false;
@@ -1712,6 +1742,7 @@ impl FactBackedCatalog {
             if fact.relation() != need.relation()
                 || fact.target() != need.target()
                 || fact.allows_local_view_shadow() != need.allows_local_view_shadow()
+                || fact.subject() != need.subject()
                 || fact.is_definition_context() != need.is_definition_context()
                 || fact.selection_key() != need.selection_key()
                 || fact.quoted_metadata_binding() != need.quoted_metadata_binding()
@@ -1765,12 +1796,21 @@ impl FactBackedCatalog {
             lookup_mode,
             root_local_view_shadow: true,
             definition_target: None,
+            root_subject: super::CheckSubject::Statement,
             entries,
             policies: std::sync::Arc::default(),
             owners,
             qualifications: CatalogQualifications::default(),
             table_changes: std::sync::Arc::from([]),
         })
+    }
+
+    // An INVOKER subtree replays relative to the body selected by its parent.
+    fn lookup_subject(&self, subject: Option<&super::CheckSubject>) -> super::CheckSubject {
+        match subject {
+            Some(explicit @ super::CheckSubject::Explicit(_)) => explicit.clone(),
+            _ => self.root_subject.clone(),
+        }
     }
 
     fn entry_selected_in_context(
@@ -1780,7 +1820,7 @@ impl FactBackedCatalog {
         table: &str,
         target: CatalogLookupTarget,
         selection: Option<&crate::planning::catalog::SqlTimeTravelSelection>,
-        definition_context: bool,
+        definition_subject: Option<&super::CheckSubject>,
     ) -> Result<&CatalogEntry, String> {
         let parts = match catalog {
             Some(catalog) => vec![catalog.to_string(), database.to_string(), table.to_string()],
@@ -1798,7 +1838,9 @@ impl FactBackedCatalog {
             ),
             &self.current_database,
         )?;
+        let definition_context = definition_subject.is_some() || !self.root_local_view_shadow;
         let mut key = CatalogFactKey::new(identity.clone(), target);
+        key.subject = self.lookup_subject(definition_subject);
         key.local_view_shadow = !definition_context
             && self.root_local_view_shadow
             && catalog.is_none()
@@ -1827,7 +1869,7 @@ impl FactBackedCatalog {
             database,
             table,
             target,
-            !self.root_local_view_shadow,
+            None,
         )
     }
 
@@ -1837,7 +1879,7 @@ impl FactBackedCatalog {
         database: &str,
         table: &str,
         target: CatalogLookupTarget,
-        definition_context: bool,
+        definition_subject: Option<&super::CheckSubject>,
     ) -> Result<ResolvedAnalyzerTable, String> {
         match self.entry_selected_in_context(
             catalog,
@@ -1845,7 +1887,7 @@ impl FactBackedCatalog {
             table,
             target,
             None,
-            definition_context,
+            definition_subject,
         )? {
             CatalogEntry::Resolved(table) => Ok(table.as_ref().clone()),
             CatalogEntry::Missing { reason, .. } => {
@@ -1868,7 +1910,7 @@ impl FactBackedCatalog {
         database: &str,
         table: &str,
         version: &ast::QueryPeriod,
-        definition_context: bool,
+        definition_subject: Option<&super::CheckSubject>,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
         use crate::analyze_error::AnalyzeError;
         let selection = crate::planning::catalog::parse_time_travel_selection(version, table)?;
@@ -1885,7 +1927,7 @@ impl FactBackedCatalog {
                     mode: self.lookup_mode,
                 },
                 Some(&selection),
-                definition_context,
+                definition_subject,
             )
             .map_err(AnalyzeError::internal)?
         {
@@ -1913,7 +1955,7 @@ impl FactBackedCatalog {
         catalog: Option<&str>,
         database: &str,
         view: &str,
-        definition_context: bool,
+        definition_subject: Option<&super::CheckSubject>,
     ) -> Result<Option<&crate::catalog::SqlViewDefinition>, crate::analyze_error::AnalyzeError>
     {
         // These names came from SQL syntax, unlike an absent fact for a
@@ -1936,7 +1978,7 @@ impl FactBackedCatalog {
                     mode: self.lookup_mode,
                 },
                 None,
-                definition_context,
+                definition_subject,
             )
             .map_err(crate::analyze_error::AnalyzeError::internal)?;
         Ok(match entry {
@@ -1954,6 +1996,7 @@ impl FactBackedCatalog {
 
     fn system_table_in_context(
         &self,
+        definition_subject: Option<&super::CheckSubject>,
         catalog: Option<&str>,
         database: &str,
         table: &str,
@@ -1981,7 +2024,7 @@ impl FactBackedCatalog {
                 table,
                 CatalogLookupTarget::SystemTable,
                 None,
-                false,
+                definition_subject,
             )
             .map_err(crate::analyze_error::AnalyzeError::internal)?;
         match entry {
@@ -2041,7 +2084,7 @@ impl PlannerTableProvider for FactBackedCatalog {
             database,
             table,
             version,
-            !self.root_local_view_shadow,
+            None,
         )
     }
 
@@ -2078,7 +2121,7 @@ impl PlannerTableProvider for FactBackedCatalog {
                     mode: self.lookup_mode,
                 },
                 None,
-                !self.root_local_view_shadow,
+                None,
             )
             .map_err(AnalyzeError::internal)?;
         match entry {
@@ -2115,12 +2158,13 @@ impl PlannerTableProvider for FactBackedCatalog {
             catalog,
             database,
             view,
-            !self.root_local_view_shadow,
+            None,
         )
     }
 
     fn resolve_definition_table_for_analysis(
         &self,
+        subject: &super::CheckSubject,
         catalog: Option<&str>,
         database: &str,
         table: &str,
@@ -2132,26 +2176,34 @@ impl PlannerTableProvider for FactBackedCatalog {
             CatalogLookupTarget::Table {
                 mode: self.lookup_mode,
             },
-            true,
+            Some(subject),
         )
     }
     fn resolve_definition_table_version_for_analysis(
         &self,
+        subject: &super::CheckSubject,
         catalog: Option<&str>,
         database: &str,
         table: &str,
         version: &ast::QueryPeriod,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
-        self.resolve_table_version_for_analysis_in_context(catalog, database, table, version, true)
+        self.resolve_table_version_for_analysis_in_context(
+            catalog,
+            database,
+            table,
+            version,
+            Some(subject),
+        )
     }
     fn resolve_definition_view_for_analysis(
         &self,
+        subject: &super::CheckSubject,
         catalog: Option<&str>,
         database: &str,
         view: &str,
     ) -> Result<Option<&crate::catalog::SqlViewDefinition>, crate::analyze_error::AnalyzeError>
     {
-        self.resolve_view_for_analysis_in_context(catalog, database, view, true)
+        self.resolve_view_for_analysis_in_context(catalog, database, view, Some(subject))
     }
     fn resolve_system_table_for_analysis(
         &self,
@@ -2163,11 +2215,35 @@ impl PlannerTableProvider for FactBackedCatalog {
         Option<&std::sync::Arc<crate::system_table::SystemTableDeclaration>>,
         crate::analyze_error::AnalyzeError,
     > {
-        self.system_table_in_context(catalog, database, table, version)
+        self.system_table_in_context(None, catalog, database, table, version)
+    }
+
+    fn resolve_definition_system_table_for_analysis(
+        &self,
+        subject: &super::CheckSubject,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        version: Option<&novarocks_sql_parser::ast::QueryPeriod>,
+    ) -> Result<
+        Option<&std::sync::Arc<crate::system_table::SystemTableDeclaration>>,
+        crate::analyze_error::AnalyzeError,
+    > {
+        self.system_table_in_context(Some(subject), catalog, database, table, version)
     }
 
     fn resolve_quoted_iceberg_metadata(
         &self,
+        name: &ast::ObjectName,
+        catalog: Option<&str>,
+        database: &str,
+    ) -> Option<crate::catalog::QuotedMetadataTable> {
+        self.resolve_definition_quoted_iceberg_metadata(&self.root_subject, name, catalog, database)
+    }
+
+    fn resolve_definition_quoted_iceberg_metadata(
+        &self,
+        subject: &super::CheckSubject,
         name: &ast::ObjectName,
         catalog: Option<&str>,
         database: &str,
@@ -2183,6 +2259,7 @@ impl PlannerTableProvider for FactBackedCatalog {
                 kind: found.kind.connector_kind(),
             },
         );
+        key.subject = self.lookup_subject(Some(subject));
         key.quoted_metadata_binding = Some(found.binding.clone());
         let resolved = match self.entries.get(&key) {
             Some(CatalogEntry::Resolved(table)) => Ok(table.as_ref().clone()),
@@ -2212,13 +2289,27 @@ impl IcebergMetadataTableProvider for FactBackedCatalog {
         table: &str,
         metadata_table_type: SqlMetadataTableKind,
     ) -> Result<ResolvedAnalyzerTable, String> {
-        self.resolve(
+        self.get_definition_iceberg_metadata_table(
+            &self.root_subject, catalog, database, table, metadata_table_type,
+        )
+    }
+
+    fn get_definition_iceberg_metadata_table(
+        &self,
+        subject: &super::CheckSubject,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        metadata_table_type: SqlMetadataTableKind,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        self.resolve_in_context(
             catalog,
             database,
             table,
             CatalogLookupTarget::IcebergMetadata {
                 kind: metadata_table_type,
             },
+            Some(subject),
         )
     }
 }

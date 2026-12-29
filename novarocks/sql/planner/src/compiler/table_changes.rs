@@ -122,6 +122,10 @@ pub struct TableChangesInvocation {
 }
 
 impl TableChangesInvocation {
+    pub const fn subject(&self) -> &super::CheckSubject {
+        &self.subject
+    }
+
     pub fn stored_view(&self) -> Option<&TableIdentity> {
         self.stored_view.as_ref()
     }
@@ -391,12 +395,19 @@ pub(super) enum CallSource<'a> {
     Policy(&'a ast::Expr, &'a TableIdentity, &'a super::CheckSubject),
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StoredCallContext<'a> {
+    pub view: &'a crate::catalog::SqlViewDefinition,
+    pub argument_subject: &'a super::CheckSubject,
+    pub catalog_subject: &'a super::CheckSubject,
+}
+
 pub(super) fn prepare_calls(
     source: CallSource<'_>,
     current_catalog: Option<&str>,
     current_database: &str,
     parameters: Option<&SqlPreparedParameters>,
-    view: Option<(&crate::catalog::SqlViewDefinition, &super::CheckSubject)>,
+    view: Option<StoredCallContext<'_>>,
     input: &TableChangesPlanningInput<'_>,
     first_id: u32,
 ) -> Result<Box<[TableChangesNeed]>, SqlCompileError> {
@@ -505,12 +516,11 @@ pub(super) fn prepare_calls(
             ast::walk_relation(self, relation);
         }
     }
-    let settings =
-        view.map(|(definition, subject)| subject.argument_settings(definition, input.semantics));
+    let settings = view.map(|v| v.argument_subject.argument_settings(v.view, input.semantics));
     let (stored_view, subject) = match &source {
         CallSource::Query(_) => (
-            view.map(|(definition, _)| &definition.identity),
-            view.map(|(_, subject)| subject.clone()).unwrap_or_default(),
+            view.map(|v| &v.view.identity),
+            view.map(|v| v.catalog_subject.clone()).unwrap_or_default(),
         ),
         CallSource::Policy(_, relation, subject) => (Some(*relation), (*subject).clone()),
     };

@@ -135,6 +135,7 @@ impl AnalyzerContext<'_> {
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         let identity = &site.request.relation;
         let catalog = SavedViewCatalog {
+            factory: &self.factory,
             inner: self.catalog.policy_catalog().unwrap_or(self.catalog),
             catalog: &identity.catalog,
             identity,

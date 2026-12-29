@@ -33,7 +33,7 @@ use crate::compiler::{
 use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 
 /// Equal usernames can represent different group snapshots.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub enum CheckSubject {
     #[default]
     Statement,
@@ -106,6 +106,7 @@ pub(super) struct ViewFrame {
     definition_view: Option<usize>,
     occurrence: usize,
     context: CheckContext,
+    catalog_subject: CheckSubject,
     argument_settings: Option<SqlSemanticSettings>,
 }
 
@@ -218,6 +219,7 @@ impl AccessColumns {
                 .map(|frame| frame.occurrence);
             report.occurrences.push(SqlMvAccessOccurrence {
                 parent_view,
+                definition_subject: CheckSubject::Statement,
                 definition_view: None,
                 purpose,
                 source: None,
@@ -365,6 +367,15 @@ impl AccessColumns {
             .clone()
     }
 
+    // The MV caller may already have an explicit authorization snapshot, but
+    // only entering a definer or a policy identity switches the connector user.
+    pub(super) fn catalog_subject(&self) -> CheckSubject {
+        self.views
+            .last()
+            .map(|frame| frame.catalog_subject.clone())
+            .unwrap_or_default()
+    }
+
     pub(super) fn argument_settings(&self) -> Option<&SqlSemanticSettings> {
         self.views.last()?.argument_settings.as_ref()
     }
@@ -466,6 +477,7 @@ impl AccessColumns {
             policy_input: Some(input),
             definition_view: None,
             context: policy.context.clone(),
+            catalog_subject: policy.catalog_subject.clone(),
             argument_settings: None,
         });
     }
@@ -553,6 +565,13 @@ impl AccessColumns {
                 != subject.identity(settings).map(|s| s.user());
         let occurrence = self.bind(view.identity.clone(), span, []);
         let site = self.policy_site(catalog, occurrence, span)?;
+        let catalog_subject = match &view.execution_mode {
+            novarocks_connector_types::ViewExecutionMode::Invoker => self.catalog_subject(),
+            novarocks_connector_types::ViewExecutionMode::Definer { .. } => subject.clone(),
+        };
+        if let Some(report) = &mut self.mv_policy {
+            report.occurrences[occurrence].definition_subject = catalog_subject.clone();
+        }
         let definition_view = if self.active_mv_policy().is_none() {
             let index = self.next_definition_view;
             self.next_definition_view += 1;
@@ -570,6 +589,7 @@ impl AccessColumns {
             occurrence,
             argument_settings: Some(subject.argument_settings(view, settings)),
             context: CheckContext { subject, delegated },
+            catalog_subject,
         });
         Ok(())
     }
@@ -588,6 +608,7 @@ impl AccessColumns {
             definition_view: None,
             occurrence,
             context: self.context(),
+            catalog_subject: self.catalog_subject(),
             argument_settings: None,
         });
         Ok(())
