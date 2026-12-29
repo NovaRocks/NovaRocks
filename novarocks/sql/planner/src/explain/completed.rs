@@ -2770,7 +2770,7 @@ fn render_operator_profile(
                         "{pad}  act={{scope={:?}, receivedRows={}, mergedRows={}, skippedRows={}, rows={}, time={}, peak-mem={}{}{}}}",
                         task.scope, MeasuredCount(task.received, ""), MeasuredCount(task.merged, ""),
                         MeasuredCount(task.skipped, ""), MeasuredCount(task.output, ""),
-                        MeasuredCount(task.time_ns, "ns"), OperatorPeak(task.peak_bytes),
+                        MeasuredCount(task.time_ns, "ns"), OptionalBytes(task.peak_bytes),
                         if task.counters_truncated { ", counters-truncated" } else { "" },
                         if task.operators_truncated { ", operators-truncated" } else { "" },
                     ))?;
