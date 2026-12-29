@@ -101,7 +101,7 @@ REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
 -- @skip_result_check=true
 -- @result_rows_where=matched=1
 -- @result_rows_count=1
--- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=2,view=true,full-refreshes=2
+-- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=2,view=true,full-refreshes=2,binding-changes=1,full-refresh-last=true
 SELECT count(*) AS matched FROM system.metadata.materialized_views
 WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
   AND name = 'noncurrent_probe_mv' AND freshness = 'FRESH';
