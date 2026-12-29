@@ -98,3 +98,11 @@ job.setProperty("oauth2Scope", "warehouse");
 Trino 484 JDBC 默认使用 `OPEN`。没有桌面时可设置 `externalAuthenticationRedirectHandlers=PRINT`，让用户从受保护的输出获取链接。默认等待两分钟。用 `externalAuthenticationTimeout=3m` 更改驱动的等待时间，FE 的 `challenge-timeout` 独立生效。
 
 **Browser login** · Pass `user=alice` with the URL above. The path selects a catalog and schema. The proxy supplies the public prefix. JDBC uses `OPEN` by default. To print the URL, set `externalAuthenticationRedirectHandlers=PRINT`. The driver waits two minutes by default. Changing `externalAuthenticationTimeout` leaves the FE deadline unchanged.
+
+### 会话缓存与续期
+
+可在前述连接属性中设置 `externalAuthenticationTokenCache=MEMORY`。Trino 484 默认 `NONE`，`MEMORY` 在同一 JVM 内共享，`SYSTEM` 使用系统用户的持久缓存。只在相同信任范围内共享。FE [启用刷新](../security/README.md#交互会话续期)后，驱动可轮询取得新会话，再重发请求。并发连接可能直接复用另一连接刚取得的会话，因而省略一次轮询。提供方轮换刷新令牌时，并发请求也可能有一个收到授权拒绝。
+
+连接检查成功后，实际 SQL 仍按当前请求判权。遇到授权拒绝，检查客户端结果并重新登录。浏览器回调的状态不能证明写入是否发生，重试写入前先核对原语句和表中结果。
+
+**Session cache** · The default is `NONE`. Use `MEMORY` within one JVM or `SYSTEM` for a persistent user cache. Connections can reuse a renewed token or race on a single-use refresh grant. Check the query and its effects before retrying a write, even after a browser error.

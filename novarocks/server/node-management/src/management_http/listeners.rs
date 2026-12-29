@@ -40,12 +40,13 @@ pub struct PrimaryHttpConfig {
 impl PrimaryHttpConfig {
     pub async fn initialize_authentication(
         &self,
+        node_version: &str,
         stop: &crate::role_stop::RoleStop,
     ) -> Result<bool, String> {
         tokio::select! {
             biased;
             _ = stop.wait() => Ok(false),
-            result = self.authentication.initialize() => result.map(|()| true),
+            result = self.authentication.initialize(node_version) => result.map(|()| true),
         }
     }
 }

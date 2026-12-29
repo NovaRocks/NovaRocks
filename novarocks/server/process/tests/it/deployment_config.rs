@@ -1428,3 +1428,18 @@ fn oauth2_aliases_and_modes_report_the_selected_property() {
         Some("http-server.authentication.oauth2.max-clock-skew"),
     );
 }
+
+#[test]
+fn oauth2_refresh_key_is_checked_before_provider_discovery() {
+    let fixture = Directory::role("fe");
+    let prefix = "http-server.authentication.oauth2";
+    let base = format!(
+        "http-server.authentication.type=oauth2\n{prefix}.issuer=https://issuer.example\n{prefix}.client-id=fe\n{prefix}.client-secret=synthetic\n{prefix}.refresh-tokens=true\n"
+    );
+    fixture.config("fe", &base);
+    fixture.prepare("fe").unwrap();
+    let key = "http-server.authentication.oauth2.refresh-tokens.secret-key";
+    fixture.config("fe", &format!("{base}{key}=invalid-secret-value\n"));
+    let err = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
+    assert!(!format!("{err:?}").contains("invalid-secret-value"));
+}

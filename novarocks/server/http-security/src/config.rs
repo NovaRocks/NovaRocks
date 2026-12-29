@@ -123,6 +123,7 @@ pub enum JwtKeySource {
 /// A role-local, statically checked provider. Network discovery starts with the listener.
 #[derive(Clone)]
 pub struct OAuth2Settings {
+    pub refresh: Option<RefreshTokens>,
     pub state_key: Option<novarocks_secret::SecretValue>,
     pub challenge_timeout: Duration,
     pub domain_hint: Option<String>,
@@ -148,4 +149,30 @@ pub struct OAuth2Settings {
 pub struct Discovery {
     pub timeout: Duration,
     pub use_userinfo: bool,
+}
+
+#[derive(Clone)]
+pub struct RefreshTokens {
+    pub key: Option<RefreshKey>,
+    pub timeout: Duration,
+    pub issuer: String,
+    pub audience: String,
+}
+
+/// Validated during role preparation. An absent key is generated at FE startup.
+#[derive(Clone)]
+pub struct RefreshKey(pub(crate) Vec<u8>);
+
+impl RefreshKey {
+    pub fn parse(value: &str) -> Option<Self> {
+        use base64::{
+            Engine,
+            engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+        };
+        let bytes = STANDARD
+            .decode(value)
+            .or_else(|_| STANDARD_NO_PAD.decode(value))
+            .ok()?;
+        matches!(bytes.len(), 16 | 24 | 32).then_some(Self(bytes))
+    }
 }

@@ -74,3 +74,9 @@ trino https://sql.example.com --user alice --external-authentication --external-
 Trino 484 CLI 默认用 `ALL`，先尝试打开浏览器，失败时打印链接。`PRINT` 直接打印。客户端默认等待两分钟，超时后从 CLI 重新发起。服务端的[回调登记与等待期限](../security/README.md#浏览器登录与回调登记)单独配置。
 
 **Browser login** · The default `ALL` handler tries to open a browser and prints the URL if that fails. For a headless terminal use `PRINT`. Keep the CLI running and check that the query returns `alice`. The client waits two minutes by default. Keep login links out of logs.
+
+### 令牌到期后继续查询
+
+FE [启用刷新](../security/README.md#交互会话续期)后，保持同一个 CLI 进程，在访问令牌到期后再运行 `SELECT current_user`。仅需轮询时 CLI 直接取得新会话。收到完整挑战时，外部认证会再次引导登录。预置 `--access-token` 可处理仅轮询挑战，遇到要求浏览器跳转的 Bearer 会终止并返回 401。作业凭据仍由客户端按作业范围重新申请。
+
+**Renewal** · Keep the same CLI open and repeat `SELECT current_user` after expiry. External authentication can prompt again. A preset token can follow a poll-only challenge for up to two minutes. If a redirect is required, update the preset credential before retrying.
