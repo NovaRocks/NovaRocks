@@ -235,7 +235,49 @@ impl Step {
     }
 }
 
+/// Script a short first session and its replacement independently for each
+/// role. The order in which the cluster's workers contact STS is unspecified.
+pub struct RoleSessions {
+    pub caller: Identity,
+    pub initial: Identity,
+    pub renewed: Identity,
+}
+
+struct AssumeRole {
+    arn: String,
+    session: String,
+    external_id: SecretValue,
+    sessions: BTreeMap<u32, (Option<Identity>, Identity)>,
+}
+
+impl AssumeRole {
+    fn issue(&mut self, principal: Principal) -> Option<Step> {
+        let Principal::Known(alias) = principal else {
+            return None;
+        };
+        let (initial, renewed) = self.sessions.get_mut(&alias)?;
+        // Start the session clock on dispatch, never at cluster startup.
+        let first = initial.take();
+        let duration = if first.is_some() {
+            time::Duration::seconds(8)
+        } else {
+            time::Duration::hours(1)
+        };
+        let reply = Reply::sts(
+            StsAction::AssumeRole,
+            first.as_ref().unwrap_or(renewed),
+            OffsetDateTime::now_utc() + duration,
+        )
+        .ok()?;
+        Some(
+            Step::sts(StsAction::AssumeRole, &self.arn, &self.session, reply)
+                .expect_form("ExternalId", self.external_id.expose_secret()),
+        )
+    }
+}
+
 struct Script {
+    assume_role: Option<AssumeRole>,
     endpoint: String,
     identities: Vec<Identity>,
     steps: VecDeque<Step>,
@@ -335,6 +377,7 @@ impl Script {
         let Some(step) = self
             .steps
             .pop_front()
+            .or_else(|| self.assume_role.as_mut()?.issue(event.principal))
             .filter(|step| step.matches(&parts, &body))
         else {
             event.status = Some(400);
@@ -416,6 +459,7 @@ impl AwsProtocol {
             endpoint: endpoint.clone(),
             identities,
             steps: steps.into(),
+            assume_role: None,
             events: vec![],
             objects: BTreeMap::new(),
         }));
@@ -456,6 +500,29 @@ impl AwsProtocol {
             stop: Some(stop),
             worker: Some(worker),
         })
+    }
+
+    pub fn assume_role(
+        arn: &str,
+        session: &str,
+        external_id: &str,
+        roles: Vec<RoleSessions>,
+    ) -> Result<Self> {
+        let mut callers = Vec::new();
+        let mut sessions = BTreeMap::new();
+        for role in roles {
+            let previous = sessions.insert(role.caller.alias, (Some(role.initial), role.renewed));
+            ensure!(previous.is_none(), "duplicate caller alias");
+            callers.push(role.caller);
+        }
+        let server = Self::start(callers, vec![])?;
+        server.script.lock().expect("AWS script lock").assume_role = Some(AssumeRole {
+            arn: arn.to_owned(),
+            session: session.to_owned(),
+            external_id: SecretValue::new(external_id),
+            sessions,
+        });
+        Ok(server)
     }
 
     pub fn endpoint(&self) -> &str {
