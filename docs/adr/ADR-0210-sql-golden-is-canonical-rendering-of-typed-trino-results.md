@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0442
+  - id: ADR-0450
     scope: "Rule 8, the initial width in SQL suite manifests."
-    link: "ADR-0442-install-scan-drivers-independently-of-computation.md"
+    link: "ADR-0450-install-scan-drivers-independently-of-computation.md"
   - id: ADR-0433
     scope: "Expectation sources, the retirement schedule in rule 7, and the row order and tolerance policy in rule 9. The file format, canonical rendering, reversible reading and conversion proof remain."
     link: "ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md"

@@ -78,10 +78,10 @@ code-anchors:
 
 ### sql-test-oracles
 
-- [ADR-0442](ADR-0442-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
+- [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 领域哲学：SQL 期望分离精确类型、规范表示与答案来源；协议解码保持值，golden 只规定可逆文本，比较政策由测试领域显式拥有。行答案默认来自 Trino，脚本逐步声明例外；迁移须证明旧期望等价，目标端补出的类型和消歧仍是 snapshot；失败、临时旧块与原生验证缺口各自保留，不能通过重录制造通过。
 
-- [ADR-0210](ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md) — SQL golden 为何保存 Trino 类型化值的可逆规范文本、以旧期望证明迁移，并分离 snapshot 来源、临时旧块与客户端会话（active；文件格式与规范渲染继续有效，答案来源、旧块退出安排、默认行序与容差由 [ADR-0433](ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md) 替代）（ADR-0442 取消清单初始宽度，保留值格式）
+- [ADR-0210](ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md) — SQL golden 为何保存 Trino 类型化值的可逆规范文本、以旧期望证明迁移，并分离 snapshot 来源、临时旧块与客户端会话（active；文件格式与规范渲染继续有效，答案来源、旧块退出安排、默认行序与容差由 [ADR-0433](ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md) 替代）（ADR-0450 取消清单初始宽度，保留值格式）
 - [ADR-0433](ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md) — SQL 答案由哪个引擎给出，录制和差分在出现分歧后怎样继续，行序与容差怎样决定（active，部分替代 ADR-0210 和 ADR-0231）
 - [ADR-0312](ADR-0312-observe-query-details-from-the-original-statement.md) — 原语句详情、实际停止版本的 Task 摘要和可收缩的查询历史（active，部分替代 ADR-0217 的历史策略）（ADR-0335 部分替代，保留原查询历史和淘汰规则）（EXPLAIN ANALYZE 的统计期限由 [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) 替代，同一次停止只有一份内容的规则保留）
 - [ADR-0311](ADR-0311-assert-sql-stats-on-the-original-statement.md) — SQL 用例怎样按 query id 断言终页统计、核对迁移等价性并保留进程范围的取证条件（active，部分替代 ADR-0306 的语句取证规则）
@@ -112,7 +112,7 @@ code-anchors:
 
 ### runtime-filter
 
-- [ADR-0442](ADR-0442-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
+- [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 领域哲学：runtime filter 是保守预过滤，activation、等待和降级只影响性能，join 本体负责结果语义。SQL 和完成计划复核共用结构等待图。FE 封存可选 split feedback 等待前沿同一图检验候选，部署层独立核对绑定、发布者和载荷资格。运行时沿原期限等候或继续。
 
 - [ADR-0269](ADR-0269-cte-multicast-freezes-exact-branches.md) — 静态 activation 与可选 split feedback 等待为何共用准确的算子等待图，部署为何按原绑定、发布者和期限行事（active）
@@ -127,7 +127,7 @@ code-anchors:
 - ADR-0043 — Runtime Filter row/scan evaluator 为何统一由 Execution 拥有、Backend 只提供 artifact query（active，最终域载荷由 ADR-0391 退役）
 - ADR-0044 — Runtime Filter participant 物理生命周期为何由 Backend 拥有、Execution 保留语义值与 evaluator（active，覆盖见证由 ADR-0391 替代）
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
-- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0365）（退出入口与唤醒，由 ADR-0387 更新）（ADR-0442 仅替代单流扇出和过滤位置，保留 Driver 轮询与退出）
+- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0365）（退出入口与唤醒，由 ADR-0387 更新）（ADR-0450 仅替代单流扇出和过滤位置，保留 Driver 轮询与退出）
 - [ADR-0320](ADR-0320-cancel-scan-reads-without-waiting-for-file-io.md) — split 关闭时取消文件读，后台读的槽位和缓冲沿实际 future 释放（active，部分替代 ADR-0159／0218）。
 
 #### 历史
@@ -166,7 +166,7 @@ code-anchors:
 
 ### pipeline-execution
 
-- [ADR-0442](ADR-0442-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
+- [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 - [ADR-0437](ADR-0437-start-empty-groups-in-the-stage-that-reads-rows.md) — 空的分组集合没有输入时由谁产出一行，多个 Task 怎样只留一行（active）
 - [ADR-0436](ADR-0436-settle-all-set-operations-on-the-left-rows.md) — INTERSECT ALL 与 EXCEPT ALL 为何保留左侧的行，次数由谁统计、怎样逐行结算（active，部分替代 ADR-0243 对 ALL 的拒绝）
 - [ADR-0422](ADR-0422-seal-unordered-gather-inputs-per-driver.md) — 普通无序 Gather 为何按 driver 封出非空输入，发送组何时可以结束（active，部分替代 ADR-0319）
@@ -236,7 +236,7 @@ code-anchors:
 - [ADR-0193](ADR-0193-task-conclusion-proposals-and-settled-points.md) — Task 如何交接提议并由唯一写者裁决（active，部分替代 ADR-0187。单一结论、原始失败与封存前的细化仍有效，原结算屏障和因果交接见 ADR-0378）
 - [ADR-0187](ADR-0187-receiver-owned-steps-and-single-task-conclusion.md) — 接收方为何接受后准备、领域失败为何贯穿唯一 Task 结论，并由原 owner 继续观察真实退出（active；仅部分替代 ADR-0095 对已知非 Analyze 执行事实的不透明化，Analyze code/span 与历史 MV 边界保留；规则 5 的隐含同步收据由 ADR-0193 部分替代，单一接受事务、细化及其余规则保留，Driver 调度协作见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）（Root 输入许可由 ADR-0393 撤下）
 - [ADR-0185](ADR-0185-compiled-packages-are-the-sole-static-plan-path.md) — 静态计划为何只走 compiled package，能力缺口为何以准确拒绝与完整失败账交接，最终为何仍须全量清账（active；部署兼容材料由 ADR-0295 部分替代，compiled package 路径与自报保留）
-- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0365）（退出入口与唤醒，由 ADR-0387 更新）（ADR-0442 仅替代单流扇出和过滤位置，保留 Driver 轮询与退出）
+- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0365）（退出入口与唤醒，由 ADR-0387 更新）（ADR-0450 仅替代单流扇出和过滤位置，保留 Driver 轮询与退出）
 
 #### 历史
 
@@ -254,7 +254,7 @@ code-anchors:
 
 ### provider-spi
 
-- [ADR-0442](ADR-0442-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
+- [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 - [ADR-0423](ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md) — Iceberg 如何按依赖次序比较两个端点，复核冻结描述并按需切分差异（active，部分替代 ADR-0207、ADR-0271 及 Iceberg 版 ADR-0406 的刷新读取条款）
 - [ADR-0411](ADR-0411-maintain-owned-iceberg-storage-through-the-public-materialized-view.md) — 如何通过公开物化视图授权、确认存储归属并逐表执行 Iceberg 维护（active）
 - [ADR-0421](ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md) — 刷新后如何选择原物理表、按批量过期快照并在原语句中核实与回收（active）
@@ -364,8 +364,8 @@ code-anchors:
 - [ADR-0176](ADR-0176-iceberg-rest-request-vocabulary-and-supported-server-floor.md) — Iceberg REST 请求词汇为何归连接器、`add-schema` 为何不带 `last-column-id`（支持下限为 Iceberg Java 1.9 语义），view 替换为何总是新增带操作身份的版本并以 `-1` 选择、语义校验为何在派发之前（active；部分替代 ADR-0174 的 core U2/P8/View API 保留项与 ADR-0175 的 core REST 补丁妥协）
 - [ADR-0169](ADR-0169-read-only-hms-and-single-writer-admission.md) — catalog owner 为何在零副作用点统一准入、HMS 永久只读，并保留 publication 分离（active；作业来源、按 catalog 分离完成与 job 取消条款由 ADR-0232 部分替代；Hadoop 单写者条款由 ADR-0303 退役）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
-- [ADR-0158](ADR-0158-bounded-parquet-range-preparation.md) — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，ADR-0442 调整预取归属和解码并发，保留共享 Range 服务及推测预算）
-- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0365）（退出入口与唤醒，由 ADR-0387 更新）（ADR-0442 仅替代单流扇出和过滤位置，保留 Driver 轮询与退出）
+- [ADR-0158](ADR-0158-bounded-parquet-range-preparation.md) — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，ADR-0450 调整预取归属和解码并发，保留共享 Range 服务及推测预算）
+- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0365）（退出入口与唤醒，由 ADR-0387 更新）（ADR-0450 仅替代单流扇出和过滤位置，保留 Driver 轮询与退出）
 - [ADR-0180](ADR-0180-inline-keyed-documents-and-snapshot-records.md) — 应用文档为何按完整语义内联寻址、槽变更推进 main，且快照记录与生命周期回收分工（active；部分替代 ADR-0154、ADR-0171；裁决 1 的额度与首条重评条件由 ADR-0224 部分替代，MV 槽变更的确定竞争重试由 ADR-0268 部分替代第 4 条，第 6 条及其余内联规则保留）
 
 #### 历史
@@ -708,7 +708,7 @@ StarRocks 已废弃且没有 active read capability。
 - ADR-0147 — 进程本地工作治理为何分离责任、准入、资源与结果信用，并由 Application Host 持有唯一 owner（active）（ADR-0335 部分替代，本机责任和资源归属继续适用）
 - ADR-0152 — 后端如何告诉前端它还记得哪些准入决定：凭据为何是账本下界而不是一个要相等匹配的当前值（active）
 - ADR-0156 — Connector 操作控制与执行资源为何分离，并在 BE 准入后绑定（active）（读取载荷尺寸由 ADR-0347 更新，操作控制和准入后绑定保留）（部分由 ADR-0380 更新）
-- [ADR-0158](ADR-0158-bounded-parquet-range-preparation.md) — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，ADR-0442 调整预取归属和解码并发，保留共享 Range 服务及推测预算）
+- [ADR-0158](ADR-0158-bounded-parquet-range-preparation.md) — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，ADR-0450 调整预取归属和解码并发，保留共享 Range 服务及推测预算）
 
 #### 历史
 

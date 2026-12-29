@@ -1,5 +1,5 @@
 ---
-id: ADR-0442
+id: ADR-0450
 title: "Install scan drivers independently of computation"
 domain: [pipeline-execution, provider-spi, runtime-filter, sql-test-oracles]
 status: active
@@ -28,7 +28,7 @@ code-anchors:
   - "tests/sql/runner/library/src/session.rs"
 ---
 
-# ADR-0442 让普通扫描与下游计算分别选择并行度
+# ADR-0450 让普通扫描与下游计算分别选择并行度
 
 ## 问题
 

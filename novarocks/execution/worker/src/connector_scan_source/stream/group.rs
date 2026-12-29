@@ -19,7 +19,7 @@
 //! then the queue lock. Notifications, provider calls, close and wake are
 //! outside all three. There is no worker waiting for a reader to finish.
 
-// Design: ADR-0442 (docs/adr/ADR-0442-install-scan-drivers-independently-of-computation.md)
+// Design: ADR-0450 (docs/adr/ADR-0450-install-scan-drivers-independently-of-computation.md)
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
