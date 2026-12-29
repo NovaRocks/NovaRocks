@@ -182,12 +182,14 @@ pub(crate) struct LogicalUnionNode {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct LogicalIntersectNode {
+    pub all: bool,
     pub output_columns: Vec<OutputColumn>,
 }
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct LogicalExceptNode {
+    pub all: bool,
     pub output_columns: Vec<OutputColumn>,
 }
 
@@ -398,6 +400,7 @@ mod plan_tests {
             is_internal: false,
         }];
         let node = LogicalIntersectNode {
+            all: false,
             output_columns: cols,
         };
         assert_eq!(node.output_columns.len(), 1);
@@ -416,6 +419,7 @@ mod plan_tests {
             is_internal: false,
         }];
         let node = LogicalExceptNode {
+            all: false,
             output_columns: cols,
         };
         assert_eq!(node.output_columns.len(), 1);

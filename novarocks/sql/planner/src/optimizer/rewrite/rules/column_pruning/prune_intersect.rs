@@ -17,7 +17,7 @@
 
 //! PruneIntersectColumns — Phase 2 rule for Intersect nodes.
 //!
-//! INTERSECT is a DISTINCT set operation: every output position participates
+//! INTERSECT, with or without ALL, compares rows: every output position participates
 //! in row equality. Column pruning cannot remove set-key positions even when
 //! the parent only needs row existence (for example `COUNT(*)` over the set).
 

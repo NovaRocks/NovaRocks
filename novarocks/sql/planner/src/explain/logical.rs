@@ -224,12 +224,19 @@ fn visit(
             line!("{pad}{}", if node.all { "UNION ALL" } else { "UNION" });
             plan.children.len()
         }
-        LogicalPlanKind::Intersect(_) => {
-            line!("{pad}INTERSECT");
+        LogicalPlanKind::Intersect(node) => {
+            line!(
+                "{pad}{}",
+                if node.all {
+                    "INTERSECT ALL"
+                } else {
+                    "INTERSECT"
+                }
+            );
             plan.children.len()
         }
-        LogicalPlanKind::Except(_) => {
-            line!("{pad}EXCEPT");
+        LogicalPlanKind::Except(node) => {
+            line!("{pad}{}", if node.all { "EXCEPT ALL" } else { "EXCEPT" });
             plan.children.len()
         }
         LogicalPlanKind::Values(_)

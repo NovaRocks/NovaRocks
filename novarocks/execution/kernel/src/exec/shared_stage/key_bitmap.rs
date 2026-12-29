@@ -16,6 +16,7 @@
 // under the License.
 
 //! One shared bitmap, partitioned into disjoint worker-owned segments.
+//! A caller that needs counts instead of marks owns one whole word per count.
 //! Each segment is safely initialized under its private Arc and installed once.
 //! Readiness is the original phase barrier, never an Observable notification.
 
@@ -42,6 +43,12 @@ use std::{
     },
 };
 
+/// The bitmap extent whose words hold `counters` counts.
+pub(crate) fn counter_rows(counters: usize) -> ExecutionResult<usize> {
+    counters
+        .checked_mul(u64::BITS as usize)
+        .ok_or_else(arithmetic)
+}
 fn words_for_rows(rows: usize) -> ExecutionResult<usize> {
     (rows / u64::BITS as usize)
         .checked_add(usize::from(!rows.is_multiple_of(u64::BITS as usize)))
@@ -114,7 +121,10 @@ impl KeyBitmap {
         if row >= self.rows {
             return Err((self.contract)("bitmap row is outside the row domain"));
         }
-        let word = row / u64::BITS as usize;
+        let word = self.word(row / u64::BITS as usize)?;
+        Ok((word, 1u64 << (row % u64::BITS as usize)))
+    }
+    fn word(&self, word: usize) -> ExecutionResult<&AtomicU64> {
         let id = segment_for_word(self.word_count(), self.segments.len(), word, self.contract)?;
         let segment = self
             .segments
@@ -124,10 +134,10 @@ impl KeyBitmap {
         let local = word
             .checked_sub(segment.range.start)
             .ok_or_else(arithmetic)?;
-        let value = segment.words.get(local).ok_or_else(|| {
-            (self.contract)("bitmap segment differs from its physical word domain")
-        })?;
-        Ok((value, 1u64 << (row % u64::BITS as usize)))
+        segment
+            .words
+            .get(local)
+            .ok_or_else(|| (self.contract)("bitmap segment differs from its physical word domain"))
     }
     pub(crate) fn mark(&self, row: usize) -> ExecutionResult<()> {
         let (word, mask) = self.word_and_mask(row)?;
@@ -137,6 +147,20 @@ impl KeyBitmap {
     pub(crate) fn is_marked(&self, row: usize) -> ExecutionResult<bool> {
         let (word, mask) = self.word_and_mask(row)?;
         Ok(word.load(Ordering::Relaxed) & mask != 0)
+    }
+    /// Add one to a count. Its rows are materialized, so it cannot wrap.
+    pub(crate) fn increment(&self, counter: usize) -> ExecutionResult<()> {
+        self.word(counter)?.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    /// Take one from a count that has any left.
+    pub(crate) fn take_one(&self, counter: usize) -> ExecutionResult<bool> {
+        Ok(self
+            .word(counter)?
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_sub(1)
+            })
+            .is_ok())
     }
     // OnceLock publishes initialization. Q -> T visibility of later Relaxed
     // marks still requires StageCompletion's same-Mutex normal-probe/tail gate.

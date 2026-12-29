@@ -536,7 +536,10 @@ impl PageGather {
     }
 }
 
-fn reserve<T>(values: &mut Vec<T>, owner: &dyn InputConstructionOwner) -> ExecutionResult<()> {
+pub(super) fn reserve<T>(
+    values: &mut Vec<T>,
+    owner: &dyn InputConstructionOwner,
+) -> ExecutionResult<()> {
     if values.len() == values.capacity() {
         let added = values.len().max(1);
         let count = values

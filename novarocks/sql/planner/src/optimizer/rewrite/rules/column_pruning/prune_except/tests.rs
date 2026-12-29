@@ -63,6 +63,7 @@ fn prune_except_preserves_all_set_key_columns() {
 
     let mut expr = OptExpr::new(
         Operator::LogicalExcept(ExceptOp {
+            all: false,
             output_columns: vec![
                 make_output_column(id_a, "a"),
                 make_output_column(id_b, "b"),
@@ -89,6 +90,7 @@ fn prune_except_noop_when_required_output_columns_is_none() {
 
     let expr = OptExpr::new(
         Operator::LogicalExcept(ExceptOp {
+            all: false,
             output_columns: vec![make_output_column(id_a, "a")],
             child_output_columns: vec![],
         }),
@@ -112,6 +114,7 @@ fn prune_except_keeps_all_columns_when_needed_empty() {
 
     let mut expr = OptExpr::new(
         Operator::LogicalExcept(ExceptOp {
+            all: false,
             output_columns: vec![make_output_column(id_a, "a"), make_output_column(id_b, "b")],
             child_output_columns: vec![],
         }),

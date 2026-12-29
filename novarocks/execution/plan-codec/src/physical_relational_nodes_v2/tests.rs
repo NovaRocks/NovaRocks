@@ -1372,7 +1372,15 @@ fn relational_all_closed_join_set_and_partition_topn_enums_keep_raw_payloads() {
                     p::SetOperationKind::Intersect,
                     wire::SetOperationKind::Intersect,
                 ),
+                (
+                    p::SetOperationKind::IntersectAll,
+                    wire::SetOperationKind::IntersectAll,
+                ),
                 (p::SetOperationKind::Except, wire::SetOperationKind::Except),
+                (
+                    p::SetOperationKind::ExceptAll,
+                    wire::SetOperationKind::ExceptAll,
+                ),
             ] {
                 let mut node = source(6);
                 let mut wire = expected(6);

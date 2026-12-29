@@ -54,7 +54,16 @@ VALUES 1, 1, 2, 3 INTERSECT VALUES 1, 1, 4;
 VALUES 1, 1, 2, 3 EXCEPT VALUES 1, 1, 4 ORDER BY 1;
 ```
 
-第一条只返回一次 1。第二条返回左侧独有的 2、3，交换两侧会得到 4。按位置对齐两边的列，列数必须一致，类型需要能统一。合并并保留重复行用 [UNION ALL](select.md#去重与合并)。当前 `INTERSECT ALL` 和 `EXCEPT ALL` 返回 `NOT_SUPPORTED`，去掉 ALL 会改变重复行的语义。
+第一条只返回一次 1。第二条返回左侧独有的 2、3，交换两侧会得到 4。按位置对齐两边的列，列数必须一致，类型需要能统一。合并并保留重复行用 [UNION ALL](select.md#去重与合并)。
+
+需要按重复次数计算时加上 ALL。
+
+```sql
+VALUES 1, 1, 2, 3 INTERSECT ALL VALUES 1, 1, 4;
+VALUES 1, 1, 1, 2 EXCEPT ALL VALUES 1, 1, 4 ORDER BY 1;
+```
+
+同一个值在两侧各出现几次，`INTERSECT ALL` 就取较小的次数，第一条返回两行 1。`EXCEPT ALL` 从左侧次数中减去右侧次数，不足时为零，第二条返回 1 和 2。
 
 ## 按商品、地区和全表汇总
 
@@ -107,7 +116,7 @@ ORDER BY x OFFSET 1 LIMIT 1;
 
 ## 集合运算的规则
 
-两侧按列的位置对应，列数相同，对应位置必须能共同定型。第一项决定结果列名。`UNION ALL` 保留重复，`UNION` 合并后去重。`INTERSECT` 留下两侧共有的值，`EXCEPT` 保留只在左侧出现的值。后两者暂不支持 ALL。按名称自动对齐的 CORRESPONDING 也会被拒绝，先显式排列各列。
+两侧按列的位置对应，列数相同，对应位置必须能共同定型。第一项决定结果列名。`UNION ALL` 保留重复，`UNION` 合并后去重。`INTERSECT` 留下两侧共有的值，`EXCEPT` 保留只在左侧出现的值，两者默认去重，加 ALL 后[按重复次数计算](#求交集与差集)。ALL 返回的是左侧原来的行。带时区的时间表示同一时刻但时区不同，或浮点零的符号不同时，各行保持自己的写法。只返回其中一部分时，不保证选中哪几行。按名称自动对齐的 CORRESPONDING 也会被拒绝，先显式排列各列。
 
 ```sql
 SELECT 42 AS v UNION ALL SELECT 43 INTERSECT SELECT 43 ORDER BY 1;

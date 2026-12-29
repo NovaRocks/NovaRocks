@@ -63,7 +63,7 @@ INTERSECT SELECT x FROM (VALUES 1,1,NULL) b(x)
 ORDER BY x NULLS LAST;
 ```
 
-本例去重交集只有 1 和 NULL 两行。按源端 ALL 语义，交集取较小次数，应有 1、1、NULL。差集取左边多出的次数，应有一个 1。目标的 `INTERSECT ALL` 和 `EXCEPT ALL` 均返回 `NOT_SUPPORTED`。依赖保留次数时先按完整行分组核对，未实现等价展开就保留原查询路径。
+本例去重交集只有 1 和 NULL 两行。改为 `INTERSECT ALL` 后取较小次数，得到 1、1、NULL。改为 `EXCEPT ALL` 后取左边多出的次数，得到一个 1。源查询带有 ALL 时原样保留。
 
 ## 量词与空值
 

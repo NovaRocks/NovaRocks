@@ -671,15 +671,14 @@ pub(super) fn plan_set_operation_scoped(
                 all,
                 output_columns,
             }),
-            SetOpKind::Intersect | SetOpKind::Except if all => {
-                return Err(SqlCompileError::Compilation(format!(
-                    "{kind:?} ALL reached logical planning"
-                )));
-            }
-            SetOpKind::Intersect => {
-                LogicalPlanKind::Intersect(LogicalIntersectNode { output_columns })
-            }
-            SetOpKind::Except => LogicalPlanKind::Except(LogicalExceptNode { output_columns }),
+            SetOpKind::Intersect => LogicalPlanKind::Intersect(LogicalIntersectNode {
+                all,
+                output_columns,
+            }),
+            SetOpKind::Except => LogicalPlanKind::Except(LogicalExceptNode {
+                all,
+                output_columns,
+            }),
         };
         left = LogicalPlanNode::new(payload, vec![left, right], None);
     }

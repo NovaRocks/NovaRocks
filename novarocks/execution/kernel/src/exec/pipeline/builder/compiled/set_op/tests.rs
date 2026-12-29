@@ -98,6 +98,25 @@ fn execute(kind: SetOperationKind, branches: &[Vec<Option<i64>>], dop: usize) ->
 }
 
 fn oracle(kind: SetOperationKind, branches: &[Vec<Option<i64>>]) -> Vec<Option<i64>> {
+    let count = |branch: &Vec<Option<i64>>, key| branch.iter().filter(|row| **row == key).count();
+    let all = |remaining: fn(usize, usize) -> usize| {
+        let keys = branches[0].iter().copied().collect::<BTreeSet<_>>();
+        keys.into_iter()
+            .flat_map(|key| {
+                let rows = branches[1..]
+                    .iter()
+                    .fold(count(&branches[0], key), |rows, branch| {
+                        remaining(rows, count(branch, key))
+                    });
+                std::iter::repeat_n(key, rows)
+            })
+            .collect()
+    };
+    match kind {
+        SetOperationKind::IntersectAll => return all(usize::min),
+        SetOperationKind::ExceptAll => return all(usize::saturating_sub),
+        _ => {}
+    }
     branches[0]
         .iter()
         .copied()
@@ -106,7 +125,7 @@ fn oracle(kind: SetOperationKind, branches: &[Vec<Option<i64>>]) -> Vec<Option<i
         .filter(|key| match kind {
             SetOperationKind::Intersect => branches[1..].iter().all(|branch| branch.contains(key)),
             SetOperationKind::Except => branches[1..].iter().all(|branch| !branch.contains(key)),
-            SetOperationKind::UnionAll => panic!("independent DISTINCT set semantics only"),
+            _ => panic!("independent comparison semantics only"),
         })
         .collect()
 }

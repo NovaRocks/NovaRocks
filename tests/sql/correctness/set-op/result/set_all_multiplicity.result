@@ -1,0 +1,77 @@
+-- query 1
+-- types	integer
+x
+7
+7
+NULL
+
+-- query 2
+-- types	integer
+x
+7
+
+-- query 3
+-- types	bigint
+union_rows
+2
+
+-- query 4
+-- types	bigint	bigint	bigint	bigint	bigint
+common_all	left_all	common_distinct	left_distinct	all_rows
+2	1	1	0	5
+
+-- query 5
+-- types	bigint	bigint	bigint	bigint	bigint
+common	from_left	grouped	tighter	mixed
+1	0	2	1	1
+
+-- query 6
+-- types	integer
+a
+1
+1
+
+-- query 7
+-- types	bigint	bigint
+n	nans
+2	2
+
+-- query 8
+-- types	array(integer)
+x
+[1,null]
+
+-- query 9
+-- types	varchar
+bits
+0000000000000000
+8000000000000000
+
+-- query 10
+-- types	varchar
+instant
+2024-01-01 00:00:00 UTC
+2024-01-01 08:00:00 +08:00
+
+-- query 11
+-- types	integer
+x
+
+-- query 12
+-- types	integer
+x
+1
+1
+2
+
+-- query 23
+-- types	bigint	bigint
+copies	keys
+20	80
+
+-- query 24
+-- types	bigint	bigint
+copies	keys
+20	80
+70	10
+90	10

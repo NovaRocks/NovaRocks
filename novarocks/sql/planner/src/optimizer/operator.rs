@@ -483,12 +483,14 @@ pub(crate) struct UnionOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct IntersectOp {
+    pub all: bool,
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExceptOp {
+    pub all: bool,
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }

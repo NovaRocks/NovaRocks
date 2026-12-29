@@ -140,7 +140,12 @@ fn resolve(shared: [usize; 2], kind: SetOperationKind) -> WaitResolution {
 
 #[test]
 fn set_op_probes_can_share_one_producer() {
-    for kind in [SetOperationKind::Intersect, SetOperationKind::Except] {
+    for kind in [
+        SetOperationKind::Intersect,
+        SetOperationKind::IntersectAll,
+        SetOperationKind::Except,
+        SetOperationKind::ExceptAll,
+    ] {
         let resolution = resolve([1, 2], kind);
         assert!(resolution.is_acyclic(), "{kind:?}: {resolution:?}");
     }
@@ -148,7 +153,12 @@ fn set_op_probes_can_share_one_producer() {
 
 #[test]
 fn set_op_build_and_probe_sharing_a_producer_still_form_a_cycle() {
-    for kind in [SetOperationKind::Intersect, SetOperationKind::Except] {
+    for kind in [
+        SetOperationKind::Intersect,
+        SetOperationKind::IntersectAll,
+        SetOperationKind::Except,
+        SetOperationKind::ExceptAll,
+    ] {
         let resolution = resolve([0, 2], kind);
         assert!(!resolution.is_acyclic(), "{kind:?}: {resolution:?}");
     }

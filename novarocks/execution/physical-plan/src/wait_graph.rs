@@ -163,7 +163,11 @@ pub(crate) fn input_consumption(kind: &NodeKind, ordinal: usize) -> InputConsump
         | NodeKind::TopN { .. }
         | NodeKind::PositionShard(_) => InputConsumption::DrainedBeforeOutput,
         NodeKind::SetOp {
-            kind: SetOperationKind::Intersect | SetOperationKind::Except,
+            kind:
+                SetOperationKind::Intersect
+                | SetOperationKind::IntersectAll
+                | SetOperationKind::Except
+                | SetOperationKind::ExceptAll,
             ..
         } => InputConsumption::DrainedBeforeOutput,
         _ => InputConsumption::Pipelined,
@@ -361,7 +365,11 @@ impl WaitGraph {
                     NodeKind::NestLoopJoin { .. } => graph.add_input_gate(&plan, operator, 0, 1)?,
                     NodeKind::ContentApply(_) => graph.add_input_gate(&plan, operator, 1, 0)?,
                     NodeKind::SetOp {
-                        kind: SetOperationKind::Intersect | SetOperationKind::Except,
+                        kind:
+                            SetOperationKind::Intersect
+                            | SetOperationKind::IntersectAll
+                            | SetOperationKind::Except
+                            | SetOperationKind::ExceptAll,
                         ..
                     } => {
                         for ordinal in 1..node.inputs.len() {

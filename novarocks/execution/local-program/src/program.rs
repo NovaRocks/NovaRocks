@@ -591,7 +591,9 @@ pub enum LimitScope {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetOpKind {
     Intersect,
+    IntersectAll,
     Except,
+    ExceptAll,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

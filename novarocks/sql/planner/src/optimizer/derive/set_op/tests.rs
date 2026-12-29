@@ -37,6 +37,7 @@ fn col(id: u32, name: &str) -> OutputColumn {
 #[test]
 fn except_requires_each_child_shuffle_by_its_position_aligned_set_keys() {
     let op = ExceptOp {
+        all: false,
         output_columns: vec![col(10, "k")],
         child_output_columns: vec![vec![col(10, "k")], vec![col(20, "k")]],
     };
@@ -64,6 +65,7 @@ fn except_requires_each_child_shuffle_by_its_position_aligned_set_keys() {
 #[test]
 fn intersect_outputs_shuffle_by_declared_set_keys() {
     let op = IntersectOp {
+        all: false,
         output_columns: vec![col(30, "k")],
         child_output_columns: vec![vec![col(10, "k")], vec![col(20, "k")]],
     };
@@ -106,6 +108,7 @@ fn map_set_distribution_uses_the_aligned_key_domain_for_both_branches() {
     let mut unknown = col(20, "key");
     unknown.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Null, true);
     let op = ExceptOp {
+        all: false,
         output_columns: vec![comparison.clone()],
         child_output_columns: vec![vec![comparison], vec![unknown]],
     };

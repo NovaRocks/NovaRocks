@@ -19,6 +19,7 @@ mod demand_retirement;
 mod failure;
 mod fixtures;
 mod memory;
+mod multiplicity;
 mod preparation;
 mod stage_completion;
 

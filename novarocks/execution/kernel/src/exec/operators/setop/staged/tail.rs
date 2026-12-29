@@ -16,10 +16,17 @@
 // under the License.
 
 use super::{
-    OperatorPorts, SetOpDeclaration, artifact::Artifact, contract, installed_dop, installed_slot,
-    wait,
+    OperatorPorts, SetOpDeclaration,
+    artifact::{Artifact, LeftRows},
+    contract, installed_dop, installed_slot, wait,
 };
-use crate::exec::{chunk::output_batch::OutputExtent, operators::output_batch::BatchedOutput};
+use crate::exec::{
+    chunk::output_batch::OutputExtent,
+    hash_table::key_index::BulkMatch,
+    operators::{
+        output_batch::BatchedOutput, row_gather::PageGather, sort::creation::SortCreation,
+    },
+};
 use crate::{
     exec::{
         chunk::Chunk,
@@ -81,6 +88,8 @@ impl OperatorFactory for SetOpTailOperatorFactory {
             ports: OperatorPorts::new(self.declaration.clone(), self.error.clone()),
             range: None,
             output: BatchedOutput::default(),
+            gather: PageGather::default(),
+            delivered: None,
             position: 0,
             done: false,
             emitted: None,
@@ -94,6 +103,9 @@ struct SetOpTailOperator {
     prepare_failure: Option<ExecutionFailure>,
     range: Option<TailObligation<Artifact>>,
     output: BatchedOutput,
+    gather: PageGather,
+    /// A settled left row that no page has accepted yet.
+    delivered: Option<(Arc<Chunk>, usize)>,
     position: usize,
     done: bool,
     emitted: Option<CounterRef>,
@@ -102,14 +114,22 @@ struct SetOpTailOperator {
 impl SetOpTailOperator {
     fn ready_to_settle(&self) -> bool {
         self.output.is_empty()
+            && self.gather.is_empty()
+            && self.delivered.is_none()
             && self
                 .range
                 .as_ref()
                 .is_some_and(|range| self.position == range.rows().end)
     }
 
-    fn fail(&mut self, cause: ExecutionFailure) -> ExecutionFailure {
+    fn discard(&mut self) {
         self.output.clear();
+        self.gather = PageGather::default();
+        self.delivered = None;
+    }
+
+    fn fail(&mut self, cause: ExecutionFailure) -> ExecutionFailure {
+        self.discard();
         let cause = if let Ok(prep) = self.ports.prepared() {
             prep.frame.fail(cause)
         } else {
@@ -126,7 +146,7 @@ impl SetOpTailOperator {
         cause
     }
     fn withdraw(&mut self) -> ExecutionResult<()> {
-        self.output.clear();
+        self.discard();
         if let Some(range) = self.range.as_mut() {
             range.withdraw_after_demand_released()?;
         }
@@ -166,7 +186,12 @@ impl OperatorLifecycle for SetOpTailOperator {
         self.ports.set_factory(factory);
     }
     fn set_profiles(&mut self, profiles: OperatorProfiles) {
-        self.emitted = Some(profiles.unique.add_unit_counter("SetOpOutputKeys"));
+        let name = if self.ports.declaration.membership.counts_rows() {
+            "SetOpOutputRows"
+        } else {
+            "SetOpOutputKeys"
+        };
+        self.emitted = Some(profiles.unique.add_unit_counter(name));
     }
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.ports.bind_runtime(state);
@@ -285,6 +310,10 @@ impl SetOpTailOperator {
             .range
             .as_ref()
             .expect("original set operation tail obligation");
+        if let Some(rows) = &range.artifact().rows {
+            let rows = rows.clone();
+            return self.output_rows(ctx, &rows);
+        }
         if self.output.has_pending() {
             let output = self.output.append(ctx.pages(), &self.ports.control)?;
             return Ok(self.published(output));
@@ -361,6 +390,57 @@ impl SetOpTailOperator {
         }
         let output = self.output.append(ctx.pages(), &self.ports.control)?;
         Ok(self.published(output))
+    }
+
+    /// Read the delivered left rows of the claimed range. A row is settled
+    /// once: a full page leaves it in `delivered` for the next one.
+    fn output_rows(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        rows: &LeftRows,
+    ) -> ExecutionResult<StepResult> {
+        let range = self.range.as_ref().expect("claimed left rows");
+        let data = range.artifact();
+        let end = range.rows().end;
+        let control = &self.ports.control;
+        let limit = ctx.pages().rows();
+        let policy = ctx.pages().output_policy();
+        let full = 'page: loop {
+            if let Some((page, row)) = &self.delivered {
+                if !self.gather.push(page, *row, policy, control)? {
+                    break true;
+                }
+                self.delivered = None;
+            }
+            if self.position == end {
+                break true;
+            }
+            let segment = rows.segment(self.position..end)?;
+            for (offset, key) in segment.keys.iter().enumerate() {
+                if ctx.step_work().take(limit, 1) == 0 {
+                    break 'page false;
+                }
+                self.position += 1;
+                let BulkMatch::Found(key) = *key else {
+                    return Err(contract("set operation left row has no key"));
+                };
+                if !data.delivers(key, control)? {
+                    continue;
+                }
+                let row = segment.first + offset;
+                if !self.gather.push(segment.page, row, policy, control)? {
+                    self.delivered = Some((segment.page.clone(), row));
+                    break 'page true;
+                }
+            }
+        };
+        if !full || self.gather.is_empty() {
+            return Ok(StepResult::new(None, NextStep::Runnable, 0));
+        }
+        let schema = &self.ports.prepared()?.schema;
+        let creation = SortCreation::new(control.construction_factory()?, schema);
+        let output = self.gather.finish(&creation, control)?;
+        Ok(self.published(Some(output)))
     }
 
     fn published(&self, output: Option<Chunk>) -> StepResult {

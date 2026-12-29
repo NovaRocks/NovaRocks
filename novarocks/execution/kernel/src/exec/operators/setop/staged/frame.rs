@@ -16,7 +16,7 @@
 // under the License.
 
 use super::{
-    artifact::{Artifact, KeySpace, Membership},
+    artifact::{Artifact, KeySpace, LeftPages, LeftRows, Membership},
     contract,
 };
 use crate::exec::pipeline::driver_step::PublicationMemory;
@@ -55,7 +55,7 @@ pub(crate) struct SetOpDeclaration {
     pub(super) node: ProgramNodeId,
     pub(super) layout: StaticLayout,
     pub(super) participants: StageParticipants,
-    membership: Membership,
+    pub(super) membership: Membership,
     handoff: Arc<LocalExchange>,
     prepared: OnceLock<ExecutionResult<Arc<SetOpFrame>>>,
 }
@@ -125,8 +125,18 @@ impl SetOpDeclaration {
     }
 }
 
+/// One sealed build input, with its rows when they are the output.
+pub(super) struct SealedInput {
+    pub(super) capture: SealedCapture,
+    pub(super) left: Option<LeftPages>,
+}
+
+/// Taken by the last key worker, after every worker settled.
+pub(super) type LeftInputs = Arc<Mutex<Vec<LeftPages>>>;
+
 pub(super) struct BitmapPhase {
     keys: Arc<KeySpace>,
+    rows: Option<Arc<LeftRows>>,
     pub(super) init: Arc<KeyBitmapInit>,
     _storage: ValueTypeStorageLifetime,
 }
@@ -136,6 +146,7 @@ pub(super) enum Phase {
     Collecting,
     Keys {
         graph: Arc<BulkBuildGraph>,
+        left: Option<LeftInputs>,
         workers_remaining: usize,
     },
     WaitingForKeyWorkers,
@@ -149,7 +160,7 @@ pub(super) enum Phase {
 pub(super) struct SetOpFrame {
     pub(super) completion: Arc<StageCompletion<Artifact>>,
     pub(super) domain: BulkDomain,
-    pub(super) inputs: Arc<BuildCollection<SealedCapture, Artifact>>,
+    pub(super) inputs: Arc<BuildCollection<SealedInput, Artifact>>,
     tails: OnceLock<ExecutionResult<Arc<TailRanges<Artifact>>>>,
     phase: Mutex<Phase>,
     membership: Membership,
@@ -229,7 +240,8 @@ impl SetOpFrame {
     pub(super) fn install_keys(
         &self,
         graph: BulkBuildGraph,
-        obligation: &mut BeginObligation<SealedCapture, Artifact>,
+        left: Option<Vec<LeftPages>>,
+        obligation: &mut BeginObligation<SealedInput, Artifact>,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
     ) -> ExecutionResult<bool> {
@@ -237,10 +249,14 @@ impl SetOpFrame {
         match &*phase {
             Phase::Collecting if self.completion.remaining_demand()? == RemainingDemand::Needed => {
                 let graph = funded_shared(work.owner, graph)?;
+                let left = left
+                    .map(|pages| funded_shared(work.owner, Mutex::new(pages)))
+                    .transpose()?;
                 self.inputs
                     .complete_begin_checked(obligation, publication)?;
                 *phase = Phase::Keys {
                     graph,
+                    left,
                     workers_remaining: self.completion.participants().finalizers.get(),
                 };
                 Ok(true)
@@ -266,7 +282,7 @@ impl SetOpFrame {
     pub(super) fn finish_keys(
         &self,
         work: &BulkWork<'_>,
-    ) -> ExecutionResult<Option<Arc<KeySpace>>> {
+    ) -> ExecutionResult<Option<(Arc<KeySpace>, Option<LeftRows>)>> {
         let mut phase = self.phase()?;
         let Phase::Keys {
             workers_remaining, ..
@@ -280,7 +296,8 @@ impl SetOpFrame {
         if *workers_remaining != 0 {
             return Ok(None);
         }
-        let Phase::Keys { graph, .. } = std::mem::replace(&mut *phase, Phase::WaitingForKeyWorkers)
+        let Phase::Keys { graph, left, .. } =
+            std::mem::replace(&mut *phase, Phase::WaitingForKeyWorkers)
         else {
             unreachable!("owned K phase");
         };
@@ -291,9 +308,22 @@ impl SetOpFrame {
             .take_ready(work)?
             .ok_or_else(|| contract("set operation finished K without its original Ready"))?;
         let (view, assignments) = ready.into_parts();
-        drop(assignments);
+        let rows = match left {
+            Some(left) => {
+                let inputs = std::mem::take(
+                    &mut *left
+                        .lock()
+                        .map_err(|_| contract("set operation left pages were poisoned"))?,
+                );
+                Some(LeftRows::prepare(inputs, assignments, work)?)
+            }
+            None => {
+                drop(assignments);
+                None
+            }
+        };
         drop(graph);
-        KeySpace::prepare(view, work).map(Some)
+        Ok(Some((KeySpace::prepare(view, work)?, rows)))
     }
 
     pub(super) fn bitmap_rows(&self, keys: &KeySpace) -> ExecutionResult<usize> {
@@ -303,6 +333,7 @@ impl SetOpFrame {
     pub(super) fn install_bitmap(
         &self,
         keys: Arc<KeySpace>,
+        rows: Option<LeftRows>,
         init: Arc<KeyBitmapInit>,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
@@ -312,10 +343,14 @@ impl SetOpFrame {
             Phase::WaitingForKeyWorkers
                 if self.completion.remaining_demand()? == RemainingDemand::Needed =>
             {
+                let rows = rows
+                    .map(|rows| funded_shared(work.owner, rows))
+                    .transpose()?;
                 let bitmap = funded_shared(
                     work.owner,
                     BitmapPhase {
                         keys,
+                        rows,
                         init,
                         _storage: work.owner.storage_lifetime(),
                     },
@@ -356,16 +391,21 @@ impl SetOpFrame {
                     work.owner,
                     Artifact {
                         keys: bitmap.keys.clone(),
+                        rows: bitmap.rows.clone(),
                         bits,
                         membership: self.membership,
                     },
                 )?;
-                let len = artifact.keys.len();
-                *phase = match self.inputs.publish_prepared(artifact, len, publication)? {
+                let keys = artifact.keys.len();
+                let outputs = artifact.rows.as_ref().map_or(keys, |rows| rows.len());
+                *phase = match self
+                    .inputs
+                    .publish_prepared(artifact, outputs, publication)?
+                {
                     PublishResult::Installed => Phase::Published,
                     PublishResult::NotNeeded(_) => Phase::Retired,
                 };
-                matches!(&*phase, Phase::Published).then_some(len)
+                matches!(&*phase, Phase::Published).then_some(keys)
             }
             Phase::Retiring | Phase::Retired => None,
             Phase::Failed(cause) => return Err(cause.clone()),

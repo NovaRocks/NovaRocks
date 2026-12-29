@@ -2403,7 +2403,9 @@ fn set_operation_kind(kind: novarocks_physical_plan::SetOperationKind) -> &'stat
     match kind {
         novarocks_physical_plan::SetOperationKind::UnionAll => "union-all",
         novarocks_physical_plan::SetOperationKind::Intersect => "intersect",
+        novarocks_physical_plan::SetOperationKind::IntersectAll => "intersect-all",
         novarocks_physical_plan::SetOperationKind::Except => "except",
+        novarocks_physical_plan::SetOperationKind::ExceptAll => "except-all",
     }
 }
 
@@ -3726,7 +3728,9 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             NodeKind::SetOp { kind, .. } => formatter.write_str(match kind {
                 novarocks_physical_plan::SetOperationKind::UnionAll => "UNION ALL",
                 novarocks_physical_plan::SetOperationKind::Intersect => "INTERSECT",
+                novarocks_physical_plan::SetOperationKind::IntersectAll => "INTERSECT ALL",
                 novarocks_physical_plan::SetOperationKind::Except => "EXCEPT",
+                novarocks_physical_plan::SetOperationKind::ExceptAll => "EXCEPT ALL",
             })?,
             NodeKind::SystemRelation { .. } => {
                 formatter.write_str("SYSTEM RELATION")?;

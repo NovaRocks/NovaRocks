@@ -83,11 +83,13 @@ fn set_operation(kind: SetOperationKind, shared: bool) -> Arc<FragmentPackage> {
 }
 
 #[test]
-fn distinct_set_operations_lower_to_ordered_normalized_branches() {
+fn set_operations_lower_to_ordered_normalized_branches() {
     let functions = numeric_catalogue();
     for (kind, expected) in [
         (SetOperationKind::Intersect, SetOpKind::Intersect),
+        (SetOperationKind::IntersectAll, SetOpKind::IntersectAll),
         (SetOperationKind::Except, SetOpKind::Except),
+        (SetOperationKind::ExceptAll, SetOpKind::ExceptAll),
     ] {
         let program = compile(&functions, set_operation(kind, false), &HarnessControl).unwrap();
         let graph = program.graph();

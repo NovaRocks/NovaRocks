@@ -539,3 +539,36 @@ fn normal_retirement_between_last_initialization_and_settle_is_not_failure() {
     init.check().unwrap();
     assert!(matches!(init.try_freeze().unwrap(), BitmapFreeze::Retired));
 }
+
+#[test]
+fn counters_take_exactly_what_was_added_under_contention() {
+    let (owner, _) = fixture();
+    let bitmap = fill(&initializer(counter_rows(130).unwrap(), 2, owner.as_ref()));
+    assert_eq!(bitmap.word_count(), 130);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..500 {
+                    bitmap.increment(129).unwrap();
+                }
+            });
+        }
+    });
+    let taken = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..600 {
+                    if bitmap.take_one(129).unwrap() {
+                        taken.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(taken.load(Ordering::Relaxed), 2000);
+    assert!(!bitmap.take_one(129).unwrap());
+    assert!(!bitmap.take_one(128).unwrap());
+    assert!(bitmap.increment(130).is_err());
+    assert!(counter_rows(usize::MAX).is_err());
+}

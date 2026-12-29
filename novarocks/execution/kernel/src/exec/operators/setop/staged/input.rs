@@ -16,8 +16,11 @@
 // under the License.
 
 use super::{
-    OperatorPorts, SetOpDeclaration, contract, frame::capture_work, installed_dop, installed_slot,
-    wait_fact,
+    OperatorPorts, SetOpDeclaration,
+    artifact::LeftPages,
+    contract,
+    frame::{SealedInput, capture_work},
+    installed_dop, installed_slot, wait_fact,
 };
 use crate::{
     exec::{
@@ -25,7 +28,10 @@ use crate::{
             key_index::{BulkMatch, CaptureBuilder, KeyInput, PreparedKeyBatch},
             partition_keys::source_key_owner,
         },
-        operators::retained_views::{compact_growing_chunk_with_owners, contains_retained_bytes},
+        operators::{
+            retained_views::{compact_growing_chunk_with_owners, contains_retained_bytes},
+            row_gather,
+        },
         pipeline::{
             driver_step::DriverStep,
             input::{PreparedInput, RawInput},
@@ -122,6 +128,7 @@ impl OperatorFactory for SetOpInputOperatorFactory {
             role: self.role,
             slot,
             capture: None,
+            left: None,
             finished: false,
             hits: None,
         }))
@@ -134,6 +141,7 @@ struct SetOpInputOperator {
     role: Role,
     slot: ExecutionResult<usize>,
     capture: Option<CaptureBuilder>,
+    left: Option<LeftPages>,
     finished: bool,
     hits: Option<CounterRef>,
 }
@@ -158,6 +166,7 @@ impl SetOpInputOperator {
 
     fn release(&mut self) {
         self.capture = None;
+        self.left = None;
     }
 
     fn exit(&mut self) -> ExecutionResult<()> {
@@ -224,6 +233,12 @@ impl OperatorLifecycle for SetOpInputOperator {
                 let owner = self.ports.control.construction_owner(&prep.schema)?;
                 let work = self.ports.work(owner.as_ref())?;
                 self.capture = Some(prep.frame.domain.begin_capture(&capture_work(&work))?);
+                self.left = self
+                    .ports
+                    .declaration
+                    .membership
+                    .counts_rows()
+                    .then(LeftPages::default);
             }
             Ok(())
         })();
@@ -317,6 +332,13 @@ impl SinkKernel for SetOpInputOperator {
                 return Ok(SinkStep::new(NextStep::NeedInput, 0));
             }
             let owner = self.ports.control.construction_owner(&prep.schema)?;
+            let chunk = if self.left.is_some() {
+                // The rows leave through one output layout.
+                let factory = self.ports.control.construction_factory()?;
+                row_gather::align(chunk, &prep.schema, factory, &self.ports.control)?
+            } else {
+                chunk
+            };
             let chunk = if matches!(self.role, Role::Build)
                 && chunk
                     .columns()
@@ -340,7 +362,8 @@ impl SinkKernel for SetOpInputOperator {
             let mut conversions = ValueConversionContext::default();
             match self.role {
                 Role::Build => {
-                    self.capture
+                    let page = self
+                        .capture
                         .as_mut()
                         .ok_or_else(|| contract("set operation build has no original capture"))?
                         .push_whole(
@@ -350,6 +373,9 @@ impl SinkKernel for SetOpInputOperator {
                             &mut conversions,
                             &capture_work(&work),
                         )?;
+                    if let Some(left) = self.left.as_mut() {
+                        left.record(page, chunk.clone(), work.owner)?;
+                    }
                 }
                 Role::Probe { lane, .. } => {
                     let published = prep.frame.completion.published()?.ok_or_else(|| {
@@ -421,7 +447,10 @@ impl SinkKernel for SetOpInputOperator {
                     })?;
                     prep.frame.inputs.normal_input_checked(
                         slot,
-                        capture.seal(&capture_work(&work))?,
+                        SealedInput {
+                            capture: capture.seal(&capture_work(&work))?,
+                            left: self.left.take(),
+                        },
                         ctx.publication_memory(),
                     )?;
                 }
