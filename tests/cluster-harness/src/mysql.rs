@@ -19,6 +19,8 @@
 //! gets a separate catalog identity and a fresh database for each writer.
 mod client;
 mod resources;
+mod tls;
+pub use tls::MySqlTestTls;
 
 use anyhow::{Context, Result, bail, ensure};
 use client::Client;
@@ -140,7 +142,7 @@ impl MySqlBatch {
             timeout,
             Arc::new(|cmd, end| client::capture(cmd, end, || false)),
         );
-        let mut batch = Self::launch(repo_root, resources, image_id, shop_sql)?;
+        let mut batch = Self::launch(repo_root, resources, image_id, shop_sql, None)?;
         batch.client.run = Arc::new(move |cmd, end| {
             client::capture(cmd, end, || {
                 cancelled.load(std::sync::atomic::Ordering::Relaxed)
@@ -154,8 +156,9 @@ impl MySqlBatch {
         mut resources: Resources,
         image_id: &str,
         shop_sql: &str,
+        tls: Option<&MySqlTestTls>,
     ) -> Result<Self> {
-        match initialize(repo_root, &mut resources, image_id, shop_sql) {
+        match initialize(repo_root, &mut resources, image_id, shop_sql, tls) {
             Ok((client, address, version)) => Ok(Self {
                 resources,
                 client,
@@ -233,6 +236,7 @@ fn initialize(
     resources: &mut Resources,
     image_id: &str,
     shop_sql: &str,
+    tls: Option<&MySqlTestTls>,
 ) -> Result<(Client, SocketAddr, String)> {
     let deadline = Instant::now() + resources.timeout;
     let directory = resources.create_workspace()?;
@@ -289,6 +293,9 @@ fn initialize(
         "--default-time-zone=+00:00",
         &format!("--sql-mode={SQL_MODE}"),
     ]);
+    if let Some(tls) = tls {
+        tls.install(&directory, &mut command)?;
+    }
     let container_id = resources::docker_text((resources.run)(command, deadline)?)?;
     ensure!(
         !container_id.is_empty(),
