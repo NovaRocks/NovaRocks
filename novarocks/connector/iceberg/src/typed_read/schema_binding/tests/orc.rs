@@ -349,6 +349,51 @@ fn physical_decimal_is_rejected_only_when_selected() {
 }
 
 #[test]
+fn selecting_a_sibling_cannot_bypass_an_unsupported_physical_child() {
+    let buyer = NestedField::optional(
+        2,
+        "buyer",
+        Type::Struct(StructType::new(vec![
+            NestedField::optional(3, "code", PrimitiveType::Int.into()).into(),
+        ])),
+    );
+    let table = IcebergSchema::builder()
+        .with_fields([
+            NestedField::required(1, "id", PrimitiveType::Long.into()).into(),
+            buyer.into(),
+        ])
+        .build()
+        .unwrap();
+    for child in [
+        OrcType {
+            precision: Some(18),
+            scale: Some(3),
+            ..node(14, Some(4))
+        },
+        structure(Some(4), &[]),
+    ] {
+        let schema = file(vec![
+            structure(None, &[("id", 1), ("buyer", 2)]),
+            node(4, Some(1)),
+            structure(Some(2), &[("code", 3), ("removed", 4)]),
+            node(3, Some(3)),
+            child,
+        ])
+        .unwrap();
+        let buyer = handle(&table, 2);
+        for column in [buyer.dereference(&[3]).unwrap(), buyer] {
+            let error =
+                bind_orc_columns(empty_binding_request(&table, &schema, &[column])).unwrap_err();
+            assert_eq!(error.kind(), Unsupported);
+            assert!(error.message().contains("removed"), "{error}");
+        }
+        let id =
+            bind_orc_columns(empty_binding_request(&table, &schema, &[handle(&table, 1)])).unwrap();
+        assert_eq!(id.root_projection(), &[0]);
+    }
+}
+
+#[test]
 fn duplicate_ids_and_malformed_attributes_are_data_errors() {
     let root = || structure(None, &[("id", 1)]);
     for (key, value) in [
@@ -683,6 +728,7 @@ fn nested_identity_slots_override_only_their_eligible_sources() {
                 ..empty_binding_request(&table, &file, &cols)
             })
             .unwrap();
+            assert_eq!(binding.root_projection(), &[0]);
             let output = binding.materialize(&batch, None, &split()).unwrap();
             assert!(output.iter().all(|array| array.is_null(1)));
             let root = output[0].as_struct();
