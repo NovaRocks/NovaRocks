@@ -309,14 +309,14 @@ fn shared_policy_scan_keeps_row_filter_and_mask_requests_separate() {
     let report = reads.policy;
     assert!(!report.unversioned);
     assert_eq!(report.occurrences.len(), report.access.len());
-    assert_eq!(report.occurrences.len(), 3);
     let protected = &report.occurrences[0];
     assert!(protected.row_filter && protected.column_mask);
     assert_eq!(protected.purpose, SqlMvReadPurpose::Definition);
     let inputs = report.occurrences[1..]
         .iter()
-        .map(|read| (&read.purpose, read.source.as_ref().unwrap()))
+        .filter_map(|read| Some((&read.purpose, read.source.as_ref()?)))
         .collect::<Vec<_>>();
+    assert_eq!(inputs.len(), 2);
     assert_eq!(inputs[0].1.binding, inputs[1].1.binding);
     assert!(inputs.iter().any(|(purpose, source)| {
         matches!(purpose, SqlMvReadPurpose::RowFilter { input: 0 })

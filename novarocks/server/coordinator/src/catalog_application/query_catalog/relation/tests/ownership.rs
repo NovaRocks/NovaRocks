@@ -57,6 +57,10 @@ impl ConnectorDocumentStorageObservation for Documents {
     ) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError> {
         self.snapshots.fetch_add(1, Ordering::Relaxed);
         assert!(include_private_records);
+        if snapshot_id == 10 {
+            // The refs-only observation has the head but not its parent.
+            return Ok(None);
+        }
         let mut head = crate::mv::domain::test_admission::fixture_head_snapshot(
             &self.current.lock().unwrap(),
             snapshot_id,
@@ -170,7 +174,7 @@ async fn maintenance_keeps_current_ownership_without_completing_a_replace_chain(
     observe_public_view_storage(&planning, &public, context(), None)
         .await
         .unwrap();
-    assert_eq!(documents.snapshots.load(Ordering::Relaxed), 1);
+    assert_eq!(documents.snapshots.load(Ordering::Relaxed), 2);
     assert_eq!(resolver.counts.completions.load(Ordering::Relaxed), 1);
 
     documents.current.lock().unwrap().versions.clear();

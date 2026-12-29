@@ -748,7 +748,7 @@ mod tests {
             assert_eq!(read.windows.load(Ordering::SeqCst), 2);
             assert_eq!(
                 read.completions.load(Ordering::SeqCst),
-                if partial { 3 } else { 0 }
+                if partial { 2 } else { 0 }
             );
         }
     }

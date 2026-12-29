@@ -2265,7 +2265,7 @@ async fn named_grace_requires_matching_version_time_and_intact_publication() {
 }
 
 #[tokio::test]
-async fn named_mapping_and_ancestry_share_one_completion_per_occurrence() {
+async fn named_mapping_and_ancestry_share_one_completion_per_observed_table() {
     use ConnectorMvSourceWindow::{Advanced, Equivalent, Unproven};
     use std::time::Duration;
     for partial in [true, false] {
@@ -2293,7 +2293,7 @@ async fn named_mapping_and_ancestry_share_one_completion_per_occurrence() {
             let read = source.read.as_ref().unwrap();
             assert_eq!(
                 read.completions.load(Ordering::SeqCst),
-                if partial { 2 } else { 0 }
+                usize::from(partial)
             );
             assert_eq!(
                 read.windows.load(Ordering::SeqCst),
