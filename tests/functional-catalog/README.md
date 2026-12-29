@@ -2613,7 +2613,7 @@ Variant value storage, access, and supported type boundaries
 **SQL primary**
 
 - `sql-case:complex-type/variant_native`
-- `sql-case:iceberg-ddl/variant_nested_rejected`
+- `sql-case:iceberg-ddl/variant_nested`
 - `sql-case:iceberg-ddl/variant_requires_v3`
 
 ### `window`

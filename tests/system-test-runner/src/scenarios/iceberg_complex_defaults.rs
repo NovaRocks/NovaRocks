@@ -197,7 +197,7 @@ const MAPPING: &str = "schema.name-mapping.default";
 
 /// An independent writer with no field IDs. File two already contains the
 /// bytes 42 under a name that readers are meant to ignore.
-async fn append_external(catalog: &RestTestCatalog, id: i64) -> Result<()> {
+async fn external_append(catalog: &RestTestCatalog, id: i64) -> Result<serde_json::Value> {
     use arrow_array::{ArrayRef, Int32Array, RecordBatch};
     use novarocks_iceberg::iceberg::{
         io::FileIO,
@@ -269,15 +269,19 @@ async fn append_external(catalog: &RestTestCatalog, id: i64) -> Result<()> {
         {"type":"assert-current-schema-id","current-schema-id":metadata.current_schema_id()},
         {"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":parent}
     ],"updates":updates});
-    reqwest::Client::builder()
+    Ok(request)
+}
+
+async fn commit_external(catalog: &RestTestCatalog, request: &serde_json::Value) -> Result<u16> {
+    Ok(reqwest::Client::builder()
         .no_proxy()
         .build()?
         .post(format!("{}{MAPPED_PATH}", catalog.uri()))
-        .json(&request)
+        .json(request)
         .send()
         .await?
-        .error_for_status()?;
-    Ok(())
+        .status()
+        .as_u16())
 }
 
 fn verify_mapped_defaults(
@@ -296,14 +300,15 @@ fn verify_mapped_defaults(
         (2, "ADD COLUMN future INTEGER"),
     ]) {
         let statement = format!("ALTER TABLE {MAPPED} {ddl}");
+        let append = runtime.block_on(external_append(catalog, id))?;
         std::thread::scope(|scope| -> Result<()> {
             let mut session = sql.clone();
             let stmt = &statement;
             let waiting = scope.spawn(move || session.execute(stmt));
             runtime.block_on(barrier.reached());
-            let result = runtime.block_on(append_external(catalog, id));
+            let result = runtime.block_on(commit_external(catalog, &append));
             barrier.release();
-            result?;
+            ensure!(result? == 200, "external append {id} failed");
             let failure = waiting
                 .join()
                 .expect("schema change client")
@@ -325,6 +330,8 @@ fn verify_mapped_defaults(
             "lost external snapshot {id}"
         );
         if id == 1 {
+            sql.execute(format!("ALTER TABLE {MAPPED} EXECUTE create_tag(name => 'before_rename', replace => false, if_not_exists => false)"))?;
+            sql.execute(format!("CREATE BRANCH retained IN TABLE {MAPPED}"))?;
             sql.execute(&statement)?;
         } else {
             let mapping: serde_json::Value = serde_json::from_str(&current.properties()[MAPPING])?;
@@ -347,7 +354,12 @@ fn verify_mapped_defaults(
             );
         }
     }
+    let stale = runtime.block_on(external_append(catalog, 3))?;
     sql.execute(format!("ALTER TABLE {MAPPED} ADD COLUMN fee INTEGER"))?;
+    ensure!(
+        runtime.block_on(commit_external(catalog, &stale))? == 409,
+        "append prepared against an earlier schema was accepted"
+    );
     let rows = sql.execute(format!("SELECT b,fee FROM {MAPPED} ORDER BY b"))?;
     ensure!(
         rows.rows
@@ -356,6 +368,38 @@ fn verify_mapped_defaults(
                 vec![TrinoValue::Integer(8), TrinoValue::Null]
             ],
         "rebound ignored bytes: {rows:?}"
+    );
+    sql.execute(format!(
+        "ALTER TABLE {MAPPED} EXECUTE optimize(file_size_threshold => '1MB')"
+    ))?;
+    let (_, compacted) = runtime.block_on(catalog.load_table("defaults", "mapped"));
+    ensure!(
+        compacted.current_snapshot_id() != Some(2),
+        "expected a compaction snapshot"
+    );
+    for name in ["a", "future"] {
+        let failure = sql
+            .execute(format!("ALTER TABLE {MAPPED} ADD COLUMN {name} INTEGER"))
+            .expect_err("retained path");
+        ensure!(
+            matches!(&failure, StatementFailure::Trino(e) if e.error_name=="NOT_SUPPORTED"),
+            "reused {name}: {failure}"
+        );
+    }
+    for snapshot in ["1", "'before_rename'", "'retained'"] {
+        let old = sql.execute(format!(
+            "SELECT * FROM {MAPPED} FOR VERSION AS OF {snapshot}"
+        ))?;
+        ensure!(
+            old.rows.len() == 1 && old.rows[0][0] == TrinoValue::Integer(7),
+            "retained path at {snapshot}: {old:?}"
+        );
+    }
+    ensure!(
+        sql.execute(format!("SELECT b,fee FROM {MAPPED} ORDER BY b"))?
+            .rows
+            == rows.rows,
+        "compaction changed mapped values"
     );
     sql.execute(format!("DROP TABLE {MAPPED}"))?;
     Ok(())
