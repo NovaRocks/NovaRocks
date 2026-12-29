@@ -157,7 +157,7 @@ fn prove(
         let [previous] = rows.as_slice() else {
             anyhow::bail!("the previous S does not hold exactly one east row: {rows:?}");
         };
-        ensure!(previous.cells[1..] == [Cell::Long(2), Cell::Long(30)]);
+        ensure!(previous.cells[1..] == [Cell::Long(2), Cell::Decimal38(30)]);
         if let Some(file) = result.files(result_snapshot)?.get(&previous.file) {
             ensure!(
                 result.deleted_positions(file)?.contains(previous.position),
@@ -166,7 +166,13 @@ fn prove(
         }
     }
     let visible = result.bag(result_snapshot, &columns)?;
-    let row = |key, count, total| vec![Cell::text(key), Cell::Long(count), Cell::Long(total)];
+    let row = |key, count, total| {
+        vec![
+            Cell::text(key),
+            Cell::Long(count),
+            Cell::Decimal38(i128::from(total)),
+        ]
+    };
     ensure!(
         visible
             == [

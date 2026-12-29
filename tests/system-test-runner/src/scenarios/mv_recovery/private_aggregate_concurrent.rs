@@ -155,7 +155,7 @@ impl Race {
             setup,
             "create an independent aggregate race source",
             &format!(
-                "CREATE TABLE {source_sql} (region VARCHAR, amount BIGINT) WITH (format_version=3)"
+                "CREATE TABLE {source_sql} (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3)"
             ),
         )?;
         let offset = actor.offset()?;
@@ -2004,8 +2004,8 @@ fn require_fixture_bag(
             [
                 TrinoValue::Text(region),
                 TrinoValue::Integer(count),
-                TrinoValue::Integer(total),
-            ] => Ok((region.clone(), *count, *total)),
+                TrinoValue::Text(total),
+            ] => Ok((region.clone(), *count, total.parse::<i64>()?)),
             _ => bail!("unexpected aggregate bag member {row:?}"),
         })
         .collect::<Result<Vec<_>>>()?;

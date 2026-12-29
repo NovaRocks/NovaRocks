@@ -58,7 +58,7 @@ pub(super) fn verify(
     for sql in [
         "SET SESSION novarocks_enable_materialized_view_rewrite = false".to_owned(),
         format!(
-            "CREATE TABLE {source} (region VARCHAR, store VARCHAR, amount BIGINT) WITH (format_version=3, partitioning=ARRAY['region'])"
+            "CREATE TABLE {source} (region VARCHAR, store VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3, partitioning=ARRAY['region'])"
         ),
         format!(
             "INSERT INTO {source} SELECT 'east', '{STORE}', mod(id, 8191) FROM TABLE(sequence(1, {COLD_ROWS})) AS cold(id)"
@@ -272,7 +272,7 @@ pub(super) fn verify(
                 == [vec![
                     TrinoValue::Text(STORE.into()),
                     TrinoValue::Integer(COLD_ROWS + 1),
-                    TrinoValue::Integer(cold_total + 7),
+                    TrinoValue::Text(cold_total + 7.to_string()),
                 ]]
     );
 
@@ -347,7 +347,7 @@ fn result_row(region: &str, count: i64, total: i64) -> Vec<TrinoValue> {
         TrinoValue::Text(region.into()),
         TrinoValue::Text(STORE.into()),
         TrinoValue::Integer(count),
-        TrinoValue::Integer(total),
+        TrinoValue::Text(total.to_string()),
     ]
 }
 
@@ -555,7 +555,7 @@ fn prove_physical_scope(
                 Cell::text("east"),
                 Cell::text(STORE),
                 Cell::Long(COLD_ROWS + 1),
-                Cell::Long(cold_total + 7),
+                Cell::Decimal38(i128::from(cold_total + 7)),
             ]],
         "externally pinned S did not contain the complete final east-only bag: {visible:?}"
     );

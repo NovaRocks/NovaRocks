@@ -2533,7 +2533,7 @@ impl Scenario for MvNameGraceRestart {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
     }
@@ -2547,7 +2547,7 @@ impl Scenario for MvNameGraceRestart {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
         proxy
             .control()?
@@ -2751,7 +2751,7 @@ impl Scenario for MvUnknownPublication {
     }
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS);
         declaration.owned_inputs.push(OwnedInput {
@@ -4211,7 +4211,7 @@ impl Scenario for MvRewriteBindingBarrier {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -4247,7 +4247,7 @@ impl Scenario for MvRewriteBindingBarrier {
                 barrier_dir.display()
             )
         })?;
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let reader_proxy = self
             .selective_projection
             .then(|| PublicationCatalogFixture::start(rest.rest_uri().to_owned()))
@@ -4257,16 +4257,18 @@ impl Scenario for MvRewriteBindingBarrier {
             .map_or(rest.rest_uri(), PublicationCatalogFixture::uri);
         let objects = self
             .selective_projection
-            .then(|| S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30)))
+            .then(|| rest.object_proxy())
             .transpose()?;
-        let mut launch = rest.static_launch_with_s3(
-            &scenario_root.join("managed-catalog"),
-            "system_mv_rewrite_binding",
-            endpoint,
-            objects
-                .as_ref()
-                .map_or(rest.object_store_endpoint()?, S3WriteFault::endpoint),
-        )?;
+        let catalog = "system_mv_rewrite_binding";
+        let mut launch = match &objects {
+            Some(proxy) => rest.static_launch_with_s3(
+                &scenario_root.join("managed-catalog"),
+                catalog,
+                endpoint,
+                proxy.endpoint(),
+            )?,
+            None => rest.static_launch(scenario_root, catalog, endpoint)?,
+        };
         if objects.is_some() {
             disable_observation_caches(&mut launch);
         }
@@ -6723,6 +6725,14 @@ mod control_plan_tests {
     #[test]
     fn recovery_catalogs_declare_the_selected_object_store_without_requiring_spark() {
         for declaration in [
+            MvNameGraceRestart::default().declaration(),
+            MvUnknownPublication::default().declaration(),
+            MvRewriteBindingBarrier::default().declaration(),
+            MvRewriteBindingBarrier {
+                selective_projection: true,
+                ..Default::default()
+            }
+            .declaration(),
             MvCurrentDependencyRecheck::default().declaration(),
             MvContentRefresh::default().declaration(),
             MvContentRefresh {
@@ -6731,7 +6741,13 @@ mod control_plan_tests {
             }
             .declaration(),
             MvStagedPublishedRecovery::default().declaration(),
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            reconciliation::scenarios()
+                .into_iter()
+                .map(|scenario| scenario.declaration()),
+        ) {
             assert!(matches!(
                 declaration.fixture,
                 ScenarioFixture::PrivateMvRest

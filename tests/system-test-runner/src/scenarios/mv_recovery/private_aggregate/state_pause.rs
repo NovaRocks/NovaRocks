@@ -234,7 +234,7 @@ fn rows(sql: &mut SqlSession, expected: &[[i64; 2]]) -> Result<()> {
     let actual = sql.execute(format!("SELECT n,total FROM {VIEW} ORDER BY n,total"))?;
     let expected: Vec<_> = expected
         .iter()
-        .map(|[n, sum]| vec![TrinoValue::Integer(*n), TrinoValue::Integer(*sum)])
+        .map(|[n, sum]| vec![TrinoValue::Integer(*n), TrinoValue::Text(sum.to_string())])
         .collect();
     ensure!(
         actual.rows == expected,
@@ -245,7 +245,7 @@ fn rows(sql: &mut SqlSession, expected: &[[i64; 2]]) -> Result<()> {
 }
 
 fn create_source(sql: &mut SqlSession, table: &str, key: &str, version: u8) -> Result<()> {
-    sql.execute(format!("CREATE TABLE {table} (id {key}, amount BIGINT, ballast VARBINARY) WITH (format_version={version})"))?;
+    sql.execute(format!("CREATE TABLE {table} (id {key}, amount DECIMAL(20,0), ballast VARBINARY) WITH (format_version={version})"))?;
     Ok(())
 }
 

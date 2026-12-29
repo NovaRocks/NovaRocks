@@ -54,6 +54,7 @@ pub(super) enum Cell {
     Null,
     Int(i32),
     Long(i64),
+    Decimal38(i128),
     Double(u64),
     Text(String),
     Bytes(Vec<u8>),
@@ -588,6 +589,9 @@ fn cell(batch: &RecordBatch, ordinal: usize, row: usize) -> Result<Cell> {
     }
     Ok(match array.data_type() {
         DataType::Int32 => Cell::Int(typed::<Int32Array>(array)?.value(row)),
+        DataType::Decimal128(38, 0) => {
+            Cell::Decimal38(typed::<arrow_array::Decimal128Array>(array)?.value(row))
+        }
         DataType::Int64 => Cell::Long(typed::<Int64Array>(array)?.value(row)),
         DataType::Float64 => Cell::double(typed::<Float64Array>(array)?.value(row)),
         DataType::Utf8 => Cell::text(typed::<StringArray>(array)?.value(row)),

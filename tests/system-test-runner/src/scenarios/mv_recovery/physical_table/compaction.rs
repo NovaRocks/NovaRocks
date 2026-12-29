@@ -493,6 +493,13 @@ fn column(data_type: &DataType, cells: Vec<&Cell>) -> Result<ArrayRef> {
             _ => None,
         })?)),
         DataType::Int64 => Arc::new(Int64Array::from(values(cells, long)?)),
+        DataType::Decimal128(38, 0) => Arc::new(
+            arrow_array::Decimal128Array::from(values(cells, |cell| match cell {
+                Cell::Decimal38(value) => Some(*value),
+                _ => None,
+            })?)
+            .with_precision_and_scale(38, 0)?,
+        ),
         DataType::Float64 => Arc::new(Float64Array::from(values(cells, |cell| match cell {
             Cell::Double(value) => Some(f64::from_bits(*value)),
             _ => None,

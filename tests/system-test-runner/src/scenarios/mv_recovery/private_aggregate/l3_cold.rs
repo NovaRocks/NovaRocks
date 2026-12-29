@@ -119,7 +119,7 @@ impl Scenario for AggregateResetColdRecovery {
             &mut conn,
             "create L3 source",
             &format!(
-                "CREATE TABLE {SOURCE} (region VARCHAR, amount BIGINT) WITH (format_version=3)"
+                "CREATE TABLE {SOURCE} (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3)"
             ),
         )?;
         let seed_start = objects.events().len();
@@ -622,12 +622,12 @@ fn run_arm(
                 vec![
                     TrinoValue::Text("east".into()),
                     TrinoValue::Integer(2),
-                    TrinoValue::Integer(30),
+                    TrinoValue::Text(30.to_string()),
                 ],
                 vec![
                     TrinoValue::Text("west".into()),
                     TrinoValue::Integer(1),
-                    TrinoValue::Integer(7),
+                    TrinoValue::Text(7.to_string()),
                 ],
             ];
             ensure!(visible.rows == expected && oracle.rows == expected);
