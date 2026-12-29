@@ -1265,3 +1265,74 @@ impl crate::launch::RoleHttpConfig {
         }
     }
 }
+
+/// A scrape between active and resident must still see the previous
+/// completed epoch and never advance the allocator's statistics.
+#[cfg(all(test, feature = "jemalloc"))]
+#[test]
+fn worker_memory_scrapes_share_allocator_epoch() {
+    use novarocks_memory::pressure::{PressureSample, PurgeOutcome, decide};
+    use novarocks_node_management::management_http::RoleMetricsRenderer;
+    use novarocks_worker_server::worker_metrics::WorkerMetricsRegistry;
+    use std::time::Instant;
+    use novarocks_memory::protection::WorkerMemoryLayout;
+    use tokio::runtime::Builder;
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let layout = WorkerMemoryLayout::new(1 << 30, None, None).unwrap();
+    let worker = compose_worker_resources(layout, runtime.handle().clone()).unwrap();
+    let observation = worker_process_memory_observation(worker.memory, layout, &worker.filesystem);
+    let owner = observation.pressure.as_ref().unwrap().clone();
+    let registry = WorkerMetricsRegistry::new()
+        .unwrap()
+        .with_process_memory(observation)
+        .unwrap();
+    let process =
+        novarocks_cluster_types::WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7()).unwrap();
+    let publish = |allocator| {
+        let sample = PressureSample {
+            allocator,
+            accounted_bytes: Some(0),
+            residual_bytes: Some(0),
+            outstanding_growth_bytes: Some(0),
+        };
+        let capacity = layout.pool_capacity_bytes();
+        owner.publish(
+            decide(
+                layout,
+                capacity,
+                capacity,
+                None,
+                Instant::now(),
+                sample,
+                PurgeOutcome::NotRequested,
+            ),
+            process,
+            None,
+        );
+    };
+    let scrape = || {
+        registry
+            .gather_metrics()
+            .unwrap()
+            .iter()
+            .find(|family| family.get_name() == "novarocks_memory_pressure_allocator_epoch")
+            .map(|family| family.get_metric()[0].get_gauge().get_value() as u64)
+    };
+    assert_eq!(scrape(), None);
+    let initial = crate::memory_observation::sample_allocator();
+    let epoch = initial.stats.as_ref().unwrap().epoch;
+    publish(initial);
+    let observed = crate::memory_observation::sample_with_interleaving(|| {
+        let previous = tikv_jemalloc_ctl::epoch::read().unwrap();
+        std::thread::scope(|s| {
+            let scrape_one = s.spawn(scrape);
+            assert_eq!(scrape(), Some(epoch));
+            assert_eq!(scrape_one.join().unwrap(), Some(epoch));
+        });
+        assert_eq!(tikv_jemalloc_ctl::epoch::read().unwrap(), previous);
+    });
+    let next = observed.stats.as_ref().unwrap().epoch;
+    assert!(next > epoch);
+    publish(observed);
+    assert_eq!(scrape(), Some(next));
+}

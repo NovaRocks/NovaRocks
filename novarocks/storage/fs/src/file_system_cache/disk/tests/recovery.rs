@@ -199,7 +199,7 @@ fn restart_and_hits_preserve_the_original_expiration() {
             UNIX_EPOCH + Duration::from_secs(time.load(Ordering::Relaxed))
         })
         .unwrap();
-        Recovery::new().run([&dir]).unwrap();
+        Recovery::new().run_if([&dir], || true).unwrap();
         dir
     };
     {
