@@ -364,13 +364,12 @@ pub(super) fn install(
             sampler.completed_cycle();
         }
     });
-    let supervisor = Supervisor {
+    Supervisor {
         disk,
         #[cfg(novarocks_dev_controls)]
         pages,
         ..supervisor
-    };
-    supervisor
+    }
 }
 
 #[cfg(novarocks_dev_controls)]

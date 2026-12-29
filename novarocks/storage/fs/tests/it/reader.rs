@@ -23,8 +23,8 @@ use bytes::BytesMut;
 use novarocks_connector_types::ConnectorValue;
 use novarocks_fs::{
     FileErrorKind, FileFormat, FileProjection, FileRangeScope, FileRangeService, FileReadRange,
-    ParquetInterpretationPolicy, PreparedFileInput, inspect_parquet_metadata,
-    open_file_reader, open_file_reader_async, open_file_reader_with_parquet_inspection,
+    ParquetInterpretationPolicy, PreparedFileInput, inspect_parquet_metadata, open_file_reader,
+    open_file_reader_async, open_file_reader_with_parquet_inspection,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 

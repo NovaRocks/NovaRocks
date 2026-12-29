@@ -245,7 +245,10 @@ impl Relays {
                         "iceberg.materialized-views.refresh-max-snapshots-to-expire".into(),
                         batch.to_string(),
                     ),
-                ]).into_iter().chain(source_read_properties()).collect(),
+                ])
+                .into_iter()
+                .chain(source_read_properties())
+                .collect(),
             )?;
             launch.rpc_trust_fixture = launch.rpc_trust_fixture.with_deployment_id("production")?;
             Ok(launch)

@@ -111,7 +111,10 @@ fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<Sce
             BTreeMap::from([(
                 "iceberg.rest-catalog.view-endpoints-enabled".into(),
                 "true".into(),
-            )]).into_iter().chain(source_read_properties()).collect(),
+            )])
+            .into_iter()
+            .chain(source_read_properties())
+            .collect(),
         );
     }
     let path = root.join(if peer {

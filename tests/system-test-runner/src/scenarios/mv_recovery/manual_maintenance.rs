@@ -113,7 +113,10 @@ impl Scenario for ManualMaintenance {
             std::collections::BTreeMap::from([(
                 "iceberg.incremental-refresh-enabled".into(),
                 "true".into(),
-            )]).into_iter().chain(source_read_properties()).collect(),
+            )])
+            .into_iter()
+            .chain(source_read_properties())
+            .collect(),
         )?;
         *self
             .fixture
