@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0459
+    scope: "Reject unallocated user field IDs during complete-ID Parquet registration."
+    link: "ADR-0459-preserve-iceberg-logical-types-and-retained-field-identity.md"
   - id: ADR-0303
     scope: "Registration of Parquet files without field IDs through conditional installation of a name mapping."
     link: "ADR-0303-iceberg-writes-through-rest-catalogs.md"

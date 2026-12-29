@@ -72,7 +72,7 @@ SELECT CAST(ROW(4, 'sh') AS ROW(id INTEGER, city VARCHAR)).city;
 - 定长 `CHAR(4)` 在 A 后补三个空格，显式转 `VARCHAR(2)` 只保留 ab。`X'4142'` 是两个字节的 `VARBINARY`，十六进制显示为 4142。文本和字节转换可用 `to_utf8` 与 `from_utf8`。
 - `ARRAY` 的第一个位置是 1。第二条得到 7、9 和 NULL。`element_at` 支持从末尾倒数，查不到 MAP 键时返回 NULL。`ARRAY[7][0]` 会报 `INVALID_FUNCTION_ARGUMENT`。
 - `ROW` 里各字段可用不同类型。为字段命名后用点号访问，结果为 sh。JSON 文本需要先解析才能当作 JSON 值处理。已有 [VARIANT 列](../connectors/iceberg/variant.md)另有类型和访问限制。
-- `UUID` 可从标准文本显式转换，例如 `CAST('00000000-0000-0000-0000-000000000001' AS UUID)`。普通表的 [UUID 写入限制](../connectors/iceberg/data-types.md#外部列和建表限制)仍然适用。
+- `UUID` 可从标准文本显式转换，例如 `CAST('00000000-0000-0000-0000-000000000001' AS UUID)`。Iceberg 中直接声明 [UUID 列](../connectors/iceberg/data-types.md#外部列和建表限制)，普通定长字节不会自动解释成 UUID。
 
 ## 摘要、颜色和路径
 

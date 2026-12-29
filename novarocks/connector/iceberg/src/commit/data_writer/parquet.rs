@@ -52,6 +52,7 @@ pub(super) enum DataParquetBuilder {
     },
 }
 
+// Design: ADR-0459 (docs/adr/ADR-0459-preserve-iceberg-logical-types-and-retained-field-identity.md)
 impl DataParquetBuilder {
     pub(super) fn new(
         props: WriterProperties,
