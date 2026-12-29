@@ -279,7 +279,7 @@ debug-assertions = false
 # Only the entries below are allowed; none of them exists to meter allocations
 # inside a third-party crate. Design: ADR-0170
 # (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
-# Manifest-only alignment with Arrow and compression dependencies (ADR-0441).
+# Manifest-only alignment with Arrow and compression dependencies (ADR-0443).
 orc-rust = { path = "vendor/orc-rust-0.9.0" }
 iceberg = { path = "vendor/iceberg-0.11.0" }
 # The property macro, the HMS catalog and the dev-only REST SDK use unmodified

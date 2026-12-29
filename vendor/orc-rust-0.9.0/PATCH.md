@@ -19,7 +19,11 @@ The FS dependency selects only async. Check the registry name and version
 against RustSec separately because the root lock identifies a path package.
 Check the normal and test graphs for Arrow, LZ4 and Zstandard convergence.
 Neither the embedded lock nor a successful build proves those properties.
+On 2026-12-29 the separate name check at RustSec advisory-db commit
+`ee00bf4f125d04e496d730bba9d98594d89493b9` found no direct orc-rust entry.
+Repeat this check whenever evaluating a new release. Transitive dependencies
+remain subject to the workspace advisory review.
 
 The FS maintainer removes this directory and the root patch together once
 a compatible registry release passes the active reader and connector
-checks in [ADR-0441](../../docs/adr/ADR-0441-align-orc-reader-dependencies.md).
+checks in [ADR-0443](../../docs/adr/ADR-0443-align-orc-reader-dependencies.md).
