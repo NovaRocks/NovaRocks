@@ -294,6 +294,7 @@ pub(crate) fn observe_mv_view_binding(
             occurrence_id,
             catalog_at_binding: metadata.identity.catalog_name.as_str().to_owned(),
             namespace_at_binding: metadata.identity.namespace.to_string(),
+            source_namespace: vec![metadata.identity.namespace.to_string()],
             relation_at_binding: metadata.identity.table.to_string(),
             qualifier_at_binding: relation.qualifier().to_owned(),
             selection: relation.choice().into(),

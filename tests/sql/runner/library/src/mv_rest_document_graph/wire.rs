@@ -555,7 +555,7 @@ impl Binding<'_> {
                     .map(|mapping| hex(&Sha256::digest(mapping)));
                 format!(
                     "{}:{}.{}.{} selection={:?} view-path={:?} visibility={:?} name-mapping={mapping:?} read-paths=[{paths}]",
-                    occurrence.id, occurrence.catalog, occurrence.namespace, occurrence.table, occurrence.selection, occurrence.view_path, occurrence.visibility,
+                    occurrence.id, occurrence.catalog, occurrence.namespace.join("."), occurrence.table, occurrence.selection, occurrence.view_path, occurrence.visibility,
                 )
             })
             .collect::<Vec<_>>()
@@ -603,7 +603,7 @@ pub(super) struct Occurrence<'a> {
     visibility: Option<binding_v8::UnprovenAtPublicationEndpoint>,
     name_mapping: Option<&'a [u8]>,
     pub catalog: &'a str,
-    pub namespace: &'a str,
+    pub namespace: Vec<&'a str>,
     pub table: &'a str,
     pub object: &'a [u8],
 }
@@ -675,8 +675,9 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         (16, 2),
                         (17, 2),
                         (18, 2),
+                        (19, 2),
                     ],
-                    &[13],
+                    &[3, 13],
                 )?;
                 let id = occurrence
                     .first()
@@ -688,7 +689,26 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                     id <= u64::from(u32::MAX) && occurrence_ids.insert(id),
                     "invalid or duplicate binding occurrence ID"
                 );
-                for n in [2, 3, 4, 5] {
+                let namespace = occurrence
+                    .iter()
+                    .filter(|(n, _)| *n == 3)
+                    .map(|(_, field)| Ok(std::str::from_utf8(field.bytes()?)?))
+                    .collect::<Result<Vec<_>>>()?;
+                ensure!(
+                    !namespace.is_empty() && namespace.iter().all(|name| !name.is_empty()),
+                    "invalid binding source namespace"
+                );
+                let schema = binding_v8::optional_bytes(&occurrence, 19)?
+                    .map(std::str::from_utf8)
+                    .transpose()?;
+                ensure!(
+                    match schema {
+                        Some(name) => !name.is_empty() && namespace != [name],
+                        None => namespace.len() == 1,
+                    },
+                    "invalid binding SQL schema"
+                );
+                for n in [2, 4, 5] {
                     ensure!(
                         !std::str::from_utf8(required(&occurrence, n)?)?.is_empty(),
                         "empty binding occurrence locator"
@@ -752,7 +772,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                     name_mapping,
                     visibility,
                     catalog: std::str::from_utf8(required(&occurrence, 2)?)?,
-                    namespace: std::str::from_utf8(required(&occurrence, 3)?)?,
+                    namespace,
                     table: std::str::from_utf8(required(&occurrence, 4)?)?,
                     object: required(&occurrence, 6)?,
                 });

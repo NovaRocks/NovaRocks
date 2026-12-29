@@ -81,6 +81,7 @@ fn confirmed_uuid_and_repeated_sources_survive_the_first_binding() {
         view_path: Vec::new(),
         catalog_at_binding: "raw".into(),
         namespace_at_binding: "sales".into(),
+        source_namespace: vec!["sales".into()],
         relation_at_binding: "orders".into(),
         qualifier_at_binding: format!("o{occurrence_id}"),
         object_id: ObjectIdentity::try_new(b"orders".to_vec()).unwrap(),

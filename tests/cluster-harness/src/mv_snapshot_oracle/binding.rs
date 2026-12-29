@@ -87,8 +87,8 @@ struct Occurrence {
     id: Option<u32>,
     #[prost(string, tag = "2")]
     catalog: String,
-    #[prost(string, tag = "3")]
-    namespace: String,
+    #[prost(string, repeated, tag = "3")]
+    namespace: Vec<String>,
     #[prost(string, tag = "4")]
     name: String,
     #[prost(bytes = "vec", tag = "6")]
@@ -164,7 +164,7 @@ pub fn verify_binding(
         );
         expected.insert(SourceState::Table {
             catalog: table.catalog,
-            namespace: vec![table.namespace],
+            namespace: table.namespace,
             name: table.name,
             uuid: uuid.to_owned(),
             snapshot_id,

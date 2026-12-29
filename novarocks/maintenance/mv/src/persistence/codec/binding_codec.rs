@@ -124,6 +124,12 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         if !occurrence_ids.insert(occurrence.occurrence_id) {
             return Err(malformed("duplicate binding occurrence ID"));
         }
+        if occurrence.namespace_at_binding.is_empty()
+            || occurrence.source_namespace.is_empty()
+            || occurrence.source_namespace.iter().any(String::is_empty)
+        {
+            return Err(malformed("binding source has an empty namespace"));
+        }
         occurrence.data_version.validate()?;
         if occurrence.endpoint_visibility.is_none()
             || occurrence
@@ -268,7 +274,10 @@ fn encode_occurrence(value: &BindingOccurrence) -> proto::BindingOccurrence {
     proto::BindingOccurrence {
         occurrence_id: Some(value.occurrence_id),
         catalog_at_binding: Some(value.catalog_at_binding.clone()),
-        namespace_at_binding: Some(value.namespace_at_binding.clone()),
+        namespace_at_binding: value.source_namespace.clone(),
+        schema_at_binding: (value.source_namespace.as_slice()
+            != std::slice::from_ref(&value.namespace_at_binding))
+        .then(|| value.namespace_at_binding.clone()),
         relation_at_binding: Some(value.relation_at_binding.clone()),
         qualifier_at_binding: Some(value.qualifier_at_binding.clone()),
         object_id: Some(value.object_id.as_bytes().to_vec()),
@@ -296,7 +305,15 @@ fn decode_occurrence(
     Ok(BindingOccurrence {
         occurrence_id: required(value.occurrence_id, "binding.occurrence_id")?,
         catalog_at_binding: required(value.catalog_at_binding, "binding.catalog_at_binding")?,
-        namespace_at_binding: required(value.namespace_at_binding, "binding.namespace_at_binding")?,
+        namespace_at_binding: match (
+            value.schema_at_binding,
+            value.namespace_at_binding.as_slice(),
+        ) {
+            (Some(schema), _) => schema,
+            (None, [single]) => single.clone(),
+            _ => return Err(malformed("structured namespace lacks an SQL schema")),
+        },
+        source_namespace: value.namespace_at_binding,
         relation_at_binding: required(value.relation_at_binding, "binding.relation_at_binding")?,
         qualifier_at_binding: required(value.qualifier_at_binding, "binding.qualifier_at_binding")?,
         object_id: ObjectIdentity::try_new(required(value.object_id, "binding.object_id")?)?,

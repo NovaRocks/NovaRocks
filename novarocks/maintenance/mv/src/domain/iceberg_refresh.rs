@@ -1735,6 +1735,7 @@ mod tests {
         {
             occurrence.catalog_at_binding.clone_from(&table.catalog);
             occurrence.namespace_at_binding.clone_from(&table.namespace);
+            occurrence.source_namespace = vec![table.namespace.clone()];
             occurrence.relation_at_binding.clone_from(&table.table);
             occurrence.qualifier_at_binding = qualifier.to_string();
         }

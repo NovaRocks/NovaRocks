@@ -38,6 +38,31 @@ fn pinned_at_binding() -> BTreeMap<u32, ConnectorExactSemanticRevision> {
 }
 
 #[test]
+fn namespace_components_survive_binding_and_public_projection() {
+    use crate::persistence::codec::keyed::{decode_binding, encode_binding};
+    let facts = crate::persistence::test_support::sample_keyed_projection(
+        crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+        Some(17),
+    );
+    for parts in [vec!["org", "sales"], vec!["org.sales"]] {
+        let mut binding = facts.binding().clone();
+        let occurrence = &mut binding.occurrences[0];
+        occurrence.namespace_at_binding = "org.sales".into();
+        occurrence.source_namespace = parts.iter().map(|p| p.to_string()).collect();
+        let id = occurrence.occurrence_id;
+        let encoded = encode_binding(&binding).unwrap();
+        let decoded = decode_binding(encoded.as_bytes()).unwrap();
+        assert_eq!(decoded.occurrences[0].namespace_at_binding, "org.sales");
+        let inputs =
+            MvPublicationInputs::freeze(&decoded, &BTreeMap::from([(id, revision(11, 9))]))
+                .unwrap();
+        let state = inputs.refresh_state(&decoded, 1, 42).unwrap();
+        assert!(matches!(state.source_states.as_slice(),
+            [ConnectorMvSourceState::Table { source, .. }] if source.namespace == parts));
+    }
+}
+
+#[test]
 fn empty_main_keeps_a_source_without_a_snapshot() {
     use crate::persistence::test_support::sample_keyed_projection;
     let facts = sample_keyed_projection(

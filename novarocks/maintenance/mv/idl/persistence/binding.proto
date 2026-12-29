@@ -244,7 +244,7 @@ message AggregateStateEndpoint {
 message BindingOccurrence {
   optional uint32 occurrence_id = 1;
   optional string catalog_at_binding = 2;
-  optional string namespace_at_binding = 3;
+  repeated string namespace_at_binding = 3;
   optional string relation_at_binding = 4;
   optional string qualifier_at_binding = 5;
   optional bytes object_id = 6;
@@ -260,6 +260,8 @@ message BindingOccurrence {
   optional SourceEndpointVisibility endpoint_visibility = 16;
   optional ReadSelection selection = 17;
   repeated uint32 view_path = 18;
+  // Present when the SQL schema differs from a single Iceberg name component.
+  optional string schema_at_binding = 19;
 }
 
 message SourceEndpointVisibility {

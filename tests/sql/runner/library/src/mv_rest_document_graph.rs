@@ -416,7 +416,7 @@ fn verify_exact_source(
     };
     ensure!(
         occurrence.selection == Selection::Current
-            && occurrence.namespace == namespace
+            && occurrence.namespace == [namespace]
             && occurrence.table == name
             && format.provider == "iceberg"
             && format.name == "connector-snapshot-id"

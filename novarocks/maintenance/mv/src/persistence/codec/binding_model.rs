@@ -116,7 +116,10 @@ pub enum SourceEndpointVisibility {
 pub struct BindingOccurrence {
     pub occurrence_id: u32,
     pub catalog_at_binding: String,
+    /// SQL schema used to reopen the relation.
     pub namespace_at_binding: String,
+    /// Ordered catalog components, never parsed from a dotted SQL identifier.
+    pub source_namespace: Vec<String>,
     pub relation_at_binding: String,
     pub qualifier_at_binding: String,
     pub object_id: ObjectIdentity,

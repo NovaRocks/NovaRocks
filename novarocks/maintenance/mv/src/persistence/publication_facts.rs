@@ -200,7 +200,7 @@ impl MvPublicationInputs {
             sources.insert(ConnectorMvSourceState::Table {
                 source: ConnectorMvSourceName {
                     catalog: occurrence.catalog_at_binding.clone(),
-                    namespace: vec![occurrence.namespace_at_binding.clone()],
+                    namespace: occurrence.source_namespace.clone(),
                     name: occurrence.relation_at_binding.clone(),
                     uuid: iceberg_source_uuid(exact.object_identity().value())?,
                 },

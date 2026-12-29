@@ -1063,7 +1063,7 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
                 &[
                     (1, 0, false),
                     (2, 2, false),
-                    (3, 2, false),
+                    (3, 2, true),
                     (4, 2, false),
                     (5, 2, false),
                     (6, 2, false),
@@ -1078,6 +1078,7 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
                     (16, 2, false),
                     (17, 2, false),
                     (18, 2, false),
+                    (19, 2, false),
                 ],
                 &[1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 14, 16, 17],
             )?;
