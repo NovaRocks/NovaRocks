@@ -858,6 +858,14 @@ fn build_recursive_node(
                     ),
                 ));
             }
+            if program.exchange_inputs()[&id].order
+                == novarocks_local_program::ExchangeInputOrder::MergeSorted
+            {
+                return Err(program_failure(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    "merging exchange source is not installed".to_owned(),
+                ));
+            }
             let receiver = receiver_node_id(program, id)?;
             let binding = ctx.exchange_bindings.get(receiver).ok_or_else(|| {
                 program_failure(
@@ -975,7 +983,7 @@ fn build_recursive_node(
             )?;
             let mut build = match scope {
                 LimitScope::WholeInput => gather_to_one(build, ctx, owner)?,
-                LimitScope::PerInstance => build,
+                LimitScope::PerInstance | LimitScope::OrderedFinal => build,
             };
             owner.push(
                 &mut build.pipeline,

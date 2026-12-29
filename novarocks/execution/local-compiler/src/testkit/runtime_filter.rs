@@ -447,6 +447,7 @@ pub fn edge(
 ) -> Edge {
     let replicated = destination == Distribution::Broadcast;
     Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id,

@@ -390,6 +390,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: EDGE,
@@ -1098,6 +1099,7 @@ fn full_outer_exchange_input_packages(
         inputs.push(receiver);
         imported.push(receive);
         edges.push(Edge {
+            merge_keys: None,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
             id: edge,
@@ -1291,4 +1293,64 @@ fn full_outer_hash_exchange_inputs_keep_instance_placement_with_right_build() {
 #[test]
 fn full_outer_hash_exchange_inputs_keep_instance_placement_with_left_build() {
     assert_full_outer_checked_exchange_placement(novarocks_physical_plan::JoinSide::Left);
+}
+
+#[test]
+fn merge_input_uses_imported_slots_and_one_direct_ordered_limit() {
+    use novarocks_local_program::ExchangeInputOrder;
+    let plan =
+        novarocks_physical_plan::testkit::ordering::merging_plan(Some(0), Some((1, 1)), |_| {})
+            .unwrap();
+    let admissions = plan
+        .fragments()
+        .keys()
+        .map(|&id| (id, novarocks_local_compiler::testkit::ADMISSION))
+        .collect();
+    let mut packages = extract_fragment_packages(
+        &plan,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &admissions,
+        &FixtureControl,
+    )
+    .unwrap();
+    let sender = compile(packages.remove(&FragmentId::new(1)).unwrap(), None).unwrap();
+    let receiver = compile(packages.remove(&FragmentId::new(2)).unwrap(), Some(1)).unwrap();
+    let branch = sender.graph().stream_branches().next().unwrap();
+    assert_eq!(branch.contract().order, ExchangeInputOrder::MergeSorted);
+    assert_eq!(branch.batching(), StreamBatching::Coalesce);
+    let root = &receiver.graph().nodes()[receiver.graph().root().index()];
+    let ProgramNodeKind::Limit {
+        input,
+        scope: LimitScope::OrderedFinal,
+        limit: Some(1),
+        offset: 1,
+    } = root.kind()
+    else {
+        panic!("expected the ordered limit")
+    };
+    assert_eq!(
+        receiver.exchange_inputs()[input].order,
+        branch.contract().order
+    );
+    let exchange = &receiver.graph().nodes()[input.index()];
+    assert!(matches!(
+        exchange.kind(),
+        ProgramNodeKind::ExchangeSource { .. }
+    ));
+    assert_eq!(exchange.physical_sources().len(), 1);
+    assert_eq!(root.physical_sources().len(), 1);
+    assert_ne!(exchange.physical_sources(), root.physical_sources());
+    let slots = exchange.output_layout().slots();
+    assert!(exchange.stream().single);
+    assert_eq!(
+        exchange
+            .stream()
+            .ordering
+            .iter()
+            .map(|k| (k.slot, k.ascending, k.nulls_first))
+            .collect::<Vec<_>>(),
+        [(slots[1], true, false), (slots[0], false, true)]
+    );
+    assert_eq!(root.stream().ordering, exchange.stream().ordering);
 }

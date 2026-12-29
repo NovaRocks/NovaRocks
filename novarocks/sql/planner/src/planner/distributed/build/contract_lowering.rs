@@ -2952,6 +2952,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .expect("the exchange source was just inserted")
             .clone();
         let edge_contract = Edge {
+            merge_keys: None,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
             id: edge,
@@ -3381,6 +3382,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .expect("the writer exchange source was just inserted")
             .clone();
         let edge_contract = Edge {
+            merge_keys: None,
             id: edge,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: self.relational_delivery(),
@@ -4181,6 +4183,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             RowMultiplicity::SingleCopy,
         )?;
         let edge_contract = Edge {
+            merge_keys: None,
             id: edge,
             role: novarocks_physical_plan::OutputRole::PositionShards {
                 group: group.group,
@@ -4528,6 +4531,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .expect("the exchange source was just inserted")
                 .clone();
             let edge_contract = Edge {
+                merge_keys: None,
                 id: edge,
                 role: novarocks_physical_plan::OutputRole::ConnectorRoute {
                     target: route.write_target_ordinal,
@@ -4719,6 +4723,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             RowMultiplicity::SingleCopy,
         )?;
         let edge = Edge {
+            merge_keys: None,
             id: summary.edge,
             role: OutputRole::Summary(summary.kind()),
             delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
@@ -4883,6 +4888,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
             }
             let edge_contract = Edge {
+                merge_keys: None,
                 id: edge,
                 role: novarocks_physical_plan::OutputRole::WriterResults,
                 delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
@@ -5383,6 +5389,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .map_err(Self::state_source_error)?;
         }
         let edge_contract = Edge {
+            merge_keys: None,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: self.relational_delivery(),
             id: edge,

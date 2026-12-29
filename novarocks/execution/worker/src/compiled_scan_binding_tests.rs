@@ -1140,6 +1140,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
     )
     .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: EDGE,

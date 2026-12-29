@@ -211,7 +211,7 @@ impl Stream {
     }
 
     fn ready_index(&self, consumer: u64, order: ExchangeInputOrder) -> Option<usize> {
-        if order == ExchangeInputOrder::OrderedPerStream
+        if order != ExchangeInputOrder::Unordered
             && self
                 .units
                 .iter()
@@ -266,13 +266,17 @@ impl WindowPolicy {
 
     fn floor_eligible(&self, used: u64) -> bool {
         match self.order {
-            ExchangeInputOrder::Unordered | ExchangeInputOrder::OrderedPerStream => used == 0,
+            ExchangeInputOrder::Unordered
+            | ExchangeInputOrder::OrderedPerStream
+            | ExchangeInputOrder::MergeSorted => used == 0,
         }
     }
 
     fn reserve_when_full(&self) -> bool {
         match self.order {
-            ExchangeInputOrder::Unordered | ExchangeInputOrder::OrderedPerStream => true,
+            ExchangeInputOrder::Unordered
+            | ExchangeInputOrder::OrderedPerStream
+            | ExchangeInputOrder::MergeSorted => true,
         }
     }
 }
@@ -1061,7 +1065,7 @@ impl ExchangeReceiveEndpoint {
                     found = matches!(unit.phase, UnitPhase::Claimed(owner) if owner == consumer);
                     break;
                 }
-                if self.policy.order == ExchangeInputOrder::OrderedPerStream
+                if self.policy.order != ExchangeInputOrder::Unordered
                     && !through[..index].contains(&(*stream, unit.range.sequence))
                 {
                     earlier = true;

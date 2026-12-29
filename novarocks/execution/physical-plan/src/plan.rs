@@ -831,8 +831,14 @@ pub enum TopNPhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LimitPhase {
     Single,
-    Partial { sequence: crate::LimitSequenceId },
-    Final { sequence: crate::LimitSequenceId },
+    /// The direct consumer of one demand-driven merging exchange.
+    OrderedFinal,
+    Partial {
+        sequence: crate::LimitSequenceId,
+    },
+    Final {
+        sequence: crate::LimitSequenceId,
+    },
 }
 
 impl LimitPhase {
@@ -840,7 +846,7 @@ impl LimitPhase {
         match self {
             Self::Single => limit.is_some() || offset != 0,
             Self::Partial { .. } => limit.is_some_and(|limit| limit > 0) && offset == 0,
-            Self::Final { .. } => {
+            Self::Final { .. } | Self::OrderedFinal => {
                 limit.is_some_and(|limit| limit > 0 && limit.checked_add(offset).is_some())
             }
         }
@@ -851,7 +857,7 @@ impl LimitPhase {
             local: crate::LocalLayout::Unknown,
             distribution: match self {
                 Self::Partial { .. } => Distribution::Unconstrained,
-                Self::Single | Self::Final { .. } => Distribution::Singleton,
+                Self::Single | Self::Final { .. } | Self::OrderedFinal => Distribution::Singleton,
             },
             row_multiplicity: RowMultiplicity::SingleCopy,
             ordering: Box::default(),
@@ -866,7 +872,7 @@ impl LimitPhase {
                 row_multiplicity: RowMultiplicity::SingleCopy,
                 ordering: Box::default(),
             },
-            Self::Single | Self::Final { .. } => PhysicalProperties {
+            Self::Single | Self::Final { .. } | Self::OrderedFinal => PhysicalProperties {
                 local: LocalLayout::Single,
                 distribution: Distribution::Singleton,
                 row_multiplicity: RowMultiplicity::SingleCopy,
@@ -1649,6 +1655,7 @@ pub struct EdgeDestination {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Edge {
+    pub merge_keys: Option<MergeKeys>,
     pub id: EdgeId,
     pub role: crate::OutputRole,
     pub delivery: crate::DeliveryRequirement,
@@ -1656,6 +1663,23 @@ pub struct Edge {
     pub source: EdgeSource,
     pub destination: EdgeDestination,
     pub partitioning: EdgePartitioning,
+}
+
+/// The same lexicographic order in the sending and receiving value domains.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MergeKeys {
+    pub source: Box<[OrderingKey]>,
+    pub destination: Box<[OrderingKey]>,
+}
+
+impl Edge {
+    pub fn input_order(&self) -> ExchangeInputOrder {
+        if self.merge_keys.is_some() {
+            ExchangeInputOrder::MergeSorted
+        } else {
+            ExchangeInputOrder::for_output_role(self.role)
+        }
+    }
 }
 
 /// One exchange distribution expressed in both adjacent value domains.
@@ -1748,6 +1772,7 @@ pub struct WriterResultCut {
 /// Complete inbound cut supplied with one independently validated fragment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InboundFragmentCut {
+    pub merge_keys: Box<[OrderingKey]>,
     pub edge: EdgeId,
     pub kind: EdgeKind,
     pub source_fragment: FragmentId,
@@ -1765,6 +1790,8 @@ pub struct InboundFragmentCut {
 pub enum ExchangeInputOrder {
     Unordered,
     OrderedPerStream,
+    /// One consumer merges individually ordered sender streams.
+    MergeSorted,
 }
 
 impl ExchangeInputOrder {
@@ -1782,6 +1809,8 @@ impl ExchangeInputOrder {
 /// Complete outbound cut supplied with one independently validated fragment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutboundFragmentCut {
+    pub order: ExchangeInputOrder,
+    pub merge_keys: Box<[OrderingKey]>,
     pub edge: EdgeId,
     pub kind: EdgeKind,
     pub destination_fragment: FragmentId,

@@ -3354,6 +3354,7 @@ mod compiled_fixture {
                 })
                 .unwrap();
             plan.add_edge(Edge {
+                merge_keys: None,
                 role: novarocks_physical_plan::OutputRole::WriterResults,
                 delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
                 id: edge,

@@ -585,6 +585,7 @@ pub fn cross_fragment_scan_filter_plan(
             })
             .unwrap();
         plan.add_edge(Edge {
+            merge_keys: None,
             role: crate::OutputRole::Relational,
             delivery: crate::DeliveryRequirement::DemandDriven,
             id: edge_id,

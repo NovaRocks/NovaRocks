@@ -1211,6 +1211,8 @@ pub(crate) fn compiled_projection(
         )
         .unwrap();
     let cut = OutboundFragmentCut {
+        merge_keys: Box::default(),
+        order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
         edge,
         kind: EdgeKind::Stream,
         destination_fragment: FragmentId::new(72),

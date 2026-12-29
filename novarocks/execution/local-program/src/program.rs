@@ -582,6 +582,8 @@ pub struct SortExpression {
 /// The rows covered by one LIMIT counter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LimitScope {
+    /// One counter consuming the merged stream directly, without a gather.
+    OrderedFinal,
     /// All rows of the input, gathered to one driver.
     WholeInput,
     /// One Task's input, counted across all drivers of this node.
@@ -1743,6 +1745,21 @@ impl LocalProgramGraph {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }
                     let ordered = *order == crate::ExchangeInputOrder::OrderedPerStream;
+                    let stream = nodes[node.index()].stream();
+                    if *order == crate::ExchangeInputOrder::MergeSorted {
+                        if *role != crate::ProgramOutputRole::Relational
+                            || !stream.single
+                            || stream.ordering.is_empty()
+                            || stream
+                                .ordering
+                                .iter()
+                                .any(|key| layout.slot_position(key.slot).is_none())
+                        {
+                            return Err(LocalProgramError::InvalidRequirement.into());
+                        }
+                    } else if !stream.ordering.is_empty() {
+                        return Err(LocalProgramError::InvalidRequirement.into());
+                    }
                     if ordered != matches!(role, crate::ProgramOutputRole::PositionShards { .. }) {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }

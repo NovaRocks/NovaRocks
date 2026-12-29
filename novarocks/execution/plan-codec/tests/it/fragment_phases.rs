@@ -173,6 +173,7 @@ fn limit_phases_roundtrip_actual_packages_and_prove_the_local_cut() {
     )
     .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         id: gather,
         role: OutputRole::Relational,
         kind: EdgeKind::Stream,
@@ -264,6 +265,50 @@ fn limit_phases_roundtrip_actual_packages_and_prove_the_local_cut() {
                 limit.phase = phase;
             });
             assert!(refused(&without_phase).to_string().contains("limit phase"));
+        }
+    }
+}
+
+#[test]
+fn ordered_final_and_both_key_domains_survive_independent_packages() {
+    use novarocks_plan_codec::physical_package_v2::testkit::{decode_limits, roundtrip::*};
+    use novarocks_proto::physical_package_v2 as wire;
+    let max = i64::MAX as u64;
+    let plan = p::testkit::ordering::merging_plan(Some(0), Some((max, max)), |_| {}).unwrap();
+    for package in plan_packages(&plan).values() {
+        let bytes = encode(package).unwrap();
+        let decoded =
+            decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default())
+                .unwrap();
+        assert_eq!(encode(&decoded).unwrap(), bytes);
+        let sender = !package.cuts().outbound.is_empty();
+        if sender {
+            assert!(decoded.fragment().nodes().values().any(
+                |node| matches!(node.kind,p::NodeKind::TopN{limit,offset:0,..} if limit==u64::MAX-1)
+            ));
+        } else {
+            assert!(
+                matches!(decoded.fragment().nodes()[&decoded.fragment().root()].kind,p::NodeKind::Limit{phase:p::LimitPhase::OrderedFinal,limit:Some(k),offset:m} if (k,m)==(max,max))
+            );
+        }
+        for mutation in 0..4 {
+            let broken = mutated(package, |dto| {
+                let cuts = dto.cuts.as_mut().unwrap();
+                let keys = if sender {
+                    &mut cuts.outbound[0].merge_keys
+                } else {
+                    &mut cuts.inbound[0].merge_keys
+                };
+                match mutation {
+                    0 => keys.clear(),
+                    1 => keys[0].null_ordering = wire::NullOrdering::First as i32,
+                    2 => keys.swap(0, 1),
+                    _ => {
+                        keys.pop();
+                    }
+                }
+            });
+            refused(&broken);
         }
     }
 }

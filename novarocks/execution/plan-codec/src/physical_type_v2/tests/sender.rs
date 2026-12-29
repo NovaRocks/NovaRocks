@@ -1320,6 +1320,7 @@ fn checked_writer_plan_packages_inner(
         let source_id = router_fragment.id();
         plan.add_fragment(router_fragment).unwrap();
         plan.add_edge(p::Edge {
+            merge_keys: None,
             role: p::OutputRole::ConnectorRoute { target: ordinal },
             delivery: p::DeliveryRequirement::MustDrain,
             id: route_edge,
@@ -1346,6 +1347,7 @@ fn checked_writer_plan_packages_inner(
         let (summary_node, imported) =
             summary_input.expect("an actual Router always has its exact summary input");
         plan.add_edge(p::Edge {
+            merge_keys: None,
             role: p::OutputRole::Summary(p::SummaryKind::WriteCounts),
             delivery: p::DeliveryRequirement::MustDrain,
             id: summary_edge,
@@ -1381,6 +1383,7 @@ fn checked_writer_plan_packages_inner(
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(p::Edge {
+        merge_keys: None,
         role: p::OutputRole::WriterResults,
         delivery: p::DeliveryRequirement::MustDrain,
         id: edge,

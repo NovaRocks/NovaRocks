@@ -1560,6 +1560,7 @@ fn lower_with_creation<
                 let offset = usize::try_from(*offset)
                     .map_err(|_| FragmentCompileError::Invalid("offset exceeds host range"))?;
                 let scope = match phase {
+                    LimitPhase::OrderedFinal => LimitScope::OrderedFinal,
                     LimitPhase::Single | LimitPhase::Final { .. } => LimitScope::WholeInput,
                     LimitPhase::Partial { .. } => LimitScope::PerInstance,
                 };

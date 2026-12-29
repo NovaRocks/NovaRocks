@@ -874,6 +874,7 @@ message LimitPhase {
     novarocks.physical_control_v2.Empty single = 1;
     uint32 partial_sequence_id = 2;
     uint32 final_sequence_id = 3;
+    novarocks.physical_control_v2.Empty ordered_final = 4;
   }
 }
 message LimitNode {
@@ -1266,6 +1267,7 @@ enum ExchangeInputOrder {
   EXCHANGE_INPUT_ORDER_UNSPECIFIED = 0;
   EXCHANGE_INPUT_ORDER_UNORDERED = 1;
   EXCHANGE_INPUT_ORDER_ORDERED_PER_STREAM = 2;
+  EXCHANGE_INPUT_ORDER_MERGE_SORTED = 3;
 }
 message InboundFragmentCut {
   reserved 11;
@@ -1288,6 +1290,7 @@ message InboundFragmentCut {
   FragmentOutputPort source_port = 13;
   optional CteDeliveryMode cte_delivery_mode = 17;
   ExchangeInputOrder order = 18;
+  repeated OrderingKey merge_keys = 19;
 }
 message OutboundFragmentCut {
   reserved 12;
@@ -1312,6 +1315,8 @@ message OutboundFragmentCut {
   // address. Symmetric with InboundFragmentCut.destination_node_id.
   optional uint32 destination_node_id = 9;
   optional CteDeliveryMode cte_delivery_mode = 17;
+  ExchangeInputOrder order = 18;
+  repeated OrderingKey merge_keys = 19;
 }
 
 // Each endpoint carries its binding ID. Only local endpoints are defined here.

@@ -1575,6 +1575,7 @@ fn compiled_values(
             )
             .expect("receiver node");
         cuts.inbound = Box::from([InboundFragmentCut {
+            merge_keys: Box::default(),
             order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge,
             kind: if multicast {
@@ -1702,6 +1703,8 @@ fn compiled_values(
         RawSink::Stream { multicast } => {
             cuts.outbound = (1..=if multicast { 2 } else { 1 })
                 .map(|edge| OutboundFragmentCut {
+                    merge_keys: Box::default(),
+                    order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                     edge: EdgeId::new(edge),
                     kind: if multicast {
                         EdgeKind::CteMulticast(novarocks_physical_plan::CteDeliveryMode::Coupled)

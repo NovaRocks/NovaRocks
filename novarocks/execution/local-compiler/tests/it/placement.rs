@@ -164,6 +164,7 @@ fn receive(
         )
         .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: OutputRole::Relational,
         delivery: DeliveryRequirement::DemandDriven,
         id: edge,

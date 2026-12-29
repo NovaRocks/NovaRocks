@@ -630,6 +630,7 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)], layout: Channels) -> (Physica
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::WriterResults,
         delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
         id: EDGE,

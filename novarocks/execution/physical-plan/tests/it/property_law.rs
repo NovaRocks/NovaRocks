@@ -303,6 +303,7 @@ fn partitioned_input(
         )
         .unwrap();
     let cut = InboundFragmentCut {
+        merge_keys: Box::default(),
         edge,
         kind: EdgeKind::Stream,
         source_fragment: peer,
@@ -486,4 +487,94 @@ fn partitioned_join_checks_declared_positions_and_preserves_the_choice_in_deriva
             );
         }
     }
+}
+
+#[test]
+fn projected_order_prefix_is_insufficient_for_a_merging_exchange() {
+    let (mut builder, input, a, b) = ordered_input();
+    let mut read = |node, value| {
+        let unit = builder.unit(node).unwrap();
+        let column = unit
+            .add(
+                None,
+                ValueType::new(DataType::Int64, false),
+                ExprKind::input(value),
+            )
+            .unwrap();
+        unit.root(column, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap()
+    };
+    let sort = NodeId::new(10);
+    let keys = [a, b].map(|value| SortExpr {
+        expr: read(sort, value),
+        direction: SortDirection::Ascending,
+        null_ordering: NullOrdering::Last,
+    });
+    builder
+        .add_sort(sort, input, Box::new(keys), SortMode::Global)
+        .unwrap();
+    install_unit(&mut builder, sort);
+    let project = NodeId::new(11);
+    let unit = builder.unit(project).unwrap();
+    let column = unit
+        .add(
+            None,
+            ValueType::new(DataType::Int64, false),
+            ExprKind::input(a),
+        )
+        .unwrap();
+    let root = unit
+        .root(column, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    builder
+        .add_project(project, sort, Box::new([(root, a)]), Box::new([a]))
+        .unwrap();
+    install_unit(&mut builder, project);
+    let edge = EdgeId::new(1);
+    let fragment = builder
+        .finish_definition(
+            project,
+            FragmentSink::Stream { edge },
+            novarocks_physical_plan::testkit::plan::dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let prefix = fragment.nodes()[&project]
+        .output_properties
+        .ordering
+        .clone();
+    assert_eq!(prefix.len(), 1);
+    assert_eq!(prefix[0].value, a);
+    let source = CutValue {
+        value: a,
+        ty: fragment.values()[&a].ty.clone(),
+    };
+    let cuts = FragmentCuts {
+        outbound: Box::new([OutboundFragmentCut {
+            edge,
+            order: ExchangeInputOrder::MergeSorted,
+            merge_keys: prefix,
+            kind: EdgeKind::Stream,
+            destination_fragment: FragmentId::new(2),
+            destination_node: NodeId::new(0),
+            projection: Box::new([source.clone()]),
+            destination_imports: Box::new([CutImport {
+                source,
+                destination: ValueId::new(0),
+            }]),
+            partitioning: EdgePartitioning {
+                source: Distribution::Singleton,
+                destination: Distribution::Singleton,
+                source_multiplicity: RowMultiplicity::SingleCopy,
+                destination_multiplicity: RowMultiplicity::SingleCopy,
+                routing_only: Box::default(),
+            },
+            source_port: FragmentOutputPort::Root,
+            payload: ExchangePayloadContract::Relational,
+            delivery: DeliveryRequirement::DemandDriven,
+        }]),
+        ..Default::default()
+    };
+    let error = validate_fragment(&fragment, &cuts).unwrap_err().to_string();
+    assert!(error.contains("producer contract"), "{error}");
 }

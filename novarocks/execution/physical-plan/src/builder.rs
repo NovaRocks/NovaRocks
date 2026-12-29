@@ -543,14 +543,7 @@ impl FragmentBuilder {
         })
     }
 
-    /// Adds the receiving end of an exchange edge.
-    ///
-    /// An exchange source is a leaf in its own fragment: its rows come from
-    /// another fragment over `edge`, so it has no inputs and no input
-    /// requirement, and every value it offers must be one it imported. It also
-    /// cannot claim an ordering - rows arrive interleaved from senders this
-    /// release does not merge - so the caller states only the layout and row
-    /// multiplicity the edge delivers.
+    /// Adds an exchange with no SQL ordering.
     pub fn add_exchange_source(
         &mut self,
         node: NodeId,
@@ -559,6 +552,29 @@ impl FragmentBuilder {
         output: Box<[ValueId]>,
         distribution: crate::Distribution,
         row_multiplicity: crate::RowMultiplicity,
+    ) -> Result<(), BuildError> {
+        self.add_exchange_source_with_ordering(
+            node,
+            edge,
+            imports,
+            output,
+            distribution,
+            row_multiplicity,
+            Box::default(),
+        )
+    }
+
+    /// The receiving keys use imported values in the destination fragment.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_exchange_source_with_ordering(
+        &mut self,
+        node: NodeId,
+        edge: EdgeId,
+        imports: Box<[(ValueId, ValueId)]>,
+        output: Box<[ValueId]>,
+        distribution: crate::Distribution,
+        row_multiplicity: crate::RowMultiplicity,
+        ordering: Box<[crate::OrderingKey]>,
     ) -> Result<(), BuildError> {
         let imported = imports
             .iter()
@@ -583,10 +599,14 @@ impl FragmentBuilder {
             inputs: Box::default(),
             required_inputs: Box::default(),
             output_properties: crate::PhysicalProperties {
-                local: crate::LocalLayout::Unknown,
+                local: if ordering.is_empty() {
+                    crate::LocalLayout::Unknown
+                } else {
+                    crate::LocalLayout::Single
+                },
                 distribution,
                 row_multiplicity,
-                ordering: Box::default(),
+                ordering,
             },
             output: OutputPort {
                 node,

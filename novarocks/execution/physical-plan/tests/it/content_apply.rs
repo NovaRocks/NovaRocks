@@ -54,6 +54,7 @@ fn input_cut(fragment: &Fragment, node: NodeId, peer: FragmentId) -> InboundFrag
         unreachable!()
     };
     InboundFragmentCut {
+        merge_keys: Box::default(),
         edge: *edge,
         kind: EdgeKind::Stream,
         source_fragment: peer,
@@ -132,6 +133,8 @@ fn verification_cut(fragment: &Fragment) -> OutboundFragmentCut {
         })
         .collect();
     OutboundFragmentCut {
+        merge_keys: Box::default(),
+        order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
         edge: summary.edge,
         kind: EdgeKind::Stream,
         destination_fragment: FragmentId::new(4),
@@ -185,6 +188,7 @@ fn content_demand_checks_the_same_ordinal_on_both_sides_of_the_target_stream() {
         values: Box::from([values[0]]),
     };
     let edge = |input: &InboundFragmentCut| Edge {
+        merge_keys: None,
         id: input.edge,
         role: OutputRole::Relational,
         delivery: input.delivery,
@@ -217,6 +221,8 @@ fn content_demand_checks_the_same_ordinal_on_both_sides_of_the_target_stream() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let mut scan_cuts = local_runtime_filter_cuts(&scan, &filter);
     scan_cuts.outbound = Box::from([OutboundFragmentCut {
+        merge_keys: Box::default(),
+        order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
         edge: target.edge,
         kind: target.kind,
         destination_fragment: apply.id(),
