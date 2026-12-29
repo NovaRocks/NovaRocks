@@ -47,7 +47,16 @@ fn row_delta_intent(
     metadata: &TableMetadata,
     isolation: IsolationLevel,
 ) -> OperationIntent {
-    let ordinary = fixture.intent(metadata, "main", Vec::new());
+    row_delta_into(fixture, metadata, isolation, "main")
+}
+
+fn row_delta_into(
+    fixture: &Fixture,
+    metadata: &TableMetadata,
+    isolation: IsolationLevel,
+    reference: &str,
+) -> OperationIntent {
+    let ordinary = fixture.intent(metadata, reference, Vec::new());
     OperationIntent::new(OperationIntentParts {
         target: ordinary.target().clone(),
         target_ref: ordinary.target_ref().into(),
@@ -319,5 +328,78 @@ async fn window_and_format_failures_send_nothing_and_clean_owned_objects() {
             IcebergCleanupReport::Complete { deleted: 1 }
         ));
         assert!(!retained.exists());
+    }
+}
+
+#[tokio::test]
+async fn append_and_row_delta_recheck_branch_kind_even_at_the_same_snapshot() {
+    use crate::commit::write_shared::write_target_snapshot_id;
+    use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
+
+    let seed = Fixture::new();
+    let base = append_state(&seed, seed.metadata(FormatVersion::V3), 2).await;
+    let head = base.current_snapshot_id().unwrap();
+    let with_ref = |retention| {
+        base.clone()
+            .into_builder(None)
+            .set_ref("review", SnapshotReference::new(head, retention))
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata
+    };
+    let branch = with_ref(SnapshotRetention::branch(None, None, None));
+    let tag = with_ref(SnapshotRetention::Tag {
+        max_ref_age_ms: None,
+    });
+    assert_eq!(
+        write_target_snapshot_id(&branch, "review").unwrap(),
+        Some(head)
+    );
+    assert!(write_target_snapshot_id(&tag, "review").is_err());
+    assert_eq!(
+        crate::ref_snapshot::resolve_branch_head_snapshot_id(&tag, "review").unwrap(),
+        Some(head)
+    );
+
+    for delta in [false, true] {
+        for retry in [false, true] {
+            let fixture = Fixture::new();
+            let intent = if delta {
+                install_appends(&fixture, &branch, 1);
+                row_delta_into(&fixture, &branch, IsolationLevel::Serializable, "review")
+            } else {
+                super::append::insert_into(&fixture, &branch, "review")
+            };
+            let publisher = if retry {
+                ControlledPublisher::new(
+                    &fixture,
+                    branch.clone(),
+                    SendScenario::ConflictThen(Box::new(tag.clone())),
+                )
+            } else {
+                ControlledPublisher::new(&fixture, tag.clone(), SendScenario::Commit)
+            };
+            let compact = CompactFastAppendPreparer(fixture.operation.clone());
+            let preparer: &dyn Preparer = if delta { &compact } else { &FastAppendPreparer };
+            let report = run(
+                &fixture.operation,
+                &intent,
+                &PreparedChange::default(),
+                &[preparer],
+                &publisher,
+                policy(),
+            )
+            .await;
+            let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
+                panic!("unexpected publication to tag: {report:?}");
+            };
+            assert!(failure.message().contains("is a tag"), "{failure:?}");
+            assert_eq!(publisher.requests.lock().unwrap().len(), usize::from(retry));
+            assert_eq!(
+                publisher.metadata.lock().unwrap().refs()["review"],
+                tag.refs()["review"]
+            );
+        }
     }
 }

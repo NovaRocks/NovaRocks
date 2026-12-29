@@ -1278,10 +1278,12 @@ USE ${case_db};
 SELECT array_agg(col_boolean ORDER BY id ASC NULLS LAST) FROM test_array_agg;
 
 -- query 296
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT array_agg(col_tinyint ORDER BY id DESC) FROM test_array_agg;
 
 -- query 297
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT array_agg(col_smallint ORDER BY id ASC) FROM test_array_agg;
 
@@ -1338,10 +1340,12 @@ USE ${case_db};
 SELECT id, array_agg(col_boolean ORDER BY id ASC NULLS LAST) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 311
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT id, array_agg(col_tinyint ORDER BY id DESC) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 312
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT id, array_agg(col_smallint ORDER BY id ASC) FROM test_array_agg GROUP BY id ORDER BY id;
 
@@ -1401,12 +1405,14 @@ FROM (SELECT col_boolean AS value, min(id) AS source_id
       FROM test_array_agg GROUP BY col_boolean) AS distinct_values;
 
 -- query 326
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT array_agg(value ORDER BY source_id DESC)
 FROM (SELECT col_tinyint AS value, max(id) AS source_id
       FROM test_array_agg GROUP BY col_tinyint) AS distinct_values;
 
 -- query 327
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT array_agg(value ORDER BY source_id ASC)
 FROM (SELECT col_smallint AS value, min(id) AS source_id
@@ -1489,10 +1495,12 @@ USE ${case_db};
 SELECT id, array_agg(DISTINCT col_boolean) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 341
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT id, array_agg(DISTINCT col_tinyint) FROM test_array_agg GROUP BY id ORDER BY id;
 
 -- query 342
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT id, array_agg(DISTINCT col_smallint) FROM test_array_agg GROUP BY id ORDER BY id;
 

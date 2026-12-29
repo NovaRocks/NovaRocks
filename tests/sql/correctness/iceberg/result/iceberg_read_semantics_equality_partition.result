@@ -1,9 +1,9 @@
--- query 2
+-- query 4
 -- types	bigint	varchar	bigint
 id	city	amount
 1	A	10
 
--- query 4
+-- query 6
 -- types	bigint	varchar	bigint
 id	city	amount
 1	A	10

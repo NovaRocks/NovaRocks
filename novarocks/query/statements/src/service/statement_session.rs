@@ -31,7 +31,7 @@ use crate::admitted_query_context::{RequestAdmission, RequestContext};
 use crate::api::{CommandContext, CommandError};
 use crate::cancellation::deadlines::StatementContext;
 use crate::cancellation::deadlines::StatementService;
-use crate::cancellation::{QueryCancellationReason, QueryCancellationView};
+use crate::cancellation::{CommandStart, QueryCancellationReason, QueryCancellationView};
 use crate::command_result::{
     RoutedExecutionError, product_command_error, routed_execution_service_error,
 };
@@ -52,8 +52,8 @@ use crate::session::{
     StatementOutputShape, StatementSessionRequest,
 };
 use crate::session_control::{
-    ClientQueryTiming, GovernedQueryStatementOwner, GovernedStatementAction, QueryControlService,
-    QuerySessionLease, SessionIdentity, SessionToken, StatementActionReady, StatementActionValue,
+    GovernedQueryStatementOwner, GovernedStatementAction, QueryControlService, QuerySessionLease,
+    SessionIdentity, SessionToken, StatementActionReady, StatementActionValue,
     StatementCommandCompletion, StatementCompletionProjection, StatementToken,
 };
 use crate::session_effects::SessionEffects;
@@ -110,7 +110,7 @@ async fn execute_product_statement(
     request_context: RequestContext,
     command_context: CommandContext,
     execution_owner: StatementContext,
-    control_timing: Option<ClientQueryTiming>,
+    start: CommandStart,
 ) -> Result<
     (
         Result<StatementResult, RoutedExecutionError>,
@@ -118,10 +118,8 @@ async fn execute_product_statement(
     ),
     QueryServiceError,
 > {
-    if let Some(timing) = control_timing
-        && command_context.scope().check().is_ok()
-    {
-        timing.start_control();
+    if command_context.scope().check().is_ok() {
+        start.begin();
     }
     let result = router
         .execute(command, request_context, command_context)
@@ -403,8 +401,7 @@ impl CoordinatorQuerySession {
                 let decision = governed.decision().clone();
                 let (mut governed, candidate, effects) = self
                     .run_command(decision, async move {
-                        let mut governed = governed;
-                        governed.observe_control_start();
+                        governed.observe_execution();
                         let result = session
                             .init_database_with_cancellation(
                                 SessionNamespace {

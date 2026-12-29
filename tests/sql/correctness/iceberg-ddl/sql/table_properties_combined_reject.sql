@@ -29,6 +29,7 @@ CREATE TABLE p (id INT) WITH (format_version = 2);
 ALTER TABLE p SET PROPERTIES ;
 
 -- query 3
+-- @skip_trino=unset_extra_properties is a NovaRocks procedure.
 -- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
 ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY[], if_exists => false);
 
@@ -37,6 +38,7 @@ ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY[], if_exists => false
 ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['a', 'a'], ARRAY['1', '2']);
 
 -- query 5
+-- @skip_trino=unset_extra_properties is a NovaRocks procedure.
 -- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
 ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['a', 'a'], if_exists => false);
 

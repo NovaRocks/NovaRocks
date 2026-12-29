@@ -427,14 +427,21 @@ pub(crate) fn bind_compiled_scan(
         .issue(scan_node)
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     // This scan uses the Task's original scheduling scope, stop and memory.
+    let reader_measurement = task
+        .measurements
+        .and_then(|measurements| measurements.scan_reader_measurement(scan_node));
     let request = task
         .query_options
         .connector_request_context(task.stop.clone(), task.identity.clone())
         .map(|request| {
+            let input = match &reader_measurement {
+                Some(reader) => reader.bind_reader_input(&task.physical_input_bytes),
+                None => task.physical_input_bytes.child(),
+            };
             request
                 .with_storage_resolver(task.runtime.storage_resolver())
                 .with_execution_source(binding)
-                .with_physical_read_bytes(task.physical_input_bytes.child())
+                .with_physical_read_bytes(input)
         })
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     let reader_policy = reader_policy(task.query_options)
@@ -506,10 +513,7 @@ pub(crate) fn bind_compiled_scan(
             .flatten(),
         task.runtime.stream_host().clone(),
     )
-    .with_reader_measurement(
-        task.measurements
-            .and_then(|measurements| measurements.scan_reader_measurement(scan_node)),
-    );
+    .with_reader_measurement(reader_measurement);
     let source = if ordinary {
         source.with_scan_group(task.capacity.width(), Arc::clone(&task.capacity))
     } else {

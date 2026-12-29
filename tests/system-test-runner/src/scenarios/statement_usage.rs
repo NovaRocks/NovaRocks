@@ -19,7 +19,9 @@
 
 use crate::scenario::{ScenarioContext, ScenarioDeclaration};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::{
+    QueryLifecycleStatementObservation, StatementUsageSummary, TestClusterOwner,
+};
 use novarocks_observation_markers as markers;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,13 +48,31 @@ struct Sample {
     nanos: Option<u64>,
     input: Option<u64>,
     written: Option<u64>,
+    network: Option<u64>,
+    rows: Option<u64>,
+    total: Option<u64>,
+    queued: Option<u64>,
+    started: Option<u64>,
+    blocked: Option<u64>,
+    completed: Option<u64>,
+    memory_waiting: Option<bool>,
+    memory: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Latest {
     nanos: Option<u64>,
     input: Option<u64>,
     written: Option<u64>,
+    network: Option<u64>,
+    rows: Option<u64>,
+    total: Option<u64>,
+    completed: Option<u64>,
+    memory: Option<u64>,
+    /// The last reading's queued, started and blocked drivers.
+    drivers: [Option<u64>; 3],
+    memory_waiting: bool,
+    ended: bool,
     stopped: bool,
     terminal_cpu: Option<u64>,
 }
@@ -65,6 +85,8 @@ impl Latest {
         for (last, value) in [
             (&mut self.nanos, sample.nanos),
             (&mut self.input, sample.input),
+            (&mut self.network, sample.network),
+            (&mut self.rows, sample.rows),
         ] {
             if let Some(value) = value {
                 ensure!(
@@ -75,12 +97,25 @@ impl Latest {
             }
         }
         self.written = sample.written.or(self.written);
+        self.total = sample.total.or(self.total);
+        self.completed = sample.completed.or(self.completed);
+        self.memory = sample.memory.or(self.memory);
+        self.drivers = [sample.queued, sample.started, sample.blocked];
+        self.memory_waiting = sample.memory_waiting == Some(true);
+        self.ended |= source != "running";
         if source == "terminal" {
             self.terminal_cpu = sample.nanos;
         }
         self.stopped = source == "stop";
         Ok(())
     }
+}
+
+/// The accepted samples of a log that is still being written. A marker reaches
+/// it in pieces, so its unterminated last line is not a sample yet.
+fn accepted(log: &str) -> impl Iterator<Item = &str> {
+    log.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n') && line.contains(markers::TASK_USAGE_ACCEPTED))
 }
 
 fn field<'a>(line: &'a str, key: &str) -> Result<&'a str> {
@@ -91,18 +126,17 @@ fn field<'a>(line: &'a str, key: &str) -> Result<&'a str> {
 }
 
 fn sample(line: &str) -> Result<(Task<'_>, &str, u64, Sample)> {
-    let counter = |key| -> Result<Option<u64>> {
+    let reported = |key| -> Result<Option<&str>> {
         let text = field(line, key)?;
         if text == "None" {
             return Ok(None);
         }
-        Ok(Some(
-            text.strip_prefix("Some(")
-                .and_then(|s| s.strip_suffix(')'))
-                .context("malformed optional counter")?
-                .parse()?,
-        ))
+        text.strip_prefix("Some(")
+            .and_then(|s| s.strip_suffix(')'))
+            .context("malformed optional counter")
+            .map(Some)
     };
+    let counter = |key| -> Result<Option<u64>> { Ok(reported(key)?.map(str::parse).transpose()?) };
     Ok((
         Task {
             execution: field(line, "execution_id")?,
@@ -116,6 +150,15 @@ fn sample(line: &str) -> Result<(Task<'_>, &str, u64, Sample)> {
             nanos: counter("cpu_ns")?,
             input: counter("input_bytes")?,
             written: counter("written_bytes")?,
+            network: counter("network_bytes")?,
+            rows: counter("processed_rows")?,
+            total: counter("total_drivers")?,
+            queued: counter("queued_drivers")?,
+            started: counter("running_drivers")?,
+            blocked: counter("blocked_drivers")?,
+            completed: counter("completed_drivers")?,
+            memory_waiting: reported("memory_waiting")?.map(str::parse).transpose()?,
+            memory: counter("user_memory")?,
         },
     ))
 }
@@ -152,13 +195,184 @@ impl Total {
     }
 }
 
+/// What the accepted samples say of the whole statement.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+struct Expected {
+    nanos: u64,
+    input: u64,
+    network: u64,
+    rows: u64,
+    memory: u64,
+    total: u64,
+    completed: u64,
+    queued: u64,
+    runnable: u64,
+    blocked: u64,
+    unfinished: u64,
+    fully_blocked: u64,
+    memory_waiting: bool,
+}
+
+impl Expected {
+    fn of(log: &str, token: &str) -> Result<Self> {
+        let mut tasks = BTreeMap::<Task<'_>, Latest>::new();
+        for line in accepted(log) {
+            if field(line, "token")? == token {
+                let (task, source, _, values) = sample(line)?;
+                tasks.entry(task).or_default().accept(source, values)?;
+            }
+        }
+        let mut sum = Self::default();
+        for row in tasks.values() {
+            let known = |value: Option<u64>| value.unwrap_or(0);
+            sum.nanos += known(row.nanos);
+            sum.input += known(row.input);
+            sum.network += known(row.network);
+            sum.rows += known(row.rows);
+            sum.total += known(row.total);
+            sum.completed += known(row.completed);
+            if row.ended {
+                continue;
+            }
+            let [queued, started, blocked] = row.drivers;
+            sum.unfinished += 1;
+            sum.memory += known(row.memory);
+            sum.queued += known(queued);
+            sum.memory_waiting |= row.memory_waiting;
+            if let Some((started, blocked)) = started.zip(blocked) {
+                ensure!(blocked <= started, "more blocked than started: {row:?}");
+                sum.runnable += started - blocked;
+                sum.blocked += blocked;
+                sum.fully_blocked +=
+                    u64::from(blocked > 0 && blocked == started && queued == Some(0));
+            }
+        }
+        Ok(sum)
+    }
+
+    fn work(&self) -> [u64; 4] {
+        [self.nanos, self.input, self.network, self.rows]
+    }
+
+    /// Percentages appear only when every Task has reported, so the samples
+    /// then also decide whether all of them wait.
+    fn is(&self, summary: &StatementUsageSummary) -> bool {
+        let percentage = |part: u64| Some(part as f64 * 100.0 / self.total as f64);
+        self.work() == work(summary)
+            && self.memory == summary.user_memory_bytes
+            && self.memory <= summary.peak_user_memory_bytes
+            && self.total == summary.total_drivers
+            && self.completed == summary.completed_drivers
+            && self.queued == summary.queued_drivers
+            && self.runnable == summary.runnable_drivers
+            && self.blocked == summary.blocked_drivers
+            && self.memory_waiting == summary.waiting_for_memory
+            && summary.scheduled
+            && summary.progress_percentage == percentage(self.completed)
+            && summary.running_percentage == percentage(self.runnable)
+            && summary.fully_blocked
+                == (self.unfinished > 0 && self.fully_blocked == self.unfinished)
+    }
+}
+
+fn work(summary: &StatementUsageSummary) -> [u64; 4] {
+    [
+        summary.cpu_time_nanos,
+        summary.physical_input_bytes,
+        summary.network_input_bytes,
+        summary.processed_rows,
+    ]
+}
+
+/// Compare the original statement's summary with its accepted samples. A
+/// sample is logged after its commit, so wait until both describe one instant.
+fn await_summary(
+    context: &mut ScenarioContext,
+    observation: &QueryLifecycleStatementObservation,
+    token: &str,
+    phase: &str,
+    agrees: impl Fn(&Expected, &StatementUsageSummary) -> bool,
+) -> Result<StatementUsageSummary> {
+    let deadline = context.deadline();
+    let mut last = None;
+    loop {
+        let before = Expected::of(&context.handle().fe_log_contents()?, token)?;
+        let summary = context
+            .handle()
+            .statement_usage_summary(observation, deadline)?;
+        let expected = Expected::of(&context.handle().fe_log_contents()?, token)?;
+        if before == expected && agrees(&expected, &summary) {
+            std::fs::write(
+                context
+                    .scenario_root()
+                    .join(format!("usage-summary-{token}-{phase}.json")),
+                serde_json::to_vec_pretty(
+                    &serde_json::json!({"summary": summary, "samples": expected}),
+                )?,
+            )?;
+            context.action(format!(
+                "{phase} statement summary matched its samples: {summary:?}"
+            ));
+            return Ok(summary);
+        }
+        context
+            .remaining("compare the statement summary with its samples")
+            .with_context(|| format!("{phase} summary never matched: {last:?}"))?;
+        last = Some((expected, summary));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Call this while the scenario holds the statement's Tasks still.
+pub(super) fn verify_running_summary(
+    context: &mut ScenarioContext,
+    observation: &QueryLifecycleStatementObservation,
+    token: &str,
+) -> Result<StatementUsageSummary> {
+    await_summary(
+        context,
+        observation,
+        token,
+        "running",
+        |expected, summary| {
+            summary.state == "RUNNING" && expected.unfinished > 0 && expected.is(summary)
+        },
+    )
+}
+
+/// The settled summary keeps its work. A sample accepted afterwards may only
+/// add to the original samples, unless the scenario proves there was none.
+pub(super) fn verify_settled_summary(
+    context: &mut ScenarioContext,
+    observation: &QueryLifecycleStatementObservation,
+    token: &str,
+    state: &str,
+    complete: bool,
+) -> Result<StatementUsageSummary> {
+    await_summary(
+        context,
+        observation,
+        token,
+        "settled",
+        |expected, summary| {
+            let pairs = std::iter::zip(work(summary), expected.work());
+            summary.state == state
+                && if complete {
+                    pairs.into_iter().all(|(kept, all)| kept == all)
+                } else {
+                    pairs.into_iter().all(|(kept, all)| kept <= all)
+                }
+        },
+    )
+}
+
+/// Every kind of work in one summary covers the same work in an earlier one.
+pub(super) fn covers(later: &StatementUsageSummary, earlier: &StatementUsageSummary) -> bool {
+    std::iter::zip(work(later), work(earlier)).all(|(later, earlier)| later >= earlier)
+}
+
 pub(super) fn running(context: &mut ScenarioContext, token: &str) -> Result<bool> {
-    for line in context
-        .handle()
-        .fe_log_contents()?
-        .lines()
-        .filter(|line| line.contains(markers::TASK_USAGE_ACCEPTED))
-    {
+    for line in accepted(&context.handle().fe_log_contents()?) {
         if field(line, "token")? != token || field(line, "source")? != "running" {
             continue;
         }

@@ -73,6 +73,8 @@ struct Fixture {
     _runtime: tokio::runtime::Runtime,
     directory: tempfile::TempDir,
     manager: DeleteManager,
+    accepted: novarocks_connector_api::connector::ConnectorIoBytes,
+    external: novarocks_connector_api::connector::ConnectorIoBytes,
 }
 
 impl Fixture {
@@ -89,6 +91,19 @@ impl Fixture {
             novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
             io_spawner,
         );
+        use novarocks_connector_api::connector::{ConnectorIoBytes, ConnectorRequestContext};
+        let accepted = ConnectorIoBytes::default();
+        let external = ConnectorIoBytes::default();
+        let request = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            novarocks_resource_api::stop::StopSource::new().view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .expect("request")
+        .with_physical_read_bytes(
+            accepted.child_with_read_sources(ConnectorIoBytes::default(), external.clone()),
+        );
+        let binding = binding.for_request(request);
         let context = binding
             .file_read_context(
                 FileCancellation::new(),
@@ -98,6 +113,8 @@ impl Fixture {
         Self {
             _runtime: runtime,
             directory: tempfile::tempdir().expect("create temporary directory"),
+            accepted,
+            external,
             manager: DeleteManager::new(binding, context),
         }
     }
@@ -418,6 +435,7 @@ fn split_range(
         deletes: deletes.into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number,
+        added_snapshot_id: None,
         file_first_row_id: None,
         decryption_data: None,
         split_weight: SplitWeight::STANDARD,
@@ -630,6 +648,10 @@ fn one_deletion_vector_applies_and_a_second_one_fails_closed() {
     let second_filter = fixture
         .open_split(&single, &schema, DeleteEvaluationMode::ExcludeDeleted)
         .expect("reopen split");
+    // The private decoded vector is reused. Neither the Puffin prefix nor
+    // the second open contributes another physical or external byte.
+    assert_eq!(fixture.accepted.snapshot(), Some(first_range.1 as u64));
+    assert_eq!(fixture.external.snapshot(), fixture.accepted.snapshot());
     let (FilterVerdict::Exclude(first_side), FilterVerdict::Exclude(second_side)) =
         (&first_filter.verdict, &second_filter.verdict)
     else {

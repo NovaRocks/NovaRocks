@@ -21,6 +21,7 @@ mod execution;
 mod local_owned;
 mod local_result;
 mod local_result_buffer;
+mod plan_cell;
 pub(crate) mod result;
 
 pub use binding_receipt::*;

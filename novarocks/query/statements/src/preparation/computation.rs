@@ -79,6 +79,11 @@ impl OriginalComputationStart {
         if self.decision.is_none() {
             self.decision = owner.decision().cloned();
         }
+        // The caller has its workers and hands over the computation right after
+        // this. Optional details below may be absent.
+        if let Some(statement) = &self.decision {
+            statement.progress.start_scheduling();
+        }
         // The optional diagnostic writer does not establish a caller identity.
         if self.operation_identity.is_none() {
             self.operation_identity = owner

@@ -43,6 +43,55 @@ fn encodes_exact_positions_bytes_and_missing_metrics() {
     assert_eq!(standard_stage_state(StatementStageState::Pending), None);
 }
 
+#[test]
+fn original_task_scan_counters_retain_zero_and_explain_truncated_values() {
+    use novarocks_execution_types::{
+        AttemptId, FinalTaskInfo, FinalTaskInfoKey, QueryExecutionId, QueryId, TaskId,
+        TaskIdentity, TaskStopVersion,
+    };
+
+    let identity = TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(31, 41), AttemptId::new(1).unwrap()).unwrap(),
+        StageId::new(2).unwrap(),
+        TaskId::new(3).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let cache = || OperatorCounter::new(SafeDetail::new("bytesReadFromCache").unwrap(), 0);
+    let external = OperatorCounter::new(SafeDetail::new("bytesReadExternally").unwrap(), 4096);
+    let scan = |id| OperatorStats::new(id, SafeDetail::new("scan").unwrap());
+    let info = FinalTaskInfo::try_new(
+        FinalTaskInfoKey::new(identity, TaskStopVersion::FIRST),
+        vec![
+            scan(4).with_counters(vec![cache(), external]),
+            scan(5)
+                .with_counters(vec![cache()])
+                .with_counters_truncated(),
+        ],
+        false,
+    )
+    .unwrap();
+    let task = StatementDetailTask {
+        identity,
+        acceptance: None,
+        status: None,
+        final_counters: None,
+        operators: StatementDetailOperators::Available(Arc::new(info)),
+    };
+    let row = serde_json::to_value(Task {
+        task: &task,
+        scope: MissingScope::STATEMENT,
+    })
+    .unwrap();
+    let scans = &row["nova"]["operatorSummaries"];
+    assert_eq!(scans[0]["metrics"]["bytesReadFromCache"], 0);
+    assert_eq!(scans[0]["metrics"]["bytesReadExternally"], 4096);
+    assert_eq!(scans[1]["metrics"]["bytesReadFromCache"], 0);
+    assert!(scans[1]["metrics"].get("bytesReadExternally").is_none());
+    let missing = &row["nova"]["observation"]["missing"][0];
+    assert_eq!(missing["scope"]["planNodeId"], 5);
+    assert_eq!(missing["reason"], "truncated");
+}
+
 #[tokio::test]
 async fn optimizer_rules_have_the_fields_and_numbers_of_trino() {
     use novarocks_query::optimizer_rules::OptimizerRuleSummary;
@@ -318,18 +367,48 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
     assert!(old["nova"]["resultBytes"].is_object());
     assert!(old["nova"]["peakResultBytes"].is_object());
     let policy = Arc::new(novarocks_access_control_testkit::TestPolicy::default());
+    let mut viewer = crate::fixtures::access("another");
+    viewer.policy = policy.clone();
+    let ClientQueryDetailLookup::Found(pruned) = control
+        .visible_query_detail(&viewer, id.as_str(), true, ClientQueryTime::now())
+        .await
+        .unwrap()
+    else {
+        panic!("expected authorized pruned details")
+    };
+    let pruned = serde_json::to_value(QueryInfo(&pruned)).unwrap();
+    assert_eq!(pruned["pruned"], true);
+    assert!(pruned["nova"].get("executions").is_none());
+    assert!(matches!(
+        policy.calls().as_slice(),
+        [(
+            _,
+            novarocks_access_control_testkit::Call::System(
+                novarocks_access_control::SystemAction::ViewQueryOwnedBy(_)
+            )
+        )]
+    ));
     policy.decide(|_, _| {
         Err(novarocks_access_control::AccessError::Denied(
             "restricted".into(),
         ))
     });
-    let mut denied = crate::fixtures::access("another");
-    denied.policy = policy;
     assert_eq!(
-        response(&control, &denied, id.as_str(), false)
+        response(&control, &viewer, id.as_str(), false)
             .await
             .status(),
         StatusCode::FORBIDDEN
+    );
+    policy.decide(|_, _| {
+        Err(novarocks_access_control::AccessError::SourceUnavailable(
+            "unavailable".into(),
+        ))
+    });
+    assert_eq!(
+        response(&control, &viewer, id.as_str(), true)
+            .await
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
     );
     drop(owner);
     drop(session);
@@ -341,7 +420,7 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
         )
         .unwrap();
     let live = serde_json::to_value(QueryInfo(&after)).unwrap();
-    assert_eq!(live["state"], "RUNNING");
+    assert_eq!(live["state"], "WAITING_FOR_RESOURCES");
     assert_eq!(live["queryStats"]["queuedTime"], "2000ms");
     assert_eq!(live["resourceGroupId"], serde_json::json!(["global"]));
     assert_eq!(live["nova"]["resourceGroupWaitMillis"], 0);

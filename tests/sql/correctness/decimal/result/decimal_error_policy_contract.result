@@ -39,14 +39,14 @@ same_physical_type
 n
 1
 
--- query 25
+-- query 26
 -- types	integer	integer	varchar
 left_id	right_id	merged_key
 1	10	1
 NULL	20	1000
 NULL	30	NULL
 
--- query 27
+-- query 28
 -- types	integer	integer	varchar
 left_id	right_id	merged_key
 2	NULL	NULL

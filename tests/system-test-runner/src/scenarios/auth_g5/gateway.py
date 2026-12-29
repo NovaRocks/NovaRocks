@@ -29,6 +29,11 @@ from edge import tls_edge
 from https_client import Client, SQL, check, seed
 
 
+# Phases a statement can show before it settles. Gateway counts only two.
+LIVE = ("QUEUED", "WAITING_FOR_RESOURCES", "PLANNING", "STARTING", "RUNNING", "FINISHING")
+COUNTED = ("QUEUED", "RUNNING")
+
+
 def docker(*args):
     return subprocess.run(["docker", *args], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -184,7 +189,9 @@ class Gateway:
             if (n > 0) != busy:
                 return False
             query = self.detail("primary", qid)
-            check(query in (("RUNNING", "QUEUED") if busy else ("FINISHED",)), "wrong original state")
+            check(query in (LIVE if busy else ("FINISHED",)), "wrong original state")
+            if busy and query not in COUNTED:
+                return False
             self.record(sample=new[0], ended=current[new[0]], query=qid, state=query, count=n)
             return True
         wait(poll)
@@ -211,7 +218,7 @@ class Gateway:
         sql = ("SELECT state, COUNT(*) as count FROM system.runtime.queries "
                "WHERE user != 'gateway_monitor' AND date_diff('hour',created,now()) <= 1 GROUP BY state")
         def sees():
-            return sum(int(n) for state, n in monitor.sql(sql) if state in ("QUEUED", "RUNNING"))
+            return sum(int(n) for state, n in monitor.sql(sql) if state in COUNTED)
         try:
             check(sees() > 0, "monitor cannot see client")
             rule["allow"] = ["view"]
@@ -221,7 +228,7 @@ class Gateway:
             install(json.dumps(rules))
             wait(allowed)
             check(not sees(), "unexpected visible query")
-            check(self.detail(stage, page["id"]) in ("QUEUED", "RUNNING"), "client already ended")
+            check(self.detail(stage, page["id"]) in LIVE, "client already ended")
             install(original)
             wait(sees)
             self.record(stage=stage, permissions=["both", "view", "execute", "restored"])

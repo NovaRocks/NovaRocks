@@ -218,14 +218,16 @@ fn declining_detail_retention_preserves_the_original_usage_binding() {
     prepared
         .publications
         .protocol
-        .observe_stop(TaskFinalCounters::actual_stopped(
-            root,
-            TaskStopVersion::FIRST,
-            TaskExecutionCounters {
-                cpu_time_nanos: Some(2_000_000),
-                physical_input_bytes: Some(17),
-                ..Default::default()
-            },
+        .observe_counter(&novarocks_coordination_types::CounterObservation::Stopped(
+            TaskFinalCounters::actual_stopped(
+                root,
+                TaskStopVersion::FIRST,
+                TaskExecutionCounters {
+                    cpu_time_nanos: Some(2_000_000),
+                    physical_input_bytes: Some(17),
+                    ..Default::default()
+                },
+            ),
         ))
         .unwrap();
     let usage = reader.unwrap().read();

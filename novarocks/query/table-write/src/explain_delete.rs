@@ -352,7 +352,11 @@ async fn make_delete_explain_preparation(
                 .await?;
             let matching_read = match matching {
                 Ok(PreparedAsyncExplain::Lines(lines)) => lines,
-                Ok(PreparedAsyncExplain::Profile(_) | PreparedAsyncExplain::Valid) => {
+                Ok(
+                    PreparedAsyncExplain::Profile(_)
+                    | PreparedAsyncExplain::Valid
+                    | PreparedAsyncExplain::Json(_),
+                ) => {
                     return Ok(Err(internal_error("EXPLAIN DELETE expected a text plan")));
                 }
                 Err(error) => {

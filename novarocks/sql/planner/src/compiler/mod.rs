@@ -23,6 +23,7 @@
 // Design: ADR-0073 (docs/adr/ADR-0073-sql-compilation-freezes-statistics-after-analysis.md)
 // Design: ADR-0040 (docs/adr/ADR-0040-sql-compiler-dependency-inversion.md)
 
+pub use crate::explain::visibility::PlanNames;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
@@ -1201,13 +1202,12 @@ pub enum SqlPlanningEnvironment {
     NotApplicable,
 }
 
-/// Actual boundaries of the final-plan completion driver.
+/// Actual analysis boundaries of the final-plan completion driver. The planning
+/// owner times its own segments, because they also cover encoding and rendering.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlFinalPlanEvent {
     AnalysisStarted,
     AnalysisFinished,
-    PlanningStarted,
-    PlanningFinished,
 }
 
 /// Passive observation only. Compilation takes no authority from the observer.
@@ -1315,12 +1315,6 @@ impl SqlCompileControl {
         if let Some(observer) = &self.final_plan_observer {
             observer(event);
         }
-    }
-
-    /// The planning owner reports the end after it has encoded the package or
-    /// rendered the text, because the compiler never sees that work.
-    pub fn observe_planning_finished(&self) {
-        self.observe_final_plan(SqlFinalPlanEvent::PlanningFinished);
     }
 
     pub(crate) fn fold_dependency_observer(&self) -> Option<&Arc<dyn SqlFoldDependencyObserver>> {
@@ -1846,6 +1840,12 @@ pub struct SqlOptimizeRequest<'a> {
 }
 
 impl<'a> SqlOptimizeRequest<'a> {
+    pub(crate) fn reader_filters(&self) -> Option<Vec<crate::analysis::TypedExpr>> {
+        let access = &self.analyzed.factory.access;
+        access
+            .policy_applied()
+            .then(|| access.reader_filters.clone())
+    }
     pub(crate) fn semantic_settings(&self) -> &crate::sql_mode::SqlSemanticSettings {
         &self.analyzed.semantic_settings
     }
@@ -2480,14 +2480,11 @@ impl SqlBoundQuery {
     }
 
     pub fn plan(self) -> Result<SqlAnalyzedQuery, SqlCompileError> {
-        self.control
-            .observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?.into_pending()
     }
 
     pub fn explain(self, level: ExplainLevel) -> Result<Vec<String>, SqlCompileError> {
         let control = self.control.clone();
-        control.observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?
             .into_complete()?
             .into_explain_lines(level, true, &control)
@@ -4678,6 +4675,8 @@ pub use completion_catalog::policies::{
 };
 mod completion_driver;
 mod completion_predicate;
+pub(crate) mod io_domain;
+pub use crate::explain::io::IoFacts;
 pub(crate) mod root_output;
 mod root_render_type;
 mod system_table_completion;

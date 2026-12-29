@@ -2046,3 +2046,64 @@ fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
     }
     assert_eq!(registry.metrics().resident, 4);
 }
+
+#[test]
+fn a_cache_hit_requires_current_material_even_without_an_http_request() {
+    use crate::{
+        FileCancellation, ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProtocol,
+        ObjectStoreProviderPool,
+    };
+    let now = Instant::now();
+    let until = now + Duration::from_secs(3600);
+    let fixture = fixture_with(
+        identity("https://catalog/credentials"),
+        vec![
+            Ok(material(until)),
+            Ok(renewed_material(until)),
+            Err(AcquisitionFailure::Denied("access revoked".into())),
+        ],
+        policy(),
+    );
+    let pool = ObjectStoreProviderPool::new(Default::default()).unwrap();
+    let credentials = ObjectStoreAccessContext::for_authority(
+        ObjectStoreEndpointConfig {
+            endpoint: "https://storage".into(),
+            protocol: ObjectStoreProtocol::S3,
+            enable_path_style_access: Some(true),
+            region: Some("us-east-1".into()),
+            retry_max_times: None,
+            retry_min_delay_ms: None,
+            retry_max_delay_ms: None,
+            timeout_ms: None,
+            io_timeout_ms: None,
+        },
+        fixture.authority.clone(),
+        &pool,
+    );
+    let cancellation = FileCancellation::new();
+    let check = || credentials.authorize_cache(None, &cancellation);
+    let acquire = || async {
+        let pending = check();
+        tokio::pin!(pending);
+        assert!(futures::poll!(&mut pending).is_pending());
+        assert!(fixture.executor.run_one());
+        pending.await
+    };
+    runtime().block_on(async {
+        acquire().await.unwrap();
+        check().await.unwrap();
+        assert_eq!(fixture.source.calls(), 1);
+        fixture.authority.install_material(material(now));
+        acquire().await.unwrap();
+        assert_eq!(fixture.source.calls(), 2);
+        fixture.authority.install_material(material(now));
+        assert!(acquire().await.is_err());
+        fixture
+            .authority
+            .close(AcquisitionFailure::Denied("closed".into()));
+        assert!(check().await.is_err());
+        cancellation.cancel();
+        assert!(check().await.is_err());
+        assert_eq!(fixture.source.calls(), 3);
+    });
+}

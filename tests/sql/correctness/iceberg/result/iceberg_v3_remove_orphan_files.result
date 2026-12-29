@@ -1,4 +1,4 @@
--- query 7
+-- query 8
 -- types	varchar	bigint
 metric_name	metric_value
 processed_manifests_count	2
@@ -7,22 +7,22 @@ scanned_files_count	13
 deleted_files_count	1
 deleted_bytes	25
 
--- query 8
+-- query 9
 -- types	integer	varchar
 id	v
 1	history
 2	current
 
--- query 9
+-- query 10
 -- types	integer	varchar
 id	v
 1	history
 
--- query 11
+-- query 12
 -- types	varchar	bigint
 metric_name	metric_value
 
--- query 17
+-- query 18
 -- types	integer	varchar
 id	v
 1	history

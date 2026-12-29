@@ -54,6 +54,7 @@ USE ${case_db};
 select cardinality(array_distinct(c2)) from t2;
 
 -- query 7
+-- @non_trino=Trino limits the array_distinct hash set to 4 MiB.
 -- The four distinct values fit the host budget. Trino 484 exceeds its 4 MiB output check.
 SELECT cardinality(array_distinct(a)) AS distinct_count
 FROM (

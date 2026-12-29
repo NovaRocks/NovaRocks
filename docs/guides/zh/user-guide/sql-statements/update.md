@@ -23,7 +23,7 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-在一张 V3 表内修改匹配行的指定列。未列出的列保留原值。
+在 V2 表的主分支或 V3 表中修改匹配行的指定列。未列出的列保留原值。
 
 目标表有行过滤或列掩码时返回 `NOT_SUPPORTED`，即使不更新受限列也一样。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
 

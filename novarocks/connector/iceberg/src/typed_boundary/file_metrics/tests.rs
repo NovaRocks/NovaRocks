@@ -312,6 +312,7 @@ fn file(
         manifest_path: Some("manifest.avro".to_string()),
         first_row_id: None,
         data_sequence_number: Some(1),
+        added_snapshot_id: None,
         manifest: Arc::new(metrics),
         deletes: index
             .for_data(&data)

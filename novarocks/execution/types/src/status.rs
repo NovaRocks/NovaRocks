@@ -554,7 +554,6 @@ impl TaskOutputFacts {
 /// means zero.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskResourceFacts {
-    running_drivers: Option<u32>,
     memory_reservation_bytes: Option<u64>,
     peak_memory_reservation_bytes: Option<u64>,
     cumulative_user_memory_byte_millis: Option<CumulativeUserMemory>,
@@ -580,16 +579,10 @@ impl std::error::Error for InvalidCumulativeUserMemory {}
 impl TaskResourceFacts {
     pub const fn empty() -> Self {
         Self {
-            running_drivers: None,
             memory_reservation_bytes: None,
             peak_memory_reservation_bytes: None,
             cumulative_user_memory_byte_millis: None,
         }
-    }
-
-    pub const fn with_running_drivers(mut self, value: u32) -> Self {
-        self.running_drivers = Some(value);
-        self
     }
 
     pub const fn with_memory_reservation_bytes(mut self, value: u64) -> Self {
@@ -618,15 +611,6 @@ impl TaskResourceFacts {
         self.peak_memory_reservation_bytes = sample.peak_memory_reservation_bytes;
         self.cumulative_user_memory_byte_millis = sample.cumulative_user_memory_byte_millis;
         self
-    }
-
-    pub const fn with_non_memory_report(mut self, sample: Self) -> Self {
-        self.running_drivers = sample.running_drivers;
-        self
-    }
-
-    pub const fn running_drivers(self) -> Option<u32> {
-        self.running_drivers
     }
 
     pub const fn memory_reservation_bytes(self) -> Option<u64> {
@@ -733,7 +717,8 @@ impl fmt::Display for TaskStatusError {
 impl std::error::Error for TaskStatusError {}
 
 /// Measurements of this task's local execution. A missing field means that
-/// its value is unavailable. Queued and running drivers are current counts.
+/// its value is unavailable. Queued, running and blocked drivers are current
+/// counts. One snapshot reads them together.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskExecutionCounters {
     pub total_drivers: Option<u64>,
@@ -746,6 +731,12 @@ pub struct TaskExecutionCounters {
     pub physical_written_bytes: Option<u64>,
     /// Cumulative thread CPU consumed by this task's execution.
     pub cpu_time_nanos: Option<u64>,
+    /// Started drivers that cannot advance until something else happens. They
+    /// remain part of `running_drivers`. A driver whose current split page is
+    /// still being read is not blocked.
+    pub blocked_drivers: Option<u64>,
+    /// Whether any of the blocked drivers waits for memory.
+    pub waiting_for_memory: Option<bool>,
 }
 
 impl TaskExecutionCounters {
@@ -761,6 +752,8 @@ impl TaskExecutionCounters {
             internal_network_input_bytes: Some(0),
             physical_written_bytes: Some(0),
             cpu_time_nanos: Some(0),
+            blocked_drivers: Some(0),
+            waiting_for_memory: Some(false),
         }
     }
 }

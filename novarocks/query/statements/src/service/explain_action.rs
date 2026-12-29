@@ -213,6 +213,7 @@ async fn wait_profile_snapshot(mut input: ProfileDiagnosticInput) -> RenderProfi
 }
 
 enum ExplainResult {
+    Json(String),
     Valid,
     Lines(Vec<String>),
 }
@@ -248,6 +249,9 @@ pub struct ExplainStatementAction {
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 impl GovernedStatementAction for ExplainStatementAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         self.preparation_health
             .clone()
@@ -391,6 +395,9 @@ impl ExplainStatementAction {
                 Err(error) => {
                     self.error.get_or_insert(error);
                 }
+                Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::Json(body),
+                }) => self.raw_result = Some(Ok(ExplainResult::Json(body))),
                 Ok(PreparedExplain {
                     value: PreparedAsyncExplain::Valid,
                 }) => self.raw_result = Some(Ok(ExplainResult::Valid)),
@@ -552,6 +559,7 @@ impl ExplainStatementAction {
                         })
                         .and_then(|producer| match result {
                             ExplainResult::Valid => producer.boolean_result("Valid", true),
+                            ExplainResult::Json(body) => producer.plan_cell(body),
                             ExplainResult::Lines(lines) => {
                                 producer.string_result("Explain String", &lines)
                             }
@@ -947,6 +955,34 @@ pub mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
         drop(action);
         drop(local);
+        owner.finish();
+        assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+    }
+
+    #[tokio::test]
+    async fn json_explain_publishes_the_document_in_the_original_local_window() {
+        let (_workload, capacity, mut owner, _session) = statement().await;
+        let dispatcher = crate::cpu::DispatchExecutorOwner::new();
+        let mut action = action(
+            &dispatcher,
+            Box::pin(async {
+                Ok(Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::Json("{\n  \"x\": \"表\"\n}".into()),
+                }))
+            }),
+        );
+        let result = futures::future::poll_fn(|cx| {
+            let window = owner.result_window_alias();
+            action.poll_action(&mut owner.action_context(window.as_ref()), cx)
+        })
+        .await;
+        let StatementActionValue::Local(local) = result.unwrap() else {
+            panic!("expected a Local JSON plan")
+        };
+        assert_eq!(local.row_count(), 1);
+        assert_eq!(local.columns().next().unwrap().name, "Query Plan");
+        assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
+        drop((local, action));
         owner.finish();
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     }

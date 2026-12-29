@@ -34,6 +34,7 @@ pub struct ExplainPreparationPorts<'a> {
 }
 
 pub enum PreparedAsyncExplain {
+    Json(String),
     Valid,
     Lines(Vec<String>),
     Profile(Box<PreparedAsyncProfile>),
@@ -43,6 +44,7 @@ pub use crate::planning_cpu::PreparedAsyncProfile;
 
 enum ExplainTarget {
     Validate,
+    Io,
     Plan(ExplainLevel),
 }
 
@@ -92,6 +94,7 @@ impl CoordinatorQueryCompiler {
                     .await;
             }
             ExplainInputMode::Validate => ExplainTarget::Validate,
+            ExplainInputMode::Io => ExplainTarget::Io,
             ExplainInputMode::SessionDetail => {
                 let (level, logical_only) = explain_detail_mode(detail);
                 if logical_only {
@@ -139,9 +142,46 @@ impl CoordinatorQueryCompiler {
         let control = authorized.control().clone();
         let workers = match crate::preparation::planning::current_worker_count(execution) {
             Ok(workers) => workers,
-            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Application(error))),
+            Err(error) => {
+                connector_source
+                    .finish_analysis(authorized, bindings.as_ref())
+                    .await?;
+                return Ok(Err(CoordinatorQueryCompilerError::Application(error)));
+            }
         };
-        plan_within_limit(execution.cancellation(), &control, async {
+        // An already cancelled admission can refuse the planning segment
+        // before its future is polled. Keep ownership until planning starts.
+        let mut pending = Some(authorized);
+        let result = plan_within_limit(execution.cancellation(), async {
+            let authorized = pending.take().expect("one planning segment per EXPLAIN");
+            if matches!(target, ExplainTarget::Io) {
+                let io = match connector_source
+                    .io_in(
+                        authorized,
+                        workers,
+                        scope,
+                        planning_cpu.as_ref(),
+                        bindings.as_ref(),
+                    )
+                    .await?
+                {
+                    Ok(io) => io,
+                    Err(error) => {
+                        return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+                    }
+                };
+                let encoding_control = control.clone();
+                return Ok(planning_cpu
+                    .evaluate_with(
+                        move || {
+                            io.encode(&encoding_control)
+                                .map_err(CoordinatorQueryCompilerError::from_compile)
+                        },
+                        CoordinatorQueryCompilerError::Source,
+                    )
+                    .await?
+                    .map(PreparedAsyncExplain::Json));
+            }
             connector_source
                 .plan_in(
                     authorized,
@@ -172,7 +212,13 @@ impl CoordinatorQueryCompiler {
                 .map(PreparedAsyncExplain::Lines)
                 .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
         })
-        .await
+        .await;
+        if let Some(authorized) = pending {
+            connector_source
+                .finish_analysis(authorized, bindings.as_ref())
+                .await?;
+        }
+        result
     }
 
     async fn complete_logical_explain(
@@ -193,7 +239,7 @@ impl CoordinatorQueryCompiler {
         let current_database = context.session().current_database();
         let connector_context = connector_planning_context.request();
         let control =
-            observe_plan_timing(sql_compile_control_from_execution(execution), ports.timing);
+            observe_analysis_timing(sql_compile_control_from_execution(execution), ports.timing);
         let bindings = match self.open_bindings() {
             Ok(bindings) => bindings,
             Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
@@ -331,7 +377,7 @@ impl CoordinatorQueryCompiler {
         {
             return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
         }
-        plan_within_limit(execution.cancellation(), &control, async {
+        plan_within_limit(execution.cancellation(), async {
             Ok(planning_cpu
                 .logical_render(bound, level)
                 .await?
@@ -341,8 +387,8 @@ impl CoordinatorQueryCompiler {
         .await
     }
 
-    /// Both VALIDATE and distributed EXPLAIN stop at the same access decision.
-    /// Only the latter consumes the authorization to enter logical planning.
+    /// Validation, IO and distributed plans share the same access decision.
+    /// The caller selects the next step on that authorized completion.
     async fn bind_explain(
         &self,
         query: Box<Query>,
@@ -404,7 +450,7 @@ impl CoordinatorQueryCompiler {
                 crate::preparation::physical_encoding::mint_plan_version(),
                 execution.sql_statement_input(query, true),
                 match target {
-                    ExplainTarget::Validate => SqlCompileIntent::Query,
+                    ExplainTarget::Validate | ExplainTarget::Io => SqlCompileIntent::Query,
                     ExplainTarget::Plan(level) => SqlCompileIntent::Explain {
                         level: *level,
                         analyze: false,
@@ -420,7 +466,7 @@ impl CoordinatorQueryCompiler {
                 novarocks_sql::compiler::SqlFunctionCatalog::snapshot(self.functions.as_ref()),
                 self.sealed_functions(),
                 self.constant_policy(),
-                observe_plan_timing(sql_compile_control_from_execution(execution), timing),
+                observe_analysis_timing(sql_compile_control_from_execution(execution), timing),
                 Self::pipeline_dop_domain(query_options)?,
                 novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
             ))
@@ -524,7 +570,7 @@ impl CoordinatorQueryCompiler {
                     novarocks_sql::compiler::SqlFunctionCatalog::snapshot(self.functions.as_ref()),
                     self.sealed_functions(),
                     self.constant_policy(),
-                    observe_plan_timing(sql_compile_control_from_execution(execution), timing),
+                    observe_analysis_timing(sql_compile_control_from_execution(execution), timing),
                     Self::pipeline_dop_domain(query_options.as_ref())?,
                     novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
                 ),
@@ -548,7 +594,7 @@ impl CoordinatorQueryCompiler {
             Err(error) => return Ok(Err(error)),
         };
         let planning_started_at = std::time::Instant::now();
-        plan_within_limit(execution.cancellation(), &encoding_control, async {
+        plan_within_limit(execution.cancellation(), async {
             connector_source
                 .plan_in(
                     authorized,

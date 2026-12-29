@@ -1,0 +1,1514 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, ConnectorRowMutationIntent, ConnectorRowMutationStrategy,
+    ConnectorWriteBaseVersion, ConnectorWriteTargetRef,
+};
+use novarocks_connector_types::{
+    CatalogName, ConnectorWriteOperationId, LocalConnectorBindingEpoch,
+};
+
+use super::*;
+use crate::iceberg::spec::{
+    NestedField, Operation, PartitionSpec, PrimitiveType, Schema as IcebergSchema, Snapshot,
+    SnapshotReference, SnapshotRetention, SortOrder, Summary, TableMetadataBuilder, Type,
+};
+use crate::metadata_batch_reader::MetadataTableType;
+use crate::scan_model::IcebergTableInfo;
+use crate::schema_facts::iceberg_schema_def;
+
+/// The fixed identity columns SQL admits for an Iceberg row mutation.
+const IDENTITY_COLUMNS: [&str; 2] = ["_file", "_pos"];
+const ROW_LINEAGE_ON: (&str, &str) = ("write.row-lineage", "true");
+
+fn catalog_name() -> CatalogName {
+    CatalogName::parse("ice").expect("catalog name")
+}
+
+/// A binding key with a pinned incarnation, so every signed token in these
+/// tests is reproducible byte for byte.
+fn owner() -> LocalConnectorBindingKey {
+    LocalConnectorBindingKey {
+        catalog_name: catalog_name(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
+    }
+}
+
+fn context() -> ConnectorRequestContext {
+    ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        novarocks_resource_api::stop::StopSource::new().view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .expect("request context")
+}
+
+fn iceberg_schema() -> IcebergSchema {
+    IcebergSchema::builder()
+        .with_schema_id(1)
+        .with_fields(vec![
+            NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::optional(2, "name", Type::Primitive(PrimitiveType::String)).into(),
+        ])
+        .build()
+        .expect("schema")
+}
+
+fn metadata(format_version: FormatVersion, props: &[(&str, &str)]) -> TableMetadata {
+    metadata_with_schema(format_version, props, iceberg_schema())
+}
+
+fn metadata_with_schema(
+    format_version: FormatVersion,
+    props: &[(&str, &str)],
+    schema: IcebergSchema,
+) -> TableMetadata {
+    let schema = Arc::new(schema);
+    let partition_spec = PartitionSpec::builder(schema.clone())
+        .with_spec_id(0)
+        .build()
+        .expect("spec");
+    let sort_order = SortOrder::builder().build_unbound().expect("sort order");
+    TableMetadataBuilder::new(
+        schema.as_ref().clone(),
+        partition_spec,
+        sort_order,
+        "file:///tmp/row-mutation".to_string(),
+        format_version,
+        props
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect(),
+    )
+    .expect("metadata builder")
+    .build()
+    .expect("metadata build")
+    .metadata
+}
+
+fn metadata_with_older_base_schema() -> TableMetadata {
+    let base_schema = Arc::new(iceberg_schema());
+    let snapshot = Snapshot::builder()
+        .with_snapshot_id(41)
+        .with_sequence_number(1)
+        .with_timestamp_ms(1)
+        .with_manifest_list("file:///tmp/row-mutation/snap-41.avro".to_string())
+        .with_summary(Summary {
+            operation: Operation::Append,
+            additional_properties: BTreeMap::new().into_iter().collect(),
+        })
+        .with_schema_id(0)
+        .with_row_range(0, 0)
+        .build();
+    let evolved = IcebergSchema::builder()
+        .with_schema_id(2)
+        .with_fields(vec![
+            NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::optional(2, "name", Type::Primitive(PrimitiveType::String)).into(),
+            NestedField::optional(3, "later", Type::Primitive(PrimitiveType::Int)).into(),
+        ])
+        .build()
+        .expect("evolved schema");
+    let evolved_snapshot = Snapshot::builder()
+        .with_snapshot_id(42)
+        .with_parent_snapshot_id(Some(41))
+        .with_sequence_number(2)
+        .with_timestamp_ms(2)
+        .with_manifest_list("file:///tmp/row-mutation/snap-42.avro".to_string())
+        .with_summary(Summary {
+            operation: Operation::Append,
+            additional_properties: BTreeMap::new().into_iter().collect(),
+        })
+        .with_schema_id(2)
+        .with_row_range(0, 0)
+        .build();
+    TableMetadataBuilder::new(
+        base_schema.as_ref().clone(),
+        PartitionSpec::unpartition_spec(),
+        SortOrder::unsorted_order(),
+        "file:///tmp/row-mutation".to_string(),
+        FormatVersion::V3,
+        [(ROW_LINEAGE_ON.0.to_string(), ROW_LINEAGE_ON.1.to_string())]
+            .into_iter()
+            .collect(),
+    )
+    .expect("metadata builder")
+    .add_snapshot(snapshot)
+    .expect("base snapshot")
+    .set_ref(
+        "main",
+        SnapshotReference::new(
+            41,
+            SnapshotRetention::Branch {
+                min_snapshots_to_keep: None,
+                max_snapshot_age_ms: None,
+                max_ref_age_ms: None,
+            },
+        ),
+    )
+    .expect("main ref")
+    .add_schema(evolved)
+    .expect("evolved schema")
+    .set_current_schema(-1)
+    .expect("current schema")
+    .add_snapshot(evolved_snapshot)
+    .expect("evolved snapshot")
+    .set_ref(
+        "main",
+        SnapshotReference::new(
+            42,
+            SnapshotRetention::Branch {
+                min_snapshots_to_keep: None,
+                max_snapshot_age_ms: None,
+                max_ref_age_ms: None,
+            },
+        ),
+    )
+    .expect("main ref")
+    .set_ref(
+        "dev",
+        SnapshotReference::new(
+            41,
+            SnapshotRetention::Branch {
+                min_snapshots_to_keep: None,
+                max_snapshot_age_ms: None,
+                max_ref_age_ms: None,
+            },
+        ),
+    )
+    .expect("dev ref")
+    .build()
+    .expect("metadata")
+    .metadata
+}
+
+struct PayloadSpec {
+    schema: Arc<IcebergSchema>,
+    serialized_metadata: Option<String>,
+    table_uuid: Option<String>,
+    metadata_columns: Vec<String>,
+    metadata_table_type: Option<MetadataTableType>,
+    drop_table_info: bool,
+}
+
+impl PayloadSpec {
+    fn new(metadata: &TableMetadata) -> Self {
+        Self {
+            schema: metadata.current_schema().clone(),
+            serialized_metadata: Some(serde_json::to_string(metadata).expect("serialize metadata")),
+            table_uuid: Some("11111111-2222-3333-4444-555555555555".to_string()),
+            metadata_columns: IDENTITY_COLUMNS.iter().map(|s| (*s).to_string()).collect(),
+            metadata_table_type: None,
+            drop_table_info: false,
+        }
+    }
+
+    fn handle(self) -> ConnectorTableHandle {
+        let table_info = (!self.drop_table_info).then(|| IcebergTableInfo {
+            catalog: "ice".to_string(),
+            namespace: "db".to_string(),
+            table: "t".to_string(),
+            table_uuid: self.table_uuid,
+            current_snapshot_id: None,
+            schema_id: self.schema.schema_id(),
+            location: "file:///tmp/row-mutation".to_string(),
+            schema: iceberg_schema_def(&self.schema),
+            serialized_metadata: self.serialized_metadata,
+        });
+        let payload = IcebergTablePayload {
+            namespace: "db".to_string(),
+            table: "t".to_string(),
+            metadata_location: None,
+            table_info,
+            metadata_columns: self.metadata_columns,
+            metadata_table_type: self.metadata_table_type,
+            prepared_files: Vec::new(),
+            explicit_files: None,
+        };
+        ConnectorTableHandle::try_new(
+            catalog_name(),
+            Bytes::from(serde_json::to_vec(&payload).expect("encode table payload")),
+        )
+        .expect("table handle")
+    }
+}
+
+fn request(
+    table: ConnectorTableHandle,
+    target_ref: &str,
+    intent: ConnectorRowMutationIntent,
+) -> ConnectorRowMutationPreparationRequest {
+    ConnectorRowMutationPreparationRequest {
+        operation_id: ConnectorWriteOperationId::from_bytes([9; 16]),
+        table,
+        target_ref: ConnectorWriteTargetRef::parse(target_ref.to_string()).expect("target ref"),
+        intent,
+        context: context(),
+    }
+}
+
+fn prepared(outcome: ConnectorRowMutationPreparationOutcome) -> ConnectorRowMutationPreparation {
+    match outcome {
+        ConnectorRowMutationPreparationOutcome::Prepared(preparation) => preparation,
+        ConnectorRowMutationPreparationOutcome::Denied(error) => {
+            panic!("expected a prepared row mutation, got denial: {error}")
+        }
+    }
+}
+
+/// `ConnectorRowMutationPreparationOutcome` is not `Debug`, so `expect_err`
+/// is unavailable on the outcome result.
+fn failure(
+    result: Result<ConnectorRowMutationPreparationOutcome, ConnectorError>,
+    what: &str,
+) -> ConnectorError {
+    match result {
+        Err(error) => error,
+        Ok(_) => panic!("{what} must fail"),
+    }
+}
+
+fn denial(outcome: ConnectorRowMutationPreparationOutcome) -> ConnectorError {
+    match outcome {
+        ConnectorRowMutationPreparationOutcome::Denied(error) => error,
+        ConnectorRowMutationPreparationOutcome::Prepared(_) => {
+            panic!("expected a denial, got a prepared row mutation")
+        }
+    }
+}
+
+fn hex(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn merge(effects: &[ConnectorRowMutationEffect]) -> ConnectorRowMutationIntent {
+    ConnectorRowMutationIntent::Merge {
+        effects: effects.to_vec(),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Success path / intent matrix
+// ---------------------------------------------------------------------
+
+#[test]
+fn delete_on_v3_prepares_a_deletion_vector_with_the_signed_match_layout() {
+    let owner = owner();
+    let table_metadata = metadata(FormatVersion::V3, &[]);
+    let handle = PayloadSpec::new(&table_metadata).handle();
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(handle, "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+
+    assert_eq!(
+        preparation.strategy(),
+        ConnectorRowMutationStrategy::DeletionVector
+    );
+    assert_eq!(preparation.base_version_ordinal(), None);
+    assert_eq!(
+        preparation.payload().as_ref(),
+        b"iceberg/row-mutation-preparation/v2/ice/11111111-2222-3333-4444-555555555555/main/none/DeletionVector/serializable"
+    );
+
+    let contract = preparation.match_contract();
+    // identity | before | after | effect
+    assert_eq!(
+        contract
+            .identity_fields()
+            .iter()
+            .map(|field| (field.field().name().clone(), field.source_ordinal()))
+            .collect::<Vec<_>>(),
+        vec![("_file".to_string(), 0), ("_pos".to_string(), 1)]
+    );
+    assert_eq!(
+        contract
+            .before_fields()
+            .iter()
+            .map(|field| (field.field().name().clone(), field.target_ordinal()))
+            .collect::<Vec<_>>(),
+        vec![("id".to_string(), 2), ("name".to_string(), 3)]
+    );
+    assert_eq!(
+        contract
+            .after_fields()
+            .iter()
+            .map(|field| (field.field().name().clone(), field.target_ordinal()))
+            .collect::<Vec<_>>(),
+        vec![("id".to_string(), 4), ("name".to_string(), 5)]
+    );
+    assert_eq!(
+        contract.effect_field().field(),
+        &Field::new("__row_mutation_effect", DataType::Int8, false)
+    );
+    assert_eq!(contract.effect_field().target_ordinal(), 6);
+    // Delete never accepts Insert, so nothing is widened.
+    assert!(!contract.identity_fields()[0].field().is_nullable());
+    assert!(!contract.before_fields()[0].field().is_nullable());
+    assert!(!contract.after_fields()[0].field().is_nullable());
+}
+
+#[test]
+fn mor_before_uses_the_fixed_read_projection_and_after_keeps_storage() {
+    let schema = IcebergSchema::builder()
+        .with_fields(vec![Arc::new(NestedField::required(
+            1,
+            "payload",
+            Type::Primitive(PrimitiveType::Fixed(4)),
+        ))])
+        .build()
+        .unwrap();
+    let table = metadata_with_schema(FormatVersion::V3, &[ROW_LINEAGE_ON], schema);
+    for intent in [
+        ConnectorRowMutationIntent::Update,
+        merge(&[
+            ConnectorRowMutationEffect::Replace,
+            ConnectorRowMutationEffect::Insert,
+        ]),
+    ] {
+        let accepts_insert = intent.accepts(ConnectorRowMutationEffect::Insert);
+        let preparation = prepared(
+            prepare_row_mutation(
+                request(PayloadSpec::new(&table).handle(), "main", intent),
+                &owner(),
+            )
+            .unwrap(),
+        );
+        let contract = preparation.match_contract();
+        let before = &contract.before_fields()[0];
+        assert_eq!(before.field().data_type(), &DataType::Binary);
+        assert_eq!(before.field().is_nullable(), accepts_insert);
+        assert!(before.storage_type().is_none());
+        let after = &contract.after_fields()[0];
+        assert_eq!(after.field().data_type(), &DataType::Binary);
+        assert!(!after.field().is_nullable());
+        assert!(!after.execution_type().unwrap().nullable());
+        assert_eq!(
+            after.storage_type(),
+            Some(&novarocks_scalar_types::FunctionValueType::new(
+                DataType::FixedSizeBinary(4),
+                false
+            ))
+        );
+    }
+}
+
+#[test]
+fn delete_keeps_nanos_instant_match_source_and_signed_execution_roles() {
+    use arrow::datatypes::{Schema, TimeUnit};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
+
+    let schema = IcebergSchema::builder()
+        .with_fields(vec![
+            Arc::new(NestedField::optional(
+                1,
+                "id",
+                Type::Primitive(PrimitiveType::Long),
+            )),
+            Arc::new(NestedField::optional(
+                2,
+                "ts",
+                Type::Primitive(PrimitiveType::TimestamptzNs),
+            )),
+        ])
+        .build()
+        .unwrap();
+    let table = metadata_with_schema(FormatVersion::V3, &[], schema);
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(
+                PayloadSpec::new(&table).handle(),
+                "main",
+                ConnectorRowMutationIntent::Delete,
+            ),
+            &owner(),
+        )
+        .unwrap(),
+    );
+    let schema = preparation.match_source_schema();
+    let source = schema.field(1);
+    assert_eq!(
+        source.data_type(),
+        &DataType::Timestamp(TimeUnit::Nanosecond, None)
+    );
+    let id_key = parquet::arrow::PARQUET_FIELD_ID_META_KEY;
+    assert_eq!(source.metadata()[id_key], "2");
+    let contract = preparation.match_contract();
+    let declaration = TemporalType::TimestampWithTimeZone(TemporalPrecision::NANOSECONDS);
+    for field in [&contract.before_fields()[1], &contract.after_fields()[1]] {
+        assert_eq!(field.field().name(), "ts");
+        assert_eq!(field.field().data_type(), &declaration.carrier());
+        assert_eq!(
+            field.execution_type().unwrap().value_type().temporal(),
+            Some(declaration)
+        );
+    }
+
+    let mut wrong_metadata = source.metadata().clone();
+    wrong_metadata.insert(id_key, "3");
+    let mut wrong_fields = schema.fields().to_vec();
+    wrong_fields[1] = Arc::new(source.clone().with_metadata(wrong_metadata));
+    let Err(error) = ConnectorRowMutationPreparation::try_new(
+        preparation.owner().clone(),
+        preparation.operation_id(),
+        preparation.table().clone(),
+        preparation.match_source().clone(),
+        Arc::new(Schema::new(wrong_fields)),
+        preparation.target_ref().clone(),
+        preparation.intent().clone(),
+        preparation.base_version().clone(),
+        contract.clone(),
+        preparation.strategy(),
+        preparation.base_version_ordinal(),
+        preparation.payload().clone(),
+    ) else {
+        panic!("a substituted field ID cannot satisfy the signed match source");
+    };
+    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+    assert_eq!(
+        error.message(),
+        "row-mutation match source field differs from its signed match role"
+    );
+}
+
+#[test]
+fn delete_on_v2_prepares_position_deletes() {
+    let owner = owner();
+    let handle = PayloadSpec::new(&metadata(FormatVersion::V2, &[])).handle();
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(handle, "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    assert_eq!(
+        preparation.strategy(),
+        ConnectorRowMutationStrategy::PositionDelete
+    );
+    assert!(
+        preparation
+            .payload()
+            .ends_with(b"/none/PositionDelete/serializable")
+    );
+}
+
+#[test]
+fn preparation_and_frozen_source_share_the_resolved_base_snapshot_schema() {
+    let owner = owner();
+    let table_metadata = metadata_with_older_base_schema();
+    assert_eq!(
+        table_metadata.current_schema().as_struct().fields().len(),
+        3
+    );
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(
+                PayloadSpec::new(&table_metadata).handle(),
+                "dev",
+                ConnectorRowMutationIntent::Delete,
+            ),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    assert_eq!(preparation.base_version_ordinal(), Some(41));
+    let match_source: IcebergTablePayload = decode_payload(
+        preparation.match_source().payload(),
+        "row-mutation match source",
+    )
+    .expect("decode match source");
+    let match_info = match_source.table_info.as_ref().expect("match table info");
+    assert_eq!(match_info.current_snapshot_id, Some(41));
+    assert_eq!(match_info.schema_id, 0);
+    let prepared_names = preparation
+        .match_contract()
+        .after_fields()
+        .iter()
+        .map(|field| field.field().name().as_str())
+        .collect::<Vec<_>>();
+    let frozen_schema = table_metadata
+        .snapshot_by_id(41)
+        .expect("old branch snapshot")
+        .schema(&table_metadata)
+        .expect("frozen source schema");
+    let frozen_names = frozen_schema
+        .as_struct()
+        .fields()
+        .iter()
+        .map(|field| field.name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        prepared_names,
+        frozen_names.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    assert_eq!(prepared_names, vec!["id", "name"]);
+    assert_eq!(preparation.match_source_schema().field(0).name(), "id");
+    assert_eq!(preparation.match_source_schema().field(1).name(), "name");
+    assert_eq!(preparation.match_source_schema().field(2).name(), "_file");
+    assert_eq!(
+        preparation.match_source_schema().as_ref(),
+        projected_schema(&match_source, &[])
+            .expect("project exact match source")
+            .as_ref()
+    );
+}
+
+#[test]
+fn written_version_identity_and_delete_materialization_roles_are_preserved() {
+    let owner = owner();
+    let table_metadata = metadata(FormatVersion::V3, &[ROW_LINEAGE_ON]);
+    let mut spec = PayloadSpec::new(&table_metadata);
+    spec.metadata_columns = vec![
+        "_file".to_string(),
+        "_pos".to_string(),
+        "_row_id".to_string(),
+        crate::row_lineage_synth::ICEBERG_LAST_UPDATED_SEQ_COL.to_string(),
+    ];
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Update),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    let contract = preparation.match_contract();
+    let written = contract
+        .identity_fields()
+        .iter()
+        .find(|field| {
+            field
+                .field()
+                .name()
+                .eq_ignore_ascii_case(crate::row_lineage_synth::ICEBERG_LAST_UPDATED_SEQ_COL)
+        })
+        .expect("written version identity");
+    assert_eq!(written.source_ordinal(), 3);
+    assert_eq!(written.field().data_type(), &DataType::Int64);
+    // The original scan declaration permits missing lineage in older
+    // files; removing the unused uniqueness tuple must not harden it.
+    assert!(written.field().is_nullable());
+    assert!(
+        written
+            .execution_type()
+            .expect("complete lineage value")
+            .nullable()
+    );
+    // MOR retains both file metadata roles alongside the original identity.
+    assert_eq!(contract.identity_fields().len(), 6);
+}
+
+#[test]
+fn update_uses_merge_on_read_and_never_widens_nullability() {
+    let owner = owner();
+    for props in [
+        vec![],
+        vec![ROW_LINEAGE_ON],
+        vec![("novarocks.update.mode", "copy-on-write")],
+        vec![("novarocks.update.mode", "merge-on-read")],
+        vec![("write.update.mode", "copy-on-write")],
+        vec![("novarocks.update.mode", "sideways")],
+    ] {
+        let handle = PayloadSpec::new(&metadata(FormatVersion::V3, &props)).handle();
+        let preparation = prepared(
+            prepare_row_mutation(
+                request(handle, "main", ConnectorRowMutationIntent::Update),
+                &owner,
+            )
+            .expect("prepare"),
+        );
+        assert_eq!(
+            preparation.strategy(),
+            ConnectorRowMutationStrategy::MergeOnRead
+        );
+        let contract = preparation.match_contract();
+        // Update accepts Replace, never Insert: no field is widened.
+        assert!(!contract.identity_fields()[0].field().is_nullable());
+        assert!(!contract.before_fields()[0].field().is_nullable());
+        assert!(!contract.after_fields()[0].field().is_nullable());
+    }
+}
+
+#[test]
+fn merge_that_can_delete_uses_merge_on_read_and_preserves_required_fields() {
+    let owner = owner();
+    let handle = PayloadSpec::new(&metadata(
+        FormatVersion::V3,
+        &[ROW_LINEAGE_ON, ("novarocks.update.mode", "copy-on-write")],
+    ))
+    .handle();
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(
+                handle,
+                "main",
+                merge(&[
+                    ConnectorRowMutationEffect::Delete,
+                    ConnectorRowMutationEffect::Replace,
+                ]),
+            ),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    assert_eq!(
+        preparation.strategy(),
+        ConnectorRowMutationStrategy::MergeOnRead
+    );
+    let contract = preparation.match_contract();
+    assert!(!contract.identity_fields()[0].field().is_nullable());
+    assert!(!contract.before_fields()[0].field().is_nullable());
+}
+
+#[test]
+fn merge_that_can_insert_widens_identity_and_before_but_not_after() {
+    let owner = owner();
+    let handle = PayloadSpec::new(&metadata(FormatVersion::V3, &[ROW_LINEAGE_ON])).handle();
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(
+                handle,
+                "main",
+                merge(&[
+                    ConnectorRowMutationEffect::Replace,
+                    ConnectorRowMutationEffect::Insert,
+                ]),
+            ),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    let contract = preparation.match_contract();
+    // `_file` and `_pos` are non-null Iceberg metadata columns; an Insert
+    // row has neither, so exactly the identity and before images widen.
+    assert!(
+        contract
+            .identity_fields()
+            .iter()
+            .all(|field| field.field().is_nullable())
+    );
+    assert!(
+        contract
+            .before_fields()
+            .iter()
+            .all(|field| field.field().is_nullable())
+    );
+    // `id` is a required Iceberg column and must stay non-null after the
+    // mutation; the after image is deliberately not widened.
+    assert!(!contract.after_fields()[0].field().is_nullable());
+    assert!(contract.after_fields()[1].field().is_nullable());
+}
+
+#[test]
+fn merge_that_only_inserts_still_widens_identity_and_before() {
+    let owner = owner();
+    let handle = PayloadSpec::new(&metadata(FormatVersion::V3, &[ROW_LINEAGE_ON])).handle();
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(handle, "main", merge(&[ConnectorRowMutationEffect::Insert])),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    // An insert-only merge matches no live row. Its merge-on-read insert
+    // route publishes data files while the match fields remain nullable.
+    assert_eq!(
+        preparation.strategy(),
+        ConnectorRowMutationStrategy::MergeOnRead
+    );
+    assert!(
+        preparation.match_contract().identity_fields()[0]
+            .field()
+            .is_nullable()
+    );
+}
+
+#[test]
+fn merge_that_can_delete_and_insert_is_merge_on_read_and_widened() {
+    let owner = owner();
+    let handle = PayloadSpec::new(&metadata(FormatVersion::V3, &[ROW_LINEAGE_ON])).handle();
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(
+                handle,
+                "main",
+                merge(&[
+                    ConnectorRowMutationEffect::Delete,
+                    ConnectorRowMutationEffect::Replace,
+                    ConnectorRowMutationEffect::Insert,
+                ]),
+            ),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    assert_eq!(
+        preparation.strategy(),
+        ConnectorRowMutationStrategy::MergeOnRead
+    );
+    let contract = preparation.match_contract();
+    assert!(contract.identity_fields()[1].field().is_nullable());
+    assert!(contract.before_fields()[0].field().is_nullable());
+    assert!(!contract.after_fields()[0].field().is_nullable());
+}
+
+/// A v3 table clears the branch gate, after which the shared ref resolver
+/// owns the outcome: an absent branch is its `InvalidRequest`, not a
+/// silent fall back to the current snapshot.
+#[test]
+fn a_branch_write_on_v3_defers_to_the_shared_ref_resolver() {
+    let owner = owner();
+    let handle = PayloadSpec::new(&metadata(FormatVersion::V3, &[])).handle();
+    let error = failure(
+        prepare_row_mutation(
+            request(handle, "dev", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "an absent branch",
+    );
+    assert_eq!(
+        error,
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "Iceberg target branch does not exist: dev",
+        )
+    );
+}
+
+// ---------------------------------------------------------------------
+// Denials and errors
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_metadata_table_target_is_denied() {
+    let owner = owner();
+    let mut spec = PayloadSpec::new(&metadata(FormatVersion::V3, &[]));
+    spec.metadata_table_type = Some(MetadataTableType::Files);
+    let error = denial(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        )
+        .expect("outcome"),
+    );
+    assert_eq!(
+        error,
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "Iceberg metadata tables cannot be row-mutation targets",
+        )
+    );
+}
+
+#[test]
+fn a_table_without_frozen_metadata_is_an_invalid_request() {
+    let owner = owner();
+    let mut spec = PayloadSpec::new(&metadata(FormatVersion::V3, &[]));
+    spec.drop_table_info = true;
+    let error = failure(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "missing frozen metadata",
+    );
+    assert_eq!(
+        error,
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "admitted Iceberg row-mutation table is missing frozen metadata",
+        )
+    );
+}
+
+#[test]
+fn a_table_without_serialized_metadata_is_an_invalid_request() {
+    let owner = owner();
+    let mut spec = PayloadSpec::new(&metadata(FormatVersion::V3, &[]));
+    spec.serialized_metadata = None;
+    let error = failure(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "missing serialized metadata",
+    );
+    assert_eq!(
+        error,
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "admitted Iceberg row-mutation table has no serialized metadata",
+        )
+    );
+}
+
+#[test]
+fn undecodable_metadata_is_corrupt_data() {
+    let owner = owner();
+    let mut spec = PayloadSpec::new(&metadata(FormatVersion::V3, &[]));
+    spec.serialized_metadata = Some("{not-json".to_string());
+    let error = failure(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "undecodable metadata",
+    );
+    assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
+    assert!(
+        error
+            .to_string()
+            .starts_with("CorruptData: decode admitted Iceberg row-mutation metadata: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_undecodable_table_handle_is_corrupt_data() {
+    let owner = owner();
+    let handle = ConnectorTableHandle::try_new(catalog_name(), Bytes::from_static(b"{nope"))
+        .expect("handle");
+    let error = failure(
+        prepare_row_mutation(
+            request(handle, "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "undecodable handle",
+    );
+    assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
+    assert!(
+        error
+            .to_string()
+            .starts_with("CorruptData: decode Iceberg admitted Iceberg row-mutation table: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_branch_write_on_a_non_v3_table_is_denied_with_the_actual_format_version() {
+    let owner = owner();
+    for (format_version, digit) in [(FormatVersion::V1, 1), (FormatVersion::V2, 2)] {
+        let handle = PayloadSpec::new(&metadata(format_version, &[])).handle();
+        let error = denial(
+            prepare_row_mutation(
+                request(handle, "dev", ConnectorRowMutationIntent::Delete),
+                &owner,
+            )
+            .expect("outcome"),
+        );
+        assert_eq!(
+            error,
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                format!(
+                    "iceberg ref: branch writes require Iceberg v3 tables (table t is v{digit})"
+                ),
+            )
+        );
+    }
+}
+
+#[test]
+fn mor_preparation_denials_preserve_their_typed_admission_facts() {
+    use crate::iceberg::spec::VariantType;
+    use novarocks_failure_types::{FailureClass, FailureProjection, domain};
+
+    let invalid_identity = (
+        ConnectorErrorKind::InvalidRequest,
+        FailureClass::Data,
+        1,
+        "Iceberg row-mutation target has no admitted identity fields",
+        None,
+    );
+    let invalid_branch = (
+        ConnectorErrorKind::InvalidRequest,
+        FailureClass::Data,
+        1,
+        "iceberg ref: branch writes require Iceberg v3 tables (table t is v2)",
+        None,
+    );
+    let invalid_format = (
+        ConnectorErrorKind::InvalidRequest,
+        FailureClass::Data,
+        1,
+        "Row-level changes require an Iceberg v2 or v3 table",
+        None,
+    );
+    let uuid_message = "Iceberg uuid writes are not supported yet: table ice.db.t, column payload";
+    let unsupported_uuid = (
+        ConnectorErrorKind::Unsupported,
+        FailureClass::Unsupported,
+        4,
+        uuid_message,
+        Some(uuid_message),
+    );
+    let variant_message =
+        "Iceberg Variant writes are not supported yet: table ice.db.t, column payload";
+    let unsupported_variant = (
+        ConnectorErrorKind::Unsupported,
+        FailureClass::Unsupported,
+        4,
+        variant_message,
+        Some(variant_message),
+    );
+    let owner = owner();
+    for (case, format, target_ref, intent, payload_type, empty_identity, expected) in [
+        (
+            "v3 UPDATE without identity",
+            FormatVersion::V3,
+            "main",
+            ConnectorRowMutationIntent::Update,
+            None,
+            true,
+            invalid_identity,
+        ),
+        (
+            "v2 branch UPDATE before strategy selection",
+            FormatVersion::V2,
+            "dev",
+            ConnectorRowMutationIntent::Update,
+            None,
+            false,
+            invalid_branch,
+        ),
+        (
+            "v3 uuid UPDATE",
+            FormatVersion::V3,
+            "main",
+            ConnectorRowMutationIntent::Update,
+            Some(Type::Primitive(PrimitiveType::Uuid)),
+            false,
+            unsupported_uuid,
+        ),
+        (
+            "v3 uuid insert-only MERGE",
+            FormatVersion::V3,
+            "main",
+            merge(&[ConnectorRowMutationEffect::Insert]),
+            Some(Type::Primitive(PrimitiveType::Uuid)),
+            false,
+            unsupported_uuid,
+        ),
+        (
+            "v3 Variant UPDATE",
+            FormatVersion::V3,
+            "main",
+            ConnectorRowMutationIntent::Update,
+            Some(Type::Variant(VariantType)),
+            false,
+            unsupported_variant,
+        ),
+        (
+            "v3 Variant insert-only MERGE",
+            FormatVersion::V3,
+            "main",
+            merge(&[ConnectorRowMutationEffect::Insert]),
+            Some(Type::Variant(VariantType)),
+            false,
+            unsupported_variant,
+        ),
+        (
+            "v1 main UPDATE",
+            FormatVersion::V1,
+            "main",
+            ConnectorRowMutationIntent::Update,
+            None,
+            false,
+            invalid_format,
+        ),
+        (
+            "v1 main insert-only MERGE",
+            FormatVersion::V1,
+            "main",
+            merge(&[ConnectorRowMutationEffect::Insert]),
+            None,
+            false,
+            invalid_format,
+        ),
+    ] {
+        let schema = match payload_type {
+            Some(data_type) => IcebergSchema::builder()
+                .with_fields(vec![NestedField::optional(1, "payload", data_type).into()])
+                .build()
+                .expect("unsupported write type is a valid Iceberg schema"),
+            None => iceberg_schema(),
+        };
+        let metadata = metadata_with_schema(format, &[], schema);
+        let mut spec = PayloadSpec::new(&metadata);
+        if empty_identity {
+            spec.metadata_columns.clear();
+        }
+        let error = denial(
+            prepare_row_mutation(request(spec.handle(), target_ref, intent), &owner)
+                .unwrap_or_else(|error| {
+                    panic!("{case}: policy rejection must be a Denied outcome, got {error}")
+                }),
+        );
+        let (kind, class, reason_code, message, public_detail) = expected;
+        assert_eq!(error.kind(), kind, "{case}");
+        assert_eq!(error.message(), message, "{case}");
+        let fact = error.failure_fact();
+        assert_eq!(fact.class(), class, "{case}");
+        assert_eq!(fact.reason().domain(), domain::CONNECTOR.get(), "{case}");
+        assert_eq!(fact.reason().code(), reason_code, "{case}");
+        assert_eq!(error.public_failure_detail(), public_detail, "{case}");
+    }
+}
+
+#[test]
+fn v2_update_and_merge_sign_file_locators_without_lineage() {
+    let owner = owner();
+    for intent in [
+        ConnectorRowMutationIntent::Update,
+        merge(&[ConnectorRowMutationEffect::Insert]),
+        merge(&[
+            ConnectorRowMutationEffect::Replace,
+            ConnectorRowMutationEffect::Insert,
+        ]),
+        merge(&[ConnectorRowMutationEffect::Delete]),
+    ] {
+        let handle = PayloadSpec::new(&metadata(FormatVersion::V2, &[])).handle();
+        let preparation =
+            prepared(prepare_row_mutation(request(handle, "main", intent), &owner).unwrap());
+        assert_eq!(
+            preparation.strategy(),
+            ConnectorRowMutationStrategy::MergeOnRead
+        );
+        let fields = preparation
+            .match_contract()
+            .identity_fields()
+            .iter()
+            .map(|field| field.field().name().as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(fields, ["_file", "_pos", "_spec_id", "_partition"]);
+    }
+}
+
+#[test]
+fn an_empty_identity_layout_is_denied() {
+    let owner = owner();
+    let mut spec = PayloadSpec::new(&metadata(FormatVersion::V3, &[]));
+    spec.metadata_columns = Vec::new();
+    let error = denial(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        )
+        .expect("outcome"),
+    );
+    assert_eq!(
+        error,
+        ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "Iceberg row-mutation target has no admitted identity fields",
+        )
+    );
+}
+
+#[test]
+fn an_unknown_identity_column_is_corrupt_data() {
+    let owner = owner();
+    let mut spec = PayloadSpec::new(&metadata(FormatVersion::V3, &[]));
+    spec.metadata_columns = vec!["_nope".to_string()];
+    let error = failure(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "unknown metadata column",
+    );
+    assert_eq!(
+        error,
+        ConnectorError::new(
+            ConnectorErrorKind::CorruptData,
+            "unknown Iceberg metadata column `_nope`",
+        )
+    );
+}
+
+#[test]
+fn a_missing_table_uuid_is_corrupt_data() {
+    let owner = owner();
+    let mut spec = PayloadSpec::new(&metadata(FormatVersion::V3, &[]));
+    spec.table_uuid = None;
+    let error = failure(
+        prepare_row_mutation(
+            request(spec.handle(), "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "missing table uuid",
+    );
+    assert_eq!(
+        error,
+        ConnectorError::new(
+            ConnectorErrorKind::CorruptData,
+            "admitted Iceberg row-mutation table is missing table UUID",
+        )
+    );
+}
+
+#[test]
+fn a_foreign_table_handle_is_rejected_before_any_connector_work() {
+    let owner = owner();
+    let handle = ConnectorTableHandle::try_new(
+        CatalogName::parse("other").expect("catalog name"),
+        Bytes::from_static(b"{}"),
+    )
+    .expect("handle");
+    let error = failure(
+        prepare_row_mutation(
+            request(handle, "main", ConnectorRowMutationIntent::Delete),
+            &owner,
+        ),
+        "foreign handle",
+    );
+    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+}
+
+// The two `ResourceExhausted` ordinal-overflow branches
+// (`u32::try_from(..)` on the identity/target widths, and the
+// `checked_mul`/`checked_add` on the effect ordinal) are unreachable from
+// any constructible fixture: they need more than `u32::MAX` Arrow fields.
+// They stay as fail-closed guards; there is no test that can build one.
+
+// ---------------------------------------------------------------------
+// Frozen hash domains
+// ---------------------------------------------------------------------
+
+/// The signed field tokens are the only cross-layer binding between the
+/// connector's match layout and everything downstream. These goldens pin
+/// the exact hashed byte sequence — domain prefix, catalog name,
+/// incarnation, table payload, length-prefixed role, ordinal — so that any
+/// change to a domain fails here instead of silently invalidating every
+/// preparation that was already issued.
+#[test]
+fn field_token_hash_domains_are_frozen() {
+    let owner = owner();
+    let table = ConnectorTableHandle::try_new(
+        catalog_name(),
+        Bytes::from_static(b"golden-row-mutation-table"),
+    )
+    .expect("table handle");
+
+    assert_eq!(
+        hex(row_mutation_identity_token(&owner, &table, 0).to_bytes()),
+        "20b5be22ceba2b83696e39001179fa90c183f70749cd0e6bbb0583bba00da214"
+    );
+    assert_eq!(
+        hex(row_mutation_identity_token(&owner, &table, 1).to_bytes()),
+        "50feb06c9b9bff74a396cfdc6c83a66a6a2c71b67b49ef8ea27754ef2f0e6dd8"
+    );
+    assert_eq!(
+        hex(row_mutation_field_token(&owner, &table, b"before", 0).to_bytes()),
+        "c79a7064b161d907a408b6f84328b5d37d2582d1515b80ff5a46e92ae4f350a1"
+    );
+    assert_eq!(
+        hex(row_mutation_field_token(&owner, &table, b"before", 3).to_bytes()),
+        "2ca58382e74802cbc6a201c1650be08a1ebf7a9eba34280ad1c0a131fd935204"
+    );
+    assert_eq!(
+        hex(row_mutation_field_token(&owner, &table, b"after", 0).to_bytes()),
+        "bcb06c5d3e0eeb68c8768a74666ad1d16cba67bf3b94b7963b565f6ec4ea1420"
+    );
+    assert_eq!(
+        hex(row_mutation_effect_token(&owner, &table).to_bytes()),
+        "3e59070d1634b0fbd9105c94b059c68885b3287016897119daee56e5273292a8"
+    );
+}
+
+/// The identity and target domains mix in the incarnation, so a new
+/// generation of the same instance can never reuse a token. The effect
+/// domain deliberately does not.
+#[test]
+fn token_domains_bind_the_incarnation_except_for_the_effect_field() {
+    let first = owner();
+    let second = LocalConnectorBindingKey {
+        catalog_name: catalog_name(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([8; 16]),
+    };
+    let table = ConnectorTableHandle::try_new(
+        catalog_name(),
+        Bytes::from_static(b"golden-row-mutation-table"),
+    )
+    .expect("table handle");
+
+    assert_ne!(
+        row_mutation_identity_token(&first, &table, 0).to_bytes(),
+        row_mutation_identity_token(&second, &table, 0).to_bytes()
+    );
+    assert_ne!(
+        row_mutation_field_token(&first, &table, b"before", 0).to_bytes(),
+        row_mutation_field_token(&second, &table, b"before", 0).to_bytes()
+    );
+    assert_eq!(
+        row_mutation_effect_token(&first, &table).to_bytes(),
+        row_mutation_effect_token(&second, &table).to_bytes()
+    );
+    // The length prefix keeps role/ordinal pairs from colliding.
+    assert_ne!(
+        row_mutation_field_token(&first, &table, b"before", 0).to_bytes(),
+        row_mutation_field_token(&first, &table, b"after", 0).to_bytes()
+    );
+}
+
+/// The strings the application persists are part of the contract, so they
+/// are pinned separately from the tokens.
+#[test]
+fn base_version_and_preparation_payload_strings_are_frozen() {
+    let owner = owner();
+    let metadata = metadata(FormatVersion::V3, &[ROW_LINEAGE_ON]);
+    let handle = PayloadSpec::new(&metadata).handle();
+    let preparation = prepared(
+        prepare_row_mutation(
+            request(handle, "main", ConnectorRowMutationIntent::Update),
+            &owner,
+        )
+        .expect("prepare"),
+    );
+    let expected_base = format!(
+        "iceberg/position-mutation-base/v2/{}/main/none/none/{}",
+        metadata.uuid(),
+        crate::read_snapshot::metadata_identity(&metadata).expect("metadata identity"),
+    );
+    assert_eq!(
+        preparation.base_version(),
+        &ConnectorWriteBaseVersion::try_new(Bytes::from(expected_base)).expect("base version")
+    );
+    assert_eq!(
+        preparation.payload().as_ref(),
+        b"iceberg/row-mutation-preparation/v2/ice/11111111-2222-3333-4444-555555555555/main/none/MergeOnRead/serializable"
+    );
+}
+fn scalar_integer_metadata_with_older_base_schema(
+    current_id_storage: PrimitiveType,
+) -> TableMetadata {
+    let base_schema = Arc::new(
+        IcebergSchema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
+                NestedField::optional(2, "name", Type::Primitive(PrimitiveType::Int)).into(),
+            ])
+            .build()
+            .expect("base schema"),
+    );
+    let snapshot = Snapshot::builder()
+        .with_snapshot_id(41)
+        .with_sequence_number(1)
+        .with_timestamp_ms(1)
+        .with_manifest_list("file:///tmp/row-mutation/snap-41.avro".to_string())
+        .with_summary(Summary {
+            operation: Operation::Append,
+            additional_properties: BTreeMap::new().into_iter().collect(),
+        })
+        .with_schema_id(0)
+        .with_row_range(0, 0)
+        .build();
+    let evolved = IcebergSchema::builder()
+        .with_schema_id(2)
+        .with_fields(vec![
+            NestedField::required(1, "renamed_id", Type::Primitive(current_id_storage)).into(),
+            NestedField::optional(2, "renamed", Type::Primitive(PrimitiveType::Int)).into(),
+            NestedField::optional(3, "later", Type::Primitive(PrimitiveType::Int)).into(),
+        ])
+        .build()
+        .expect("evolved schema");
+    let evolved_metadata = TableMetadataBuilder::new(
+        base_schema.as_ref().clone(),
+        PartitionSpec::unpartition_spec(),
+        SortOrder::unsorted_order(),
+        "file:///tmp/row-mutation".to_string(),
+        FormatVersion::V3,
+        [
+            (ROW_LINEAGE_ON.0.to_string(), ROW_LINEAGE_ON.1.to_string()),
+            (
+                crate::schema_mapping::nominal_declaration::PROPERTY.to_string(),
+                r#"{"version":1,"fields":[{"id":1,"domain":"tinyint"},{"id":2,"domain":"smallint"}]}"#.to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .expect("metadata builder")
+    .add_snapshot(snapshot)
+    .expect("base snapshot")
+    .set_ref(
+        "main",
+        SnapshotReference::new(
+            41,
+            SnapshotRetention::Branch {
+                min_snapshots_to_keep: None,
+                max_snapshot_age_ms: None,
+                max_ref_age_ms: None,
+            },
+        ),
+    )
+    .expect("main ref")
+    .add_schema(evolved)
+    .expect("evolved schema")
+    .set_current_schema(-1)
+    .expect("current schema")
+    .build()
+    .expect("evolved metadata")
+    .metadata;
+    // add_schema assigns the authoritative ID; the caller's requested
+    // schema_id is not a durable snapshot reference.
+    let evolved_snapshot = Snapshot::builder()
+        .with_snapshot_id(42)
+        .with_parent_snapshot_id(Some(41))
+        .with_sequence_number(2)
+        .with_timestamp_ms(2)
+        .with_manifest_list("file:///tmp/row-mutation/snap-42.avro".to_string())
+        .with_summary(Summary {
+            operation: Operation::Append,
+            additional_properties: BTreeMap::new().into_iter().collect(),
+        })
+        .with_schema_id(evolved_metadata.current_schema_id())
+        .with_row_range(0, 0)
+        .build();
+    TableMetadataBuilder::new_from_metadata(evolved_metadata, None)
+        .add_snapshot(evolved_snapshot)
+        .expect("evolved snapshot")
+        .set_ref(
+            "main",
+            SnapshotReference::new(
+                42,
+                SnapshotRetention::Branch {
+                    min_snapshots_to_keep: None,
+                    max_snapshot_age_ms: None,
+                    max_ref_age_ms: None,
+                },
+            ),
+        )
+        .expect("main ref")
+        .set_ref(
+            "dev",
+            SnapshotReference::new(
+                41,
+                SnapshotRetention::Branch {
+                    min_snapshots_to_keep: None,
+                    max_snapshot_age_ms: None,
+                    max_ref_age_ms: None,
+                },
+            ),
+        )
+        .expect("dev ref")
+        .build()
+        .expect("metadata")
+        .metadata
+}
+
+#[test]
+fn real_row_mutation_rejects_nominal_storage_changed_in_retained_history() {
+    let owner = owner();
+    let metadata = scalar_integer_metadata_with_older_base_schema(PrimitiveType::Long);
+    for target_ref in ["dev", "main"] {
+        let error = match prepare_row_mutation(
+            request(
+                PayloadSpec::new(&metadata).handle(),
+                target_ref,
+                ConnectorRowMutationIntent::Delete,
+            ),
+            &owner,
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("changed nominal storage must refuse before writer preparation"),
+        };
+        assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
+        assert!(
+            error
+                .message()
+                .contains("field ID 1 conflicts with retained storage type")
+        );
+    }
+}
+
+#[test]
+fn real_row_mutation_pins_scalar_domains_to_the_resolved_old_or_current_schema() {
+    let owner = owner();
+    let metadata = scalar_integer_metadata_with_older_base_schema(PrimitiveType::Int);
+    // Signed target fields are the connector's exact frozen fields, so each
+    // carries the Iceberg field-id annotation of the resolved schema.
+    let connector_field = |name: &str, data_type: DataType, nullable: bool, field_id: i32| {
+        Field::new(name, data_type, nullable).with_metadata(std::collections::HashMap::<
+            String,
+            String,
+        >::from([(
+            parquet::arrow::PARQUET_FIELD_ID_META_KEY.to_string(),
+            field_id.to_string(),
+        )]))
+    };
+    for (target_ref, snapshot, expected) in [
+        (
+            "dev",
+            41,
+            vec![
+                connector_field("id", DataType::Int8, false, 1),
+                connector_field("name", DataType::Int16, true, 2),
+            ],
+        ),
+        (
+            "main",
+            42,
+            vec![
+                connector_field("renamed_id", DataType::Int8, false, 1),
+                connector_field("renamed", DataType::Int16, true, 2),
+                connector_field("later", DataType::Int32, true, 3),
+            ],
+        ),
+    ] {
+        let preparation = prepared(
+            prepare_row_mutation(
+                request(
+                    PayloadSpec::new(&metadata).handle(),
+                    target_ref,
+                    ConnectorRowMutationIntent::Delete,
+                ),
+                &owner,
+            )
+            .expect("prepare exact branch schema"),
+        );
+        assert_eq!(preparation.base_version_ordinal(), Some(snapshot));
+        let actual = preparation
+            .match_contract()
+            .after_fields()
+            .iter()
+            .map(|f| f.field().clone())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        let payload: IcebergTablePayload =
+            decode_payload(preparation.match_source().payload(), "frozen source")
+                .expect("source payload");
+        let source = projected_schema(&payload, &[]).expect("source schema");
+        assert_eq!(
+            &source.fields()[..expected.len()],
+            &preparation.match_source_schema().fields()[..expected.len()]
+        );
+        for (ordinal, field) in expected.iter().enumerate() {
+            assert_eq!(source.field(ordinal).data_type(), field.data_type());
+            assert_eq!(source.field(ordinal).name(), field.name());
+            assert_eq!(source.field(ordinal).is_nullable(), field.is_nullable());
+        }
+    }
+}

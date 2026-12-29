@@ -677,30 +677,37 @@ SELECT regexp_extract('ab', '(?:a)?b') AS optional_piece,
        regexp_count(U&'a\000Ab', '(?s).') AS dotall;
 
 -- query 119
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract('ab', '\p{Han}');
 
 -- query 120
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract('ab', '[[:lower:]]');
 
 -- query 121
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract('ab', 'a{2,4}');
 
 -- query 122
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract('ab', 'a(?=b)');
 
 -- query 123
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract('ab', '(a)\1');
 
 -- query 124
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract('ab', '(?:a?|b)*');
 
 -- query 125
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract('ab', '(?m)^');
 
@@ -807,23 +814,28 @@ SELECT regexp_like(s,pat) FROM ${case_db}.regexp_samples WHERE p=3;
 SELECT regexp_split(s,pat) FROM ${case_db}.regexp_samples WHERE p=3;
 
 -- query 146
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- Each F10 call sees the same pattern between two successful like/split queries.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_count(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
 
 -- query 147
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_position(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
 
 -- query 148
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
 
 -- query 149
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_extract_all(s,pat) FROM ${case_db}.regexp_samples WHERE p=7;
 
 -- query 150
+-- @non_trino=NovaRocks does not support this pattern (ADR-0257).
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT regexp_replace(s,pat,'x') FROM ${case_db}.regexp_samples WHERE p=7;
 

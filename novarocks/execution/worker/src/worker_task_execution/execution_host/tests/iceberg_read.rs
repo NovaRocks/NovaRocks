@@ -268,6 +268,7 @@ impl Source {
                 deletes: vec![].into(),
                 file_statistics_domain: TupleDomain::all(),
                 data_sequence_number: Some(1),
+                added_snapshot_id: None,
                 file_first_row_id: None,
                 decryption_data: None,
                 split_weight: SplitWeight::STANDARD,

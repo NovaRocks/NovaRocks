@@ -36,11 +36,13 @@ CREATE TABLE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} (id INT, v INT) WITH 
 INSERT INTO ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- Branch dev off main.
 CREATE BRANCH dev IN TABLE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0};
 
 -- query 5
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 -- INSERT to branch dev.
 INSERT INTO ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev VALUES (3, 30);
@@ -51,11 +53,13 @@ SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 7
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- dev should now have 3 rows.
 SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 8
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 -- UPDATE on branch dev: set v=99 for row id=1.
 UPDATE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev
@@ -67,11 +71,13 @@ SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 10
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- dev: row 1 v=99.
 SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 11
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 -- DELETE on branch dev: remove row id=2.
 DELETE FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0} @dev
@@ -83,11 +89,13 @@ SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 13
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- dev: row 2 gone.
 SELECT id, v FROM ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 14
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- Cleanup: drop branch, table, database.
 DROP BRANCH dev IN TABLE ice_rest.iceberg_bw_db_${uuid0}.t_bw_${uuid0};

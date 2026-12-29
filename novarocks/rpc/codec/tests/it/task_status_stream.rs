@@ -56,7 +56,7 @@ fn node_execution_and_task() -> (NodeExecutionRef, TaskIdentity) {
 }
 
 #[test]
-fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
+fn task_resource_memory_round_trip_preserves_presence() {
     let (_, task) = node_execution_and_task();
     let status = TaskStatus::try_new(
         task,
@@ -66,14 +66,13 @@ fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
         TaskOutputFacts::new(true),
     )
     .unwrap();
-    let original = TaskResourceFacts::empty().with_running_drivers(3);
     for (current, peak, cumulative) in [
         (None, None, None),
         (Some(0), Some(0), Some(0.0)),
         (Some(9), Some(27), Some(57.5)),
         (None, Some(27), Some(57.5)),
     ] {
-        let mut facts = original;
+        let mut facts = TaskResourceFacts::empty();
         if let Some(value) = current {
             facts = facts.with_memory_reservation_bytes(value);
         }
@@ -175,6 +174,73 @@ fn running_and_stopped_cpu_distinguish_unavailable_from_no_work() {
             decode_revision_status_event(&decoded, FieldPath::root("frame")).unwrap(),
             frame
         );
+    }
+}
+
+#[test]
+fn blocked_driver_facts_keep_their_presence_in_statuses_and_stop_receipts() {
+    let (_, task) = node_execution_and_task();
+    let status = |state| {
+        TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(2).unwrap(),
+            state,
+            None,
+            TaskOutputFacts::new(state == TaskState::Finished),
+        )
+        .unwrap()
+    };
+    for (blocked_drivers, waiting_for_memory) in [
+        (None, None),
+        (Some(0), Some(false)),
+        (Some(3), None),
+        (None, Some(true)),
+        (Some(3), Some(true)),
+        (Some(u64::MAX), Some(false)),
+    ] {
+        let counters = TaskExecutionCounters {
+            running_drivers: Some(4),
+            blocked_drivers,
+            waiting_for_memory,
+            ..TaskExecutionCounters::default()
+        };
+        let facts = [
+            CoveredStatusStreamFact::Status(
+                status(TaskState::Running).with_execution_counters(counters),
+            ),
+            CoveredStatusStreamFact::Status(
+                status(TaskState::Finished).with_execution_counters(counters),
+            ),
+            CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
+                task,
+                TaskStopVersion::FIRST,
+                counters,
+            )),
+        ];
+        for (index, fact) in facts.into_iter().enumerate() {
+            let frame = CoveredStatusStreamEvent {
+                fact,
+                source_revision: Some(index as u64 + 1),
+            };
+            let wire = encode_revision_status_event(&frame)
+                .unwrap()
+                .encode_to_vec();
+            let decoded =
+                novarocks_proto::novarocks::TaskStatusStreamEvent::decode(wire.as_slice()).unwrap();
+            let counters = match decoded.event.as_ref().unwrap() {
+                Event::TaskStatus(status) => status.execution_counters.as_ref(),
+                Event::FinalCounters(receipt) => receipt.final_counters.as_ref(),
+                _ => None,
+            }
+            .unwrap();
+            assert_eq!(counters.running_drivers, Some(4));
+            assert_eq!(counters.blocked_drivers, blocked_drivers);
+            assert_eq!(counters.waiting_for_memory, waiting_for_memory);
+            assert_eq!(
+                decode_revision_status_event(&decoded, FieldPath::root("frame")).unwrap(),
+                frame
+            );
+        }
     }
 }
 

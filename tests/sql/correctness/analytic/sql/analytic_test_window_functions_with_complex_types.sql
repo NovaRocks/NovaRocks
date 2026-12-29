@@ -231,9 +231,11 @@ ROW(
 SELECT FIRST_VALUE(c0) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 3
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT FIRST_VALUE(c1) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1 ORDER BY k1;
 
 -- query 4
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT FIRST_VALUE(c2) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 5
@@ -435,9 +437,11 @@ SELECT FIRST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY 
 SELECT LAST_VALUE(c0) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 68
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT LAST_VALUE(c1) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1 ORDER BY k1;
 
 -- query 69
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT LAST_VALUE(c2) OVER(ORDER BY k1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) wv FROM ${case_db}.t1;
 
 -- query 70
@@ -637,9 +641,11 @@ SELECT LAST_VALUE(json_parse(c25) ) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY c
 SELECT LEAD(c0) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 133
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT LEAD(c1) OVER(ORDER BY k1) wv FROM ${case_db}.t1 ORDER BY k1;
 
 -- query 134
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT LEAD(c2) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 135
@@ -778,9 +784,11 @@ SELECT LEAD(json_parse(c25) , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY 
 SELECT LAG(c0) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 174
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT LAG(c1) OVER(ORDER BY k1) wv FROM ${case_db}.t1 ORDER BY k1;
 
 -- query 175
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT LAG(c2) OVER(ORDER BY k1) wv FROM ${case_db}.t1;
 
 -- query 176
@@ -915,6 +923,7 @@ SELECT LAG(json_parse(c25) , 3) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) A
 SELECT LAG(json_parse(c25) , 5, -1) IGNORE NULLS OVER(PARTITION BY k1 ORDER BY k1) AS wv FROM ${case_db}.t1;
 
 -- query 214
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- Direct column evidence separates INSERT narrowing from window evaluation.
 SELECT k1, c1, c1 IS NULL AS is_null FROM ${case_db}.t1 ORDER BY k1;
 

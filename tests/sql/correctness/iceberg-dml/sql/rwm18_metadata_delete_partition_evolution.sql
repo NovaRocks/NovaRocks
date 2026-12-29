@@ -108,6 +108,7 @@ EXPLAIN DELETE FROM ${case_db}.rwm18_evolution WHERE p = 20;
 DELETE FROM ${case_db}.rwm18_evolution WHERE p = 20;
 
 -- query 17
+-- @non_trino=Trino records a metadata-only delete as overwrite.
 SELECT s.operation,
        CAST(element_at(s.summary, 'deleted-records') AS BIGINT) AS physical_rows,
        CAST(element_at(s.summary, 'deleted-data-files') AS BIGINT) > 0 AS removed_data_files,

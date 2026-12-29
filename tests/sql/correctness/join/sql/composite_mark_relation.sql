@@ -19,10 +19,12 @@
 -- actual pairs. In Trino 484 query 1's first mark is false.
 
 -- query 1
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 SELECT ARRAY[1,NULL] IN (SELECT ARRAY[1,2]) AS unknown_mark,
        ARRAY[9,NULL] IN (SELECT ARRAY[1,2]) AS false_mark;
 
 -- query 2
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 SELECT ARRAY[1,NULL] NOT IN (SELECT ARRAY[1,2]) AS unknown_mark,
        ARRAY[9,NULL] NOT IN (SELECT ARRAY[1,2]) AS true_mark;
 
@@ -31,6 +33,7 @@ SELECT ARRAY[1,NULL] IN (SELECT ARRAY[1,2] WHERE FALSE) AS empty_mark,
        ARRAY[1,2] IN (SELECT CAST(NULL AS ARRAY(INTEGER))) AS null_mark;
 
 -- query 4
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 SELECT id, a IN (VALUES ARRAY[1,NULL], ARRAY[1,2], ARRAY[1,2]) AS mark
 FROM (VALUES (1, ARRAY[1,2]), (2, ARRAY[1,2]),
              (3, ARRAY[9,NULL]), (4, ARRAY[1,NULL])) AS t(id, a)

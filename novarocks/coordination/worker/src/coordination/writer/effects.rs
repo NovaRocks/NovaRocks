@@ -169,6 +169,7 @@ impl NodeTask {
                                 source: "stop",
                                 version: counters.version().get(),
                                 counters: counters.final_counters(),
+                                user_memory: None,
                             },
                         );
                         self.publish(CoveredObservationFact::FinalCounters(counters))?;
@@ -343,6 +344,7 @@ impl NodeTask {
                     },
                     version: status.version().get(),
                     counters,
+                    user_memory: status.resources().memory_reservation_bytes(),
                 },
             );
         }

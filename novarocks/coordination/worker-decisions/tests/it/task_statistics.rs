@@ -76,18 +76,19 @@ fn periodic_publication_coalesces_memory_progress_counters_and_writer_facts() {
     let writer = TaskWriterFacts::empty().with_written(3, 99);
     m.send(sample(Statistics {
         writer: Some(writer),
-        resources: Some(TaskResourceFacts::empty().with_running_drivers(1)),
+        memory: Some(TaskResourceFacts::empty().with_memory_reservation_bytes(3)),
         ..Default::default()
     }));
     let before = m.core.status(task(1)).unwrap().clone();
     let counters = TaskExecutionCounters {
         running_drivers: Some(2),
+        blocked_drivers: Some(1),
+        waiting_for_memory: Some(true),
         physical_input_bytes: Some(0),
         ..Default::default()
     };
     let pending = m.send(sample(Statistics {
         counters: Some(counters),
-        resources: Some(TaskResourceFacts::empty().with_running_drivers(2)),
         memory: Some(
             TaskResourceFacts::empty()
                 .with_memory_reservation_bytes(5)
@@ -109,7 +110,6 @@ fn periodic_publication_coalesces_memory_progress_counters_and_writer_facts() {
     };
     assert_eq!(snapshot.writer(), Some(writer));
     assert_eq!(snapshot.execution_counters(), Some(counters));
-    assert_eq!(snapshot.resources().running_drivers(), Some(2));
     assert_eq!(snapshot.resources().memory_reservation_bytes(), Some(5));
     assert_eq!(
         snapshot.resources().peak_memory_reservation_bytes(),
@@ -117,6 +117,19 @@ fn periodic_publication_coalesces_memory_progress_counters_and_writer_facts() {
     );
     assert!(snapshot.version() > before.version());
     assert_eq!(m.core.next_due(at(0)), Some(at(30)));
+
+    // The same memory, or a sample without memory, changes nothing.
+    let current = m.core.status(task(1)).unwrap().clone();
+    for memory in [Some(current.resources()), None] {
+        let repeated = m.send(sample(Statistics {
+            counters: Some(counters),
+            memory,
+            ..Default::default()
+        }));
+        assert!(repeated.is_empty());
+        assert_eq!(m.core.next_due(at(0)), Some(at(30)));
+        assert_eq!(m.core.status(task(1)), Some(&current));
+    }
 }
 
 fn usage(value: u64) -> TaskExecutionCounters {

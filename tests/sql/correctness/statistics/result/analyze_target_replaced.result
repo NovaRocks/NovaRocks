@@ -1,4 +1,4 @@
--- query 9
+-- query 11
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 k	NULL	NULL	0.0	NULL	99	99

@@ -50,7 +50,9 @@ under the License.
 
 ### 写入
 
-v3 DELETE 与 MOR UPDATE/MERGE 的删除效果按文件合并本次与旧删除位置。并集未覆盖整个数据文件时，保留该文件并写一个最终 DV：
+V2 主分支的 UPDATE 和 MERGE 用位置删除标记旧行，覆盖整个文件时仍保留这些位置。插入新行无需删除记录。升级格式前，先确认下游能同时处理已有位置删除文件和后续的删除向量。
+
+V3 DELETE 与 MOR UPDATE/MERGE 的删除效果按文件合并本次与旧删除位置。并集未覆盖整个数据文件时，保留该文件并写一个最终 DV：
 
 ```sql
 DELETE FROM orders WHERE id IN (1, 2, 3);

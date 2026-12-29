@@ -27,6 +27,7 @@ SELECT slice(ARRAY[1, 2, 3], 0, 2);
 SELECT slice(ARRAY[1, 2, 3], 0);
 
 -- query 3
+-- @non_trino=Trino overflows on the largest BIGINT length and returns an empty array.
 SELECT slice(ARRAY[1, 2, 3], -2, 2) AS sliced_negative,
        slice(ARRAY[1, 2, 3], 1, 2) AS sliced_positive,
        slice(ARRAY[1, 2, 3], 2, BIGINT '9223372036854775807') AS clipped_length;

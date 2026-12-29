@@ -47,6 +47,7 @@ INSERT INTO ${case_db}.predicate_demand_groups VALUES
     ROW(2, 1, 5);
 
 -- query 5
+-- @skip_trino=sleep is a NovaRocks function.
 -- @explain_contains=predicates: enabled
 -- @explain_contains=sleep(delay)
 SELECT id FROM ${case_db}.predicate_demand_rows
@@ -59,6 +60,7 @@ WHERE enabled AND dt = 10 AND 12 / d > 3 AND sleep(delay) ORDER BY id;
 SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
 
 -- query 7
+-- @skip_trino=sleep is a NovaRocks function.
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE enabled AND dt = 10 AND 12 / d > 3 AND sleep(delay) ORDER BY id;
 
@@ -67,6 +69,7 @@ WHERE enabled AND dt = 10 AND 12 / d > 3 AND sleep(delay) ORDER BY id;
 SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 
 -- query 9
+-- @skip_trino=sleep is a NovaRocks function.
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE enabled AND dt = 20 AND 12 / d > 3 AND sleep(delay);
@@ -76,6 +79,7 @@ WHERE enabled AND dt = 20 AND 12 / d > 3 AND sleep(delay);
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan';
 
 -- query 11
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id = 1 AND 12 / d > 3 AND enabled;
@@ -93,6 +97,7 @@ EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT id FROM ${case_db}.predicate_demand_rows WHERE dt = 10 AND rand() < 0.1;
 
 -- query 14
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id IN (2, 5) AND enabled AND 12 / d > 3 ORDER BY id;
 
@@ -119,6 +124,7 @@ SELECT id, n FROM (
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateProject';
 
 -- query 20
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT id, n FROM (
     SELECT id, CAST(txt AS BIGINT) AS n FROM ${case_db}.predicate_demand_rows
@@ -149,6 +155,7 @@ SELECT TRY_CAST(CAST(txt AS BIGINT) AS DOUBLE)
 FROM ${case_db}.predicate_demand_rows WHERE id = 1;
 
 -- query 27
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id = 1 AND 12 / d > 3 AND enabled;
@@ -163,6 +170,7 @@ WHERE id = 2 AND 12 / d > 3 AND enabled;
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan';
 
 -- query 30
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id IN (1, 2, 3) AND enabled AND 12 / d > 3 ORDER BY id;
 
@@ -192,11 +200,13 @@ SELECT k, SUM(safe_v) AS total FROM ${case_db}.predicate_demand_groups
 GROUP BY k HAVING 10 / (25 - SUM(safe_v)) = 0 AND k = 1;
 
 -- query 36
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id = 1 AND 12 / d > 3 AND CAST(txt AS BIGINT) > 0 AND enabled;
 
 -- query 37
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id = 1 AND CAST(txt AS BIGINT) > 0 AND 12 / d > 3 AND enabled;
@@ -208,6 +218,7 @@ SELECT k FROM (
 ) t WHERE k = 3 AND CAST(txt AS BIGINT) > 0;
 
 -- query 39
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 SELECT k, SUM(safe_v) AS total FROM ${case_db}.predicate_demand_groups
 GROUP BY k HAVING SUM(safe_v) = 10 AND 10 / (2 - k) > 0;
 
@@ -235,6 +246,7 @@ WITH t(k) AS (VALUES DOUBLE '-0.0', DOUBLE '0.0')
 SELECT count(DISTINCT CAST(k AS VARCHAR)) AS representations FROM t;
 
 -- query 44
+-- @non_trino=Trino replaces the compared value with an equal one that prints differently.
 WITH t(k) AS (VALUES DOUBLE '-0.0', DOUBLE '0.0')
 SELECT count(*) AS n FROM t GROUP BY k
 HAVING 6 / length(CAST(k AS VARCHAR)) = 1;
@@ -244,6 +256,7 @@ HAVING 6 / length(CAST(k AS VARCHAR)) = 1;
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateAggregate';
 
 -- query 46
+-- @non_trino=Trino replaces the compared value with an equal one that prints differently.
 WITH t(k) AS (VALUES DOUBLE '-0.0', DOUBLE '0.0')
 SELECT count(*) AS n FROM t GROUP BY k
 HAVING 6 / length(CAST(k AS VARCHAR)) = 1;

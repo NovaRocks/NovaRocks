@@ -19,9 +19,11 @@
 //! arbitrates success, cancellation and the first final domain failure. The
 //! statement lock adds the typed error and serializes effects with delivery.
 
+use super::progress::StatementProgress;
 use crate::api::{PublicationFacts, StatementExternalEffectDisposition as Effect};
 use crate::cancellation::deadlines::{CancellationReceipt, CancellationView, StatementContext};
 use crate::optimizer_rules::{OptimizerRuleSummary, OptimizerRuleTotals, StatementRuleSummaries};
+use crate::query_control::ClientQueryTime;
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
 use crate::statement_usage::{StatementUsageReader, StatementUsageWriter};
@@ -141,6 +143,7 @@ pub struct StatementDecision {
     pub(crate) place: Arc<StatementPlace>,
     executions: ExecutionSet,
     usage: StatementUsageWriter,
+    pub(crate) progress: StatementProgress,
     #[cfg(any(test, novarocks_dev_controls))]
     on_return: OnceLock<Box<dyn Fn(crate::statement_usage::StatementUsage) + Send + Sync>>,
     #[cfg(test)]
@@ -178,6 +181,7 @@ impl StatementDecision {
             place: cancellation.requester().place().clone(),
             executions: ExecutionSet::default(),
             usage: StatementUsageWriter::new(),
+            progress: StatementProgress::default(),
             #[cfg(any(test, novarocks_dev_controls))]
             on_return: OnceLock::new(),
             #[cfg(test)]
@@ -202,6 +206,11 @@ impl StatementDecision {
 
     pub fn usage_reader(&self) -> StatementUsageReader {
         self.usage.reader()
+    }
+
+    /// This statement does its work without Tasks from here on.
+    pub fn begin_execution(&self) {
+        self.progress.begin_execution(ClientQueryTime::now());
     }
 
     /// Planning reports here what each optimizer rule and step cost.

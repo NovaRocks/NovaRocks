@@ -340,6 +340,10 @@ impl SqlPostAnalysisState<SqlBoundQuery> {
         &self.analyzed
     }
 
+    pub(super) fn explain_io(&mut self) {
+        self.catalog.common.display_intent = SqlDisplayIntent::Io;
+    }
+
     pub(super) fn set_worker_count(&mut self, workers: OptimizerWorkerCount) {
         self.catalog.common.workers = workers;
     }
@@ -370,6 +374,7 @@ pub(crate) struct SqlStatisticsCompletionState {
 }
 
 pub(crate) struct SqlConnectorReadCompletionState {
+    reader_filters: Option<Vec<crate::analysis::TypedExpr>>,
     common: FinalPlanCommon,
     root_semantics: super::root_output::RootOutputSemantics,
     physical: PhysicalPlanNode,
@@ -877,8 +882,11 @@ fn optimize_and_prepare_connector(
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
+    let filters = (common.display_intent == SqlDisplayIntent::Io
+        && analyzed.factory.access.policy_applied())
+    .then(|| analyzed.factory.access.reader_filters.clone());
     let optimized = optimize_to_physical(analyzed, &statistics_snapshot, common.workers, control)?;
-    connector_or_ready_step(common, optimized, next_need_ordinal, control)
+    connector_or_ready_step(common, optimized, filters, next_need_ordinal, control)
 }
 
 impl SqlCompiler {
@@ -1041,6 +1049,7 @@ fn optimize_to_physical(
 fn connector_or_ready_step(
     mut common: FinalPlanCommon,
     optimized: OptimizedPhysicalPlan,
+    reader_filters: Option<Vec<crate::analysis::TypedExpr>>,
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
@@ -1078,7 +1087,7 @@ fn connector_or_ready_step(
         offer_predicates,
         !matches!(
             common.display_intent,
-            SqlDisplayIntent::Explain { analyze: false, .. }
+            SqlDisplayIntent::Io | SqlDisplayIntent::Explain { analyze: false, .. }
         ),
         &effects,
     )?;
@@ -1093,6 +1102,7 @@ fn connector_or_ready_step(
                 }
             },
             CompilerContinuation::connector_read(SqlConnectorReadCompletionState {
+                reader_filters,
                 common,
                 physical,
                 root_semantics,
@@ -1100,6 +1110,17 @@ fn connector_or_ready_step(
                 system_needs,
             }),
         ));
+    }
+    if common.display_intent == SqlDisplayIntent::Io {
+        return super::IoFacts::collect(
+            &physical,
+            FinalizedConnectorReadSet::try_from_facts([])?,
+            reader_filters.as_deref(),
+            &effects,
+            control,
+        )
+        .map(Box::new)
+        .map(CompilerStep::Io);
     }
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
         &physical,
@@ -1509,6 +1530,21 @@ pub(super) fn resume_connector_read(
                 fact.id().get()
             )));
         }
+    }
+    if state.common.display_intent == SqlDisplayIntent::Io {
+        let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(state.common.functions.as_ref()),
+            control,
+        };
+        return super::IoFacts::collect(
+            &state.physical,
+            FinalizedConnectorReadSet::try_from_facts(facts.into_vec())?,
+            state.reader_filters.as_deref(),
+            &effects,
+            control,
+        )
+        .map(Box::new)
+        .map(CompilerStep::Io);
     }
     let display = if matches!(
         state.common.display_intent,

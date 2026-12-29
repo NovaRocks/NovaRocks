@@ -576,7 +576,7 @@ pub(super) struct Reader {
     pub read: ConnectorRead,
     pub client_query_id: String,
     pub cancel: novarocks_test_trino_client::CancelHandle,
-    observation: QueryLifecycleStatementObservation,
+    pub observation: QueryLifecycleStatementObservation,
     selected: Selected,
     query_outcome: Arc<Mutex<Option<ConnectorSqlOutcome>>>,
     skip_retired_socket_probe: Arc<AtomicBool>,

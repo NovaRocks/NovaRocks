@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0453
+    scope: "Only the source of physical input changes to reader delivery."
+    link: "ADR-0453-count-physical-input-at-reader-delivery.md"
 date: 2026-12-26
 provenance:
   - "discussion: 2026-12-26 statement usage, thread CPU and terminal Task observations"

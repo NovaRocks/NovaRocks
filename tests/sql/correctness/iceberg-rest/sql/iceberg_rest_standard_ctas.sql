@@ -47,12 +47,25 @@ ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
+CREATE TABLE ice_rest.ctas_db_${uuid0}.moments_${uuid0} AS SELECT covar_samp(DISTINCT y,x) OVER () AS narrow_pair,
+       covar_samp(DISTINCT CAST(y AS DOUBLE),CAST(x AS DOUBLE)) OVER () AS wide_pair
+FROM (VALUES (16777216,0),(16777217,0)) t(y,x);
 
 -- query 7
+SELECT narrow_pair,wide_pair FROM ice_rest.ctas_db_${uuid0}.moments_${uuid0};
+
+-- query 8
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.moments_${uuid0};
+
+-- query 9
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
+
+-- query 10
 -- @skip_result_check=true
 DROP TABLE ice_rest.ctas_db_${uuid0}.src_${uuid0};
 
--- query 8
+-- query 11
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.ctas_db_${uuid0};

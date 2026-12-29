@@ -177,9 +177,11 @@ CREATE TABLE ice_rest.views_${uuid0}.local_header_source (a integer, b integer);
 INSERT INTO ice_rest.views_${uuid0}.local_header_source VALUES ROW(1, 2);
 
 -- query 50
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW default_catalog.default.trc_local_header_${uuid0} AS SELECT * FROM ice_rest.views_${uuid0}.local_header_source;
 
 -- query 51
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT * FROM default_catalog.default.trc_local_header_${uuid0};
 
 -- query 52
@@ -192,10 +194,12 @@ CREATE TABLE ice_rest.views_${uuid0}.local_header_source (b integer, c integer);
 INSERT INTO ice_rest.views_${uuid0}.local_header_source VALUES ROW(20, 30);
 
 -- query 55
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
 SELECT * FROM default_catalog.default.trc_local_header_${uuid0};
 
 -- query 56
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
 SELECT * FROM default_catalog.default.trc_local_header_${uuid0} AS r (a, b);
 
@@ -203,6 +207,7 @@ SELECT * FROM default_catalog.default.trc_local_header_${uuid0} AS r (a, b);
 DROP TABLE ice_rest.views_${uuid0}.local_header_source;
 
 -- query 58
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=INVALID_VIEW,USER_ERROR
 SELECT * FROM default_catalog.default.trc_local_header_${uuid0};
 
@@ -245,9 +250,11 @@ SELECT * FROM ice_rest.saved_${uuid0}.context_exists;
 USE saved_${uuid0};
 
 -- query 70
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW default_catalog.default.trc_local_context_${uuid0} AS SELECT (SELECT max(v) FROM context_source) AS x;
 
 -- query 71
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW default_catalog.default.trc_local_exists_${uuid0} AS SELECT v FROM context_source WHERE EXISTS (SELECT 1 FROM context_source s WHERE s.v = 11);
 
 -- query 72
@@ -255,12 +262,15 @@ CREATE VIEW default_catalog.default.trc_local_exists_${uuid0} AS SELECT v FROM c
 USE caller_${uuid0};
 
 -- query 73
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT * FROM default_catalog.default.trc_local_context_${uuid0};
 
 -- query 74
+-- @skip_trino=default_catalog exists only in NovaRocks.
 WITH context_source(v) AS (VALUES ROW(CAST(99 AS integer))) SELECT * FROM default_catalog.default.trc_local_context_${uuid0};
 
 -- query 75
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT * FROM default_catalog.default.trc_local_exists_${uuid0};
 
 -- query 76
@@ -338,6 +348,7 @@ WITH SESSION max_recursion_depth = 3
 SELECT n FROM ice_rest.views_${uuid0}.nested_recursive_numbers ORDER BY n;
 
 -- query 92
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW default_catalog.default.trc_local_recursive_${uuid0} AS
 WITH RECURSIVE numbers(n) AS (
     SELECT v - 10 FROM ice_rest.saved_${uuid0}.context_source
@@ -347,24 +358,29 @@ WITH RECURSIVE numbers(n) AS (
 SELECT n FROM numbers;
 
 -- query 93
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW default_catalog.default.trc_local_nested_recursive_${uuid0} AS
 SELECT n FROM default_catalog.default.trc_local_recursive_${uuid0};
 
 -- query 94
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 WITH SESSION max_recursion_depth = 2
 SELECT n FROM default_catalog.default.trc_local_recursive_${uuid0};
 
 -- query 95
+-- @skip_trino=default_catalog exists only in NovaRocks.
 WITH SESSION max_recursion_depth = 3
 SELECT n FROM default_catalog.default.trc_local_recursive_${uuid0} ORDER BY n;
 
 -- query 96
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 WITH SESSION max_recursion_depth = 2
 SELECT n FROM default_catalog.default.trc_local_nested_recursive_${uuid0};
 
 -- query 97
+-- @skip_trino=default_catalog exists only in NovaRocks.
 WITH SESSION max_recursion_depth = 3
 SELECT n FROM default_catalog.default.trc_local_nested_recursive_${uuid0} ORDER BY n;
 
@@ -374,6 +390,7 @@ CREATE SCHEMA ice_rest_mv.views_${uuid0};
 USE ice_rest_mv.views_${uuid0};
 
 -- query 99
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte AS
 WITH RECURSIVE numbers(n) AS (
@@ -386,6 +403,7 @@ SELECT n FROM numbers;
 CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view AS SELECT n FROM ice_rest.views_${uuid0}.nested_recursive_numbers;
 
 -- query 100
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[sql.analyze.unsupported_expression] Materialized view definition cannot reference session view
 CREATE MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_view AS
@@ -415,19 +433,23 @@ PY
 SET SESSION max_recursion_depth = 2;
 
 -- query 103
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
 
 -- query 104
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @skip_result_check=true
 SET SESSION max_recursion_depth = 3;
 REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
 REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view;
 
 -- query 105
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 SELECT n FROM ice_rest_mv.views_${uuid0}.mv_with_recursive_cte ORDER BY n;
 
 -- query 106
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 SELECT n FROM ice_rest_mv.views_${uuid0}.mv_saved_recursive_view ORDER BY n;
 
 -- query 107
@@ -436,13 +458,16 @@ SET SESSION max_recursion_depth = 2;
 SET SESSION ice_rest_mv.incremental_refresh_enabled = false;
 
 -- query 108
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view;
 
 -- query 109
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 SELECT n FROM ice_rest_mv.views_${uuid0}.mv_saved_recursive_view ORDER BY n;
 
 -- query 110
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 -- @skip_result_check=true
 SET SESSION max_recursion_depth = 3;
 INSERT INTO ice_rest.saved_${uuid0}.context_source VALUES 14;
@@ -450,9 +475,11 @@ REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
 REFRESH MATERIALIZED VIEW ice_rest_mv.views_${uuid0}.mv_saved_recursive_view;
 
 -- query 111
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 SELECT n FROM ice_rest_mv.views_${uuid0}.mv_with_recursive_cte ORDER BY n;
 
 -- query 112
+-- @skip_trino=Trino does not support materialized views in a REST catalog.
 SELECT n FROM ice_rest_mv.views_${uuid0}.mv_saved_recursive_view ORDER BY n;
 
 -- query 113
@@ -511,52 +538,63 @@ SHOW CREATE VIEW security_contract;
 SELECT marker FROM ice_rest.views_${uuid0}.security_contract;
 
 -- query 124
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' AS SELECT 1 AS marker;
 
 -- query 125
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 1 AS marker
 -- @result_not_contains=NewOwner
 SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
 
 -- query 126
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW IF NOT EXISTS default_catalog.default.trc_local_security_${uuid0} SECURITY INVOKER AS SELECT * FROM ice_rest.views_${uuid0}.missing_source;
 
 -- query 127
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 1 AS marker
 -- @result_not_contains=NewOwner
 SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
 
 -- query 128
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY INVOKER AS SELECT 2 AS marker;
 
 -- query 129
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @result_contains=COMMENT 'saved' SECURITY INVOKER AS
 -- @result_contains=SELECT 2 AS marker
 -- @result_not_contains=NewOwner
 SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
 
 -- query 130
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY DEFINER AS SELECT 3 AS marker;
 
 -- query 131
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 3 AS marker
 -- @result_not_contains=NewOwner
 SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
 
 -- query 132
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 ALTER VIEW default_catalog.default.trc_local_security_${uuid0} SET AUTHORIZATION USER NewOwner;
 
 -- query 133
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
 -- @result_contains=SELECT 3 AS marker
 -- @result_not_contains=NewOwner
 SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
 
 -- query 134
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT marker FROM default_catalog.default.trc_local_security_${uuid0};
 
 -- query 135

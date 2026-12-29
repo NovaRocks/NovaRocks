@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::analysis::ExprKind;
 use crate::column_id::ColumnId;
 use crate::planner::payload::PlanAssertOneRowNode;
 use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode, PreExpandKeyedAssertSpec};
@@ -69,7 +68,7 @@ fn validate_pre_expand_keyed_assert_in_node(
         )?;
     }
 
-    let PhysicalPlanKind::ChangeEventExpand(expand) = &node.kind else {
+    let PhysicalPlanKind::ChangeEventExpand(_) = &node.kind else {
         return Ok(());
     };
     *expand_count += 1;
@@ -83,7 +82,16 @@ fn validate_pre_expand_keyed_assert_in_node(
         keyed_assert
             .key_columns
             .iter()
-            .map(|(name, label)| find_pre_expand_key_column_id(child, expand, name, label))
+            .map(|(ordinal, label)| {
+                effective_physical_output_columns(child)
+                    .get(*ordinal)
+                    .map(|column| column.column_id)
+                    .ok_or_else(|| {
+                        format!(
+                            "DML key {label} at output {ordinal} is outside the match projection"
+                        )
+                    })
+            })
             .collect::<Result<Vec<_>, _>>()?,
     );
     *applicability_column_id = keyed_assert
@@ -144,118 +152,6 @@ fn apply_pre_expand_keyed_assert_in_node(
         probe_runtime_filters: vec![],
     });
     true
-}
-
-fn find_pre_expand_key_column_id(
-    child: &PhysicalPlanNode,
-    expand: &crate::planner::physical::DistributedChangeEventExpandNode,
-    key_column_name: &str,
-    key_label: &str,
-) -> Result<ColumnId, String> {
-    match unique_output_column_id_by_name(effective_physical_output_columns(child), key_column_name)
-    {
-        Ok(column_id) => Ok(column_id),
-        Err(name_err) if can_derive_key_from_assignment(key_column_name, key_label) => {
-            find_pre_expand_key_column_id_from_assignment(child, expand, key_label)?.ok_or(name_err)
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn unique_output_column_id_by_name(
-    columns: &[crate::analysis::OutputColumn],
-    column_name: &str,
-) -> Result<ColumnId, String> {
-    let mut matches = columns
-        .iter()
-        .filter(|column| column.name.eq_ignore_ascii_case(column_name));
-    let column = matches.next().ok_or_else(|| {
-        format!("DML change-stream keyed assert column `{column_name}` not found in child")
-    })?;
-    if matches.next().is_some() {
-        return Err(format!(
-            "DML change-stream keyed assert column `{column_name}` is ambiguous in child"
-        ));
-    }
-    Ok(column.column_id)
-}
-
-fn can_derive_key_from_assignment(key_column_name: &str, key_label: &str) -> bool {
-    [
-        ("__nr_file", crate::common::ICEBERG_FILE_PATH_COL),
-        ("__nr_pos", crate::common::ICEBERG_ROW_POS_COL),
-        ("__nr_row_id", crate::common::ICEBERG_ROW_ID_COL),
-    ]
-    .iter()
-    .any(|(name, label)| {
-        key_column_name.eq_ignore_ascii_case(name) && key_label.eq_ignore_ascii_case(label)
-    })
-}
-
-fn find_pre_expand_key_column_id_from_assignment(
-    child: &PhysicalPlanNode,
-    expand: &crate::planner::physical::DistributedChangeEventExpandNode,
-    key_label: &str,
-) -> Result<Option<ColumnId>, String> {
-    let mut output_columns = expand
-        .output_columns
-        .iter()
-        .filter(|column| column.name.eq_ignore_ascii_case(key_label));
-    let Some(output_column) = output_columns.next() else {
-        return Ok(None);
-    };
-    if output_columns.next().is_some() {
-        return Err(format!(
-            "DML change-stream keyed assert output column `{key_label}` is ambiguous"
-        ));
-    }
-
-    let mut key_column_id = None;
-    for event in &expand.events {
-        for assignment in &event.assignments {
-            if assignment.output_column_id != output_column.column_id {
-                continue;
-            }
-            let Some(expr) = assignment.expr.as_ref() else {
-                continue;
-            };
-            let ExprKind::ColumnRef { column_id, .. } = expr.kind else {
-                continue;
-            };
-            validate_unique_column_in_output_scope(child, column_id)?;
-            if let Some(previous) = key_column_id {
-                if previous != column_id {
-                    return Err(format!(
-                        "DML change-stream keyed assert output `{key_label}` is assigned from multiple child columns: {previous:?} and {column_id:?}"
-                    ));
-                }
-            } else {
-                key_column_id = Some(column_id);
-            }
-        }
-    }
-    Ok(key_column_id)
-}
-
-fn validate_unique_column_in_output_scope(
-    child: &PhysicalPlanNode,
-    column_id: ColumnId,
-) -> Result<(), String> {
-    match effective_physical_output_columns(child)
-        .iter()
-        .filter(|column| column.column_id == column_id)
-        .count()
-    {
-        1 => Ok(()),
-        0 => Err(format!(
-            "DML change-stream keyed assert assignment ColumnId({}) is not in direct child output scope",
-            column_id.0
-        )),
-        count => Err(format!(
-            "DML change-stream keyed assert assignment ColumnId({}) is ambiguous in direct child output scope ({count} bindings)",
-            column_id.0
-        )),
-    }
 }
 
 fn effective_physical_output_columns(node: &PhysicalPlanNode) -> &[crate::analysis::OutputColumn] {

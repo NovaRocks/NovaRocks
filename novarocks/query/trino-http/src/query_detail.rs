@@ -311,7 +311,7 @@ impl Serialize for QueryInfo<'_> {
         let query_id = base.query_id.as_str();
         let stats = QueryStats {
             create_time: timestamp(base.created),
-            execution_start_time: detail.execution_started.map(timestamp),
+            execution_start_time: base.started.map(timestamp),
             end_time: base.end.map(timestamp),
             elapsed_time: format!("{}ms", detail.elapsed.as_millis()),
             queued_time: format!("{}ms", base.queued.as_millis()),

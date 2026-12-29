@@ -394,6 +394,7 @@ INSERT INTO ${case_db}.calendar_month VALUES
   ROW(5, DATE '1996-01-01'), ROW(6, DATE '1996-12-31');
 
 -- query 63
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."calendar_month$snapshots";
 
 -- query 64
@@ -403,6 +404,7 @@ SELECT count(*) AS snapshots FROM ${case_db}."calendar_month$snapshots";
 DELETE FROM ${case_db}.calendar_month WHERE date_trunc('month', d) = DATE '1995-01-15';
 
 -- query 65
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."calendar_month$snapshots";
 
 -- query 66

@@ -61,22 +61,27 @@ USE ${case_db};
 select cardinality(map_agg(c1, c3)) from t1;
 
 -- query 6
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[1] from t1;
 
 -- query 7
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[2] from t1;
 
 -- query 8
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[3] from t1;
 
 -- query 9
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[4] from t1;
 
 -- query 10
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select element_at(map_agg(c1, c3), 5) from t1;
 
@@ -133,22 +138,27 @@ USE ${case_db};
 select cardinality(map_agg(c1, c3)) from t1;
 
 -- query 24
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[1] from t1;
 
 -- query 25
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[2] from t1;
 
 -- query 26
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[3] from t1;
 
 -- query 27
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select map_agg(c1, c3)[4] from t1;
 
 -- query 28
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select element_at(map_agg(c1, c3), 5) from t1;
 

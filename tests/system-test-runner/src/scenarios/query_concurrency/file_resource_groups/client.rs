@@ -513,6 +513,7 @@ impl Trial<'_> {
             details,
             uri: post.next_uri()?.context("POST omitted continuation")?,
             open: true,
+            observation: None,
         };
         self.context
             .action(format!("{name} submitted as {} for {group:?}", query.id));

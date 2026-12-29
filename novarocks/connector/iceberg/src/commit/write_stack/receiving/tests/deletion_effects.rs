@@ -145,6 +145,8 @@ fn v2_keeps_one_exact_partition_witness_and_every_position_file() {
             assert_eq!(compact.v2_targets.len(), 1);
             assert_eq!(compact.v2_targets[target], original);
             assert_eq!(compact.counts.position_deletes.files, 2);
+            assert_eq!(compact.counts.position_deletes.rows, 4);
+            assert_eq!(compact.counts.data.files, 0);
             assert_eq!(compact.entries().count(), 2);
             Ok(())
         })

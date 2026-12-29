@@ -132,6 +132,7 @@ INSERT INTO ${case_db}.t5 VALUES ROW(20, 'beta');
 INSERT INTO ${case_db}.t5 VALUES ROW(30, 'gamma');
 
 -- query 29
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 -- Capture (id, _row_id) before REWRITE — establishes the baseline.
 -- The recorded result will be compared against query 31 to confirm
 -- _row_id values are preserved unchanged after the manifest merge.
@@ -141,6 +142,7 @@ SELECT id, _row_id FROM ${case_db}.t5 ORDER BY id;
 ALTER TABLE ${case_db}.t5 EXECUTE optimize_manifests;
 
 -- query 31
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 -- After REWRITE: (id, _row_id) must match the pre-REWRITE baseline exactly.
 -- If REWRITE incorrectly reassigns row-lineage ids, this will differ from query 29.
 SELECT id, _row_id FROM ${case_db}.t5 ORDER BY id;

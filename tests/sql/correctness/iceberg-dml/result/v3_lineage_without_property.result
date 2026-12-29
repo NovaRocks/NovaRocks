@@ -23,4 +23,22 @@ false	3	3	3	3
 -- query 10
 -- types	bigint	varchar
 id	v
-1	a
+1	changed
+2	bb
+3	c
+
+-- query 17
+-- types	bigint	integer	integer	integer
+id	amount	__nr_new_amount	flag
+7	100	900	1
+8	100	901	0
+9	100	900	1
+10	100	901	0
+
+-- query 23
+-- types	bigint	integer	integer	integer
+id	amount	__nr_new_amount	flag
+7	100	900	1
+8	100	901	0
+9	100	900	1
+10	100	901	0

@@ -127,3 +127,25 @@ FROM (VALUES (REAL '0', REAL '0'), (REAL '1e30', REAL '1e-20')) t(y,x);
 SELECT count(*) AS n, is_nan(geometric_mean(x)) AS mean_nan, is_nan(skewness(x)) AS skew_nan
 FROM (VALUES 3e0,7e0,2e0,3e0,2e0,1e0,1e0,2e0,DOUBLE 'NaN',4e0,6e0,0e0,
              DOUBLE 'NaN',9e0,8e0,2e0,7e0,4e0,9e0,0e0,7e0) t(x);
+
+-- query 12
+SELECT var_samp(DISTINCT x) OVER () AS exact_keys,
+       var_samp(DISTINCT CAST(x AS DOUBLE)) OVER () AS rounded_keys
+FROM (VALUES 9007199254740992,9007199254740993) t(x);
+
+-- query 13
+SELECT covar_samp(DISTINCT y,x) OVER () AS implicit_pair,
+       covar_samp(DISTINCT CAST(y AS DOUBLE),x) OVER () AS wide_pair,
+       covar_samp(y,x) OVER () AS ordinary_pair,
+       typeof(corr(DISTINCT y,x) OVER ()) AS pair_type
+FROM (VALUES (16777216,0),(16777217,0)) t(y,x);
+
+-- query 14
+SELECT var_samp(DISTINCT y) OVER () AS signed_zero,
+       covar_samp(DISTINCT y,x) OVER () AS pairs,
+       corr(DISTINCT y,x) OVER () AS constant_y
+FROM (VALUES (DOUBLE '-0.0',1e0),(0e0,1e0),(0e0,2e0)) t(y,x);
+
+-- query 15
+SELECT var_samp(DISTINCT x) OVER () AS sample_v, stddev(DISTINCT x) OVER () AS sample_d
+FROM (VALUES 1000000000000,1000000000001,1000000000002,1000000000002) t(x);

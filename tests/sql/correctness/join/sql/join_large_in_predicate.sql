@@ -221,10 +221,12 @@ SELECT id, varchar_col, category FROM ${case_db}.t_string WHERE varchar_col NOT 
 -- Other integer types: tinyint, smallint, bigint
 -- ============================================================
 -- query 22
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- @order_sensitive=true
 SELECT id, tinyint_col FROM ${case_db}.t_int WHERE tinyint_col IN (10, 20, 30, 40) ORDER BY id;
 
 -- query 23
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- @order_sensitive=true
 SELECT id, smallint_col FROM ${case_db}.t_int WHERE smallint_col IN (100, 200, 300, 400) ORDER BY id;
 
@@ -259,6 +261,7 @@ SELECT id, int_col FROM ${case_db}.t_int WHERE cast(int_col AS VARCHAR) IN ('100
 SELECT id, int_col FROM ${case_db}.t_int WHERE CASE WHEN int_col > 5000 THEN int_col ELSE 0 END IN (6000, 7000, 8000, 9000) ORDER BY id;
 
 -- query 30
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 -- @order_sensitive=true
 SELECT id, tinyint_col FROM ${case_db}.t_int WHERE coalesce(tinyint_col, 0) IN (10, 20, 30, 40) ORDER BY id;
 

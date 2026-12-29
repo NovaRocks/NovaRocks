@@ -119,6 +119,13 @@ pub trait GovernedStatementAction: Send + 'static {
         None
     }
 
+    /// Whether this action plans or computes. Its planning segments and Tasks
+    /// then report the statement's progress. Any other action is executing from
+    /// its first admitted turn.
+    fn reports_progress(&self) -> bool {
+        false
+    }
+
     /// Silently install the actual residual before any business/action exit.
     /// The original synchronous loan restores this slot even if handoff panics.
     /// Implementations must leave an occupied target and their input unchanged.
@@ -846,7 +853,14 @@ impl StatementActionSource {
         let mut cx = Context::from_waker(&waker);
         let result = catch_unwind(AssertUnwindSafe(|| {
             let owner = loan.owner.as_mut().expect("same original owner");
-            owner.observe_control_start();
+            if !loan
+                .action
+                .as_ref()
+                .expect("same original action")
+                .reports_progress()
+            {
+                owner.observe_execution();
+            }
             let window = owner.result_window_alias();
             let mut context = owner.registered_action_context(window.as_ref(), self);
             loan.action

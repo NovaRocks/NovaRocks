@@ -253,6 +253,7 @@ impl StatementWorkers {
         // and the wait stays pending on these receivers.
         let mut observed = self.observed.subscribe();
         let mut changes = self.topology.subscribe_changes();
+        let mut waiting = None;
         loop {
             if let Some(reason) = self.cancellation.reason() {
                 return Err(WorkerWaitError::Cancelled(reason));
@@ -285,6 +286,10 @@ impl StatementWorkers {
                     active: *active,
                 });
             }
+            waiting = waiting.or_else(|| {
+                let statement = self.cancellation.decision()?;
+                Some(statement.progress.wait_for_workers())
+            });
             tokio::select! {
                 biased;
                 reason = self.cancellation.cancelled() => {

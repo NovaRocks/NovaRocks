@@ -293,52 +293,52 @@ _col0
 3.638
 
 -- query 54
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 55
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 56
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 57
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 58
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 59
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 60
--- types	double
+-- types	real
 _col0
 10.0
 
 -- query 61
--- types	double
+-- types	real
 _col0
 10.0
 
 -- query 62
--- types	double
+-- types	real
 _col0
 10.0
 
 -- query 63
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	covar_samp_val1
 1	1	10	NULL
 2	2	20	5.0
@@ -352,7 +352,7 @@ k	val1	val2	covar_samp_val1
 10	10	100	10.0
 
 -- query 64
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	covar_samp_val1
 1	1	10	NULL
 2	2	20	5.0
@@ -366,92 +366,92 @@ k	val1	val2	covar_samp_val1
 10	10	100	10.0
 
 -- query 65
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 66
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 67
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 68
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 69
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 70
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 71
--- types	double
+-- types	real
 _col0
 91.667
 
 -- query 72
--- types	double
+-- types	real
 _col0
 155.0
 
 -- query 73
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 74
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 75
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 76
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 77
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 78
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 79
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 80
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 81
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 82
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	corr_val1
 1	1	10	NULL
 2	2	20	1.0
@@ -465,7 +465,7 @@ k	val1	val2	corr_val1
 10	10	100	1.0
 
 -- query 83
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	corr_val1
 1	1	10	NULL
 2	2	20	1.0
@@ -479,42 +479,42 @@ k	val1	val2	corr_val1
 10	10	100	1.0
 
 -- query 84
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 85
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 86
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 87
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 88
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 89
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 90
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 91
--- types	double
+-- types	real
 _col0
 1.0
 
@@ -813,52 +813,52 @@ _col0
 3.638
 
 -- query 140
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 141
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 142
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 143
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 144
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 145
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 146
--- types	double
+-- types	real
 _col0
 10.0
 
 -- query 147
--- types	double
+-- types	real
 _col0
 10.0
 
 -- query 148
--- types	double
+-- types	real
 _col0
 10.0
 
 -- query 149
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	covar_samp_val1
 1	1	10	NULL
 2	2	20	5.0
@@ -872,7 +872,7 @@ k	val1	val2	covar_samp_val1
 10	10	100	10.0
 
 -- query 150
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	covar_samp_val1
 1	1	10	NULL
 2	2	20	5.0
@@ -886,92 +886,92 @@ k	val1	val2	covar_samp_val1
 10	10	100	10.0
 
 -- query 151
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 152
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 153
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 154
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 155
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 156
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 157
--- types	double
+-- types	real
 _col0
 91.667
 
 -- query 158
--- types	double
+-- types	real
 _col0
 155.0
 
 -- query 159
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 160
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 161
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 162
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 163
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 164
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 165
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 166
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 167
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 168
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	corr_val1
 1	1	10	NULL
 2	2	20	1.0
@@ -985,7 +985,7 @@ k	val1	val2	corr_val1
 10	10	100	1.0
 
 -- query 169
--- types	bigint	bigint	bigint	double
+-- types	bigint	bigint	bigint	real
 k	val1	val2	corr_val1
 1	1	10	NULL
 2	2	20	1.0
@@ -999,41 +999,41 @@ k	val1	val2	corr_val1
 10	10	100	1.0
 
 -- query 170
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 171
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 172
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 173
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 174
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 175
--- types	double
+-- types	real
 _col0
 NULL
 
 -- query 176
--- types	double
+-- types	real
 _col0
 1.0
 
 -- query 177
--- types	double
+-- types	real
 _col0
 1.0

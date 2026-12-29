@@ -49,9 +49,10 @@ SELECT id, v, _row_id, _last_updated_sequence_number
 
 `_row_id` 表达逻辑行身份；行内 NULL 从文件 first-row-id 和位置继承。物理存储的 `_row_id` 优先于
 位置推导，所以保留源 ID 的重写文件不要求行顺序仍与 first-row-id 连续。
-`_last_updated_sequence_number` 表达该行实际逻辑年龄；文件已有 `first_row_id` 时，行内 NULL 继承文件的 data sequence。
+`_last_updated_sequence_number` 优先使用行内非空值，否则继承数据文件的数据序列号。
 
-v2 升级到 v3、尚未发生 v3 提交的旧文件没有 `first_row_id`，其中两列都返回 SQL NULL。
+假设两个文件在 V2 分两次追加，数据序列号分别为 1 和 2。只将表格式升至 V3 时，旧行没有分配 ID，`_row_id` 为 NULL，更新序列号仍分别是 1 和 2。如果下一次提交更新第一个文件中的一行，该行取得新 ID 和本次提交的数据序列号。第二个文件中的未改行仍显示 2。部分其他读取器可能在分配 ID 之前将两列都显示为 NULL，核对时以原快照的清单为准。
+
 首次 v3 提交为保留的历史 manifest 分配范围。UPDATE 与所有 MERGE 形状统一使用 MOR，
 无需设置 write-mode 属性；旧行的匹配与删除仍使用 Connector 签发的物理身份。
 MERGE 按 `_file` 判断匹配，并按物理位置判重，不以可能为空的 `_row_id` 判断是否命中。

@@ -854,6 +854,25 @@ fn final_task_info_lane_inputs_use_bounded_wide_moments_and_explicit_loss() {
 }
 
 #[test]
+fn final_task_info_round_trips_scan_sources_without_profile_diagnostics() {
+    use novarocks_execution_types::{
+        FinalTaskInfo, FinalTaskInfoKey, OperatorCounter, OperatorStats, TaskStopVersion,
+    };
+    use novarocks_rpc_codec::status::{decode_final_task_info, encode_final_task_info};
+
+    let key = FinalTaskInfoKey::new(identity(2, 5, backend()), TaskStopVersion::FIRST);
+    let scan = OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_counters(vec![
+        OperatorCounter::new(SafeDetail::new("bytesReadExternally").unwrap(), 0),
+        OperatorCounter::new(SafeDetail::new("bytesReadFromCache").unwrap(), 65536),
+    ]);
+    let info = FinalTaskInfo::try_new(key, vec![scan], false).unwrap();
+    let bytes = encode_final_task_info(&info).encode_to_vec();
+    let wire = novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
+    let decoded = decode_final_task_info(key, &wire, FieldPath::root("info")).unwrap();
+    assert_eq!(decoded, info);
+}
+
+#[test]
 fn final_task_info_peak_memory_is_independent_of_counters_and_truncation() {
     use novarocks_execution_types::{
         FinalTaskInfo, FinalTaskInfoKey, OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES,
