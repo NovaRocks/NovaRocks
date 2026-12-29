@@ -218,7 +218,6 @@
 | [`novarocks.public-source.novarocks.internal-communication.bind-ip`](node-keys.md#novarockspublic-sourcenovarocksinternal-communicationbind-ip) | worker | supported |
 | [`novarocks.public-source.novarocks.internal-communication.control-port`](node-keys.md#novarockspublic-sourcenovarocksinternal-communicationcontrol-port) | worker | supported |
 | [`novarocks.public-source.novarocks.internal-communication.port`](node-keys.md#novarockspublic-sourcenovarocksinternal-communicationport) | worker | supported |
-| [`novarocks.runtime.cache.page-cache-capacity`](runtime-keys.md#novarocksruntimecachepage-cache-capacity) | worker | supported |
 | [`novarocks.runtime.catalog-bind-failed-retention-ms`](runtime-keys.md#novarocksruntimecatalog-bind-failed-retention-ms) | worker | supported |
 | [`novarocks.runtime.catalog-bind-max-failed`](runtime-keys.md#novarocksruntimecatalog-bind-max-failed) | worker | supported |
 | [`novarocks.runtime.catalog-bind-provider-max-concurrent`](runtime-keys.md#novarocksruntimecatalog-bind-provider-max-concurrent) | worker | supported |
@@ -308,6 +307,11 @@
 | [`file.group-file`](http-keys.md#filegroup-file) | coordinator, worker | required |
 | [`file.password-file`](http-keys.md#filepassword-file) | coordinator, worker | required |
 | [`file.refresh-period`](http-keys.md#filerefresh-period) | coordinator, worker | supported |
+| [`fs.cache.directories`](http-keys.md#fscachedirectories) | coordinator, worker | required |
+| [`fs.cache.max-disk-usage-percentages`](http-keys.md#fscachemax-disk-usage-percentages) | coordinator, worker | supported |
+| [`fs.cache.max-sizes`](http-keys.md#fscachemax-sizes) | coordinator, worker | supported |
+| [`fs.cache.page-size`](http-keys.md#fscachepage-size) | coordinator, worker | supported |
+| [`fs.cache.ttl`](http-keys.md#fscachettl) | coordinator, worker | supported |
 | [`fs.memory-cache.max-content-length`](http-keys.md#fsmemory-cachemax-content-length) | coordinator, worker | supported |
 | [`fs.memory-cache.max-size`](http-keys.md#fsmemory-cachemax-size) | coordinator, worker | supported |
 | [`fs.memory-cache.ttl`](http-keys.md#fsmemory-cachettl) | coordinator, worker | supported |
