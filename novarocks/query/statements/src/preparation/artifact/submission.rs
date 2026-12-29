@@ -220,7 +220,7 @@ use crate::preparation::contract::select_fragment_pipeline_dop;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
-// Design: ADR-0441 (docs/adr/ADR-0441-install-scan-drivers-independently-of-computation.md)
+// Design: ADR-0442 (docs/adr/ADR-0442-install-scan-drivers-independently-of-computation.md)
 fn position_sender_width(
     options: &QueryOptions,
     cores: &BTreeMap<usize, u32>,
