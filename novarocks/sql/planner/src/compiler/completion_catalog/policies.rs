@@ -58,6 +58,8 @@ pub struct SelectedPolicy {
 
 #[derive(Clone, Debug, Default)]
 pub struct RelationPolicyFacts {
+    /// Column names whose masks matched before selecting readable expressions.
+    pub matched_masks: Names,
     pub masks: std::collections::BTreeMap<String, SelectedPolicy>,
     pub filters: Vec<SelectedPolicy>,
     pub qualifications: CatalogQualifications,
@@ -106,6 +108,7 @@ pub(crate) struct BoundPolicy {
 pub(crate) struct PolicyOccurrence {
     pub id: CompileNeedId,
     pub request: RelationPolicyRequest,
+    pub matched_masks: Names,
     pub expressions: Vec<BoundPolicy>,
 }
 
@@ -135,6 +138,14 @@ impl PolicyBindings {
         self.occurrences
             .iter()
             .any(|site| !site.expressions.is_empty())
+    }
+
+    /// Mask matches can affect MV substitution even when no expression
+    /// was admitted. They do not count as applied policies.
+    pub fn has_mask_matches(&self) -> bool {
+        self.occurrences
+            .iter()
+            .any(|site| !site.matched_masks.is_empty())
     }
 
     pub(crate) fn lookup(
@@ -515,6 +526,7 @@ impl CatalogCompletionState {
             bindings.occurrences.push(PolicyOccurrence {
                 id,
                 request: request.clone(),
+                matched_masks: answer.matched_masks.clone(),
                 expressions,
             });
         }

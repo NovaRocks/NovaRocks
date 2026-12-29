@@ -226,6 +226,59 @@ pub use crate::analyzer::iceberg_ref::{
     SqlTimeTravelSelection, parse_time_travel_selection, query_period_end,
 };
 
+/// The logical request at one MV source occurrence. Named references retain
+/// their resolved kind, while timestamps retain the original normalized bound.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum SqlMvReadChoice {
+    Current,
+    Branch(String),
+    Tag(String),
+    Snapshot(i64),
+    TimestampMillis(i64),
+}
+
+impl SqlMvReadChoice {
+    pub(crate) fn from_selection(
+        class: crate::planner::table::SqlMvReadSelection,
+        key: Option<&SqlTimeTravelSelection>,
+    ) -> Result<Self, AnalyzeError> {
+        use crate::planner::table::SqlMvReadSelection as Class;
+        use SqlTimeTravelSelection as Key;
+        match (class, key) {
+            (Class::Current, None) => Ok(Self::Current),
+            (Class::Branch, Some(Key::NamedReference(name))) => Ok(Self::Branch(name.clone())),
+            (Class::Tag, Some(Key::NamedReference(name))) => Ok(Self::Tag(name.clone())),
+            (Class::Snapshot, Some(Key::SnapshotId(id))) => Ok(Self::Snapshot(*id)),
+            (Class::Snapshot, Some(Key::TimestampMillis(ms))) => Ok(Self::TimestampMillis(*ms)),
+            _ => Err(AnalyzeError::internal(
+                "MV source selection does not match its original request",
+            )),
+        }
+    }
+
+    /// Reopen with the same request key, even if several keys selected one snapshot.
+    pub fn selection_key(&self) -> Option<SqlTimeTravelSelection> {
+        match self {
+            Self::Current => None,
+            Self::Branch(name) | Self::Tag(name) => {
+                Some(SqlTimeTravelSelection::NamedReference(name.clone()))
+            }
+            Self::Snapshot(id) => Some(SqlTimeTravelSelection::SnapshotId(*id)),
+            Self::TimestampMillis(ms) => Some(SqlTimeTravelSelection::TimestampMillis(*ms)),
+        }
+    }
+
+    pub fn read_selection(&self) -> crate::planner::table::SqlMvReadSelection {
+        use crate::planner::table::SqlMvReadSelection as Class;
+        match self {
+            Self::Current => Class::Current,
+            Self::Branch(_) => Class::Branch,
+            Self::Tag(_) => Class::Tag,
+            Self::Snapshot(_) | Self::TimestampMillis(_) => Class::Snapshot,
+        }
+    }
+}
+
 /// Sealed result of resolving one parsed time-travel clause against validated
 /// immutable snapshot facts. Retain the original selection kind separately
 /// from the snapshot used by the executable read.
@@ -247,6 +300,10 @@ impl SqlTimeTravelSnapshotBindingFacts {
 
     pub const fn snapshot_id(&self) -> i64 {
         self.snapshot_id
+    }
+
+    pub fn choice(&self) -> Result<SqlMvReadChoice, AnalyzeError> {
+        SqlMvReadChoice::from_selection(self.read_selection(), Some(self.selection()))
     }
 
     pub(crate) const fn read_selection(&self) -> crate::planner::table::SqlMvReadSelection {

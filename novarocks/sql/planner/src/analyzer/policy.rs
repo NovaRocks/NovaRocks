@@ -115,6 +115,10 @@ impl AnalyzerContext<'_> {
         else {
             return Ok((relation, scope));
         };
+        self.factory
+            .borrow_mut()
+            .access
+            .mv_policy_site(occurrence, site);
         if site.expressions.is_empty() {
             return Ok((relation, scope));
         }

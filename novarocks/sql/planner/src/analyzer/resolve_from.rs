@@ -677,7 +677,9 @@ impl<'a> super::AnalyzerContext<'a> {
         // Build scope
         let mut scope = self.new_scope();
         let crate::planner::table::ScanSource::Sql(source) = &mut table_def.source;
-        self.factory.borrow_mut().access.policy_source(source);
+        if self.purpose.is_mv_definition() {
+            source.mv_view_path = self.factory.borrow().access.definition_view_path();
+        }
         let mv_view_columns = source.mv_view.take().map(|view| view.storage_ordinals);
         let qualifier = alias_name.as_deref().unwrap_or_else(|| {
             if mv_view_columns.is_some() {
@@ -706,6 +708,10 @@ impl<'a> super::AnalyzerContext<'a> {
                 .zip(&resolved_table.catalog.columns)
                 .map(|(&id, column)| (id, column.name.as_str())),
         );
+        self.factory
+            .borrow_mut()
+            .access
+            .mv_source(occurrence, source)?;
         if source.mv_read_selection() == crate::planner::table::SqlMvReadSelection::Branch
             && let Some(crate::planning::catalog::SqlTimeTravelSelection::NamedReference(branch)) =
                 source.mv_read_selection_key()
