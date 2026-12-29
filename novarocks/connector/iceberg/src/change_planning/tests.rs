@@ -540,7 +540,8 @@ fn current_change_window_uses_field_ids_across_add_drop_and_reorder() {
             .set_ref(
                 "main",
                 crate::iceberg::spec::SnapshotReference::new(
-                    2, crate::iceberg::spec::SnapshotRetention::branch(None, None, None),
+                    2,
+                    crate::iceberg::spec::SnapshotRetention::branch(None, None, None),
                 ),
             )
             .unwrap()
@@ -551,7 +552,8 @@ fn current_change_window_uses_field_ids_across_add_drop_and_reorder() {
         if to == 0 {
             assert!(matches!(historical, ChangeWindowPlan::Endpoints { .. }));
         } else {
-            assert!(matches!(historical,
+            assert!(matches!(
+                historical,
                 ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
                     ConnectorChangeWindowNotIncrementalReason::SchemaChanged { snapshot_id: 2 },
                 )),
@@ -1050,12 +1052,26 @@ fn historical_partition_impact_uses_the_selected_field_name() {
     let selected = data_schema(3, "selected_name", false);
     let file = volume_file(&metadata, "selected", 20, 5, 100, DeleteFixture::Clean);
     let facts = analyze_change_window(
-        &metadata, &selected, &[], &[file], |file| file, &request_context(), |_| Ok(()),
-    ).unwrap();
+        &metadata,
+        &selected,
+        &[],
+        &[file],
+        |file| file,
+        &request_context(),
+        |_| Ok(()),
+    )
+    .unwrap();
     let ConnectorChangeWindowFacts::Difference {
-        partition_impact: ConnectorChangeWindowPartitionImpact::Exact(impact), ..
-    } = facts else { panic!("expected exact selected partition"); };
-    assert_eq!(impact.added()[0].fields()[0].source_column(), "selected_name");
+        partition_impact: ConnectorChangeWindowPartitionImpact::Exact(impact),
+        ..
+    } = facts
+    else {
+        panic!("expected exact selected partition");
+    };
+    assert_eq!(
+        impact.added()[0].fields()[0].source_column(),
+        "selected_name"
+    );
 }
 
 #[test]
@@ -1274,7 +1290,10 @@ fn source_evidence_dates_main_switches_independently_of_snapshot_creation() {
     ] {
         let evidence = source_evidence(&main, Some(1), 4, choice, false, &ctx).unwrap();
         assert_eq!(evidence.relation, ConnectorMvSourceWindow::Advanced);
-        assert_eq!((evidence.first_switch_ms, evidence.first_change_ms), (None, None));
+        assert_eq!(
+            (evidence.first_switch_ms, evidence.first_change_ms),
+            (None, None)
+        );
     }
     for switches in [
         vec![],
@@ -1329,11 +1348,14 @@ fn source_evidence_distinguishes_missing_bodies_from_expired_lower_bounds() {
 
 #[test]
 fn historical_retraction_needs_the_lower_body_even_with_a_complete_parent_edge() {
-    let metadata = metadata_with_snapshots(vec![snapshot(102, Some(101), Operation::Delete, &[], 0)]);
+    let metadata =
+        metadata_with_snapshots(vec![snapshot(102, Some(101), Operation::Delete, &[], 0)]);
     assert!(matches!(
         prepare_change_window(&metadata, 101, 102, &request_context()).unwrap(),
         ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(
-            ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken { from_snapshot_id: 101 }
+            ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken {
+                from_snapshot_id: 101
+            }
         ))
     ));
 }
@@ -1343,7 +1365,11 @@ fn append_scan_requires_every_intermediate_edge_and_excludes_signed_changes() {
     let ctx = request_context();
     for operation in [Operation::Delete, Operation::Overwrite] {
         let metadata = metadata_with_snapshots(vec![snapshot(2, Some(1), operation, &[], 0)]);
-        assert!(append_scan(&metadata, 1, 2, metadata.current_schema(), false, &ctx).unwrap().is_none());
+        assert!(
+            append_scan(&metadata, 1, 2, metadata.current_schema(), false, &ctx)
+                .unwrap()
+                .is_none()
+        );
     }
     let metadata = metadata_with_snapshots(vec![
         snapshot(2, Some(1), Operation::Replace, &[], 0),
@@ -1351,8 +1377,14 @@ fn append_scan_requires_every_intermediate_edge_and_excludes_signed_changes() {
         snapshot(4, Some(3), Operation::Replace, &[], 0),
         snapshot(5, Some(4), Operation::Append, &[], 0),
     ]);
-    assert!(append_scan(&metadata, 0, 5, metadata.current_schema(), false, &ctx).unwrap().is_none());
-    let mixed = append_scan(&metadata, 1, 5, metadata.current_schema(), true, &ctx).unwrap().unwrap();
+    assert!(
+        append_scan(&metadata, 0, 5, metadata.current_schema(), false, &ctx)
+            .unwrap()
+            .is_none()
+    );
+    let mixed = append_scan(&metadata, 1, 5, metadata.current_schema(), true, &ctx)
+        .unwrap()
+        .unwrap();
     assert_eq!(mixed.snapshots.as_ref(), &[3, 5]);
     assert!(mixed.check_live_files);
     assert!(

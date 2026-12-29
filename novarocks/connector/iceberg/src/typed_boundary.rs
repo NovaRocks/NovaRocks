@@ -4305,7 +4305,9 @@ pub(crate) fn frozen_prepared_source_relations(
     };
     // The preparation already proved the history of these exact endpoints.
     // The frozen handle still needs both domain identities for an empty Delta.
-    use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis};
+    use novarocks_connector_api::connector::{
+        ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis,
+    };
     let lower_body_required = !matches!(
         facts,
         ConnectorChangeWindowFacts::NetZero(ConnectorChangeWindowNetZeroBasis::ReplaceOnly)

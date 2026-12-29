@@ -570,7 +570,9 @@ impl ConnectorMetadata for IcebergMetadata {
         }
         let selected = match choice {
             Choice::Current => metadata.current_snapshot_id(),
-            Choice::Branch(name) | Choice::Tag(name) => metadata.refs().get(name)
+            Choice::Branch(name) | Choice::Tag(name) => metadata
+                .refs()
+                .get(name)
                 .filter(|reference| reference.is_branch() == matches!(choice, Choice::Branch(_)))
                 .map(|reference| reference.snapshot_id),
             Choice::Snapshot(id) => Some(id),
@@ -598,7 +600,9 @@ impl ConnectorMetadata for IcebergMetadata {
             return Ok(unproven);
         }
         if from == to {
-            return Ok(ConnectorMvSourceEvidence::new(ConnectorMvSourceWindow::Equivalent));
+            return Ok(ConnectorMvSourceEvidence::new(
+                ConnectorMvSourceWindow::Equivalent,
+            ));
         }
         let (Some(ConnectorCanonicalReadPoint::Snapshot(from)), Some(to)) =
             (from.canonical_read_point(), selected)
@@ -2844,7 +2848,9 @@ fn snapshot_at_or_before(
     millis: i64,
 ) -> Option<i64> {
     // The last entry wins ties, as in ordinary SQL time travel.
-    metadata.history().iter()
+    metadata
+        .history()
+        .iter()
         .filter(|entry| entry.timestamp_ms() <= millis)
         .max_by_key(|entry| entry.timestamp_ms())
         .map(|entry| entry.snapshot_id)
@@ -3258,12 +3264,18 @@ mod plan_splits_pruning_tests {
             }
         });
         let mut refs = full.clone();
-        refs["metadata"]["snapshots"].as_array_mut().unwrap().remove(1);
+        refs["metadata"]["snapshots"]
+            .as_array_mut()
+            .unwrap()
+            .remove(1);
         let server = TestServer::start(
             Script::new()
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                .on_sequence("GET", "/v1/namespaces/db/tables/t",
-                    vec![Reply::json(200, &refs), Reply::json(200, &full)]),
+                .on_sequence(
+                    "GET",
+                    "/v1/namespaces/db/tables/t",
+                    vec![Reply::json(200, &refs), Reply::json(200, &full)],
+                ),
         );
         let uri = server.url();
         let (executor, _warehouse, connector) =
@@ -3279,21 +3291,31 @@ mod plan_splits_pruning_tests {
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 context: ctx.clone(),
             };
-            let create = |prepared| with_pure_schema_creation(&ctx, |creation| {
-                connector.create_prepared_table(prepared, creation)
-                    .map_err(metadata_creation_error)
-            }).unwrap();
+            let create = |prepared| {
+                with_pure_schema_creation(&ctx, |creation| {
+                    connector
+                        .create_prepared_table(prepared, creation)
+                        .map_err(metadata_creation_error)
+                })
+                .unwrap()
+            };
             let original = create(connector.prepare_table(request).await.unwrap());
             let projected = with_pure_schema_creation(&ctx, |creation| {
-                connector.create_observed_snapshot(&original, 102, &ctx, creation)
+                connector
+                    .create_observed_snapshot(&original, 102, &ctx, creation)
                     .map_err(metadata_creation_error)
-            }).unwrap();
+            })
+            .unwrap();
             assert!(original.schema().column_with_name("new").is_some());
             assert!(projected.schema().column_with_name("old").is_some());
             let compare = |observed: &ConnectorTableMetadata, from, to, choice| {
                 let window = prepared_source_fixture_window(&connector, &original, "db", from, to);
                 connector.mv_selected_source_window_evidence(
-                    observed, window.from_revision().unwrap(), window.to_revision(), choice, &ctx,
+                    observed,
+                    window.from_revision().unwrap(),
+                    window.to_revision(),
+                    choice,
+                    &ctx,
                 )
             };
             let dev = Choice::Branch("dev");
@@ -3303,23 +3325,52 @@ mod plan_splits_pruning_tests {
             assert!(!direct.missing_body);
             let partial = compare(&original, 101, 102, dev).unwrap();
             assert!(partial.missing_body && partial.observed_change);
-            assert_eq!(server.requests_to("GET", "/v1/namespaces/db/tables/t").len(), 1);
-            let complete = create(connector.complete_table_observation(&original, ctx.clone()).await.unwrap());
+            assert_eq!(
+                server
+                    .requests_to("GET", "/v1/namespaces/db/tables/t")
+                    .len(),
+                1
+            );
+            let complete = create(
+                connector
+                    .complete_table_observation(&original, ctx.clone())
+                    .await
+                    .unwrap(),
+            );
             for choice in [dev, Choice::Tag("release"), Choice::Snapshot(102)] {
                 let evidence = compare(&complete, 101, 102, choice).unwrap();
                 assert_eq!(evidence.relation, Relation::Advanced);
-                assert_eq!((evidence.first_switch_ms, evidence.first_change_ms), (None, None));
+                assert_eq!(
+                    (evidence.first_switch_ms, evidence.first_change_ms),
+                    (None, None)
+                );
             }
-            for choice in [Choice::Current, Choice::Branch("main"), Choice::Tag("dev"), Choice::TimestampMillis(1999)] {
-                assert_eq!(compare(&complete, 101, 102, choice).unwrap().relation, Relation::Unproven);
+            for choice in [
+                Choice::Current,
+                Choice::Branch("main"),
+                Choice::Tag("dev"),
+                Choice::TimestampMillis(1999),
+            ] {
+                assert_eq!(
+                    compare(&complete, 101, 102, choice).unwrap().relation,
+                    Relation::Unproven
+                );
             }
             let cutoff = Choice::TimestampMillis(2000);
             assert!(compare(&original, 101, 102, cutoff).unwrap().missing_body);
             let at_cutoff = compare(&complete, 101, 102, cutoff).unwrap();
             assert_eq!(at_cutoff.relation, Relation::Advanced);
             assert_eq!(at_cutoff.first_change_ms, Some(2000));
-            assert_eq!(compare(&complete, 101, 105, cutoff).unwrap().relation, Relation::Unproven);
-            assert_eq!(compare(&complete, 102, 101, Choice::Current).unwrap().relation, Relation::Unproven);
+            assert_eq!(
+                compare(&complete, 101, 105, cutoff).unwrap().relation,
+                Relation::Unproven
+            );
+            assert_eq!(
+                compare(&complete, 102, 101, Choice::Current)
+                    .unwrap()
+                    .relation,
+                Relation::Unproven
+            );
         });
         let requests = server.requests_to("GET", "/v1/namespaces/db/tables/t");
         assert_eq!(requests.len(), 2);

@@ -71,8 +71,12 @@ fn project_iceberg_ref_metadata(
             .enumerate()
             // SQL can only select the last switch in each millisecond.
             // Keep all switches on the original observation for lineage.
-            .filter(|(index, entry)| facts.snapshot_log().get(index + 1)
-                .is_none_or(|next| next.timestamp_millis != entry.timestamp_millis))
+            .filter(|(index, entry)| {
+                facts
+                    .snapshot_log()
+                    .get(index + 1)
+                    .is_none_or(|next| next.timestamp_millis != entry.timestamp_millis)
+            })
             .map(|(_, entry)| {
                 SqlTimeTravelSnapshotLogFacts::new(entry.snapshot_id, entry.timestamp_millis)
             })
@@ -552,7 +556,9 @@ impl HeldTableObservation {
         let state = bindings.observed_relations.lock().await;
         let identity = &self.original.identity;
         let key = QueryTableBindingKey::strict_base(
-            identity.catalog_name.as_str(), &identity.namespace, &identity.table,
+            identity.catalog_name.as_str(),
+            &identity.namespace,
+            &identity.table,
         );
         if !std::ptr::eq(self, state.table(&key)?.as_ref()) {
             return Err(CatalogResolutionError::failed(
@@ -572,23 +578,31 @@ impl HeldTableObservation {
     ) -> CatalogResolutionResult<&ConnectorTableMetadata> {
         let metadata = self.planning_pin.binding().metadata();
         let context = &self.context;
-        self.complete.get_or_try_init(|| async {
-            bindings.require_catalog_observation_allowed()
-                .map_err(CatalogResolutionError::failed)?;
-            let prepared = match io {
-                StatementCatalogIo::Governed(io) => {
-                    io.complete_table_observation(&self.planning_pin, &self.original, context.clone())
+        self.complete
+            .get_or_try_init(|| async {
+                bindings
+                    .require_catalog_observation_allowed()
+                    .map_err(CatalogResolutionError::failed)?;
+                let prepared = match io {
+                    StatementCatalogIo::Governed(io) => {
+                        io.complete_table_observation(
+                            &self.planning_pin,
+                            &self.original,
+                            context.clone(),
+                        )
                         .await
+                    }
+                    StatementCatalogIo::Async => {
+                        metadata
+                            .complete_table_observation(&self.original, context.clone())
+                            .await
+                    }
                 }
-                StatementCatalogIo::Async => {
-                    metadata.complete_table_observation(&self.original, context.clone())
-                        .await
-                }
-            }
-            .map_err(CatalogResolutionError::from_connector)?;
-            create_prepared_table(metadata.as_ref(), prepared, context)
-                .map_err(CatalogResolutionError::from_connector)
-        }).await
+                .map_err(CatalogResolutionError::from_connector)?;
+                create_prepared_table(metadata.as_ref(), prepared, context)
+                    .map_err(CatalogResolutionError::from_connector)
+            })
+            .await
     }
 
     async fn project(

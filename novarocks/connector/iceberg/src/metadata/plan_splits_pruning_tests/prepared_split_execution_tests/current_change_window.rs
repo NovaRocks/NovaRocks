@@ -88,7 +88,10 @@ fn write_file(path: &Path, fields: Vec<(&str, i32, ArrayRef)>) -> u64 {
 async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
     let append = matches!(
         evolution,
-        Evolution::ReaddX(_) | Evolution::ExpiredReaddX(_) | Evolution::Compact { .. } | Evolution::MissingAdditions
+        Evolution::ReaddX(_)
+            | Evolution::ExpiredReaddX(_)
+            | Evolution::Compact { .. }
+            | Evolution::MissingAdditions
     );
     let x = append || matches!(evolution, Evolution::ReaddXAfterOverwrite(_));
     let id = Arc::new(NestedField::required(
@@ -270,7 +273,9 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
         );
     }
     let current = match evolution {
-        Evolution::ReaddX(initial) | Evolution::ExpiredReaddX(initial) | Evolution::ReaddXAfterOverwrite(initial) => {
+        Evolution::ReaddX(initial)
+        | Evolution::ExpiredReaddX(initial)
+        | Evolution::ReaddXAfterOverwrite(initial) => {
             let mut field = NestedField::optional(3, "x", Type::Primitive(PrimitiveType::Long));
             if let Some(n) = initial {
                 field = field
@@ -290,7 +295,9 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
     }
     if matches!(
         evolution,
-        Evolution::ReaddX(Some(_)) | Evolution::ExpiredReaddX(Some(_)) | Evolution::ReaddXAfterOverwrite(Some(_))
+        Evolution::ReaddX(Some(_))
+            | Evolution::ExpiredReaddX(Some(_))
+            | Evolution::ReaddXAfterOverwrite(Some(_))
     ) {
         builder = builder.upgrade_format_version(FormatVersion::V3).unwrap();
     }
@@ -368,19 +375,37 @@ async fn prepare(fixture: &mut Fixture, selection: Selection) -> Result<(), Conn
     } else {
         prepared_source_fixture_metadata(&fixture.connector, "prepared_execution", &ctx).await
     };
-    let current = !matches!(selection, Selection::Historical | Selection::Append { historical: true, .. });
+    let current = !matches!(
+        selection,
+        Selection::Historical
+            | Selection::Append {
+                historical: true,
+                ..
+            }
+    );
     let to = match selection {
         Selection::Append { to, .. } => to,
         _ => 102,
     };
-    let observed = if matches!(selection, Selection::Append { historical: true, .. }) {
+    let observed = if matches!(
+        selection,
+        Selection::Append {
+            historical: true,
+            ..
+        }
+    ) {
         // Resolve explicit main and use the ordinary SQL projection. Its
         // snapshot ID is also the implicit head, but its schema is historical.
         let connector = &fixture.connector;
         let (refs, _) = connector.observed_read_references(&observed, &ctx)?;
-        assert!(refs.named_references().iter().any(|r| r.name.as_ref() == "main" && r.snapshot_id == to));
+        assert!(
+            refs.named_references()
+                .iter()
+                .any(|r| r.name.as_ref() == "main" && r.snapshot_id == to)
+        );
         with_pure_schema_creation(&ctx, |creation| {
-            connector.create_observed_snapshot(&observed, to, &ctx, creation)
+            connector
+                .create_observed_snapshot(&observed, to, &ctx, creation)
                 .map_err(metadata_creation_error)
         })?
     } else {
@@ -814,23 +839,45 @@ fn selected_append_projects_delta_and_to_after_the_lower_snapshot_expires() {
             std::fs::remove_file(warehouse.path().join("list-101.avro")).unwrap();
             for historical in [true, false] {
                 source.catalog.reads.lock().unwrap().clear();
-                prepare(&mut source, Selection::Append {
-                    historical,
-                    to: 102,
-                    policy: false,
-                    physical: false,
-                }).await.unwrap();
-                assert_eq!(*source.catalog.reads.lock().unwrap(), [SnapshotLoading::Refs]);
+                prepare(
+                    &mut source,
+                    Selection::Append {
+                        historical,
+                        to: 102,
+                        policy: false,
+                        physical: false,
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    *source.catalog.reads.lock().unwrap(),
+                    [SnapshotLoading::Refs]
+                );
                 let (id, first, second) = if historical {
                     (2, Some(10), Some(20))
                 } else {
                     (3, initial, initial)
                 };
-                assert_eq!(rows(&source, Projection::Delta, Some(id)).await, [(2, second, 1)]);
-                assert_eq!(rows(&source, Projection::To, Some(id)).await, [(1, first, 0), (2, second, 0)]);
-                assert!(source.read.metadata().project_prepared_source_read(
-                    &source.session, &source.prepared, Projection::From,
-                ).is_err());
+                assert_eq!(
+                    rows(&source, Projection::Delta, Some(id)).await,
+                    [(2, second, 1)]
+                );
+                assert_eq!(
+                    rows(&source, Projection::To, Some(id)).await,
+                    [(1, first, 0), (2, second, 0)]
+                );
+                assert!(
+                    source
+                        .read
+                        .metadata()
+                        .project_prepared_source_read(
+                            &source.session,
+                            &source.prepared,
+                            Projection::From,
+                        )
+                        .is_err()
+                );
             }
         });
     }

@@ -130,8 +130,10 @@ impl ConnectorReadSourcePreparationRequest {
         policy_affected: bool,
         require_physical_stability: bool,
     ) -> Result<Self, ConnectorError> {
-        if !matches!(self.selection, ConnectorReadSourceSelection::ChangeWindow(_))
-            || self.append_scan.is_some()
+        if !matches!(
+            self.selection,
+            ConnectorReadSourceSelection::ChangeWindow(_)
+        ) || self.append_scan.is_some()
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,

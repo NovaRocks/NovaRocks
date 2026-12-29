@@ -369,7 +369,9 @@ impl Work {
         if let crate::metadata::TableMetadataProjection::SnapshotTo(selected) = observed.projection
             && selected != to
         {
-            return Err(invalid("historical projection belongs to another upper snapshot"));
+            return Err(invalid(
+                "historical projection belongs to another upper snapshot",
+            ));
         }
         check_revision(
             &self.binding.catalog_binding(),
@@ -544,17 +546,30 @@ impl Work {
         if let Some((false, false)) = self.request.append_scan() {
             // Request the lower body only if the append proof failed and a
             // signed difference still needs it.
-            let metadata = self.access.as_ref().expect("original source access").metadata();
+            let metadata = self
+                .access
+                .as_ref()
+                .expect("original source access")
+                .metadata();
             if !self.complete_window_history
                 && metadata.snapshot_by_id(window.from_snapshot_id()).is_none()
-                && self.request.observed_source_facts()
+                && self
+                    .request
+                    .observed_source_facts()
                     .value::<IcebergObservedSourceReadFacts>(
                         self.binding.catalog_handle().catalog_name().as_str(),
                     )?
-                    .snapshots != SnapshotLoading::All
+                    .snapshots
+                    != SnapshotLoading::All
                 && crate::snapshot_history::lineage(
-                    metadata, Some(window.from_snapshot_id()), window.to_snapshot_id(), true, &self.context,
-                )?.relation == novarocks_connector_api::connector::ConnectorMvSourceWindow::Advanced
+                    metadata,
+                    Some(window.from_snapshot_id()),
+                    window.to_snapshot_id(),
+                    true,
+                    &self.context,
+                )?
+                .relation
+                    == novarocks_connector_api::connector::ConnectorMvSourceWindow::Advanced
             {
                 self.complete_window_history = true;
                 self.phase = Phase::BindEndpoints;
@@ -1073,7 +1088,9 @@ impl IcebergMetadataCpuOriginal {
                             // Either kind of To projection may omit an old
                             // equality key needed only for a retraction.
                             current_from: body.request.uses_current_schema()
-                                || physical.table.metadata()
+                                || physical
+                                    .table
+                                    .metadata()
                                     .snapshot_by_id(window.from_snapshot_id())
                                     .and_then(|snapshot| snapshot.schema_id())
                                     != Some(schema.schema_id()),

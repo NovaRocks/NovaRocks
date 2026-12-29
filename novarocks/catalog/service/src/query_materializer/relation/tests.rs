@@ -372,21 +372,31 @@ fn timestamp_reselection_preserves_the_last_switch_within_a_millisecond() {
     for (switches, expected) in [(vec![105, 102], 102), (vec![101, 102, 101], 101)] {
         let references = ConnectorReadReferenceFacts::try_new(
             vec![101, 102, 105],
-            switches.into_iter().map(|snapshot_id| ConnectorReadSnapshotLogEntry {
-                timestamp_millis: 2000,
-                snapshot_id,
-            }).chain([ConnectorReadSnapshotLogEntry {
-                timestamp_millis: 3000,
-                snapshot_id: 105,
-            }]).collect(),
+            switches
+                .into_iter()
+                .map(|snapshot_id| ConnectorReadSnapshotLogEntry {
+                    timestamp_millis: 2000,
+                    snapshot_id,
+                })
+                .chain([ConnectorReadSnapshotLogEntry {
+                    timestamp_millis: 3000,
+                    snapshot_id: 105,
+                }])
+                .collect(),
             vec![],
             Some(105),
-        ).unwrap();
-        let CatalogTimeTravelResolution::Selected(selection) = project_reference(&need, &references).unwrap() else {
+        )
+        .unwrap();
+        let CatalogTimeTravelResolution::Selected(selection) =
+            project_reference(&need, &references).unwrap()
+        else {
             panic!("timestamp must resolve on the observed history");
         };
         assert_eq!(selection.snapshot_id(), expected);
-        assert_eq!(selection.choice().unwrap(), SqlMvReadChoice::TimestampMillis(2000));
+        assert_eq!(
+            selection.choice().unwrap(),
+            SqlMvReadChoice::TimestampMillis(2000)
+        );
     }
 }
 
@@ -395,7 +405,11 @@ async fn sealed_statement_cannot_load_an_unobserved_original_by_name() {
     let bindings = QueryTableBindingStore::try_new().unwrap();
     bindings.seal_catalog_observations().await;
     let key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-    assert!(crate::query_catalog::relation::held_table_observation(&bindings, &key).await.is_err());
+    assert!(
+        crate::query_catalog::relation::held_table_observation(&bindings, &key)
+            .await
+            .is_err()
+    );
     assert!(bindings.captured_bindings().is_empty());
 }
 

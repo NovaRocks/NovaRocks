@@ -192,7 +192,15 @@ pub(crate) fn finish_change_window(
     to: &[IcebergReadFile],
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
-    analyze_change_window(metadata, metadata.current_schema(), from, to, |file| file, context, |_| Ok(()))
+    analyze_change_window(
+        metadata,
+        metadata.current_schema(),
+        from,
+        to,
+        |file| file,
+        context,
+        |_| Ok(()),
+    )
 }
 
 /// Publish file decisions to the same consumer that freezes the window.
@@ -475,15 +483,21 @@ fn classify_lineage(
     // The body at From is only necessary for an executable lower read.
     // Neither a replace-only proof nor a file delta reads intermediate schemas.
     let evidence = crate::snapshot_history::lineage(
-        metadata, Some(from_exclusive), to_inclusive, false, context,
+        metadata,
+        Some(from_exclusive),
+        to_inclusive,
+        false,
+        context,
     )?;
     match evidence.relation {
         novarocks_connector_api::connector::ConnectorMvSourceWindow::Equivalent => {
-            return Ok(ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NetZero(
-                ConnectorChangeWindowNetZeroBasis::ReplaceOnly,
-            )));
+            return Ok(ChangeWindowPlan::Resolved(
+                ConnectorChangeWindowFacts::NetZero(ConnectorChangeWindowNetZeroBasis::ReplaceOnly),
+            ));
         }
-        novarocks_connector_api::connector::ConnectorMvSourceWindow::Unproven => return Ok(broken()),
+        novarocks_connector_api::connector::ConnectorMvSourceWindow::Unproven => {
+            return Ok(broken());
+        }
         novarocks_connector_api::connector::ConnectorMvSourceWindow::Advanced => {}
     }
     if metadata.snapshot_by_id(from_exclusive).is_none() {
@@ -493,7 +507,9 @@ fn classify_lineage(
     let reason = match projection {
         SourceSchema::Current => {
             if !projects_snapshot(metadata, to_inclusive, &schema)? {
-                return Err(corrupt("Iceberg To snapshot cannot be read with the current schema"));
+                return Err(corrupt(
+                    "Iceberg To snapshot cannot be read with the current schema",
+                ));
             }
             (!projects_snapshot(metadata, from_exclusive, &schema)?).then_some(
                 ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
@@ -511,7 +527,9 @@ fn classify_lineage(
         }
     };
     Ok(match reason {
-        Some(reason) => ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(reason)),
+        Some(reason) => {
+            ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(reason))
+        }
         None => ChangeWindowPlan::Endpoints { schema },
     })
 }
@@ -526,7 +544,12 @@ fn projects_snapshot(
 ) -> Result<bool, ConnectorError> {
     let source = resolved_window_schema(metadata, id)?;
     Ok(source.schema_id() == projection.schema_id()
-        || projects_struct(metadata.format_version(), &source, source.as_struct(), projection.as_struct()))
+        || projects_struct(
+            metadata.format_version(),
+            &source,
+            source.as_struct(),
+            projection.as_struct(),
+        ))
 }
 
 fn projects_struct(
@@ -604,7 +627,8 @@ fn struct_projection_supported(
     next: &crate::iceberg::spec::StructType,
 ) -> bool {
     next.fields().iter().all(|field| {
-        previous.field_by_id(field.id)
+        previous
+            .field_by_id(field.id)
             .is_some_and(|prior| field_differs_only_by_name(prior, field))
     })
 }
@@ -620,9 +644,7 @@ fn type_differs_only_by_field_names(previous: &Type, next: &Type) -> bool {
     match (previous, next) {
         (Type::Primitive(previous), Type::Primitive(next)) => previous == next,
         (Type::Variant(previous), Type::Variant(next)) => previous == next,
-        (Type::Struct(previous), Type::Struct(next)) => {
-            struct_projection_supported(previous, next)
-        }
+        (Type::Struct(previous), Type::Struct(next)) => struct_projection_supported(previous, next),
         (Type::List(previous), Type::List(next)) => {
             field_differs_only_by_name(&previous.element_field, &next.element_field)
         }

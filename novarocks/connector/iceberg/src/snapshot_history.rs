@@ -18,8 +18,8 @@
 //! Iceberg's parent links and the format-defined effect of each snapshot.
 
 use novarocks_connector_api::connector::{
-    ConnectorMvSourceChoice, ConnectorMvSourceEvidence, ConnectorMvSourceWindow, ConnectorOperationControl,
-    ConnectorRequestContext,
+    ConnectorMvSourceChoice, ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
+    ConnectorOperationControl, ConnectorRequestContext,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
@@ -97,8 +97,12 @@ pub(crate) fn source_evidence(
     };
     // Iceberg accepts small clock skew. Do not binary-search this log or
     // assign a switch time to a path whose chronological order is unknown.
-    let switches = || metadata.history().iter()
-        .filter(move |entry| cutoff.is_none_or(|ms| entry.timestamp_ms() <= ms));
+    let switches = || {
+        metadata
+            .history()
+            .iter()
+            .filter(move |entry| cutoff.is_none_or(|ms| entry.timestamp_ms() <= ms))
+    };
     let mut previous_ms = None;
     let mut last = None;
     for entry in switches() {
@@ -130,7 +134,9 @@ pub(crate) fn source_evidence(
         index
     } else {
         // A truncated log cannot date the first transition out of an empty table.
-        let Some(initial) = switches().next() else { return Ok(evidence); };
+        let Some(initial) = switches().next() else {
+            return Ok(evidence);
+        };
         let Some(first) = metadata.snapshot_by_id(initial.snapshot_id) else {
             evidence.missing_body |= partial;
             return Ok(evidence);
