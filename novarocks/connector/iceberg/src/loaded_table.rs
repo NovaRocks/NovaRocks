@@ -67,6 +67,7 @@ impl IcebergAccessDelegation {
 /// intentionally has no `Clone`, and its table accessor never embeds the
 /// delegation in Iceberg's `Table`/`FileIO` values.
 pub(crate) struct IcebergLoadedTable {
+    pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     materialization: IcebergLoadedTableMaterialization,
     access_delegation: IcebergAccessDelegation,
 }
@@ -91,6 +92,7 @@ impl IcebergLoadedTable {
         Self {
             materialization: IcebergLoadedTableMaterialization::Materialized(table),
             access_delegation,
+            glue: None,
         }
     }
 
@@ -103,6 +105,7 @@ impl IcebergLoadedTable {
                 materialization,
             )),
             access_delegation,
+            glue: None,
         }
     }
 
@@ -885,6 +888,7 @@ fn unavailable(message: String) -> ConnectorError {
 
 #[derive(Clone)]
 pub struct IcebergPhysicalTable {
+    pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     pub table: crate::iceberg::table::Table,
     attempt_access: Option<IcebergVendedS3RenewalCapability>,
 }
@@ -894,6 +898,7 @@ pub struct IcebergPhysicalTable {
 /// FileIO, cancellation scope, storage resolver, or resource ledger.
 #[derive(Clone)]
 pub(crate) struct IcebergAttemptTableAccess {
+    pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     identifier: crate::iceberg::TableIdent,
     metadata: crate::iceberg::spec::TableMetadataRef,
     metadata_location: Option<String>,
@@ -909,6 +914,7 @@ impl IcebergAttemptTableAccess {
             metadata_location: table.table.metadata_location().map(str::to_owned),
             readonly: table.table.readonly(),
             renewal: table.attempt_access_if_vended(),
+            glue: table.glue,
         }
     }
 
@@ -972,7 +978,11 @@ impl IcebergAttemptTableAccess {
         }
         builder
             .build()
-            .map(IcebergPhysicalTable::new)
+            .map(|table| {
+                let mut physical = IcebergPhysicalTable::new(table);
+                physical.glue = self.glue.clone();
+                physical
+            })
             .map(|table| match &self.renewal {
                 Some(renewal) => table.with_attempt_access(renewal.clone()),
                 None => table,
@@ -1071,6 +1081,7 @@ impl IcebergPhysicalTable {
         Self {
             table,
             attempt_access: None,
+            glue: None,
         }
     }
 

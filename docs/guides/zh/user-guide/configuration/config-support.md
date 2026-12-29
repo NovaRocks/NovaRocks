@@ -109,7 +109,7 @@
 | `hive.metastore.glue.proxy-api-id` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.metastore.glue.read-statistics-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.metastore.glue.region` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Glue service region |
-| `hive.metastore.glue.skip-archive` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `hive.metastore.glue.skip-archive` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Skip archival of previous Glue table versions on update |
 | `hive.metastore.glue.sts.endpoint` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Endpoint of STS for Glue |
 | `hive.metastore.glue.sts.region` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Region of STS for Glue |
 | `hive.metastore.glue.threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

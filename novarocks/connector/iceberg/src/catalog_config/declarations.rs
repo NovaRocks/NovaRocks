@@ -446,6 +446,10 @@ const RULES: &[Rule] = rules! {
     "hive.metastore.glue.max-connections", GLUE, Supported(Text), Trino("30"), Role(Fe),
         "Maximum simultaneous Glue calls"
         => digest(DigestDefault::Glue);
+    "hive.metastore.glue.skip-archive", GLUE, Supported(Boolean), Trino("true"), Role(Fe),
+        "Skip archival of previous Glue table versions on update"
+        => canonicalize(Canonicalization::Boolean)
+        => digest(DigestDefault::Glue);
     "hive.metastore.glue.max-error-retries", GLUE, Supported(Text), Trino("10"), Role(Fe),
         "Maximum number of Glue attempts including the initial request"
         => digest(DigestDefault::Glue);

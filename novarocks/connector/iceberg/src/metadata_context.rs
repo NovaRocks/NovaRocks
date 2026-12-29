@@ -1627,6 +1627,7 @@ impl IcebergMetadataContext {
         snapshots: crate::catalog::SnapshotLoading,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         let (namespace, table) = target;
+        let glue = loaded.glue.clone();
         let (materialization, access_delegation) = loaded.into_parts();
         if let Some(seed) = access_delegation.into_vended_lease_seed() {
             let request_binding = request_context.map_or_else(
@@ -1663,7 +1664,8 @@ impl IcebergMetadataContext {
             );
         }
         let loaded_table = materialization.into_static_table()?;
-        let physical = IcebergPhysicalTable::new(loaded_table);
+        let mut physical = IcebergPhysicalTable::new(loaded_table);
+        physical.glue = glue;
         // The catalog read may have built this table with a request-bound
         // FileIO. Only its resource-free facts may enter the request cache;
         // the complete table may enter the generation cache only without a

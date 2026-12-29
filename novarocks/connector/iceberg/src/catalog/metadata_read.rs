@@ -35,6 +35,7 @@ pub(crate) fn complete_metadata(
             )
         })?;
     Ok(CatalogCommitBase {
+        glue: None,
         metadata,
         metadata_location: location.to_owned(),
     })

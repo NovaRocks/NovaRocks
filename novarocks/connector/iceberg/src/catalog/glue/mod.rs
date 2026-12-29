@@ -20,6 +20,14 @@ pub(crate) mod create;
 pub(crate) mod drop;
 pub(crate) use client::GlueClient;
 
+/// The projection belongs to the same GetTable response as the Iceberg pointer.
+#[derive(Clone, Debug)]
+pub(crate) struct GlueBaseline {
+    pub version: Option<String>,
+    pub owner: Option<String>,
+    pub location: Option<String>,
+}
+
 pub(crate) struct GlueCatalog {
     client: Arc<GlueClient>,
     publication_generation: super::publication::PublicationGeneration,
@@ -309,6 +317,31 @@ impl NovaRocksCatalog for GlueCatalog {
             self.client.observe(table, binding.clone()),
         )
         .await
+    }
+
+    async fn load_commit_base_for_request(
+        &self,
+        table: CatalogTableName,
+        _file_io: crate::iceberg::io::FileIO,
+        snapshots: super::SnapshotLoading,
+        binding: IcebergReadBinding,
+    ) -> crate::iceberg::Result<super::CatalogCommitBase> {
+        let failure = |e: ConnectorError| {
+            crate::iceberg::Error::new(
+                crate::iceberg::ErrorKind::Unexpected,
+                "Could not load the Glue commit base",
+            )
+            .with_source(e)
+        };
+        let loaded = self
+            .observe_table_for_read(table, binding, snapshots)
+            .await
+            .map_err(|e| failure(e.into()))?;
+        let glue = loaded.glue.clone();
+        let table = loaded.into_parts().0.into_static_table().map_err(failure)?;
+        let mut base = super::CatalogCommitBase::from_table(table)?;
+        base.glue = glue;
+        Ok(base)
     }
 
     async fn view_exists(&self, view: CatalogTableName) -> Result<bool, ConnectorError> {

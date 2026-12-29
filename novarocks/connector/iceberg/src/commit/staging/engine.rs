@@ -39,6 +39,11 @@ use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorReq
 )]
 #[derive(Clone)]
 pub enum StagingBase {
+    Glue {
+        metadata: TableMetadata,
+        metadata_location: String,
+        baseline: Arc<crate::catalog::glue::GlueBaseline>,
+    },
     Existing {
         metadata: TableMetadata,
         metadata_location: String,
@@ -67,6 +72,7 @@ pub trait Preparer: Send + Sync {
 // Canonical replay and requirement derivation are pure. Artifact-producing
 // preparers and metadata-only callers share this state without sharing I/O.
 struct StagingState {
+    glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     base: TableMetadata,
     identity: BaseIdentity,
     location: Option<String>,
@@ -79,9 +85,23 @@ struct StagingState {
 
 impl StagingState {
     fn begin(base: StagingBase, intent: &OperationIntent) -> Result<Self> {
+        let glue = match &base {
+            StagingBase::Glue { baseline, .. } => {
+                if baseline.version.as_deref().is_none_or(str::is_empty) {
+                    return Err(invalid("Glue conditional update requires VersionId"));
+                }
+                Some(Arc::clone(baseline))
+            }
+            _ => None,
+        };
         let mut selections = Selections::default();
         let (base, identity, location, updates, mut requirements) = match base {
-            StagingBase::Existing {
+            StagingBase::Glue {
+                metadata,
+                metadata_location,
+                ..
+            }
+            | StagingBase::Existing {
                 metadata,
                 metadata_location,
             } => {
@@ -168,6 +188,7 @@ impl StagingState {
         }
         let initialization_len = updates.len();
         Ok(Self {
+            glue,
             metadata: Arc::new(base.clone()),
             base,
             identity,
@@ -248,7 +269,7 @@ impl StagingState {
         intent: &OperationIntent,
         artifacts: AttemptArtifacts,
     ) -> Result<FrozenRequest> {
-        FrozenRequest::new(FrozenRequestParts {
+        let mut request = FrozenRequest::new(FrozenRequestParts {
             shape: intent.shape(),
             target: intent.target().ident.clone(),
             target_ref: intent.target_ref().to_owned(),
@@ -257,7 +278,12 @@ impl StagingState {
             updates: self.updates,
             artifacts,
         })?
-        .with_base_facts(&self.base)
+        .with_base_facts(&self.base)?;
+        request.glue = self.glue.map(|baseline| crate::commit::model::GlueCommit {
+            baseline,
+            metadata: self.metadata,
+        });
+        Ok(request)
     }
 }
 
@@ -403,6 +429,30 @@ pub(crate) fn freeze_existing_change(
     change: PreparedChange,
     context: &ConnectorRequestContext,
 ) -> Result<FrozenRequest> {
+    freeze_observed_change(
+        target,
+        target_ref,
+        base,
+        metadata_location,
+        shape,
+        attempt,
+        change,
+        context,
+        None,
+    )
+}
+
+pub(crate) fn freeze_observed_change(
+    target: TableIdent,
+    target_ref: &str,
+    base: &TableMetadata,
+    metadata_location: &str,
+    shape: RequestShape,
+    attempt: AttemptToken,
+    change: PreparedChange,
+    context: &ConnectorRequestContext,
+    glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
+) -> Result<FrozenRequest> {
     let check = || {
         context.check_active().map_err(|error| {
             Error::new(ErrorKind::Unexpected, "Iceberg staging preparation stopped")
@@ -432,13 +482,20 @@ pub(crate) fn freeze_existing_change(
         summary: Default::default(),
         token: attempt.operation(),
     })?;
-    let mut state = StagingState::begin(
-        StagingBase::Existing {
-            metadata: base.clone(),
-            metadata_location: metadata_location.to_owned(),
+    let metadata = base.clone();
+    let metadata_location = metadata_location.to_owned();
+    let observed = match glue {
+        Some(baseline) => StagingBase::Glue {
+            metadata,
+            metadata_location,
+            baseline,
         },
-        &intent,
-    )?;
+        None => StagingBase::Existing {
+            metadata,
+            metadata_location,
+        },
+    };
+    let mut state = StagingState::begin(observed, &intent)?;
     state.stage_change(&intent, change)?;
     check()?;
     state.freeze(&intent, AttemptArtifacts::empty(attempt))

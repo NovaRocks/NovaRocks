@@ -535,7 +535,7 @@ async fn alter_table_metadata(
                     }
                     _ => unreachable!("table metadata preparation requires an alteration"),
                 };
-                let frozen = crate::commit::staging::freeze_existing_change(
+                let frozen = crate::commit::staging::freeze_observed_change(
                     loaded.table.identifier().clone(),
                     "main",
                     metadata,
@@ -549,6 +549,7 @@ async fn alter_table_metadata(
                     ),
                     change,
                     &request.context,
+                    loaded.glue.clone(),
                 )
                 .map_err(|error| invalid(error.to_string()))?;
                 let external = evidence(

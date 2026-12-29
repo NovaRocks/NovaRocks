@@ -24,8 +24,8 @@ mod requirements;
 mod snapshot_id;
 mod view;
 
-pub(crate) use engine::freeze_existing_change;
 pub use engine::{PreparedChange, Preparer, StagingBase, StagingEngine};
+pub(crate) use engine::{freeze_existing_change, freeze_observed_change};
 pub use initialization::staged_create_updates;
 pub use manifests::{ManifestEntryWrite, write_manifest, write_manifest_list};
 pub(crate) use manifests::{RollingDataManifest, write_sourced_manifest};

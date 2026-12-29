@@ -684,7 +684,7 @@ fn execute_existing_publication(
                         _ => unreachable!(),
                     };
                     let token = OperationToken::from_mutation(request.operation_id);
-                    let frozen = crate::commit::staging::freeze_existing_change(
+                    let frozen = crate::commit::staging::freeze_observed_change(
                         loaded.table.identifier().clone(),
                         "main",
                         metadata,
@@ -699,6 +699,7 @@ fn execute_existing_publication(
                         AttemptToken::new(token, 0),
                         change,
                         &request.context,
+                        loaded.glue.clone(),
                     )
                     .map_err(|error| invalid(error.to_string()))?;
                     let external_evidence = evidence(
