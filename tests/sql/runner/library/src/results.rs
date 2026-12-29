@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::golden::comparison::{Relation, Rules, compare_relations};
 use crate::types::*;
 use anyhow::{Context, Result};
 use regex::Regex;
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,25 +101,6 @@ pub fn load_expected_results_with_variables(
     }
     Ok(sets)
 }
-#[cfg(test)]
-pub fn load_expected_results(
-    path: &Path,
-    _multi_step: bool,
-    _marker: &Regex,
-    _single_step: Option<usize>,
-) -> Option<BTreeMap<usize, ResultSet>> {
-    match load_expected_results_with_variables(path, &HashMap::new()) {
-        Ok(sets) => Some(sets),
-        Err(error) => {
-            eprintln!(
-                "failed to load canonical golden {}: {error:#}",
-                path.display()
-            );
-            None
-        }
-    }
-}
-
 /// Flat views serve existing EXPLAIN, metadata and textual assertions only.
 /// Golden equality always compares the original typed blocks separately.
 pub fn project_golden_blocks(blocks: &[crate::golden::Block]) -> Result<ResultSet> {
@@ -194,32 +175,6 @@ pub fn execution_golden(step: &SqlStep, execution: &QueryExecution) -> Result<Go
         source: section.clone(),
         expanded: section,
     })
-}
-
-pub fn write_result_file(
-    path: &Path,
-    sets: &BTreeMap<usize, ResultSet>,
-    _multi_step: bool,
-) -> Result<()> {
-    let mut source = crate::golden::GoldenFile::default();
-    let mut expanded = crate::golden::GoldenFile::default();
-    for (number, set) in sets {
-        let golden = set
-            .golden
-            .as_ref()
-            .context("recorded result lacks typed golden blocks")?;
-        anyhow::ensure!(
-            golden.source.step == *number && golden.expanded.step == *number,
-            "recorded section identity mismatch"
-        );
-        source.sections.push(golden.source.clone());
-        expanded.sections.push(golden.expanded.clone());
-    }
-    let text = source.render_template(&expanded)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, text).with_context(|| format!("write canonical golden {}", path.display()))
 }
 
 #[cfg(test)]
@@ -372,206 +327,57 @@ fn describe_row(header: &[String], row: &[String]) -> String {
         .join(", ")
 }
 
-pub fn parse_float(cell: &str) -> Option<f64> {
-    let value = cell.parse::<f64>().ok()?;
-    if value.is_finite() { Some(value) } else { None }
-}
-
-pub fn cell_equal(expected: &str, actual: &str, epsilon: Option<f64>) -> bool {
-    if expected == actual {
-        return true;
-    }
-    let Some(eps) = epsilon else {
-        return false;
-    };
-
-    let Some(left) = parse_float(expected) else {
-        return false;
-    };
-    let Some(right) = parse_float(actual) else {
-        return false;
-    };
-
-    (left - right).abs() <= eps
-}
-
-pub fn compare_headers(expected: &[String], actual: &[String]) -> (bool, String) {
-    if expected == actual {
-        (true, String::new())
-    } else {
-        (
-            false,
-            format!(
-                "header mismatch (actual={:?}, expected={:?})",
-                actual, expected
-            ),
+/// One rule set per result block of the execution, in block order.
+pub fn execution_rules(
+    step: &SqlStep,
+    execution: &QueryExecution,
+    order_sensitive_default: bool,
+    float_epsilon_default: Option<f64>,
+) -> Vec<Rules> {
+    let resolve = |statement: &str| {
+        Rules::resolve(
+            step.meta.order_sensitive,
+            order_sensitive_default,
+            statement,
+            step.meta.float_epsilon.or(float_epsilon_default),
         )
-    }
-}
-
-pub fn compare_rows_ordered(
-    expected_rows: &[Vec<String>],
-    actual_rows: &[Vec<String>],
-    epsilon: Option<f64>,
-) -> (bool, String) {
-    if expected_rows.len() != actual_rows.len() {
-        return (
-            false,
-            format!(
-                "row count mismatch (actual={}, expected={})",
-                actual_rows.len(),
-                expected_rows.len()
-            ),
-        );
-    }
-
-    for (row_idx, (expected_row, actual_row)) in
-        expected_rows.iter().zip(actual_rows.iter()).enumerate()
-    {
-        if expected_row.len() != actual_row.len() {
-            return (
-                false,
-                format!(
-                    "column count mismatch at row {} (actual={}, expected={})",
-                    row_idx,
-                    actual_row.len(),
-                    expected_row.len()
-                ),
-            );
-        }
-
-        for (col_idx, (expected_cell, actual_cell)) in
-            expected_row.iter().zip(actual_row.iter()).enumerate()
-        {
-            if !cell_equal(expected_cell, actual_cell, epsilon) {
-                return (
-                    false,
-                    format!(
-                        "value mismatch at row {}, col {} (actual={}, expected={})",
-                        row_idx, col_idx, actual_cell, expected_cell
-                    ),
-                );
-            }
-        }
-    }
-
-    (true, String::new())
-}
-
-pub fn normalized_cell_for_sort(cell: &str, epsilon: Option<f64>) -> String {
-    let Some(eps) = epsilon else {
-        return format!("s:{}", cell);
     };
-
-    let Some(value) = parse_float(cell) else {
-        return format!("s:{}", cell);
-    };
-
-    let bucket = (value / eps).round() as i64;
-    format!("f:{}", bucket)
+    if crate::shell::is_shell_step(&step.sql) {
+        return vec![resolve(&step.sql)];
+    }
+    execution
+        .result_statements
+        .iter()
+        .map(|statement| resolve(statement))
+        .collect()
 }
 
-pub fn compare_rows_unordered(
-    expected_rows: &[Vec<String>],
-    actual_rows: &[Vec<String>],
+/// Compare two reads of one materialized view as unordered rows.
+///
+/// Its storage may declare another type than the definition computes, so only
+/// names and values belong to this check.
+pub(crate) fn view_reads_difference(
+    expected: &QueryExecution,
+    actual: &QueryExecution,
     epsilon: Option<f64>,
-) -> (bool, String) {
-    if expected_rows.len() != actual_rows.len() {
-        return (
-            false,
-            format!(
-                "row count mismatch (actual={}, expected={})",
-                actual_rows.len(),
-                expected_rows.len()
-            ),
-        );
-    }
-
-    if epsilon.is_none() {
-        let mut expected_counter: HashMap<Vec<String>, usize> = HashMap::new();
-        let mut actual_counter: HashMap<Vec<String>, usize> = HashMap::new();
-
-        for row in expected_rows {
-            *expected_counter.entry(row.clone()).or_insert(0) += 1;
-        }
-        for row in actual_rows {
-            *actual_counter.entry(row.clone()).or_insert(0) += 1;
-        }
-
-        if expected_counter == actual_counter {
-            return (true, String::new());
-        }
-
-        let mut missing_detail = None;
-        for (row, count) in &expected_counter {
-            let actual_count = actual_counter.get(row).copied().unwrap_or(0);
-            if *count > actual_count {
-                missing_detail = Some(format!("missing row x{}: {:?}", count - actual_count, row));
-                break;
-            }
-        }
-
-        let mut extra_detail = None;
-        for (row, count) in &actual_counter {
-            let expected_count = expected_counter.get(row).copied().unwrap_or(0);
-            if *count > expected_count {
-                extra_detail = Some(format!(
-                    "unexpected row x{}: {:?}",
-                    count - expected_count,
-                    row
-                ));
-                break;
-            }
-        }
-
-        let mut details = Vec::new();
-        if let Some(d) = missing_detail {
-            details.push(d);
-        }
-        if let Some(d) = extra_detail {
-            details.push(d);
-        }
-
-        return (false, details.join("; "));
-    }
-
-    let mut expected_sorted = expected_rows.to_vec();
-    let mut actual_sorted = actual_rows.to_vec();
-
-    let sort_by_epsilon = |a: &Vec<String>, b: &Vec<String>| -> Ordering {
-        let ka: Vec<String> = a
-            .iter()
-            .map(|cell| normalized_cell_for_sort(cell, epsilon))
-            .collect();
-        let kb: Vec<String> = b
-            .iter()
-            .map(|cell| normalized_cell_for_sort(cell, epsilon))
-            .collect();
-        ka.cmp(&kb)
+) -> Option<String> {
+    let relation = |execution: &QueryExecution| match execution.typed_results.as_slice() {
+        [result] => Relation::from_result(result),
+        results => anyhow::bail!("expected one result, got {}", results.len()),
     };
-
-    expected_sorted.sort_by(sort_by_epsilon);
-    actual_sorted.sort_by(sort_by_epsilon);
-    compare_rows_ordered(&expected_sorted, &actual_sorted, epsilon)
-}
-
-pub fn compare_result_sets(
-    expected_header: &[String],
-    expected_rows: &[Vec<String>],
-    actual_header: &[String],
-    actual_rows: &[Vec<String>],
-    order_sensitive: bool,
-    epsilon: Option<f64>,
-) -> (bool, String) {
-    let (ok, msg) = compare_headers(expected_header, actual_header);
-    if !ok {
-        return (false, msg);
-    }
-
-    if order_sensitive {
-        compare_rows_ordered(expected_rows, actual_rows, epsilon)
-    } else {
-        compare_rows_unordered(expected_rows, actual_rows, epsilon)
+    let compared = relation(expected).and_then(|expected| {
+        let mut actual = relation(actual)?;
+        for (actual, expected) in actual.columns.iter_mut().zip(&expected.columns) {
+            actual.type_name.clone_from(&expected.type_name);
+            actual.type_signature.clone_from(&expected.type_signature);
+        }
+        let rules = Rules::resolve(Some(false), false, "", epsilon);
+        Ok(compare_relations(&expected, &actual, &rules))
+    });
+    match compared {
+        Ok(comparison) if comparison.is_equal() => None,
+        Ok(comparison) => Some(comparison.to_string()),
+        Err(error) => Some(format!("{error:#}")),
     }
 }
 
@@ -687,14 +493,18 @@ pub fn normalize_explain_output_rows(step: &SqlStep, rows: &[Vec<String>]) -> Ve
     rows
 }
 
+/// The author declared an outcome that replaces recorded rows.
+pub(crate) fn step_declares_no_recorded_result(meta: &QueryMeta) -> bool {
+    meta.has_error_expectation()
+        || meta.skip_result_check
+        || !meta.result_contains.is_empty()
+        || !meta.result_contains_any.is_empty()
+        || !meta.result_not_contains.is_empty()
+        || meta.result_rows_count.is_some()
+}
+
 pub fn step_allows_missing_expected_result(step: &SqlStep) -> bool {
-    step.meta.has_error_expectation()
-        || step.meta.skip_result_check
-        || !step.meta.result_contains.is_empty()
-        || !step.meta.result_contains_any.is_empty()
-        || !step.meta.result_not_contains.is_empty()
-        || step.meta.result_rows_count.is_some()
-        || step_has_implicit_skip_result(step)
+    step_declares_no_recorded_result(&step.meta) || step_has_implicit_skip_result(step)
 }
 
 pub fn step_requires_recorded_result(step: &SqlStep) -> bool {
@@ -708,9 +518,13 @@ pub fn step_has_implicit_skip_result(step: &SqlStep) -> bool {
         // Invalid SQL must not silently waive the result assertion.
         return false;
     };
-    let Some(statement) = statements.last() else {
-        return false;
-    };
+    statements
+        .last()
+        .is_some_and(|statement| statement_returns_no_rows(statement))
+}
+
+/// Whether the kind of one statement rules out a relation in its response.
+pub(crate) fn statement_returns_no_rows(statement: &str) -> bool {
     // These table procedures return metric rows. Preserve the implicit
     // completion handling for the other table procedures.
     use novarocks_sql_parser::ast::TrinoStatement::*;
@@ -817,17 +631,20 @@ pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<PathBu
     fs::write(out_dir.join("diff.txt"), format!("{}\n", request.reason))?;
     Ok(out_dir)
 }
-pub fn golden_actual_digest(
-    section: &crate::golden::Section,
-    order_sensitive: bool,
-) -> Result<String> {
+/// Digest that ignores row order exactly where the comparison ignores it.
+/// `rules` holds one entry per block of `section`.
+pub fn golden_digest_by_rules(section: &crate::golden::Section, rules: &[Rules]) -> Result<String> {
+    anyhow::ensure!(
+        section.blocks.len() == rules.len(),
+        "golden digest requires one rule set per block"
+    );
     let mut stable = section.clone();
     stable.step = 1;
-    if !order_sensitive {
-        for block in &mut stable.blocks {
-            if let crate::golden::Block::Typed { rows, .. } = block {
-                rows.sort();
-            }
+    for (index, block) in stable.blocks.iter_mut().enumerate() {
+        if let crate::golden::Block::Typed { rows, .. } = block
+            && !rules[index].ordered
+        {
+            rows.sort();
         }
     }
     let file = crate::golden::GoldenFile {
@@ -838,6 +655,83 @@ pub fn golden_actual_digest(
         .split_once('\n')
         .context("golden digest section framing")?;
     Ok(crate::results_record::digest(content.as_bytes()))
+}
+
+#[cfg(test)]
+mod comparison_input_tests {
+    use super::*;
+    use crate::golden::{Block, Section, parse_type};
+    use novarocks_test_trino_client::{Column, StatementResult, TrinoValue};
+
+    fn read(type_name: &str, cells: &[&str]) -> QueryExecution {
+        QueryExecution {
+            shell_result: None,
+            result_statements: vec!["SELECT v FROM mv".into()],
+            typed_results: vec![StatementResult {
+                columns: vec![Column {
+                    name: "v".into(),
+                    type_name: type_name.into(),
+                    type_signature: parse_type(type_name).unwrap(),
+                }],
+                rows: cells
+                    .iter()
+                    .map(|cell| vec![TrinoValue::Text(cell.to_string())])
+                    .collect(),
+                query_id: "query".into(),
+                pages: 1,
+                update_type: None,
+                update_count: None,
+                terminal_stats: None,
+            }],
+            header: Vec::new(),
+            rows: Vec::new(),
+            text_output: String::new(),
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn view_reads_compare_values_without_the_storage_type() {
+        let stored = read("varchar", &["a", "b"]);
+        assert_eq!(
+            view_reads_difference(&stored, &read("varchar(1)", &["b", "a"]), None),
+            None
+        );
+        assert!(view_reads_difference(&stored, &read("varchar(1)", &["b", "b"]), None).is_some());
+        let mut renamed = read("varchar", &["a", "b"]);
+        renamed.typed_results[0].columns[0].name = "w".into();
+        assert!(view_reads_difference(&stored, &renamed, None).is_some());
+    }
+
+    #[test]
+    fn digest_ignores_row_order_only_in_unordered_blocks() {
+        let step = SqlStep {
+            query_number: 1,
+            sql: String::new(),
+            meta: QueryMeta::default(),
+        };
+        let mut execution = read("varchar", &[]);
+        execution.result_statements = vec![
+            "SELECT v FROM mv".into(),
+            "SELECT v FROM mv ORDER BY v".into(),
+        ];
+        let rules = execution_rules(&step, &execution, false, None);
+        let digest = |first: [&str; 2], second: [&str; 2]| {
+            let block = |cells: [&str; 2]| Block::Typed {
+                types: vec!["varchar".into()],
+                names: vec!["v".into()],
+                rows: cells.map(|cell| vec![cell.to_string()]).to_vec(),
+            };
+            let section = Section {
+                step: 1,
+                blocks: vec![block(first), block(second)],
+            };
+            golden_digest_by_rules(&section, &rules).unwrap()
+        };
+        let original = digest(["a", "b"], ["a", "b"]);
+        assert_eq!(digest(["b", "a"], ["a", "b"]), original);
+        assert_ne!(digest(["a", "b"], ["b", "a"]), original);
+    }
 }
 
 #[cfg(test)]

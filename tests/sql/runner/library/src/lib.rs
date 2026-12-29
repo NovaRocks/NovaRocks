@@ -15,8 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod ad_hoc;
 mod be_log_directive;
 pub mod build_information;
+mod case_binding;
 mod case_conditions;
 mod case_schedule;
 mod catalog_symbol;
@@ -24,6 +26,8 @@ mod cluster;
 mod config;
 mod control_plan;
 mod dataset_fixture;
+mod difference;
+mod execution_plan;
 mod extension_manifest;
 mod failure_artifacts;
 mod fault_injection;
@@ -44,8 +48,13 @@ mod parser;
 mod preconfigured_catalogs;
 mod publication_catalog;
 mod publication_service;
-#[cfg(test)]
-mod reference_binding;
+mod recording;
+#[expect(
+    dead_code,
+    reason = "the execution loop does not run a reference engine yet"
+)]
+mod reference_run;
+mod replay;
 mod results;
 mod results_record;
 mod run_inputs;
@@ -63,6 +72,7 @@ pub mod statement_stats_directive;
 mod suite_manifest;
 mod types;
 mod verified_step;
+mod verify_profile;
 
 pub use parser::{CaseSourceDefinition, CaseSourceStep, extract_case_source_definition};
 pub use types::QueryMeta;
@@ -81,10 +91,9 @@ use crate::config::{
 use crate::failure_artifacts::{FailureArtifactContext, FailureArtifactRecorder};
 use crate::parser::load_suite_hook;
 use crate::results::{
-    MismatchArtifacts, case_result_path, compare_result_sets, find_legacy_result_paths,
-    normalize_explain_timing_rows, step_allows_missing_expected_result,
-    step_has_implicit_skip_result, step_requires_recorded_result, step_retry_count,
-    step_retry_interval, verify_text_assertions, write_mismatch_artifacts, write_result_file,
+    MismatchArtifacts, case_result_path, find_legacy_result_paths, normalize_explain_timing_rows,
+    step_allows_missing_expected_result, step_has_implicit_skip_result, step_retry_count,
+    step_retry_interval, verify_text_assertions, write_mismatch_artifacts,
 };
 use crate::run_variant::RunVariant;
 use crate::runner::{
@@ -173,8 +182,12 @@ fn resolve_effective_target_port(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Mode {
+    /// Check one engine against the recorded expectations.
     Verify,
+    /// Write recorded rows from the engine that owns each step.
     Record,
+    /// Compare NovaRocks, Trino and the recorded expectations with each other.
+    Diff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,14 +496,14 @@ fn annotate_failure_with_engine_error_code(message: &str, source: &str) -> Strin
 // CLI
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(
     name = "novarocks-sql-test",
     about = "Run SQL correctness tests for suite directories under tests/sql/correctness/"
 )]
 pub(crate) struct Cli {
     /// Suite name(s), comma-separated. Use "all" for all active suite containers.
-    #[arg(long, required_unless_present_any = ["list_extensions", "list_suites", "list_declarations", "list_legacy_goldens", "feature", "member"])]
+    #[arg(long, required_unless_present_any = ["list_extensions", "list_suites", "list_declarations", "list_legacy_goldens", "feature", "member", "sql"])]
     suite: Option<String>,
 
     /// Include explicitly enabled members in this suite selection.
@@ -585,6 +598,31 @@ pub(crate) struct Cli {
 
     #[arg(long, value_enum, default_value_t = Mode::Verify)]
     mode: Mode,
+
+    /// Run one engine only. Verify defaults to NovaRocks; record defaults to
+    /// every engine that owns a selected result.
+    #[arg(long, value_enum)]
+    engine: Option<execution_plan::Engine>,
+
+    /// Compare one SQL statement on both engines without a case file.
+    #[arg(long, value_name = "SQL", conflicts_with_all = [
+        "suite", "include_explicit", "selection_group", "feature", "member", "only", "skip",
+        "limit", "sql_dir", "result_dir", "sql_glob", "list_extensions", "list_suites",
+        "list_declarations", "list_legacy_goldens"
+    ])]
+    sql: Option<String>,
+
+    /// Use a running Trino at this URL instead of starting one.
+    #[arg(long, value_name = "URL")]
+    reference_url: Option<String>,
+
+    /// Also verify the declared members under this NovaRocks configuration.
+    #[arg(long, value_enum)]
+    verify_profile: Option<execution_plan::VerifyProfile>,
+
+    /// Set by the runner itself for each half of a profile comparison.
+    #[arg(skip)]
+    profile_side: Option<verify_profile::Side>,
 
     #[arg(long)]
     sql_dir: Option<String>,
@@ -700,11 +738,8 @@ fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Verify => "verify",
         Mode::Record => "record",
+        Mode::Diff => "diff",
     }
-}
-
-fn query_order_sensitive(step: &SqlStep, default: bool) -> bool {
-    step.meta.order_sensitive.unwrap_or(default)
 }
 
 fn query_float_epsilon(step: &SqlStep, default: Option<f64>) -> Option<f64> {
@@ -736,6 +771,10 @@ struct PublicationServiceFixture {
 /// Shared, read-only context for running cases within a suite.
 #[derive(Clone)]
 struct SuiteRunContext {
+    /// The engine this context connects to.
+    engine: execution_plan::Engine,
+    /// The only case is a statement from the command line.
+    ad_hoc: bool,
     run_id: String,
     ready_schema: Option<String>,
     shell_environment: HashMap<String, String>,
@@ -790,6 +829,11 @@ impl SuiteRunContext {
         ctx.session_defaults = options.session.clone();
         ctx.case_input = options.case_input;
         ctx.reference = reference.cloned().unwrap_or_default();
+        if self.engine == execution_plan::Engine::Trino {
+            ctx.target_conn_base.catalog =
+                reference_run::reference_catalog(ctx.target_conn_base.catalog.as_deref())
+                    .map(str::to_owned);
+        }
         ctx
     }
 
@@ -887,6 +931,15 @@ struct PreparedSqlInputs {
     load_failures: Vec<CaseLoadFailure>,
     suite_init_hook: Option<SuiteHook>,
     suite_cleanup_hook: Option<SuiteHook>,
+    peer: Option<PeerSqlInputs>,
+}
+
+/// The same suite with the names of the reference in a two-engine run.
+struct PeerSqlInputs {
+    cases: Vec<SqlCase>,
+    case_defaults: BTreeMap<String, CaseExecutionDefaults>,
+    init_hook: Option<SuiteHook>,
+    cleanup_hook: Option<SuiteHook>,
 }
 
 #[derive(Clone)]
@@ -934,6 +987,35 @@ struct PreparedSuite {
     load_failures: Vec<CaseLoadFailure>,
     init_hook: Option<SuiteHook>,
     cleanup_hook: Option<SuiteHook>,
+    plans: BTreeMap<String, execution_plan::CasePlan>,
+    /// The same suite prepared for the reference, with its own names.
+    reference: Option<Box<PreparedSuite>>,
+}
+
+impl PreparedSuite {
+    /// This suite and, in a two-engine run, the reference's copy of it.
+    fn sides(&self) -> Vec<&PreparedSuite> {
+        std::iter::once(self)
+            .chain(self.reference.as_deref())
+            .collect()
+    }
+
+    fn role(&self) -> &'static str {
+        match self.ctx.engine {
+            execution_plan::Engine::NovaRocks => "target",
+            execution_plan::Engine::Trino => "reference",
+        }
+    }
+
+    /// A case with the values it resolved for itself instead of its suite's.
+    fn bound_case(&self, stem: &str) -> Option<(SuiteRunContext, &SqlCase)> {
+        let case = self.cases.iter().find(|case| case.case_id == stem)?;
+        let context = self.case_defaults.get(stem).map_or_else(
+            || self.ctx.clone(),
+            |options| self.ctx.for_case(options, self.case_references.get(stem)),
+        );
+        Some((context, case))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -949,21 +1031,9 @@ fn imv_equivalence_failure(
     full: &crate::types::QueryExecution,
     epsilon: Option<f64>,
 ) -> Option<String> {
-    let (same, reason) = compare_result_sets(
-        &inc.header,
-        &inc.rows,
-        &full.header,
-        &full.rows,
-        false,
-        epsilon,
-    );
-    if same {
-        None
-    } else {
-        Some(format!(
-            "@imv_equivalence_check: incremental result != full recompute for `{mv}`\n{reason}"
-        ))
-    }
+    results::view_reads_difference(inc, full, epsilon).map(|reason| {
+        format!("@imv_equivalence_check: incremental result != full recompute for `{mv}`\n{reason}")
+    })
 }
 
 // Query failure provenance is captured before a later oracle can use the
@@ -972,25 +1042,13 @@ fn imv_equivalence_failure(
 struct DomainOracleFailure {
     message: String,
     failure_origin: Option<ExecutionFailureOrigin>,
-    execution: Option<Box<QueryExecution>>,
-    sql: Option<String>,
-    sql_outcome: Option<Box<SqlExecutionOutcome>>,
 }
 
 impl DomainOracleFailure {
-    fn from_execution(
-        message: String,
-        execution: Option<QueryExecution>,
-        sql: &str,
-        outcome: SqlExecutionOutcome,
-    ) -> Self {
-        let failure_origin = SqlStepOutcome::failure_origin(&outcome);
+    fn from_outcome(message: String, outcome: &SqlExecutionOutcome) -> Self {
         Self {
             message,
-            failure_origin,
-            execution: execution.map(Box::new),
-            sql: Some(sql.to_string()),
-            sql_outcome: Some(Box::new(outcome)),
+            failure_origin: SqlStepOutcome::failure_origin(outcome),
         }
     }
 }
@@ -1000,9 +1058,6 @@ impl From<String> for DomainOracleFailure {
         Self {
             message,
             failure_origin: None,
-            execution: None,
-            sql: None,
-            sql_outcome: None,
         }
     }
 }
@@ -1021,11 +1076,9 @@ fn execute_required_oracle_query(
     let outcome = session.execute_query(query_timeout, sql, None);
     let (ok, execution, msg) = outcome.summary();
     if !ok {
-        return Err(DomainOracleFailure::from_execution(
+        return Err(DomainOracleFailure::from_outcome(
             format!("query failed: {sql}\n{msg}"),
-            execution,
-            sql,
-            outcome,
+            &outcome,
         ));
     }
     execution.ok_or_else(|| format!("query returned no result: {sql}").into())
@@ -1055,11 +1108,9 @@ fn run_imv_equivalence_check(
     let outcome = session.execute_query(query_timeout, &select, None);
     let (ok, inc, msg) = outcome.summary();
     if !ok {
-        return Err(DomainOracleFailure::from_execution(
+        return Err(DomainOracleFailure::from_outcome(
             format!("@imv_equivalence_check: incremental SELECT failed: {msg}"),
-            inc,
-            &select,
-            outcome,
+            &outcome,
         ));
     }
     let inc = inc.ok_or_else(|| {
@@ -1083,11 +1134,9 @@ fn run_imv_equivalence_check(
     let outcome = session.execute_query(query_timeout, &metadata_sql, None);
     let (ok, show_result, msg) = outcome.summary();
     if !ok {
-        return Err(DomainOracleFailure::from_execution(
+        return Err(DomainOracleFailure::from_outcome(
             format!("@imv_equivalence_check: materialized view metadata failed: {msg}"),
-            show_result,
-            &metadata_sql,
-            outcome,
+            &outcome,
         ));
     }
     let show_result = show_result.ok_or_else(|| {
@@ -1169,11 +1218,9 @@ fn run_imv_equivalence_check(
     let outcome = session.execute_query(query_timeout, &select_sql, None);
     let (ok, full, msg) = outcome.summary();
     if !ok {
-        return Err(DomainOracleFailure::from_execution(
+        return Err(DomainOracleFailure::from_outcome(
             format!("@imv_equivalence_check: full-recompute SELECT failed: {msg}"),
-            full,
-            &select_sql,
-            outcome,
+            &outcome,
         ));
     }
     let full = full.ok_or_else(|| {
@@ -1271,15 +1318,7 @@ fn run_imv_stateless_rebuild_check(
     }
 
     let after = execute_required_oracle_query(session, query_timeout, &select)?;
-    let (same, reason) = compare_result_sets(
-        &before.header,
-        &before.rows,
-        &after.header,
-        &after.rows,
-        false,
-        epsilon,
-    );
-    if !same {
+    if let Some(reason) = results::view_reads_difference(&before, &after, epsilon) {
         return Err(format!(
             "@imv_stateless_rebuild: SELECT result changed after lake rebuild for `{fqn}`\n{reason}"
         )
@@ -1898,22 +1937,14 @@ fn retain_publication_kill_query(
 ) -> Result<(), String> {
     let mut artifact = None;
     let mut artifact_error = None;
-    if let Some(SqlStepOutcome(ok, Some(execution), _, _, _)) = query {
-        let retained = if *ok {
-            ctx.failure_artifacts.persist_case_actual_result(
-                &ctx.suite_name,
-                &case.case_id,
-                step.query_number,
-                execution,
-            )
-        } else {
-            ctx.failure_artifacts.persist_case_partial_result(
-                &ctx.suite_name,
-                &case.case_id,
-                step.query_number,
-                execution,
-            )
-        };
+    // A failed query keeps no rows, so only an unexpected success has any.
+    if let Some(SqlStepOutcome(_, Some(execution), _, _, _)) = query {
+        let retained = ctx.failure_artifacts.persist_case_actual_result(
+            &ctx.suite_name,
+            &case.case_id,
+            step.query_number,
+            execution,
+        );
         match retained {
             Ok(path) => {
                 evidence.artifacts.push(path.clone());
@@ -1953,10 +1984,6 @@ fn retain_publication_kill_query(
     artifact_error.map_or(Ok(()), Err)
 }
 
-fn publication_execution_mode(mode: Mode, convert_legacy: bool) -> bool {
-    mode == Mode::Verify || (mode == Mode::Record && convert_legacy)
-}
-
 fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
     let CaseStepDispatch {
         ctx,
@@ -1973,7 +2000,6 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         lifecycle,
         log,
     } = request;
-    let publication_execution = publication_execution_mode(ctx.mode, ctx.convert_legacy);
     let step_guard = || {
         target_session
             .namespace_guard()
@@ -1982,7 +2008,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
     };
     if shell::is_shell_step(&step.sql) {
         ctx.execute_shell(&step.sql, Some(step_deadline), step.meta.cleanup)
-    } else if publication_execution && let Some(hold) = publication_service_hold.as_mut() {
+    } else if let Some(hold) = publication_service_hold.as_mut() {
         let Some(concurrent_shell) = step.meta.publication_catalog_concurrent_shell.as_deref()
         else {
             unreachable!("validated service hold requires a companion shell");
@@ -1995,7 +2021,6 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
             cluster_owner: &ctx.cluster_owner,
             session_config: case_target_conn.clone(),
             session_defaults: ctx.session_defaults.clone(),
-            convert_legacy: ctx.convert_legacy,
             original_deadline: Some(step_deadline),
             complete_deadline: step_deadline + Duration::from_secs(10),
             query_timeout: ctx.query_timeout,
@@ -2013,11 +2038,10 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
                 execute_target_query_while_publication_service_holds_shell(request)
             }
         }
-    } else if publication_execution
-        && step
-            .meta
-            .publication_catalog_fault
-            .is_some_and(|directive| directive.fault.requires_concurrent_shell())
+    } else if step
+        .meta
+        .publication_catalog_fault
+        .is_some_and(|directive| directive.fault.requires_concurrent_shell())
     {
         let Some(fault_guard) = publication_catalog_fault_guard.as_mut() else {
             unreachable!("concurrent shell requires an armed fixture guard");
@@ -2035,7 +2059,6 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
                 cluster_owner: &ctx.cluster_owner,
                 session_config: case_target_conn.clone(),
                 session_defaults: ctx.session_defaults.clone(),
-                convert_legacy: ctx.convert_legacy,
                 original_deadline: Some(step_deadline),
                 query_timeout: ctx.query_timeout,
                 sql: step.sql.clone(),
@@ -2046,11 +2069,10 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
                 log,
             },
         )
-    } else if publication_execution
-        && step
-            .meta
-            .publication_catalog_fault
-            .is_some_and(|directive| directive.fault.requires_inflight_coordinator_kill())
+    } else if step
+        .meta
+        .publication_catalog_fault
+        .is_some_and(|directive| directive.fault.requires_inflight_coordinator_kill())
     {
         let Some(fault_guard) = publication_catalog_fault_guard.as_mut() else {
             unreachable!("in-flight publication kill requires an armed fixture guard");
@@ -2063,7 +2085,6 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
                 cluster_owner: &ctx.cluster_owner,
                 session_config: case_target_conn.clone(),
                 session_defaults: ctx.session_defaults.clone(),
-                convert_legacy: ctx.convert_legacy,
                 original_deadline: Some(step_deadline),
                 session_to_reconnect: target_session,
                 original_query: &mut original_query,
@@ -2109,7 +2130,6 @@ struct InflightPublicationCoordinatorKill<'a> {
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
     session_config: ConnectionConfig,
     session_defaults: suite_manifest::SuiteSessionDefaults,
-    convert_legacy: bool,
     original_deadline: Option<Instant>,
     session_to_reconnect: &'a mut TrinoCaseSession,
     query_timeout: u64,
@@ -2129,7 +2149,6 @@ struct InflightPublicationConcurrentShell<'a> {
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
     session_config: ConnectionConfig,
     session_defaults: suite_manifest::SuiteSessionDefaults,
-    convert_legacy: bool,
     original_deadline: Option<Instant>,
     query_timeout: u64,
     sql: String,
@@ -2148,7 +2167,6 @@ struct InflightPublicationServiceShell<'a> {
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
     session_config: ConnectionConfig,
     session_defaults: suite_manifest::SuiteSessionDefaults,
-    convert_legacy: bool,
     original_deadline: Option<Instant>,
     complete_deadline: Instant,
     query_timeout: u64,
@@ -2170,7 +2188,6 @@ fn execute_target_query_with_inflight_publication_service_shell(
         cluster_owner,
         session_config,
         session_defaults,
-        convert_legacy,
         original_deadline,
         complete_deadline: _,
         query_timeout,
@@ -2193,7 +2210,6 @@ fn execute_target_query_with_inflight_publication_service_shell(
                 &session_defaults,
             ) {
                 Ok(mut session) => {
-                    session.set_conversion_mode(convert_legacy);
                     session.set_namespace_guard(namespace_guard);
                     execute_target_query_with_fault(
                         &thread_meta,
@@ -2300,7 +2316,6 @@ fn execute_target_query_while_publication_service_holds_shell(
         cluster_owner,
         session_config,
         session_defaults,
-        convert_legacy,
         original_deadline,
         complete_deadline,
         query_timeout,
@@ -2343,7 +2358,6 @@ fn execute_target_query_while_publication_service_holds_shell(
         &session_defaults,
     ) {
         Ok(mut session) => {
-            session.set_conversion_mode(convert_legacy);
             session.set_namespace_guard(namespace_guard);
             execute_target_query_with_fault(
                 meta,
@@ -2441,7 +2455,6 @@ fn execute_target_query_with_inflight_publication_concurrent_shell(
         cluster_owner,
         session_config,
         session_defaults,
-        convert_legacy,
         original_deadline,
         query_timeout,
         sql,
@@ -2466,7 +2479,6 @@ fn execute_target_query_with_inflight_publication_concurrent_shell(
                 &session_defaults,
             ) {
                 Ok(mut session) => {
-                    session.set_conversion_mode(convert_legacy);
                     session.set_namespace_guard(namespace_guard);
                     execute_target_query_with_fault(
                         &thread_meta,
@@ -2562,7 +2574,6 @@ fn execute_target_query_with_inflight_publication_coordinator_kill(
         cluster_owner,
         session_config,
         session_defaults,
-        convert_legacy,
         original_deadline,
         session_to_reconnect,
         query_timeout,
@@ -2607,7 +2618,6 @@ fn execute_target_query_with_inflight_publication_coordinator_kill(
                 &session_defaults,
             ) {
                 Ok(mut session) => {
-                    session.set_conversion_mode(convert_legacy);
                     session.set_namespace_guard(namespace_guard);
                     execute_target_query_with_fault(
                         &thread_meta,
@@ -2687,25 +2697,14 @@ fn execute_target_query_with_inflight_publication_coordinator_kill(
         }
     };
     let query_ok = query.0;
-    let query_has_execution = query.1.is_some();
     let query_error = query.2.clone();
-    let transport_only = query.3 == Some(ExecutionFailureOrigin::Transport);
     *original_query = Some(query);
-    if query_ok || (!convert_legacy && query_has_execution) {
+    if query_ok {
         return SqlStepOutcome::infrastructure((
             false,
             None,
             "FAIL (runner publication hold): statement unexpectedly survived coordinator kill"
                 .to_string(),
-        ));
-    }
-    if convert_legacy && !transport_only {
-        return SqlStepOutcome::infrastructure((
-            false,
-            None,
-            format!(
-                "FAIL (runner publication hold): conversion requires the original transport-only query failure after coordinator kill; original query: {query_error}"
-            ),
         ));
     }
     if let Err(error) = session_to_reconnect.reconnect() {
@@ -2816,49 +2815,6 @@ fn finish_expected_error_step(
 
 // Per-case execution
 // ---------------------------------------------------------------------------
-
-fn retain_domain_oracle_failure(
-    ctx: &SuiteRunContext,
-    case: &SqlCase,
-    step: &SqlStep,
-    failure: &DomainOracleFailure,
-    evidence: &mut results_record::CaseEvidence,
-    log: &mut String,
-) {
-    let mut artifact = None;
-    if let Some(partial) = failure.execution.as_ref() {
-        match ctx.failure_artifacts.persist_case_partial_result(
-            &ctx.suite_name,
-            &case.case_id,
-            step.query_number,
-            partial,
-        ) {
-            Ok(path) => {
-                evidence.artifacts.push(path.clone());
-                artifact = Some(path);
-            }
-            Err(error) => {
-                let _ = writeln!(
-                    log,
-                    "    failed to retain original domain-oracle partial: {error:#}"
-                );
-            }
-        }
-    }
-    evidence.record(step, "domain_oracle_execution", false, serde_json::json!({
-        "failure_origin":match failure.failure_origin {
-            Some(ExecutionFailureOrigin::Infrastructure | ExecutionFailureOrigin::Transport) => "infrastructure",
-            Some(ExecutionFailureOrigin::Statement) => "statement",
-            _ => "assertion",
-        },
-        "authoring_stopped":execution_failure_is_infrastructure(failure.failure_origin),
-        "original_error":failure.to_string(),
-        "original_sql":failure.sql,
-        "sql_outcome":failure.sql_outcome.as_deref().map(SqlExecutionOutcome::evidence),
-        "has_original_partial":failure.execution.is_some(),
-        "partial_artifact":artifact,
-    }));
-}
 
 fn verify_statement_observations(
     step: &SqlStep,
@@ -3013,7 +2969,7 @@ fn check_mv_rest_document_graph(
     ctx: &SuiteRunContext,
     evidence: &mut results_record::CaseEvidence,
     log: &mut String,
-) -> (bool, bool) {
+) -> bool {
     let mut failed = false;
     if let Some(directive) = step.meta.mv_rest_document_graph.as_deref() {
         let graph_result = (|| -> anyhow::Result<_> {
@@ -3089,35 +3045,21 @@ fn check_mv_rest_document_graph(
             Err(reason) => {
                 let _ = writeln!(log, "    ❌ FAIL: {reason:#}");
                 failed = true;
-                if ctx.convert_legacy {
-                    evidence.record(
-                        step,
-                        "mv_rest_document_graph",
-                        false,
-                        serde_json::json!({
-                            "failure_origin":"unclassified",
-                            "authoring_stopped":true,
-                            "original_error":format!("{reason:#}"),
-                        }),
-                    );
-                    return (false, true);
-                }
             }
         }
     }
-    (!failed, false)
+    !failed
 }
 
 fn run_successful_step_domain_oracles(
     step: &SqlStep,
-    context_and_case: (&SuiteRunContext, &SqlCase),
+    ctx: &SuiteRunContext,
     session: &mut TrinoCaseSession,
     primary_case_db: Option<&str>,
     epsilon: Option<f64>,
     evidence: &mut results_record::CaseEvidence,
     log: &mut String,
-) -> (bool, bool) {
-    let (ctx, case) = context_and_case;
+) -> bool {
     let mut failed = false;
     // @imv_stateless_rebuild: trigger the lake-native stateless
     // rebuild procedure for the named MV and assert its read
@@ -3142,31 +3084,20 @@ fn run_successful_step_domain_oracles(
         if let Err(reason) = oracle_result {
             let _ = writeln!(log, "    ❌ FAIL: {reason}");
             failed = true;
-            if ctx.convert_legacy {
-                retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
-            }
             evidence.observe_origin(reason.failure_origin);
             if execution_failure_is_infrastructure(reason.failure_origin) {
                 evidence.record_independent_failure(
                     Some(step.query_number),
                     "target infrastructure failure during the original domain oracle".into(),
                 );
-                if ctx.convert_legacy {
-                    return (false, true);
-                }
             }
         }
     }
-    let (graph_ok, stop_conversion) = check_mv_rest_document_graph(step, ctx, evidence, log);
-    failed |= !graph_ok;
-    if stop_conversion {
-        return (false, true);
-    }
+    failed |= !check_mv_rest_document_graph(step, ctx, evidence, log);
     // @imv_equivalence_check: assert MV incremental contents
     // == a full recompute derived by running the MV's persisted definition
     // directly against the base tables (no MV side effects).
-    // Verification and strict migration share this original oracle; ordinary
-    // recording does not run it. Diff mode compares against a
+    // Every run that includes NovaRocks shares this oracle. Diff mode compares against a
     // reference engine (no full-recompute oracle here), and the
     // check retains the MV's original definition.
     if let Some(mv) = step.meta.imv_equivalence_check.as_deref() {
@@ -3187,22 +3118,16 @@ fn run_successful_step_domain_oracles(
         if let Err(reason) = oracle_result {
             let _ = writeln!(log, "    ❌ FAIL: {reason}");
             failed = true;
-            if ctx.convert_legacy {
-                retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
-            }
             evidence.observe_origin(reason.failure_origin);
             if execution_failure_is_infrastructure(reason.failure_origin) {
                 evidence.record_independent_failure(
                     Some(step.query_number),
                     "target infrastructure failure during the original domain oracle".into(),
                 );
-                if ctx.convert_legacy {
-                    return (false, true);
-                }
             }
         }
     }
-    (!failed, false)
+    !failed
 }
 
 fn mismatch_artifact_root(ctx: &SuiteRunContext, log: &mut String) -> Option<PathBuf> {
@@ -3400,45 +3325,12 @@ fn retire_unissued_step_role_launches(
     true
 }
 
-// A pure proof over the original paired expectation. Retry eligibility and
-// final authoring use the same complete rendering/comparison owner.
-fn conversion_record_for_execution(
-    ctx: &SuiteRunContext,
-    case: &SqlCase,
-    step: &SqlStep,
-    execution: &QueryExecution,
-    expected: &ResultSet,
-) -> Result<ResultSet> {
-    let mut expected = expected.clone();
-    fixture_context::render_expected_for_execution(
-        &step.sql,
-        &mut expected,
-        &case.expected_variables,
-        &case.namespace_rewrites,
-        &execution.result_statements,
-    )?;
-    golden_conversion::record_result(
-        step,
-        execution,
-        &expected,
-        &golden::legacy::OldRenderContext {
-            variant_offset_seconds: ctx
-                .legacy_variant_offset_seconds
-                .expect("validated conversion offset"),
-        },
-        &golden::legacy::OldComparePolicy {
-            order_sensitive: step
-                .meta
-                .order_sensitive
-                .unwrap_or(ctx.order_sensitive_default),
-            float_epsilon: query_float_epsilon(step, ctx.float_epsilon),
-        },
-    )
-}
-
+/// `ctx` and `case` belong to the engine that owns the case loop. A peer runs
+/// the same statements on the reference after each statement of the target.
 fn run_case(
     ctx: &SuiteRunContext,
     case: &SqlCase,
+    peer: Option<replay::Peer<'_>>,
     abort: &AtomicBool,
     dispatch: case_schedule::Dispatch,
 ) -> CaseOutcome {
@@ -3469,9 +3361,14 @@ fn run_case(
                 .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?
                 .observe_detached_work()
         };
-        let audit = audits_detached_work(&ctx.suite_name);
+        let on_target = ctx.engine == execution_plan::Engine::NovaRocks;
+        let audit = on_target && audits_detached_work(&ctx.suite_name);
         let before = audit.then(observe);
-        let mut outcome = run_case_observed(ctx, case, abort, &mut evidence);
+        let mut outcome = if on_target {
+            run_case_observed(ctx, case, peer, abort, &mut evidence)
+        } else {
+            replay::run_reference_case(ctx, case, abort, &mut evidence)
+        };
         if let Some(before) = before {
             let after = observe();
             evidence.diagnostics.push(serde_json::json!({"detached_work_before":before.as_ref().ok(),"detached_work_after":after.as_ref().ok()}));
@@ -3538,9 +3435,29 @@ fn cleanup_case_view_fixtures(
     all_deleted
 }
 
+/// The recorded sections of one case, bound to its physical names.
+fn load_case_expectation(path: &Path, case: &SqlCase) -> Result<BTreeMap<usize, ResultSet>> {
+    let mut sections =
+        results::load_expected_results_with_variables(path, &case.expected_variables)
+            .with_context(|| format!("failed to load expected result {}", path.display()))?;
+    for (query, section) in &mut sections {
+        if let Some(step) = case.steps.iter().find(|step| step.query_number == *query) {
+            fixture_context::render_expected_result(
+                &step.sql,
+                section,
+                &case.expected_variables,
+                &case.namespace_rewrites,
+            )
+            .context("expected catalog metadata binding failed")?;
+        }
+    }
+    Ok(sections)
+}
+
 fn run_case_observed(
     ctx: &SuiteRunContext,
     case: &SqlCase,
+    peer: Option<replay::Peer<'_>>,
     abort: &AtomicBool,
     evidence: &mut results_record::CaseEvidence,
 ) -> CaseOutcome {
@@ -3556,24 +3473,13 @@ fn run_case_observed(
         };
     }
 
-    // multi_step here controls the recorded-result format, not step execution.
-    // Count only steps that need a recorded result set — DDL/DML and REFRESH
-    // MV steps are implicit-skip and do not contribute to the expected-result
-    // file structure.
-    let result_bearing_steps: Vec<&SqlStep> = case
-        .steps
-        .iter()
-        .filter(|step| step_requires_recorded_result(step))
-        .collect();
-    let multi_step = result_bearing_steps.len() > 1;
     let case_path = ctx
         .result_dir
         .as_ref()
         .map(|dir| case_result_path(dir, &case.case_id));
-    let case_requires_result_file = case.steps.iter().any(step_requires_recorded_result);
     let mut case_elapsed = Duration::from_secs(0);
     let mut case_failed = false;
-    let mut conversion_infrastructure_failed = false;
+    let mut infrastructure_failed = false;
 
     let _ = writeln!(
         log,
@@ -3584,7 +3490,7 @@ fn run_case_observed(
     );
 
     // --- result_dir checks (verify / record) ---
-    if matches!(ctx.mode, Mode::Verify | Mode::Record) {
+    if ctx.mode == Mode::Verify {
         let Some(dir) = &ctx.result_dir else {
             let _ = writeln!(log, "    ❌ missing result_dir in {:?} mode", ctx.mode);
             if ctx.fail_fast {
@@ -3639,41 +3545,12 @@ fn run_case_observed(
     }
 
     // --- load expected results ---
-    let expected_results = if (ctx.mode == Mode::Verify && ctx.verify_enabled) || ctx.convert_legacy
-    {
+    let expected_results = if ctx.mode == Mode::Verify && ctx.verify_enabled {
         if let Some(path) = case_path.as_ref().filter(|p| p.exists()) {
-            match results::load_expected_results_with_variables(path, &case.expected_variables) {
-                Ok(mut results) => {
-                    for (query, result) in &mut results {
-                        if let Some(step) =
-                            case.steps.iter().find(|step| step.query_number == *query)
-                            && let Err(error) = fixture_context::render_expected_result(
-                                &step.sql,
-                                result,
-                                &case.expected_variables,
-                                &case.namespace_rewrites,
-                            )
-                        {
-                            let _ = writeln!(
-                                log,
-                                "    ❌ expected catalog metadata binding failed: {error:#}"
-                            );
-                            return CaseOutcome {
-                                case_id: case.case_id.clone(),
-                                status: CaseStatus::Fail,
-                                elapsed: case_elapsed,
-                                log,
-                            };
-                        }
-                    }
-                    Some(results)
-                }
+            match load_case_expectation(path, case) {
+                Ok(results) => Some(results),
                 Err(error) => {
-                    let _ = writeln!(
-                        log,
-                        "    ❌ failed to load expected result {}: {error:#}",
-                        path.display()
-                    );
+                    let _ = writeln!(log, "    ❌ {error:#}");
                     if ctx.fail_fast {
                         abort.store(true, Ordering::Relaxed);
                     }
@@ -3693,147 +3570,42 @@ fn run_case_observed(
         None
     };
 
-    if ctx.convert_legacy && case_requires_result_file && expected_results.is_none() {
-        let _ = writeln!(
-            log,
-            "    ❌ conversion requires an existing paired golden file"
-        );
-        if ctx.fail_fast {
-            abort.store(true, Ordering::Relaxed);
+    // --- open the file to record ---
+    // A file this run may not replace is found before anything is created.
+    let recording = (ctx.mode == Mode::Record).then(|| {
+        let sides = std::iter::once((ctx, case))
+            .chain(peer.map(|peer| (peer.ctx, peer.case)))
+            .collect::<Vec<_>>();
+        recording::Recording::open(&sides)
+    });
+    let recording = match recording.transpose() {
+        Ok(recording) => recording,
+        Err(error) => {
+            let reason = format!("{error:#}");
+            let _ = writeln!(log, "    ❌ {reason}");
+            evidence.record_independent_failure(None, reason);
+            if ctx.fail_fast {
+                abort.store(true, Ordering::Relaxed);
+            }
+            preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
+            return CaseOutcome {
+                case_id: case.case_id.clone(),
+                status: CaseStatus::Fail,
+                elapsed: case_elapsed,
+                log,
+            };
         }
-        preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-        return CaseOutcome {
-            case_id: case.case_id.clone(),
-            status: CaseStatus::Fail,
-            elapsed: case_elapsed,
-            log,
-        };
-    }
-
-    // --- record mode pre-check ---
-    if ctx.mode == Mode::Record
-        && case_requires_result_file
-        && case_path.as_ref().is_some_and(|p| p.exists())
-        && !ctx.update_expected
-        && !ctx.convert_legacy
-    {
-        let _ = writeln!(
-            log,
-            "    ❌ expected file exists ({}); rerun with --update-expected",
-            case_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        );
-        if ctx.fail_fast {
-            abort.store(true, Ordering::Relaxed);
-        }
-        preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-        return CaseOutcome {
-            case_id: case.case_id.clone(),
-            status: CaseStatus::Fail,
-            elapsed: case_elapsed,
-            log,
-        };
-    }
+    };
 
     // --- per-case database isolation ---
-    // Databases are determined by either:
-    //   (a) ${case_db} placeholder detection in SQL (new mechanism), or
-    //   (b) suite-level auto_case_db flag (legacy materialized-view mechanism).
-    let case_dbs: Vec<String> = if !case.case_dbs.is_empty() {
-        case.case_dbs.clone()
-    } else if ctx.auto_case_db {
-        vec![case.auto_db.clone()]
-    } else {
-        vec![]
-    };
-    let primary_case_db: Option<&str> = case_dbs.first().map(|s| s.as_str());
-    let case_catalogs = ctx
-        .fixture_manifest
-        .catalogs_for_case(&case.case_id)
-        .map(|purpose| purpose.name().to_owned())
-        .collect::<std::collections::BTreeSet<_>>();
-    let case_catalog = ctx
-        .target_conn_base
-        .catalog
-        .as_ref()
-        .filter(|catalog| case_catalogs.is_empty() || case_catalogs.contains(*catalog))
-        .cloned()
-        .or_else(|| (case_catalogs.len() == 1).then(|| case_catalogs.first().unwrap().clone()));
-    let target_case_db_admin_conn = ConnectionConfig {
-        catalog: case_catalog.clone(),
-        db: None,
-        ..ctx.target_conn_base.clone()
-    };
-    let owned_case_schemas = fixture_context::case_owned_schemas(
-        case,
-        &case_catalogs,
-        case_catalog.as_deref(),
-        &case_dbs,
-    );
-    let add_files_targets = ctx
-        .fixture_manifest
-        .fixture_case_add_files_targets
-        .get(&case.case_id)
-        .into_iter()
-        .flatten()
-        .filter_map(|target| {
-            let schema = primary_case_db?;
-            let table = config::substitute_placeholders(
-                &target.table,
-                &case.expected_variables,
-                "fixture ADD FILES comparison table",
-            )
-            .ok()?;
-            Some((target.catalog.name().to_owned(), schema.to_owned(), table))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let local_views = ctx
-        .fixture_manifest
-        .fixture_case_local_views
-        .get(&case.case_id)
-        .into_iter()
-        .flatten()
-        .filter_map(|target| {
-            let schema = config::substitute_placeholders(
-                &target.schema,
-                &case.expected_variables,
-                "fixture local view schema",
-            )
-            .ok()?;
-            let view = config::substitute_placeholders(
-                &target.view,
-                &case.expected_variables,
-                "fixture local view name",
-            )
-            .ok()?;
-            Some((schema, view, target.operation))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let case_guard = |connection: &ConnectionConfig, cleanup| {
-        let guard = ctx.namespace_guard(connection, cleanup);
-        if case_catalogs.is_empty() {
-            return guard;
-        }
-        guard
-            .with_case_scope(owned_case_schemas.clone())
-            .with_add_files_targets(add_files_targets.clone())
-            .with_local_views(local_views.clone())
-    };
-    let cleanup_guard = case_guard(&target_case_db_admin_conn, true);
+    let binding = case_binding::CaseBinding::new(ctx, case);
+    let case_dbs = &binding.databases;
+    let primary_case_db = case_dbs.first().map(String::as_str);
 
     // Helper closure: drop all case databases (best-effort).
     let drop_all_case_dbs = |ctx: &SuiteRunContext, dbs: &[String], log: &mut String| {
         for db in dbs {
-            if let Err(error) = session::drop_case_database_until(
-                &target_case_db_admin_conn,
-                ctx.query_timeout,
-                db,
-                "target",
-                Some(ctx.cleanup_deadline()),
-                Some(cleanup_guard.clone()),
-            ) {
+            if let Err(error) = binding.drop_database(ctx, db, "target") {
                 let _ = writeln!(
                     log,
                     "    case cleanup failure target database={db}: {error:#}"
@@ -3842,17 +3614,10 @@ fn run_case_observed(
         }
     };
 
-    for db_name in &case_dbs {
-        if let Err(exc) = session::reset_case_database_scoped_until(
-            &target_case_db_admin_conn,
-            ctx.query_timeout,
-            db_name,
-            "target",
-            Some(ctx.work_deadline()),
-            Some(case_guard(&target_case_db_admin_conn, false)),
-        ) {
+    for db_name in case_dbs {
+        if let Err(exc) = binding.reset_database(ctx, db_name, "target") {
             preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-            drop_all_case_dbs(ctx, &case_dbs, &mut log);
+            drop_all_case_dbs(ctx, case_dbs, &mut log);
             let _ = writeln!(
                 log,
                 "    ❌ failed to prepare target case database {}: {:#}",
@@ -3872,13 +3637,7 @@ fn run_case_observed(
     }
 
     // --- Trino session ---
-    let case_target_conn = ConnectionConfig {
-        catalog: case_catalog,
-        db: primary_case_db
-            .map(|db| Some(db.to_string()))
-            .unwrap_or_else(|| ctx.target_conn_base.db.clone()),
-        ..ctx.target_conn_base.clone()
-    };
+    let case_target_conn = binding.session.clone();
 
     let mut target_session = match TrinoCaseSession::new_with_session_defaults(
         &case_target_conn,
@@ -3888,7 +3647,7 @@ fn run_case_observed(
         Ok(s) => s,
         Err(exc) => {
             preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-            drop_all_case_dbs(ctx, &case_dbs, &mut log);
+            drop_all_case_dbs(ctx, case_dbs, &mut log);
             let _ = writeln!(
                 log,
                 "    ❌ failed to create target Trino session: {:#}",
@@ -3907,20 +3666,20 @@ fn run_case_observed(
         }
     };
 
-    target_session.set_conversion_mode(ctx.convert_legacy);
-    target_session.set_namespace_guard(case_guard(&case_target_conn, false));
+    target_session.set_namespace_guard(binding.guard(ctx, &case_target_conn, false));
 
     if let Err(error) = execute_target_session_sql_with(
         &mut target_session,
         &ctx.target_session_sql,
         |session, statement| {
             let outcome = session.execute_query(ctx.query_timeout, statement, None);
+            verify_profile::record_setting(statement, &outcome, evidence);
             let (ok, _, message) = outcome.into_summary();
             if ok { Ok(()) } else { Err(message) }
         },
     ) {
         preserve_case_failure_snapshot(ctx, &case.case_id, None, &mut log);
-        drop_all_case_dbs(ctx, &case_dbs, &mut log);
+        drop_all_case_dbs(ctx, case_dbs, &mut log);
         let _ = writeln!(log, "    ❌ {error}");
         if ctx.fail_fast {
             abort.store(true, Ordering::Relaxed);
@@ -3934,12 +3693,36 @@ fn run_case_observed(
         };
     }
 
-    // --- step execution loop ---
-    let mut recorded_results: BTreeMap<usize, ResultSet> = if ctx.convert_legacy {
-        expected_results.clone().unwrap_or_default()
-    } else {
-        BTreeMap::new()
+    // --- reference side ---
+    // A comparison or a recording also judges a case that only NovaRocks runs.
+    let inputs = (ctx.mode != Mode::Verify).then(|| replay::CaseInputs::new(ctx, case, peer));
+    let mut replay = match peer.map(|peer| replay::ReferenceCase::open(peer.ctx, peer.case)) {
+        None => inputs
+            .is_some()
+            .then(|| replay::CaseReplay::new(true, None).recording(recording)),
+        Some(Ok(reference)) => {
+            Some(replay::CaseReplay::new(true, Some(reference)).recording(recording))
+        }
+        Some(Err(error)) => {
+            let reason = format!("failed to prepare the case on Trino: {error:#}");
+            evidence.record_independent_failure(None, reason.clone());
+            let _ = writeln!(log, "    ❌ {reason}");
+            drop_all_case_dbs(ctx, case_dbs, &mut log);
+            if ctx.fail_fast {
+                abort.store(true, Ordering::Relaxed);
+            }
+            return CaseOutcome {
+                case_id: case.case_id.clone(),
+                status: CaseStatus::Fail,
+                elapsed: case_elapsed,
+                log,
+            };
+        }
     };
+    let peer_steps = &peer.map_or(case, |peer| peer.case).steps;
+    let mut blocked_steps = Vec::new();
+
+    // --- step execution loop ---
     // Set once a step fails. The loop then runs only the steps the case marked
     // as its teardown: what a half-finished case leaves behind is adopted by
     // the next case that attaches a catalog onto the same warehouse, so a case
@@ -3954,8 +3737,9 @@ fn run_case_observed(
             .enter(&ctx.suite_name, &case.case_id)
     });
     let mut cleanup_transport = false;
-    for step in &case.steps {
+    for (position, step) in case.steps.iter().enumerate() {
         if cleanup_only && !step.meta.cleanup {
+            blocked_steps.push(step.query_number);
             if let Err(error) =
                 retire_unissued_case_role_launches(ctx, case, Some(step.query_number), &mut log)
             {
@@ -3991,10 +3775,18 @@ fn run_case_observed(
         }
         if step.meta.cleanup && !cleanup_transport {
             cleanup_transport = true;
-            for (role, result) in std::iter::once((
-                "target",
-                target_session.begin_cleanup(ctx.cleanup_deadline()),
-            )) {
+            for (role, result) in [
+                (
+                    "target",
+                    target_session.begin_cleanup(ctx.cleanup_deadline()),
+                ),
+                (
+                    "reference",
+                    replay
+                        .as_ref()
+                        .map_or(Ok(()), replay::CaseReplay::begin_cleanup),
+                ),
+            ] {
                 if let Err(error) = result {
                     case_failed = true;
                     let _ = writeln!(
@@ -4033,13 +3825,52 @@ fn run_case_observed(
         if step.meta.cleanup {
             evidence.mark_cleanup_step();
         }
-        let order_sensitive = query_order_sensitive(step, ctx.order_sensitive_default);
+        let on_target = execution_plan::StepPolicy::from_meta(&step.meta)
+            .runs_on(execution_plan::Engine::NovaRocks);
+        if let (Some(replay), Some(inputs)) = (&mut replay, &inputs) {
+            let begun = replay.begin_step(step, &peer_steps[position]);
+            if let Err(error) = begun {
+                case_failed = true;
+                cleanup_only = true;
+                let reason = format!("prepare the step for Trino: {error:#}");
+                let _ = writeln!(log, "    ❌ step {}: {reason}", step.query_number);
+                evidence.record_independent_failure(Some(step.query_number), reason.clone());
+                replay.stop(step, &reason);
+            } else if !on_target {
+                let _ = writeln!(log, "  step {} (trino only)", step.query_number);
+                replay.run_without_target();
+                case_failed |= replay
+                    .finish_step(inputs, evidence, &mut log)
+                    .is_none_or(|report| report.failed);
+                cleanup_only |= replay.stopped().is_some();
+            }
+            if !on_target || (cleanup_only && !step.meta.cleanup) {
+                if !retire_unissued_step_role_launches(
+                    ctx,
+                    case,
+                    step.query_number,
+                    abort,
+                    evidence,
+                    &mut log,
+                ) {
+                    break;
+                }
+                continue;
+            }
+        } else if !on_target {
+            let _ = writeln!(
+                log,
+                "  step {} (trino only, not run by NovaRocks)",
+                step.query_number
+            );
+            continue;
+        }
         let epsilon = query_float_epsilon(step, ctx.float_epsilon);
 
         let _ = writeln!(
             log,
-            "  step {} (order_sensitive={}, epsilon={:?})",
-            step.query_number, order_sensitive, epsilon
+            "  step {} (order_sensitive={:?}, epsilon={:?})",
+            step.query_number, step.meta.order_sensitive, epsilon
         );
 
         if let Some(directive) = &step.meta.iceberg_view_fixture {
@@ -4200,7 +4031,7 @@ fn run_case_observed(
         let orphan_fixture = match step.meta.iceberg_orphan_fixture.as_deref() {
             Some(table) => match iceberg_orphan_fixture::install(
                 table,
-                &case_guard(&case_target_conn, step.meta.cleanup),
+                &binding.guard(ctx, &case_target_conn, step.meta.cleanup),
                 step_deadline,
             ) {
                 Ok(fixture) => {
@@ -4359,9 +4190,21 @@ fn run_case_observed(
         };
 
         let mut expected_error_completion = None;
+        let mut stopped_outside_sql = false;
         match ctx.mode {
-            Mode::Verify => {
-                let retry_count = step_retry_count(step);
+            Mode::Verify | Mode::Record | Mode::Diff => {
+                // The reference answers a repeated step only once, so the
+                // target may repeat it only while nothing can change.
+                let retry_count = if replay.as_ref().is_some_and(|replay| !replay.may_repeat()) {
+                    1
+                } else {
+                    step_retry_count(step)
+                };
+                // The statements of this step answer for themselves in the
+                // comparison. Every other check of the target decides here.
+                let mut answered_by_sql = false;
+                let mut sql_ended = false;
+                target_session.set_gate(replay.as_ref().and_then(replay::CaseReplay::gate));
                 let retry_interval = step_retry_interval(step);
                 let mut matched_expected_error = false;
                 let mut passed_execution: Option<QueryExecution> = None;
@@ -4370,6 +4213,7 @@ fn run_case_observed(
 
                 for attempt in 0..retry_count {
                     evidence.begin_attempt();
+                    answered_by_sql = false;
                     let SqlStepOutcome(ok, execution, err_msg, failure_origin, sql_outcome) =
                         execute_case_step(CaseStepDispatch {
                             ctx,
@@ -4395,6 +4239,10 @@ fn run_case_observed(
                             "details":outcome.evidence(),
                         }));
                     }
+                    sql_ended = sql_outcome.is_some()
+                        && replay
+                            .as_ref()
+                            .is_some_and(replay::CaseReplay::observed_target);
                     let elapsed = execution
                         .as_ref()
                         .map(|result| result.elapsed)
@@ -4415,10 +4263,10 @@ fn run_case_observed(
 
                     if !ok
                         && execution_failure_is_infrastructure(failure_origin)
-                        && (ctx.convert_legacy || step.meta.has_error_expectation())
+                        && step.meta.has_error_expectation()
                     {
                         case_failed = true;
-                        conversion_infrastructure_failed |= ctx.convert_legacy;
+                        answered_by_sql = sql_ended;
                         last_failure = format!("target infrastructure failure: {err_msg}");
                         evidence.record_independent_failure(
                             Some(step.query_number),
@@ -4455,6 +4303,7 @@ fn run_case_observed(
                             );
                         }
                         if let Err(reason) = expected_result {
+                            answered_by_sql = sql_ended;
                             last_failure =
                                 annotate_failure_with_engine_error_code(&reason, &err_msg);
                         } else {
@@ -4480,6 +4329,7 @@ fn run_case_observed(
                             break;
                         }
                     } else if !ok || execution.is_none() {
+                        answered_by_sql = sql_ended;
                         evidence.record_failure(
                             serde_json::json!({"class":"error_code", "error_code":extract_engine_error_code(&err_msg).or_else(|| extract_sql_error_code(&err_msg)), "statement_index":step.query_number, "actual_digest":null}),
                         );
@@ -4511,7 +4361,15 @@ fn run_case_observed(
                         }
                         if !assertions_ok {
                             last_failure = format!("VERIFY FAILED: {}", assertions_reason);
+                        } else if let Some(reason) = replay
+                            .as_ref()
+                            .zip(inputs.as_ref())
+                            .filter(|_| attempt + 1 < retry_count)
+                            .and_then(|(replay, inputs)| replay.target_mismatch(inputs))
+                        {
+                            last_failure = format!("VERIFY FAILED: {reason}");
                         } else if !ctx.verify_enabled
+                            || replay.is_some()
                             || step.meta.skip_result_check
                             || step_has_implicit_skip_result(step)
                         {
@@ -4541,6 +4399,12 @@ fn run_case_observed(
                                     continue;
                                 }
                             };
+                            let rules = results::execution_rules(
+                                step,
+                                &execution,
+                                ctx.order_sensitive_default,
+                                ctx.float_epsilon,
+                            );
                             let pending_legacy = expected.golden.as_ref().is_some_and(|golden| {
                                 golden
                                     .expanded
@@ -4560,7 +4424,7 @@ fn run_case_observed(
                             {
                                 last_failure =
                                     format!("VERIFY FAILED: expected metadata binding: {error:#}");
-                                evidence.record_failure(serde_json::json!({"class":"mismatch","error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_actual_digest(&actual_golden.expanded,order_sensitive).expect("rendered golden digest")}));
+                                evidence.record_failure(serde_json::json!({"class":"mismatch","error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_digest_by_rules(&actual_golden.expanded,&rules).expect("rendered golden digest")}));
                                 break;
                             }
                             let Some(expected_golden) = expected.golden.as_ref() else {
@@ -4576,16 +4440,20 @@ fn run_case_observed(
                                     }
                                 }
                             }
-                            let (same, reason) = golden::execution::compare_blocks(
+                            let compared = golden::execution::compare_result_blocks(
                                 &expected_blocks,
                                 &actual_golden.expanded.blocks,
-                                order_sensitive,
-                                epsilon,
+                                &rules,
                             );
-                            evidence.record(step, "result_set", same, serde_json::json!({"float_epsilon":epsilon,"order_sensitive":order_sensitive,"explain_rewritten":false}));
+                            let same = compared.is_ok();
+                            let reason = compared
+                                .err()
+                                .map(|difference| difference.to_string())
+                                .unwrap_or_default();
+                            evidence.record(step, "result_set", same, serde_json::json!({"float_epsilon":epsilon,"order_sensitive":rules.iter().any(|rules| rules.ordered),"rules":rules,"explain_rewritten":false}));
                             if !same {
                                 evidence.record_failure(
-                                    serde_json::json!({"class":if pending_legacy {"error"}else{"mismatch"},"reason":if pending_legacy {Some("legacy_pending_conversion")}else{None},"error":reason,"error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_actual_digest(&actual_golden.expanded,order_sensitive).expect("rendered golden has a digest")}),
+                                    serde_json::json!({"class":if pending_legacy {"error"}else{"mismatch"},"reason":if pending_legacy {Some("legacy_pending_conversion")}else{None},"error":reason,"error_code":null,"statement_index":step.query_number,"actual_digest":results::golden_digest_by_rules(&actual_golden.expanded,&rules).expect("rendered golden has a digest")}),
                                 );
                             }
                             if same {
@@ -4682,7 +4550,20 @@ fn run_case_observed(
                     }
                 }
 
-                if step.meta.has_error_expectation() {
+                target_session.set_gate(None);
+                if let (Some(replay), Some(inputs)) = (&mut replay, &inputs) {
+                    // A failed check on a finished read leaves the state alone.
+                    stopped_outside_sql = passed_execution.is_none()
+                        && !matched_expected_error
+                        && !answered_by_sql
+                        && !(sql_ended && replay.may_repeat());
+                    case_failed |= replay
+                        .finish_step(inputs, evidence, &mut log)
+                        .is_none_or(|report| report.failed);
+                }
+                if answered_by_sql {
+                    // The comparison above holds the verdict on this step.
+                } else if step.meta.has_error_expectation() {
                     expected_error_completion = Some((matched_expected_error, last_failure));
                 } else if let Some(execution) = passed_execution {
                     if let Err(error) = run_post_step_server_actions(
@@ -4802,9 +4683,9 @@ fn run_case_observed(
                                 false
                             }
                         };
-                        let (domain_oracles_ok, _) = run_successful_step_domain_oracles(
+                        let domain_oracles_ok = run_successful_step_domain_oracles(
                             step,
-                            (ctx, case),
+                            ctx,
                             &mut target_session,
                             primary_case_db,
                             epsilon,
@@ -4845,6 +4726,12 @@ fn run_case_observed(
                                 let _ = writeln!(
                                     log,
                                     "    ✅ PASS (verify disabled) ({:.2}s)",
+                                    execution.elapsed.as_secs_f64()
+                                );
+                            } else if replay.is_some() {
+                                let _ = writeln!(
+                                    log,
+                                    "    ✅ NovaRocks checks passed ({:.2}s)",
                                     execution.elapsed.as_secs_f64()
                                 );
                             } else if step.meta.skip_result_check
@@ -4970,592 +4857,6 @@ fn run_case_observed(
                     }
                 }
             }
-            Mode::Record => {
-                // Optional ordinary-record oracles may still have an
-                // original Legacy section that migration must prove.
-                let existing_legacy = ctx.convert_legacy
-                    && expected_results
-                        .as_ref()
-                        .and_then(|sets| sets.get(&step.query_number))
-                        .and_then(|set| set.golden.as_ref())
-                        .is_some_and(|section| {
-                            section
-                                .source
-                                .blocks
-                                .iter()
-                                .any(|block| matches!(block, golden::Block::Legacy { .. }))
-                        });
-                let should_record_step = step_requires_recorded_result(step) || existing_legacy;
-                let retry_count = step_retry_count(step);
-                let retry_interval = step_retry_interval(step);
-                let mut matched_expected_error = false;
-                let mut recorded_execution: Option<QueryExecution> = None;
-                let mut last_failure = String::new();
-
-                for attempt in 0..retry_count {
-                    evidence.begin_attempt();
-                    let SqlStepOutcome(ok, execution, err_msg, failure_origin, sql_outcome) =
-                        execute_case_step(CaseStepDispatch {
-                            ctx,
-                            case,
-                            evidence,
-                            step,
-                            case_target_conn: &case_target_conn,
-                            target_session: &mut target_session,
-                            publication_service_hold: &mut publication_service_hold,
-                            publication_catalog_fault_guard: &mut publication_catalog_fault_guard,
-                            step_deadline,
-                            fault_deadline: be_log_snapshot.evidence_deadline(),
-                            selected_control: selected_control.map(|control| {
-                                (control, attempt, ctx.controls.as_ref().unwrap().deadline)
-                            }),
-                            lifecycle: &mut lifecycle,
-                            log: &mut log,
-                        });
-                    evidence.observe_origin(failure_origin);
-                    if let Some(outcome) = &sql_outcome {
-                        evidence.diagnostics.push(serde_json::json!({
-                            "step":step.query_number,"outer_attempt":attempt,"kind":"sql_execution_outcome",
-                            "details":outcome.evidence(),
-                        }));
-                    }
-                    if ctx.convert_legacy
-                        && !ok
-                        && let Some(partial) = execution.as_ref()
-                    {
-                        match ctx.failure_artifacts.persist_case_partial_result(
-                            &ctx.suite_name,
-                            &case.case_id,
-                            step.query_number,
-                            partial,
-                        ) {
-                            Ok(path) => {
-                                let _ = writeln!(
-                                    log,
-                                    "    incomplete statement results retained for diagnostics only: {}",
-                                    path.display()
-                                );
-                                evidence.artifacts.push(path);
-                            }
-                            Err(error) => {
-                                let _ = writeln!(
-                                    log,
-                                    "    failed to retain incomplete statement results: {error:#}"
-                                );
-                            }
-                        }
-                    }
-                    if step.meta.publication_service_hold.is_some()
-                        && err_msg.starts_with("FAIL (runner service hold")
-                    {
-                        evidence.record_independent_failure(
-                            Some(step.query_number),
-                            format!("runner service hold failed: {err_msg}"),
-                        );
-                    }
-                    let elapsed = execution
-                        .as_ref()
-                        .map(|result| result.elapsed)
-                        .unwrap_or_default();
-                    case_elapsed += elapsed;
-
-                    if !ok
-                        && execution_failure_is_infrastructure(failure_origin)
-                        && (ctx.convert_legacy || step.meta.has_error_expectation())
-                    {
-                        case_failed = true;
-                        conversion_infrastructure_failed |= ctx.convert_legacy;
-                        last_failure = format!("target infrastructure failure: {err_msg}");
-                        evidence.record_independent_failure(
-                            Some(step.query_number),
-                            last_failure.clone(),
-                        );
-                        if step.meta.has_error_expectation() {
-                            evidence.record(
-                                step,
-                                "expected_error",
-                                false,
-                                serde_json::json!({"failure_origin":"infrastructure", "sql_outcome":sql_outcome.as_ref().map(SqlExecutionOutcome::evidence)}),
-                            );
-                        }
-                        // No retry or ordinary successor may turn this original
-                        // infrastructure failure into an expected SQL error.
-                        break;
-                    }
-
-                    if let Some(expected_result) = evaluate_expected_error_outcome(
-                        &step.meta,
-                        ok,
-                        &err_msg,
-                        sql_outcome.as_ref(),
-                    ) {
-                        evidence.record(
-                            step,
-                            "expected_error",
-                            expected_result.is_ok(),
-                            serde_json::json!({"sql_outcome":sql_outcome.as_ref().map(SqlExecutionOutcome::evidence)}),
-                        );
-                        if expected_result.is_err() {
-                            evidence.record_failure(
-                                serde_json::json!({"class":"error", "error_code":extract_engine_error_code(&err_msg).or_else(|| extract_sql_error_code(&err_msg)), "statement_index":step.query_number, "actual_digest":null}),
-                            );
-                        }
-                        if let Err(reason) = expected_result {
-                            if ctx.convert_legacy
-                                && !ok
-                                && (shell::is_shell_step(&step.sql)
-                                    || failure_origin != Some(ExecutionFailureOrigin::Statement))
-                            {
-                                conversion_infrastructure_failed = true;
-                            }
-                            last_failure = reason;
-                        } else {
-                            match verify_statement_observations(
-                                step,
-                                sql_outcome.as_ref(),
-                                attempt,
-                                step_deadline,
-                                &target_session,
-                                abort,
-                                evidence,
-                            ) {
-                                Ok(()) => {
-                                    matched_expected_error = true;
-                                    last_failure = err_msg.clone();
-                                }
-                                Err(reason) => {
-                                    last_failure = format!(
-                                        "VERIFY FAILED: {reason} (matched SQL error: {err_msg})"
-                                    );
-                                }
-                            }
-                            break;
-                        }
-                    } else if !ok || execution.is_none() {
-                        if ctx.convert_legacy
-                            && (shell::is_shell_step(&step.sql)
-                                || failure_origin != Some(ExecutionFailureOrigin::Statement))
-                        {
-                            conversion_infrastructure_failed = true;
-                        }
-                        last_failure = format!("record source execute failed: {}", err_msg);
-                        evidence.record_failure(serde_json::json!({
-                            "class":"error", "error_code":extract_engine_error_code(&err_msg).or_else(|| extract_sql_error_code(&err_msg)),
-                            "statement_index":step.query_number, "actual_digest":null,
-                            "error":last_failure
-                        }));
-                    } else {
-                        let Some(execution) = execution else {
-                            unreachable!("checked above");
-                        };
-                        if let Err(reason) =
-                            verify_update_count(step, sql_outcome.as_ref(), evidence)
-                        {
-                            last_failure = format!("VERIFY FAILED: {reason}");
-                            // The statement already succeeded. Repeating it could
-                            // change both the data and the observed completion.
-                            break;
-                        }
-                        let (assertions_ok, assertions_reason) =
-                            verify_text_assertions(step, &execution);
-                        if results_record::required(step).contains(&"text_assertions") {
-                            evidence.record(
-                                step,
-                                "text_assertions",
-                                assertions_ok,
-                                serde_json::json!({}),
-                            );
-                        }
-                        if !assertions_ok {
-                            last_failure = format!("VERIFY FAILED: {}", assertions_reason);
-                        }
-                        let conversion_matches = if ctx.convert_legacy
-                            && should_record_step
-                            && (attempt + 1 < retry_count
-                                || !step.meta.statement_stats.is_empty()
-                                || !step.meta.statement_detail.is_empty())
-                        {
-                            match expected_results
-                                .as_ref()
-                                .and_then(|sets| sets.get(&step.query_number))
-                            {
-                                Some(expected) => match conversion_record_for_execution(
-                                    ctx, case, step, &execution, expected,
-                                ) {
-                                    Ok(_) => true,
-                                    Err(error) => {
-                                        last_failure = format!(
-                                            "VERIFY FAILED: original conversion proof: {error:#}"
-                                        );
-                                        false
-                                    }
-                                },
-                                // No original section means no new comparison or
-                                // retry policy. Final recording retains its exact
-                                // missing-expectation error instead of inventing one.
-                                None => true,
-                            }
-                        } else {
-                            true
-                        };
-                        if (assertions_ok && conversion_matches)
-                            || (ctx.convert_legacy && attempt + 1 == retry_count)
-                        {
-                            if !assertions_ok {
-                                case_failed = true;
-                                evidence.record_failure(serde_json::json!({"class":"error","error":last_failure,"statement_index":step.query_number}));
-                                let _ = writeln!(log, "    ❌ {last_failure}");
-                            }
-                            if assertions_ok
-                                && conversion_matches
-                                && let Err(reason) = verify_statement_observations(
-                                    step,
-                                    sql_outcome.as_ref(),
-                                    attempt,
-                                    step_deadline,
-                                    &target_session,
-                                    abort,
-                                    evidence,
-                                )
-                            {
-                                last_failure = format!("VERIFY FAILED: {reason}");
-                                break;
-                            }
-                            recorded_execution = Some(execution);
-                            break;
-                        }
-                    }
-
-                    if conversion_infrastructure_failed || (ctx.convert_legacy && !ok) {
-                        break;
-                    }
-                    if attempt + 1 < retry_count {
-                        let _ = writeln!(
-                            log,
-                            "    ⏳ retrying attempt {}/{} after {}ms: {}",
-                            attempt + 2,
-                            retry_count,
-                            retry_interval.as_millis(),
-                            last_failure
-                        );
-                        sleep(
-                            retry_interval.min(
-                                ctx.work_deadline()
-                                    .saturating_duration_since(Instant::now()),
-                            ),
-                        );
-                    }
-                }
-
-                let expected_error_be_log_ok =
-                    if ctx.convert_legacy && step.meta.has_error_expectation() {
-                        true
-                    } else if matched_expected_error {
-                        match run_be_log_directives_for_successful_step(
-                            step,
-                            &ctx.cluster_owner,
-                            &be_log_snapshot,
-                            &mut log,
-                        ) {
-                            Ok(()) => true,
-                            Err(reason) => {
-                                case_failed = true;
-                                evidence.record_expected_error_log(step, true, false);
-                                last_failure = reason;
-                                false
-                            }
-                        }
-                    } else {
-                        true
-                    };
-
-                if step.meta.has_error_expectation() {
-                    if ctx.convert_legacy {
-                        expected_error_completion = Some((matched_expected_error, last_failure));
-                    } else {
-                        if matched_expected_error && expected_error_be_log_ok {
-                            let _ = writeln!(
-                                log,
-                                "    ✅ RECORDED EXPECTED ERROR: {} {}",
-                                expected_error_expectation_label(&step.meta),
-                                last_failure
-                            );
-                        } else {
-                            case_failed = true;
-                            let _ = writeln!(log, "    ❌ {}", last_failure);
-                        }
-                    }
-                } else if let Some(execution) = recorded_execution {
-                    if let Err(error) = run_post_step_server_actions(
-                        step,
-                        ctx,
-                        step_deadline,
-                        &mut target_session,
-                        &mut publication_catalog_fault_guard,
-                        &mut log,
-                    ) {
-                        case_failed = true;
-                        evidence.record_independent_failure(
-                            Some(step.query_number),
-                            format!("post-step server action failed: {error:#}"),
-                        );
-                        let _ = writeln!(log, "    ❌ {error:#}");
-                        lifecycle.finish_failed_step(step, evidence, &mut log);
-                        finish_publication_catalog_fault(
-                            &mut publication_catalog_fault_guard,
-                            step.query_number,
-                            evidence,
-                            &mut log,
-                        );
-                        if !retire_unissued_step_role_launches(
-                            ctx,
-                            case,
-                            step.query_number,
-                            abort,
-                            evidence,
-                            &mut log,
-                        ) {
-                            break;
-                        }
-                        cleanup_only = true;
-                        continue;
-                    }
-                    if step.meta.iceberg_orphan_fixture_absent {
-                        let Some(fixture) = orphan_fixture.as_ref() else {
-                            case_failed = true;
-                            evidence.record_independent_failure(
-                                Some(step.query_number),
-                                "orphan fixture was not installed before the absence check".into(),
-                            );
-                            let _ = writeln!(log, "    ❌ orphan fixture was not installed");
-                            lifecycle.finish_failed_step(step, evidence, &mut log);
-                            finish_publication_catalog_fault(
-                                &mut publication_catalog_fault_guard,
-                                step.query_number,
-                                evidence,
-                                &mut log,
-                            );
-                            if !retire_unissued_step_role_launches(
-                                ctx,
-                                case,
-                                step.query_number,
-                                abort,
-                                evidence,
-                                &mut log,
-                            ) {
-                                break;
-                            }
-                            cleanup_only = true;
-                            continue;
-                        };
-                        let absent_result = fixture.assert_absent();
-                        evidence.record(
-                            step,
-                            "iceberg_orphan_absent",
-                            absent_result.is_ok(),
-                            serde_json::json!({}),
-                        );
-                        if let Err(error) = absent_result {
-                            case_failed = true;
-                            let _ = writeln!(log, "    ❌ {error:#}");
-                            lifecycle.finish_failed_step(step, evidence, &mut log);
-                            finish_publication_catalog_fault(
-                                &mut publication_catalog_fault_guard,
-                                step.query_number,
-                                evidence,
-                                &mut log,
-                            );
-                            if !retire_unissued_step_role_launches(
-                                ctx,
-                                case,
-                                step.query_number,
-                                abort,
-                                evidence,
-                                &mut log,
-                            ) {
-                                break;
-                            }
-                            cleanup_only = true;
-                            continue;
-                        }
-                        let _ = writeln!(log, "    @iceberg_orphan_fixture_absent PASS");
-                    }
-                    {
-                        let be_log_ok = {
-                            match run_be_log_directives_for_successful_step(
-                                step,
-                                &ctx.cluster_owner,
-                                &be_log_snapshot,
-                                &mut log,
-                            ) {
-                                Ok(()) => true,
-                                Err(reason) => {
-                                    case_failed = true;
-                                    evidence.record(step, "be_log", false, serde_json::json!({}));
-                                    let _ = writeln!(log, "    ❌ FAIL: {reason}");
-                                    false
-                                }
-                            }
-                        };
-                        let domain_oracle_stopped_conversion = if ctx.convert_legacy {
-                            let (domain_oracles_ok, stop_conversion) =
-                                run_successful_step_domain_oracles(
-                                    step,
-                                    (ctx, case),
-                                    &mut target_session,
-                                    primary_case_db,
-                                    epsilon,
-                                    evidence,
-                                    &mut log,
-                                );
-                            case_failed |= !domain_oracles_ok;
-                            conversion_infrastructure_failed |= stop_conversion;
-                            stop_conversion
-                        } else {
-                            false
-                        };
-                        if domain_oracle_stopped_conversion {
-                            match ctx.failure_artifacts.persist_case_actual_result(
-                                &ctx.suite_name,
-                                &case.case_id,
-                                step.query_number,
-                                &execution,
-                            ) {
-                                Ok(path) => evidence.artifacts.push(path),
-                                Err(error) => {
-                                    let _ = writeln!(
-                                        log,
-                                        "    failed to retain primary query after domain oracle stop: {error:#}"
-                                    );
-                                }
-                            }
-                        }
-                        // @explain_*: validate during record too.
-                        let explain_ok = !domain_oracle_stopped_conversion
-                            && be_log_ok
-                            && if !step.meta.explain_contains.is_empty()
-                                || !step.meta.explain_not_contains.is_empty()
-                            {
-                                match run_explain_directive_checks(
-                                    step,
-                                    &mut target_session,
-                                    ctx.query_timeout,
-                                    &ctx.rewrite_explain_contains_as_not_contains,
-                                    &mut log,
-                                ) {
-                                    Ok(()) => {
-                                        for kind in ["explain_contains", "explain_not_contains"] {
-                                            if results_record::required(step).contains(&kind) {
-                                                evidence.record(step, kind, true, serde_json::json!({"explain_rewritten":!ctx.rewrite_explain_contains_as_not_contains.is_empty()}));
-                                            }
-                                        }
-                                        true
-                                    }
-                                    Err(msg) => {
-                                        case_failed = true;
-                                        for kind in ["explain_contains", "explain_not_contains"] {
-                                            if results_record::required(step).contains(&kind) {
-                                                evidence.record(step, kind, false, serde_json::json!({"explain_rewritten":!ctx.rewrite_explain_contains_as_not_contains.is_empty()}));
-                                            }
-                                        }
-                                        let _ = writeln!(log, "    ❌ {}", msg);
-                                        false
-                                    }
-                                }
-                            } else {
-                                true
-                            };
-                        if !domain_oracle_stopped_conversion && (explain_ok || ctx.convert_legacy) {
-                            if should_record_step {
-                                let recorded = if ctx.convert_legacy {
-                                    expected_results
-                                        .as_ref()
-                                        .and_then(|sets| sets.get(&step.query_number))
-                                        .context("conversion requires an existing golden section")
-                                        .and_then(|expected| {
-                                            conversion_record_for_execution(
-                                                ctx, case, step, &execution, expected,
-                                            )
-                                        })
-                                } else {
-                                    results::execution_golden(step, &execution).and_then(|golden| {
-                                        let mut set = results::project_golden_blocks(
-                                            &golden.expanded.blocks,
-                                        )?;
-                                        set.golden = Some(golden);
-                                        Ok(set)
-                                    })
-                                };
-                                if ctx.convert_legacy {
-                                    evidence.record(
-                                        step,
-                                        "legacy_conversion",
-                                        recorded.is_ok(),
-                                        serde_json::json!({"retained_original":recorded.is_err()}),
-                                    );
-                                }
-                                match recorded {
-                                    Ok(set) => {
-                                        recorded_results.insert(step.query_number, set);
-                                    }
-                                    Err(error) => {
-                                        case_failed = true;
-                                        let _ = writeln!(
-                                            log,
-                                            "    ❌ typed golden recording failed: {error:#}"
-                                        );
-                                        let actual_digest =
-                                            results::execution_golden(step, &execution)
-                                                .and_then(|golden| {
-                                                    results::golden_actual_digest(
-                                                        &golden.expanded,
-                                                        step.meta
-                                                            .order_sensitive
-                                                            .unwrap_or(ctx.order_sensitive_default),
-                                                    )
-                                                })
-                                                .ok();
-                                        evidence.record_failure(serde_json::json!({"class":"error","error":format!("typed golden recording failed: {error:#}"),"statement_index":step.query_number,"actual_digest":actual_digest}));
-                                        match ctx.failure_artifacts.persist_case_actual_result(
-                                            &ctx.suite_name,
-                                            &case.case_id,
-                                            step.query_number,
-                                            &execution,
-                                        ) {
-                                            Ok(path) => {
-                                                evidence.artifacts.push(path);
-                                            }
-                                            Err(error) => {
-                                                let _ = writeln!(
-                                                    log,
-                                                    "    failed to retain conversion actual: {error:#}"
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if step.meta.skip_result_check || step_has_implicit_skip_result(step) {
-                                let _ = writeln!(
-                                    log,
-                                    "    ✅ STEP RECORDED ({:.2}s, skip_result_check)",
-                                    execution.elapsed.as_secs_f64()
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    log,
-                                    "    ✅ STEP RECORDED ({:.2}s, rows={})",
-                                    execution.elapsed.as_secs_f64(),
-                                    execution.rows.len()
-                                );
-                            }
-                        }
-                    }
-                } else {
-                    case_failed = true;
-                    let _ = writeln!(log, "    ❌ {}", last_failure);
-                }
-            }
         }
 
         if let Some((matched_expected_error, last_failure)) = expected_error_completion {
@@ -5571,10 +4872,7 @@ fn run_case_observed(
             if !expected_ok {
                 case_failed = true;
             } else {
-                let (graph_ok, stop_conversion) =
-                    check_mv_rest_document_graph(step, ctx, evidence, &mut log);
-                case_failed |= !graph_ok;
-                conversion_infrastructure_failed |= stop_conversion;
+                case_failed |= !check_mv_rest_document_graph(step, ctx, evidence, &mut log);
                 // A durable maintenance error can intentionally be
                 // followed by an FE restart.  In particular cleanup
                 // response-loss cases must prove startup reconciles
@@ -5702,7 +5000,7 @@ fn run_case_observed(
             &mut log,
         ) {
             case_failed = true;
-            conversion_infrastructure_failed = true;
+            infrastructure_failed = true;
         }
 
         let (lifecycle_ok, mut structured_lifecycle_observation) = lifecycle.finish(
@@ -5713,7 +5011,7 @@ fn run_case_observed(
         );
         if !lifecycle_ok {
             case_failed = true;
-            conversion_infrastructure_failed = true;
+            infrastructure_failed = true;
             preserve_case_failure_snapshot(ctx, &case.case_id, Some(step.query_number), &mut log);
         }
 
@@ -5743,7 +5041,7 @@ fn run_case_observed(
                 }
                 Err(error) => {
                     case_failed = true;
-                    conversion_infrastructure_failed = true;
+                    infrastructure_failed = true;
                     evidence.record_independent_failure(
                         Some(step.query_number),
                         format!("query-execution resource convergence failed: {error:#}"),
@@ -5764,6 +5062,7 @@ fn run_case_observed(
                 .context("exact statement lifecycle observation disappeared after the step")
                 .and_then(|guard| await_lifecycle_statement_observation(guard, assertion_deadline))
                 .and_then(|after| {
+                    verify_profile::record_channels(step, &after, evidence);
                     verify_lifecycle_structured_assertion(&step.meta, &after)?;
                     Ok(after.execution_id)
                 });
@@ -5792,7 +5091,7 @@ fn run_case_observed(
                 && let Err(error) = guard.drain()
             {
                 case_failed = true;
-                conversion_infrastructure_failed = true;
+                infrastructure_failed = true;
                 evidence.record_case_cleanup_failure(
                     Some(step.query_number),
                     format!("exact statement lifecycle observation cleanup failed: {error:#}"),
@@ -5828,7 +5127,7 @@ fn run_case_observed(
                 }
                 Err(error) => {
                     case_failed = true;
-                    conversion_infrastructure_failed = true;
+                    infrastructure_failed = true;
                     let reason = format!("Iceberg view fixture unchanged assertion: {error:#}");
                     evidence.record_independent_failure(Some(step.query_number), reason.clone());
                     let _ = writeln!(log, "    ❌ {reason}");
@@ -5838,7 +5137,7 @@ fn run_case_observed(
 
         if !step.meta.cleanup && Instant::now() >= step_deadline {
             case_failed = true;
-            conversion_infrastructure_failed = true;
+            infrastructure_failed = true;
             evidence.observe_origin(Some(ExecutionFailureOrigin::Infrastructure));
             evidence.record_failure(serde_json::json!({"class":"error", "error":"original SQL invocation work deadline expired", "statement_index":step.query_number}));
             let _ = writeln!(log, "    ❌ original SQL invocation work deadline expired");
@@ -5856,8 +5155,17 @@ fn run_case_observed(
             case_failed = true;
             break;
         }
-        if case_failed && !cleanup_only && (!ctx.convert_legacy || conversion_infrastructure_failed)
-        {
+        // The engines hold different state now, even when a mark explains why.
+        let diverged = replay
+            .as_ref()
+            .is_some_and(|replay| replay.stopped().is_some());
+        // A difference on a statement that only reads leaves later steps as
+        // meaningful as before.
+        let failure_ends_case = replay.is_none()
+            || infrastructure_failed
+            || evidence.service_failed()
+            || stopped_outside_sql;
+        if !cleanup_only && (diverged || case_failed && failure_ends_case) {
             cleanup_only = true;
             let remaining_cleanup = case
                 .steps
@@ -5885,6 +5193,9 @@ fn run_case_observed(
         evidence
             .record_independent_failure(None, format!("release MV first scan control: {error:#}"));
     }
+    if let Some(replay) = &replay {
+        case_failed |= !replay::conclude(replay, &blocked_steps, evidence, &mut log);
+    }
     evidence.finish_execution(case_failed);
 
     if case_failed {
@@ -5906,6 +5217,10 @@ fn run_case_observed(
         preserve_case_failure_snapshot(ctx, &case.case_id, Some(query_number), &mut log);
     }
 
+    if let Some(replay) = &mut replay {
+        case_failed |= !replay.publish(case_failed, evidence, &mut log);
+    }
+
     // --- cleanup ---
     for (role, closed) in std::iter::once(("target", target_session.finish())) {
         if let Err(error) = closed {
@@ -5918,6 +5233,12 @@ fn run_case_observed(
         }
     }
 
+    for error in replay.map(replay::CaseReplay::close).unwrap_or_default() {
+        case_failed = true;
+        let _ = writeln!(log, "    ❌ {error}");
+        evidence.record_case_cleanup_failure(None, error);
+    }
+
     case_failed |= !cleanup_case_view_fixtures(
         &mut view_fixtures,
         ctx.cleanup_deadline(),
@@ -5925,15 +5246,8 @@ fn run_case_observed(
         &mut log,
     );
 
-    for db_name in &case_dbs {
-        if let Err(exc) = session::drop_case_database_until(
-            &target_case_db_admin_conn,
-            ctx.query_timeout,
-            db_name,
-            "target",
-            Some(ctx.cleanup_deadline()),
-            Some(cleanup_guard.clone()),
-        ) {
+    for db_name in case_dbs {
+        if let Err(exc) = binding.drop_database(ctx, db_name, "target") {
             case_failed = true;
             evidence.record_case_cleanup_failure(
                 None,
@@ -5944,19 +5258,6 @@ fn run_case_observed(
                 "    ❌ failed to cleanup target case database {}: {:#}",
                 db_name, exc
             );
-        }
-    }
-
-    if (!case_failed || ctx.convert_legacy)
-        && ctx.mode == Mode::Record
-        && (case_requires_result_file || (ctx.convert_legacy && expected_results.is_some()))
-        && let Some(path) = case_path.as_ref()
-    {
-        if let Err(exc) = write_result_file(path, &recorded_results, multi_step) {
-            case_failed = true;
-            let _ = writeln!(log, "    ❌ failed to write expected result: {}", exc);
-        } else {
-            let _ = writeln!(log, "    ✅ RECORDED CASE -> {}", path.display());
         }
     }
 
@@ -6055,15 +5356,19 @@ fn execute_suite_hook(
     } else {
         ps.ctx.work_deadline()
     };
-    session::run_trino_sql_scoped_until(
-        conn,
-        timeout,
-        &hook.sql,
-        Some(deadline),
-        Some(namespace_guard),
-    )
-    .with_context(|| format!("{label} suite hook failed: {}", hook.path.display()))
-    .map(|_| ())
+    let sql = match ps.ctx.engine {
+        execution_plan::Engine::NovaRocks => hook.sql.clone(),
+        execution_plan::Engine::Trino => {
+            session::replay::prepare_step(execution_plan::Engine::Trino, &hook.sql, None)?
+                .into_iter()
+                .filter_map(|statement| statement.submit)
+                .collect::<Vec<_>>()
+                .join(";\n")
+        }
+    };
+    session::run_trino_sql_scoped_until(conn, timeout, &sql, Some(deadline), Some(namespace_guard))
+        .with_context(|| format!("{label} suite hook failed: {}", hook.path.display()))
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -6132,41 +5437,66 @@ fn run_batch_with_hooks(
             },
             init_error: None,
         };
-        if !work_deadline_before_start && let Some(hook) = &ps.init_hook {
+        // Each engine prepares its own copy of the suite.
+        let sides = ps.sides();
+        let failed_side = (!work_deadline_before_start)
+            .then(|| {
+                sides.iter().find_map(|side| {
+                    let hook = side.init_hook.as_ref()?;
+                    {
+                        let _guard = stdout_lock.lock().unwrap();
+                        println!(
+                            "[{}] running suite init on {}: {}",
+                            ctx.suite_name,
+                            side.role(),
+                            hook.path.display()
+                        );
+                    }
+                    execute_hook(
+                        side,
+                        &side.ctx.target_admin_conn,
+                        ctx.query_timeout,
+                        hook,
+                        side.role(),
+                    )
+                    .err()
+                    .map(|error| (*side, format!("{error:#}")))
+                })
+            })
+            .flatten();
+        if let Some((failed, error)) = failed_side {
             {
-                let _guard = stdout_lock.lock().unwrap();
-                println!(
-                    "[{}] running suite init on target: {}",
-                    ctx.suite_name,
-                    hook.path.display()
-                );
-            }
-            if let Err(error) = execute_hook(
-                ps,
-                &ctx.target_admin_conn,
-                ctx.query_timeout,
-                hook,
-                "target",
-            ) {
-                run.init_error = Some(format!("{error:#}"));
+                run.init_error = Some(error.clone());
                 ctx.failure_artifacts.record_provenance(
                     format!("suite-init/{}", ctx.suite_name),
-                    serde_json::json!({"role": "target", "error": format!("{error:#}")}),
+                    serde_json::json!({"role": failed.role(), "error": error}),
                 );
-                preserve_suite_failure_snapshot(ctx, "init-target", stdout_lock);
-                if let Some(cleanup) = &ps.cleanup_hook
-                    && let Err(error) = execute_hook(
-                        ps,
-                        &ctx.target_admin_conn,
-                        ctx.query_timeout,
-                        cleanup,
-                        "target cleanup after init failure",
-                    )
-                {
-                    run.outcome.cleanup_errors.push(format!(
-                        "[{}] target cleanup after init failure: {error:#}",
-                        ctx.suite_name
-                    ));
+                preserve_suite_failure_snapshot(
+                    ctx,
+                    &format!("init-{}", failed.role()),
+                    stdout_lock,
+                );
+                // Sides after the failed one never started.
+                let started = sides
+                    .iter()
+                    .position(|side| std::ptr::eq(*side, failed))
+                    .expect("the failed side is one of the sides");
+                for side in &sides[..=started] {
+                    if let Some(cleanup) = &side.cleanup_hook
+                        && let Err(error) = execute_hook(
+                            side,
+                            &side.ctx.target_admin_conn,
+                            ctx.query_timeout,
+                            cleanup,
+                            &format!("{} cleanup after init failure", side.role()),
+                        )
+                    {
+                        run.outcome.cleanup_errors.push(format!(
+                            "[{}] {} cleanup after init failure: {error:#}",
+                            ctx.suite_name,
+                            side.role()
+                        ));
+                    }
                 }
                 if let Some(recorder) = &ctx.results {
                     recorder.init_failed(&ps.cases);
@@ -6241,16 +5571,37 @@ fn run_batch_with_hooks(
             }
             let ps = &suites[index];
             let case = by_case[&(key.suite.as_str(), key.stem.as_str())];
-            let case_context = ps
-                .case_defaults
-                .get(&key.stem)
-                .map(|options| ps.ctx.for_case(options, ps.case_references.get(&key.stem)));
-            let outcome = run_case(
-                case_context.as_ref().unwrap_or(&ps.ctx),
-                case,
-                abort,
-                dispatch,
-            );
+            let runs_on = |engine| {
+                ps.plans
+                    .get(&key.stem)
+                    .is_none_or(|plan| plan.engines.contains(&engine))
+            };
+            let reference = ps
+                .reference
+                .as_deref()
+                .filter(|_| runs_on(execution_plan::Engine::Trino))
+                .and_then(|reference| reference.bound_case(&key.stem));
+            let outcome = match &reference {
+                Some((ctx, case)) if !runs_on(execution_plan::Engine::NovaRocks) => {
+                    run_case(ctx, case, None, abort, dispatch)
+                }
+                _ => {
+                    let options = ps
+                        .case_defaults
+                        .get(&key.stem)
+                        .map(|options| ps.ctx.for_case(options, ps.case_references.get(&key.stem)));
+                    let peer = reference
+                        .as_ref()
+                        .map(|(ctx, case)| replay::Peer { ctx, case });
+                    run_case(
+                        options.as_ref().unwrap_or(&ps.ctx),
+                        case,
+                        peer,
+                        abort,
+                        dispatch,
+                    )
+                }
+            };
             let (pass, fail) = &counts[index];
             match outcome.status {
                 CaseStatus::Pass => {
@@ -6286,29 +5637,36 @@ fn run_batch_with_hooks(
         .zip(active)
         .map(|(ps, mut run)| {
             let ctx = &ps.ctx;
-            if run.init_error.is_none()
-                && !run.outcome.work_deadline_before_start
-                && let Some(hook) = &ps.cleanup_hook
-            {
-                {
-                    let _guard = stdout_lock.lock().unwrap();
-                    println!(
-                        "\n[{}] running suite cleanup on target: {}",
-                        ctx.suite_name,
-                        hook.path.display()
-                    );
-                }
-                if let Err(error) = execute_hook(
-                    ps,
-                    &ctx.target_admin_conn,
-                    ctx.query_timeout,
-                    hook,
-                    "target",
-                ) {
-                    preserve_suite_failure_snapshot(ctx, "cleanup-target", stdout_lock);
-                    run.outcome
-                        .cleanup_errors
-                        .push(format!("[{}] {error:#}", ctx.suite_name));
+            if run.init_error.is_none() && !run.outcome.work_deadline_before_start {
+                for side in ps.sides() {
+                    let Some(hook) = &side.cleanup_hook else {
+                        continue;
+                    };
+                    {
+                        let _guard = stdout_lock.lock().unwrap();
+                        println!(
+                            "\n[{}] running suite cleanup on {}: {}",
+                            ctx.suite_name,
+                            side.role(),
+                            hook.path.display()
+                        );
+                    }
+                    if let Err(error) = execute_hook(
+                        side,
+                        &side.ctx.target_admin_conn,
+                        ctx.query_timeout,
+                        hook,
+                        side.role(),
+                    ) {
+                        preserve_suite_failure_snapshot(
+                            ctx,
+                            &format!("cleanup-{}", side.role()),
+                            stdout_lock,
+                        );
+                        run.outcome
+                            .cleanup_errors
+                            .push(format!("[{}] {error:#}", ctx.suite_name));
+                    }
                 }
             }
             run.outcome.wall_time = run.started.elapsed();
@@ -6479,13 +5837,7 @@ fn has_publication_directive(meta: &QueryMeta) -> bool {
         || meta.publication_catalog_concurrent_shell.is_some()
 }
 
-fn validate_publication_step(
-    meta: &QueryMeta,
-    sql: &str,
-    cluster_mode: ClusterMode,
-    mode: Mode,
-    convert_legacy: bool,
-) -> Result<()> {
+fn validate_publication_step(meta: &QueryMeta, sql: &str, cluster_mode: ClusterMode) -> Result<()> {
     if meta.publication_catalog_fault_timing.is_some() && meta.publication_catalog_fault.is_none() {
         bail!("publication_catalog_fault_timing requires its original fault directive");
     }
@@ -6499,11 +5851,10 @@ fn validate_publication_step(
             })
         ) || meta.publication_catalog_fault_target.is_none()
             || !meta.restart_fe_after_step
-            || !publication_execution_mode(mode, convert_legacy)
             || cluster_mode != ClusterMode::CrossProcess)
     {
         bail!(
-            "after-coordinator-exit timing requires an exact table-load,corrupt-package fault and explicit cross-process coordinator restart in verify or strict conversion mode"
+            "after-coordinator-exit timing requires an exact table-load,corrupt-package fault and explicit cross-process coordinator restart"
         );
     }
     let scoped_lost_response = matches!(
@@ -6578,11 +5929,6 @@ fn validate_publication_step(
             "@publication_catalog_concurrent_shell must appear exactly with a proxy or REST service publication hold"
         );
     }
-    if requires_concurrent_shell && !publication_execution_mode(mode, convert_legacy) {
-        bail!(
-            "@publication_catalog_concurrent_shell is acceptance-only and requires --mode verify or --mode record --convert-legacy"
-        );
-    }
     if meta
         .publication_catalog_fault
         .is_some_and(|directive| directive.fault.requires_inflight_coordinator_kill())
@@ -6600,8 +5946,6 @@ fn validate_publication_catalog_directives(
     proxy_available: bool,
     service_available: bool,
     cluster_mode: ClusterMode,
-    mode: Mode,
-    convert_legacy: bool,
 ) -> Result<()> {
     for case in cases {
         for step in case
@@ -6609,7 +5953,7 @@ fn validate_publication_catalog_directives(
             .iter()
             .filter(|step| has_publication_directive(&step.meta))
         {
-            validate_publication_step(&step.meta, &step.sql, cluster_mode, mode, convert_legacy)?;
+            validate_publication_step(&step.meta, &step.sql, cluster_mode)?;
             ensure!(
                 step.meta.publication_catalog_fault.is_none() || proxy_available,
                 "@publication_catalog_fault requires the runner-owned publication catalog proxy"
@@ -6838,6 +6182,8 @@ struct CheckedRunInputs {
         Vec<novarocks_cluster_harness::reference_inputs::ReferenceInput>,
         novarocks_cluster_harness::reference_inputs::ResolvedReference,
     >,
+    /// The image this run starts as its own reference.
+    comparison_image: Option<novarocks_cluster_harness::reference_inputs::TrinoImageRef>,
 }
 
 // Design: ADR-0323 (docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)
@@ -6881,7 +6227,16 @@ fn check_selected_run_inputs(
         .err()
         .map(|e| e.to_string());
     let mut variants = BTreeMap::<String, BTreeMap<String, RunVariant>>::new();
+    let engines = |suite: &str, case: &str| {
+        let plan = selected.plans.get(suite).and_then(|plans| plans.get(case));
+        execution_plan::case_engines(cli, plan)
+    };
+    let on_target =
+        |suite: &str, case: &str| engines(suite, case).contains(&execution_plan::Engine::NovaRocks);
+    let on_reference =
+        |suite: &str, case: &str| engines(suite, case).contains(&execution_plan::Engine::Trino);
     for (suite, case, file, req) in &members {
+        let on_target = on_target(suite, case);
         let mut reject = |cause: String, fields: &[&str]| {
             issues.add(suite, case, "selection", "preparation");
             let sources = fields
@@ -6895,7 +6250,25 @@ fn check_selected_run_inputs(
             };
             errors.push(format!("sql-case:{suite}/{case} ({provenance}): {cause}"));
         };
-        if let Some(reason) = &topology_failure {
+        if on_reference(suite, case) {
+            if req.conditions.case_input.is_some() {
+                reject(
+                    "its input is prepared for NovaRocks only and cannot be given to Trino".into(),
+                    &["case_input"],
+                );
+            }
+            let missing = reference_run::catalog_needs(req).unprovided;
+            if cli.reference_url.is_none() && !missing.is_empty() {
+                reject(
+                    format!(
+                        "the started Trino does not configure {}; select other cases or connect one with --reference-url",
+                        missing.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                    &["catalogs"],
+                );
+            }
+        }
+        if let Some(reason) = topology_failure.as_ref().filter(|_| on_target) {
             reject(reason.clone(), &[]);
         }
         if external && cluster_mode != ClusterMode::AllInOne {
@@ -6904,13 +6277,13 @@ fn check_selected_run_inputs(
                 &[],
             );
         }
-        if cluster_mode == ClusterMode::AllInOne && !external && !cli.dry_run {
+        if on_target && cluster_mode == ClusterMode::AllInOne && !external && !cli.dry_run {
             reject(
                 "all-in-one requires a live external launch proof".into(),
                 &[],
             );
         }
-        if let Some(required) = req.conditions.real_backends
+        if let Some(required) = req.conditions.real_backends.filter(|_| on_target)
             && (cluster_mode != ClusterMode::CrossProcess || external || backend_count != required)
         {
             reject(
@@ -6919,7 +6292,8 @@ fn check_selected_run_inputs(
                 ),
                 &["real_backends"],
             );
-        } else if req.conditions.runner_cross_process == Some(true)
+        } else if on_target
+            && req.conditions.runner_cross_process == Some(true)
             && (cluster_mode != ClusterMode::CrossProcess || external)
         {
             reject(
@@ -6929,7 +6303,7 @@ fn check_selected_run_inputs(
                 &["runner_cross_process"],
             );
         }
-        if let Some(minimum) = req.minimum_backends
+        if let Some(minimum) = req.minimum_backends.filter(|_| on_target)
             && backend_count < minimum
         {
             reject(
@@ -6942,6 +6316,7 @@ fn check_selected_run_inputs(
         if let Some(steps) = selected
             .publication_steps
             .get(&(suite.to_string(), case.to_string()))
+            .filter(|_| on_target)
         {
             if !req.explicit_only() {
                 reject(
@@ -6950,13 +6325,7 @@ fn check_selected_run_inputs(
                 );
             }
             for step in steps {
-                if let Err(error) = validate_publication_step(
-                    &step.meta,
-                    &step.sql,
-                    cluster_mode,
-                    cli.mode,
-                    cli.convert_legacy,
-                ) {
+                if let Err(error) = validate_publication_step(&step.meta, &step.sql, cluster_mode) {
                     reject(
                         format!("query {}: {error:#}", step.query_number),
                         &["publication_proxy", "mv_hook"],
@@ -7027,7 +6396,7 @@ fn check_selected_run_inputs(
                 let missing = FixtureEndpoints::missing_exclusive_keys(
                     config,
                     effective_storage,
-                    variant.fixture.mv_hook,
+                    variant.fixture.mv_hook && on_target,
                 );
                 if !missing.is_empty() {
                     issues.add(suite, case, "exclusive fixture", "missing_input");
@@ -7050,18 +6419,22 @@ fn check_selected_run_inputs(
         errors.join("\n")
     );
 
-    let role_inputs = if !external && !cli.dry_run && cluster_mode == ClusterMode::CrossProcess {
-        (|| -> Result<()> {
-            cluster::discover_novarocks_binary(root)?;
-            let template = cluster::resolve_role_template(root)?;
-            novarocks_cluster_harness::role_template_digest(&template)
-                .with_context(|| format!("digest SQL role template {}", template.display()))?;
-            Ok(())
-        })()
-        .err()
-    } else {
-        None
-    };
+    let needs_target = members
+        .iter()
+        .any(|(suite, case, _, _)| on_target(suite, case));
+    let role_inputs =
+        if needs_target && !external && !cli.dry_run && cluster_mode == ClusterMode::CrossProcess {
+            (|| -> Result<()> {
+                cluster::discover_novarocks_binary(root)?;
+                let template = cluster::resolve_role_template(root)?;
+                novarocks_cluster_harness::role_template_digest(&template)
+                    .with_context(|| format!("digest SQL role template {}", template.display()))?;
+                Ok(())
+            })()
+            .err()
+        } else {
+            None
+        };
     let has_shared = variants
         .values()
         .flatten()
@@ -7093,6 +6466,7 @@ fn check_selected_run_inputs(
     let mut environment_owners = BTreeMap::new();
     let mut bindings = run_inputs::Bindings::new();
     let mut spark = BTreeMap::new();
+    let mut comparison_image = None;
     let mut reset_target = None;
     let checking_reset = !cli.dry_run && std::env::var_os("NOVA_SQL_RESET_BINDINGS").is_some();
     let category = |error: &anyhow::Error| {
@@ -7111,7 +6485,8 @@ fn check_selected_run_inputs(
                 errors.push(format!("sql-case:{suite}/{case} ({input}): {error:#}"));
             }
         };
-        if let Some(error) = &role_inputs {
+        let on_target = on_target(suite, case);
+        if let Some(error) = role_inputs.as_ref().filter(|_| on_target) {
             record(Err(anyhow::anyhow!("{error:#}")), "role input");
         }
         let variant = &variants[suite][case].fixture;
@@ -7119,7 +6494,7 @@ fn check_selected_run_inputs(
             if let Some(Err(error)) = &exclusive {
                 record(Err(anyhow::anyhow!("{error:#}")), "exclusive fixture");
             }
-            if variant.mv_hook {
+            if variant.mv_hook && on_target {
                 record(
                     FixtureEndpoints::exclusive_hook_control(config).map(drop),
                     "exclusive_fixture.publication_hook_control_uri",
@@ -7164,6 +6539,7 @@ fn check_selected_run_inputs(
             }
         }
         if !cli.dry_run
+            && on_target
             && req.conditions.spark == Some(true)
             && let Some(env) = projected()
         {
@@ -7229,6 +6605,19 @@ fn check_selected_run_inputs(
                 results_record::environment_for_inputs(inputs).map(drop),
                 "env_inputs",
             );
+        }
+        if on_reference(suite, case) && cli.reference_url.is_none() && !cli.dry_run {
+            let image = comparison_image.get_or_insert_with(|| {
+                reference_run::resolve_image(root, &config.reference_inputs, reference_base)
+            });
+            match image {
+                Ok(image) => {
+                    if let Some(id) = &image.image_id {
+                        bound.insert("trino".into(), id.clone());
+                    }
+                }
+                Err(error) => record(Err(borrowed_error(error)), "Trino"),
+            }
         }
         if let Some(inputs) = &req.conditions.reference_inputs {
             let resolved = references.entry(inputs.clone()).or_insert_with(|| {
@@ -7346,6 +6735,7 @@ fn check_selected_run_inputs(
         exclusive,
         ready_bindings,
         hms_input: hms_input.map(|input| input.expect("validated HMS prepared input").0),
+        comparison_image: comparison_image.transpose()?,
         references: references
             .into_iter()
             .map(|(input, result)| (input, result.expect("validated reference input")))
@@ -7354,15 +6744,17 @@ fn check_selected_run_inputs(
 }
 
 pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
+    execution_plan::validate_invocation(&cli)?;
     let base_dir = resolve_repo_root()?;
     let corpus_session = config::load_corpus_session(&base_dir)?;
-    let suite_configs = build_suite_configs(&base_dir)?;
+    let repository_suites = build_suite_configs(&base_dir)?;
+    let mut suite_configs = repository_suites.clone();
     ensure!(
         !suite_configs.is_empty(),
         "no suite directories found under {}",
         base_dir.join("tests/sql/correctness").display()
     );
-    let members = functional_members(&suite_configs)?;
+    let members = functional_members(&repository_suites)?;
     let feature_selection = if cli.feature.is_empty() && cli.member.is_empty() {
         None
     } else {
@@ -7388,7 +6780,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     if cli.list_legacy_goldens {
         return golden_commands::inventory(&cli, &suite_configs);
     }
-    if cli.suite.is_none() && feature_selection.is_none() {
+    let ad_hoc = cli
+        .sql
+        .as_deref()
+        .map(|sql| ad_hoc::AdHocCase::new(sql, &meta_re, &marker_re))
+        .transpose()?;
+    if let Some(case) = &ad_hoc {
+        suite_configs.insert(ad_hoc::SUITE.into(), case.suite.clone());
+    }
+    if cli.suite.is_none() && feature_selection.is_none() && ad_hoc.is_none() {
         ensure!(
             cli.only.is_none() && cli.skip.is_none() && cli.limit.is_none(),
             "--only, --skip, and --limit require a suite selection"
@@ -7419,6 +6819,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
 
     let requested_suites = if let Some(selection) = &feature_selection {
         selection.cases.keys().cloned().collect()
+    } else if ad_hoc.is_some() {
+        vec![ad_hoc::SUITE.to_owned()]
     } else {
         requested_suite_names(
             cli.suite
@@ -7444,7 +6846,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             });
         }
     }
-    let selected_sources = fixture_context::filter_selected_sources(
+    let mut selected_sources = fixture_context::filter_selected_sources(
         &cli,
         &naming_sources,
         &suite_configs,
@@ -7479,9 +6881,27 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     if let Some(selected) = &feature_selection {
         println!("{}", serde_json::json!({"selection": selected.report}));
     }
+    let unrecorded = selected_sources.drop_unrecorded(cli.mode);
+    for (suite, case) in &unrecorded {
+        println!("[{suite}] {case}: not recorded, this selection may write none of its rows");
+    }
+    let suite_names = selected_sources.active_suite_names();
     if suite_names.is_empty() {
-        eprintln!("{}", selected_sources.empty_reason());
+        if unrecorded.is_empty() {
+            eprintln!("{}", selected_sources.empty_reason());
+        }
         return Ok(0);
+    }
+    if let Some(profile) = cli.verify_profile {
+        return verify_profile::run(
+            &cli,
+            profile,
+            &base_dir,
+            &selected_sources,
+            &suite_configs,
+            &meta_re,
+            &marker_re,
+        );
     }
     ensure!(
         !cli.convert_legacy || cli.mode == Mode::Record,
@@ -7517,6 +6937,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         ready_bindings,
         hms_input,
         references,
+        comparison_image,
     } = check_selected_run_inputs(
         &cli,
         &base_dir,
@@ -7600,24 +7021,81 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         &naming_sources,
         &case_input_units,
     )?;
-    let ready_schemas: BTreeMap<_, _> = ready_bindings
-        .keys()
-        .enumerate()
-        .map(|(ordinal, key)| Ok((key.clone(), fixture_names.ready_schema(ordinal)?)))
-        .collect::<Result<_>>()?;
-    let reserved_ready_schemas = ready_schemas.values().cloned().collect();
+    let ready_names = |names: &fixture_context::RunNames| {
+        ready_bindings
+            .keys()
+            .enumerate()
+            .map(|(ordinal, key)| Ok((key.clone(), names.ready_schema(ordinal)?)))
+            .collect::<Result<BTreeMap<_, _>>>()
+    };
+    let ready_schemas = ready_names(&fixture_names)?;
+    // Two engines never share a mutable name, so each has its own identity.
+    let peer_names = (cli.mode != Mode::Verify)
+        .then(|| {
+            let run_id = reference_run::fresh_run_id();
+            let names = fixture_context::RunNames::prepare_with_case_inputs(
+                &run_id,
+                &naming_sources,
+                &case_input_units,
+            )?;
+            let ready = ready_names(&names)?;
+            anyhow::Ok((run_id, Arc::new(names), ready))
+        })
+        .transpose()?;
+    let reserved_ready_schemas = ready_schemas
+        .values()
+        .chain(peer_names.iter().flat_map(|(_, _, ready)| ready.values()))
+        .cloned()
+        .collect();
     runner_config.fixture_names = Some(Arc::new(fixture_names));
+    let engines = selected_variants
+        .iter()
+        .flat_map(|(suite, cases)| cases.keys().map(move |case| (suite, case)))
+        .flat_map(|(suite, case)| {
+            let plan = selected_sources
+                .plans
+                .get(suite)
+                .and_then(|plans| plans.get(case));
+            execution_plan::case_engines(&cli, plan)
+        })
+        .collect::<BTreeSet<_>>();
+    let runs_target = engines.contains(&execution_plan::Engine::NovaRocks);
+    // The run record names an external reference by its own answer.
+    let external_reference = cli
+        .reference_url
+        .as_deref()
+        .filter(|_| !cli.dry_run && engines.contains(&execution_plan::Engine::Trino))
+        .map(reference_run::ReferenceRun::connect)
+        .transpose()?;
     let results_writer =
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
     let multiple_launches = batches.len() > 1;
-    let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
+    let effective_config =
+        results_writer.capture_configuration(&cli, &base_dir, &runner_config, &engines)?;
     let effective: serde_json::Value = serde_json::from_slice(&std::fs::read(&effective_config)?)?;
-    let mut run_record =
-        results_record::run_record(&cli, &base_dir, Some(&effective_config), &suite_names)?;
+    let mut run_record = results_record::run_record(
+        &cli,
+        &base_dir,
+        Some(&effective_config),
+        &suite_names,
+        &results_record::RunScope {
+            engines: engines.clone(),
+            verify_profile: cli.profile_side.map(verify_profile::Side::record),
+            reference_image: comparison_image
+                .as_ref()
+                .and_then(|image| image.image_id.as_deref()),
+            external_reference: external_reference
+                .as_ref()
+                .map(reference_run::ReferenceRun::identity),
+        },
+    )?;
     if let Some(selected) = &feature_selection {
         run_record["selection"]["functional"] = serde_json::to_value(&selected.report)?;
     }
     run_record["run_id"] = serde_json::json!(run_id);
+    if let Some((peer, _, _)) = &peer_names {
+        run_record["reference_run_id"] = serde_json::json!(peer);
+    }
     run_record["selection"]["storage"] = serde_json::json!(storage_kind.label());
     run_record["selection"]["cases"] = serde_json::to_value(
         selected_variants
@@ -7634,10 +7112,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let batch_plan = batches
         .iter()
         .enumerate()
-        .map(|(index, batch)| batch.record(index))
+        .map(|(index, batch)| {
+            let mut plan = batch.record(index);
+            if !runs_target {
+                plan["profile"] = serde_json::Value::Null;
+            }
+            plan
+        })
         .collect::<Vec<_>>();
     run_record["selection"]["batches"] = serde_json::json!(batch_plan);
-    if let Some(first) = batches.first() {
+    if let Some(first) = batches.first().filter(|_| runs_target) {
         let profile = if batches
             .iter()
             .all(|batch| batch.variant.profile == first.variant.profile)
@@ -7676,6 +7160,25 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             }
             let launch_profile = batch.variant.profile;
             let variant = &batch.variant.fixture;
+            let runs_on = |engine| {
+                batch.cases.iter().any(|(suite, cases)| {
+                    cases.iter().any(|case| {
+                        let plan = selected_sources
+                            .plans
+                            .get(suite)
+                            .and_then(|plans| plans.get(case));
+                        execution_plan::case_engines(&cli, plan).contains(&engine)
+                    })
+                })
+            };
+            let needs_target = runs_on(execution_plan::Engine::NovaRocks);
+            let needs_reference = runs_on(execution_plan::Engine::Trino);
+            // The one engine of a batch uses the run's own identity.
+            let peer_names = peer_names
+                .as_ref()
+                .filter(|_| needs_target && needs_reference);
+            let reference_run_id = peer_names.map_or(&run_id, |(peer, _, _)| peer);
+            let reference_ready_schemas = peer_names.map_or(&ready_schemas, |(_, _, ready)| ready);
             let mut runner_config = original_config.clone();
             let suite_names = batch.cases.keys().cloned().collect::<Vec<_>>();
             results_writer.select_batch((index + 1) as u64);
@@ -7774,7 +7277,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     );
                     dataset_bindings.insert(name.into(), binding.clone());
                 }
-                let publication_service_control = if variant.mv_hook {
+                let publication_service_control = if variant.mv_hook && needs_target {
                     let control_uri = FixtureEndpoints::exclusive_hook_control(&runner_config)?;
                     Some(PublicationServiceFixture {
                         control: publication_service::Control::new(control_uri)?,
@@ -7784,11 +7287,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     None
                 };
                 let publication_downstream = runner_config.values.get("iceberg_rest_uri").cloned();
-                proxy_start_attempted = variant.publication_proxy;
-                publication_catalog_fixture = start_publication_catalog_fixture(
-                    &mut runner_config,
-                    variant.publication_proxy,
-                )?;
+                proxy_start_attempted = variant.publication_proxy && needs_target;
+                // Case faults apply to the target's catalog only.
+                let mut reference_config = runner_config.clone();
+                if let Some((_, names, _)) = peer_names {
+                    reference_config.fixture_names = Some(Arc::clone(names));
+                }
+                publication_catalog_fixture =
+                    start_publication_catalog_fixture(&mut runner_config, proxy_start_attempted)?;
                 if let Some(proxy) = publication_catalog_fixture.as_ref() {
                     namespace_catalogs.bind_owned_proxy_alias(
                         proxy.uri(),
@@ -7974,6 +7480,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         match loaded {
                             Ok(Some(mut case)) => {
                                 case.sequential = requirements[stem].exclusive;
+                                verify_profile::request_observation(
+                                    cli.profile_side,
+                                    &suite.manifest,
+                                    &mut case,
+                                )?;
                                 cases.push(case);
                             }
                             Ok(None) => load_failures.push(CaseLoadFailure {
@@ -8015,6 +7526,61 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             }),
                         }
                     }
+                    let peer = peer_names
+                        .map(|_| {
+                            let mut variables =
+                                placeholder_variables(&reference_config, &suite.name)?;
+                            if let Some((_, binding, _)) = ready {
+                                variables.insert(
+                                    "dataset_iceberg_catalog_warehouse".into(),
+                                    binding.exact_warehouse.clone(),
+                                );
+                            }
+                            let hook = |path: &Option<PathBuf>| {
+                                load_suite_hook(path.as_deref(), &meta_re, &variables).with_context(
+                                    || format!("load the Trino suite hook for {}", suite.name),
+                                )
+                            };
+                            let init_hook = hook(&suite.init_sql)?;
+                            let mut peer = PeerSqlInputs {
+                                case_defaults: cases
+                                    .iter()
+                                    .map(|case| {
+                                        (
+                                            case.case_id.clone(),
+                                            effective_case_defaults(
+                                                &requirements[&case.case_id],
+                                                init_hook.as_ref(),
+                                                timeout_override,
+                                            ),
+                                        )
+                                    })
+                                    .collect(),
+                                cases: Vec::new(),
+                                init_hook,
+                                cleanup_hook: hook(&suite.cleanup_sql)?,
+                            };
+                            for case in &cases {
+                                let renamed = parser::load_sql_case_from_source(
+                                    &case.source_file,
+                                    &selected_sources.load_source(&case.source_file)?,
+                                    &meta_re,
+                                    &marker_re,
+                                    &variables,
+                                )?
+                                .with_context(|| {
+                                    format!("load {} for Trino", case.source_file.display())
+                                })?;
+                                ensure!(
+                                    renamed.steps.len() == case.steps.len(),
+                                    "{} has a different number of steps for Trino",
+                                    case.source_file.display()
+                                );
+                                peer.cases.push(renamed);
+                            }
+                            anyhow::Ok(peer)
+                        })
+                        .transpose()?;
                     if cases.is_empty() && load_failures.is_empty() {
                         println!("⚠️ WARNING: no queries selected for suite {}", suite.name);
                         continue;
@@ -8023,6 +7589,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     for case in &cases {
                         for step in &case.steps {
                             parser::validate_test_capability_tags(&step.meta.tags)?;
+                            if !needs_target {
+                                continue;
+                            }
                             if let Some(directive) = &step.meta.iceberg_view_fixture {
                                 results_writer.track_file(&iceberg_view_fixture::sample_path(
                                     &base_dir,
@@ -8060,14 +7629,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         }
                     }
 
-                    if let Err(error) = validate_publication_catalog_directives(
-                        &cases,
-                        publication_catalog_control.is_some(),
-                        publication_service_control.is_some(),
-                        selected_cluster_mode,
-                        cli.mode,
-                        cli.convert_legacy,
-                    ) {
+                    if needs_target
+                        && let Err(error) = validate_publication_catalog_directives(
+                            &cases,
+                            publication_catalog_control.is_some(),
+                            publication_service_control.is_some(),
+                            selected_cluster_mode,
+                        )
+                    {
                         println!("❌ ERROR: suite {}: {error}", suite.name);
                         return Ok(1);
                     }
@@ -8129,6 +7698,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         load_failures,
                         suite_init_hook,
                         suite_cleanup_hook,
+                        peer,
                     });
                 }
 
@@ -8177,8 +7747,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                 &effective,
                                 case,
                             )?;
-                            case["comparison"] =
-                                results_record::comparison(case, parsed, &cli, &member_config)?;
+                            case["comparison"] = results_record::comparison(
+                                case,
+                                parsed,
+                                &cli,
+                                &engines,
+                                &member_config,
+                            )?;
                         }
                     }
                     fact["verify_enabled"] = serde_json::json!(input.verify_enabled);
@@ -8246,22 +7821,25 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .sum();
                 failure_artifacts.record_build_provenance(
                     &run_record,
-                    launch_profile,
-                    selected_cluster_mode,
-                    selected_cluster_size,
+                    needs_target.then_some((
+                        launch_profile,
+                        selected_cluster_mode,
+                        selected_cluster_size,
+                    )),
                 );
 
-                let launch_cluster_mode = if cli.dry_run {
+                let launch_cluster_mode = if cli.dry_run || !needs_target {
                     ClusterMode::AllInOne
                 } else {
                     selected_cluster_mode
                 };
-                let launch_cluster_size = if cli.dry_run {
+                let launch_cluster_size = if cli.dry_run || !needs_target {
                     1
                 } else {
                     selected_cluster_size
                 };
                 let (test_sessions, controls) = if !cli.dry_run
+                    && needs_target
                     && control_plan::required(&prepared_inputs)
                 {
                     ensure!(
@@ -8295,7 +7873,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 } else {
                     (None, None)
                 };
-                if !cli.dry_run {
+                if !cli.dry_run && needs_target {
                     server_launch_attempted.store(true, Ordering::Release);
                 }
                 let startup_deadline = controls.as_ref().map(|controls| controls.deadline);
@@ -8308,14 +7886,18 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     &run_id,
                     startup_deadline,
                     fixture_catalogs.as_ref().filter(|_| {
-                        !cli.dry_run && selected_cluster_mode == ClusterMode::CrossProcess
+                        !cli.dry_run
+                            && needs_target
+                            && selected_cluster_mode == ClusterMode::CrossProcess
                     }),
                 )?;
                 let launched_target_port = cluster_owner.target_port();
                 let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);
                 let cluster_owner = Arc::new(Mutex::new(cluster_owner));
-                let mut cleanup_connection = None;
-                let mut registration_attempted = false;
+                let mut reference_run: Option<reference_run::ReferenceRun> = None;
+                // Connections to clean up through, with the names each owns.
+                let mut cleanups = Vec::new();
+                let mut registrations = BTreeSet::new();
                 let primary_result = (|| -> Result<i32> {
                     if let Some(evidence) = cluster_owner
                         .lock()
@@ -8326,11 +7908,15 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             .record_provenance("actual-role-build-information".into(), evidence);
                     }
                     // Resolve global connection params
-                    let target_port = resolve_effective_target_port(
-                        launched_target_port,
-                        cli.trino_port.as_deref(),
-                        &runner_config,
-                    )?;
+                    let target_port = if needs_target {
+                        resolve_effective_target_port(
+                            launched_target_port,
+                            cli.trino_port.as_deref(),
+                            &runner_config,
+                        )?
+                    } else {
+                        String::new()
+                    };
                     let target_host = launched_target_host
                         .or_else(|| cli.host.clone())
                         .or_else(|| env_optional("NOVAROCKS_SQL_TEST_HOST"))
@@ -8354,35 +7940,91 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     if let Some(proof) = &external_proof {
                         proof.require_serving(&fixture_conn, role_probe_deadline)?;
                     }
-                    if let Some(catalogs) = fixture_catalogs.as_ref().filter(|_| !cli.dry_run) {
+                    if let Some(catalogs) = fixture_catalogs
+                        .as_ref()
+                        .filter(|_| !cli.dry_run && needs_target)
+                    {
                         catalogs.require_serving(&fixture_conn, role_probe_deadline)?;
                     }
-                    if !cli.dry_run {
-                        cleanup_connection = Some(fixture_conn.clone());
+                    if !cli.dry_run && needs_target {
+                        cleanups.push(EngineCleanup {
+                            engine: execution_plan::Engine::NovaRocks,
+                            connection: fixture_conn.clone(),
+                            run_id: run_id.clone(),
+                            ready_schema: ready.map(|(_, _, schema)| schema.to_owned()),
+                            catalogs: batch
+                                .catalogs
+                                .iter()
+                                .map(|purpose| purpose.name().to_owned())
+                                .collect(),
+                        });
                     }
-                    if !cli.dry_run
-                        && let Some((requirement, binding, schema)) = ready
-                    {
-                        registration_attempted = true;
-                        binding.register_in_rest(requirement.dataset, &stock_rest, schema)?;
-                        let query_timeout = prepared_inputs
-                            .iter()
-                            .map(|input| input.query_timeout)
-                            .max()
-                            .unwrap_or(120);
-                        binding.require_visible(
-                            requirement.dataset,
-                            schema,
-                            &fixture_conn,
-                            query_timeout,
-                        )?;
+                    if !cli.dry_run && needs_reference {
+                        let reference = match (&cli.reference_url, &comparison_image) {
+                            (Some(url), _) => reference_run::ReferenceRun::connect(url)?,
+                            (None, image) => {
+                                let env_file = subprocess_environment
+                                    .get("NOVA_ENV_REST_ENV_FILE")
+                                    .context(
+                                    "starting Trino requires the fixture environment file (spark_env_file)",
+                                )?;
+                                reference_run::ReferenceRun::start(
+                                    &base_dir,
+                                    Path::new(env_file),
+                                    image
+                                        .as_ref()
+                                        .context("the checked inputs omitted the Trino image")?,
+                                )?
+                            }
+                        };
+                        let reference = reference_run.insert(reference);
+                        println!("reference={}", serde_json::to_string(reference.identity())?);
                         results_writer.write(serde_json::json!({
-                            "kind": "dataset_visibility",
-                            "dataset": requirement.dataset.as_str(),
-                            "scale": requirement.scale,
-                            "publication": binding.publication_identity,
-                            "status": "ok",
+                            "kind": "reference",
+                            "run_id": reference_run_id,
+                            "server": reference.identity(),
                         }))?;
+                        let catalogs = reference_catalogs(&cli, &selected_sources, &batch.cases);
+                        reference.require_catalogs(&catalogs)?;
+                        cleanups.push(EngineCleanup {
+                            engine: execution_plan::Engine::Trino,
+                            connection: reference.client_connection(&fixture_conn),
+                            run_id: reference_run_id.clone(),
+                            ready_schema: ready.map(|_| {
+                                let requirement =
+                                    variant.prepared_dataset.as_ref().expect("bound dataset");
+                                reference_ready_schemas
+                                    [&(requirement.dataset.as_str(), requirement.scale.clone())]
+                                    .clone()
+                            }),
+                            catalogs: catalogs.into_iter().collect(),
+                        });
+                    }
+                    if let Some((requirement, binding, _)) = ready {
+                        for side in &cleanups {
+                            let schema = side.ready_schema.as_deref().expect("bound READY schema");
+                            registrations.insert(side.engine);
+                            binding.register_in_rest(requirement.dataset, &stock_rest, schema)?;
+                            let query_timeout = prepared_inputs
+                                .iter()
+                                .map(|input| input.query_timeout)
+                                .max()
+                                .unwrap_or(120);
+                            binding.require_visible(
+                                requirement.dataset,
+                                schema,
+                                &side.connection,
+                                query_timeout,
+                            )?;
+                            results_writer.write(serde_json::json!({
+                                "kind": "dataset_visibility",
+                                "engine": side.engine,
+                                "dataset": requirement.dataset.as_str(),
+                                "scale": requirement.scale,
+                                "publication": binding.publication_identity,
+                                "status": "ok",
+                            }))?;
+                        }
                     }
                     // The execution pool consumes the frozen selection.
                     let pool = rayon::ThreadPoolBuilder::new()
@@ -8409,6 +8051,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             load_failures,
                             suite_init_hook,
                             suite_cleanup_hook,
+                            peer,
                         } = input;
                         let suite = suite_configs
                             .get(&suite_name)
@@ -8458,7 +8101,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             println!("result_dir={}", dir.display());
                         }
                         println!("query_timeout={}s", query_timeout);
-                        println!("{}", summarize_connection("target", &target_conn_base));
+                        if needs_target {
+                            println!("{}", summarize_connection("target", &target_conn_base));
+                        }
 
                         if cli.mode == Mode::Verify {
                             println!("verify_enabled={}", verify_enabled);
@@ -8509,6 +8154,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         }
 
                         let ctx = SuiteRunContext {
+                            engine: execution_plan::Engine::NovaRocks,
+                            ad_hoc: ad_hoc.is_some(),
                             run_id: run_id.clone(),
                             ready_schema: ready.map(|(_, _, schema)| schema.to_owned()),
                             shell_environment: subprocess_environment.clone().into_iter().collect(),
@@ -8560,11 +8207,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     Arc::clone(&results_writer),
                                     config.clone(),
                                     fact.clone(),
+                                    engines.clone(),
                                 )
                             })),
                         };
 
-                        let references = cases
+                        let references: BTreeMap<_, _> = cases
                             .iter()
                             .filter_map(|case| {
                                 case_references
@@ -8572,6 +8220,50 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     .map(|reference| (case.case_id.clone(), reference.clone()))
                             })
                             .collect();
+                        let plans = selected_sources
+                            .plans
+                            .get(&suite.name)
+                            .cloned()
+                            .unwrap_or_default();
+                        let reference_context = reference_run.as_ref().map(|reference| {
+                            let mut ctx = ctx.clone();
+                            ctx.engine = execution_plan::Engine::Trino;
+                            ctx.run_id = reference_run_id.clone();
+                            ctx.shell_environment
+                                .insert("NOVA_SQL_RUN_ID".into(), reference_run_id.clone());
+                            ctx.ready_schema = cleanups
+                                .iter()
+                                .find(|side| side.engine == execution_plan::Engine::Trino)
+                                .and_then(|side| side.ready_schema.clone());
+                            ctx.target_admin_conn =
+                                reference.client_connection(&ctx.target_admin_conn);
+                            ctx.target_conn_base = reference.client_connection(&ConnectionConfig {
+                                db: ctx
+                                    .ready_schema
+                                    .clone()
+                                    .or_else(|| ctx.target_conn_base.db.clone()),
+                                ..ctx.target_conn_base.clone()
+                            });
+                            ctx
+                        });
+                        let (ctx, reference) = match (reference_context, peer) {
+                            (Some(reference), Some(peer)) => (
+                                ctx,
+                                Some(Box::new(PreparedSuite {
+                                    ctx: reference,
+                                    case_defaults: peer.case_defaults,
+                                    case_references: BTreeMap::clone(&references),
+                                    cases: peer.cases,
+                                    load_failures: Vec::new(),
+                                    init_hook: peer.init_hook,
+                                    cleanup_hook: peer.cleanup_hook,
+                                    plans: BTreeMap::new(),
+                                    reference: None,
+                                })),
+                            ),
+                            (Some(reference), None) => (reference, None),
+                            (None, _) => (ctx, None),
+                        };
                         prepared_suites.push(PreparedSuite {
                             ctx,
                             case_defaults,
@@ -8580,6 +8272,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             load_failures,
                             init_hook: suite_init_hook,
                             cleanup_hook: suite_cleanup_hook,
+                            plans,
+                            reference,
                         });
                     }
 
@@ -8730,11 +8424,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
 
                     Ok(0)
                 })();
-                let cleanup_record = if let Some(connection) = cleanup_connection.as_ref() {
-                    let execute =
-                        |sql: &str| session::execute_fixture_namespace_sql(connection, 30, sql);
+                let mut cleanup_record = Ok(());
+                for side in &cleanups {
+                    let execute = |sql: &str| {
+                        session::execute_fixture_namespace_sql(&side.connection, 30, sql)
+                    };
                     let mut ready_cleanup = None;
-                    if registration_attempted && let Some((requirement, binding, schema)) = ready {
+                    if registrations.contains(&side.engine)
+                        && let Some((requirement, binding, _)) = ready
+                        && let Some(schema) = &side.ready_schema
+                    {
                         let (catalog, _) = requirement.dataset.catalog_and_namespace();
                         let cleanup = binding
                             .unregister_from_rest(requirement.dataset, &stock_rest, schema)
@@ -8754,17 +8453,13 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             "error": cleanup.err().map(|error| format!("{error:#}")),
                         }));
                     }
-                    let installed = batch
-                        .catalogs
-                        .iter()
-                        .map(|purpose| purpose.name())
-                        .collect::<Vec<_>>();
+                    let installed = side.catalogs.iter().map(String::as_str).collect::<Vec<_>>();
                     let ordinary = if fixture_writers_settled.load(Ordering::Acquire) {
                         namespace_catalogs
                             .cleanup_catalogs(&installed)
                             .map(|catalogs| {
                                 fixture_context::cleanup_shared_namespaces(
-                                    &run_id,
+                                    &side.run_id,
                                     &reserved_ready_schemas,
                                     &catalogs,
                                     execute,
@@ -8775,7 +8470,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             "ordinary namespace cleanup skipped because a companion process exit is unconfirmed"
                         ))
                     };
-                    let record = match ordinary {
+                    let mut record = match ordinary {
                         Ok(observations) => serde_json::json!({
                             "kind": "namespace_cleanup", "ordinary": observations, "ready": ready_cleanup,
                         }),
@@ -8783,21 +8478,41 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             "kind": "namespace_cleanup", "ordinary_error": format!("{error:#}"), "ready": ready_cleanup,
                         }),
                     };
-                    failure_artifacts.record_provenance("namespace-cleanup".into(), record.clone());
-                    results_writer.write(record)
-                } else {
-                    Ok(())
-                };
+                    record["engine"] = serde_json::json!(side.engine);
+                    failure_artifacts.record_provenance(
+                        match side.engine {
+                            execution_plan::Engine::NovaRocks => "namespace-cleanup".into(),
+                            execution_plan::Engine::Trino => "reference-namespace-cleanup".into(),
+                        },
+                        record.clone(),
+                    );
+                    cleanup_record = cleanup_record.and(results_writer.write(record));
+                }
+                if let Some(reference) = reference_run.take() {
+                    let exit = reference.stop();
+                    if let Err(error) = &exit {
+                        eprintln!("reference Trino cleanup: {error:#}");
+                    }
+                    let written = results_writer.write(serde_json::json!({
+                        "kind": "reference_exit",
+                        "exit": exit.as_ref().ok(),
+                        "error": exit.as_ref().err().map(|error| format!("{error:#}")),
+                    }));
+                    cleanup_record = cleanup_record
+                        .and(written)
+                        .and(exit.map(drop).context("stop the reference Trino"));
+                }
                 let primary_result = primary_result.and_then(|code| cleanup_record.map(|()| code));
                 let result = finish_run_with_server_cleanup_recorded(
                     cluster_owner,
                     primary_result,
                     failure_artifacts.as_ref(),
-                    Some(&results_writer),
-                    selected_cluster_mode == ClusterMode::AllInOne,
+                    // Without a target there is no server to report on.
+                    needs_target.then_some(&results_writer),
+                    selected_cluster_mode == ClusterMode::AllInOne || !needs_target,
                     Some(&server_writers_exited),
                 );
-                server_recorded.store(true, Ordering::Relaxed);
+                server_recorded.store(needs_target, Ordering::Relaxed);
                 result
             })();
             let mut fixture_failures = Vec::new();
@@ -8864,7 +8579,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             suite_exit = suite_exit.max(code);
             // No consumer of the batch environment remains after its owners join.
             // A failed join ends the invocation without starting another batch.
-            if multiple_launches {
+            if multiple_launches || cli.profile_side.is_some() {
                 ensure!(
                     all_writers_exited && fixture_writers_settled.load(Ordering::Acquire),
                     "batch writer exit is unconfirmed; refusing to start a new role batch"
@@ -8915,6 +8630,37 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         "ended_at": results_record::now(),
     }))?;
     fixture_primary
+}
+
+/// One engine's connection and names, kept until its namespaces are gone.
+struct EngineCleanup {
+    engine: execution_plan::Engine,
+    connection: ConnectionConfig,
+    run_id: String,
+    ready_schema: Option<String>,
+    catalogs: Vec<String>,
+}
+
+/// The catalogs the cases of one batch need on the reference.
+fn reference_catalogs(
+    cli: &Cli,
+    selected: &fixture_context::SelectedSources,
+    batch: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    batch
+        .iter()
+        .flat_map(|(suite, cases)| cases.iter().map(move |case| (suite, case)))
+        .filter(|(suite, case)| {
+            let plan = selected
+                .plans
+                .get(*suite)
+                .and_then(|plans| plans.get(*case));
+            execution_plan::case_engines(cli, plan).contains(&execution_plan::Engine::Trino)
+        })
+        .flat_map(|(suite, case)| {
+            reference_run::catalog_needs(&selected.requirements[suite][case]).needed
+        })
+        .collect()
 }
 
 // This audit requires idle processes at entry and tracks cumulative counters
@@ -9019,7 +8765,7 @@ mod tests {
     };
     use crate::config::substitute_placeholders;
     use crate::parser::{extract_suite_hook, load_sql_case_from_file};
-    use crate::results::{load_expected_results, parse_output, write_result_file};
+    use crate::results::parse_output;
     use crate::runner::{is_transient_iceberg_commit_error, parse_selector_list};
     use crate::sql_error_codes::SqlErrorPhase;
     use crate::types::{
@@ -9144,17 +8890,15 @@ mod tests {
             ..Default::default()
         });
         case.sequential = true;
-        let valid = |case: &SqlCase, cluster_mode, mode| {
+        let valid = |case: &SqlCase, cluster_mode| {
             validate_publication_catalog_directives(
                 std::slice::from_ref(case),
                 true,
                 false,
                 cluster_mode,
-                mode,
-                false,
             )
         };
-        assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_err());
+        assert!(valid(&case, ClusterMode::CrossProcess).is_err());
         case.steps[0].meta.publication_catalog_fault = Some(PublicationCatalogFaultDirective {
             action: PublicationCatalogAction::TableLoad,
             fault: PublicationCatalogFault::CorruptPackage,
@@ -9164,24 +8908,23 @@ mod tests {
                 namespace: "owned_ns".into(),
                 table: "a_mv".into(),
             });
-        assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_err());
+        assert!(valid(&case, ClusterMode::CrossProcess).is_err());
         case.steps[0].meta.restart_fe_after_step = true;
-        assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_ok());
-        assert!(valid(&case, ClusterMode::AllInOne, Mode::Verify).is_err());
-        assert!(valid(&case, ClusterMode::CrossProcess, Mode::Record).is_err());
+        assert!(valid(&case, ClusterMode::CrossProcess).is_ok());
+        assert!(valid(&case, ClusterMode::AllInOne).is_err());
         let mut no_target = case.clone();
         no_target.steps[0].meta.publication_catalog_fault_target = None;
-        assert!(valid(&no_target, ClusterMode::CrossProcess, Mode::Verify).is_err());
+        assert!(valid(&no_target, ClusterMode::CrossProcess).is_err());
         let mut wrong_fault = case.clone();
         wrong_fault.steps[0].meta.publication_catalog_fault =
             Some(PublicationCatalogFaultDirective {
                 action: PublicationCatalogAction::TableCommit,
                 fault: PublicationCatalogFault::AfterCommitBeforeResponse,
             });
-        assert!(valid(&wrong_fault, ClusterMode::CrossProcess, Mode::Verify).is_err());
+        assert!(valid(&wrong_fault, ClusterMode::CrossProcess).is_err());
         case.steps[0].meta.publication_catalog_fault_timing = None;
         case.steps[0].meta.restart_fe_after_step = false;
-        assert!(valid(&case, ClusterMode::CrossProcess, Mode::Verify).is_ok());
+        assert!(valid(&case, ClusterMode::CrossProcess).is_ok());
     }
 
     #[test]
@@ -9200,8 +8943,6 @@ mod tests {
                 true,
                 false,
                 ClusterMode::CrossProcess,
-                Mode::Verify,
-                false,
             )
         };
         assert!(valid(&case).is_err());
@@ -9330,19 +9071,6 @@ mod tests {
         dir
     }
 
-    fn temp_result_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock before unix epoch")
-            .as_nanos();
-        test_runtime_dir().join(format!(
-            "novarocks_sql_test_{}_{}_{}.result",
-            name,
-            std::process::id(),
-            nanos
-        ))
-    }
-
     fn temp_sql_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -9389,8 +9117,6 @@ mod tests {
                 true,
                 false,
                 ClusterMode::CrossProcess,
-                Mode::Verify,
-                false
             )
             .is_err()
         );
@@ -9404,8 +9130,6 @@ mod tests {
                 true,
                 false,
                 ClusterMode::CrossProcess,
-                Mode::Verify,
-                false
             )
             .is_err()
         );
@@ -9419,8 +9143,6 @@ mod tests {
                 true,
                 false,
                 ClusterMode::CrossProcess,
-                Mode::Verify,
-                false
             )
             .is_ok()
         );
@@ -9430,8 +9152,6 @@ mod tests {
                 false,
                 false,
                 ClusterMode::CrossProcess,
-                Mode::Verify,
-                false
             )
             .is_err()
         );
@@ -10498,6 +10218,8 @@ mod tests {
             },
         ));
         let ctx = super::SuiteRunContext {
+            engine: crate::execution_plan::Engine::NovaRocks,
+            ad_hoc: false,
             run_id: crate::fixture_context::TEST_RUN_ID.into(),
             ready_schema: None,
             shell_environment: Default::default(),
@@ -10545,6 +10267,8 @@ mod tests {
         };
         let prepared = super::PreparedSuite {
             ctx,
+            plans: Default::default(),
+            reference: None,
             case_defaults: Default::default(),
             case_references: Default::default(),
             cases: vec![SqlCase {
@@ -10978,50 +10702,6 @@ mod tests {
     }
 
     #[test]
-    fn write_canonical_result_file_persists_empty_document() {
-        let path = temp_result_path("empty_write");
-        write_result_file(&path, &BTreeMap::new(), false).expect("write empty result file");
-        let content = fs::read_to_string(&path).expect("read empty result file");
-        assert_eq!(content, "");
-        let marker_re = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").expect("marker regex");
-        let loaded = load_expected_results(&path, false, &marker_re, None)
-            .expect("must parse empty result file");
-        assert!(
-            loaded.is_empty(),
-            "an empty canonical document has no invented step"
-        );
-        let _ = fs::remove_file(path);
-    }
-
-    #[test]
-    fn canonical_result_round_trip_retains_types_null_text_and_section_identity() {
-        let path = temp_result_path("canonical_result");
-        let section = crate::golden::Section {
-            step: 3,
-            blocks: vec![crate::golden::Block::Typed {
-                types: vec!["bigint".into(), "varchar".into()],
-                names: vec!["id".into(), "text".into()],
-                rows: vec![vec!["1".into(), "\"NULL\"".into()]],
-            }],
-        };
-        let mut set = crate::results::project_golden_blocks(&section.blocks).unwrap();
-        set.golden = Some(crate::types::GoldenSection {
-            source: section.clone(),
-            expanded: section,
-        });
-        let expected = BTreeMap::from([(3, set)]);
-        write_result_file(&path, &expected, false).unwrap();
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "-- query 3\n-- types\tbigint\tvarchar\nid\ttext\n1\t\"NULL\"\n"
-        );
-        let marker_re = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
-        let loaded = load_expected_results(&path, false, &marker_re, None).unwrap();
-        assert_eq!(loaded, expected);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
     fn parse_output_preserves_trailing_empty_columns() {
         let (header, rows) = parse_output(
             "Field\tType\tNull\tKey\tDefault\tExtra\nevent_day\tdate\tYES\ttrue\tNULL\t\n",
@@ -11265,10 +10945,33 @@ mod tests {
     }
 
     fn exec(header: &[&str], rows: &[&[&str]]) -> crate::types::QueryExecution {
+        use novarocks_test_trino_client::{Column, StatementResult, TrinoValue};
         crate::types::QueryExecution {
             shell_result: None,
             result_statements: Vec::new(),
-            typed_results: Vec::new(),
+            typed_results: vec![StatementResult {
+                columns: header
+                    .iter()
+                    .map(|name| Column {
+                        name: name.to_string(),
+                        type_name: "varchar".into(),
+                        type_signature: crate::golden::parse_type("varchar").unwrap(),
+                    })
+                    .collect(),
+                rows: rows
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|s| TrinoValue::Text(s.to_string()))
+                            .collect()
+                    })
+                    .collect(),
+                query_id: "query".into(),
+                pages: 1,
+                update_type: None,
+                update_count: None,
+                terminal_stats: None,
+            }],
             header: header.iter().map(|s| s.to_string()).collect(),
             rows: rows
                 .iter()
@@ -11567,22 +11270,18 @@ oss_sk = "private-secret"
             ..Default::default()
         });
         case.sequential = true;
-        let validate = |case: &SqlCase, mode, convert, fixture| {
+        let validate = |case: &SqlCase, fixture| {
             validate_publication_catalog_directives(
                 std::slice::from_ref(case),
                 fixture,
                 false,
                 ClusterMode::CrossProcess,
-                mode,
-                convert,
             )
         };
-        assert!(validate(&case, Mode::Verify, false, true).is_ok());
-        assert!(validate(&case, Mode::Record, true, true).is_ok());
-        assert!(validate(&case, Mode::Record, false, true).is_err());
-        assert!(validate(&case, Mode::Record, true, false).is_err());
+        assert!(validate(&case, true).is_ok());
+        assert!(validate(&case, false).is_err());
         case.steps[0].sql = "REFRESH MATERIALIZED VIEW owned_ns.mv".into();
-        let error = validate(&case, Mode::Verify, false, true).unwrap_err();
+        let error = validate(&case, true).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -11595,9 +11294,9 @@ oss_sk = "private-secret"
                 view: "mv".into(),
             }),
         );
-        assert!(validate(&case, Mode::Verify, false, true).is_ok());
+        assert!(validate(&case, true).is_ok());
         case.steps[0].meta.publication_catalog_concurrent_shell = None;
-        assert!(validate(&case, Mode::Record, true, true).is_err());
+        assert!(validate(&case, true).is_err());
     }
 
     #[test]
@@ -11619,28 +11318,25 @@ oss_sk = "private-secret"
             ..Default::default()
         });
         case.sequential = true;
-        let validate = |case: &SqlCase, cluster, convert| {
+        let validate = |case: &SqlCase, cluster| {
             validate_publication_catalog_directives(
                 std::slice::from_ref(case),
                 true,
                 false,
                 cluster,
-                Mode::Record,
-                convert,
             )
         };
-        assert!(validate(&case, ClusterMode::CrossProcess, true).is_ok());
-        assert!(validate(&case, ClusterMode::CrossProcess, false).is_err());
-        assert!(validate(&case, ClusterMode::AllInOne, true).is_err());
+        assert!(validate(&case, ClusterMode::CrossProcess).is_ok());
+        assert!(validate(&case, ClusterMode::AllInOne).is_err());
         case.steps[0].meta.restart_fe_after_step = false;
-        assert!(validate(&case, ClusterMode::CrossProcess, true).is_err());
+        assert!(validate(&case, ClusterMode::CrossProcess).is_err());
         case.steps[0].meta.restart_fe_after_step = true;
         case.steps[0].meta.publication_catalog_fault_target = None;
-        assert!(validate(&case, ClusterMode::CrossProcess, true).is_err());
+        assert!(validate(&case, ClusterMode::CrossProcess).is_err());
     }
 
     #[test]
-    fn publication_conversion_service_hold_requires_its_actual_service_hook() {
+    fn publication_service_hold_requires_its_actual_service_hook() {
         use crate::types::*;
         for actor in [PublicationServiceActor::Sql, PublicationServiceActor::Shell] {
             let mut case = test_case_with_meta(QueryMeta {
@@ -11653,21 +11349,18 @@ oss_sk = "private-secret"
                 ..Default::default()
             });
             case.sequential = true;
-            let validate = |case: &SqlCase, service_available, convert| {
+            let validate = |case: &SqlCase, service_available| {
                 validate_publication_catalog_directives(
                     std::slice::from_ref(case),
                     false,
                     service_available,
                     ClusterMode::CrossProcess,
-                    Mode::Record,
-                    convert,
                 )
             };
-            assert!(validate(&case, true, true).is_ok());
-            assert!(validate(&case, true, false).is_err());
-            assert!(validate(&case, false, true).is_err());
+            assert!(validate(&case, true).is_ok());
+            assert!(validate(&case, false).is_err());
             case.steps[0].meta.retry_count = Some(2);
-            assert!(validate(&case, true, true).is_err());
+            assert!(validate(&case, true).is_err());
         }
     }
 }

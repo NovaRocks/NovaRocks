@@ -35,6 +35,7 @@ class Classification(unittest.TestCase):
         self.records = [
             {'kind':'run','schema':2,'attempt_id':'sql-native-a','verification_run':None,
              'runner':{'path':'/test/runner'},'server':{'path':None,'launched':'external'},
+             'sql_evidence_version':2,'engines':['novarocks'],'verify_profile':None,'ad_hoc':False,
              'mode':'verify','verification':{'verify_enabled':True},
              'platform':{'system':'fixture','machine':'fixture','release':'fixture'}},
             {'kind':'selection','suites':[{'suite':'s','inputs_sha256':'A','verify_enabled':True,
@@ -59,7 +60,7 @@ class Classification(unittest.TestCase):
         return result
 
     def fail_a(self):
-        self.records[2].update(status='fail',failure={'class':'error_code','error_code':'NR-EXACT'})
+        self.records[2].update(status='fail',failure={'class':'error_code','source':'assertion','error_code':'NR-EXACT'})
         self.records[2]['oracle']={'required':[{'step':1,'kind':'result_set'}],'executed':[]}
         self.records[-1]['exit_code']=1
 
@@ -67,10 +68,26 @@ class Classification(unittest.TestCase):
         self.dispositions['quarantine']=[{'unit':'sql-case:s/a','reason':'bounded test quarantine',
           'owner':'test owner','review_by':'2026-11-01','exit_condition':'fix the native failure'}]
 
+    def test_no_disposition_or_pass_comes_from_another_kind_of_run(self):
+        self.assertEqual(self.evaluate()['status'],'PASS')
+        plain=dict(self.records[0])
+        profile={'name':'global-runtime-filter-off','side':'off'}
+        for failed in (False,True):
+            if failed:
+                self.known_a()
+                self.records[0]=plain
+                self.assertEqual(self.evaluate()['status'],'KNOWN_FAIL')
+            for changes in ({'mode':'record'},{'mode':'diff','engines':['novarocks','trino']},
+                            {'engines':['trino'],'server':None,'topology':None},
+                            {'verify_profile':profile},{'ad_hoc':True},{'sql_evidence_version':1}):
+                with self.subTest(failed=failed,changes=changes):
+                    self.records[0]=dict(plain,**changes)
+                    result=self.evaluate()
+                    self.assertEqual(result['status'],'FAIL')
+                    self.assertNotIn(result['rows'][0]['status'],('PASS','KNOWN_FAIL','QUARANTINED'))
+
     def test_service_failure_never_matches_dispositions(self):
         self.known_a()
-        self.records[0]['sql_evidence_version'] = 1
-        self.records[2]['failure']['source'] = 'assertion'
         self.assertEqual(self.evaluate()['status'], 'KNOWN_FAIL')
         self.assertEqual(self.evaluate('full')['status'], 'FAIL')
         self.records[2]['failure']['source'] = 'service'
@@ -118,7 +135,7 @@ class Classification(unittest.TestCase):
 
     def test_known_failure_cannot_mask_later_batch_failure_or_cleanup(self):
         self.known_a()
-        self.records[3].update(status='fail', failure={'class':'error_code','error_code':'NR-OTHER'})
+        self.records[3].update(status='fail', failure={'class':'error_code','source':'assertion','error_code':'NR-OTHER'})
         self.split_launches()
         result = self.evaluate()
         self.assertEqual(result['status'], 'FAIL')
@@ -186,7 +203,7 @@ class Classification(unittest.TestCase):
 
     def test_other_case_failure_is_not_hidden_by_quarantine(self):
         self.fail_a(); self.quarantine_a()
-        self.records[3].update(status='fail',failure={'class':'error_code','error_code':'NR-OTHER'})
+        self.records[3].update(status='fail',failure={'class':'error_code','source':'assertion','error_code':'NR-OTHER'})
         self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def test_missing_closure_and_cancelled_exit_are_not_dispositions(self):
@@ -230,7 +247,7 @@ class Classification(unittest.TestCase):
           'failure':{'class':'error_code','code':'NR-EXACT'},'reason':'bounded existing failure',
           'owner':'test owner','expires':'2026-11-01'}]
         self.quarantine_a();self.dispositions['quarantine'][0]['unit']='sql-case:s/b'
-        self.records[3].update(status='fail',failure={'class':'error_code','error_code':'NR-OTHER'})
+        self.records[3].update(status='fail',failure={'class':'error_code','source':'assertion','error_code':'NR-OTHER'})
         self.assertEqual(self.evaluate()['status'],'KNOWN_FAIL')
 
     def test_zero_native_exit_cannot_contradict_a_terminal_case_failure(self):
@@ -294,7 +311,7 @@ class Classification(unittest.TestCase):
 
     def test_failed_verify_diagnostic_code_cannot_inherit_a_known_refusal(self):
         self.known_a()
-        self.records[2]['failure']={'class':'mismatch','error_code':'NR-EXACT',
+        self.records[2]['failure']={'class':'mismatch','source':'assertion','error_code':'NR-EXACT',
                                    'statement_index':1,'actual_digest':'actual-result'}
         self.records[2]['oracle']['executed']=[{'step':1,'kind':'result_set','outcome':'fail'}]
         result=self.evaluate()
@@ -317,14 +334,15 @@ class Classification(unittest.TestCase):
         self.records[4]['cleanup']={'status':'failed','errors':['suite cleanup failed']}
         result=self.evaluate()
         self.assertEqual(result['status'],'FAIL')
-        self.assertEqual(result['rows'][0]['status'],'KNOWN_FAIL')
+        # No disposition covers a failure whose cleanup is not proven.
+        self.assertEqual(result['rows'][0]['status'],'NEW_FAILURE')
         self.records[4]['cleanup']={'status':'ok'}
         self.records[4]['init']={'status':'failed','error':'suite init failed'}
         self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def test_exact_mismatch_and_quarantined_assertion_keep_g15_dispositions(self):
         self.known_a()
-        self.records[2]['failure']={'class':'mismatch','statement_index':1,'actual_digest':'actual'}
+        self.records[2]['failure']={'class':'mismatch','source':'assertion','statement_index':1,'actual_digest':'actual'}
         self.records[2]['oracle']['executed']=[{'step':1,'kind':'result_set','outcome':'fail'}]
         self.dispositions['known_failures'][0]['failure']={'class':'mismatch','statement':1,'actual_digest':'actual'}
         result=self.evaluate()
@@ -338,14 +356,16 @@ class Classification(unittest.TestCase):
     def test_aggregate_case_failure_diagnostics_never_supply_a_known_code(self):
         self.known_a()
         primary=copy.deepcopy(self.records[2]['failure'])
-        for additional in ([{'class':'error','phase':'case_cleanup','error':'database busy'}],
-                           [{'class':'error_code','error_code':'NR-OTHER','statement_index':2}]):
+        for additional, status in (
+                ([{'class':'error','source':'cleanup','cleanup':True,'error':'database busy'}], 'DIAGNOSTIC'),
+                ([{'class':'error_code','source':'assertion','error_code':'NR-OTHER','statement_index':2}],
+                 'NEW_FAILURE')):
             with self.subTest(additional=additional):
                 self.records[2]['failure']={'class':'error','primary_failure':primary,
                                            'additional_failures':additional}
                 result=self.evaluate()
                 self.assertEqual(result['status'],'FAIL')
-                self.assertEqual(result['rows'][0]['status'],'NEW_FAILURE')
+                self.assertEqual(result['rows'][0]['status'],status)
                 self.assertEqual(result['rows'][0]['failure']['primary_failure'],primary)
 
 
@@ -353,17 +373,18 @@ class Classification(unittest.TestCase):
         self.fail_a();self.quarantine_a()
         other=copy.deepcopy(self.dispositions['quarantine'][0]);other['unit']='sql-case:s/b'
         self.dispositions['quarantine'].append(other)
-        primary={'class':'error_code','error_code':'NR-EXACT','statement_index':1}
+        primary={'class':'error_code','source':'assertion','error_code':'NR-EXACT','statement_index':1}
         for failure in (
-            {'class':'error','cleanup':True},
-            {'class':'error','primary_failure':dict(primary,cleanup=True)},
+            {'class':'error','source':'cleanup','cleanup':True},
+            {'class':'error','primary_failure':dict(primary,source='cleanup',cleanup=True)},
             {'class':'error','primary_failure':primary,
-             'additional_failures':[{'class':'error','cleanup':True,'error':'session close failed'}]}):
+             'additional_failures':[{'class':'error','source':'cleanup','cleanup':True,
+                                     'error':'session close failed'}]}):
             with self.subTest(failure=failure):
                 self.records[2]['failure']=failure
                 result=self.evaluate()
                 self.assertEqual(result['status'],'FAIL')
-                self.assertTrue(all(row['status']=='QUARANTINED' for row in result['rows']))
+                self.assertEqual([row['status'] for row in result['rows']],['DIAGNOSTIC','QUARANTINED'])
                 self.assertFalse(result['composition']['layer_ok'])
                 obligations=result['composition']['scopes'][0]['cleanup_obligations']
                 self.assertEqual(len(obligations),1)
@@ -374,8 +395,9 @@ class Classification(unittest.TestCase):
         other=copy.deepcopy(self.dispositions['quarantine'][0]);other['unit']='sql-case:s/b'
         self.dispositions['quarantine'].append(other)
         self.records[2]['failure']={'class':'error',
-            'primary_failure':{'class':'error_code','error_code':'NR-EXACT'},
-            'additional_failures':[{'class':'error','error':'cleanup is only diagnostic text'}]}
+            'primary_failure':{'class':'error_code','source':'assertion','error_code':'NR-EXACT'},
+            'additional_failures':[{'class':'error','source':'assertion',
+                                    'error':'cleanup is only diagnostic text'}]}
         result=self.evaluate()
         self.assertEqual(result['status'],'FAIL')
         self.assertIn('multiple failures cannot be disposed as one assertion',result['errors'])

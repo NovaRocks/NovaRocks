@@ -55,6 +55,9 @@ session = { pipeline_dop = 5 }
 [case_conditions.runtime_filter_low_cardinality_value_domain]
 real_backends = 3
 
+[case_conditions.runtime_filter_profile_probe]
+real_backends = 3
+
 [case_conditions.runtime_filter_project_setop_remap]
 session = { pipeline_dop = 5 }
 
@@ -103,6 +106,7 @@ runtime_filter_ordered_timestamp_zone_key = ["targeted"]
 runtime_filter_outer_cross_exchange_guard = ["targeted"]
 runtime_filter_partial_exceed = ["targeted"]
 runtime_filter_partition_crash = ["targeted"]
+runtime_filter_profile_probe = ["cross-process-core"]
 runtime_filter_project_setop_remap = ["smoke", "targeted"]
 runtime_filter_push_down_grf_broadcast = ["targeted"]
 runtime_filter_push_down_on_left_join = ["targeted"]
@@ -113,3 +117,12 @@ runtime_filter_semi_anti_orientation = ["smoke", "targeted"]
 runtime_filter_semi_join_exists = ["targeted"]
 runtime_filter_three_table_chain = ["targeted"]
 runtime_filter_topn_planner_generated = ["cross-process-core"]
+
+# Results must not depend on this setting. List a case only if its script leaves
+# the setting alone and checks no runtime filter facts itself.
+[profiles.global-runtime-filter-off]
+cases = [
+    "runtime_filter_inner_join_build_predicate",
+    "runtime_filter_inner_join_selective",
+]
+observation = "runtime_filter_profile_probe"

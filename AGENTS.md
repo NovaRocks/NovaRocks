@@ -1323,6 +1323,7 @@ coordinator 绑定 Trino 客户端监听后，在 stdout 发出
 `NOVA_ENV_TRINO_PORT` 是本地 fixture 导出的 Trino 端口。
 
 SQL runner 经 Trino HTTP 协议运行。生成配置的 `[cluster]` 使用 `host`、`trino_port`、`user`，命令行使用 `--trino-port`。golden 与语料会话声明见 [SQL README](tests/sql/README.md#golden-格式)。
+普通步骤的行答案由 Trino 录制，例外在步骤上用 `@non_trino` 或 `@skip_trino` 写明理由。`--mode record` 与 `--mode diff` 的用法见[验证、录制与差分](tests/sql/README.md#验证录制与差分)，规则见 [ADR-0433](docs/adr/ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md)。
 用例遵循 [Trino SQL](tests/sql/README.md#sql-方言与用例作者)。runner 负责分句，`@expect_trino_error` 比较实际协议错误。
 负向用例要说明当前保护的解析、名称解析、能力或执行边界。按第 3 节第 10 条处理历史拼写和已删除的函数名。
 

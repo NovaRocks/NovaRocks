@@ -308,6 +308,24 @@ class History(unittest.TestCase):
             item = self.compare(failed, '--history', a)['comparisons'][0]
             self.assertIsNone(item['interval'])
 
+    def test_only_a_plain_novarocks_run_bounds_an_interval(self):
+        side = dict(name='global-runtime-filter-off', side='baseline')
+        others = {'diff': dict(mode='diff', engines=['novarocks', 'trino']), 'record': dict(mode='record'),
+                  'trino': dict(engines=['trino'], server=None, topology=None),
+                  'profile': dict(verify_profile=side), 'ad-hoc': dict(ad_hoc=True),
+                  'old': dict(sql_evidence_version=1)}
+        self.sql('A', 1, commit='A')
+        for name, changes in others.items():
+            self.sql(name, 2, commit='B', change=lambda rows, changes=changes: rows[0].update(changes))
+        target = self.sql('D', 4, True, commit='D')
+        item = self.compare(target, '--history', self.logs)['comparisons'][0]
+        self.assertEqual(item['interval']['passing_run'], 'A')
+        reasons = {row['run_id']: row['reason'] for row in item['observations'] if row['run_id'] in others}
+        old = reasons.pop('old')
+        self.assertIn('version', old)
+        self.assertEqual(reasons, dict.fromkeys(
+            set(others) - {'old'}, 'not a plain NovaRocks verification of suite members'))
+
     def test_legacy_or_service_records_cannot_bound_an_interval(self):
         def legacy(rows):
             del rows[0]['sql_evidence_version']

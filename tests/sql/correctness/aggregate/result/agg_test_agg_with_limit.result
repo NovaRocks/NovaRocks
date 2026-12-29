@@ -109,7 +109,6 @@ _col0	sc3	c0
 -- query 40
 -- types	integer	bigint	integer
 _col0	sc3	c1
-NULL	NULL	NULL
 0	0	0
 1	1000	1
 2	2000	2
@@ -119,6 +118,7 @@ NULL	NULL	NULL
 6	6000	6
 7	7000	7
 8	8000	8
+NULL	NULL	NULL
 
 -- query 42
 -- types	integer	bigint	integer
@@ -131,7 +131,6 @@ _col0	sc3	c0
 -- query 43
 -- types	integer	bigint	integer
 _col0	sc3	c1
-NULL	NULL	NULL
 0	0	0
 1	1000	1
 2	2000	2
@@ -141,11 +140,11 @@ NULL	NULL	NULL
 6	6000	6
 7	7000	7
 8	8000	8
+NULL	NULL	NULL
 
 -- query 44
 -- types	integer	bigint	varchar
 _col0	sc3	c2
-NULL	NULL	NULL
 0	0	0
 1	1000	1
 2	2000	2
@@ -155,6 +154,7 @@ NULL	NULL	NULL
 6	6000	6
 7	7000	7
 8	8000	8
+NULL	NULL	NULL
 
 -- query 48
 -- types	bigint

@@ -219,9 +219,24 @@ SQL_ORACLES = {"result_set", "expected_error", "explain_contains", "explain_not_
                "update_count", "statement_stats", "statement_stage_exists", "statement_detail"}
 
 
+SQL_EVIDENCE_VERSION = 2
+
+
+def sql_regression_run(run):
+    """Whether the run is a plain NovaRocks verification of suite members.
+
+    A record that does not state all of this stays readable for investigation,
+    but cannot prove which engine and configuration it describes.
+    """
+    return (run.get("sql_evidence_version") == SQL_EVIDENCE_VERSION
+            and run.get("mode") == "verify" and run.get("engines") == ["novarocks"]
+            and "verify_profile" in run and run["verify_profile"] is None
+            and run.get("ad_hoc") is False)
+
+
 def sql_obligation(run, case, suite=None):
     verification = run.get("verification", {})
-    if (run.get("mode") != "verify" or verification.get("verify_enabled") is not True
+    if (not sql_regression_run(run) or verification.get("verify_enabled") is not True
             or verification.get("update_expected")
             or verification.get("float_epsilon") is not None
             or verification.get("order_sensitive_default")

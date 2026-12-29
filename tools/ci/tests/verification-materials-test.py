@@ -46,7 +46,8 @@ class Materials(unittest.TestCase):
         return path
 
     def sql(self, **changes):
-        run = {'kind': 'run', 'schema': 2, 'platform': {'system':'Linux','machine':'x86_64','release':'test'}, 'runner': {'path': '/programs/runner'}, 'server': {'path': '/programs/server'},
+        run = {'kind': 'run', 'schema': 2, 'sql_evidence_version': 2, 'engines': ['novarocks'],
+               'verify_profile': None, 'reference': None, 'ad_hoc': False, 'platform': {'system':'Linux','machine':'x86_64','release':'test'}, 'runner': {'path': '/programs/runner'}, 'server': {'path': '/programs/server'},
                'config': {'sha256': 'config'}, 'topology': {'cluster_mode': 'cross-process', 'cluster_size': 3},
                'mode': 'verify', 'verification': {'verify_enabled': True, 'float_epsilon': None,
                                                 'record_from': 'reference'}}
@@ -83,7 +84,7 @@ class Materials(unittest.TestCase):
         return value['scopes'][0]['verdict'], value, errors
 
     def test_retained_service_failure_does_not_invalidate_its_sibling(self):
-        rows = self.sql(sql_evidence_version=1)
+        rows = self.sql()
         rows[2].update(status='fail', failure={'primary_failure': {'source':'assertion'},
                        'additional_failures':[dict(source='service', cleanup=True)]})
         rows[-1]['exit_code'] = 1
@@ -160,9 +161,43 @@ class Materials(unittest.TestCase):
             records[0]['verification'].update(override)
             verdict, _, _ = self.sql_verdict(records)
             self.assertEqual(verdict, 'diagnostic_only', override)
-        for mode in ('record', 'diff'):
-            verdict, _, _ = self.sql_verdict(self.sql(mode=mode))
-            self.assertEqual(verdict, 'diagnostic_only')
+
+    def test_only_a_plain_novarocks_verification_is_canonical(self):
+        self.assertEqual(self.sql_verdict(self.sql())[0], 'satisfied')
+        profile = dict(name='global-runtime-filter-off')
+        # Trino alone launches no NovaRocks, so its record has no target facts.
+        trino = dict(engines=['trino'], server=None, topology=None,
+                     reference=dict(image_id='sha256:x', address=None, version=None))
+        for label, changes in {
+                'record': dict(mode='record'), 'diff': dict(mode='diff', engines=['novarocks', 'trino']),
+                'trino': trino, 'both engines': dict(engines=['novarocks', 'trino']), 'no engine': dict(engines=[]),
+                'baseline side': dict(verify_profile=dict(profile, side='baseline')),
+                'off side': dict(verify_profile=dict(profile, side='off')),
+                'ad hoc': dict(ad_hoc=True)}.items():
+            with self.subTest(label):
+                self.assertEqual(self.sql_verdict(self.sql(**changes))[0], 'diagnostic_only')
+        # Older or partial records stay readable without proving what they ran.
+        for missing in ('engines', 'verify_profile', 'ad_hoc', 'sql_evidence_version'):
+            with self.subTest(missing=missing):
+                records = self.sql()
+                del records[0][missing]
+                verdict, value, errors = self.sql_verdict(records)
+                self.assertEqual((verdict, errors), ('diagnostic_only', []))
+                self.assertEqual([obs['result'] for obs in value['scopes'][0]['observations']], ['pass', 'pass'])
+        self.assertEqual(self.sql_verdict(self.sql(sql_evidence_version=1))[0], 'diagnostic_only')
+
+    def test_one_failed_check_is_one_failure_whatever_it_compared(self):
+        records = self.sql(mode='diff', engines=['novarocks', 'trino'])
+        records[2].update(status='fail', failure={'class': 'mismatch', 'source': 'assertion', 'statement_index': 1},
+                          diagnostics=[{'step': 1, 'kind': 'step_comparison', 'details': {'statements': [
+                              {'target_to_expectation': 'different', 'reference_to_expectation': 'different'}]}}],
+                          oracle={'required': [{'step': 1, 'kind': 'result_set'}],
+                                  'executed': [{'step': 1, 'kind': 'result_set', 'outcome': 'fail', 'policy': {}}]})
+        records[-1]['exit_code'] = 1
+        observations, errors = read_sql(self.sql_file(records), 'now')
+        self.assertEqual([obs.result for obs in observations], ['fail', 'pass'])
+        self.assertEqual(observations[0].detail['failure_sources'], ['assertion'])
+        self.assertEqual({obs.applicability for obs in observations}, {'diagnostic'})
 
     def test_sql_requires_every_pass_oracle_and_rejects_unknown_kind(self):
         records = self.sql()
@@ -254,7 +289,7 @@ class Materials(unittest.TestCase):
             self.assertEqual(verdict, 'diagnostic_only')
             self.assertFalse(value['layer_ok'])
             self.assertTrue(any(field in error for error in errors))
-            records[2].update(status='fail', failure={'class': 'error_code', 'error_code': 'NR-NEW'})
+            records[2].update(status='fail', failure={'class': 'error_code', 'source': 'assertion', 'error_code': 'NR-NEW'})
             verdict, value, errors = self.sql_verdict(records)
             self.assertEqual(verdict, 'failed')
             self.assertEqual(value['scopes'][0]['observations'][0]['failure']['error_code'], 'NR-NEW')

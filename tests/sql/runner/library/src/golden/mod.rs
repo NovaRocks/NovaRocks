@@ -31,5 +31,6 @@ mod tests;
 
 pub mod legacy;
 
+pub mod comparison;
 pub mod execution;
 pub mod migration;

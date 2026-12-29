@@ -280,6 +280,13 @@ pub enum IcebergViewFixtureAssertion {
 #[derive(Debug, Default, Clone)]
 pub struct QueryMeta {
     pub order_sensitive: Option<bool>,
+    /// Why this step's expectation comes from NovaRocks instead of Trino.
+    /// It skips no engine and waives no NovaRocks check.
+    pub non_trino: Option<String>,
+    /// Why Trino cannot execute this step. Its expectation belongs to NovaRocks.
+    pub skip_trino: Option<String>,
+    /// Execute this step on Trino only.
+    pub only_trino: Option<bool>,
     pub float_epsilon: Option<f64>,
     pub db: Option<String>,
     pub expect_error: Option<String>,
@@ -668,6 +675,17 @@ pub struct SqlStatementOutcome {
 }
 
 impl SqlStatementOutcome {
+    pub(crate) fn failure_text(&self) -> String {
+        self.failures
+            .iter()
+            .map(|failure| match failure {
+                SqlExecutionFailure::Client(error) => error.to_string(),
+                SqlExecutionFailure::Local(message) => message.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     pub(crate) fn terminal_stats(
         &self,
     ) -> Option<&novarocks_test_trino_client::TerminalStatementStats> {
@@ -687,6 +705,15 @@ impl SqlStatementOutcome {
 pub enum SqlExecutionFailure {
     Client(novarocks_test_trino_client::StatementFailure),
     Local(String),
+}
+
+impl SqlExecutionFailure {
+    fn is_statement(&self) -> bool {
+        matches!(
+            self,
+            Self::Client(novarocks_test_trino_client::StatementFailure::Trino(_))
+        )
+    }
 }
 
 impl SqlExecutionOutcome {
@@ -723,14 +750,10 @@ impl SqlExecutionOutcome {
                 .last()
                 .is_some_and(|attempt| attempt.local_failures.is_empty())
             && !self.final_failures().is_empty()
-            && self.final_failures().iter().all(|failure| {
-                matches!(
-                    failure,
-                    SqlExecutionFailure::Client(
-                        novarocks_test_trino_client::StatementFailure::Trino(_)
-                    )
-                )
-            })
+            && self
+                .final_failures()
+                .iter()
+                .all(|failure| failure.is_statement())
     }
 
     pub(crate) fn failure_is_only_transport(&self) -> bool {

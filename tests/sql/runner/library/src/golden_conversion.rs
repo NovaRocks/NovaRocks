@@ -17,11 +17,11 @@
 
 //! Record conversion retains the original oracle and its placeholder author.
 // Design: ADR-0210.
-use crate::golden::execution::{blocks_from_results, compare_blocks};
+use crate::golden::execution::{blocks_from_results, compare_result_blocks};
 use crate::golden::legacy::{OldComparePolicy, OldRenderContext};
 use crate::golden::migration::convert_legacy_section_pair;
 use crate::types::{GoldenSection, QueryExecution, ResultSet, SqlStep};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use novarocks_test_trino_client::{StatementResult, TrinoValue};
 
 /// Convert only against the paired original source and validated expansion.
@@ -52,13 +52,12 @@ pub(crate) fn record_result(
     })?;
     let converted = if crate::shell::is_shell_step(&step.sql) {
         let actual = crate::results::execution_golden(step, execution)?;
-        let (equal, detail) = compare_blocks(
-            &golden.expanded.blocks,
-            &actual.expanded.blocks,
-            policy.order_sensitive,
-            policy.float_epsilon,
-        );
-        ensure!(equal, "existing shell expectation mismatch: {detail}");
+        let rules = vec![policy.typed_rules(); actual.expanded.blocks.len()];
+        if let Err(detail) =
+            compare_result_blocks(&golden.expanded.blocks, &actual.expanded.blocks, &rules)
+        {
+            bail!("existing shell expectation mismatch: {detail}");
+        }
         golden.clone()
     } else {
         let actual = normalized_results(step, &execution.typed_results)?;
@@ -426,62 +425,6 @@ mod tests {
         );
     }
     #[test]
-    fn conversion_output_retains_unreferenced_legacy_sections() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("case.result");
-        std::fs::write(
-            &path,
-            "-- query 7\n-- legacy\nv\n1\n\n-- query 31\n-- legacy\noriginal\nretained\\tcell\n",
-        )
-        .unwrap();
-        let variables = std::collections::HashMap::new();
-        let mut expectations =
-            crate::results::load_expected_results_with_variables(&path, &variables).unwrap();
-        let unreferenced = expectations[&31].clone();
-        let active = step("SELECT v");
-        crate::fixture_context::render_expected_result(
-            &active.sql,
-            expectations.get_mut(&active.query_number).unwrap(),
-            &variables,
-            &std::collections::BTreeMap::new(),
-        )
-        .unwrap();
-        let actual = execution(vec![result("bigint", "v", vec![V::Integer(1)])]);
-        let converted = record_result(
-            &active,
-            &actual,
-            &expectations[&active.query_number],
-            &OldRenderContext {
-                variant_offset_seconds: 28800,
-            },
-            &OldComparePolicy {
-                order_sensitive: false,
-                float_epsilon: None,
-            },
-        )
-        .unwrap();
-        expectations.insert(active.query_number, converted);
-        crate::results::write_result_file(&path, &expectations, true).unwrap();
-        let restored =
-            crate::results::load_expected_results_with_variables(&path, &variables).unwrap();
-        assert_eq!(restored.keys().copied().collect::<Vec<_>>(), [7, 31]);
-        assert_eq!(restored[&31], unreferenced);
-        assert!(matches!(
-            restored[&7]
-                .golden
-                .as_ref()
-                .unwrap()
-                .source
-                .blocks
-                .as_slice(),
-            [Block::Typed { .. }]
-        ));
-        assert_eq!(
-            GoldenFile::legacy_locations(&std::fs::read_to_string(path).unwrap()).unwrap(),
-            [(31, 1)]
-        );
-    }
-    #[test]
     fn retained_async_on_change_actual_rows_use_full_conversion_and_reject_historical_two_rows() {
         // These canonical bytes come from retained native artifacts. The test
         // reconstructs only a fixture; its query id/pages are not HTTP facts.
@@ -577,17 +520,6 @@ k1	v2
             ACTUAL_THREE
         );
         assert_eq!(pair.source, pair.expanded);
-
-        // Exercise the permanent file writer in an isolated temporary directory.
-        let output = tempfile::tempdir().unwrap();
-        let path = output.path().join("proof.result");
-        crate::results::write_result_file(
-            &path,
-            &std::collections::BTreeMap::from([(3, converted)]),
-            true,
-        )
-        .unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), ACTUAL_THREE);
 
         let historical = retained_execution(HISTORICAL_TWO);
         let error = record_result(&query, &historical, &oracle, &context, &policy).unwrap_err();

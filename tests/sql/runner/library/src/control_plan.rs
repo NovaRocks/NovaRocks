@@ -847,6 +847,7 @@ mod tests {
 
     pub(super) fn inputs(steps: Vec<SqlStep>) -> Vec<PreparedSqlInputs> {
         vec![PreparedSqlInputs {
+            peer: None,
             suite_name: "selected".into(),
             sql_dir: PathBuf::from("/unused"),
             result_dir: None,

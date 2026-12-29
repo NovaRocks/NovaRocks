@@ -5,6 +5,10 @@ domain: [sql-test-oracles]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0433
+    scope: "Expectation sources, the retirement schedule in rule 7, and the row order and tolerance policy in rule 9. The file format, canonical rendering, reversible reading and conversion proof remain."
+    link: "ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md"
 date: 2026-10-29
 implementation-status: implemented
 provenance:

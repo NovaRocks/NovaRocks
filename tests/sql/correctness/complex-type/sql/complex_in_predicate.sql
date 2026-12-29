@@ -123,13 +123,13 @@ select array1 in ([1,null,2],[]) from ${case_db}.sc2 order by v1;
 select array1 not in ([1,null,2],[]) from ${case_db}.sc2 order by v1;
 
 -- query 24
-select [] in (array1), [] not in (array1), [null] in (array1), [null] not in (array1),[] in (array2), [] not in (array2), [null] in (array2), [null] not in (array2),[] in (array3), [] not in (array3), [null] in (array3), [null] not in (array3) from ${case_db}.sc2 order by 1;
+select [] in (array1), [] not in (array1), [null] in (array1), [null] not in (array1),[] in (array2), [] not in (array2), [null] in (array2), [null] not in (array2),[] in (array3), [] not in (array3), [null] in (array3), [null] not in (array3) from ${case_db}.sc2 order by 1, v1;
 
 -- query 25
-select array2 in ([],[map()]),  array2 in ([null],[MAP(ARRAY[1], ARRAY[3])]), array2 in ([MAP(ARRAY[1, 3, 2], ARRAY[10, 30, 20])], [map()])  from ${case_db}.sc2 order by 1;
+select array2 in ([],[map()]),  array2 in ([null],[MAP(ARRAY[1], ARRAY[3])]), array2 in ([MAP(ARRAY[1, 3, 2], ARRAY[10, 30, 20])], [map()])  from ${case_db}.sc2 order by 1, v1;
 
 -- query 26
-select array2 not in ([],[map()]),  array2 not in ([null],[MAP(ARRAY[1], ARRAY[3])]), array2 not in ([MAP(ARRAY[1, 3, 2], ARRAY[10, 30, 20])], [MAP(ARRAY[3], ARRAY[3])])  from ${case_db}.sc2 order by 1;
+select array2 not in ([],[map()]),  array2 not in ([null],[MAP(ARRAY[1], ARRAY[3])]), array2 not in ([MAP(ARRAY[1, 3, 2], ARRAY[10, 30, 20])], [MAP(ARRAY[3], ARRAY[3])])  from ${case_db}.sc2 order by 1, v1;
 
 -- query 27
 select array3 in ([]), array3 not in ([]), array3 in ([null]), array3 not in ([null]), array3 in ([row(1, 2)], [null]), array3 not in ([row(1, 2)], [null]) from ${case_db}.sc2 order by 1,2,3,4,5,6;
@@ -152,7 +152,7 @@ select array3 in (33,1) from ${case_db}.sc2 order by 1;
 
 -- query 32
 -- MAP IN predicates
-select map1 in (map()), map1 not in (map()), map2 in (map()), map2 not in (map()), map3 in (map()), map3 not in (map()) from ${case_db}.sc2 order by 1;
+select map1 in (map()), map1 not in (map()), map2 in (map()), map2 not in (map()), map3 in (map()), map3 not in (map()) from ${case_db}.sc2 order by 1, v1;
 
 -- query 33
 select map1 in (null), map1 not in (null), map2 in (null), map2 not in (null), map3 in (null), map3 not in (null) from ${case_db}.sc2 order by 1;
@@ -161,13 +161,13 @@ select map1 in (null), map1 not in (null), map2 in (null), map2 not in (null), m
 select null in (map1), null not in (map1), null in (map2), null not in (map2), null in (map3), null not in (map3) from ${case_db}.sc2 order by 1;
 
 -- query 35
-select map() in (map1), map() not in (map1), map() in (map2), map() not in (map2), map() in (map3), map() not in (map3) from ${case_db}.sc2 order by 1;
+select map() in (map1), map() not in (map1), map() in (map2), map() not in (map2), map() in (map3), map() not in (map3) from ${case_db}.sc2 order by 1, v1;
 
 -- query 36
-select map1 in (MAP(ARRAY[1, 2, 4], ARRAY[10, 20, 40]), map()), map2 in (MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,2,3]]), MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,22,3]])), map3 not in (MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,2)]),MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,22)])) from ${case_db}.sc2 order by 1;
+select map1 in (MAP(ARRAY[1, 2, 4], ARRAY[10, 20, 40]), map()), map2 in (MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,2,3]]), MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,22,3]])), map3 not in (MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,2)]),MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,22)])) from ${case_db}.sc2 order by 1, v1;
 
 -- query 37
-select map2 not in (MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,2,3]]),null), map3 in (MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,2)]), null) from ${case_db}.sc2 order by 1;
+select map2 not in (MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,2,3]]),null), map3 in (MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,2)]), null) from ${case_db}.sc2 order by 1, v1;
 
 -- query 38
 select map2 in (MAP(ARRAY[1, 2], ARRAY[[1,2,null], [2,4,null]]),MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,2,3]])) from ${case_db}.sc2 order by 1;

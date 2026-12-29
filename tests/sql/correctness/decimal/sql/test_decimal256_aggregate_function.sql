@@ -265,13 +265,13 @@ ORDER BY p40s10;
 SELECT DISTINCT 'Test15_SELECT_DISTINCT_MULTI_planner0' as test_name, p40s10, p50s15, p76s0
 FROM ${case_db}.decimal256_agg_test
 WHERE p40s10 IS NOT NULL
-ORDER BY p40s10, p50s15;
+ORDER BY p40s10, p50s15, p76s0;
 
 -- query 26
 SELECT DISTINCT 'Test15_SELECT_DISTINCT_MULTI_planner2' as test_name, p40s10, p50s15, p76s0
 FROM ${case_db}.decimal256_agg_test
 WHERE p40s10 IS NOT NULL
-ORDER BY p40s10, p50s15;
+ORDER BY p40s10, p50s15, p76s0;
 
 -- query 27
 SELECT

@@ -16,3 +16,4 @@
 // under the License.
 
 mod case_source;
+mod golden_comparison;

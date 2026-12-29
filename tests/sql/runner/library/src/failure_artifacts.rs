@@ -128,20 +128,29 @@ impl FailureArtifactRecorder {
             .insert(key, value);
     }
 
+    /// `target` is absent when no NovaRocks takes part in the batch.
     pub(crate) fn record_build_provenance(
         &self,
         run: &serde_json::Value,
-        profile: novarocks_cluster_harness::LaunchProfile,
-        mode: crate::cluster::ClusterMode,
-        backend_count: usize,
+        target: Option<(
+            novarocks_cluster_harness::LaunchProfile,
+            crate::cluster::ClusterMode,
+            usize,
+        )>,
     ) {
-        self.record_provenance("build-and-launch".to_string(), serde_json::json!({
+        let mut provenance = serde_json::json!({
             "source": run["source"], "verification_run": run["verification_run"],
-            "runner": run["runner"], "server": run["server"],
-            "requested_launch_profile": format!("{profile:?}"), "cluster_mode": format!("{mode:?}"),
-            "requested_backend_count": backend_count,
-            "capability_note": "Each cross-process role launch checks and retains the program's build-info before spawn. Compiler settings may be unknown."
-        }));
+            "runner": run["runner"], "mode": run["mode"], "engines": run["engines"],
+            "verify_profile": run["verify_profile"], "reference": run["reference"],
+        });
+        if let Some((profile, mode, backend_count)) = target {
+            provenance["server"] = run["server"].clone();
+            provenance["requested_launch_profile"] = format!("{profile:?}").into();
+            provenance["cluster_mode"] = format!("{mode:?}").into();
+            provenance["requested_backend_count"] = backend_count.into();
+            provenance["capability_note"] = "Each cross-process role launch checks and retains the program's build-info before spawn. Compiler settings may be unknown.".into();
+        }
+        self.record_provenance("build-and-launch".to_string(), provenance);
     }
 
     fn provenance_json(&self) -> Result<String> {
@@ -201,27 +210,6 @@ impl FailureArtifactRecorder {
         query: usize,
         execution: &crate::types::QueryExecution,
     ) -> Result<PathBuf> {
-        self.persist_actual_result(suite, case_id, query, execution, true)
-    }
-
-    pub(crate) fn persist_case_partial_result(
-        &self,
-        suite: &str,
-        case_id: &str,
-        query: usize,
-        execution: &crate::types::QueryExecution,
-    ) -> Result<PathBuf> {
-        self.persist_actual_result(suite, case_id, query, execution, false)
-    }
-
-    fn persist_actual_result(
-        &self,
-        suite: &str,
-        case_id: &str,
-        query: usize,
-        execution: &crate::types::QueryExecution,
-        complete: bool,
-    ) -> Result<PathBuf> {
         let root = self.case_artifact_root()?;
         let pending = PendingArtifactDir::create(
             &root,
@@ -232,7 +220,7 @@ impl FailureArtifactRecorder {
             &serde_json::to_string_pretty(&serde_json::json!({
                 "suite": suite, "case": case_id, "query": query,
                 "header": &execution.header, "rows": &execution.rows,
-                "complete":complete,"result_statements":&execution.result_statements,
+                "complete":true,"result_statements":&execution.result_statements,
                 // Preserve only identities already carried by client results.
                 // These neither identify Tasks nor infer a failed request.
                 "client_result_query_ids": execution.typed_results.iter()
@@ -1349,5 +1337,37 @@ mod tests {
             fe_log: String::new(),
             be_logs: vec![String::new()],
         })));
+    }
+
+    #[test]
+    fn build_provenance_describes_a_target_only_when_one_takes_part() {
+        let recorder = FailureArtifactRecorder::new(FailureArtifactContext {
+            root: PathBuf::new(),
+            lane: "correctness".into(),
+            suites: Vec::new(),
+        });
+        let run = serde_json::json!({"engines": ["trino"], "server": null});
+        let recorded = || {
+            let text = recorder.provenance_json().unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["build-and-launch"].clone()
+        };
+        let target = [
+            "server",
+            "requested_launch_profile",
+            "cluster_mode",
+            "requested_backend_count",
+        ];
+        recorder.record_build_provenance(&run, None);
+        assert_eq!(recorded()["engines"], serde_json::json!(["trino"]));
+        assert!(target.iter().all(|field| recorded().get(field).is_none()));
+        recorder.record_build_provenance(
+            &run,
+            Some((
+                novarocks_cluster_harness::LaunchProfile::FaultScenario,
+                crate::cluster::ClusterMode::CrossProcess,
+                3,
+            )),
+        );
+        assert!(target.iter().all(|field| recorded().get(field).is_some()));
     }
 }

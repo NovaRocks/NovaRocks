@@ -7,6 +7,7 @@ import hashlib
 import os
 import shutil
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,91 @@ class TrinoTests(unittest.TestCase):
                          "export NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE=s3://novarocks/worktree/rest-mv\n")
         with patch.dict(os.environ, {}, clear=True):
             trino_run.start(self.env, "pin", "unique", self.root, backend)
+
+    def start_and_capture(self, **options):
+        image = {"Id": "sha256:captured", "Config": {"Cmd": ["/bin/entry"]}}
+        backend = Mock(timeout=90)
+        backend.inspect.side_effect = [image, {"Id": "c" * 64, "Image": image["Id"]}]
+        captured = {}
+
+        def capture(args):
+            env = Path(args[args.index("--env-file") + 1])
+            captured["env"] = dict(line.split("=", 1) for line in env.read_text().splitlines())
+            captured["argv"] = ["<private>" if value.startswith(str(env.parent)) else value for value in args]
+            return "c" * 64
+
+        backend.command.side_effect = capture
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(trino_run.start(self.env, "pin", "unique", self.root, backend, **options), "c" * 64)
+        backend.command.assert_called_once()
+        return captured["argv"], captured["env"]
+
+    def add_mv_endpoints(self):
+        with self.env.open("a") as output:
+            output.write("export NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181\n"
+                         "export NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE=s3://novarocks/worktree/rest-mv\n")
+
+    def test_unpublished_start_keeps_its_original_command_and_environment(self):
+        argv, env = self.start_and_capture()
+        self.assertEqual(argv, [
+            "run", "--detach", "--rm", "--pull", "never", "--name", "unique", "--cidfile", "<private>",
+            "--label", "org.novarocks.test=trino-fixture", "--network", "selected-network",
+            "--env-file", "<private>", "--mount", f"type=bind,src={self.root},dst=/etc/trino,readonly",
+            "--entrypoint", "/bin/entry", "sha256:captured"])
+        self.assertEqual(set(env), {"NOVA_TRINO_REST_URI", "NOVA_TRINO_REST_WAREHOUSE",
+                                    "NOVA_TRINO_S3_ACCESS_KEY", "NOVA_TRINO_S3_SECRET_KEY"})
+
+    def test_published_start_binds_only_loopback_and_every_reference_catalog(self):
+        self.add_mv_endpoints()
+        argv, env = self.start_and_capture(publish_http=True)
+        self.assertEqual([argv[index + 1] for index, value in enumerate(argv) if value == "--publish"],
+                         ["127.0.0.1::8080"])
+        self.assertLess(argv.index("--publish"), argv.index("sha256:captured"))
+        self.assertEqual({key: value for key, value in env.items() if "_S3_" not in key}, {
+            "NOVA_TRINO_REST_URI": "http://rest:8181",
+            "NOVA_TRINO_REST_WAREHOUSE": "s3://novarocks/worktree/rest",
+            "NOVA_TRINO_REST_MV_URI": "http://rest-mv:8181",
+            "NOVA_TRINO_REST_MV_WAREHOUSE": "s3://novarocks/worktree/rest-mv",
+            "NOVA_TRINO_REST_STOCK_URI": "http://rest:8181",
+            "NOVA_TRINO_REST_STOCK_WAREHOUSE": "s3://novarocks/worktree/rest"})
+        catalogs = Path(trino_run.__file__).parent / "reference-trino/catalog"
+        used = {name for path in catalogs.glob("*.properties")
+                for name in re.findall(r"\$\{ENV:([^}]+)\}", path.read_text())}
+        self.assertEqual(used, set(env))
+
+    def test_published_exclusive_start_keeps_stock_on_the_original_service(self):
+        self.add_mv_endpoints()
+        with self.env.open("a") as output:
+            output.write("export NOVAROCKS_SPARK_REST_URI=http://rest-mv:8181\n")
+        _, env = self.start_and_capture(publish_http=True)
+        self.assertEqual((env["NOVA_TRINO_REST_URI"], env["NOVA_TRINO_REST_WAREHOUSE"]),
+                         ("http://rest-mv:8181", "s3://novarocks/worktree/rest-mv"))
+        self.assertEqual((env["NOVA_TRINO_REST_STOCK_URI"], env["NOVA_TRINO_REST_STOCK_WAREHOUSE"]),
+                         ("http://rest:8181", "s3://novarocks/worktree/rest"))
+
+    def test_published_start_names_each_missing_mv_variable_before_docker(self):
+        rows = {"NOVAROCKS_SPARK_REST_MV_URI": "http://rest-mv:8181",
+                "NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE": "s3://novarocks/worktree/rest-mv"}
+        original = self.env.read_text()
+        for missing in rows:
+            with self.subTest(missing=missing), patch.dict(os.environ, {}, clear=True):
+                self.env.write_text(original + "".join(
+                    f"export {key}={value}\n" for key, value in rows.items() if key != missing))
+                backend = Mock(timeout=90)
+                with self.assertRaisesRegex(trino_fixture.RuntimeFailure, missing) as raised:
+                    trino_run.start(self.env, "pin", "unique", self.root, backend, publish_http=True)
+                self.assertEqual(raised.exception.code, "FixturePrerequisiteMissing")
+                backend.command.assert_not_called()
+
+    def test_publish_http_option_reaches_only_start(self):
+        common = ["--env-file", str(self.env), "--publish-http"]
+        with patch.object(trino_run.runtime, "install_signal_handlers"), \
+                patch.object(trino_run, "start", return_value="c" * 64) as start, patch("builtins.print"):
+            self.assertEqual(trino_run.main(["start", *common, "--image", "pin", "--name", "unique",
+                                             "--config-dir", str(self.root)]), 0)
+            self.assertIs(start.call_args.kwargs["publish_http"], True)
+            with self.assertRaisesRegex(trino_fixture.RuntimeFailure, "requires start"):
+                trino_run.main(["stop", *common, "--container", "c" * 64])
 
     def test_missing_declared_image_reaches_docker_with_pull_never(self):
         backend = Mock(timeout=90)

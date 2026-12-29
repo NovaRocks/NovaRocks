@@ -311,9 +311,9 @@ from pathlib import Path
 root=Path(sys.argv[1])
 def records(status='pass',code=0):
     return [
-      {'kind':'run','schema':2,'attempt_id':'sql-native-fixture','verification_run':None,'mode':'verify','verification':{'verify_enabled':True,'record_from':'reference'},'platform':{'system':'fixture','machine':'fixture','release':'fixture'}},
+      {'kind':'run','schema':2,'sql_evidence_version':2,'attempt_id':'sql-native-fixture','verification_run':None,'mode':'verify','engines':['novarocks'],'verify_profile':None,'ad_hoc':False,'verification':{'verify_enabled':True,'record_from':'reference'},'platform':{'system':'fixture','machine':'fixture','release':'fixture'}},
       {'kind':'selection','suites':[{'suite':'s','inputs_sha256':'inputs','verify_enabled':True,'query_timeout_secs':60,'declaration':{'scope':'suite','initial_state':'isolated','env_inputs':[]},'cases':[{'case':'a'}]}]},
-      {'kind':'case','suite':'s','case':'a','lifecycle_id':'L','status':status,'oracle':{'required':[{'step':1,'kind':'result_set'}],'executed':[]} if status=='fail' else {'required':[{'step':1,'kind':'expected_error'}],'executed':[{'step':1,'kind':'expected_error','outcome':'pass','policy':{}}]},'failure':{'class':'error_code','error_code':'NR-FAIL','statement_index':1,'actual_digest':None} if status=='fail' else None},
+      {'kind':'case','suite':'s','case':'a','lifecycle_id':'L','status':status,'oracle':{'required':[{'step':1,'kind':'result_set'}],'executed':[]} if status=='fail' else {'required':[{'step':1,'kind':'expected_error'}],'executed':[{'step':1,'kind':'expected_error','outcome':'pass','policy':{}}]},'failure':{'class':'error_code','source':'assertion','error_code':'NR-FAIL','statement_index':1,'actual_digest':None} if status=='fail' else None},
       {'kind':'suite','suite':'s','lifecycle_id':'L','inputs_end_sha256':'inputs','inputs_stable':True,'executed_cases':['a'],'cleanup':{'status':'ok'}},
       {'kind':'server','cleanup':{'status':'ok'}},{'kind':'fixture','shutdown':{'status':'ok'},'resources':[]},
       {'kind':'end','completed':True,'exit_code':code}]
@@ -326,7 +326,7 @@ violation=records();violation[4]['cleanup']['status']='failed';put('cleanup',vio
 negative=records('fail',1);negative[2]['oracle']={'required':[{'step':1,'kind':'expected_error'}],'executed':[{'step':1,'kind':'expected_error','outcome':'fail'}]};put('negative',negative)
 verify=records('fail',1);verify[2]['failure'].update({'class':'mismatch','actual_digest':'actual'});put('verify',verify)
 diagnostic=records('fail',1);diagnostic[2]['failure']['class']='error';diagnostic[2]['reason']='VERIFY FAILED: expected PASS NR-FAIL';put('diagnostic',diagnostic)
-for name,additional in [('case-cleanup',[{'class':'error','phase':'case_cleanup','error':'database busy'}]), ('multiple-refusals',[{'class':'error_code','error_code':'NR-OTHER','statement_index':2}])]:
+for name,additional in [('case-cleanup',[{'class':'error','source':'cleanup','cleanup':True,'error':'database busy'}]), ('multiple-refusals',[{'class':'error_code','source':'assertion','error_code':'NR-OTHER','statement_index':2}])]:
     aggregate=records('fail',1)
     primary=copy.deepcopy(aggregate[2]['failure'])
     aggregate[2]['failure']={'class':'error','primary_failure':primary,'additional_failures':additional}
@@ -458,10 +458,11 @@ for fixture in negative verify diagnostic NR-FAIL.extra UnknownEngineCode case-c
 done
 check secondary known FAIL 1
 [[ "$CI_KNOWN_FAILURE_ROWS" == *NEW_FAILURE* ]]
-for fixture in suite-init suite-cleanup; do
-  check "$fixture" known FAIL 1
-  [[ "$CI_KNOWN_FAILURE_ROWS" == *KNOWN_FAIL* ]]
-done
+check suite-init known FAIL 1
+[[ "$CI_KNOWN_FAILURE_ROWS" == *KNOWN_FAIL* ]]
+# No disposition covers a failure whose cleanup is not proven.
+check suite-cleanup known FAIL 1
+[[ "$CI_KNOWN_FAILURE_ROWS" == *NEW_FAILURE* ]]
 
 # Terminal text is deliberately false. Reclassification must use native records.
 mkdir -p "$test_root/reclassify/sql"

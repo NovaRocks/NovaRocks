@@ -62,7 +62,11 @@ workspace = true
 
 # Native runner tests read the checked-in SQL corpus at runtime.
 [package.metadata.novarocks.test]
-runtime-inputs = ["tests/sql/correctness/**", "tools/ci/fixtures/system-scenarios-base/**"]
+runtime-inputs = [
+  "tests/sql/correctness/**",
+  "tools/ci/fixtures/system-scenarios-base/**",
+  "docker/iceberg-rest/reference-trino/**",
+]
 env-inputs = [
   { name = "NOVAROCKS_BIN", kind = "value" },
   { name = "NOVAROCKS_COORDINATOR_ETC_DIR", kind = "value" },

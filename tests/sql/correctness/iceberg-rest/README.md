@@ -94,8 +94,8 @@ members=(
   "${members[@]}"
 ```
 
-After intentional behavior changes, use `--mode record` with the exact members
-whose results need to change. Review their golden files in their current
+After intentional behavior changes, use `--mode record --update-expected` with
+the exact members whose results need to change. Review their golden files in their current
 `result/` directories.
 
 ## Conventions
@@ -104,6 +104,6 @@ Every case file uses three-part naming
 `ice_rest.<db>_${uuid0}.<tbl>_${uuid0}` so parallel runs do
 not collide.
 
-普通 `--mode record` 从目标端录制；已有旧期望的协议迁移使用受等价约束的 `--convert-legacy`，不能靠直接重录覆盖 mismatch。格式与转换规则见 [SQL README](../../README.md#golden-格式)。
+`--mode record` 从 Trino 录制普通步骤，从 NovaRocks 录制带 `@non_trino` 或 `@skip_trino` 的步骤，见[验证、录制与差分](../../README.md#验证录制与差分)。格式与转换规则见 [SQL README](../../README.md#golden-格式)。
 
 SQL runner 配置使用 `[cluster].trino_port`（生成环境为 `NOVA_ENV_TRINO_PORT`），命令行覆盖使用 `--trino-port`。默认夹具使用 coordinator 主 HTTP，连接端口应与就绪行的 `http_port` 一致。核对 READY 的 PID 与本次进程一致。

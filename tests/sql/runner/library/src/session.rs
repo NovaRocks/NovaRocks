@@ -26,9 +26,18 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
+pub(crate) mod replay;
+
 const QUERY_MAX_RUN_TIME: &str = "query_max_run_time";
 
+/// Consulted after every statement of a step, including a refused one.
+pub(crate) trait StatementGate: Send {
+    /// Whether the next statement of the same step may be submitted.
+    fn after_statement(&mut self, facts: &SqlStatementOutcome) -> bool;
+}
+
 pub struct TrinoCaseSession {
+    gate: Option<std::sync::Arc<std::sync::Mutex<dyn StatementGate>>>,
     namespace_guard: Option<crate::namespace_guard::NamespaceGuard>,
     client: TrinoClient,
     pub state: ClientSession,
@@ -36,7 +45,6 @@ pub struct TrinoCaseSession {
     deadline: Option<Instant>,
     operation_deadline: Option<Instant>,
     cancel_slot: crate::fault_injection::QueryCancelSlot,
-    conversion_mode: bool,
 }
 impl TrinoCaseSession {
     pub(crate) fn new_with_deadline(
@@ -67,6 +75,7 @@ impl TrinoCaseSession {
             Self::set_database_context(&mut state, database)?;
         }
         Ok(Self {
+            gate: None,
             namespace_guard: None,
             client,
             state,
@@ -74,7 +83,6 @@ impl TrinoCaseSession {
             deadline,
             operation_deadline: None,
             cancel_slot: crate::fault_injection::QueryCancelSlot::default(),
-            conversion_mode: false,
         })
     }
     fn client(conn: &ConnectionConfig) -> Result<TrinoClient> {
@@ -124,9 +132,6 @@ impl TrinoCaseSession {
             guard.set_session_context(self.state.catalog.clone(), self.state.schema.clone());
         }
     }
-    pub(crate) fn set_conversion_mode(&mut self, enabled: bool) {
-        self.conversion_mode = enabled;
-    }
     pub fn reconnect(&mut self) -> Result<()> {
         self.client = Self::client(&self.base_config)?;
         Ok(())
@@ -154,6 +159,23 @@ impl TrinoCaseSession {
         );
         Ok(())
     }
+    /// Without a gate the first refused statement ends its step.
+    pub(crate) fn set_gate(
+        &mut self,
+        gate: Option<std::sync::Arc<std::sync::Mutex<dyn StatementGate>>>,
+    ) {
+        self.gate = gate;
+    }
+
+    /// Applies the database a step declares before its first statement.
+    pub(crate) fn enter_step(&mut self, db: Option<&str>) -> Result<()> {
+        if let Some(db) = db.filter(|value| !value.is_empty()) {
+            Self::set_database_context(&mut self.state, db)?;
+        }
+        self.sync_guard();
+        Ok(())
+    }
+
     pub(crate) fn finish(self) -> Result<()> {
         drop(self);
         Ok(())
@@ -219,9 +241,7 @@ impl TrinoCaseSession {
                 });
             }
         };
-        let syntax_refusal = expected_error
-            .filter(|error| error.name == "SYNTAX_ERROR" && error.error_type == "USER_ERROR")
-            .map(|error| error.statement_count() - 1);
+        let syntax_refusal = syntax_refusal_ordinal(expected_error);
         let mut attempts = Vec::new();
         for ordinal in 0..2 {
             let attempt = self.execute_query_once(
@@ -237,7 +257,8 @@ impl TrinoCaseSession {
             let mut outcome = SqlExecutionOutcome::from_attempt(attempt);
             let retry = !outcome.0
                 && ordinal == 0
-                && !self.conversion_mode
+                // Another engine has already followed the statements of this step.
+                && self.gate.is_none()
                 && allow_transient_commit_retries
                 && outcome.failure_is_statement()
                 && crate::runner::is_transient_iceberg_commit_error(&outcome.2);
@@ -269,6 +290,139 @@ impl TrinoCaseSession {
         }
         unreachable!("finite retry loop always returns")
     }
+    /// Submit one statement and collect its terminal response.
+    ///
+    /// Only a successful response changes this session. A failure of any kind
+    /// is retained in `failures`, so an empty list means the statement and its
+    /// namespace bookkeeping both completed.
+    pub(crate) fn execute_statement(
+        &mut self,
+        ordinal: usize,
+        query_timeout: u64,
+        statement: &str,
+        syntax_refusal: bool,
+        mut before: impl FnMut(&str, &str, CancelHandle) -> Result<()>,
+    ) -> SqlStatementOutcome {
+        let mut facts = SqlStatementOutcome {
+            ordinal,
+            sql: statement.to_owned(),
+            submission_started: false,
+            query_id: None,
+            detail: None,
+            terminal_at: None,
+            completed: false,
+            result: None,
+            failures: Vec::new(),
+        };
+        let mut client_error = None;
+        let outcome = (|| -> Result<StatementResult> {
+            self.before_operation()?;
+            let prepared_namespace = self
+                .namespace_guard
+                .as_ref()
+                .map(|guard| guard.prepare_trino(statement, syntax_refusal))
+                .transpose()?;
+            let deadline = match self
+                .deadline
+                .into_iter()
+                .chain(self.operation_deadline)
+                .min()
+            {
+                Some(deadline) => deadline,
+                None => Instant::now()
+                    .checked_add(Duration::from_secs(query_timeout))
+                    .context("SQL statement deadline overflow")?,
+            };
+            self.cancel_slot.clear().map_err(anyhow::Error::msg)?;
+            let mut request_session = Cow::Borrowed(&self.state);
+            if !self.state.properties.contains_key(QUERY_MAX_RUN_TIME) {
+                request_session
+                    .to_mut()
+                    .properties
+                    .insert(QUERY_MAX_RUN_TIME.into(), format!("{query_timeout}s"));
+            }
+            facts.submission_started = true;
+            let pending = self
+                .client
+                .submit_observed(&request_session, statement, deadline, |trace| {
+                    facts.query_id = trace.query_id.map(str::to_owned);
+                    facts.detail = trace.detail.cloned();
+                    facts.terminal_at = trace.terminal_monotonic_nanos;
+                    emit_statement_trace(trace);
+                })
+                .inspect_err(|error| {
+                    client_error = Some(error.clone());
+                })?;
+            facts.query_id = Some(pending.query_id.clone());
+            let cancel = pending.cancel_handle();
+            if let Err(error) = self
+                .cancel_slot
+                .install(cancel.clone())
+                .map_err(anyhow::Error::msg)
+            {
+                emit_control_failure_trace(&pending, &error);
+                return Err(error);
+            }
+            if let Err(error) = before(&pending.query_id, statement, cancel.clone()) {
+                emit_control_failure_trace(&pending, &error);
+                let error = error.context("runner before-execute control failed");
+                facts
+                    .failures
+                    .push(SqlExecutionFailure::Local(format!("{error:#}")));
+                if let Err(error) = cancel.delete(deadline) {
+                    facts.failures.push(SqlExecutionFailure::Client(error));
+                }
+                if let Err(error) = self.cancel_slot.clear() {
+                    facts.failures.push(SqlExecutionFailure::Local(error));
+                }
+                return Err(error);
+            }
+            let outcome = pending.run_observed(deadline, |trace| {
+                facts.terminal_at = trace.terminal_monotonic_nanos;
+                emit_statement_trace(trace);
+            });
+            match &outcome {
+                Ok((result, _)) => {
+                    facts.completed = true;
+                    facts.result = Some(result.clone());
+                }
+                Err(error) => {
+                    client_error = Some(error.clone());
+                }
+            }
+            if let Err(error) = self.cancel_slot.clear().map_err(anyhow::Error::msg) {
+                facts
+                    .failures
+                    .push(SqlExecutionFailure::Local(format!("{error:#}")));
+                return Err(error);
+            }
+            let (result, effects) = outcome?;
+            self.state.apply(&effects);
+            self.sync_guard();
+            if let (Some(guard), Some(prepared)) = (&mut self.namespace_guard, prepared_namespace) {
+                guard.complete_trino(prepared)?;
+            }
+            Ok(result)
+        })();
+        if let Err(error) = outcome {
+            if let Some(failure) = client_error {
+                facts.completed |= matches!(failure, StatementFailure::Trino(_));
+                if let StatementFailure::Trino(error) = &failure
+                    && let Some(page) = &error.terminal_stats
+                {
+                    facts.query_id.get_or_insert_with(|| page.query_id.clone());
+                }
+                facts
+                    .failures
+                    .insert(0, SqlExecutionFailure::Client(failure));
+            } else if facts.failures.is_empty() {
+                facts
+                    .failures
+                    .push(SqlExecutionFailure::Local(format!("{error:#}")));
+            }
+        }
+        facts
+    }
     fn execute_query_once(
         &mut self,
         ordinal: usize,
@@ -288,177 +442,58 @@ impl TrinoCaseSession {
             message: String::new(),
             succeeded: false,
         };
-        if let Some(db) = db.filter(|value| !value.is_empty())
-            && let Err(error) = Self::set_database_context(&mut self.state, db)
-        {
+        if let Err(error) = self.enter_step(db) {
             attempt.message = format!("ERROR (runner database context): {error:#}");
             attempt.local_failures.push(format!("{error:#}"));
             return attempt;
         }
-        self.sync_guard();
         let mut results = Vec::new();
         let mut result_statements = Vec::new();
         let mut messages = Vec::new();
         for (index, statement) in statements.iter().enumerate() {
-            let mut facts = SqlStatementOutcome {
-                ordinal: index,
-                sql: statement.clone(),
-                submission_started: false,
-                query_id: None,
-                detail: None,
-                terminal_at: None,
-                completed: false,
-                result: None,
-                failures: Vec::new(),
+            let facts = self.execute_statement(
+                index,
+                query_timeout,
+                statement,
+                syntax_refusal == Some(index),
+                |query_id, submitted, cancel| before(index, query_id, submitted, cancel),
+            );
+            let may_continue = match self.gate.clone() {
+                Some(gate) => gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .after_statement(&facts),
+                None => facts.failures.is_empty(),
             };
-            let mut client_error = None;
-            let outcome = (|| -> Result<StatementResult> {
-                self.before_operation()?;
-                let prepared_namespace = self
-                    .namespace_guard
-                    .as_ref()
-                    .map(|guard| guard.prepare_trino(statement, syntax_refusal == Some(index)))
-                    .transpose()?;
-                let deadline = match self
-                    .deadline
-                    .into_iter()
-                    .chain(self.operation_deadline)
-                    .min()
-                {
-                    Some(deadline) => deadline,
-                    None => Instant::now()
-                        .checked_add(Duration::from_secs(query_timeout))
-                        .context("SQL statement deadline overflow")?,
-                };
-                self.cancel_slot.clear().map_err(anyhow::Error::msg)?;
-                let mut request_session = Cow::Borrowed(&self.state);
-                if !self.state.properties.contains_key(QUERY_MAX_RUN_TIME) {
-                    request_session
-                        .to_mut()
-                        .properties
-                        .insert(QUERY_MAX_RUN_TIME.into(), format!("{query_timeout}s"));
-                }
-                facts.submission_started = true;
-                let pending = self
-                    .client
-                    .submit_observed(&request_session, statement, deadline, |trace| {
-                        facts.query_id = trace.query_id.map(str::to_owned);
-                        facts.detail = trace.detail.cloned();
-                        facts.terminal_at = trace.terminal_monotonic_nanos;
-                        emit_statement_trace(trace);
-                    })
-                    .inspect_err(|error| {
-                        client_error = Some(error.clone());
-                    })?;
-                facts.query_id = Some(pending.query_id.clone());
-                let cancel = pending.cancel_handle();
-                if let Err(error) = self
-                    .cancel_slot
-                    .install(cancel.clone())
-                    .map_err(anyhow::Error::msg)
-                {
-                    emit_control_failure_trace(&pending, &error);
-                    return Err(error);
-                }
-                if let Err(error) = before(index, &pending.query_id, statement, cancel.clone()) {
-                    emit_control_failure_trace(&pending, &error);
-                    let error = error.context("runner before-execute control failed");
-                    facts
-                        .failures
-                        .push(SqlExecutionFailure::Local(format!("{error:#}")));
-                    if let Err(error) = cancel.delete(deadline) {
-                        facts.failures.push(SqlExecutionFailure::Client(error));
-                    }
-                    if let Err(error) = self.cancel_slot.clear() {
-                        facts.failures.push(SqlExecutionFailure::Local(error));
-                    }
-                    return Err(error);
-                }
-                let outcome = pending.run_observed(deadline, |trace| {
-                    facts.terminal_at = trace.terminal_monotonic_nanos;
-                    emit_statement_trace(trace);
-                });
-                match &outcome {
-                    Ok((result, _)) => {
-                        facts.completed = true;
-                        facts.result = Some(result.clone());
-                    }
-                    Err(error) => {
-                        client_error = Some(error.clone());
-                    }
-                }
-                if let Err(error) = self.cancel_slot.clear().map_err(anyhow::Error::msg) {
-                    facts
-                        .failures
-                        .push(SqlExecutionFailure::Local(format!("{error:#}")));
-                    return Err(error);
-                }
-                let (result, effects) = outcome?;
-                self.state.apply(&effects);
-                self.sync_guard();
-                if let (Some(guard), Some(prepared)) =
-                    (&mut self.namespace_guard, prepared_namespace)
-                {
-                    guard.complete_trino(prepared)?;
-                }
-                Ok(result)
-            })();
-            match outcome {
-                Ok(result) if result.is_result_set() => {
+            if facts.failures.is_empty() {
+                if let Some(result) = facts.result.as_ref().filter(|r| r.is_result_set()) {
                     result_statements.push(statement.clone());
-                    results.push(result);
+                    results.push(result.clone());
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    if let Some(failure) = client_error {
-                        facts.completed |= matches!(failure, StatementFailure::Trino(_));
-                        if let StatementFailure::Trino(error) = &failure
-                            && let Some(page) = &error.terminal_stats
-                        {
-                            facts.query_id.get_or_insert_with(|| page.query_id.clone());
-                        }
-                        facts
-                            .failures
-                            .insert(0, SqlExecutionFailure::Client(failure));
-                    } else if facts.failures.is_empty() {
-                        facts
-                            .failures
-                            .push(SqlExecutionFailure::Local(format!("{error:#}")));
-                    }
-                    let is_statement = facts.failures.iter().all(|failure| {
-                        matches!(
-                            failure,
-                            SqlExecutionFailure::Client(StatementFailure::Trino(_))
-                        )
-                    });
-                    let diagnostic = facts
-                        .failures
-                        .iter()
-                        .map(|failure| match failure {
-                            SqlExecutionFailure::Client(error) => error.to_string(),
-                            SqlExecutionFailure::Local(message) => message.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    messages.push(format_statement_failure(
-                        started.elapsed(),
-                        index,
+                if !may_continue && index + 1 < statements.len() {
+                    messages.push(format!(
+                        "step stopped after statement {}/{} by the comparison with the script and the other engine",
+                        index + 1,
                         statements.len(),
-                        statement,
-                        &diagnostic,
                     ));
-                    attempt.statements.push(facts);
-                    if !self.conversion_mode {
-                        attempt.message = messages.join("\n");
-                        return attempt;
-                    }
-                    if !is_statement {
-                        break;
-                    }
-                    continue;
                 }
+            } else {
+                messages.push(format_statement_failure(
+                    started.elapsed(),
+                    index,
+                    statements.len(),
+                    statement,
+                    &facts.failure_text(),
+                ));
             }
             attempt.statements.push(facts);
+            if !may_continue {
+                break;
+            }
+        }
+        if !messages.is_empty() {
+            attempt.message = messages.join("\n");
+            return attempt;
         }
         // Per-statement facts retain raw typed results even when projection or
         // a later statement fails. Conversion cannot bless this partial batch.
@@ -487,7 +522,6 @@ impl TrinoCaseSession {
             let message = format!("FAIL ({error:#})");
             attempt.local_failures.push(message.clone());
             messages.push(message);
-            attempt.execution = self.conversion_mode.then_some(execution);
         } else {
             attempt.execution = Some(execution);
         }
@@ -541,6 +575,15 @@ fn format_statement_failure(
     )
 }
 
+/// The statement whose text a declared syntax error expects to be rejected.
+pub(crate) fn syntax_refusal_ordinal(
+    expected_error: Option<&TrinoErrorExpectation>,
+) -> Option<usize> {
+    expected_error
+        .filter(|error| error.name == "SYNTAX_ERROR" && error.error_type == "USER_ERROR")
+        .map(|error| error.statement_count() - 1)
+}
+
 /// Splits a script using the Trino lexer and its real routine grammar.
 pub fn split_trino_sql_statements(sql: &str) -> Result<Vec<String>> {
     split_trino_step_sql(sql, None)
@@ -558,9 +601,7 @@ pub(crate) fn split_trino_step_sql(
     if let Some(error) = expected_error {
         error.validate_statement_count(frames.len())?;
     }
-    let lexical_refusal_index = expected_error
-        .filter(|error| error.name == "SYNTAX_ERROR" && error.error_type == "USER_ERROR")
-        .map(|error| error.statement_count() - 1);
+    let lexical_refusal_index = syntax_refusal_ordinal(expected_error);
     frames
         .into_iter()
         .enumerate()
@@ -1776,18 +1817,15 @@ mod session_tests {
     }
 
     #[test]
-    fn trino_error_expectation_consumes_one_real_complete_statement_outcome() {
+    fn trino_error_expectation_needs_the_failure_of_the_final_statement() {
         let peer = Peer::start(vec![
             Reply::queued("/v1/statement", "/bad"),
             Reply::json("GET", "/bad", &trino_error("marker")),
-            Reply::queued("/v1/statement", "/second"),
-            Reply::json("GET", "/second", &trino_error("extra failure")),
         ]);
         let mut session = peer.session();
-        session.set_conversion_mode(true);
         let outcome = session.execute_query(9, "SELECT bad; SELECT also_bad", None);
         assert_eq!(outcome.3[0].statement_count, 2);
-        assert_eq!(outcome.final_failures().len(), 2);
+        assert_eq!(outcome.final_failures().len(), 1);
         assert!(
             crate::evaluate_expected_error_outcome(
                 &generic_user_expectation(),
@@ -1798,16 +1836,7 @@ mod session_tests {
             .unwrap()
             .is_err()
         );
-        let legacy = QueryMeta {
-            expect_error: Some("marker".into()),
-            ..Default::default()
-        };
-        assert!(
-            crate::evaluate_expected_error_outcome(&legacy, false, &outcome.2, Some(&outcome))
-                .unwrap()
-                .is_err()
-        );
-        assert_eq!(peer.finish().len(), 4);
+        assert_eq!(peer.finish().len(), 2);
     }
 
     #[test]
@@ -1867,11 +1896,7 @@ mod session_tests {
 
     #[test]
     fn trino_error_expectation_never_retries_and_verify_record_share_typed_assertions() {
-        for (mode, convert) in [
-            (crate::Mode::Verify, false),
-            (crate::Mode::Record, false),
-            (crate::Mode::Record, true),
-        ] {
+        for mode in [crate::Mode::Verify, crate::Mode::Record] {
             for kind in ["match", "name", "type", "success", "http", "socket"] {
                 let mut meta = generic_user_expectation();
                 meta.retry_count = Some(3);
@@ -1912,7 +1937,7 @@ mod session_tests {
                     &peer,
                     &temp,
                     mode,
-                    convert,
+                    false,
                     steps,
                     None,
                     Box::new(BoundaryServer),
@@ -1939,84 +1964,6 @@ mod session_tests {
     }
 
     #[test]
-    fn conversion_continues_after_domain_failure_with_unblessed_raw_results_and_success_effects_only()
-     {
-        let peer = Peer::start(vec![
-            Reply::queued("/v1/statement", "/bad").header("X-Trino-Set-Session", "failed_post=1"),
-            Reply::json("GET", "/bad", &trino_error("ordinary statement failure"))
-                .header("X-Trino-Set-Session", "failed_get=2")
-                .header("X-Trino-Set-Schema", "failed_schema"),
-            Reply::queued("/v1/statement", "/seven"),
-            Reply::json("GET", "/seven", &integer_result("v", 7))
-                .header("X-Trino-Set-Session", "successful=3"),
-        ]);
-        let mut session = peer.session();
-        session.set_conversion_mode(true);
-        let outcome = session.execute_query(9, "SELECT bad; SELECT 7", None);
-        let (ok, execution, message) = outcome.summary();
-        assert!(!ok, "a partial conversion batch cannot succeed");
-        assert!(outcome.failure_is_statement());
-        assert!(message.contains("ordinary statement failure"));
-        assert!(message.contains("statement 1/2"));
-        let execution = execution.expect("raw successful suffix is retained for evidence");
-        assert_eq!(execution.result_statements, vec!["SELECT 7"]);
-        assert_eq!(execution.typed_results.len(), 1);
-        assert_eq!(
-            execution.typed_results[0].rows,
-            vec![vec![TrinoValue::Integer(7)]]
-        );
-        assert!(!session.state.properties.contains_key("failed_post"));
-        assert!(!session.state.properties.contains_key("failed_get"));
-        assert!(session.state.schema.is_none());
-        assert_eq!(session.state.properties["successful"], "3");
-        let requests = peer.finish();
-        assert_eq!(requests.len(), 4);
-        assert_eq!(requests[2].body, "SELECT 7");
-        assert!(!requests[2].headers["x-trino-session"].contains("failed_"));
-        assert!(!requests[2].headers.contains_key("x-trino-schema"));
-    }
-    #[test]
-    fn conversion_keeps_all_domain_failures_before_infrastructure_stops_the_batch() {
-        let mut unavailable = Reply::json("POST", "/v1/statement", "upstream TrinoError text");
-        unavailable.status = 503;
-        let peer = Peer::start(vec![
-            Reply::queued("/v1/statement", "/first"),
-            Reply::json("GET", "/first", &trino_error("first domain failure")),
-            Reply::queued("/v1/statement", "/second"),
-            Reply::json("GET", "/second", &trino_error("second domain failure")),
-            Reply::queued("/v1/statement", "/seven"),
-            Reply::json("GET", "/seven", &integer_result("v", 7)),
-            unavailable,
-        ]);
-        let mut session = peer.session();
-        session.set_conversion_mode(true);
-        let outcome = session.execute_query(
-            9,
-            "SELECT bad1; SELECT bad2; SELECT 7; SELECT unavailable; SELECT 9",
-            None,
-        );
-        let (ok, execution, message) = outcome.summary();
-        assert!(!ok);
-        assert!(
-            !outcome.failure_is_statement(),
-            "HTTP failure overrides earlier domain errors"
-        );
-        let first = message.find("first domain failure").unwrap();
-        let second = message.find("second domain failure").unwrap();
-        let infrastructure = message.find("status=503").unwrap();
-        assert!(first < second && second < infrastructure, "{message}");
-        assert!(message.contains("statement 1/5"));
-        assert!(message.contains("statement 2/5"));
-        assert!(message.contains("statement 4/5"));
-        let execution = execution.unwrap();
-        assert_eq!(execution.result_statements, vec!["SELECT 7"]);
-        assert_eq!(
-            execution.typed_results[0].rows,
-            vec![vec![TrinoValue::Integer(7)]]
-        );
-        assert_eq!(peer.finish().len(), 7);
-    }
-    #[test]
     fn http_error_body_cannot_impersonate_a_retryable_trino_statement_error() {
         let mut unavailable = Reply::json(
             "POST",
@@ -2026,12 +1973,11 @@ mod session_tests {
         unavailable.status = 503;
         let peer = Peer::start(vec![unavailable]);
         let mut session = peer.session();
-        session.set_conversion_mode(true);
         let outcome = session.execute_query(9, "SELECT 1; SELECT 7", None);
         let (ok, execution, message) = outcome.summary();
         assert!(!ok);
         assert!(!outcome.failure_is_statement());
-        assert!(execution.unwrap().typed_results.is_empty());
+        assert!(execution.is_none());
         assert!(message.contains("status=503"), "{message}");
         assert_eq!(peer.finish().len(), 1);
     }
@@ -2102,33 +2048,11 @@ mod session_tests {
     }
 
     #[test]
-    fn conversion_does_not_replay_successful_suffix_after_retryable_domain_failure() {
-        let peer = Peer::start(vec![
-            Reply::queued("/v1/statement", "/first"),
-            Reply::json(
-                "GET",
-                "/first",
-                &trino_error("metadata file for version 1 is missing under /metadata"),
-            ),
-            Reply::queued("/v1/statement", "/seven"),
-            Reply::json("GET", "/seven", &integer_result("v", 7)),
-        ]);
-        let mut session = peer.session();
-        session.set_conversion_mode(true);
-        let outcome = session.execute_query(9, "SELECT bad; SELECT 7", None);
-        let (ok, execution, _) = outcome.summary();
-        assert!(!ok);
-        assert!(outcome.failure_is_statement());
-        assert_eq!(execution.unwrap().result_statements, vec!["SELECT 7"]);
-        assert_eq!(peer.finish().len(), 4);
-    }
-    #[test]
-    fn conversion_control_failure_cannot_impersonate_a_statement_error_and_still_cancels() {
+    fn control_failure_cannot_impersonate_a_statement_error_and_still_cancels() {
         let mut canceled = Reply::json("DELETE", "/one", "");
         canceled.status = 204;
         let peer = Peer::start(vec![Reply::queued("/v1/statement", "/one"), canceled]);
         let mut session = peer.session();
-        session.set_conversion_mode(true);
         let outcome = session.execute_query_with_before_execute(
             9,
             "SELECT 1; SELECT 7",
@@ -2150,7 +2074,7 @@ mod session_tests {
         let (ok, execution, message) = outcome.summary();
         assert!(!ok);
         assert!(!outcome.failure_is_statement());
-        assert!(execution.unwrap().typed_results.is_empty());
+        assert!(execution.is_none());
         assert!(message.contains("runner before-execute control failed"));
         assert!(
             crate::evaluate_expected_error_outcome(
@@ -2241,8 +2165,43 @@ mod session_tests {
         crate::results_record::CaseEvidence,
         std::path::PathBuf,
     ) {
+        run_boundary_steps_on(
+            (peer, None),
+            temp,
+            mode,
+            convert,
+            steps,
+            initial_golden,
+            owner_and_setup,
+        )
+    }
+
+    /// Runs the case on the target, and also on the second peer when given.
+    fn run_boundary_steps_on(
+        (peer, reference): (&Peer, Option<&Peer>),
+        temp: &tempfile::TempDir,
+        mode: crate::Mode,
+        convert: bool,
+        steps: Vec<crate::types::SqlStep>,
+        initial_golden: Option<&str>,
+        owner_and_setup: (
+            Box<dyn crate::cluster::TestClusterOwner>,
+            impl FnOnce(&mut crate::SuiteRunContext),
+        ),
+    ) -> (
+        crate::CaseOutcome,
+        crate::results_record::CaseEvidence,
+        std::path::PathBuf,
+    ) {
         let (server, configure) = owner_and_setup;
         use crate::types::SqlCase;
+        let mut steps = steps;
+        if mode == crate::Mode::Record {
+            // Only NovaRocks runs here, so it must own the rows it records.
+            for step in &mut steps {
+                step.meta.non_trino = Some("only NovaRocks runs in this test".into());
+            }
+        }
         let results = temp.path().join("results");
         std::fs::create_dir(&results).unwrap();
         let golden = results.join("boundary.result");
@@ -2261,6 +2220,8 @@ mod session_tests {
         .unwrap();
         let config = peer.config();
         let mut ctx = crate::SuiteRunContext {
+            engine: crate::execution_plan::Engine::NovaRocks,
+            ad_hoc: false,
             case_input: None,
             reference: Default::default(),
             run_id: crate::fixture_context::TEST_RUN_ID.into(),
@@ -2307,7 +2268,7 @@ mod session_tests {
         let case = SqlCase {
             expected_variables: Default::default(),
             namespace_rewrites: Default::default(),
-            auto_db: String::new(),
+            auto_db: "boundary_db".into(),
             source_file: source,
             case_id: "boundary".into(),
             steps,
@@ -2315,7 +2276,18 @@ mod session_tests {
             sequential: false,
         };
         let mut evidence = crate::results_record::CaseEvidence::default();
-        let outcome = crate::run_case_observed(&ctx, &case, &AtomicBool::new(false), &mut evidence);
+        let reference = reference.map(|reference| {
+            let mut ctx = ctx.clone();
+            ctx.engine = crate::execution_plan::Engine::Trino;
+            ctx.target_conn_base = reference.config();
+            ctx.target_admin_conn = reference.config();
+            ctx
+        });
+        let reference = reference
+            .as_ref()
+            .map(|ctx| crate::replay::Peer { ctx, case: &case });
+        let abort = AtomicBool::new(false);
+        let outcome = crate::run_case_observed(&ctx, &case, reference, &abort, &mut evidence);
         (outcome, evidence, golden)
     }
 
@@ -2533,14 +2505,6 @@ mod session_tests {
                 .iter()
                 .any(|e| e["kind"] == "expected_error"
                     && e["step"] == failed
-                    && e["outcome"] == "pass")
-        );
-        assert!(
-            evidence
-                .executed
-                .iter()
-                .any(|e| e["kind"] == "legacy_conversion"
-                    && e["step"] == failed + 1
                     && e["outcome"] == "pass")
         );
         let requests = peer.finish();
@@ -2895,73 +2859,59 @@ mod session_tests {
 
     #[test]
     fn outer_confirmed_fe_disconnect_keeps_expected_error_and_successor_oracles() {
-        for (mode, convert) in [(crate::Mode::Verify, false), (crate::Mode::Record, true)] {
-            let gate = Arc::new(FaultPeerGate {
-                wait_for_action: true,
-                ..Default::default()
-            });
-            let calls = Arc::new(Mutex::new([0; 3]));
-            let mut disconnected = Reply::json("POST", "/v1/statement", "");
-            disconnected.drop_before_response = true;
-            disconnected.fault_gate = Some(Arc::clone(&gate));
-            let mut replies = vec![disconnected];
-            replies.extend(boundary_success_replies(2));
-            let peer = Peer::start(replies);
-            let temp = tempfile::TempDir::new().unwrap();
-            let steps = vec![
-                boundary_step(
-                    1,
-                    "SELECT fault",
-                    crate::types::QueryMeta {
-                        kill_fe_after_be_log_contains: Some("BOUNDARY_QUERY_ACTIVE".into()),
-                        expect_error: Some("Trino transport failure".into()),
-                        retry_count: Some(2),
-                        retry_interval_ms: Some(0),
-                        ..Default::default()
-                    },
-                ),
-                boundary_step(2, "SELECT 7", Default::default()),
-                boundary_cleanup(3),
-            ];
-            let initial = if convert {
-                "-- query 2\n-- legacy\nv\n7\n"
-            } else {
-                "-- query 2\n-- types\tbigint\nv\n7\n"
-            };
-            let (outcome, evidence, golden) = run_boundary_steps(
-                &peer,
-                &temp,
-                mode,
-                convert,
-                steps,
-                Some(initial),
-                Box::new(CoordinatorBoundaryServer {
-                    mode: CoordinatorFaultMode::Confirmed,
-                    gate,
-                    calls: Arc::clone(&calls),
-                }),
-            );
-            assert!(
-                matches!(outcome.status, crate::CaseStatus::Pass),
-                "{}",
-                outcome.log
-            );
-            assert!(oracle_recorded(&evidence, 1, "expected_error", "pass"));
-            if convert {
-                assert!(oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-                assert!(
-                    std::fs::read_to_string(golden)
-                        .unwrap()
-                        .contains("-- types\tbigint")
-                );
-            }
-            // The fault owner clears once; the outer step guard clears at exit.
-            assert_eq!(*calls.lock().unwrap(), [1, 2, 1]);
-            assert_eq!(
-                posted_requests(&peer.finish()),
-                ["SELECT fault", "SELECT 7", "SELECT 99"]
-            );
-        }
+        let gate = Arc::new(FaultPeerGate {
+            wait_for_action: true,
+            ..Default::default()
+        });
+        let calls = Arc::new(Mutex::new([0; 3]));
+        let mut disconnected = Reply::json("POST", "/v1/statement", "");
+        disconnected.drop_before_response = true;
+        disconnected.fault_gate = Some(Arc::clone(&gate));
+        let mut replies = vec![disconnected];
+        replies.extend(boundary_success_replies(2));
+        let peer = Peer::start(replies);
+        let temp = tempfile::TempDir::new().unwrap();
+        let steps = vec![
+            boundary_step(
+                1,
+                "SELECT fault",
+                crate::types::QueryMeta {
+                    kill_fe_after_be_log_contains: Some("BOUNDARY_QUERY_ACTIVE".into()),
+                    expect_error: Some("Trino transport failure".into()),
+                    retry_count: Some(2),
+                    retry_interval_ms: Some(0),
+                    ..Default::default()
+                },
+            ),
+            boundary_step(2, "SELECT 7", Default::default()),
+            boundary_cleanup(3),
+        ];
+        let initial = "-- query 2\n-- types\tbigint\nv\n7\n";
+        let (outcome, evidence, _) = run_boundary_steps(
+            &peer,
+            &temp,
+            crate::Mode::Verify,
+            false,
+            steps,
+            Some(initial),
+            Box::new(CoordinatorBoundaryServer {
+                mode: CoordinatorFaultMode::Confirmed,
+                gate,
+                calls: Arc::clone(&calls),
+            }),
+        );
+        assert!(
+            matches!(outcome.status, crate::CaseStatus::Pass),
+            "{}",
+            outcome.log
+        );
+        assert!(oracle_recorded(&evidence, 1, "expected_error", "pass"));
+        // The fault owner clears once; the outer step guard clears at exit.
+        assert_eq!(*calls.lock().unwrap(), [1, 2, 1]);
+        assert_eq!(
+            posted_requests(&peer.finish()),
+            ["SELECT fault", "SELECT 7", "SELECT 99"]
+        );
     }
 
     #[test]
@@ -3130,7 +3080,7 @@ mod session_tests {
             let peer = Peer::start(boundary_success_replies(2));
             let temp = tempfile::TempDir::new().unwrap();
             let steps = vec![boundary_step(1, "SELECT 7", meta), boundary_cleanup(2)];
-            let (outcome, evidence, golden) = run_boundary_steps(
+            let (outcome, _, golden) = run_boundary_steps(
                 &peer,
                 &temp,
                 crate::Mode::Record,
@@ -3144,7 +3094,6 @@ mod session_tests {
                 "{}",
                 outcome.log
             );
-            assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
             assert!(
                 std::fs::read_to_string(golden)
                     .unwrap()
@@ -3158,6 +3107,7 @@ mod session_tests {
     fn outer_conversion_text_match_does_not_replace_a_full_old_result_mismatch() {
         let peer = Peer::start(boundary_success_replies(3));
         let temp = tempfile::TempDir::new().unwrap();
+        let initial = "-- query 1\n-- legacy\nv\n8\n\n-- query 2\n-- legacy\nv\n7\n";
         let steps = vec![
             boundary_step(
                 1,
@@ -3176,7 +3126,7 @@ mod session_tests {
             crate::Mode::Record,
             true,
             steps,
-            Some("-- query 1\n-- legacy\nv\n8\n\n-- query 2\n-- legacy\nv\n7\n"),
+            Some(initial),
             Box::new(BoundaryServer),
         );
         assert!(
@@ -3185,20 +3135,7 @@ mod session_tests {
             outcome.log
         );
         assert!(oracle_recorded(&evidence, 1, "text_assertions", "pass"));
-        assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "fail"));
-        assert!(oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-        let sets =
-            crate::results::load_expected_results_with_variables(&golden, &Default::default())
-                .unwrap();
-        assert!(matches!(
-            sets[&1].golden.as_ref().unwrap().source.blocks.as_slice(),
-            [crate::golden::Block::Legacy { .. }]
-        ));
-        assert_eq!(sets[&1].rows, [vec!["8".to_string()]]);
-        assert!(matches!(
-            sets[&2].golden.as_ref().unwrap().source.blocks.as_slice(),
-            [crate::golden::Block::Typed { .. }]
-        ));
+        assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
         assert_eq!(
             posted_requests(&peer.finish()),
             ["SELECT 7", "SELECT 7", "SELECT 99"]
@@ -3228,7 +3165,7 @@ mod session_tests {
                 boundary_step(1, &sql, Default::default()),
                 boundary_cleanup(2),
             ];
-            let (outcome, evidence, golden) = run_boundary_steps(
+            let (outcome, _, golden) = run_boundary_steps(
                 &peer,
                 &temp,
                 crate::Mode::Record,
@@ -3242,7 +3179,6 @@ mod session_tests {
                 "{}",
                 outcome.log
             );
-            assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
             assert!(
                 std::fs::read_to_string(golden)
                     .unwrap()
@@ -3256,54 +3192,146 @@ mod session_tests {
     }
 
     #[test]
-    fn outer_conversion_does_not_invent_an_optional_section_or_a_missing_file() {
-        for existing_file in [false, true] {
-            let peer = Peer::start(boundary_success_replies(if existing_file { 3 } else { 2 }));
-            let temp = tempfile::TempDir::new().unwrap();
-            let mut steps = vec![boundary_step(
+    fn outer_conversion_does_not_invent_an_optional_section() {
+        let peer = Peer::start(boundary_success_replies(3));
+        let temp = tempfile::TempDir::new().unwrap();
+        let steps = vec![
+            boundary_step(
                 1,
                 "SELECT 7",
                 crate::types::QueryMeta {
                     result_contains: vec!["7".into()],
                     ..Default::default()
                 },
-            )];
-            if existing_file {
-                steps.push(boundary_step(2, "SELECT 7", Default::default()));
-            }
-            steps.push(boundary_cleanup(steps.len() + 1));
-            let initial = existing_file.then_some("-- query 2\n-- legacy\nv\n7\n");
-            let (outcome, evidence, golden) = run_boundary_steps(
-                &peer,
-                &temp,
-                crate::Mode::Record,
-                true,
-                steps,
-                initial,
-                Box::new(BoundaryServer),
-            );
-            assert!(
-                matches!(outcome.status, crate::CaseStatus::Pass),
-                "{}",
-                outcome.log
-            );
-            assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-            if existing_file {
-                let sets = crate::results::load_expected_results_with_variables(
-                    &golden,
-                    &Default::default(),
-                )
-                .unwrap();
-                assert_eq!(sets.keys().copied().collect::<Vec<_>>(), [2]);
-            } else {
-                assert!(!golden.exists());
-            }
-            let requests = peer.finish();
-            assert_eq!(
-                requests.iter().filter(|r| r.method == "POST").count(),
-                if existing_file { 3 } else { 2 }
-            );
-        }
+            ),
+            boundary_step(2, "SELECT 7", Default::default()),
+            boundary_cleanup(3),
+        ];
+        let (outcome, _, golden) = run_boundary_steps(
+            &peer,
+            &temp,
+            crate::Mode::Record,
+            true,
+            steps,
+            Some("-- query 2\n-- legacy\nv\n7\n"),
+            Box::new(BoundaryServer),
+        );
+        assert!(
+            matches!(outcome.status, crate::CaseStatus::Pass),
+            "{}",
+            outcome.log
+        );
+        assert_eq!(
+            std::fs::read_to_string(golden).unwrap(),
+            "-- query 2\n-- types\tbigint\nv\n7\n"
+        );
+        assert_eq!(
+            posted_requests(&peer.finish()),
+            ["SELECT 7", "SELECT 7", "SELECT 99"]
+        );
+    }
+
+    #[test]
+    fn outer_comparison_sends_nothing_but_cleanup_after_a_marked_state_difference() {
+        let refused = [
+            Reply::queued("/v1/statement", "/refused"),
+            Reply::json("GET", "/refused", &trino_error("not here")),
+        ];
+        let target = Peer::start(refused.into_iter().chain(boundary_values(&[99])).collect());
+        let created = [
+            Reply::queued("/v1/statement", "/created"),
+            Reply::json("GET", "/created", r#"{"id":"q","updateType":"INSERT"}"#),
+        ];
+        let reference = Peer::start(created.into_iter().chain(boundary_values(&[99])).collect());
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut marked = generic_user_expectation();
+        marked.non_trino = Some("a mark does not excuse a changed state".into());
+        let steps = vec![
+            boundary_step(1, "INSERT INTO t VALUES 1", marked),
+            boundary_step(2, "INSERT INTO t VALUES 2", Default::default()),
+            boundary_step(3, "SELECT 7", Default::default()),
+            boundary_cleanup(4),
+        ];
+        let (outcome, evidence, _) = run_boundary_steps_on(
+            (&target, Some(&reference)),
+            &temp,
+            crate::Mode::Diff,
+            false,
+            steps,
+            Some("-- query 3\n-- types\tbigint\nv\n7\n"),
+            (Box::new(BoundaryServer), |_| {}),
+        );
+        // The mark explains the difference, not the two steps left out.
+        assert!(
+            matches!(outcome.status, crate::CaseStatus::Fail),
+            "{}",
+            outcome.log
+        );
+        let blocked = evidence
+            .diagnostics
+            .iter()
+            .find(|entry| entry["kind"] == "blocked_steps")
+            .unwrap();
+        assert_eq!(blocked["steps"], serde_json::json!([2, 3]));
+        let sent = ["INSERT INTO t VALUES 1", "SELECT 99"];
+        assert_eq!(posted_requests(&target.finish()), sent);
+        assert_eq!(posted_requests(&reference.finish()), sent);
+    }
+
+    #[test]
+    fn outer_record_keeps_its_answers_when_the_case_database_cannot_be_dropped() {
+        let command = |path: &'static str, kind: &str| {
+            let done = serde_json::json!({"id": "q", "updateType": kind}).to_string();
+            [
+                Reply::queued("/v1/statement", path),
+                Reply::json("GET", path, &done),
+            ]
+        };
+        let no_tables = |path: &'static str| {
+            [
+                Reply::queued("/v1/statement", path),
+                Reply::json(
+                    "GET",
+                    path,
+                    r#"{"id":"q","columns":[{"name":"Table","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]}}],"data":[]}"#,
+                ),
+            ]
+        };
+        let mut replies = Vec::from(no_tables("/before"));
+        replies.extend(command("/reset", "DROP SCHEMA"));
+        replies.extend(command("/create", "CREATE SCHEMA"));
+        replies.extend(boundary_values(&[7]));
+        replies.extend(no_tables("/after"));
+        replies.extend([
+            Reply::queued("/v1/statement", "/drop"),
+            Reply::json("GET", "/drop", &trino_error("the schema is still in use")),
+        ]);
+        let peer = Peer::start(replies);
+        let temp = tempfile::TempDir::new().unwrap();
+        let (outcome, evidence, golden) = run_boundary_steps_configured(
+            &peer,
+            &temp,
+            crate::Mode::Record,
+            false,
+            vec![boundary_step(1, "SELECT 7", Default::default())],
+            None,
+            (Box::new(BoundaryServer), |ctx| {
+                ctx.auto_case_db = true;
+                ctx.target_conn_base.catalog = Some("test_catalog".into());
+                ctx.target_admin_conn.catalog = Some("test_catalog".into());
+            }),
+        );
+        assert!(
+            matches!(outcome.status, crate::CaseStatus::Fail),
+            "{}",
+            outcome.log
+        );
+        assert_eq!(evidence.failure.unwrap()["source"], "cleanup");
+        assert_eq!(
+            std::fs::read_to_string(golden).unwrap(),
+            "-- query 1\n-- types\tbigint\nv\n7\n"
+        );
+        assert_eq!(posted_requests(&peer.finish()).len(), 6);
     }
 
     #[test]
@@ -3322,25 +3350,21 @@ mod session_tests {
             ),
             boundary_cleanup(2),
         ];
-        let (outcome, evidence, golden) = run_boundary_steps(
+        let (outcome, _, golden) = run_boundary_steps_configured(
             &peer,
             &temp,
             crate::Mode::Record,
             false,
             steps,
             Some(initial),
-            Box::new(BoundaryServer),
+            (Box::new(BoundaryServer), |ctx| {
+                ctx.update_expected = true;
+            }),
         );
         assert!(
             matches!(outcome.status, crate::CaseStatus::Pass),
             "{}",
             outcome.log
-        );
-        assert!(
-            !evidence
-                .executed
-                .iter()
-                .any(|e| e["kind"] == "legacy_conversion")
         );
         assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
         assert_eq!(posted_requests(&peer.finish()), ["SELECT 7", "SELECT 99"]);
@@ -3387,7 +3411,6 @@ mod session_tests {
                 outcome.log
             );
             assert!(evidence.failure.is_none());
-            assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
             assert!(
                 std::fs::read_to_string(golden)
                     .unwrap()
@@ -3425,7 +3448,7 @@ mod session_tests {
             ),
             boundary_cleanup(3),
         ];
-        let (outcome, evidence, golden) = run_boundary_steps(
+        let (outcome, _, golden) = run_boundary_steps(
             &peer,
             &temp,
             crate::Mode::Record,
@@ -3439,20 +3462,7 @@ mod session_tests {
             "{}",
             outcome.log
         );
-        assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "fail"));
         assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
-        let actual = crate::golden::Section {
-            step: 1,
-            blocks: vec![crate::golden::Block::Typed {
-                types: vec!["bigint".into()],
-                names: vec!["v".into()],
-                rows: vec![vec!["1".into()]],
-            }],
-        };
-        assert_eq!(
-            evidence.failure.as_ref().unwrap()["actual_digest"],
-            crate::results::golden_actual_digest(&actual, false).unwrap()
-        );
         assert_eq!(
             posted_requests(&peer.finish()),
             ["SELECT poll", "SELECT poll", "SELECT 7", "SELECT 99"]
@@ -3460,9 +3470,10 @@ mod session_tests {
     }
 
     #[test]
-    fn outer_conversion_exhausted_text_retry_retains_last_execution_and_original_failure() {
+    fn outer_conversion_exhausted_text_retry_keeps_the_original_file() {
         let peer = Peer::start(boundary_values(&[0, 2, 7, 7]));
         let temp = tempfile::TempDir::new().unwrap();
+        let initial = "-- query 1\n-- legacy\nv\n2\n";
         let steps = vec![
             boundary_step(
                 1,
@@ -3490,7 +3501,7 @@ mod session_tests {
             crate::Mode::Record,
             true,
             steps,
-            Some("-- query 1\n-- legacy\nv\n2\n"),
+            Some(initial),
             Box::new(BoundaryServer),
         );
         assert!(
@@ -3499,13 +3510,8 @@ mod session_tests {
             outcome.log
         );
         assert!(oracle_recorded(&evidence, 1, "text_assertions", "fail"));
-        assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
         assert!(evidence.failure.is_some());
-        assert!(
-            std::fs::read_to_string(golden)
-                .unwrap()
-                .contains("-- types\tbigint\nv\n2")
-        );
+        assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
         assert_eq!(
             posted_requests(&peer.finish()),
             ["SELECT poll", "SELECT poll", "SELECT 7", "SELECT 99"]
@@ -3661,7 +3667,6 @@ mod session_tests {
             assert!(outcome.log.contains("package-response-corrupted"));
             assert!(oracle_recorded(&evidence, 1, "expected_error", "pass"));
             if convert {
-                assert!(oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
                 assert!(
                     std::fs::read_to_string(golden)
                         .unwrap()
@@ -3736,7 +3741,7 @@ mod session_tests {
                 boundary_cleanup(3),
             ];
             let initial = "-- query 2\n-- legacy\nv\n7\n";
-            let (outcome, evidence, golden) = run_boundary_steps_configured(
+            let (outcome, _, golden) = run_boundary_steps_configured(
                 &peer,
                 &temp,
                 crate::Mode::Record,
@@ -3760,7 +3765,6 @@ mod session_tests {
                 &events.lock().unwrap()[..2],
                 ["original-exit-confirmed", "original-hook-armed"]
             );
-            assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
             assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
             assert_eq!(
                 posted_requests(&peer.finish()),
@@ -3772,120 +3776,110 @@ mod session_tests {
     }
 
     #[test]
-    fn outer_publication_concurrent_dispatch_runs_same_companion_before_release_and_conversion_proof()
-     {
+    fn outer_publication_concurrent_dispatch_runs_same_companion_before_release() {
         use crate::types::*;
-        for (mode, convert) in [(crate::Mode::Verify, false), (crate::Mode::Record, true)] {
-            for companion_fails in [false, true] {
-                let temp = tempfile::TempDir::new().unwrap();
-                let marker = temp.path().join("companion-ran");
-                let gate = Arc::new(FaultPeerGate {
-                    wait_for_action: true,
-                    ..Default::default()
-                });
-                let mut held = Reply::json("GET", "/held", &integer_result("v", 7));
-                held.fault_gate = Some(Arc::clone(&gate));
-                let mut replies = vec![Reply::queued("/v1/statement", "/held"), held];
-                replies.extend(boundary_success_replies(if companion_fails {
-                    1
-                } else {
-                    2
-                }));
-                let peer = Peer::start(replies);
-                let target = Peer::start(vec![Reply::json(
-                    "POST",
-                    "/v1/namespaces/owned_ns/tables/t",
-                    "{}",
-                )]);
-                let mut proxy = crate::publication_catalog::PublicationCatalogFixture::start(
-                    format!("http://127.0.0.1:{}", target.port),
-                )
-                .unwrap();
-                let control = proxy.control().unwrap();
-                let uri = proxy.uri().to_string();
-                let actor_gate = Arc::clone(&gate);
-                let original_request = thread::spawn(move || {
-                    let deadline = Instant::now() + Duration::from_secs(5);
-                    while !actor_gate.request_seen.load(Ordering::Acquire) {
-                        assert!(Instant::now() < deadline);
-                        thread::sleep(Duration::from_millis(1));
-                    }
-                    let response = reqwest::blocking::Client::builder()
-                        .no_proxy()
-                        .timeout(Duration::from_secs(5))
-                        .build()
-                        .unwrap()
-                        .post(format!("{uri}/v1/namespaces/owned_ns/tables/t"))
-                        .json(&serde_json::json!({"requirements":[],"updates":[]}))
-                        .send();
-                    actor_gate.action_done.store(true, Ordering::Release);
-                    assert!(response.unwrap().status().is_success());
-                });
-                let command = format!(
-                    "printf ran > '{}'; exit {}",
-                    marker.display(),
-                    if companion_fails { 7 } else { 0 }
-                );
-                let steps = vec![boundary_step(1, "SELECT held", QueryMeta {
-                    publication_catalog_fault: Some(PublicationCatalogFaultDirective { action: PublicationCatalogAction::TableCommit, fault: PublicationCatalogFault::BeforeRequirementCheckHoldForConcurrentShell }),
-                    publication_catalog_concurrent_shell: Some(command),
-                    expect_error: companion_fails.then(|| "runner concurrent publication shell".into()),
-                    retry_count: Some(2), retry_interval_ms: Some(0), ..Default::default()
-                }), boundary_step(2, "SELECT 7", Default::default()), boundary_cleanup(3)];
-                let block = if convert {
-                    "-- legacy\nv\n7\n"
-                } else {
-                    "-- types\tbigint\nv\n7\n"
-                };
-                let initial = format!("-- query 1\n{block}\n-- query 2\n{block}");
-                let (outcome, evidence, golden) = run_boundary_steps_configured(
-                    &peer,
-                    &temp,
-                    mode,
-                    convert,
-                    steps,
-                    Some(&initial),
-                    (Box::new(BoundaryServer), move |ctx| {
-                        ctx.publication_catalog_control = Some(control);
-                    }),
-                );
-                original_request.join().unwrap();
-                assert_eq!(std::fs::read_to_string(marker).unwrap(), "ran");
-                assert!(outcome.log.contains("before-dispatch hold reached"));
-                if companion_fails {
-                    assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-                    assert!(!oracle_recorded(&evidence, 1, "expected_error", "pass"));
-                    assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
-                    assert_eq!(
-                        posted_requests(&peer.finish()),
-                        ["SELECT held", "SELECT 99"]
-                    );
-                } else {
-                    assert!(
-                        matches!(outcome.status, crate::CaseStatus::Pass),
-                        "{}",
-                        outcome.log
-                    );
-                    assert!(outcome.log.contains("completed before release"));
-                    assert!(outcome.log.contains("consumed and cleared"));
-                    if convert {
-                        assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-                        assert!(oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-                    }
-                    assert_eq!(
-                        posted_requests(&peer.finish()),
-                        ["SELECT held", "SELECT 7", "SELECT 99"]
-                    );
+        for companion_fails in [false, true] {
+            let temp = tempfile::TempDir::new().unwrap();
+            let marker = temp.path().join("companion-ran");
+            let gate = Arc::new(FaultPeerGate {
+                wait_for_action: true,
+                ..Default::default()
+            });
+            let mut held = Reply::json("GET", "/held", &integer_result("v", 7));
+            held.fault_gate = Some(Arc::clone(&gate));
+            let mut replies = vec![Reply::queued("/v1/statement", "/held"), held];
+            replies.extend(boundary_success_replies(if companion_fails {
+                1
+            } else {
+                2
+            }));
+            let peer = Peer::start(replies);
+            let target = Peer::start(vec![Reply::json(
+                "POST",
+                "/v1/namespaces/owned_ns/tables/t",
+                "{}",
+            )]);
+            let mut proxy = crate::publication_catalog::PublicationCatalogFixture::start(format!(
+                "http://127.0.0.1:{}",
+                target.port
+            ))
+            .unwrap();
+            let control = proxy.control().unwrap();
+            let uri = proxy.uri().to_string();
+            let actor_gate = Arc::clone(&gate);
+            let original_request = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !actor_gate.request_seen.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(1));
                 }
-                assert_eq!(target.finish().len(), 1);
-                proxy.shutdown().unwrap();
+                let response = reqwest::blocking::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(5))
+                    .build()
+                    .unwrap()
+                    .post(format!("{uri}/v1/namespaces/owned_ns/tables/t"))
+                    .json(&serde_json::json!({"requirements":[],"updates":[]}))
+                    .send();
+                actor_gate.action_done.store(true, Ordering::Release);
+                assert!(response.unwrap().status().is_success());
+            });
+            let command = format!(
+                "printf ran > '{}'; exit {}",
+                marker.display(),
+                if companion_fails { 7 } else { 0 }
+            );
+            let steps = vec![boundary_step(1, "SELECT held", QueryMeta {
+                publication_catalog_fault: Some(PublicationCatalogFaultDirective { action: PublicationCatalogAction::TableCommit, fault: PublicationCatalogFault::BeforeRequirementCheckHoldForConcurrentShell }),
+                publication_catalog_concurrent_shell: Some(command),
+                expect_error: companion_fails.then(|| "runner concurrent publication shell".into()),
+                retry_count: Some(2), retry_interval_ms: Some(0), ..Default::default()
+            }), boundary_step(2, "SELECT 7", Default::default()), boundary_cleanup(3)];
+            let block = "-- types\tbigint\nv\n7\n";
+            let initial = format!("-- query 1\n{block}\n-- query 2\n{block}");
+            let (outcome, evidence, golden) = run_boundary_steps_configured(
+                &peer,
+                &temp,
+                crate::Mode::Verify,
+                false,
+                steps,
+                Some(&initial),
+                (Box::new(BoundaryServer), move |ctx| {
+                    ctx.publication_catalog_control = Some(control);
+                }),
+            );
+            original_request.join().unwrap();
+            assert_eq!(std::fs::read_to_string(marker).unwrap(), "ran");
+            assert!(outcome.log.contains("before-dispatch hold reached"));
+            if companion_fails {
+                assert!(matches!(outcome.status, crate::CaseStatus::Fail));
+                assert!(!oracle_recorded(&evidence, 1, "expected_error", "pass"));
+                assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
+                assert_eq!(
+                    posted_requests(&peer.finish()),
+                    ["SELECT held", "SELECT 99"]
+                );
+            } else {
+                assert!(
+                    matches!(outcome.status, crate::CaseStatus::Pass),
+                    "{}",
+                    outcome.log
+                );
+                assert!(outcome.log.contains("completed before release"));
+                assert!(outcome.log.contains("consumed and cleared"));
+                assert_eq!(
+                    posted_requests(&peer.finish()),
+                    ["SELECT held", "SELECT 7", "SELECT 99"]
+                );
             }
+            assert_eq!(target.finish().len(), 1);
+            proxy.shutdown().unwrap();
         }
     }
 
     #[test]
-    fn outer_conversion_graph_unclassified_failure_cannot_author_or_cross_successor() {
-        let peer = Peer::start(boundary_success_replies(2));
+    fn outer_conversion_graph_failure_keeps_the_file_and_checks_later_reads() {
+        let peer = Peer::start(boundary_success_replies(3));
         let temp = tempfile::TempDir::new().unwrap();
         let steps = vec![
             boundary_step(
@@ -3917,16 +3911,19 @@ mod session_tests {
                 .log
                 .contains("requires the runner-owned private MV REST fixture")
         );
-        assert!(evidence.executed.iter().any(|e| e["step"] == 1
-            && e["kind"] == "mv_rest_document_graph"
-            && e["policy"]["failure_origin"] == "unclassified"
-            && e["policy"]["authoring_stopped"] == true));
-        assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-        assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
+        assert!(oracle_recorded(
+            &evidence,
+            1,
+            "mv_rest_document_graph",
+            "fail"
+        ));
         assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
         let requests = peer.finish();
-        assert_eq!(posted_requests(&requests), ["SELECT 7", "SELECT 99"]);
-        assert_eq!(requests.iter().filter(|r| r.method == "GET").count(), 2);
+        assert_eq!(
+            posted_requests(&requests),
+            ["SELECT 7", "SELECT 7", "SELECT 99"]
+        );
+        assert_eq!(requests.iter().filter(|r| r.method == "GET").count(), 3);
     }
 
     #[test]
@@ -4198,7 +4195,7 @@ mod session_tests {
                 boundary_cleanup(3),
             ];
             let initial = "-- query 1\n-- legacy\nv\n7\n\n-- query 2\n-- legacy\nv\n7\n";
-            let (outcome, evidence, golden) = run_boundary_steps(
+            let (outcome, _, golden) = run_boundary_steps(
                 &peer,
                 &temp,
                 crate::Mode::Record,
@@ -4209,8 +4206,6 @@ mod session_tests {
             );
             assert!(matches!(outcome.status, crate::CaseStatus::Fail));
             assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
-            assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-            assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
             assert_eq!(
                 posted_requests(&peer.finish()),
                 ["SELECT 7", "SELECT * FROM target_mv", "SELECT 99"]
@@ -4312,23 +4307,9 @@ mod session_tests {
             );
             assert!(matches!(outcome.status, crate::CaseStatus::Fail));
             assert_eq!(marker.exists(), fail_after_primary_result);
-            assert!(outcome.log.contains("target infrastructure failure"));
+            assert!(outcome.log.contains("runner service hold"));
             assert!(!oracle_recorded(&evidence, 1, "expected_error", "pass"));
-            assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-            assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
             assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
-            if fail_after_primary_result {
-                assert!(
-                    evidence
-                        .artifacts
-                        .iter()
-                        .filter_map(|p| std::fs::read_to_string(p.join("actual.json")).ok())
-                        .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
-                        .any(|a| a["query"] == 1
-                            && a["complete"] == false
-                            && a["rows"] == serde_json::json!([["7"]]))
-                );
-            }
             assert_eq!(
                 posted_requests(&peer.finish()),
                 ["SELECT held", "SELECT 99"]
@@ -4358,7 +4339,7 @@ mod session_tests {
         }
     }
     #[test]
-    fn outer_ordinary_record_keeps_negative_post_actions_and_domain_oracles_disabled() {
+    fn outer_record_runs_the_mechanism_checks_of_its_steps_and_writes_nothing_when_one_fails() {
         let mut replies = vec![
             Reply::queued("/v1/statement", "/negative"),
             Reply::json(
@@ -4385,14 +4366,13 @@ mod session_tests {
                 2,
                 "SELECT 7",
                 crate::types::QueryMeta {
-                    imv_equivalence_check: Some("unsubmitted_mv".into()),
                     mv_rest_document_graph: Some("unparsed-graph".into()),
                     ..Default::default()
                 },
             ),
             boundary_cleanup(3),
         ];
-        let (outcome, evidence, _) = run_boundary_steps(
+        let (outcome, evidence, golden) = run_boundary_steps(
             &peer,
             &temp,
             crate::Mode::Record,
@@ -4402,24 +4382,25 @@ mod session_tests {
             Box::new(PlainPostNegativeRestartServer(Arc::clone(&restarts))),
         );
         assert!(
-            matches!(outcome.status, crate::CaseStatus::Pass),
+            matches!(outcome.status, crate::CaseStatus::Fail),
             "{}",
             outcome.log
         );
-        assert_eq!(*restarts.lock().unwrap(), 0);
-        assert!(
-            !evidence
-                .executed
-                .iter()
-                .any(|e| e["kind"] == "imv_equivalence" || e["kind"] == "mv_rest_document_graph")
-        );
+        assert_eq!(*restarts.lock().unwrap(), 1);
+        assert!(oracle_recorded(
+            &evidence,
+            2,
+            "mv_rest_document_graph",
+            "fail"
+        ));
+        assert!(!golden.exists());
         assert_eq!(
             posted_requests(&peer.finish()),
             ["CALL negative()", "SELECT 7", "SELECT 99"]
         );
     }
     #[test]
-    fn outer_conversion_oracle_retains_its_own_partial_instead_of_primary_result() {
+    fn outer_conversion_oracle_failure_in_a_later_statement_keeps_the_file() {
         let mut replies = boundary_values(&[7, 7]);
         replies.extend([
             Reply::queued("/v1/statement", "/mv-show"),
@@ -4447,7 +4428,7 @@ mod session_tests {
             boundary_cleanup(3),
         ];
         let initial = "-- query 1\n-- legacy\nv\n7\n\n-- query 2\n-- legacy\nv\n7\n";
-        let (outcome, evidence, golden) = run_boundary_steps_configured(
+        let (outcome, _, golden) = run_boundary_steps_configured(
             &peer,
             &temp,
             crate::Mode::Record,
@@ -4461,23 +4442,6 @@ mod session_tests {
         );
         assert!(matches!(outcome.status, crate::CaseStatus::Fail));
         assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
-        assert!(evidence.executed.iter().any(|e| e["step"] == 1
-            && e["kind"] == "domain_oracle_execution"
-            && e["policy"]["failure_origin"] == "infrastructure"
-            && e["policy"]["has_original_partial"] == true
-            && e["policy"]["original_sql"] == "SELECT 11; SELECT broken"));
-        assert!(
-            evidence
-                .artifacts
-                .iter()
-                .filter_map(|p| std::fs::read_to_string(p.join("actual.json")).ok())
-                .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
-                .any(|a| a["query"] == 1
-                    && a["complete"] == false
-                    && a["rows"] == serde_json::json!([["11"]]))
-        );
-        assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-        assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
         assert_eq!(
             posted_requests(&peer.finish()),
             [
@@ -4567,10 +4531,6 @@ mod session_tests {
     enum PublicationKillReply {
         Transport,
         Success,
-        Http,
-        Protocol,
-        Statement,
-        MixedStatementThenTransport,
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum PublicationKillOwner {
@@ -4619,7 +4579,6 @@ mod session_tests {
     fn run_publication_kill_boundary(
         reply: PublicationKillReply,
         owner: PublicationKillOwner,
-        convert: bool,
     ) -> (
         crate::CaseOutcome,
         crate::results_record::CaseEvidence,
@@ -4635,39 +4594,11 @@ mod session_tests {
             ..Default::default()
         });
         let calls = Arc::new(Mutex::new([0; 2]));
-        let mut replies = Vec::new();
-        if reply == PublicationKillReply::MixedStatementThenTransport {
-            replies.extend([
-                Reply::queued("/v1/statement", "/first-error"),
-                Reply::json(
-                    "GET",
-                    "/first-error",
-                    &trino_error("earlier original SQL error"),
-                ),
-            ]);
-        }
-        replies.extend(boundary_values(&[11]));
+        let mut replies = boundary_values(&[11]);
         let mut held = Reply::json("GET", "/publication-held", &integer_result("v", 7));
         held.fault_gate = Some(Arc::clone(&gate));
-        match reply {
-            PublicationKillReply::Transport | PublicationKillReply::MixedStatementThenTransport => {
-                held.drop_before_response = true
-            }
-            PublicationKillReply::Success => {}
-            PublicationKillReply::Http => held.status = 503,
-            PublicationKillReply::Protocol => held.body = "invalid original protocol reply".into(),
-            PublicationKillReply::Statement => {
-                held.body = trino_error("original statement rejection")
-            }
-        }
+        held.drop_before_response = reply == PublicationKillReply::Transport;
         replies.extend([Reply::queued("/v1/statement", "/publication-held"), held]);
-        if reply == PublicationKillReply::Protocol {
-            // The exact original query continuation is canceled by the strict
-            // decoder. Do not ignore or substitute that real DELETE.
-            let mut canceled = Reply::json("DELETE", "/publication-held", "");
-            canceled.status = 204;
-            replies.push(canceled);
-        }
         let accepted =
             owner == PublicationKillOwner::Confirmed && reply == PublicationKillReply::Transport;
         replies.extend(boundary_success_replies(if accepted { 2 } else { 1 }));
@@ -4707,11 +4638,7 @@ mod session_tests {
             // after the original controller releases its exact arm.
             assert_eq!(response.status().as_u16(), 503);
         });
-        let sql = if reply == PublicationKillReply::MixedStatementThenTransport {
-            "CALL failed(); SELECT 11; SELECT held"
-        } else {
-            "SELECT 11; SELECT held"
-        };
+        let sql = "SELECT 11; SELECT held";
         let steps = vec![
             boundary_step(
                 1,
@@ -4721,7 +4648,7 @@ mod session_tests {
                         action: PublicationCatalogAction::TableCommit,
                         fault: PublicationCatalogFault::AfterCommitHoldForCoordinatorKill,
                     }),
-                    skip_result_check: !convert,
+                    skip_result_check: true,
                     // No retry can mint a later success or replace the tuple.
                     retry_count: Some(1),
                     retry_interval_ms: Some(0),
@@ -4731,20 +4658,12 @@ mod session_tests {
             boundary_step(2, "SELECT 7", Default::default()),
             boundary_cleanup(3),
         ];
-        let initial = if convert {
-            "-- query 1\n-- legacy\nv\n11\n\n-- query 2\n-- legacy\nv\n7\n"
-        } else {
-            "-- query 2\n-- types\tbigint\nv\n7\n"
-        };
+        let initial = "-- query 2\n-- types\tbigint\nv\n7\n";
         let (outcome, evidence, golden) = run_boundary_steps_configured(
             &peer,
             &temp,
-            if convert {
-                crate::Mode::Record
-            } else {
-                crate::Mode::Verify
-            },
-            convert,
+            crate::Mode::Verify,
+            false,
             steps,
             Some(initial),
             (
@@ -4786,61 +4705,10 @@ mod session_tests {
     }
 
     #[test]
-    fn outer_publication_kill_partial_transport_is_diagnostic_and_cannot_become_full_oracle() {
+    fn outer_publication_kill_accepts_only_the_confirmed_disconnect() {
         let (outcome, evidence, golden, requests, actuals, calls) = run_publication_kill_boundary(
             PublicationKillReply::Transport,
             PublicationKillOwner::Confirmed,
-            true,
-        );
-        // The original empty control success deliberately mismatches the old
-        // row 11. Accepting its partial as complete would make this test pass.
-        assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-        assert!(
-            outcome.log.contains("client disconnect observed"),
-            "{}",
-            outcome.log
-        );
-        assert!(
-            !outcome.log.contains("target infrastructure failure"),
-            "{}",
-            outcome.log
-        );
-        assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-        assert!(oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-        assert!(golden.starts_with("-- query 1\n-- legacy\nv\n11\n"));
-        assert!(golden.contains("-- query 2\n-- types\tbigint\nv\n7\n"));
-        let diagnostic = publication_kill_diagnostic(&evidence);
-        assert_eq!(diagnostic["original_query_ok"], false);
-        assert_eq!(diagnostic["original_transport_only"], true);
-        assert_eq!(diagnostic["authorized_as_complete_R_old_input"], false);
-        assert!(
-            diagnostic["original_error"]
-                .as_str()
-                .unwrap()
-                .contains("Trino transport failure")
-        );
-        assert!(actuals.iter().any(|a| a["query"] == 1
-            && a["complete"] == false
-            && a["rows"] == serde_json::json!([["11"]])));
-        assert_eq!(calls, [1, 1]);
-        assert_eq!(
-            posted_requests(&requests),
-            ["SELECT 11", "SELECT held", "SELECT 7", "SELECT 99"]
-        );
-        assert!(outcome.log.contains("consumed and cleared"));
-        assert!(
-            outcome
-                .log
-                .contains("response-held-after-downstream-success")
-        );
-    }
-
-    #[test]
-    fn outer_publication_kill_ordinary_verify_false_none_keeps_original_control_contract() {
-        let (outcome, evidence, golden, requests, actuals, calls) = run_publication_kill_boundary(
-            PublicationKillReply::Transport,
-            PublicationKillOwner::Confirmed,
-            false,
         );
         assert!(
             matches!(outcome.status, crate::CaseStatus::Pass),
@@ -4865,6 +4733,20 @@ mod session_tests {
         assert_eq!(diagnostic["original_query_ok"], false);
         assert_eq!(diagnostic["has_original_execution"], false);
         assert_eq!(diagnostic["original_transport_only"], true);
+        assert!(
+            diagnostic["original_error"]
+                .as_str()
+                .unwrap()
+                .contains("Trino transport failure")
+        );
+        assert_eq!(diagnostic["authorized_as_complete_R_old_input"], false);
+        for event in [
+            "client disconnect observed",
+            "consumed and cleared",
+            "response-held-after-downstream-success",
+        ] {
+            assert!(outcome.log.contains(event), "{}", outcome.log);
+        }
         assert!(actuals.is_empty());
         assert_eq!(golden, "-- query 2\n-- types\tbigint\nv\n7\n");
         assert_eq!(calls, [1, 1]);
@@ -4875,33 +4757,26 @@ mod session_tests {
     }
 
     #[test]
-    fn outer_publication_kill_failed_original_owner_keeps_partial_and_stops_authoring() {
+    fn outer_publication_kill_failed_original_owner_stops_the_case() {
         for owner in [
             PublicationKillOwner::KillFailed,
             PublicationKillOwner::RestartFailed,
         ] {
             let (outcome, evidence, golden, requests, actuals, calls) =
-                run_publication_kill_boundary(PublicationKillReply::Transport, owner, true);
+                run_publication_kill_boundary(PublicationKillReply::Transport, owner);
             assert!(matches!(outcome.status, crate::CaseStatus::Fail));
             assert!(
-                outcome.log.contains("target infrastructure failure"),
+                outcome
+                    .log
+                    .contains("publication in-flight coordinator kill failed"),
                 "{}",
                 outcome.log
             );
             let diagnostic = publication_kill_diagnostic(&evidence);
             assert_eq!(diagnostic["original_transport_only"], true);
-            assert_eq!(diagnostic["has_original_execution"], true);
-            assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-            assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-            assert_eq!(
-                golden,
-                "-- query 1\n-- legacy\nv\n11\n\n-- query 2\n-- legacy\nv\n7\n"
-            );
-            assert!(
-                actuals
-                    .iter()
-                    .any(|a| a["complete"] == false && a["rows"] == serde_json::json!([["11"]]))
-            );
+            assert_eq!(diagnostic["has_original_execution"], false);
+            assert_eq!(golden, "-- query 2\n-- types\tbigint\nv\n7\n");
+            assert!(actuals.is_empty());
             assert_eq!(
                 calls,
                 if owner == PublicationKillOwner::KillFailed {
@@ -4919,106 +4794,27 @@ mod session_tests {
 
     #[test]
     fn outer_publication_kill_real_query_success_still_fails_and_retains_complete_actual() {
-        for convert in [false, true] {
-            let (outcome, evidence, _, requests, actuals, calls) = run_publication_kill_boundary(
-                PublicationKillReply::Success,
-                PublicationKillOwner::Confirmed,
-                convert,
-            );
-            assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-            assert!(
-                outcome
-                    .log
-                    .contains("statement unexpectedly survived coordinator kill")
-            );
-            assert_eq!(
-                publication_kill_diagnostic(&evidence)["original_query_ok"],
-                true
-            );
-            assert!(actuals.iter().any(|a| a["query"] == 1
-                && a["complete"] == true
-                && a["result_statements"] == serde_json::json!(["SELECT 11", "SELECT held"])));
-            assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-            assert_eq!(calls, [1, 1]);
-            assert_eq!(
-                posted_requests(&requests),
-                ["SELECT 11", "SELECT held", "SELECT 99"]
-            );
-        }
-    }
-
-    #[test]
-    fn outer_publication_kill_http_protocol_and_statement_are_not_controlled_transport() {
-        for reply in [
-            PublicationKillReply::Http,
-            PublicationKillReply::Protocol,
-            PublicationKillReply::Statement,
-        ] {
-            let (outcome, evidence, golden, requests, actuals, calls) =
-                run_publication_kill_boundary(reply, PublicationKillOwner::Confirmed, true);
-            assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-            assert!(
-                outcome.log.contains("target infrastructure failure"),
-                "{}",
-                outcome.log
-            );
-            assert_eq!(
-                publication_kill_diagnostic(&evidence)["original_transport_only"],
-                false
-            );
-            assert!(!oracle_recorded(&evidence, 1, "expected_error", "pass"));
-            assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-            assert_eq!(
-                golden,
-                "-- query 1\n-- legacy\nv\n11\n\n-- query 2\n-- legacy\nv\n7\n"
-            );
-            assert!(
-                actuals
-                    .iter()
-                    .any(|a| a["complete"] == false && a["rows"] == serde_json::json!([["11"]]))
-            );
-            assert_eq!(calls, [1, 1]);
-            assert_eq!(
-                posted_requests(&requests),
-                ["SELECT 11", "SELECT held", "SELECT 99"]
-            );
-            assert_eq!(
-                requests.iter().filter(|r| r.method == "DELETE").count(),
-                usize::from(reply == PublicationKillReply::Protocol)
-            );
-        }
-    }
-
-    #[test]
-    fn outer_publication_kill_prior_sql_failure_plus_transport_cannot_become_control_success() {
-        let (outcome, evidence, golden, requests, actuals, calls) = run_publication_kill_boundary(
-            PublicationKillReply::MixedStatementThenTransport,
+        let (outcome, evidence, _, requests, actuals, calls) = run_publication_kill_boundary(
+            PublicationKillReply::Success,
             PublicationKillOwner::Confirmed,
-            true,
         );
         assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-        let diagnostic = publication_kill_diagnostic(&evidence);
-        assert_eq!(diagnostic["original_transport_only"], false);
-        assert_eq!(diagnostic["original_failure_origin"], "infrastructure");
-        let error = diagnostic["original_error"].as_str().unwrap();
         assert!(
-            error.contains("earlier original SQL error")
-                && error.contains("Trino transport failure")
+            outcome
+                .log
+                .contains("statement unexpectedly survived coordinator kill")
         );
-        assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
         assert_eq!(
-            golden,
-            "-- query 1\n-- legacy\nv\n11\n\n-- query 2\n-- legacy\nv\n7\n"
+            publication_kill_diagnostic(&evidence)["original_query_ok"],
+            true
         );
-        assert!(
-            actuals
-                .iter()
-                .any(|a| a["complete"] == false && a["rows"] == serde_json::json!([["11"]]))
-        );
+        assert!(actuals.iter().any(|a| a["query"] == 1
+            && a["complete"] == true
+            && a["result_statements"] == serde_json::json!(["SELECT 11", "SELECT held"])));
         assert_eq!(calls, [1, 1]);
         assert_eq!(
             posted_requests(&requests),
-            ["CALL failed()", "SELECT 11", "SELECT held", "SELECT 99"]
+            ["SELECT 11", "SELECT held", "SELECT 99"]
         );
     }
 
@@ -5032,9 +4828,8 @@ mod session_tests {
         replies.extend(boundary_values(&[7]));
         let peer = Peer::start(replies);
         let mut session = peer.session();
-        session.set_conversion_mode(true);
         let raw = session.execute_query(2, "SELECT transport", None);
-        assert!(!raw.0 && raw.1.is_some());
+        assert!(!raw.0 && raw.1.is_none());
         assert!(raw.failure_is_only_transport());
         assert_eq!(
             crate::SqlStepOutcome::from_session(raw).3,
@@ -5089,9 +4884,8 @@ mod session_tests {
             r#"{"id":"q","columns":[{"name":"v","type":"varchar","typeSignature":{"rawType":"varchar","arguments":[]}}],"data":[["text"]]}"#,
         )]);
         let mut session = peer.session();
-        session.set_conversion_mode(true);
         let raw = session.execute_query(2, "SELECT text", None);
-        assert!(!raw.0 && raw.1.is_some());
+        assert!(!raw.0 && raw.1.is_none());
         assert!(raw.2.contains("typed result rendering"), "{}", raw.2);
         assert!(!raw.failure_is_only_transport());
         assert_eq!(
@@ -5135,23 +4929,9 @@ mod session_tests {
             Box::new(BoundaryServer),
         );
         assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-        assert!(
-            outcome.log.contains("target infrastructure failure"),
-            "{}",
-            outcome.log
-        );
+        assert_eq!(evidence.failure.as_ref().unwrap()["source"], "service");
         assert!(!oracle_recorded(&evidence, 1, "expected_error", "pass"));
-        assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-        assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
         assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
-        assert!(
-            evidence
-                .artifacts
-                .iter()
-                .filter_map(|p| std::fs::read_to_string(p.join("actual.json")).ok())
-                .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
-                .any(|a| a["complete"] == false && a["rows"] == serde_json::json!([["11"]]))
-        );
         assert_eq!(
             posted_requests(&peer.finish()),
             ["SELECT 11", "SELECT transport", "SELECT 99"]
@@ -5235,92 +5015,13 @@ mod session_tests {
                 Box::new(BoundaryServer),
             );
             assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-            assert!(
-                evidence
-                    .executed
-                    .iter()
-                    .any(|e| e["kind"] == "domain_oracle_execution"
-                        && e["step"] == 1
-                        && e["policy"]["failure_origin"] == "infrastructure"
-                        && e["policy"]["authoring_stopped"] == true)
-            );
-            assert!(!oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-            assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
+            assert_eq!(evidence.failure.unwrap()["source"], "service");
             assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
             assert_eq!(
                 posted_requests(&peer.finish()),
                 ["SELECT 7", "SELECT * FROM target_mv", "SELECT 99"]
             );
         }
-    }
-
-    #[test]
-    fn outer_generic_fe_control_cannot_reclassify_mixed_sql_then_transport_as_injected_disconnect()
-    {
-        let gate = Arc::new(FaultPeerGate {
-            wait_for_action: true,
-            ..Default::default()
-        });
-        let calls = Arc::new(Mutex::new([0; 3]));
-        let mut dropped = Reply::json("POST", "/v1/statement", "");
-        dropped.drop_before_response = true;
-        dropped.fault_gate = Some(Arc::clone(&gate));
-        let mut replies = vec![
-            Reply::queued("/v1/statement", "/first-error"),
-            Reply::json(
-                "GET",
-                "/first-error",
-                &trino_error("earlier original SQL error"),
-            ),
-            dropped,
-        ];
-        replies.extend(boundary_success_replies(1));
-        let peer = Peer::start(replies);
-        let temp = tempfile::TempDir::new().unwrap();
-        let initial = "-- query 2\n-- legacy\nv\n7\n";
-        let steps = vec![
-            boundary_step(
-                1,
-                "CALL failed(); SELECT transport",
-                crate::types::QueryMeta {
-                    kill_fe_after_be_log_contains: Some("BOUNDARY_QUERY_ACTIVE".into()),
-                    expect_error: Some("Trino transport failure".into()),
-                    retry_count: Some(2),
-                    retry_interval_ms: Some(0),
-                    ..Default::default()
-                },
-            ),
-            boundary_step(2, "SELECT 7", Default::default()),
-            boundary_cleanup(3),
-        ];
-        let (outcome, evidence, golden) = run_boundary_steps(
-            &peer,
-            &temp,
-            crate::Mode::Record,
-            true,
-            steps,
-            Some(initial),
-            Box::new(CoordinatorBoundaryServer {
-                mode: CoordinatorFaultMode::Confirmed,
-                gate,
-                calls: Arc::clone(&calls),
-            }),
-        );
-        assert!(matches!(outcome.status, crate::CaseStatus::Fail));
-        assert!(
-            outcome.log.contains("target infrastructure failure"),
-            "{}",
-            outcome.log
-        );
-        assert!(outcome.log.contains("earlier original SQL error"));
-        assert!(!oracle_recorded(&evidence, 1, "expected_error", "pass"));
-        assert!(!oracle_recorded(&evidence, 2, "legacy_conversion", "pass"));
-        assert_eq!(std::fs::read_to_string(golden).unwrap(), initial);
-        assert_eq!(*calls.lock().unwrap(), [1, 2, 1]);
-        assert_eq!(
-            posted_requests(&peer.finish()),
-            ["CALL failed()", "SELECT transport", "SELECT 99"]
-        );
     }
 
     fn release_delayed_http_reply(gate: Arc<FaultPeerGate>) -> JoinHandle<()> {
@@ -5340,51 +5041,47 @@ mod session_tests {
 
     #[test]
     fn original_owner_keeps_server_query_timeout_separate_from_client_wire_deadline() {
-        for convert in [false, true] {
-            let gate = Arc::new(FaultPeerGate {
-                wait_for_action: true,
-                ..Default::default()
-            });
-            // This is the real frozen Trino error DTO/code. The test server
-            // sends it over HTTP after the one-second server property budget;
-            // no client Deadline is relabeled as a statement failure.
-            let body = serde_json::json!({"id":"server-timeout","error":{
-                "message":"query execution deadline exceeded",
-                "errorCode":131075,"errorName":"EXCEEDED_TIME_LIMIT",
-                "errorType":"INSUFFICIENT_RESOURCES"}})
-            .to_string();
-            let mut reply = Reply::json("POST", "/v1/statement", &body);
-            reply.fault_gate = Some(Arc::clone(&gate));
-            let peer = Peer::start(vec![reply]);
-            let release = release_delayed_http_reply(gate);
-            let owner = Instant::now() + Duration::from_secs(5);
-            let mut session =
-                TrinoCaseSession::new_with_deadline(&peer.config(), Some(owner)).unwrap();
-            session.set_conversion_mode(convert);
-            let started = Instant::now();
-            let raw = session.execute_query(1, "SELECT server_timeout", None);
-            assert!(!raw.0 && raw.1.is_some() == convert);
-            assert!(started.elapsed() >= Duration::from_secs(1));
-            assert!(
-                matches!(raw.final_failures().first().map(|failure| match failure { SqlExecutionFailure::Client(failure) => failure, SqlExecutionFailure::Local(_) => panic!("expected client failure") }),Some(StatementFailure::Trino(e))
-                if e.error_code==131075 && e.error_name=="EXCEEDED_TIME_LIMIT"
-                && e.error_type=="INSUFFICIENT_RESOURCES")
-            );
-            assert!(raw.failure_is_statement());
-            assert!(!raw.failure_is_only_transport());
-            assert_eq!(
-                crate::SqlStepOutcome::from_session(raw).3,
-                Some(crate::ExecutionFailureOrigin::Statement)
-            );
-            assert_eq!(session.deadline, Some(owner));
-            assert_eq!(session.operation_deadline, None);
-            assert!(!session.state.properties.contains_key(QUERY_MAX_RUN_TIME));
-            release.join().unwrap();
-            let requests = peer.finish();
-            assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].method, "POST");
-            assert!(requests[0].headers["x-trino-session"].contains("query_max_run_time=1s"));
-        }
+        let gate = Arc::new(FaultPeerGate {
+            wait_for_action: true,
+            ..Default::default()
+        });
+        // This is the real frozen Trino error DTO/code. The test server
+        // sends it over HTTP after the one-second server property budget;
+        // no client Deadline is relabeled as a statement failure.
+        let body = serde_json::json!({"id":"server-timeout","error":{
+            "message":"query execution deadline exceeded",
+            "errorCode":131075,"errorName":"EXCEEDED_TIME_LIMIT",
+            "errorType":"INSUFFICIENT_RESOURCES"}})
+        .to_string();
+        let mut reply = Reply::json("POST", "/v1/statement", &body);
+        reply.fault_gate = Some(Arc::clone(&gate));
+        let peer = Peer::start(vec![reply]);
+        let release = release_delayed_http_reply(gate);
+        let owner = Instant::now() + Duration::from_secs(5);
+        let mut session = TrinoCaseSession::new_with_deadline(&peer.config(), Some(owner)).unwrap();
+        let started = Instant::now();
+        let raw = session.execute_query(1, "SELECT server_timeout", None);
+        assert!(!raw.0 && raw.1.is_none());
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(
+            matches!(raw.final_failures().first().map(|failure| match failure { SqlExecutionFailure::Client(failure) => failure, SqlExecutionFailure::Local(_) => panic!("expected client failure") }),Some(StatementFailure::Trino(e))
+            if e.error_code==131075 && e.error_name=="EXCEEDED_TIME_LIMIT"
+            && e.error_type=="INSUFFICIENT_RESOURCES")
+        );
+        assert!(raw.failure_is_statement());
+        assert!(!raw.failure_is_only_transport());
+        assert_eq!(
+            crate::SqlStepOutcome::from_session(raw).3,
+            Some(crate::ExecutionFailureOrigin::Statement)
+        );
+        assert_eq!(session.deadline, Some(owner));
+        assert_eq!(session.operation_deadline, None);
+        assert!(!session.state.properties.contains_key(QUERY_MAX_RUN_TIME));
+        release.join().unwrap();
+        let requests = peer.finish();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "POST");
+        assert!(requests[0].headers["x-trino-session"].contains("query_max_run_time=1s"));
     }
 
     fn assert_original_client_deadline_and_existing_cancel(
@@ -5392,69 +5089,66 @@ mod session_tests {
         operation_owner: Option<Duration>,
         server_query_timeout: u64,
     ) {
-        for convert in [false, true] {
-            let gate = Arc::new(FaultPeerGate {
-                wait_for_action: true,
-                ..Default::default()
-            });
-            let mut held = Reply::json("GET", "/original-deadline", "");
-            held.fault_gate = Some(Arc::clone(&gate));
-            held.drop_before_response = true;
-            let mut canceled = Reply::json("DELETE", "/original-deadline", "");
-            canceled.status = 204;
-            let peer = Peer::start(vec![
-                Reply::queued("/v1/statement", "/original-deadline"),
-                held,
-                canceled,
-            ]);
-            let release = release_delayed_http_reply(gate);
-            let admitted = Instant::now();
-            let original_deadline = original_owner.map(|duration| admitted + duration);
-            let operation_deadline = operation_owner.map(|duration| admitted + duration);
-            let mut session =
-                TrinoCaseSession::new_with_deadline(&peer.config(), original_deadline).unwrap();
-            session.set_operation_deadline(operation_deadline);
-            session.set_conversion_mode(convert);
-            let raw = session.execute_query(server_query_timeout, "SELECT client_timeout", None);
-            assert!(!raw.0 && raw.1.is_some() == convert);
-            assert!(matches!(
-                raw.final_failures().first().map(|failure| match failure {
-                    SqlExecutionFailure::Client(failure) => failure,
-                    SqlExecutionFailure::Local(_) => panic!("expected client failure"),
-                }),
-                Some(StatementFailure::Deadline)
-            ));
-            assert!(!raw.failure_is_statement() && !raw.failure_is_only_transport());
-            assert_eq!(
-                crate::SqlStepOutcome::from_session(raw).3,
-                Some(crate::ExecutionFailureOrigin::Infrastructure)
-            );
-            assert_eq!(session.deadline, original_deadline);
-            assert_eq!(session.operation_deadline, operation_deadline);
-            assert!(!session.state.properties.contains_key(QUERY_MAX_RUN_TIME));
-            if original_owner.is_some() || operation_owner.is_some() {
-                assert!(session.before_operation().is_err());
-            }
-            release.join().unwrap();
-            let requests = peer.finish();
-            assert_eq!(
-                requests
-                    .iter()
-                    .map(|r| r.method.as_str())
-                    .collect::<Vec<_>>(),
-                ["POST", "GET", "DELETE"]
-            );
-            assert_eq!(requests[2].path, "/original-deadline");
-            // PendingStatement's existing one-second best-effort cancellation
-            // grace permits this DELETE. The original wire verdict and runner
-            // absolute deadline remain expired and are never extended/reset.
-            let expected_property = format!("query_max_run_time={server_query_timeout}s");
-            assert!(
-                requests
-                    .iter()
-                    .all(|r| { r.headers["x-trino-session"].contains(expected_property.as_str()) })
-            );
+        let gate = Arc::new(FaultPeerGate {
+            wait_for_action: true,
+            ..Default::default()
+        });
+        let mut held = Reply::json("GET", "/original-deadline", "");
+        held.fault_gate = Some(Arc::clone(&gate));
+        held.drop_before_response = true;
+        let mut canceled = Reply::json("DELETE", "/original-deadline", "");
+        canceled.status = 204;
+        let peer = Peer::start(vec![
+            Reply::queued("/v1/statement", "/original-deadline"),
+            held,
+            canceled,
+        ]);
+        let release = release_delayed_http_reply(gate);
+        let admitted = Instant::now();
+        let original_deadline = original_owner.map(|duration| admitted + duration);
+        let operation_deadline = operation_owner.map(|duration| admitted + duration);
+        let mut session =
+            TrinoCaseSession::new_with_deadline(&peer.config(), original_deadline).unwrap();
+        session.set_operation_deadline(operation_deadline);
+        let raw = session.execute_query(server_query_timeout, "SELECT client_timeout", None);
+        assert!(!raw.0 && raw.1.is_none());
+        assert!(matches!(
+            raw.final_failures().first().map(|failure| match failure {
+                SqlExecutionFailure::Client(failure) => failure,
+                SqlExecutionFailure::Local(_) => panic!("expected client failure"),
+            }),
+            Some(StatementFailure::Deadline)
+        ));
+        assert!(!raw.failure_is_statement() && !raw.failure_is_only_transport());
+        assert_eq!(
+            crate::SqlStepOutcome::from_session(raw).3,
+            Some(crate::ExecutionFailureOrigin::Infrastructure)
+        );
+        assert_eq!(session.deadline, original_deadline);
+        assert_eq!(session.operation_deadline, operation_deadline);
+        assert!(!session.state.properties.contains_key(QUERY_MAX_RUN_TIME));
+        if original_owner.is_some() || operation_owner.is_some() {
+            assert!(session.before_operation().is_err());
         }
+        release.join().unwrap();
+        let requests = peer.finish();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r.method.as_str())
+                .collect::<Vec<_>>(),
+            ["POST", "GET", "DELETE"]
+        );
+        assert_eq!(requests[2].path, "/original-deadline");
+        // PendingStatement's existing one-second best-effort cancellation
+        // grace permits this DELETE. The original wire verdict and runner
+        // absolute deadline remain expired and are never extended/reset.
+        let expected_property = format!("query_max_run_time={server_query_timeout}s");
+        assert!(
+            requests
+                .iter()
+                .all(|r| { r.headers["x-trino-session"].contains(expected_property.as_str()) })
+        );
     }
 
     #[test]
@@ -5961,9 +5655,6 @@ mod session_tests {
                 assert_eq!(events[0]["outcome"], "pass");
                 assert_eq!(events[0]["policy"]["explain_rewritten"], false);
             }
-            if convert {
-                assert!(oracle_recorded(&evidence, 1, "legacy_conversion", "pass"));
-            }
             assert_eq!(
                 posted_requests(&peer.finish()),
                 ["SELECT 7", "EXPLAIN SELECT 7", "SELECT 99"]
@@ -6038,12 +5729,6 @@ mod session_tests {
                         "failed EXPLAIN must not gain duplicate positive evidence"
                     );
                     assert_eq!(events[0]["outcome"], "fail");
-                }
-                if convert {
-                    assert!(
-                        oracle_recorded(&evidence, 1, "legacy_conversion", "pass"),
-                        "existing conversion proof policy must remain unchanged"
-                    );
                 }
                 assert_eq!(
                     posted_requests(&peer.finish()),

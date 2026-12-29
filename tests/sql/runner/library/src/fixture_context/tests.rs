@@ -174,14 +174,14 @@ fn show_create_location_uses_exact_fixture_placeholders() {
             rows: vec![vec![render_text(&actual_ddl)]],
         };
         let golden = expected.golden.unwrap();
+        let ordered = crate::golden::comparison::Rules::resolve(Some(true), false, "", None);
         assert!(
-            crate::golden::execution::compare_blocks(
+            crate::golden::execution::compare_result_blocks(
                 &golden.expanded.blocks,
                 std::slice::from_ref(&actual),
-                true,
-                None,
+                &[ordered],
             )
-            .0
+            .is_ok()
         );
         let Block::Typed { rows, .. } = &golden.source.blocks[0] else {
             unreachable!()
@@ -194,13 +194,12 @@ fn show_create_location_uses_exact_fixture_placeholders() {
         };
         rows[0][0] = render_text(&actual_ddl.replace("/t')", "/other_table')"));
         assert!(
-            !crate::golden::execution::compare_blocks(
+            crate::golden::execution::compare_result_blocks(
                 &golden.expanded.blocks,
                 &[wrong_location],
-                true,
-                None,
+                &[ordered],
             )
-            .0
+            .is_err()
         );
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);

@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::types::SqlExecutionFailure;
+use novarocks_test_trino_client::StatementFailure;
+
 use super::session_tests::{Peer, Reply, generic_user_expectation, trino_error};
 
 /// Observes the runner's private error evaluation against the terminal protocol failure.
@@ -35,4 +38,36 @@ fn trino_error_message_prefix_must_match_the_same_terminal_protocol_error() {
         assert_eq!(result.is_ok(), matches, "{result:?}");
     }
     assert_eq!(peer.finish().len(), 2);
+}
+
+/// Observes private statement submission: the caller owns whether to go on.
+#[test]
+fn a_refused_statement_leaves_the_next_submission_to_the_caller() {
+    let peer = Peer::start(vec![
+        Reply::queued("/v1/statement", "/ok"),
+        Reply::json("GET", "/ok", r#"{"id":"q","updateType":"INSERT"}"#),
+        Reply::queued("/v1/statement", "/bad"),
+        Reply::json("GET", "/bad", &trino_error("refused")),
+        Reply::queued("/v1/statement", "/more"),
+        Reply::json("GET", "/more", r#"{"id":"q","updateType":"DROP TABLE"}"#),
+    ]);
+    let mut session = peer.session();
+    let mut run =
+        |ordinal, sql| session.execute_statement(ordinal, 9, sql, false, |_, _, _| Ok(()));
+    let written = run(0, "INSERT INTO t VALUES 1");
+    assert!(written.failures.is_empty() && written.completed);
+    let refused = run(1, "SELECT bad");
+    assert!(matches!(
+        refused.failures.as_slice(),
+        [SqlExecutionFailure::Client(StatementFailure::Trino(_))]
+    ));
+    assert!(refused.failure_text().contains("refused"));
+    assert_eq!(refused.ordinal, 1);
+    let cleaned = run(2, "DROP TABLE t");
+    assert_eq!(
+        cleaned.result.unwrap().update_type.as_deref(),
+        Some("DROP TABLE")
+    );
+    // One POST and one GET each: nothing before the refusal was sent again.
+    assert_eq!(peer.finish().len(), 6);
 }

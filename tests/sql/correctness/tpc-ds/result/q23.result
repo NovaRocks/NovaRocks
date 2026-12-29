@@ -6,7 +6,7 @@ _col0
 -- query 2
 -- types	varchar	varchar	decimal(38, 2)
 c_last_name	c_first_name	sales
-NULL	Robert	598.86
 Brown	Monika	6031.52
 Collins	Gordon	727.57
 Green	Jesse	9672.96
+NULL	Robert	598.86
