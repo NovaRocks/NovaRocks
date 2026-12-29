@@ -441,8 +441,18 @@ fn starts_count_each_grant_even_if_the_client_never_claims_it() {
         let occupied = q.exported_groups();
         assert_eq!(occupied.len(), 2);
         assert_eq!(occupied[0].stats.policy, policy);
-        assert_eq!(occupied[1].stats.policy, if policy == QueryPriority {QueryPriority} else {Fair});
-        assert_eq!(occupied[1].stats.weight, leaf.scheduling_weight.unwrap_or(1));
+        assert_eq!(
+            occupied[1].stats.policy,
+            if policy == QueryPriority {
+                QueryPriority
+            } else {
+                Fair
+            }
+        );
+        assert_eq!(
+            occupied[1].stats.weight,
+            leaf.scheduling_weight.unwrap_or(1)
+        );
         assert_eq!((occupied[0].waiting, occupied[1].waiting), (0, 2));
         for group in occupied {
             assert_eq!((group.stats.started, group.stats.quota.queued), (1, 2));
@@ -455,11 +465,25 @@ fn starts_count_each_grant_even_if_the_client_never_claims_it() {
         assert!(direct.place.observation().snapshot().claimed_at().is_none());
         assert_eq!(direct.count.get(), 0);
         for group in q.exported_groups() {
-            assert_eq!((group.stats.started, group.stats.quota.running, group.waiting), (2,1,0));
+            assert_eq!(
+                (
+                    group.stats.started,
+                    group.stats.quota.running,
+                    group.waiting
+                ),
+                (2, 1, 0)
+            );
         }
         successor.finish();
         for group in q.exported_groups() {
-            assert_eq!((group.stats.started, group.stats.quota.running, group.waiting), (2,0,0));
+            assert_eq!(
+                (
+                    group.stats.started,
+                    group.stats.quota.running,
+                    group.waiting
+                ),
+                (2, 0, 0)
+            );
         }
     }
 }
