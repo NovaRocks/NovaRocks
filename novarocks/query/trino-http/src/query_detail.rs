@@ -423,7 +423,7 @@ impl Serialize for QueryNova<'_> {
                 ("resourceGroupCurrent", detail.current_group.as_ref()),
             ] {
                 if let Some(path) = path {
-                    nova.serialize_entry(name, &group_path(detail,path))?;
+                    nova.serialize_entry(name, &group_path(detail, path))?;
                 }
             }
             if admission.released_at().is_some() && base.end.is_some() {
@@ -981,7 +981,10 @@ impl Serialize for Metrics<'_> {
 #[cfg(test)]
 mod tests;
 
-fn group_path(detail: &ClientQueryDetail, path: &novarocks_query_admission::AdmissionPath) -> serde_json::Value {
+fn group_path(
+    detail: &ClientQueryDetail,
+    path: &novarocks_query_admission::AdmissionPath,
+) -> serde_json::Value {
     use serde_json::json;
     let groups = path.groups.iter().map(|g| {
         let q = &g.quota;

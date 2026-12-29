@@ -1511,7 +1511,13 @@ async fn waiting_page_survives_grant_until_claim_and_replays_its_own_clock() {
     assert_eq!(first["stats"]["state"], "QUEUED");
     assert_eq!(first["stats"]["queued"], true);
     assert!(first.get("data").is_none());
-    let submission = entry.registration().admission().unwrap().admission.queued_at().unwrap();
+    let submission = entry
+        .registration()
+        .admission()
+        .unwrap()
+        .admission
+        .queued_at()
+        .unwrap();
     // Transfer the place synchronously, then read the same page projection
     // before the woken statement can poll its claim.
     assert!(holder.settle());
@@ -1520,9 +1526,17 @@ async fn waiting_page_survives_grant_until_claim_and_replays_its_own_clock() {
     let stats = serde_json::to_value(granted.stats).unwrap();
     assert_eq!(stats["state"], "QUEUED");
     assert_eq!(stats["queued"], true);
-    assert_eq!(stats["queuedTimeMillis"], now.duration_since(submission).as_millis() as u64);
+    assert_eq!(
+        stats["queuedTimeMillis"],
+        now.duration_since(submission).as_millis() as u64
+    );
     fixture.started().await;
-    let claimed = entry.registration().admission().unwrap().admission.snapshot();
+    let claimed = entry
+        .registration()
+        .admission()
+        .unwrap()
+        .admission
+        .snapshot();
     let dispatch = claimed.claimed_at().unwrap().duration_since(submission);
     assert!(dispatch >= Duration::from_secs(1));
     let replay = get(&fixture.registry, &entry, 0).await;
@@ -1535,7 +1549,10 @@ async fn waiting_page_survives_grant_until_claim_and_replays_its_own_clock() {
     fixture.release_execute();
     let data = get(&fixture.registry, &entry, next(&running)).await;
     let terminal = get(&fixture.registry, &entry, next(&data)).await;
-    assert_eq!(json(&terminal)["stats"]["queuedTimeMillis"], stats["queuedTimeMillis"]);
+    assert_eq!(
+        json(&terminal)["stats"]["queuedTimeMillis"],
+        stats["queuedTimeMillis"]
+    );
     drop((replay, waiting, running, data, terminal));
     fixture.assert_released().await;
     fixture.registry.finalize().await;

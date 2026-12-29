@@ -1589,7 +1589,10 @@ async fn withdrawing_an_unclaimed_place_returns_only_an_existing_grant() {
         let snapshot = facts.snapshot();
         assert!(snapshot.claimed_at().is_none());
         assert_eq!(snapshot.queued_duration(now), Duration::from_secs(6));
-        assert_eq!(snapshot.wait_duration(now), Duration::from_secs(if granted { 5 } else { 6 }));
+        assert_eq!(
+            snapshot.wait_duration(now),
+            Duration::from_secs(if granted { 5 } else { 6 })
+        );
         let released = facts.released_at();
         assert_eq!(released.is_some(), granted);
         assert!(!decision.settle_admission());

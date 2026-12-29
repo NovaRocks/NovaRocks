@@ -50,12 +50,19 @@ impl Applied {
 
     fn finish(&self, round: novarocks_query_admission::QuotaRefresh, input: memory::MemoryInput) {
         let summary = input.summary();
-        round.finish_with_memory(summary, &|hi,lo| input.bytes(hi,lo));
-        *self.0.write().unwrap() = Some(Coverage { summary, members: input.coverage() });
+        round.finish_with_memory(summary, &|hi, lo| input.bytes(hi, lo));
+        *self.0.write().unwrap() = Some(Coverage {
+            summary,
+            members: input.coverage(),
+        });
     }
 
-    pub(super) fn install(&self, admission: &QueryAdmission, mut source: memory::Source,
-        sender: tokio::sync::oneshot::Sender<memory::Source>) -> Result<(), &'static str> {
+    pub(super) fn install(
+        &self,
+        admission: &QueryAdmission,
+        mut source: memory::Source,
+        sender: tokio::sync::oneshot::Sender<memory::Source>,
+    ) -> Result<(), &'static str> {
         if source.is_closed() {
             return Err("cluster memory source closed before admission");
         }
@@ -85,11 +92,15 @@ pub(super) async fn run(
                 Ok(source) => Some(source),
                 Err(_) => return ProgressExit::Unexpected,
             }
-        }
+        },
     };
     while !stopped.is_stopped() {
         if source.as_ref().is_some_and(memory::Source::is_closed) {
-            return if stopped.is_stopped() { ProgressExit::Stopped } else { ProgressExit::Unexpected };
+            return if stopped.is_stopped() {
+                ProgressExit::Stopped
+            } else {
+                ProgressExit::Unexpected
+            };
         }
         let view = source.as_mut().and_then(memory::Source::current);
         let round = admission.begin_quota_refresh();
@@ -106,7 +117,7 @@ pub(super) async fn run(
             }
         }
         match view {
-            Some(input) => applied.finish(round,input),
+            Some(input) => applied.finish(round, input),
             None => round.finish(),
         }
 

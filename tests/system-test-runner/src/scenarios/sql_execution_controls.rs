@@ -654,16 +654,29 @@ impl SqlIntentOwner {
         }
         let mut statements = vec![];
         for (statement_index, spec) in specs.into_iter().enumerate() {
-            if let Some(StatementRefinement::Memory(schedule,_)) = refinement
-                && schedule.restart_at == Some(statement_index) {
-                ensure!(statement_index != 0 && schedule.probes.is_empty() && schedule.pages.is_empty(),
-                    "Coordinator replacement requires independent statement actions");
+            if let Some(StatementRefinement::Memory(schedule, _)) = refinement
+                && schedule.restart_at == Some(statement_index)
+            {
+                ensure!(
+                    statement_index != 0 && schedule.probes.is_empty() && schedule.pages.is_empty(),
+                    "Coordinator replacement requires independent statement actions"
+                );
                 let current = launches.get_mut(&RoleSlot::Coordinator).unwrap();
                 let replacement = plan.reserve_launch(RoleSlot::Coordinator)?;
-                plan.authorize_launch(&current.reference, std::mem::take(&mut current.grants),
-                    vec![("novarocks-server".into(),"test-controls".into()), ("novarocks-coordinator".into(),"test-controls".into())])?;
+                plan.authorize_launch(
+                    &current.reference,
+                    std::mem::take(&mut current.grants),
+                    vec![
+                        ("novarocks-server".into(), "test-controls".into()),
+                        ("novarocks-coordinator".into(), "test-controls".into()),
+                    ],
+                )?;
                 current.reference = replacement;
-                add(current,"statement-observation",json!({"action":"observe","bearer_secret":plan.fresh_domain_secret()?}));
+                add(
+                    current,
+                    "statement-observation",
+                    json!({"action":"observe","bearer_secret":plan.fresh_domain_secret()?}),
+                );
             }
             ensure!(
                 !spec.sql.trim().is_empty(),
@@ -1000,10 +1013,16 @@ impl SqlIntentOwner {
         });
         Ok(plan)
     }
-    pub(super) fn retire_coordinator_if_unissued(&self, handle:&mut dyn TestClusterOwner)->Result<()> {
-        let owner = self.frozen.lock().map_err(|_|anyhow::anyhow!("SQL intent owner poisoned"))?;
-        let role=RoleSlot::Coordinator;
-        let reference=&owner.as_ref().context("SQL intent not frozen")?._references[&role];
+    pub(super) fn retire_coordinator_if_unissued(
+        &self,
+        handle: &mut dyn TestClusterOwner,
+    ) -> Result<()> {
+        let owner = self
+            .frozen
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
+        let role = RoleSlot::Coordinator;
+        let reference = &owner.as_ref().context("SQL intent not frozen")?._references[&role];
         handle.retire_unissued_role_launch_if_reserved(role, reference)?;
         Ok(())
     }

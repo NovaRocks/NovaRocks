@@ -68,7 +68,7 @@ struct CoordinatorManagementState {
 /// authority. This type only joins their already-sanitized observations.
 #[derive(serde::Serialize)]
 struct CoordinatorManagementSnapshot {
-    #[serde(skip_serializing_if="Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     resource_group_memory: Option<serde_json::Value>,
     schema_version: u8,
     serving_state: CoordinatorServingState,
@@ -515,7 +515,10 @@ async fn handle_management_metrics(
                 state.cluster_reader.backend_cluster_snapshot();
                 let mut families = state.registry.gather();
                 families.extend(super::serving::serving_families(serving));
-                families.extend(super::resource_groups::families(&state.coordinator, state.serving_reader.exported_groups()));
+                families.extend(super::resource_groups::families(
+                    &state.coordinator,
+                    state.serving_reader.exported_groups(),
+                ));
                 families.sort_by(|left, right| left.get_name().cmp(right.get_name()));
                 Ok(families)
             },
@@ -549,7 +552,11 @@ async fn cluster(State(state): State<CoordinatorManagementState>) -> axum::respo
                 state.cluster_reader.backend_cluster_snapshot(),
                 &state.coordinator,
             );
-            snapshot.resource_group_memory = state.registry.applied_memory.get().and_then(|a|a.snapshot());
+            snapshot.resource_group_memory = state
+                .registry
+                .applied_memory
+                .get()
+                .and_then(|a| a.snapshot());
             Json(snapshot).into_response()
         })
         .await

@@ -24,11 +24,14 @@ use super::*;
 
 #[test]
 fn configured_limits_and_export_are_local_to_the_actual_group() {
-    use novarocks_query_admission::SoftMemoryLimit::{Bytes,Fraction};
-    for (value,expected) in [
-        (json!("80%"), Fraction(0.8)), (json!("80.5%"),Fraction(0.805)),
-        (json!("0B"), Bytes(0)), (json!("0%"),Fraction(0.0)),
-        (json!("24GB"), Bytes(24<<30)),(json!(null),Fraction(1.0)),
+    use novarocks_query_admission::SoftMemoryLimit::{Bytes, Fraction};
+    for (value, expected) in [
+        (json!("80%"), Fraction(0.8)),
+        (json!("80.5%"), Fraction(0.805)),
+        (json!("0B"), Bytes(0)),
+        (json!("0%"), Fraction(0.0)),
+        (json!("24GB"), Bytes(24 << 30)),
+        (json!(null), Fraction(1.0)),
     ] {
         let bytes = serde_json::to_vec(&json!({
             "rootGroups":[
@@ -38,12 +41,20 @@ fn configured_limits_and_export_are_local_to_the_actual_group() {
                 ]}
             ],
             "selectors":[{"group":"active"}]
-        })).unwrap();
+        }))
+        .unwrap();
         let manager = prepare(&bytes).unwrap();
-        let settings = select(&*manager,"test").unwrap().unwrap().configure().unwrap();
-        assert_eq!(settings.soft_memory_limit,expected);
+        let settings = select(&*manager, "test")
+            .unwrap()
+            .unwrap()
+            .configure()
+            .unwrap();
+        assert_eq!(settings.soft_memory_limit, expected);
         assert!(settings.jmx_export);
-        let admission = novarocks_query_admission::QueryAdmission::with_manager(manager,std::task::Waker::wake);
+        let admission = novarocks_query_admission::QueryAdmission::with_manager(
+            manager,
+            std::task::Waker::wake,
+        );
         assert!(admission.exported_groups().is_empty());
     }
 }
@@ -80,9 +91,16 @@ fn omitted_and_explicit_full_limits_are_equivalent() {
         "selectors":[{"source":"omitted","group":"omitted"},{"source":"unset","group":"unset"},{"source":"decimal","group":"decimal"},{"group":"defaults"}]
     }"#;
     let manager = prepare(bytes).unwrap();
-    for source in ["omitted","unset","defaults","decimal"] {
-        let settings = select(&*manager,source).unwrap().unwrap().configure().unwrap();
-        assert_eq!(settings.soft_memory_limit,novarocks_query_admission::SoftMemoryLimit::Fraction(1.0));
+    for source in ["omitted", "unset", "defaults", "decimal"] {
+        let settings = select(&*manager, source)
+            .unwrap()
+            .unwrap()
+            .configure()
+            .unwrap();
+        assert_eq!(
+            settings.soft_memory_limit,
+            novarocks_query_admission::SoftMemoryLimit::Fraction(1.0)
+        );
         assert!(!settings.jmx_export);
     }
 }

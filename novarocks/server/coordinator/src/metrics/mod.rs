@@ -33,9 +33,9 @@ mod management;
 pub(crate) mod mv_reconciliation;
 mod process_memory;
 mod query_history;
+mod resource_groups;
 pub(crate) mod rpc_transport;
 mod serving;
-mod resource_groups;
 pub(crate) mod task_creation;
 pub(crate) use http::LateBoundQueryLifecycleConvergenceReader;
 pub(crate) use management::coordinator_management_router_with_readers;
@@ -186,7 +186,7 @@ impl CoordinatorMetricsRegistry {
             process_memory,
             query_history: std::sync::OnceLock::new(),
             applied_memory: std::sync::OnceLock::new(),
-    cluster_memory: std::sync::OnceLock::new(),
+            cluster_memory: std::sync::OnceLock::new(),
             mv_reconciliation: std::sync::OnceLock::new(),
         }))
     }
@@ -214,7 +214,9 @@ impl CoordinatorMetricsRegistry {
         applied: crate::application::quota_refresh::Applied,
     ) -> Result<(), String> {
         metrics.register(&self.registry)?;
-        self.applied_memory.set(applied).map_err(|_| "group memory observation already installed")?;
+        self.applied_memory
+            .set(applied)
+            .map_err(|_| "group memory observation already installed")?;
         self.cluster_memory
             .set(metrics)
             .map_err(|_| "cluster memory observation already installed".into())

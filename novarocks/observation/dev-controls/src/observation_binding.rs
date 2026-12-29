@@ -563,10 +563,14 @@ impl ObservationBindings {
     /// client input, without nominating a task or activating a control.
     pub fn observes_admission(&self, input: &StatementInputNomination) -> bool {
         self.actions.iter().any(|slot| {
-            slot.bind && slot.action == Action::TaskProtocol
+            slot.bind
+                && slot.action == Action::TaskProtocol
                 && slot.run_token == input.statement_run_token
                 && slot.grant.cancellation().is_active()
-                && slot.frozen_nomination.lock().is_ok_and(|pin| pin.input.as_ref() == Some(input))
+                && slot
+                    .frozen_nomination
+                    .lock()
+                    .is_ok_and(|pin| pin.input.as_ref() == Some(input))
         })
     }
 

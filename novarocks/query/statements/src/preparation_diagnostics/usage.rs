@@ -156,16 +156,27 @@ impl super::StatementObservationOwner {
         use sha2::{Digest, Sha256};
         use std::sync::Arc;
         let statement = decision.token();
-        let Ok(mut state) = self.state.lock() else { return };
-        if !self.active(&mut state) { return }
-        let digest: [u8;32] = Sha256::digest(sql.as_bytes()).into();
-        let Some((token,run)) = state.runs.iter().find(|(_,run)| {
-            matches!(&run.target,super::ObservationTarget::ClientQuery(_))
-                && run.session == Some(statement.session()) && run.sql_digest == digest
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if !self.active(&mut state) {
+            return;
+        }
+        let digest: [u8; 32] = Sha256::digest(sql.as_bytes()).into();
+        let Some((token, run)) = state.runs.iter().find(|(_, run)| {
+            matches!(&run.target, super::ObservationTarget::ClientQuery(_))
+                && run.session == Some(statement.session())
+                && run.sql_digest == digest
                 && run.binding_error.is_none()
-        }) else { return };
-        let Ok(input) = self.input_for_session(statement.session(),token,digest) else { return };
-        if !bindings.observes_admission(&input) { return }
+        }) else {
+            return;
+        };
+        let Ok(input) = self.input_for_session(statement.session(), token, digest) else {
+            return;
+        };
+        if !bindings.observes_admission(&input) {
+            return;
+        }
         let generation = run.generation;
         let owner = Arc::downgrade(self);
         let binding = Arc::downgrade(bindings);

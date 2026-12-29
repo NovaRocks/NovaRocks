@@ -1055,8 +1055,8 @@ impl QueryControlService {
             lifecycle.record_admission(registration.token(), scope.observation());
         }
         #[cfg(novarocks_dev_controls)]
-        if let (Some(observe),Some(sql)) = (&self.admission_observer, original) {
-            observe(&registration.decision,&sql);
+        if let (Some(observe), Some(sql)) = (&self.admission_observer, original) {
+            observe(&registration.decision, &sql);
         }
         Ok(registration)
     }

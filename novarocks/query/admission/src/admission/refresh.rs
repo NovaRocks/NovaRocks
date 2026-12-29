@@ -17,7 +17,7 @@
 
 //! One serial FE refresh publishes recovery and usage in separate updates.
 //! Reads between updates may race a return, never a new owner of the same ID.
-use super::{statistics::AdvanceSource, GroupId, Queue, RequestId, Usage, UsageSource};
+use super::{GroupId, Queue, RequestId, Usage, UsageSource, statistics::AdvanceSource};
 use crate::{QueryAdmission, admission::uniform_draw};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -89,7 +89,11 @@ impl QuotaRefresh {
         self.complete(None);
     }
 
-    pub fn finish_with_memory(self, summary: crate::MemorySummary, lookup: &dyn Fn(i64, i64) -> u128) {
+    pub fn finish_with_memory(
+        self,
+        summary: crate::MemorySummary,
+        lookup: &dyn Fn(i64, i64) -> u128,
+    ) {
         self.complete(Some((summary, lookup)));
     }
 
@@ -98,17 +102,29 @@ impl QuotaRefresh {
         let samples: Vec<_> = self
             .sources
             .into_iter()
-            .map(|(id, source)| (id, self.regular.then(|| source.read_usage()), memory.map(|(_, lookup)| source.memory_bytes(lookup))))
+            .map(|(id, source)| {
+                (
+                    id,
+                    self.regular.then(|| source.read_usage()),
+                    memory.map(|(_, lookup)| source.memory_bytes(lookup)),
+                )
+            })
             .collect();
         self.admission.update(|queue, pending| {
             let mut changed = BTreeSet::new();
-            queue.begin_update(if self.regular { AdvanceSource::Refresh } else { AdvanceSource::Membership });
+            queue.begin_update(if self.regular {
+                AdvanceSource::Refresh
+            } else {
+                AdvanceSource::Membership
+            });
             if let Some((summary, _)) = memory {
                 queue.summary = Some(summary);
                 queue.notify_capacity(summary.capacity);
             }
             for (id, usage, bytes) in samples {
-                if let Some(new) = bytes && let Some(running) = queue.running.get_mut(&id) {
+                if let Some(new) = bytes
+                    && let Some(running) = queue.running.get_mut(&id)
+                {
                     let old = std::mem::replace(&mut running.bytes, new);
                     let target = running.target;
                     if old != 0 || new != 0 {
@@ -136,7 +152,9 @@ impl QuotaRefresh {
             }
             queue.update_paths(changed);
             #[cfg(any(test, novarocks_dev_controls))]
-            if memory.is_some() { queue.record_application(pending); }
+            if memory.is_some() {
+                queue.record_application(pending);
+            }
             // Use the current waiters, even after an empty sample round.
             queue.advance_waiting_roots(pending);
         });
@@ -191,7 +209,9 @@ impl Queue {
     }
 
     pub(super) fn replace_memory(&mut self, target: GroupId, old: u128, new: u128) {
-        if old == new { return; }
+        if old == new {
+            return;
+        }
         let mut cursor = Some(target);
         while let Some(id) = cursor {
             let group = &mut self.groups[id.0];

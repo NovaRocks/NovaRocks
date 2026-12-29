@@ -284,7 +284,11 @@ async fn original_clock_includes_dispatch_and_stops_on_first_outcome() {
         assert_eq!(pending.queued_duration(Instant::now()), seconds(6));
         assert_eq!(pending.wait_duration(Instant::now()), seconds(5));
         if cancel {
-            assert!(next.place.record_cancel(CancellationReason::Requested, None).0);
+            assert!(
+                next.place
+                    .record_cancel(CancellationReason::Requested, None)
+                    .0
+            );
         }
         advance(seconds(1)).await;
         if cancel {
@@ -295,7 +299,10 @@ async fn original_clock_includes_dispatch_and_stops_on_first_outcome() {
         advance(seconds(2)).await;
         let done = events.snapshot();
         assert_eq!(done.claimed_at().is_some(), !cancel);
-        assert_eq!(done.queued_duration(Instant::now()), seconds(if cancel { 6 } else { 7 }));
+        assert_eq!(
+            done.queued_duration(Instant::now()),
+            seconds(if cancel { 6 } else { 7 })
+        );
         assert_eq!(done.wait_duration(Instant::now()), seconds(5));
     }
 }
@@ -310,14 +317,22 @@ async fn expiry_freezes_dispatch_before_actual_removal() {
     let mut first = submit(&q, &path, 1);
     let next = q.statement();
     next.bind_deadline(Some(Instant::now() + seconds(5)));
-    let claim = next.submit(Binding::new(&path).schedule(1), None, idle_usage()).unwrap();
+    let claim = next
+        .submit(Binding::new(&path).schedule(1), None, idle_usage())
+        .unwrap();
     let events = next.observation();
     advance(seconds(6)).await;
-    assert_eq!(events.snapshot().queued_duration(Instant::now()), seconds(5));
+    assert_eq!(
+        events.snapshot().queued_duration(Instant::now()),
+        seconds(5)
+    );
     assert_eq!(events.wait_duration(Instant::now()), seconds(6));
     advance(seconds(1)).await;
     first.finish();
     assert!(claim.await.is_err());
-    assert_eq!(events.snapshot().queued_duration(Instant::now()), seconds(5));
+    assert_eq!(
+        events.snapshot().queued_duration(Instant::now()),
+        seconds(5)
+    );
     assert_eq!(events.wait_duration(Instant::now()), seconds(7));
 }

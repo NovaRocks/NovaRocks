@@ -43,9 +43,11 @@ mod usage;
 use delivery::Notifications;
 use rand::Rng;
 pub use tree::QuotaRefresh;
-pub use tree::statistics::*;
 #[cfg(any(test, novarocks_dev_controls))]
-pub use tree::observation::{MemoryEvent, MemoryEventKind, QuotaEvent, QuotaEventKind, QuotaSample};
+pub use tree::observation::{
+    MemoryEvent, MemoryEventKind, QuotaEvent, QuotaEventKind, QuotaSample,
+};
+pub use tree::statistics::*;
 use tree::{GroupId, Placement, Queue, RequestId};
 pub use usage::{MemorySummary, Usage, UsageSource};
 
@@ -165,7 +167,9 @@ impl AdmissionObservation {
 
 impl StatementAdmission {
     pub(crate) fn failed(&self, at: Instant) {
-        self.events.end.get_or_init(|| QueueEnd::FailedBeforeClaim(at));
+        self.events
+            .end
+            .get_or_init(|| QueueEnd::FailedBeforeClaim(at));
     }
 
     pub fn snapshot(&self) -> AdmissionObservation {
@@ -441,7 +445,10 @@ impl StatementPlace {
     pub fn begin_submission(&self) {
         self.request.observation.events.submitted.get_or_init(|| {
             let now = Instant::now();
-            (now, self.request.state.lock().unwrap().record.next_deadline())
+            (
+                now,
+                self.request.state.lock().unwrap().record.next_deadline(),
+            )
         });
     }
 
@@ -511,7 +518,11 @@ impl StatementPlace {
                 Placement::Wait(target) => {
                     self.request.bind_usage(&usage);
                     let id = queue.request_id();
-                    self.request.observation.events.position.set((Arc::downgrade(&self.scheduler.0), id))
+                    self.request
+                        .observation
+                        .events
+                        .position
+                        .set((Arc::downgrade(&self.scheduler.0), id))
                         .expect("one original position");
                     self.request
                         .observation
@@ -533,7 +544,11 @@ impl StatementPlace {
                     }
                     self.request.bind_usage(&usage);
                     let id = queue.request_id();
-                    self.request.observation.events.position.set((Arc::downgrade(&self.scheduler.0), id))
+                    self.request
+                        .observation
+                        .events
+                        .position
+                        .set((Arc::downgrade(&self.scheduler.0), id))
                         .expect("one original position");
                     self.request
                         .grant(&mut state, queue, id, Some(target), window, at);
@@ -644,8 +659,8 @@ impl StatementPlace {
                     let at = Instant::now();
                     queue.begin_update(AdvanceSource::Withdrawal);
                     let root = queue.withdraw(original);
-            #[cfg(any(test, novarocks_dev_controls))]
-            queue.record_departure(original, MemoryEventKind::Withdrawn, pending);
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_departure(original, MemoryEventKind::Withdrawn, pending);
                     self.request.reject(&mut state, reason, at);
                     pending.wake.extend(state.waiter.take());
                     root
@@ -763,7 +778,12 @@ impl Future for StatementClaim {
             Phase::Granted(id, position) => {
                 let position = position.take();
                 state.phase = Phase::Claimed(*id);
-                self.place.request.observation.events.end.set(QueueEnd::Claimed(now))
+                self.place
+                    .request
+                    .observation
+                    .events
+                    .end
+                    .set(QueueEnd::Claimed(now))
                     .expect("only the original grant can be claimed");
                 drop(state);
                 self.finished = true;

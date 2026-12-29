@@ -55,7 +55,10 @@ fn report(slot: u16, at: Instant, bytes: i64) -> Node {
 fn view(nodes: impl IntoIterator<Item = Node>) -> ClusterMemoryView {
     ClusterMemoryView {
         version: 12,
-        nodes: nodes.into_iter().map(|n| (n.member.process_id, n)).collect(),
+        nodes: nodes
+            .into_iter()
+            .map(|n| (n.member.process_id, n))
+            .collect(),
     }
 }
 

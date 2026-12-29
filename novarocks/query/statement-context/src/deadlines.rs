@@ -441,7 +441,10 @@ impl StatementContext {
         let count = class
             .map(|c| self.results().admission_count(c))
             .transpose()
-            .map_err(|_| self.place().fail_submission(AdmissionError::InvalidConfig("query result window")))
+            .map_err(|_| {
+                self.place()
+                    .fail_submission(AdmissionError::InvalidConfig("query result window"))
+            })
             .inspect_err(|_| self.propagate())?;
         let pending = self
             .place()

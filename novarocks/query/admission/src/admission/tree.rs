@@ -33,8 +33,8 @@ use tokio::time::Instant;
 
 mod memory;
 pub(super) mod statistics;
-use statistics::{Blocked, Relief, Update};
 use memory::Capacity;
+use statistics::{Blocked, Relief, Update};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct RequestId(u128);

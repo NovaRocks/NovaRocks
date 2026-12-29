@@ -267,8 +267,11 @@ async fn build_coordinator_role_products(
     )
     .with_reclaimer(host.execution_process().reaper.clone());
     #[cfg(novarocks_dev_controls)]
-    let query_control = if let Some((owner, bindings)) = host.test_session.as_ref()
-        .and_then(|s| s.statement.as_ref().zip(s.observation.as_ref())) {
+    let query_control = if let Some((owner, bindings)) = host
+        .test_session
+        .as_ref()
+        .and_then(|s| s.statement.as_ref().zip(s.observation.as_ref()))
+    {
         let owner = Arc::downgrade(owner);
         let bindings = Arc::downgrade(bindings);
         query_control.with_admission_observer(Arc::new(move |decision, sql| {
@@ -276,7 +279,9 @@ async fn build_coordinator_role_products(
                 owner.observe_admission(&bindings, decision, sql);
             }
         }))
-    } else { query_control };
+    } else {
+        query_control
+    };
     host.install_statement_control(query_control.clone())?;
     host.serving_lifecycle().install_business(
         &query_application_control,
@@ -849,7 +854,7 @@ fn start_management_with_web_ui_business(
     )
     .map_err(CoordinatorApplicationError::server)?;
     metrics_registry
-        .install_cluster_memory(host.cluster_memory_metrics(),host.applied_memory())
+        .install_cluster_memory(host.cluster_memory_metrics(), host.applied_memory())
         .map_err(CoordinatorApplicationError::server)?;
     host.install_executor_observations(&metrics_registry)
         .map_err(CoordinatorApplicationError::server)?;

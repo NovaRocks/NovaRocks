@@ -1510,7 +1510,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 || (StatementExecutionSnapshot::default(), Box::default(), true),
                 |execution| execution.detail_observation(pruned),
             );
-            let admission = live.registration.0.admission.get().map(|a| a.admission.clone());
+            let admission = live
+                .registration
+                .0
+                .admission
+                .get()
+                .map(|a| a.admission.clone());
             let mut detail = ClientQueryDetail {
                 process: self.process,
                 current_group: None,

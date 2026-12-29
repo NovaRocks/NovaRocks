@@ -29,7 +29,9 @@ pub(super) struct Notifications {
 impl Notifications {
     pub fn deliver(self, dispatch: &dyn Fn(Waker)) {
         #[cfg(any(test, novarocks_dev_controls))]
-        for (report, event) in self.memory { report(&event); }
+        for (report, event) in self.memory {
+            report(&event);
+        }
         for waiter in self.wake {
             dispatch(waiter);
         }

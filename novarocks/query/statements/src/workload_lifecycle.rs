@@ -619,7 +619,10 @@ mod tests {
 }
 
 /// The same opaque group key is used by query details and management scrapes.
-pub fn resource_group_id(process: novarocks_cluster_types::CoordinatorProcessId, index: usize) -> String {
+pub fn resource_group_id(
+    process: novarocks_cluster_types::CoordinatorProcessId,
+    index: usize,
+) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::new()
         .chain_update(b"novarocks/resource-group/v1")

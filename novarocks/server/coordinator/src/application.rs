@@ -283,8 +283,10 @@ impl CoordinatorExecutionRuntimeOwner {
                 )
             })?;
         let (dispatch, notifications) = WorkloadJob::channel();
-        let (memory_handoff, input) = resource_groups.as_ref()
-            .map(|_| tokio::sync::oneshot::channel()).unzip();
+        let (memory_handoff, input) = resource_groups
+            .as_ref()
+            .map(|_| tokio::sync::oneshot::channel())
+            .unzip();
         let applied_memory = quota_refresh::Applied::default();
         let mut statements = match resource_groups {
             Some(manager) => StatementService::with_manager(manager, dispatch),

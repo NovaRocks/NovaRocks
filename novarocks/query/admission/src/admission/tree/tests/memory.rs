@@ -162,20 +162,38 @@ fn failed_child_configuration_does_not_add_an_export() {
 
 struct Balance(i64);
 impl UsageSource for Balance {
-    fn read_usage(&self) -> Usage { Usage::default() }
-    fn memory_bytes(&self, lookup: &dyn Fn(i64, i64) -> u128) -> u128 { lookup(1, self.0) }
+    fn read_usage(&self) -> Usage {
+        Usage::default()
+    }
+    fn memory_bytes(&self, lookup: &dyn Fn(i64, i64) -> u128) -> u128 {
+        lookup(1, self.0)
+    }
 }
 
 fn active(q: &QueryAdmission, path: &[Level<'_>], key: i64) -> Entry {
     let place = q.statement();
     let count = PositionCount::default();
-    let claim = place.submit(Binding::new(path).schedule(1), Some(count.clone()), Arc::new(Balance(key))).unwrap();
-    Entry { place, claim, count }
+    let claim = place
+        .submit(
+            Binding::new(path).schedule(1),
+            Some(count.clone()),
+            Arc::new(Balance(key)),
+        )
+        .unwrap();
+    Entry {
+        place,
+        claim,
+        count,
+    }
 }
 
 fn report(q: &QueryAdmission, version: u64, capacity: u128, a: u128, b: u128) {
     q.begin_membership_refresh().finish_with_memory(
-        crate::MemorySummary { version, capacity, ..Default::default() },
+        crate::MemorySummary {
+            version,
+            capacity,
+            ..Default::default()
+        },
         &|_, low| if low == 1 { a } else { b },
     );
 }
@@ -183,28 +201,33 @@ fn report(q: &QueryAdmission, version: u64, capacity: u128, a: u128, b: u128) {
 #[test]
 fn balance_swap_is_one_application_and_return_debits_the_new_share() {
     let q = scheduler();
-    let path = [("parent",configured(Bytes(8),true)), ("batch",configured(Bytes(8),true))];
-    let mut a = active(&q,&path,1);
-    let mut b = active(&q,&path,2);
-    report(&q,1,30,9,3);
-    let mut waiter = submit(&q,&path,1);
+    let path = [
+        ("parent", configured(Bytes(8), true)),
+        ("batch", configured(Bytes(8), true)),
+    ];
+    let mut a = active(&q, &path, 1);
+    let mut b = active(&q, &path, 2);
+    report(&q, 1, 30, 9, 3);
+    let mut waiter = submit(&q, &path, 1);
     waiter.pending();
-    report(&q,2,30,3,9);
+    report(&q, 2, 30, 3, 9);
     waiter.pending();
     let stale = q.begin_quota_refresh();
     b.finish();
     let grant = waiter.place.observation().snapshot().grant.unwrap();
     assert_eq!(grant.update.source, crate::AdvanceSource::Return);
-    assert_eq!(grant.groups.len(),2);
+    assert_eq!(grant.groups.len(), 2);
     for group in &grant.groups {
-        assert_eq!(group.bytes,3);
+        assert_eq!(group.bytes, 3);
         assert!(group.relief.unwrap().cleared.memory);
-        assert_eq!(group.started,2);
+        assert_eq!(group.started, 2);
     }
-    stale.finish_with_memory(crate::MemorySummary::default(), &|_, id| if id == 1 {3} else {9});
+    stale.finish_with_memory(crate::MemorySummary::default(), &|_, id| {
+        if id == 1 { 3 } else { 9 }
+    });
     for group in q.exported_groups() {
-        assert_eq!(group.stats.bytes,3);
-        assert_eq!(group.stats.started,3);
+        assert_eq!(group.stats.bytes, 3);
+        assert_eq!(group.stats.started, 3);
     }
     waiter.finish();
     a.finish();
@@ -214,25 +237,31 @@ fn balance_swap_is_one_application_and_return_debits_the_new_share() {
 #[test]
 fn capacity_alone_reconsiders_unchanged_balances_and_freezes_each_grant() {
     let q = scheduler();
-    report(&q,1,30,0,0);
-    let group = GroupSettings { max_queued: Some(2), ..configured(Fraction(0.5),true) };
+    report(&q, 1, 30, 0, 0);
+    let group = GroupSettings {
+        max_queued: Some(2),
+        ..configured(Fraction(0.5), true)
+    };
     let path = [("batch", group)];
-    let mut a = active(&q,&path,1);
-    report(&q,1,20,12,0);
-    let mut b = submit(&q,&path,1);
-    let mut c = submit(&q,&path,1);
+    let mut a = active(&q, &path, 1);
+    report(&q, 1, 20, 12, 0);
+    let mut b = submit(&q, &path, 1);
+    let mut c = submit(&q, &path, 1);
     b.pending();
     c.pending();
-    assert_eq!(a.place.observation().active_path().unwrap().groups[0].limit,Some(10));
-    report(&q,2,24,12,0);
-    let before = |e:&Entry| e.place.observation().snapshot().grant.unwrap();
+    assert_eq!(
+        a.place.observation().active_path().unwrap().groups[0].limit,
+        Some(10)
+    );
+    report(&q, 2, 24, 12, 0);
+    let before = |e: &Entry| e.place.observation().snapshot().grant.unwrap();
     let first = before(&b);
     let second = before(&c);
-    assert_eq!(first.update.sequence,second.update.sequence);
-    assert_eq!(first.update.source,crate::AdvanceSource::Membership);
-    assert_eq!(first.groups[0].quota.running,1);
-    assert_eq!(second.groups[0].quota.running,2);
-    assert_eq!(first.groups[0].limit,Some(12));
+    assert_eq!(first.update.sequence, second.update.sequence);
+    assert_eq!(first.update.source, crate::AdvanceSource::Membership);
+    assert_eq!(first.groups[0].quota.running, 1);
+    assert_eq!(second.groups[0].quota.running, 2);
+    assert_eq!(first.groups[0].limit, Some(12));
     assert!(first.groups[0].relief.unwrap().cleared.memory);
     b.finish();
     c.finish();
@@ -244,13 +273,13 @@ fn capacity_alone_reconsiders_unchanged_balances_and_freezes_each_grant() {
 fn recovery_and_the_operation_selecting_the_waiter_are_independent() {
     let q = scheduler();
     let mut parent = settings(3, 3);
-    parent.quotas = QuotaSettings::default().with_cpu(None,10,1000);
-    let path = [("parent",parent), ("leaf",settings(3,3))];
-    let (mut a, meter) = super::quotas::metered(&q,&path);
-    meter.set(10,0);
+    parent.quotas = QuotaSettings::default().with_cpu(None, 10, 1000);
+    let path = [("parent", parent), ("leaf", settings(3, 3))];
+    let (mut a, meter) = super::quotas::metered(&q, &path);
+    meter.set(10, 0);
     q.refresh_quotas();
-    let b = submit(&q,&path,1);
-    let mut c = submit(&q,&path,1);
+    let b = submit(&q, &path, 1);
+    let mut c = submit(&q, &path, 1);
     c.pending();
     let mut tree = q.0.queue.lock().unwrap();
     let next = Instant::now() + Duration::from_secs(1);
@@ -259,9 +288,9 @@ fn recovery_and_the_operation_selecting_the_waiter_are_independent() {
     c.pending();
     drop(b);
     let path = c.place.observation().snapshot().grant.unwrap();
-    assert_eq!(path.update.source,crate::AdvanceSource::Withdrawal);
+    assert_eq!(path.update.source, crate::AdvanceSource::Withdrawal);
     let relief = path.groups[0].relief.unwrap();
-    assert_eq!(relief.update.source,crate::AdvanceSource::Recovery);
+    assert_eq!(relief.update.source, crate::AdvanceSource::Recovery);
     assert!(relief.cleared.cpu);
     c.finish();
     a.finish();
@@ -270,58 +299,79 @@ fn recovery_and_the_operation_selecting_the_waiter_are_independent() {
 #[test]
 fn waiting_observer_sees_only_final_balances_and_the_grant_in_the_same_update() {
     use crate::MemoryEventKind::*;
-    let q=scheduler();
-    let path=[("parent",configured(Bytes(8),true)),("leaf",configured(Bytes(8),false))];
-    let mut a=active(&q,&path,1);
-    let mut b=active(&q,&path,2);
-    report(&q,1,30,9,3);
-    let place=q.statement();
-    let (tx,rx)=std::sync::mpsc::channel();
-    let original=q.clone();
-    place.observe_memory(move |e|{
+    let q = scheduler();
+    let path = [
+        ("parent", configured(Bytes(8), true)),
+        ("leaf", configured(Bytes(8), false)),
+    ];
+    let mut a = active(&q, &path, 1);
+    let mut b = active(&q, &path, 2);
+    report(&q, 1, 30, 9, 3);
+    let place = q.statement();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let original = q.clone();
+    place.observe_memory(move |e| {
         // Delivery must run after both original locks have been released.
-        let _=original.snapshot();
-        tx.send((e.kind,e.path.update.sequence,e.path.groups[0].bytes,e.path.groups[1].quota.running)).unwrap();
+        let _ = original.snapshot();
+        tx.send((
+            e.kind,
+            e.path.update.sequence,
+            e.path.groups[0].bytes,
+            e.path.groups[1].quota.running,
+        ))
+        .unwrap();
     });
-    let claim=place.submit(Binding::new(&path).schedule(1),None,Arc::new(Balance(3))).unwrap();
-    report(&q,2,30,3,9);
-    report(&q,3,30,3,0);
+    let claim = place
+        .submit(Binding::new(&path).schedule(1), None, Arc::new(Balance(3)))
+        .unwrap();
+    report(&q, 2, 30, 3, 9);
+    report(&q, 3, 30, 3, 0);
     drop(claim);
-    let events=rx.try_iter().collect::<Vec<_>>();
-    assert_eq!(events.iter().map(|e|e.0).collect::<Vec<_>>(),[Queued,Applied,Applied,Granted,Returned]);
-    assert_eq!(events[1].2,12);
-    assert_eq!(events[2].2,3);
-    assert_eq!(events[2].1,events[3].1);
-    assert_eq!((events[2].3,events[3].3,events[4].3),(2,3,2));
-    let groups=q.exported_groups();
-    assert_eq!(groups.len(),1);
-    assert_eq!(groups[0].stats.started,3);
+    let events = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(
+        events.iter().map(|e| e.0).collect::<Vec<_>>(),
+        [Queued, Applied, Applied, Granted, Returned]
+    );
+    assert_eq!(events[1].2, 12);
+    assert_eq!(events[2].2, 3);
+    assert_eq!(events[2].1, events[3].1);
+    assert_eq!((events[2].3, events[3].3, events[4].3), (2, 3, 2));
+    let groups = q.exported_groups();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].stats.started, 3);
     a.finish();
     b.finish();
 }
 
-#[tokio::test(start_paused=true)]
+#[tokio::test(start_paused = true)]
 async fn only_the_last_restriction_on_the_path_explains_eligibility() {
-    for memory_last in [true,false] {
-        let q=scheduler();
-        let mut parent=settings(4,2);
-        parent.quotas=QuotaSettings::default().with_cpu(None,10,1000);
-        let mut leaf=configured(Bytes(8),true);
-        leaf.quotas=QuotaSettings::default().with_scan(20,1000);
-        let path=[("parent",parent),("leaf",leaf)];
-        let mut held=active(&q,&path,1);
-        let (mut work,meter)=super::quotas::metered(&q,&path);
-        meter.set(10,20);
-        q.begin_quota_refresh().finish_with_memory(crate::MemorySummary::default(),&|_,_|9);
-        let mut w=submit(&q,&path,1);
+    for memory_last in [true, false] {
+        let q = scheduler();
+        let mut parent = settings(4, 2);
+        parent.quotas = QuotaSettings::default().with_cpu(None, 10, 1000);
+        let mut leaf = configured(Bytes(8), true);
+        leaf.quotas = QuotaSettings::default().with_scan(20, 1000);
+        let path = [("parent", parent), ("leaf", leaf)];
+        let mut held = active(&q, &path, 1);
+        let (mut work, meter) = super::quotas::metered(&q, &path);
+        meter.set(10, 20);
+        q.begin_quota_refresh()
+            .finish_with_memory(crate::MemorySummary::default(), &|_, _| 9);
+        let mut w = submit(&q, &path, 1);
         w.pending();
-        let blocked=w.place.observation().snapshot().blocked.unwrap();
+        let blocked = w.place.observation().snapshot().blocked.unwrap();
         assert!(blocked.groups[0].quota.cpu_blocked && blocked.groups[1].quota.scan_blocked);
-        if !memory_last {report(&q,2,30,8,0); w.pending();}
+        if !memory_last {
+            report(&q, 2, 30, 8, 0);
+            w.pending();
+        }
         tokio::time::advance(Duration::from_secs(1)).await;
         q.refresh_quotas();
-        if memory_last {w.pending(); report(&q,3,30,8,0);}
-        let grant=w.place.observation().snapshot().grant.unwrap();
+        if memory_last {
+            w.pending();
+            report(&q, 3, 30, 8, 0);
+        }
+        let grant = w.place.observation().snapshot().grant.unwrap();
         if memory_last {
             assert!(grant.groups[0].relief.is_none());
             assert!(grant.groups[1].relief.unwrap().cleared.memory);
@@ -337,21 +387,31 @@ async fn only_the_last_restriction_on_the_path_explains_eligibility() {
 
 #[test]
 fn siblings_share_the_parent_balance_but_do_not_share_the_leaf_limit() {
-    for limit in [11,12] {
-        let q=scheduler();
-        let root=GroupSettings{max_queued:Some(2),hard_concurrency_limit:4,..configured(Bytes(limit),true)};
-        let left=[("p",root),("a",configured(Bytes(2),true))];
-        let right=[("p",root),("b",configured(Bytes(10),true))];
-        let mut a=active(&q,&left,1);
-        let mut b=active(&q,&right,2);
-        report(&q,1,30,3,9);
-        let mut aw=submit(&q,&left,1);
-        let mut bw=submit(&q,&right,1);
+    for limit in [11, 12] {
+        let q = scheduler();
+        let root = GroupSettings {
+            max_queued: Some(2),
+            hard_concurrency_limit: 4,
+            ..configured(Bytes(limit), true)
+        };
+        let left = [("p", root), ("a", configured(Bytes(2), true))];
+        let right = [("p", root), ("b", configured(Bytes(10), true))];
+        let mut a = active(&q, &left, 1);
+        let mut b = active(&q, &right, 2);
+        report(&q, 1, 30, 3, 9);
+        let mut aw = submit(&q, &left, 1);
+        let mut bw = submit(&q, &right, 1);
         aw.pending();
-        if limit==11 {bw.pending();}else{bw.finish();}
+        if limit == 11 {
+            bw.pending();
+        } else {
+            bw.finish();
+        }
         a.finish();
-        assert_eq!(q.exported_groups()[0].stats.bytes,9);
-        if limit==11 {bw.finish();}
+        assert_eq!(q.exported_groups()[0].stats.bytes, 9);
+        if limit == 11 {
+            bw.finish();
+        }
         aw.finish();
         b.finish();
     }

@@ -284,12 +284,15 @@ async fn bound_deadline_wins_before_submission_or_while_still_in_the_queue() {
             assert_eq!(f.workload.admission.snapshot().queued_queries, 1);
             tokio::time::advance(Duration::from_secs(2)).await;
             let at = tokio::time::Instant::now();
-            let original = f.service.observe_client_query(
-                "root",
-                registration.id().as_str(),
-                ClientQueryColumns::default(),
-                ClientQueryTime::new(at.into_std(), SystemTime::now()),
-            ).unwrap();
+            let original = f
+                .service
+                .observe_client_query(
+                    "root",
+                    registration.id().as_str(),
+                    ClientQueryColumns::default(),
+                    ClientQueryTime::new(at.into_std(), SystemTime::now()),
+                )
+                .unwrap();
             assert_eq!(original.queued, Duration::from_secs(1));
             assert_eq!(original.resource_group_wait, Duration::from_secs(2));
             assert_eq!(original.state, ClientQueryState::Queued);
@@ -494,7 +497,8 @@ async fn dispatch_clock_ends_on_claim_or_prior_management_cancel() {
                 },
             );
             let service = if file {
-                let service = StatementService::with_manager(Arc::new(Groups), std::task::Waker::wake);
+                let service =
+                    StatementService::with_manager(Arc::new(Groups), std::task::Waker::wake);
                 service.admission.open();
                 service
             } else {
@@ -544,20 +548,29 @@ async fn dispatch_clock_ends_on_claim_or_prior_management_cancel() {
             assert!(futures::poll!(&mut next).is_pending());
             advance(seconds(3)).await;
             let row = observe();
-            assert_eq!((row.queued, row.resource_group_wait), (seconds(3), seconds(3)));
+            assert_eq!(
+                (row.queued, row.resource_group_wait),
+                (seconds(3), seconds(3))
+            );
             advance(seconds(2)).await;
             assert!(holder.settle());
             advance(seconds(1)).await;
             let row = observe();
             assert_eq!(row.state, ClientQueryState::Queued);
-            assert_eq!((row.queued, row.resource_group_wait), (seconds(6), seconds(5)));
+            assert_eq!(
+                (row.queued, row.resource_group_wait),
+                (seconds(6), seconds(5))
+            );
             let counts = service.admission.snapshot();
             assert_eq!((counts.admitted_queries, counts.queued_queries), (1, 0));
             if cancel {
-                let receipt = f.service
+                let receipt = f
+                    .service
                     .request_query_cancellation(
                         registration.id().as_str(),
-                        ManagementCancellationRequest::Cancel { user: "root".into() },
+                        ManagementCancellationRequest::Cancel {
+                            user: "root".into(),
+                        },
                         now(),
                     )
                     .unwrap()
@@ -568,7 +581,8 @@ async fn dispatch_clock_ends_on_claim_or_prior_management_cancel() {
                 assert_eq!(row.queued, seconds(6));
                 assert!(next.await.is_err());
                 assert_eq!(
-                    f.service.settle_client_query(&registration, user_canceled(), now()),
+                    f.service
+                        .settle_client_query(&registration, user_canceled(), now()),
                     Some(ClientQueryConclusion::ManagementCancellation(receipt))
                 );
             } else {
@@ -577,9 +591,14 @@ async fn dispatch_clock_ends_on_claim_or_prior_management_cancel() {
                 advance(seconds(2)).await;
                 let row = observe();
                 assert_eq!(row.state, ClientQueryState::Running);
-                assert_eq!((row.queued, row.resource_group_wait), (seconds(7), seconds(5)));
+                assert_eq!(
+                    (row.queued, row.resource_group_wait),
+                    (seconds(7), seconds(5))
+                );
                 drop(owner);
-                f.service.settle_client_query(&registration, user_canceled(), now()).unwrap();
+                f.service
+                    .settle_client_query(&registration, user_canceled(), now())
+                    .unwrap();
             }
             let row = observe();
             assert_eq!(row.state, ClientQueryState::Failed);
@@ -637,9 +656,14 @@ async fn prepared_statement_includes_group_configuration_only_in_dispatch_time()
     let position = claim.await.unwrap();
     let row = f.observe(&registration, 10_000);
     assert_eq!(row.state, ClientQueryState::Running);
-    assert_eq!((row.queued, row.resource_group_wait), (seconds(7), seconds(4)));
+    assert_eq!(
+        (row.queued, row.resource_group_wait),
+        (seconds(7), seconds(4))
+    );
     drop((position, owner, session));
-    f.service.settle_client_query(&registration, user_canceled(), f.at(11_000)).unwrap();
+    f.service
+        .settle_client_query(&registration, user_canceled(), f.at(11_000))
+        .unwrap();
     let history = f.observe(&registration, 12_000);
     assert_eq!(history.queued, row.queued);
     assert_eq!(history.resource_group_wait, row.resource_group_wait);

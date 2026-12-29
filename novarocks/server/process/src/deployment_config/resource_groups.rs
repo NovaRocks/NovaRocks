@@ -247,9 +247,16 @@ impl SelectedGroup for SelectedFileGroup {
             }),
             scheduling_weight: settings.scheduling_weight,
             quotas,
-            soft_memory_limit: match settings.soft_memory_limit.unwrap_or(SoftMemoryLimit::Fraction(1.0)) {
-                SoftMemoryLimit::Bytes(bytes) => novarocks_query_admission::SoftMemoryLimit::Bytes(bytes),
-                SoftMemoryLimit::Fraction(share) => novarocks_query_admission::SoftMemoryLimit::Fraction(share),
+            soft_memory_limit: match settings
+                .soft_memory_limit
+                .unwrap_or(SoftMemoryLimit::Fraction(1.0))
+            {
+                SoftMemoryLimit::Bytes(bytes) => {
+                    novarocks_query_admission::SoftMemoryLimit::Bytes(bytes)
+                }
+                SoftMemoryLimit::Fraction(share) => {
+                    novarocks_query_admission::SoftMemoryLimit::Fraction(share)
+                }
             },
             jmx_export: settings.jmx_export.unwrap_or(false),
         })

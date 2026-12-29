@@ -138,7 +138,10 @@ impl Queue {
             memory: group.memory_blocked(id, self.capacity),
         };
         if blocked == Blocked::default() && group.blocked != blocked {
-            group.relief = Some(Relief { update: self.update, cleared: group.blocked });
+            group.relief = Some(Relief {
+                update: self.update,
+                cleared: group.blocked,
+            });
         }
         group.blocked = blocked;
     }
@@ -167,7 +170,8 @@ impl Queue {
             let group = &self.groups[id.0];
             let mut stats = self.stats(id);
             if let (Some(since), Some(relief)) = (since, group.relief)
-                && relief.update.sequence > since {
+                && relief.update.sequence > since
+            {
                 last = last.max(relief.update.sequence);
                 stats.relief = Some(relief);
             }
@@ -178,16 +182,28 @@ impl Queue {
         for group in &mut groups {
             group.relief = group.relief.filter(|r| r.update.sequence == last);
         }
-        AdmissionPath { update: self.update, memory: self.summary, groups }
+        AdmissionPath {
+            update: self.update,
+            memory: self.summary,
+            groups,
+        }
     }
 
     pub(in crate::admission) fn blocked_path(&self, target: GroupId, history: &StatementAdmission) {
-        history.events.blocked.set(Arc::new(self.path_stats(target, None))).expect("one placement");
+        history
+            .events
+            .blocked
+            .set(Arc::new(self.path_stats(target, None)))
+            .expect("one placement");
     }
 
     pub(super) fn grant_path(&self, target: GroupId, history: &StatementAdmission) {
         let since = history.events.blocked.get().map(|p| p.update.sequence);
-        history.events.grant.set(Arc::new(self.path_stats(target, since))).expect("one grant");
+        history
+            .events
+            .grant
+            .set(Arc::new(self.path_stats(target, since)))
+            .expect("one grant");
     }
 
     fn waiting_queries(&self, id: GroupId) -> i64 {
@@ -195,22 +211,30 @@ impl Queue {
         if !group.attached {
             return group.queued.into();
         }
-        group.children.values().filter_map(|&child| {
-            let g = &self.groups[child.0];
-            g.has_capacity(child, self.capacity).then(|| {
-                i64::from(g.queued).min(i64::from(g.hard_limit) - i64::from(g.usage.running))
+        group
+            .children
+            .values()
+            .filter_map(|&child| {
+                let g = &self.groups[child.0];
+                g.has_capacity(child, self.capacity).then(|| {
+                    i64::from(g.queued).min(i64::from(g.hard_limit) - i64::from(g.usage.running))
+                })
             })
-        }).sum()
+            .sum()
     }
 }
 
 impl QueryAdmission {
     pub fn exported_groups(&self) -> Vec<ExportedGroup> {
         let queue = self.0.queue.lock().unwrap();
-        queue.exported.iter().map(|&id| ExportedGroup {
-            stats: queue.stats(id),
-            waiting: queue.waiting_queries(id),
-        }).collect()
+        queue
+            .exported
+            .iter()
+            .map(|&id| ExportedGroup {
+                stats: queue.stats(id),
+                waiting: queue.waiting_queries(id),
+            })
+            .collect()
     }
 }
 
@@ -220,7 +244,10 @@ impl StatementAdmission {
         let (weak, id) = self.events.position.get()?;
         let scheduler = weak.upgrade()?;
         let queue = scheduler.queue.lock().unwrap();
-        let target = queue.waiting.get(id).map(|entry| entry.target)
+        let target = queue
+            .waiting
+            .get(id)
+            .map(|entry| entry.target)
             .or_else(|| queue.running.get(id).map(|entry| entry.target))?;
         Some(queue.path_stats(target, None))
     }
