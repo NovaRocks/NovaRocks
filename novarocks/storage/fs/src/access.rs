@@ -40,6 +40,9 @@ use url::{Host, Url};
 
 use crate::http_transport::Reqwest012Transport;
 
+#[cfg(unix)]
+mod local_generation;
+
 #[path = "object_store_signing.rs"]
 mod object_store_signing;
 #[path = "oss_signing.rs"]
@@ -819,6 +822,10 @@ impl BoundFile {
         let read = match self.condition() {
             Some(ReadCondition::Version(version)) => read.version(version),
             Some(ReadCondition::ETag(tag)) => read.if_match(tag),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(_)) => {
+                return self.read_local_bytes(range, cancellation).await;
+            }
             None => read,
         };
         let (read, length) = match range {
@@ -906,6 +913,10 @@ impl BoundFile {
         let open = match self.condition() {
             Some(ReadCondition::Version(version)) => open.version(version),
             Some(ReadCondition::ETag(tag)) => open.if_match(tag),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(version)) => {
+                return version.read_into(self, start, target, cancellation).await;
+            }
             None => open,
         };
         let reader = tokio::select! {
@@ -978,6 +989,10 @@ impl BoundFile {
         let stat = match self.condition() {
             Some(ReadCondition::Version(version)) => stat.version(version),
             Some(ReadCondition::ETag(tag)) => stat.if_match(tag),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(version)) => {
+                return version.stat(self, cancellation).await;
+            }
             None => stat,
         };
         let metadata = tokio::select! {
@@ -1004,6 +1019,17 @@ impl BoundFile {
                 return Err(FileError::invalid(
                     "file generation differs from its original binding",
                 ));
+            }
+            return Ok(self);
+        }
+        #[cfg(unix)]
+        if self.access.scheme == FsScheme::Local {
+            if let Some(version) = self.local_generation(cancellation).await? {
+                self.identity.generation = Some(FileGeneration {
+                    table_uuid,
+                    added_snapshot_id,
+                    condition: Some(ReadCondition::Local(Box::new(version))),
+                });
             }
             return Ok(self);
         }
@@ -1059,6 +1085,8 @@ impl Drop for IncompleteRead<'_> {
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum ReadCondition {
+    #[cfg(unix)]
+    Local(Box<local_generation::LocalGeneration>),
     Version(Box<str>),
     ETag(Box<str>),
 }
@@ -1092,6 +1120,8 @@ impl FileGeneration {
     pub(crate) fn heap_bytes(&self) -> usize {
         match &self.condition {
             Some(ReadCondition::Version(v) | ReadCondition::ETag(v)) => v.len(),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(_)) => size_of::<local_generation::LocalGeneration>(),
             None => 0,
         }
     }

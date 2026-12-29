@@ -14,7 +14,9 @@ use crate::scenario::{
 use anyhow::{Context, Result, ensure};
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3EventKind, DelayedS3Proxy};
+use novarocks_cluster_harness::delayed_s3::{
+    DelayedS3Config, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy, DelayedS3ReadMatch,
+};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
@@ -28,6 +30,7 @@ use std::time::{Duration, Instant};
 
 const CATALOG: &str = "generation";
 const TABLE: &str = "generation.inputs.sample";
+const CONFLICT: &str = "generation.inputs.conflict";
 const QUERY: &str = "SELECT sum(v) FROM generation.inputs.sample";
 const KEYS: (&str, &str) = (
     "NOVAROCKS_GENERATION_ACCESS_KEY",
@@ -137,6 +140,10 @@ impl Scenario for Generation {
             .map(|_| {
                 controls::Spec::observed(QUERY.to_owned(), &[controls::READER, controls::GRPC])
             })
+            .chain(std::iter::once(controls::Spec::observed(
+                format!("SELECT sum(v) FROM {CONFLICT}"),
+                &[controls::READER, controls::GRPC],
+            )))
             .collect();
         self.controls
             .freeze(specs, false, &[], size, deadline)
@@ -237,13 +244,44 @@ impl Scenario for Generation {
                 "replacement never fetched the previously cached range"
             );
             context.action(format!("added snapshots {added} then {replacement}"));
-            Ok(())
+            // A different object prevents an already warm range concealing
+            // the actual conditional GET. Keep the layout and reader unchanged.
+            let range = cold
+                .iter()
+                .find(|r| !warm.contains(r))
+                .context("no cold data range")?
+                .clone();
+            let other = path.replace("source.parquet", "conflict.parquet");
+            sql.execute(format!(
+                "CREATE TABLE {CONFLICT} (v BIGINT) WITH (format_version = 2)"
+            ))?;
+            store.write(&other, parquet(0)?)?;
+            sql.execute(format!("ALTER TABLE {CONFLICT} EXECUTE add_files(location => '{other}', format => 'PARQUET')"))?;
+            self.conflict(
+                context,
+                &actor,
+                proxy,
+                DelayedS3ReadMatch {
+                    method: "GET".parse()?,
+                    object_path: format!(
+                        "/{}",
+                        other.strip_prefix("s3://").context("expected S3 path")?
+                    ),
+                    object_id: "conflict".into(),
+                    range: Some(range),
+                },
+                || store.write(&other, parquet(ROWS)?),
+            )
         })();
+        let drop_conflict = sql
+            .execute(format!("DROP TABLE IF EXISTS {CONFLICT}"))
+            .map(drop)
+            .map_err(Into::into);
         let cleanup = sql
             .execute(format!("DROP TABLE IF EXISTS {TABLE}"))
             .map(drop)
             .map_err(Into::into);
-        controls::with_cleanup(result, cleanup)
+        controls::with_cleanup(result, controls::with_cleanup(drop_conflict, cleanup))
     }
     fn teardown(&self) -> Result<()> {
         if let Some(mut fixture) = self
@@ -349,18 +387,93 @@ impl Generation {
         } else {
             result?;
         }
-        let ranges = proxy
-            .take_event_log()?
-            .into_iter()
-            .filter(|event| {
-                event.object_id.as_deref() == Some("source")
-                    && event.kind == DelayedS3EventKind::BodyComplete
-                    && event.method.as_str() == "GET"
-                    && event.bytes > 0
+        let events = proxy.take_event_log()?;
+        let ranges = events
+            .iter()
+            .filter_map(|event| {
+                if event.object_id.as_deref() != Some("source")
+                    || event.kind != DelayedS3EventKind::BodyComplete
+                    || event.method.as_str() != "GET"
+                    || !events.iter().any(|headers| {
+                        headers.request_id == event.request_id
+                            && headers.kind == DelayedS3EventKind::UpstreamHeaders
+                            && headers.status == Some(206)
+                    })
+                {
+                    return None;
+                }
+                let range = event.range.as_ref()?;
+                let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
+                let length = end
+                    .parse::<u64>()
+                    .ok()?
+                    .checked_sub(start.parse().ok()?)?
+                    .checked_add(1)?;
+                (length == event.bytes).then(|| range.clone())
             })
-            .map(|event| format!("{:?}/{}", event.range, event.bytes))
             .collect::<Vec<_>>();
         context.action(format!("scan {index} ranges {ranges:?}"));
         Ok(ranges)
+    }
+
+    fn conflict(
+        &self,
+        context: &mut ScenarioContext,
+        actor: &TrinoClient,
+        proxy: &DelayedS3Proxy,
+        key: DelayedS3ReadMatch,
+        replace: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let selected = self.controls.take(5)?;
+        let deadline = context.deadline();
+        proxy.take_event_log()?;
+        let hold = proxy.hold_next_read_matching(key.clone(), DelayedS3HoldMode::BeforeForward)?;
+        let mut observation = None;
+        let result = with_original_query(actor, &selected.statement.sql, |query| {
+            observation = Some(selected.statement.arm_client_query(
+                context,
+                &query.id,
+                &selected.statement.sql,
+            )?);
+            let changed = hold
+                .wait_until_entered(context.remaining("conditional GET")?)
+                .and_then(|_| replace());
+            hold.release();
+            changed?;
+            let mut failed = false;
+            while query.open {
+                let response = query.get(actor)?;
+                ensure!(response.status == 200, "query transport failed");
+                let page = response.json()?;
+                ensure!(
+                    page["data"].as_array().is_none_or(Vec::is_empty),
+                    "published a mixed-generation result"
+                );
+                failed |= page["error"].is_object();
+            }
+            ensure!(failed, "conditional failure was lost");
+            let events = proxy.take_event_log()?;
+            let mut conflicts = 0;
+            for event in events.iter().filter(|e| {
+                e.object_id.as_ref() == Some(&key.object_id)
+                    && e.method == key.method
+                    && e.range == key.range
+                    && e.kind == DelayedS3EventKind::UpstreamHeaders
+            }) {
+                ensure!(
+                    event.status == Some(412),
+                    "conditional mismatch was bypassed"
+                );
+                conflicts += 1;
+            }
+            ensure!(conflicts > 0, "missing If-Match conflict");
+            Ok(())
+        });
+        if let Some(obs) = observation {
+            let cleanup = controls::settle_statement_observation(context, &obs, false, deadline);
+            controls::with_cleanup(result, cleanup)
+        } else {
+            result
+        }
     }
 }

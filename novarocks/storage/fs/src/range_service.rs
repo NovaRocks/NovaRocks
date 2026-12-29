@@ -269,7 +269,10 @@ impl FileRangeBinding {
     ) -> FileResult<FileStatStart> {
         let admission = self.admit(&cancellation)?;
         Ok(
-            match self.service.queue_stat(self.scope, admission, file)? {
+            match self
+                .service
+                .queue_stat(self.scope, admission, file, StatOperation::Size)?
+            {
                 Queued::Started(request) => FileStatStart::Started(request),
                 Queued::Deferred(_) => FileStatStart::Deferred,
             },
@@ -282,6 +285,32 @@ impl FileRangeBinding {
         file: BoundFile,
         cancellation: FileCancellation,
     ) -> FileResult<FileStatRequest> {
+        self.metadata_wait(file, cancellation, StatOperation::Size)
+            .await
+    }
+
+    /// Acquire a generation under the same source and process windows as a HEAD.
+    pub async fn pin_generation(
+        &self,
+        file: BoundFile,
+        table_uuid: [u8; 16],
+        added_snapshot_id: i64,
+        cancellation: FileCancellation,
+    ) -> FileResult<crate::FileIdentity> {
+        let operation = StatOperation::Pin(table_uuid, added_snapshot_id);
+        let mut request = self.metadata_wait(file, cancellation, operation).await?;
+        match request.metadata_ready().await? {
+            StatOutput::Pinned(identity) => Ok(*identity),
+            StatOutput::Size(_) => unreachable!("pin request returns a file identity"),
+        }
+    }
+
+    async fn metadata_wait(
+        &self,
+        file: BoundFile,
+        cancellation: FileCancellation,
+        operation: StatOperation,
+    ) -> FileResult<FileStatRequest> {
         let _waiter = DemandWaitGuard::new(Arc::clone(&self.service));
         let mut admission = self.admit(&cancellation)?;
         loop {
@@ -290,7 +319,7 @@ impl FileRangeBinding {
             changed.as_mut().enable();
             match self
                 .service
-                .queue_stat(self.scope, admission, file.clone())?
+                .queue_stat(self.scope, admission, file.clone(), operation)?
             {
                 Queued::Started(request) => return Ok(request),
                 Queued::Deferred(deferred) => {
@@ -322,7 +351,7 @@ pub struct FileStatRequest {
     service: Arc<FileRangeService>,
     id: u64,
     cancellation: FileCancellation,
-    size: Option<oneshot::Receiver<FileResult<u64>>>,
+    metadata: Option<oneshot::Receiver<FileResult<StatOutput>>>,
     exit: Option<oneshot::Receiver<FileResult<()>>>,
 }
 
@@ -336,8 +365,15 @@ impl FileStatRequest {
     /// The object's current size. Awaited in place: a dropped wait loses
     /// nothing and a later one receives the same answer.
     pub async fn size_ready(&mut self) -> FileResult<u64> {
+        match self.metadata_ready().await? {
+            StatOutput::Size(size) => Ok(size),
+            StatOutput::Pinned(_) => unreachable!("size request returns a size"),
+        }
+    }
+
+    async fn metadata_ready(&mut self) -> FileResult<StatOutput> {
         let receiver = self
-            .size
+            .metadata
             .as_mut()
             .ok_or_else(|| FileError::invalid("stat result already consumed"))?;
         let outcome = tokio::select! {
@@ -345,7 +381,7 @@ impl FileStatRequest {
             outcome = receiver => outcome,
             error = self.cancellation.ended() => return Err(error),
         };
-        self.size = None;
+        self.metadata = None;
         outcome
             .map_err(|_| FileError::new(FileErrorKind::Internal, "stat request lost its result"))?
     }
@@ -600,8 +636,9 @@ enum RequestWork {
     /// One HEAD of the bound file, a single unit.
     Stat {
         pending: bool,
-        size: Option<u64>,
-        result: Option<oneshot::Sender<FileResult<u64>>>,
+        operation: StatOperation,
+        metadata: Option<StatOutput>,
+        result: Option<oneshot::Sender<FileResult<StatOutput>>>,
     },
 }
 
@@ -618,9 +655,11 @@ impl RequestWork {
             Self::Read { pending, .. } => {
                 DispatchUnit::Segment(pending.pop_front().expect("queued segment"))
             }
-            Self::Stat { pending, .. } => {
+            Self::Stat {
+                pending, operation, ..
+            } => {
                 *pending = false;
-                DispatchUnit::Stat
+                DispatchUnit::Stat(*operation)
             }
         }
     }
@@ -652,7 +691,7 @@ impl RequestWork {
             (Self::Read { completed, .. }, UnitOutput::Segment { index, bytes }) => {
                 completed[index] = Some(bytes);
             }
-            (Self::Stat { size, .. }, UnitOutput::Stat(stat)) => *size = Some(stat),
+            (Self::Stat { metadata, .. }, UnitOutput::Stat(stat)) => *metadata = Some(stat),
             _ => unreachable!("a unit reports the work it was dispatched for"),
         }
     }
@@ -690,15 +729,15 @@ impl RequestWork {
                 send_result(Some(sender), result);
             }
             Self::Stat {
-                size,
+                metadata,
                 result: Some(sender),
                 ..
             } => {
                 let result = delivery.run(|| {
-                    size.ok_or_else(|| {
+                    metadata.ok_or_else(|| {
                         FileError::new(
                             FileErrorKind::Internal,
-                            "stat request exited without a size",
+                            "stat request exited without metadata",
                         )
                     })
                 });
@@ -721,16 +760,27 @@ fn send_result<T>(sender: Option<oneshot::Sender<FileResult<T>>>, result: FileRe
     }
 }
 
+#[derive(Clone, Copy)]
+enum StatOperation {
+    Size,
+    Pin([u8; 16], i64),
+}
+
+enum StatOutput {
+    Size(u64),
+    Pinned(Box<crate::FileIdentity>),
+}
+
 /// One dispatched unit of a request.
 enum DispatchUnit {
     Segment(Segment),
-    Stat,
+    Stat(StatOperation),
 }
 
 /// What a dispatched unit produced.
 enum UnitOutput {
     Segment { index: usize, bytes: BytesMut },
-    Stat(u64),
+    Stat(StatOutput),
 }
 
 struct RequestState {
@@ -1057,6 +1107,7 @@ impl FileRangeService {
         scope: FileRangeScope,
         admission: Admission,
         file: BoundFile,
+        operation: StatOperation,
     ) -> FileResult<Queued<FileStatRequest>> {
         let mut state = self
             .state
@@ -1069,7 +1120,7 @@ impl FileRangeService {
         if !self.make_demand_room_locked(&mut state) {
             return Ok(Queued::Deferred(admission));
         }
-        let ((size_sender, size), (exit_sender, exit)) =
+        let ((metadata_sender, metadata), (exit_sender, exit)) =
             admission.prepare(|| Ok((oneshot::channel(), oneshot::channel())))?;
         let Admission {
             id,
@@ -1088,8 +1139,9 @@ impl FileRangeService {
                     cancellation: cancellation.clone(),
                     work: RequestWork::Stat {
                         pending: true,
-                        size: None,
-                        result: Some(size_sender),
+                        operation,
+                        metadata: None,
+                        result: Some(metadata_sender),
                     },
                     active: 0,
                     failed: false,
@@ -1107,7 +1159,7 @@ impl FileRangeService {
             service: Arc::clone(self),
             id,
             cancellation,
-            size: Some(size),
+            metadata: Some(metadata),
             exit: Some(exit),
         }))
     }
@@ -1451,11 +1503,19 @@ impl FileRangeService {
                             .map(|()| UnitOutput::Segment { index, bytes })
                         })
                     }
-                    DispatchUnit::Stat => {
-                        Box::pin(
-                            async move { file.stat(&cancellation).await.map(UnitOutput::Stat) },
-                        )
-                    }
+                    DispatchUnit::Stat(operation) => Box::pin(async move {
+                        let output = match operation {
+                            StatOperation::Size => {
+                                StatOutput::Size(file.stat(&cancellation).await?)
+                            }
+                            StatOperation::Pin(uuid, added) => {
+                                let pinned =
+                                    file.pin_generation(uuid, added, &cancellation).await?;
+                                StatOutput::Pinned(Box::new(pinned.identity().clone()))
+                            }
+                        };
+                        Ok(UnitOutput::Stat(output))
+                    }),
                 };
                 let task: FileIoFuture = Box::pin(ObservedFileIo {
                     observation: observation.clone(),

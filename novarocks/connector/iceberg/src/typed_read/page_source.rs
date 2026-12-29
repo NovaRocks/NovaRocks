@@ -49,10 +49,10 @@ use novarocks_connector_api::connector::read_stack::{
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 use novarocks_connector_types::{ConnectorValue, ConnectorValueType, Domain, TupleDomain};
 use novarocks_fs::{
-    BoundFile, FileGeneration, FileIdentity, FileProjection, FileReadContext, FileReadRange,
-    FileReadRequest, FileReaderOptions, FsAccessHandle, ParquetLeafPredicate,
-    ParquetMetadataInspection, ParquetPhysicalType, ParquetStatisticsSortOrder,
-    ParquetStatisticsValue, PreparedFileInput, ReaderSizing, plan_parquet_input_ranges,
+    BoundFile, FileIdentity, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
+    FileReaderOptions, FsAccessHandle, ParquetLeafPredicate, ParquetMetadataInspection,
+    ParquetPhysicalType, ParquetStatisticsSortOrder, ParquetStatisticsValue, PreparedFileInput,
+    ReaderSizing, plan_parquet_input_ranges,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -529,7 +529,9 @@ impl ReaderPageSourceWithRowPositions {
 type LiveFile = ([u8; 16], i64);
 type PinnedFiles = HashMap<
     (StorageAccessDomainId, FileIdentity, LiveFile),
-    Arc<tokio::sync::OnceCell<FileIdentity>>,
+    futures::future::Shared<
+        futures::future::BoxFuture<'static, Result<FileIdentity, ConnectorError>>,
+    >,
 >;
 
 pub(super) fn live_file(
@@ -582,34 +584,39 @@ impl ParquetFooterCache {
         let Some((uuid, added)) = live.filter(|_| file.file_cache().is_some()) else {
             return Ok(file);
         };
-        let slot = self
+        // A speculative reader may stop polling at any yield. Any other
+        // split can drive the same HEAD to completion, without waiting for
+        // the preparation window to advance or sharing the first reader's access.
+        use futures::FutureExt;
+        let cancellation = context.bounded_cancellation();
+        let pin = self
             .pins
             .lock()
             .map_err(|_| invalid("iceberg file pin lock failed"))?
-            .entry((file.access_domain(), raw.clone(), (uuid, added)))
-            .or_default()
-            .clone();
-        let identity = slot
-            .get_or_try_init(|| async {
-                match file.location().scheme() {
-                    // Iceberg publishes a local data object exactly once and
-                    // protects it for the lifetime of its live snapshot reference.
-                    novarocks_fs::FsScheme::Local => {
-                        Ok(raw.with_generation(FileGeneration::immutable(uuid, added)))
+            .entry((file.access_domain(), raw, (uuid, added)))
+            .or_insert_with(|| {
+                let range = context.range.clone();
+                let stop = cancellation.clone();
+                async move {
+                    if let Some(range) = range {
+                        range.pin_generation(file, uuid, added, stop).await
+                    } else {
+                        file.pin_generation(uuid, added, &stop)
+                            .await
+                            .map(|file| file.identity().clone())
                     }
-                    novarocks_fs::FsScheme::ObjectStore => file
-                        .pin_generation(uuid, added, &context.bounded_cancellation())
-                        .await
-                        .map(|pinned| pinned.identity().clone())
-                        .map_err(map_file_error),
-                    novarocks_fs::FsScheme::Hdfs => Ok(raw),
+                    .map_err(map_file_error)
                 }
+                .boxed()
+                .shared()
             })
-            .await?;
+            .clone();
+        let identity = tokio::select! {
+            result = pin => result?,
+            error = cancellation.ended() => return Err(map_file_error(error)),
+        };
         context.check_active().map_err(map_file_error)?;
-        access
-            .bind_location(path, identity.clone())
-            .map_err(map_file_error)
+        access.bind_location(path, identity).map_err(map_file_error)
     }
 
     /// Read one data file's footer, or hand back the copy this scan already has.

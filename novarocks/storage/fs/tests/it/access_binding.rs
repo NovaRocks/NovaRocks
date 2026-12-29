@@ -328,3 +328,101 @@ async fn bound_object_conditions_survive_stat_stream_retry_and_reopen() {
         .unwrap();
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_generation_rejects_equal_length_replacement_and_in_place_changes() {
+    use novarocks_connector_api::connector::ConnectorIoBytes;
+    use std::fs::{File, FileTimes};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("data");
+    let next = directory.path().join("replacement");
+    let cancellation = FileCancellation::new();
+    let cache = crate::common::file_cache(4096);
+    let resolver = FsAccessResolver::new().with_file_cache(cache.clone());
+    let external = ConnectorIoBytes::default();
+    let physical =
+        ConnectorIoBytes::default().child_with_read_sources(Default::default(), external.clone());
+    let access = resolver
+        .resolve_location(domain(1), path.to_string_lossy(), None)
+        .unwrap()
+        .with_physical_read_bytes(Some(&physical));
+    let bind = || {
+        access
+            .bind(0, FileIdentity::new(path.to_string_lossy(), 8, None))
+            .unwrap()
+    };
+    for (index, replace) in [true, false].into_iter().enumerate() {
+        let added = 42 + index as i64;
+        std::fs::write(&path, b"abcdefgh").unwrap();
+        let fixed_time = FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(42));
+        File::open(&path).unwrap().set_times(fixed_time).unwrap();
+        let file = bind()
+            .pin_generation([1; 16], added, &cancellation)
+            .await
+            .unwrap();
+        assert!(file.identity().generation().is_some());
+        assert_eq!(file.stat(&cancellation).await.unwrap(), 8);
+        let first = FileReadRange::bounded(0, 4).unwrap();
+        let second = FileReadRange::bounded(4, 4).unwrap();
+        let bytes = file.read(first, &cancellation).await.unwrap();
+        assert_eq!(bytes.as_ref(), b"abcd");
+        cache.populate(&file, 0, &bytes, &cancellation).unwrap();
+        let same = bind()
+            .pin_generation([1; 16], added, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(cache.lookup(&same, 0, 4).unwrap(), bytes);
+        let mut target = [0; 4];
+        same.read_into(second, &mut target, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(&target, b"efgh");
+        if replace {
+            std::fs::write(&next, b"ABCDEFGH").unwrap();
+            File::open(&next).unwrap().set_times(fixed_time).unwrap();
+            std::fs::rename(&next, &path).unwrap();
+        } else {
+            std::fs::write(&path, b"ABCDEFGH").unwrap();
+        }
+
+        let before = external.snapshot();
+        let reopened = access.bind(0, file.identity().clone()).unwrap();
+        assert_eq!(
+            reopened.stat(&cancellation).await.unwrap_err().kind(),
+            FileErrorKind::Conflict
+        );
+        assert_eq!(
+            file.read(FileReadRange::WholeFile, &cancellation)
+                .await
+                .unwrap_err()
+                .kind(),
+            FileErrorKind::Conflict
+        );
+        assert_eq!(
+            reopened
+                .read_into(second, &mut target, &cancellation)
+                .await
+                .unwrap_err()
+                .kind(),
+            FileErrorKind::Conflict
+        );
+        assert_eq!(external.snapshot(), before);
+        assert_eq!(physical.snapshot(), before);
+
+        let new = bind()
+            .pin_generation([1; 16], added, &cancellation)
+            .await
+            .unwrap();
+        assert!(cache.lookup(&new, 0, 4).is_none());
+        assert_eq!(
+            new.read(FileReadRange::WholeFile, &cancellation)
+                .await
+                .unwrap()
+                .as_ref(),
+            b"ABCDEFGH"
+        );
+    }
+}
