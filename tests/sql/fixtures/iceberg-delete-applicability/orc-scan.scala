@@ -98,11 +98,14 @@ object OrcScanFixture {
     val t = table(label, "id INT", 3)
     val ty: org.apache.iceberg.types.Type = if (unit == "ns") Types.TimestampNanoType.withZone()
       else Types.TimestampType.withZone()
+    // Iceberg interprets a LONG literal as microseconds even for a nanos column.
+    val literal: Literal[_] = if (unit == "ns") Literal.of("1969-12-31T23:59:59.999999999+00:00")
+      else Literal.of(value)
     if (kind == "write") {
       t.updateSchema().addColumn("ts", ty).commit()
-      t.updateSchema().updateColumnDefault("ts", Literal.of(value)).commit()
+      t.updateSchema().updateColumnDefault("ts", literal).commit()
     } else {
-      t.updateSchema().addColumn("ts", ty, Literal.of(value)).commit()
+      t.updateSchema().addColumn("ts", ty, literal).commit()
       if (kind == "initial") t.updateSchema().updateColumnDefault("ts", Literal.of(0L)).commit()
     }
     t.refresh()

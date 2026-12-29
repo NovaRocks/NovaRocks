@@ -645,6 +645,8 @@ fn freeze_interpretation(
     schema: &crate::iceberg::spec::Schema,
     spec: &crate::iceberg::spec::PartitionSpec,
 ) -> Result<(Arc<str>, Arc<str>, Retention), ConnectorError> {
+    // A manifest can carry a schema distinct from the retained table schemas.
+    crate::schema_capability::check_defaults(schema)?;
     let schema = serde_json::to_string(schema).map_err(|e| corrupt(e.to_string()))?;
     let spec = serde_json::to_string(spec).map_err(|e| corrupt(e.to_string()))?;
     let size = schema

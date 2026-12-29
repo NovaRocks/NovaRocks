@@ -34,10 +34,11 @@ SELECT order_id, amount, _pos FROM ice_rest_add_files.${case_db}.o_${uuid0}_full
 SELECT count(*) AS n FROM ice_rest_add_files.${case_db}.o_${uuid0}_full;
 
 -- query 4
--- @non_trino=NovaRocks exposes absolute file positions as _pos.
+-- @non_trino=The physical directory includes both stripes despite the incomplete hints. NovaRocks exposes _pos.
 SELECT order_id, amount, _pos FROM ice_rest_add_files.${case_db}.o_${uuid0}_partial ORDER BY order_id;
 
 -- query 5
+-- @non_trino=Only the second stripe is listed. Both stripes are present in the physical directory.
 SELECT count(*) AS n FROM ice_rest_add_files.${case_db}.o_${uuid0}_partial;
 
 -- query 6
@@ -110,7 +111,7 @@ SELECT count(id) AS n FROM ice_rest_add_files.${case_db}.o_${uuid0}_us_positive;
 EXPLAIN DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts < TIMESTAMP '1970-01-01 00:00:00.000000';
 
 -- query 24
--- @non_trino=NovaRocks cannot prove a whole-file match from pre-epoch ORC writer bounds.
+-- @skip_trino=NovaRocks cannot prove a whole-file match from pre-epoch ORC writer bounds.
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Cannot delete file where some, but not all, rows match filter
 -- @statement_stats=nodes=0
@@ -128,7 +129,7 @@ SELECT count(*) AS n FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$snapsho
 EXPLAIN DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts >= TIMESTAMP '1970-01-01 00:00:00.000000';
 
 -- query 28
--- @non_trino=NovaRocks cannot prove a whole-file match from pre-epoch ORC writer bounds.
+-- @skip_trino=NovaRocks cannot prove a whole-file match from pre-epoch ORC writer bounds.
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Cannot delete file where some, but not all, rows match filter
 -- @statement_stats=nodes=0
@@ -141,6 +142,7 @@ SELECT id FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
 SELECT count(*) AS n FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$snapshots";
 
 -- query 31
+-- @cleanup=true
 -- @result_contains=ORC_CLEANUP_OK
 shell: set -eu
 cleanup="$(mktemp)"

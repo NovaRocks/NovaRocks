@@ -42,6 +42,21 @@ use super::*;
 use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_test_turn};
 
 #[test]
+fn mixed_scans_apply_parquet_block_overrides_only_to_parquet() {
+    let overridden = ReaderSizing {
+        max_read_rows: NonZeroUsize::MIN,
+        max_read_bytes: 1,
+    };
+    let defaults = crate::file_reader::default_reader_sizing();
+    assert_ne!(defaults, overridden);
+    assert_eq!(
+        data_sizing(IcebergFileFormat::Parquet, overridden),
+        overridden
+    );
+    assert_eq!(data_sizing(IcebergFileFormat::Orc, overridden), defaults);
+}
+
+#[test]
 fn the_connector_shares_one_footer_cache_and_one_delete_manager() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let file_runtime: Arc<dyn FileIoRuntime> =
@@ -229,7 +244,7 @@ fn staged_parquet_file(
     let mut prepared = IcebergPreparedPageSource {
         verified: None,
         verification: None,
-        sizing: crate::file_reader::default_parquet_reader_sizing(),
+        sizing: crate::file_reader::default_reader_sizing(),
         table,
         split,
         columns: vec![IcebergColumnHandle::base_column_of(&schema, 1).unwrap()],

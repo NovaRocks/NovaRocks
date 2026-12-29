@@ -757,6 +757,15 @@ fn reader_sizing(execution: &IcebergReadExecution) -> Result<ReaderSizing, Conne
     })
 }
 
+// Both formats start with the same engine batch targets. Only Parquet
+// accepts catalog and session overrides for row count and block size.
+fn data_sizing(format: super::split::IcebergFileFormat, parquet: ReaderSizing) -> ReaderSizing {
+    match format {
+        super::split::IcebergFileFormat::Orc => crate::file_reader::default_reader_sizing(),
+        _ => parquet,
+    }
+}
+
 struct ReaderSettings {
     sizing: ReaderSizing,
     parquet_policy: ParquetInterpretationPolicy,
@@ -832,7 +841,7 @@ impl IcebergPageSourceProvider {
             cache: Some(DataCachePolicy::external(
                 self.options.cache_options.clone(),
             )),
-            budget: settings.sizing,
+            budget: data_sizing(split.file_format(), settings.sizing),
             reader_options: settings.reader_options,
             parquet_policy: settings.parquet_policy,
             scheduled_split_sequence_id,

@@ -394,7 +394,7 @@ fn bind(access: &FsAccessHandle, path: &str, size: u64) -> Result<BoundFile, Str
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn default_parquet_reader_sizing() -> ReaderSizing {
+pub(crate) fn default_reader_sizing() -> ReaderSizing {
     let defaults = crate::catalog_config::IcebergCatalogReadConfig::default();
     ReaderSizing {
         max_read_rows: NonZeroUsize::new(defaults.max_read_rows as usize)
@@ -414,7 +414,7 @@ fn whole_file_request(
         format: FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::SkipArrowHint),
         range: FileReadRange::WholeFile,
         projection,
-        sizing: default_parquet_reader_sizing(),
+        sizing: default_reader_sizing(),
         predicates: Arc::new([]),
         row_groups: None,
         options: Default::default(),
