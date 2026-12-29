@@ -31,9 +31,9 @@ use crate::{
 /// The caller must also await `drained` or `stop_and_drain` before releasing a
 /// request slot or a buffer reservation associated with that operation.
 pub struct FileRangeOperation {
-    file:BoundFile,
+    file: BoundFile,
     cancellation: FileCancellation,
-    result: Option<oneshot::Receiver<FileResult<(Bytes,usize)>>>,
+    result: Option<oneshot::Receiver<FileResult<(Bytes, usize)>>>,
     task: FileIoJob,
 }
 
@@ -48,14 +48,14 @@ impl FileRangeOperation {
         let cancellation = cancellation.child();
         let (sender, result) = oneshot::channel();
         let operation_cancellation = cancellation.clone();
-        let original=file.clone();
+        let original = file.clone();
         let task = spawner.spawn(Box::pin(async move {
             let outcome = file.read_unaccepted(range, &operation_cancellation).await;
             let _ = sender.send(outcome);
         }))?;
         Ok(Self {
             cancellation,
-            file:original,
+            file: original,
             result: Some(result),
             task,
         })
@@ -110,14 +110,22 @@ impl FileRangeOperation {
         let cancellation = cancellation.child();
         let (sender, result) = oneshot::channel();
         let operation_cancellation = cancellation.clone();
-        let original=file.clone();
+        let original = file.clone();
         let task = spawner.spawn(Box::pin(async move {
-            let outcome=file.read_segmented(range,&mut target,max_segment_bytes,&operation_cancellation).await.map(|cached|(target.freeze(),cached));
+            let outcome = file
+                .read_segmented(
+                    range,
+                    &mut target,
+                    max_segment_bytes,
+                    &operation_cancellation,
+                )
+                .await
+                .map(|cached| (target.freeze(), cached));
             let _ = sender.send(outcome);
         }))?;
         Ok(Self {
             cancellation,
-            file:original,
+            file: original,
             result: Some(result),
             task,
         })
@@ -127,12 +135,12 @@ impl FileRangeOperation {
     /// never a successful empty range. The receiver is awaited in place, so a
     /// dropped wait loses nothing and a later one receives the same outcome.
     pub async fn result_ready(&mut self) -> FileResult<Bytes> {
-        let (bytes,cached) = self.source_ready().await?;
-        self.file.accept(bytes.len(),cached);
+        let (bytes, cached) = self.source_ready().await?;
+        self.file.accept(bytes.len(), cached);
         Ok(bytes)
     }
 
-    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes,usize)> {
+    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes, usize)> {
         let receiver = self.result.as_mut().ok_or_else(|| {
             FileError::new(
                 FileErrorKind::Invalid,

@@ -55,9 +55,8 @@ fn private_coverage_is_clipped_to_the_request() {
 
 #[test]
 fn large_pages_are_merged_before_splitting_into_source_windows() {
-    let plan = |gaps: &[Range<u64>], size, expand| {
-        segments(gaps, size, 15 * MIB, 0..size, expand, WINDOW)
-    };
+    let plan =
+        |gaps: &[Range<u64>], size, expand| segments(gaps, size, 15 * MIB, 0..size, expand, WINDOW);
     // A hit after the first miss leaves the same gap as a cold request.
     let cold = [mib(0, 16)];
     assert_eq!(

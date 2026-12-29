@@ -22,8 +22,8 @@
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Barrier};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, UNIX_EPOCH};
 
 use tempfile::{TempDir, tempdir};
@@ -32,7 +32,10 @@ use super::super::PageKey;
 use super::super::store::Directory;
 
 fn key(byte: u8) -> PageKey {
-    PageKey { digest: [byte; 32], persistent: true }
+    PageKey {
+        digest: [byte; 32],
+        persistent: true,
+    }
 }
 
 fn open(capacity: u64) -> (TempDir, Arc<Directory>) {
@@ -43,7 +46,8 @@ fn open(capacity: u64) -> (TempDir, Arc<Directory>) {
 }
 
 fn files(root: &TempDir, ext: &str) -> Vec<PathBuf> {
-    fs::read_dir(root.path().join(".novarocks-pages-v1")).unwrap()
+    fs::read_dir(root.path().join(".novarocks-pages-v1"))
+        .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|e| e == ext))
         .collect()
@@ -125,7 +129,12 @@ fn corrupted_body_outside_the_slice_short_page_and_wrong_key_are_misses() {
     let (root, directory) = open(8);
     save(&directory, 1, b"abcd");
     let file = files(&root, "page").pop().unwrap();
-    File::options().write(true).open(file).unwrap().write_all(b"X").unwrap();
+    File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .write_all(b"X")
+        .unwrap();
     assert!(!directory.read(key(1), 4, 2, &mut [0; 2]));
     assert_eq!(directory.snapshot().used, 0);
 
@@ -196,7 +205,8 @@ fn expired_page_precedes_the_least_recently_read_live_page() {
     let ticks = clock.clone();
     let directory = Directory::with_clock(root.path(), 8, Duration::from_secs(10), move || {
         UNIX_EPOCH + Duration::from_secs(ticks.load(Ordering::Relaxed))
-    }).unwrap();
+    })
+    .unwrap();
     assert!(directory.recover_while(|| true).unwrap());
     save(&directory, 1, b"abcd");
     clock.store(8, Ordering::Relaxed);
@@ -252,7 +262,8 @@ fn stale_reader_cannot_remove_a_replacement_for_the_same_key() {
             gate.wait();
         }
         UNIX_EPOCH
-    }).unwrap();
+    })
+    .unwrap();
     assert!(directory.recover_while(|| true).unwrap());
     save(&directory, 1, b"abcd");
     std::thread::scope(|scope| {

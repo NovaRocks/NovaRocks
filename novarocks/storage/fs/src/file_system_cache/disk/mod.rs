@@ -15,19 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-
 //! Node-local copies of immutable pages. An index hit never grants authority.
 mod request;
 pub use request::{DiskConfig, DiskDirectory, DiskFileKey, DiskScope, PageKey};
+mod directories;
+mod entry;
+mod plan;
+mod read;
+mod recovery;
+mod store;
 #[cfg(test)]
 mod tests;
-mod plan;
-mod directories;
-mod recovery;
-mod read;
-mod store;
-mod entry;
 pub use directories::DiskStore;
-pub use store::DirectorySnapshot;
 pub use read::{DiskBinding, DiskCatalogStats};
 pub(crate) use read::{DiskCounters, PageRead, PageSegment};
+pub use store::DirectorySnapshot;

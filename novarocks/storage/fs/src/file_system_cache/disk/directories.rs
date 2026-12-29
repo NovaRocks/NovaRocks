@@ -43,7 +43,10 @@ impl DiskStore {
             ));
         }
         if config.directories.is_empty()
-            || config.directories.iter().any(|dir| dir.path.as_os_str().is_empty())
+            || config
+                .directories
+                .iter()
+                .any(|dir| dir.path.as_os_str().is_empty())
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -94,12 +97,17 @@ impl DiskStore {
     pub(crate) fn can_fill(&self, len: usize) -> bool {
         len != 0
             && len as u64 <= self.page_size
-            && self.directories.iter().any(|dir| dir.capacity() >= len as u64 && dir.ready())
+            && self
+                .directories
+                .iter()
+                .any(|dir| dir.capacity() >= len as u64 && dir.ready())
     }
 
     pub(crate) fn read(&self, key: PageKey, len: usize, offset: usize, target: &mut [u8]) -> bool {
         // Capacities or ordering may have changed since the page was written.
-        self.directories.iter().any(|dir| dir.ready() && dir.read(key, len, offset, target))
+        self.directories
+            .iter()
+            .any(|dir| dir.ready() && dir.read(key, len, offset, target))
     }
 
     pub(crate) fn reserve(&self, key: PageKey, len: usize) -> Option<Arc<PageFill>> {
@@ -108,7 +116,10 @@ impl DiskStore {
         }
         let owner = self.owner(key, len as u64)?;
         if !owner.ready()
-            || self.directories.iter().any(|dir| !Arc::ptr_eq(owner, dir) && dir.contains(key))
+            || self
+                .directories
+                .iter()
+                .any(|dir| !Arc::ptr_eq(owner, dir) && dir.contains(key))
         {
             return None;
         }
@@ -124,7 +135,10 @@ impl DiskStore {
         if total == 0 {
             return None;
         }
-        let prefix = key.digest.first_chunk().expect("128-bit page digest prefix");
+        let prefix = key
+            .digest
+            .first_chunk()
+            .expect("128-bit page digest prefix");
         let mut slot = u128::from_le_bytes(*prefix) % total;
         for dir in eligible {
             let capacity = u128::from(dir.capacity());

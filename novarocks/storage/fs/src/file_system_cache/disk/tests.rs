@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-
 //! Inspect private page identities and scheduling boundaries without exposing
 //! disk records, file locations or credentials through the public read API.
-mod request;
 mod plan;
-mod store;
+mod read;
 mod recovery;
+mod request;
+mod store;

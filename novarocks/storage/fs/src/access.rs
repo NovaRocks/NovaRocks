@@ -285,7 +285,6 @@ impl FsAccessHandle {
         self
     }
 
-
     /// Derive only a request view. The pooled operator, signer, client and
     /// authority identities remain the originals; no client/cache is minted.
     pub fn with_request_context(
@@ -781,7 +780,7 @@ impl BoundFile {
         self.disk_binding().map(|binding| &binding.counters)
     }
 
-    fn record_source(&self, bytes:usize) {
+    fn record_source(&self, bytes: usize) {
         if let Some(counter) = self.recorder() {
             counter.record_external(bytes as u64);
         }
@@ -789,7 +788,6 @@ impl BoundFile {
             meter.external(bytes);
         }
     }
-
 
     pub fn file_cache(&self) -> Option<&Arc<FileCache>> {
         self.access.file_cache.as_ref()
@@ -836,25 +834,44 @@ impl BoundFile {
         range: FileReadRange,
         cancellation: &FileCancellation,
     ) -> FileResult<Bytes> {
-        let (bytes,cached) = self.read_unaccepted(range, cancellation).await?;
+        let (bytes, cached) = self.read_unaccepted(range, cancellation).await?;
         self.accept(bytes.len(), cached);
         Ok(bytes)
     }
 
-    pub(crate) async fn read_unaccepted(&self, range: FileReadRange, cancellation: &FileCancellation) -> FileResult<(Bytes,usize)> {
+    pub(crate) async fn read_unaccepted(
+        &self,
+        range: FileReadRange,
+        cancellation: &FileCancellation,
+    ) -> FileResult<(Bytes, usize)> {
         cancellation.check()?;
         if self.disk_binding().is_some() {
             let span = self.source_span(range)?;
-            if let Some(read) = PageRead::prepare(self,span.clone())? {
+            if let Some(read) = PageRead::prepare(self, span.clone())? {
                 let mut bytes = Vec::new();
-                let len = usize::try_from(span.end - span.start).map_err(|_|FileError::invalid("file read exceeds address space"))?;
-                bytes.try_reserve_exact(len).map_err(|_| FileError::new(FileErrorKind::ResourceExhausted,"could not allocate page read target"))?;
-                bytes.resize(len,0);
-                let cached = read.serial(self,&mut bytes,crate::range_service::SEGMENT_BYTES,cancellation).await?;
-                return Ok((Bytes::from(bytes),cached));
+                let len = usize::try_from(span.end - span.start)
+                    .map_err(|_| FileError::invalid("file read exceeds address space"))?;
+                bytes.try_reserve_exact(len).map_err(|_| {
+                    FileError::new(
+                        FileErrorKind::ResourceExhausted,
+                        "could not allocate page read target",
+                    )
+                })?;
+                bytes.resize(len, 0);
+                let cached = read
+                    .serial(
+                        self,
+                        &mut bytes,
+                        crate::range_service::SEGMENT_BYTES,
+                        cancellation,
+                    )
+                    .await?;
+                return Ok((Bytes::from(bytes), cached));
             }
         }
-        self.read_source(range, cancellation).await.map(|bytes| (bytes,0))
+        self.read_source(range, cancellation)
+            .await
+            .map(|bytes| (bytes, 0))
     }
 
     async fn read_source(
@@ -919,13 +936,19 @@ impl BoundFile {
         target: &mut [u8],
         cancellation: &FileCancellation,
     ) -> FileResult<()> {
-        let limit=if self.disk_binding().is_some(){crate::range_service::SEGMENT_BYTES}else{usize::MAX};
-        let cached = self.read_segmented(range, target, limit, cancellation).await?;
+        let limit = if self.disk_binding().is_some() {
+            crate::range_service::SEGMENT_BYTES
+        } else {
+            usize::MAX
+        };
+        let cached = self
+            .read_segmented(range, target, limit, cancellation)
+            .await?;
         self.accept(target.len(), cached);
         Ok(())
     }
 
-    fn source_span(&self,range:FileReadRange) -> FileResult<std::ops::Range<u64>> {
+    fn source_span(&self, range: FileReadRange) -> FileResult<std::ops::Range<u64>> {
         let (start, length) = match range {
             FileReadRange::WholeFile => (0, self.identity.file_size()),
             FileReadRange::Bounded { offset, length } => (offset, length),
@@ -943,19 +966,33 @@ impl BoundFile {
     }
 
     pub(crate) async fn read_segmented(
-        &self,range:FileReadRange,target:&mut [u8],limit:usize,cancellation:&FileCancellation
-    )->FileResult<usize> {
+        &self,
+        range: FileReadRange,
+        target: &mut [u8],
+        limit: usize,
+        cancellation: &FileCancellation,
+    ) -> FileResult<usize> {
         cancellation.check()?;
         let span = self.source_span(range)?;
         if span.end - span.start != target.len() as u64 {
-            return Err(FileError::invalid("file read target length differs from the requested range"));
+            return Err(FileError::invalid(
+                "file read target length differs from the requested range",
+            ));
         }
-        if let Some(read) = PageRead::prepare(self,span.clone())? {
-            return read.serial(self,target,limit,cancellation).await;
+        if let Some(read) = PageRead::prepare(self, span.clone())? {
+            return read.serial(self, target, limit, cancellation).await;
         }
         let mut offset = span.start;
         for part in target.chunks_mut(limit) {
-            self.read_source_into(FileReadRange::Bounded{offset,length:part.len() as u64},part,cancellation).await?;
+            self.read_source_into(
+                FileReadRange::Bounded {
+                    offset,
+                    length: part.len() as u64,
+                },
+                part,
+                cancellation,
+            )
+            .await?;
             offset += part.len() as u64;
         }
         Ok(0)
@@ -981,18 +1018,30 @@ impl BoundFile {
             return Ok(());
         }
 
-        self.read_target(span,cancellation,ReadTarget::Direct(target)).await
+        self.read_target(span, cancellation, ReadTarget::Direct(target))
+            .await
     }
 
-    pub(crate) async fn stream_segment(&self,span:std::ops::Range<u64>,cancellation:&FileCancellation,consume:&mut (dyn FnMut(u64,&[u8])+ Send))->FileResult<()> {
-        self.read_target(span,cancellation,ReadTarget::Stream(consume)).await
+    pub(crate) async fn stream_segment(
+        &self,
+        span: std::ops::Range<u64>,
+        cancellation: &FileCancellation,
+        consume: &mut (dyn FnMut(u64, &[u8]) + Send),
+    ) -> FileResult<()> {
+        self.read_target(span, cancellation, ReadTarget::Stream(consume))
+            .await
     }
 
-    async fn read_target(&self,span:std::ops::Range<u64>,cancellation:&FileCancellation,mut target:ReadTarget<'_>)-> FileResult<()> {
+    async fn read_target(
+        &self,
+        span: std::ops::Range<u64>,
+        cancellation: &FileCancellation,
+        mut target: ReadTarget<'_>,
+    ) -> FileResult<()> {
         cancellation.check()?;
         let start = span.start;
         let end = span.end;
-        let expected = (end-start) as usize;
+        let expected = (end - start) as usize;
         let open = self
             .access
             .operator
@@ -1002,7 +1051,9 @@ impl BoundFile {
             Some(ReadCondition::ETag(tag)) => open.if_match(tag),
             #[cfg(unix)]
             Some(ReadCondition::Local(version)) => {
-                return version.read_into(self, start, expected, target, cancellation).await;
+                return version
+                    .read_into(self, start, expected, target, cancellation)
+                    .await;
             }
             None => open,
         };
@@ -1020,7 +1071,7 @@ impl BoundFile {
         };
         let mut partial = IncompleteRead {
             observed: 0,
-            file:self,
+            file: self,
         };
         let mut filled = 0usize;
         loop {
@@ -1041,8 +1092,8 @@ impl BoundFile {
                 ));
             }
             match &mut target {
-                ReadTarget::Direct(bytes)=> bytes[filled..next].copy_from_slice(&chunk),
-                ReadTarget::Stream(consume)=>consume(start+filled as u64,&chunk),
+                ReadTarget::Direct(bytes) => bytes[filled..next].copy_from_slice(&chunk),
+                ReadTarget::Stream(consume) => consume(start + filled as u64, &chunk),
             }
             filled = next;
         }
@@ -1158,7 +1209,7 @@ impl BoundFile {
 
 enum ReadTarget<'a> {
     Direct(&'a mut [u8]),
-    Stream(&'a mut (dyn FnMut(u64,&[u8]) + Send)),
+    Stream(&'a mut (dyn FnMut(u64, &[u8]) + Send)),
 }
 
 // Only incomplete streams contribute to the role's failure observation,
@@ -1171,7 +1222,11 @@ struct IncompleteRead<'a> {
 impl Drop for IncompleteRead<'_> {
     fn drop(&mut self) {
         if self.observed != 0 {
-            self.file.access.failed_read_bytes.recorder().record(self.observed as u64);
+            self.file
+                .access
+                .failed_read_bytes
+                .recorder()
+                .record(self.observed as u64);
             if let Some(meter) = self.file.disk_counters() {
                 meter.failed(self.observed);
             }

@@ -70,30 +70,54 @@ pub struct DiskBinding {
 }
 
 impl DiskStore {
-    pub fn bind(self: &Arc<Self>, scope: DiskScope, allowed: Option<Range<u64>>) -> Arc<DiskBinding> {
-        let counters = self.meters.lock().expect("disk cache metrics")
-            .entry(scope.catalog().to_owned()).or_default().clone();
-        Arc::new(DiskBinding {counters, store: self.clone(), scope, allowed})
+    pub fn bind(
+        self: &Arc<Self>,
+        scope: DiskScope,
+        allowed: Option<Range<u64>>,
+    ) -> Arc<DiskBinding> {
+        let counters = self
+            .meters
+            .lock()
+            .expect("disk cache metrics")
+            .entry(scope.catalog().to_owned())
+            .or_default()
+            .clone();
+        Arc::new(DiskBinding {
+            counters,
+            store: self.clone(),
+            scope,
+            allowed,
+        })
     }
 
     pub fn catalog_stats(&self) -> BTreeMap<String, DiskCatalogStats> {
-        self.meters.lock().expect("disk cache metrics").iter().map(|(name, counters)| {
-            (name.clone(), DiskCatalogStats {
-                hits: counters.hits.load(Relaxed),
-                misses: counters.misses.load(Relaxed),
-                bypasses: counters.bypasses.load(Relaxed),
-                bytes_read_from_cache: counters.cached.load(Relaxed),
-                bytes_read_externally: counters.external.load(Relaxed),
-                failed_read_bytes: counters.failed.load(Relaxed),
+        self.meters
+            .lock()
+            .expect("disk cache metrics")
+            .iter()
+            .map(|(name, counters)| {
+                (
+                    name.clone(),
+                    DiskCatalogStats {
+                        hits: counters.hits.load(Relaxed),
+                        misses: counters.misses.load(Relaxed),
+                        bypasses: counters.bypasses.load(Relaxed),
+                        bytes_read_from_cache: counters.cached.load(Relaxed),
+                        bytes_read_externally: counters.external.load(Relaxed),
+                        failed_read_bytes: counters.failed.load(Relaxed),
+                    },
+                )
             })
-        }).collect()
+            .collect()
     }
 }
 
 // The range service owns the job and window until the underlying I/O exits.
 // Hand off the executor core while doing synchronous positioned disk I/O.
 fn local_io<T>(step: impl FnOnce() -> T) -> T {
-    if tokio::runtime::Handle::try_current().is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread) {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
         tokio::task::block_in_place(step)
     } else {
         step()
@@ -110,28 +134,47 @@ pub(crate) struct PageRead {
 
 impl PageRead {
     pub(crate) fn prepare(file: &BoundFile, request: Range<u64>) -> FileResult<Option<Self>> {
-        let Some(binding) = file.disk_binding() else { return Ok(None) };
+        let Some(binding) = file.disk_binding() else {
+            return Ok(None);
+        };
         let size = file.identity().file_size();
         if request.start > request.end || request.end > size {
-            return Err(FileError::new(FileErrorKind::Corrupt, "page request exceeds bound file length"));
+            return Err(FileError::new(
+                FileErrorKind::Corrupt,
+                "page request exceeds bound file length",
+            ));
         }
         let allowed = binding.allowed.clone().unwrap_or(0..size);
         if request.start < allowed.start || request.end > allowed.end {
-            return Err(FileError::new(FileErrorKind::Permission, "file request exceeds authorized range"));
+            return Err(FileError::new(
+                FileErrorKind::Permission,
+                "file request exceeds authorized range",
+            ));
         }
         let page = binding.store.page_size();
         let key = binding.scope.file(file, page);
         let Some(key) = key.filter(|_| binding.store.can_fill(1)) else {
-            binding.counters.bypasses.fetch_add(1,Relaxed);
+            binding.counters.bypasses.fetch_add(1, Relaxed);
             return Ok(None);
         };
-        Ok(Some(Self { request, allowed, size, key, binding: binding.clone() }))
+        Ok(Some(Self {
+            request,
+            allowed,
+            size,
+            key,
+            binding: binding.clone(),
+        }))
     }
 
     /// Return verified prefixes in place. Discard a partially copied page on
     /// checksum failure by making the source overwrite its entire projection.
-    pub(crate) fn lookup(self, target:&mut [u8], present:Option<Range<u64>>, segment_size:usize, stop:&FileCancellation)
-        -> FileResult<(Vec<PageSegment>,usize)> {
+    pub(crate) fn lookup(
+        self,
+        target: &mut [u8],
+        present: Option<Range<u64>>,
+        segment_size: usize,
+        stop: &FileCancellation,
+    ) -> FileResult<(Vec<PageSegment>, usize)> {
         let store = &self.binding.store;
         let page_size = store.page_size();
         let mut remaining = holes(self.request.clone(), present);
@@ -144,11 +187,18 @@ impl PageRead {
                 let len = page_size.min(self.size - base) as usize;
                 let n = (gap.end.min(base + len as u64) - gap.start) as usize;
                 let start = (gap.start - self.request.start) as usize;
-                if !local_io(|| store.read(self.key.page(number), len, (gap.start - base) as usize, &mut target[start..start+n])) {
-                    self.binding.counters.misses.fetch_add(1,Relaxed);
+                if !local_io(|| {
+                    store.read(
+                        self.key.page(number),
+                        len,
+                        (gap.start - base) as usize,
+                        &mut target[start..start + n],
+                    )
+                }) {
+                    self.binding.counters.misses.fetch_add(1, Relaxed);
                     break;
                 }
-                self.binding.counters.hits.fetch_add(1,Relaxed);
+                self.binding.counters.hits.fetch_add(1, Relaxed);
                 gap.start += n as u64;
                 cached += n;
             }
@@ -156,12 +206,19 @@ impl PageRead {
         stop.check()?;
         remaining.retain(|gap| !gap.is_empty());
         let expand = remaining.iter().all(|gap| {
-            [gap.start,gap.end - 1].into_iter().all(|pos| {
+            [gap.start, gap.end - 1].into_iter().all(|pos| {
                 let base = pos - pos % page_size;
                 store.can_fill(page_size.min(self.size - base) as usize)
             })
         });
-        let plans = segments(&remaining,self.size,page_size,self.allowed,expand,segment_size);
+        let plans = segments(
+            &remaining,
+            self.size,
+            page_size,
+            self.allowed,
+            expand,
+            segment_size,
+        );
         let mut last: Option<Arc<Fill>> = None;
         let mut work = Vec::with_capacity(plans.len());
         for plan in plans {
@@ -170,23 +227,40 @@ impl PageRead {
                 // Ordered source segments can share only their boundary page.
                 if last.as_ref().is_none_or(|fill| fill.range != range) {
                     let key = self.key.page(range.start / page_size);
-                    last = Some(Arc::new(Fill { range, key, writer: OnceLock::new() }));
+                    last = Some(Arc::new(Fill {
+                        range,
+                        key,
+                        writer: OnceLock::new(),
+                    }));
                 }
                 fills.push(last.as_ref().expect("planned page").clone());
             }
-            work.push(PageSegment { source:plan.source, targets:plan.targets, fills, store:store.clone() });
+            work.push(PageSegment {
+                source: plan.source,
+                targets: plan.targets,
+                fills,
+                store: store.clone(),
+            });
         }
-        Ok((work,cached))
+        Ok((work, cached))
     }
 
-    pub(crate) async fn serial(self,file:&BoundFile,target:&mut [u8],limit:usize,stop:&FileCancellation) -> FileResult<usize> {
+    pub(crate) async fn serial(
+        self,
+        file: &BoundFile,
+        target: &mut [u8],
+        limit: usize,
+        stop: &FileCancellation,
+    ) -> FileResult<usize> {
         let base = self.request.start;
-        let (work,cached) = self.lookup(target,None,limit,stop)?;
+        let (work, cached) = self.lookup(target, None, limit, stop)?;
         for segment in work {
-            segment.run(file,stop,|offset,data| {
-                let start = (offset - base) as usize;
-                target[start..start+data.len()].copy_from_slice(data);
-            }).await?;
+            segment
+                .run(file, stop, |offset, data| {
+                    let start = (offset - base) as usize;
+                    target[start..start + data.len()].copy_from_slice(data);
+                })
+                .await?;
         }
         stop.check()?;
         Ok(cached)
@@ -209,34 +283,46 @@ pub(crate) struct PageSegment {
 impl PageSegment {
     pub(crate) async fn run(
         &self,
-        file:&BoundFile,
-        stop:&FileCancellation,
-        mut deliver:impl FnMut(u64,&[u8]) + Send,
+        file: &BoundFile,
+        stop: &FileCancellation,
+        mut deliver: impl FnMut(u64, &[u8]) + Send,
     ) -> FileResult<()> {
-        let mut consume = |offset:u64, bytes:&[u8]| {
+        let mut consume = |offset: u64, bytes: &[u8]| {
             let end = offset + bytes.len() as u64;
             for target in &self.targets {
                 let lo = offset.max(target.start);
                 let hi = end.min(target.end);
                 if lo < hi {
-                    deliver(lo,&bytes[(lo-offset) as usize..(hi-offset) as usize]);
+                    deliver(lo, &bytes[(lo - offset) as usize..(hi - offset) as usize]);
                 }
             }
-            if self.fills.is_empty() { return; }
+            if self.fills.is_empty() {
+                return;
+            }
             local_io(|| {
                 let first = self.fills.partition_point(|fill| fill.range.end <= offset);
                 for fill in &self.fills[first..] {
-                    if fill.range.start >= end { break; }
+                    if fill.range.start >= end {
+                        break;
+                    }
                     let lo = offset.max(fill.range.start);
                     let hi = end.min(fill.range.end);
-                    let writer = fill.writer.get_or_init(|| self.store.reserve(fill.key,(fill.range.end-fill.range.start) as usize));
+                    let writer = fill.writer.get_or_init(|| {
+                        self.store
+                            .reserve(fill.key, (fill.range.end - fill.range.start) as usize)
+                    });
                     if let Some(writer) = writer {
-                        writer.write((lo-fill.range.start) as usize,&bytes[(lo-offset) as usize..(hi-offset) as usize]);
+                        writer.write(
+                            (lo - fill.range.start) as usize,
+                            &bytes[(lo - offset) as usize..(hi - offset) as usize],
+                        );
                     }
                 }
             });
         };
-        let result = file.stream_segment(self.source.clone(), stop, &mut consume).await;
+        let result = file
+            .stream_segment(self.source.clone(), stop, &mut consume)
+            .await;
         if !self.fills.is_empty() {
             local_io(|| {
                 for fill in &self.fills {

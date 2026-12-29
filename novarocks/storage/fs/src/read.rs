@@ -110,7 +110,7 @@ pub struct PreparedFileInput {
 struct PendingRead {
     recorder: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
     meter: Option<Arc<crate::file_system_cache::disk::DiskCounters>>,
-    cached:usize,
+    cached: usize,
     bytes: usize,
 }
 
@@ -142,7 +142,7 @@ impl Debug for PreparedFileInput {
 impl PreparedFileInput {
     pub fn new(file: &BoundFile, offset: u64, backing: BytesMut) -> FileResult<Self> {
         let capacity = backing.capacity();
-        Self::from_completed(file, offset, backing.freeze(), capacity, 0,0)
+        Self::from_completed(file, offset, backing.freeze(), capacity, 0, 0)
     }
 
     pub(crate) fn from_completed(
@@ -150,7 +150,8 @@ impl PreparedFileInput {
         offset: u64,
         bytes: Bytes,
         retained_backing_capacity: usize,
-        missing_bytes: usize,cached:usize,
+        missing_bytes: usize,
+        cached: usize,
     ) -> FileResult<Self> {
         if bytes.is_empty() {
             return Err(FileError::invalid("prepared file input must be nonempty"));
@@ -182,8 +183,11 @@ impl PreparedFileInput {
             end,
             bytes,
             retained_backing_capacity,
-            pending: (missing_bytes!=0).then(||PendingRead{
-                recorder:file.recorder().cloned(),meter:file.disk_counters().cloned(),cached,bytes:missing_bytes
+            pending: (missing_bytes != 0).then(|| PendingRead {
+                recorder: file.recorder().cloned(),
+                meter: file.disk_counters().cloned(),
+                cached,
+                bytes: missing_bytes,
             }),
         })
     }
@@ -191,11 +195,15 @@ impl PreparedFileInput {
     /// Settle only the newly fetched bytes, at first reader consumption.
     pub fn accept(&mut self) {
         if let Some(pending) = self.pending.take() {
-            if let Some(recorder)=pending.recorder {
+            if let Some(recorder) = pending.recorder {
                 recorder.record(pending.bytes as u64);
-                if pending.cached!=0 {recorder.record_cache(pending.cached as u64);}
+                if pending.cached != 0 {
+                    recorder.record_cache(pending.cached as u64);
+                }
             }
-            if let Some(meter)=pending.meter {meter.accept(pending.cached);}
+            if let Some(meter) = pending.meter {
+                meter.accept(pending.cached);
+            }
         }
     }
 

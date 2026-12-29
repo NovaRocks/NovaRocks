@@ -46,7 +46,9 @@ impl FileId {
             _ => return None,
         };
         let token = stem.as_bytes().try_into().ok()?;
-        stem.bytes().all(|c| c.is_ascii_alphanumeric()).then_some((Self(token), temporary))
+        stem.bytes()
+            .all(|c| c.is_ascii_alphanumeric())
+            .then_some((Self(token), temporary))
     }
 
     pub(super) fn path(self, root: &Path) -> PathBuf {
@@ -92,16 +94,32 @@ impl Entry {
         let nanos = u32::from_le_bytes(take(&mut input));
         let body = u32::from_le_bytes(take(&mut input));
         let checksum = u32::from_le_bytes(take(&mut input));
-        if bytes != len || len == 0 || nanos >= 1_000_000_000 || crc32c(&buf[..TRAILER - 4]) != checksum {
+        if bytes != len
+            || len == 0
+            || nanos >= 1_000_000_000
+            || crc32c(&buf[..TRAILER - 4]) != checksum
+        {
             return Err(invalid());
         }
-        let written = UNIX_EPOCH.checked_add(Duration::new(seconds, nanos)).ok_or_else(invalid)?;
-        Ok((PageKey { digest, persistent }, Self { id, len, written }, body))
+        let written = UNIX_EPOCH
+            .checked_add(Duration::new(seconds, nanos))
+            .ok_or_else(invalid)?;
+        Ok((
+            PageKey { digest, persistent },
+            Self { id, len, written },
+            body,
+        ))
     }
 
     // Copy only the requested slice. Bytes in the target remain provisional
     // until the original file descriptor passes the full body check.
-    pub(super) fn read(self, root: &Path, key: PageKey, offset: usize, target: &mut [u8]) -> io::Result<bool> {
+    pub(super) fn read(
+        self,
+        root: &Path,
+        key: PageKey,
+        offset: usize,
+        target: &mut [u8],
+    ) -> io::Result<bool> {
         let mut file = File::open(self.id.path(root))?;
         let (stored, entry, body) = Self::inspect(self.id, &mut file)?;
         if stored != key || entry != self {
@@ -115,7 +133,10 @@ impl Entry {
     }
 
     fn seal(self, file: &mut File, key: PageKey, body: u32) -> io::Result<()> {
-        let time = self.written.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
+        let time = self
+            .written
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
         let mut buf = [0; TRAILER];
         let mut out = buf.as_mut_slice();
         out.write_all(MAGIC)?;
@@ -152,9 +173,18 @@ pub(super) struct Writing {
 
 impl Writing {
     pub(super) fn create(root: &Path) -> io::Result<Self> {
-        let file = Builder::new().prefix(PREFIX).rand_bytes(TOKEN).suffix(".tmp").tempfile_in(root)?;
+        let file = Builder::new()
+            .prefix(PREFIX)
+            .rand_bytes(TOKEN)
+            .suffix(".tmp")
+            .tempfile_in(root)?;
         let (id, _) = FileId::parse(file.path()).expect("private temporary page");
-        Ok(Self { id, file, runs: Vec::new(), completed: Vec::new() })
+        Ok(Self {
+            id,
+            file,
+            runs: Vec::new(),
+            completed: Vec::new(),
+        })
     }
 
     pub(super) fn write(&mut self, offset: usize, data: &[u8]) -> io::Result<()> {
@@ -187,7 +217,12 @@ impl Writing {
         cursor == len
     }
 
-    pub(super) fn seal(&mut self, key: PageKey, len: usize, written: SystemTime) -> io::Result<Entry> {
+    pub(super) fn seal(
+        &mut self,
+        key: PageKey,
+        len: usize,
+        written: SystemTime,
+    ) -> io::Result<Entry> {
         self.runs.sort_unstable_by_key(|(run, _)| run.start);
         let mut cursor = 0;
         let mut checksum = 0;
@@ -195,13 +230,24 @@ impl Writing {
             if run.start != cursor {
                 break;
             }
-            checksum = if cursor == 0 { *crc } else { crc32c_combine(checksum, *crc, run.len()) };
+            checksum = if cursor == 0 {
+                *crc
+            } else {
+                crc32c_combine(checksum, *crc, run.len())
+            };
             cursor = run.end;
         }
         if cursor != len {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Incomplete disk page"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Incomplete disk page",
+            ));
         }
-        let entry = Entry { id: self.id, len: len as u64, written };
+        let entry = Entry {
+            id: self.id,
+            len: len as u64,
+            written,
+        };
         entry.seal(self.file.as_file_mut(), key, checksum)?;
         Ok(entry)
     }

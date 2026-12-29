@@ -203,7 +203,9 @@ impl Directory {
             }
             let item = item?;
             let path = item.path();
-            let Some((id, temporary)) = FileId::parse(&path) else { continue };
+            let Some((id, temporary)) = FileId::parse(&path) else {
+                continue;
+            };
             if !item.file_type()?.is_file() {
                 continue;
             }
@@ -217,7 +219,9 @@ impl Directory {
             let candidate = if temporary {
                 None
             } else {
-                File::open(&path).and_then(|mut file| Entry::inspect(id, &mut file)).ok()
+                File::open(&path)
+                    .and_then(|mut file| Entry::inspect(id, &mut file))
+                    .ok()
             };
             if let Some((key, entry, _)) = candidate
                 && key.persistent
@@ -227,7 +231,10 @@ impl Directory {
                 if state.generation != generation {
                     return Ok(None);
                 }
-                let available = self.capacity.saturating_sub(used).saturating_sub(state.stats.reserved);
+                let available = self
+                    .capacity
+                    .saturating_sub(used)
+                    .saturating_sub(state.stats.reserved);
                 if entry.len <= available && !state.index.recent.contains_key(&key) {
                     state.index.insert(key, entry);
                     used += entry.len;
@@ -250,7 +257,12 @@ impl Directory {
     /// A planning hint only. Use read to verify the file and its bytes.
     pub(crate) fn contains(&self, key: PageKey) -> bool {
         let state = self.state();
-        state.stats.ready && state.index.recent.get(&key).is_some_and(|e| e.fresh((self.now)(), self.ttl))
+        state.stats.ready
+            && state
+                .index
+                .recent
+                .get(&key)
+                .is_some_and(|e| e.fresh((self.now)(), self.ttl))
     }
 
     pub(crate) fn read(&self, key: PageKey, len: usize, offset: usize, target: &mut [u8]) -> bool {
@@ -259,10 +271,13 @@ impl Directory {
         }
         let entry = {
             let mut state = self.state();
-            let Some(entry) = state.index.recent.to_back(&key) else { return false };
+            let Some(entry) = state.index.recent.to_back(&key) else {
+                return false;
+            };
             *entry
         };
-        if entry.len == len as u64 && entry.fresh((self.now)(), self.ttl)
+        if entry.len == len as u64
+            && entry.fresh((self.now)(), self.ttl)
             && entry.read(&self.root, key, offset, target).unwrap_or(false)
         {
             return true;
@@ -339,7 +354,9 @@ impl Directory {
     // A request may drop the last reference under its scheduling lock.
     // Transfer the file and its charge together, without closing it there.
     pub(crate) fn reap(&self) {
-        let Ok(_change) = self.changes.try_read() else { return };
+        let Ok(_change) = self.changes.try_read() else {
+            return;
+        };
         let abandoned = std::mem::take(&mut self.state().abandoned);
         for (id, file, len) in abandoned {
             self.discard(id, file, len);
@@ -374,8 +391,13 @@ impl PageFill {
 
     pub(crate) fn write(&self, offset: usize, data: &[u8]) -> bool {
         let mut slot = self.writing.lock().expect("page fill");
-        let Some(writing) = slot.as_mut() else { return false };
-        if offset <= self.len && data.len() <= self.len - offset && writing.write(offset, data).is_ok() {
+        let Some(writing) = slot.as_mut() else {
+            return false;
+        };
+        if offset <= self.len
+            && data.len() <= self.len - offset
+            && writing.write(offset, data).is_ok()
+        {
             return true;
         }
         let failed = slot.take().expect("active fill");
@@ -405,7 +427,10 @@ impl PageFill {
     }
 
     fn defer(&self, writing: Writing) {
-        self.directory.state().abandoned.push((writing.id, writing.file, self.len as u64));
+        self.directory
+            .state()
+            .abandoned
+            .push((writing.id, writing.file, self.len as u64));
     }
 
     fn cancel(&self, writing: Writing) {

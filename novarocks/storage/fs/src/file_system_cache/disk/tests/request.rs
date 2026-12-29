@@ -15,10 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-
 use super::super::DiskScope;
 use crate::{FileGeneration, FileIdentity};
-use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
+};
 
 #[test]
 fn scope_and_generation_precede_page_lookup() {
@@ -30,7 +31,10 @@ fn scope_and_generation_precede_page_lookup() {
     let file = FileIdentity::new("s3://bucket/data", 120, None);
     let domain = StorageAccessDomainId::from_bytes([3; 32]);
     assert!(scope.identify(domain, &file, 64).is_none());
-    let generation = |snapshot| file.clone().with_generation(FileGeneration::immutable([4; 16], snapshot));
+    let generation = |snapshot| {
+        file.clone()
+            .with_generation(FileGeneration::immutable([4; 16], snapshot))
+    };
     let key = |s: &DiskScope| s.identify(domain, &generation(42), 64).unwrap();
     let first = key(&scope);
     assert_eq!(first, key(&DiskScope::stable(&catalog, &[2; 32])));
@@ -39,7 +43,16 @@ fn scope_and_generation_precede_page_lookup() {
     assert!(first.page(0).persistent);
     assert_ne!(first, scope.identify(domain, &generation(43), 64).unwrap());
     assert_ne!(first, scope.identify(domain, &generation(42), 128).unwrap());
-    assert_ne!(first, scope.identify(StorageAccessDomainId::from_bytes([8; 32]), &generation(42), 64).unwrap());
+    assert_ne!(
+        first,
+        scope
+            .identify(
+                StorageAccessDomainId::from_bytes([8; 32]),
+                &generation(42),
+                64
+            )
+            .unwrap()
+    );
     let installed = DiskScope::installed(&catalog);
     assert_eq!(key(&installed), key(&installed.clone()));
     assert_ne!(key(&installed), key(&DiskScope::installed(&catalog)));
@@ -51,7 +64,7 @@ fn disk_ages_round_independently_of_explicit_disable() {
     use super::super::DiskConfig;
     use std::time::Duration;
 
-    for (millis, seconds) in [(0,0), (200,0), (500,1), (1499,1), (1500,2)] {
+    for (millis, seconds) in [(0, 0), (200, 0), (500, 1), (1499, 1), (1500, 2)] {
         let config = DiskConfig {
             directories: Vec::new(),
             page_size: 65536,
@@ -75,16 +88,32 @@ async fn bound_location_and_generation_survive_reader_aliases() {
         let path = root.path().join(name);
         std::fs::write(&path, b"abcd").unwrap();
         FsAccessResolver::new()
-            .resolve_location(StorageAccessDomainId::from_bytes([11; 32]), path.to_string_lossy(), None)
+            .resolve_location(
+                StorageAccessDomainId::from_bytes([11; 32]),
+                path.to_string_lossy(),
+                None,
+            )
             .unwrap()
-            .bind(0, FileIdentity::new("alias", 4, None)
-                .with_generation(FileGeneration::immutable([1;16], 42)))
+            .bind(
+                0,
+                FileIdentity::new("alias", 4, None)
+                    .with_generation(FileGeneration::immutable([1; 16], 42)),
+            )
             .unwrap()
     };
     let original = bind("one");
     let next = bind("two");
     assert_ne!(scope.file(&original, 64), scope.file(&next, 64));
-    let same = original.clone().pin_generation([1;16],42,&FileCancellation::new()).await.unwrap();
+    let same = original
+        .clone()
+        .pin_generation([1; 16], 42, &FileCancellation::new())
+        .await
+        .unwrap();
     assert_eq!(scope.file(&original, 64), scope.file(&same, 64));
-    assert!(original.pin_generation([1;16],43,&FileCancellation::new()).await.is_err());
+    assert!(
+        original
+            .pin_generation([1; 16], 43, &FileCancellation::new())
+            .await
+            .is_err()
+    );
 }

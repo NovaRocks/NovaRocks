@@ -132,7 +132,12 @@ fn failed_removal_does_not_free_the_directory_budget() {
     let store = DiskStore::open(input).unwrap();
     store.recover().unwrap();
     publish(&store, key(0), b"data");
-    let path = fs::read_dir(&private).unwrap().next().unwrap().unwrap().path();
+    let path = fs::read_dir(&private)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     // A directory at the old name makes unlink fail even for privileged tests.
     fs::rename(&path, private.join("retained")).unwrap();
     fs::create_dir(path).unwrap();
@@ -148,7 +153,10 @@ fn restart_recovers_only_persistent_pages_and_finds_them_after_reordering() {
     let root = tempfile::tempdir().unwrap();
     let mut input = config(&root, &[4, 12]);
     let private = input.directories[0].path.join(".novarocks-pages-v1");
-    let local = PageKey { persistent: false, ..key(4) };
+    let local = PageKey {
+        persistent: false,
+        ..key(4)
+    };
     {
         let store = DiskStore::open(input.clone()).unwrap();
         store.recover().unwrap();
@@ -160,7 +168,9 @@ fn restart_recovers_only_persistent_pages_and_finds_them_after_reordering() {
     fs::write(&other, b"unrelated").unwrap();
     let mut unfinished = Writing::create(&private).unwrap();
     unfinished.write(0, b"lost").unwrap();
-    unfinished.seal(key(1), 4, std::time::SystemTime::now()).unwrap();
+    unfinished
+        .seal(key(1), 4, std::time::SystemTime::now())
+        .unwrap();
     let (_, temporary) = unfinished.file.keep().unwrap();
     input.directories.reverse();
     let store = DiskStore::open(input).unwrap();
@@ -229,7 +239,10 @@ fn pressure_drops_storage_for_indexes_but_keeps_pending_and_published_bytes() {
 
     store.recover().unwrap();
     let restored = store.snapshot()[0];
-    assert_eq!((restored.entries, restored.used, restored.reserved), (32, 128, 4));
+    assert_eq!(
+        (restored.entries, restored.used, restored.reserved),
+        (32, 128, 4)
+    );
     pending.complete(0..4);
     assert_eq!(store.snapshot()[0].reserved, 0);
     assert!(!store.read(key(32), 4, 0, &mut [0; 4]));
@@ -241,7 +254,10 @@ fn pressure_drops_storage_for_indexes_but_keeps_pending_and_published_bytes() {
     store.stop();
     stopping.complete(0..4);
     let stopped = store.snapshot()[0];
-    assert_eq!((stopped.used, stopped.reserved, stopped.entries), (132, 0, 0));
+    assert_eq!(
+        (stopped.used, stopped.reserved, stopped.entries),
+        (132, 0, 0)
+    );
     store.shrink();
     store.recover().unwrap();
     assert!(!store.can_fill(4));
