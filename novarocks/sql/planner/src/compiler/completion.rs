@@ -2300,6 +2300,7 @@ impl SqlFactBatch {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlDisplayIntent {
+    DistributedJson,
     Io,
     Execute,
     Explain { level: ExplainLevel, analyze: bool },
@@ -2330,6 +2331,7 @@ pub struct SqlDisplayAnnotation {
     key: Box<str>,
     value: Box<str>,
     connector_filters: Option<std::sync::Arc<ConnectorFilterDisplays>>,
+    pub(crate) distributed: Option<std::sync::Arc<crate::explain::distributed_json::facts::Facts>>,
 }
 
 impl fmt::Debug for SqlDisplayAnnotation {
@@ -2342,6 +2344,18 @@ impl fmt::Debug for SqlDisplayAnnotation {
 }
 
 impl SqlDisplayAnnotation {
+    pub(super) fn distributed(facts: crate::explain::distributed_json::facts::Facts) -> Self {
+        Self {
+            key: "distributed-json".into(),
+            value: "".into(),
+            connector_filters: None,
+            distributed: Some(std::sync::Arc::new(facts)),
+        }
+    }
+    pub fn plan_names(&self) -> Option<&super::PlanNames> {
+        self.distributed.as_deref().map(|f| &f.names)
+    }
+
     pub fn try_new(
         key: impl Into<Box<str>>,
         value: impl Into<Box<str>>,
@@ -2353,6 +2367,7 @@ impl SqlDisplayAnnotation {
         Ok(Self {
             key,
             value: value.into(),
+            distributed: None,
             connector_filters: None,
         })
     }
@@ -2409,6 +2424,7 @@ impl SqlDisplayAnnotation {
         Ok(Self {
             key: "connector-filters".into(),
             value: filters.len().to_string().into(),
+            distributed: None,
             connector_filters: Some(std::sync::Arc::new(filters)),
         })
     }
@@ -2644,6 +2660,16 @@ impl SqlCompilation {
             ));
         };
         state.set_worker_count(workers);
+        Ok(self)
+    }
+
+    pub fn for_distributed_json(mut self) -> Result<Self, SqlCompileError> {
+        let CompilerContinuation::RelationAccess(state) = &mut self.continuation else {
+            return Err(SqlCompileError::InvalidRequest(
+                "Distributed JSON requires a bound query".into(),
+            ));
+        };
+        state.explain_distributed_json();
         Ok(self)
     }
 

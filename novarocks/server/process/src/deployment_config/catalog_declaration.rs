@@ -565,6 +565,7 @@ mod tests {
                 "fs.native-s3.enabled=TRUE\n",
                 "s3.aws-access-key=short\n",
                 "s3.aws-secret-key=short\n",
+                "s3.external-id=first-tenant\n",
             ),
             None,
         )
@@ -576,6 +577,9 @@ mod tests {
                 "iceberg.rest-catalog.security=NONE\n",
                 "iceberg.rest-catalog.uri=https://actual.invalid\n",
                 "s3.aws-secret-key=longer-than-before\n",
+                "s3.auth-type=DEFAULT\n",
+                "s3.role-session-name=trino-filesystem\n",
+                "s3.external-id=second-tenant\n",
                 "s3.aws-access-key=different-access-key\n",
                 "fs.s3.enabled=true\n",
                 "s3.path-style-access=false\n",

@@ -22,7 +22,7 @@ use novarocks_access_control::{Columns, TableName};
 use std::collections::BTreeMap;
 
 /// The exact set of metadata names required by one proposed JSON result.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Eq, PartialEq)]
 pub struct PlanNames(pub BTreeMap<String, Columns>);
 
 impl PlanNames {

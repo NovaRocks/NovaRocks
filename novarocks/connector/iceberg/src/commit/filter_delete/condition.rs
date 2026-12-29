@@ -34,7 +34,9 @@ use crate::manifest::domain_projection::{
     connector_native_datum, connector_value_ref, connector_value_type, range_comparisons,
 };
 use crate::manifest::partition_types::{legal_partition_type_join, resolved_partition_primitive};
-use crate::manifest::scan_pruning::{SummaryEncoding, project_partition, promote};
+use crate::manifest::scan_pruning::{
+    SummaryEncoding, partition_describes_read_values, project_partition, promote,
+};
 use crate::scalar_integer_domain::metadata_declarations;
 
 use super::super::conflict::CandidateFile;
@@ -64,6 +66,7 @@ struct FieldJudge {
 
 /// The whole column condition on one partition field. It can only exclude.
 struct ColumnProjection {
+    transform: Transform,
     index: usize,
     partition: PrimitiveType,
     domain: Option<Domain>,
@@ -253,6 +256,9 @@ impl ConditionJudge {
                 continue;
             };
             for projection in projections {
+                if !partition_describes_read_values(&field.primitive, projection.transform, None) {
+                    continue;
+                }
                 if let Some(domain) = &projection.domain
                     && !encoding
                         .may_match(domain, &projection.partition, &summaries[projection.index])
@@ -386,6 +392,7 @@ impl FieldJudge {
             }
             let domain = project(&self.domain)?;
             columns.push(ColumnProjection {
+                transform,
                 index,
                 partition,
                 domain,
@@ -403,11 +410,20 @@ impl FieldJudge {
         let file = candidate.file;
         let mut values = Vec::new();
         for projection in self.specs.get(&candidate.spec_id).into_iter().flatten() {
+            // Keep the ordinal aligned with both arms of the comparison.
+            if !partition_describes_read_values(
+                &self.primitive,
+                projection.transform,
+                Some(file.file_format()),
+            ) {
+                values.push(None);
+                continue;
+            }
             let value = projection.value(file.partition().fields())?;
             if !value.may_be_in(&projection.domain)? {
                 return Ok(FileVerdict::None);
             }
-            values.push(value);
+            values.push(Some(value));
         }
         let mut metrics = None;
         let mut result = FileVerdict::None;
@@ -447,11 +463,14 @@ impl Comparison {
     fn partition_verdict(
         &self,
         spec_id: i32,
-        values: &[PartitionValue<'_>],
+        values: &[Option<PartitionValue<'_>>],
     ) -> Result<FileVerdict> {
         let mut verdict = FileVerdict::Partial;
         let projections = self.specs.get(&spec_id).into_iter().flatten();
         for (projection, value) in projections.zip(values) {
+            let Some(value) = value else {
+                continue;
+            };
             if !value.may_be_in(&projection.matching)? {
                 return Ok(FileVerdict::None);
             }

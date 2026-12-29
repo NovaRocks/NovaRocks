@@ -13,7 +13,7 @@ provenance:
   - "Discussion: 2026-12-11 Connector scan cancellation and responsibility for retained file bytes"
 code-anchors:
   - "novarocks/worker/src/typed_connector_runtime/stream.rs (TypedConnectorScanStream)"
-  - "novarocks/connector/iceberg/src/typed_read/page_source/stream.rs (IcebergParquetPageStream)"
+  - "novarocks/connector/iceberg/src/typed_read/page_source/stream.rs (IcebergDataPageStream)"
   - "novarocks/storage/fs/src/range_service.rs (ObservedFileIo, RangeSlot)"
 ---
 

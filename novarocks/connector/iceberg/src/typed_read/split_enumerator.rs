@@ -117,6 +117,7 @@ impl Default for IcebergSplitEnumeratorOptions {
 /// open at a time.
 #[derive(Debug)]
 pub(crate) struct SplitCutter {
+    ordinary_table_query: bool,
     open: Option<(IcebergPlannedDataFile, PlannedFileRanges)>,
     effective_predicate: TupleDomain<IcebergColumnHandle>,
     /// Projected base-column field IDs, or `None` when the projection contains
@@ -215,6 +216,7 @@ impl SplitCutter {
         };
 
         Ok(Self {
+            ordinary_table_query: table_handle.ordinary_table_query(),
             open: None,
             effective_predicate: table_handle.effective_predicate()?,
             projected_base_field_ids,
@@ -272,7 +274,9 @@ impl SplitCutter {
             return Ok(None);
         };
         let read_file = &file.read_file;
-        let (start, length) = planned
+        let extend_first = file.file_format == IcebergFileFormat::Orc
+            && matches!(planned.ranges, FileRangeCursor::Offset(0));
+        let (mut start, mut length) = planned
             .ranges
             .next(
                 &file.split_offsets,
@@ -281,6 +285,14 @@ impl SplitCutter {
                 self.merge_adjacent_split_offsets,
             )
             .expect("only files with remaining ranges are retained");
+        // Earlier stripe offsets may be missing. Keep the merge decision
+        // and next offset, but extend the first interval back to byte zero.
+        if extend_first {
+            length = start
+                .checked_add(length)
+                .ok_or_else(|| corrupt("ORC split end overflow".to_owned()))?;
+            start = 0;
+        }
         let split = IcebergSplit::try_new(IcebergSplitParams {
             path: read_file.path.clone(),
             start,
@@ -362,7 +374,7 @@ impl SplitCutter {
         &self,
         file: &IcebergPlannedDataFile,
     ) -> Result<PlannedFileRanges, ConnectorError> {
-        admit_readable_data_file(file)?;
+        admit_readable_data_file(file, self.ordinary_table_query)?;
         let read_file = &file.read_file;
         let partition_spec_id = read_file.partition_spec_id.ok_or_else(|| {
             corrupt(format!(
@@ -439,13 +451,26 @@ impl SplitCutter {
 /// It fails by the manifest's declared format and declared encryption
 /// material, never by a path suffix, and it runs before any split of the file
 /// is produced so an unreadable file never reaches a scheduler.
-fn admit_readable_data_file(file: &IcebergPlannedDataFile) -> Result<(), ConnectorError> {
+fn admit_readable_data_file(
+    file: &IcebergPlannedDataFile,
+    ordinary_table_query: bool,
+) -> Result<(), ConnectorError> {
     match file.file_format {
         IcebergFileFormat::Parquet => {}
         IcebergFileFormat::Orc => {
-            return Err(unsupported(
-                "iceberg orc data files are not supported by the connector read stack",
-            ));
+            if !ordinary_table_query {
+                return Err(unsupported(
+                    "Iceberg ORC data files require an ordinary table query",
+                ));
+            }
+            if file.read_file.size == 0 {
+                return Err(corrupt("empty Iceberg ORC data file".to_owned()));
+            }
+            if file.read_file.deletes.member_count() != 0 {
+                return Err(unsupported(
+                    "Iceberg ORC data files with deletes are unsupported",
+                ));
+            }
         }
         IcebergFileFormat::Avro => {
             return Err(unsupported(
@@ -474,10 +499,8 @@ fn admit_readable_data_file(file: &IcebergPlannedDataFile) -> Result<(), Connect
 /// Cut one data file into byte ranges that tile it exactly once.
 ///
 /// The manifest's own `split_offsets` win when they are usable, because they
-/// name the writer's row-group boundaries; otherwise the file is cut into
-/// contiguous target-sized ranges. The first valid offset can follow the
-/// file header. The resulting ranges tile the scan region from that offset,
-/// or zero, to the file size.
+/// name writer boundaries. With no usable offsets, cut contiguous ranges.
+/// Ordinary ORC scans extend the first selected interval back to zero.
 #[derive(Debug)]
 struct PlannedFileRanges {
     partition_spec_id: i32,
@@ -779,7 +802,7 @@ impl WindowFile {
                 (to, WindowChange::Visibility(from.read_file.deletes.clone()))
             }
         };
-        admit_readable_data_file(file)?;
+        admit_readable_data_file(file, false)?;
         let data = &file.read_file;
         let spec = data.partition_spec_id.ok_or_else(|| {
             corrupt(format!(

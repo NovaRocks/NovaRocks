@@ -39,8 +39,10 @@
 
 mod adaptation;
 pub(crate) mod mutation_partition;
+mod orc;
 pub(crate) mod registration;
 pub(crate) use mutation_partition::MutationMetadataSchema;
+pub(super) use orc::{admit_orc_columns, orc_file_schema};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -335,6 +337,7 @@ pub struct IcebergSchemaBinding {
     coverage: FileFieldIdCoverage,
     root_projection: Vec<usize>,
     reader_schema: SchemaRef,
+    input: BindingInput,
     physical: HashMap<i32, BoundPhysicalRoot>,
     projected_dereferences: Vec<Vec<usize>>,
 }
@@ -554,12 +557,18 @@ impl IcebergSchemaBinding {
                 positions.len()
             )));
         }
-        if batch.schema_ref().fields() != self.reader_schema.fields() {
+        let annotated;
+        let batch = if matches!(self.input, BindingInput::Orc) {
+            annotated = orc::annotate_batch(batch, &self.reader_schema)?;
+            &annotated
+        } else if batch.schema_ref().fields() != self.reader_schema.fields() {
             return Err(corrupt(format!(
                 "iceberg data file {} returned a different reader projection than was bound",
                 facts.path
             )));
-        }
+        } else {
+            batch
+        };
         let mut materialized_roots = vec![None; self.root_projection.len()];
 
         let mut columns = Vec::with_capacity(self.columns.len());
@@ -676,7 +685,7 @@ pub fn bind_scan_columns(
 ) -> Result<IcebergSchemaBinding, ConnectorError> {
     #[cfg(test)]
     SCAN_COLUMN_BINDINGS.with(|bindings| bindings.set(bindings.get() + 1));
-    bind_columns(request, FieldAdaptation::bind)
+    bind_columns(request, BindingInput::Canonical)
 }
 
 #[cfg(test)]
@@ -694,24 +703,40 @@ pub(super) fn take_scan_column_bindings() -> usize {
 pub(super) fn bind_decoder_columns(
     request: IcebergSchemaBindingRequest<'_>,
 ) -> Result<IcebergSchemaBinding, ConnectorError> {
-    bind_columns(request, FieldAdaptation::bind_for_scan)
+    bind_columns(request, BindingInput::ParquetDecoder)
+}
+
+pub(super) fn bind_orc_columns(
+    request: IcebergSchemaBindingRequest<'_>,
+) -> Result<IcebergSchemaBinding, ConnectorError> {
+    bind_columns(request, BindingInput::Orc)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BindingInput {
+    Canonical,
+    ParquetDecoder,
+    Orc,
 }
 
 fn bind_columns(
     request: IcebergSchemaBindingRequest<'_>,
-    bind_field: fn(Option<&Field>, &FieldRef, &Schema) -> Result<FieldAdaptation, AdaptationError>,
+    input: BindingInput,
 ) -> Result<IcebergSchemaBinding, ConnectorError> {
-    let coverage = file_field_id_coverage(request.file_schema)?;
-    // Name mapping repairs a legacy file, so it is consulted only when the
-    // file identifies nothing. Applying it to a partly identified file would
-    // be a rename, which Iceberg's name mapping is explicitly not.
+    // Only a file that identifies nothing can use a legacy name mapping.
+    let (coverage, resolved_schema) = if matches!(input, BindingInput::Orc) {
+        orc::resolve(request.file_schema, request.name_mapping.as_deref())?
+    } else {
+        let coverage = file_field_id_coverage(request.file_schema)?;
+        let resolved = resolve_arrow_fields(
+            request.file_schema,
+            coverage,
+            request.name_mapping.as_deref(),
+            |_, _| {},
+        )?;
+        (coverage, resolved)
+    };
     let physical = PhysicalIndex::build(request.file_schema)?;
-    let resolved_schema = resolve_arrow_fields(
-        request.file_schema,
-        coverage,
-        request.name_mapping.as_deref(),
-        |_, _| {},
-    )?;
     let mapped_physical = (!Arc::ptr_eq(&resolved_schema, request.file_schema))
         .then(|| PhysicalIndex::build(&resolved_schema))
         .transpose()?;
@@ -775,7 +800,7 @@ fn bind_columns(
     }
     physical_base_field_ids.sort_unstable();
 
-    // FS reads whole Parquet roots in physical order. These slots index the
+    // FS reads whole roots in physical order. These slots index the
     // projected Arrow batch; they need not be the original file indices.
     let mut root_projection = physical_base_field_ids
         .iter()
@@ -794,6 +819,14 @@ fn bind_columns(
             .project(&root_projection)
             .map_err(|error| corrupt(format!("iceberg reader projection: {error}")))?,
     );
+    if matches!(input, BindingInput::Orc) {
+        orc::admit_projection(&reader_schema)?;
+    }
+    let bind_field = match input {
+        BindingInput::Canonical => FieldAdaptation::bind,
+        BindingInput::ParquetDecoder => FieldAdaptation::bind_for_scan,
+        BindingInput::Orc => FieldAdaptation::bind_orc,
+    };
     let mut physical = HashMap::new();
     for bound in &columns {
         if let IcebergColumnSource::Physical { base_field_id, .. } = bound.source
@@ -831,6 +864,7 @@ fn bind_columns(
         coverage,
         root_projection,
         reader_schema,
+        input,
         physical,
         projected_dereferences,
     })

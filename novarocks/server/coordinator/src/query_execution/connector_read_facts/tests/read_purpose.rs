@@ -33,17 +33,63 @@ impl ReadPurposeFixture<'_> {
         self,
         make_base: impl Fn(SqlTableBindingId) -> QueryTableBinding,
     ) {
-        use ConnectorReadRelationPurpose::{FullObservation, OrdinaryBaseTableScan};
+        use ConnectorReadRelationPurpose::{
+            FullObservation, OrdinaryBaseTableScan, OrdinaryFullTableScan,
+        };
         use ConnectorReadSelector::{Current, SnapshotId};
 
         for (selector, historical, ordinary_query, delete_target, expected) in [
-            (Current, false, true, false, OrdinaryBaseTableScan),
-            (SnapshotId(41), true, true, false, OrdinaryBaseTableScan),
-            (Current, false, false, false, FullObservation),
-            (SnapshotId(41), true, false, false, FullObservation),
-            (SnapshotId(41), false, true, false, FullObservation),
-            (SnapshotId(40), true, true, false, FullObservation),
-            (Current, false, true, true, FullObservation),
+            (
+                Current,
+                false,
+                OrdinaryBaseTableScan,
+                false,
+                OrdinaryBaseTableScan,
+            ),
+            (
+                SnapshotId(41),
+                true,
+                OrdinaryBaseTableScan,
+                false,
+                OrdinaryBaseTableScan,
+            ),
+            (
+                Current,
+                false,
+                OrdinaryFullTableScan,
+                false,
+                OrdinaryFullTableScan,
+            ),
+            (
+                SnapshotId(41),
+                true,
+                OrdinaryFullTableScan,
+                false,
+                OrdinaryFullTableScan,
+            ),
+            (Current, false, FullObservation, false, FullObservation),
+            (
+                SnapshotId(41),
+                true,
+                FullObservation,
+                false,
+                FullObservation,
+            ),
+            (
+                SnapshotId(41),
+                false,
+                OrdinaryBaseTableScan,
+                false,
+                FullObservation,
+            ),
+            (
+                SnapshotId(40),
+                true,
+                OrdinaryBaseTableScan,
+                false,
+                FullObservation,
+            ),
+            (Current, false, OrdinaryBaseTableScan, true, FullObservation),
         ] {
             let bindings = QueryTableBindingStore::try_new().unwrap();
             let key = if historical {
@@ -99,7 +145,7 @@ impl ReadPurposeFixture<'_> {
             assert_eq!(
                 *self.connector.relation_purpose.lock().unwrap(),
                 Some(expected),
-                "selector={selector:?}, historical={historical}, ordinary_query={ordinary_query}, delete_target={delete_target}",
+                "selector={selector:?}, historical={historical}, ordinary_query={ordinary_query:?}, delete_target={delete_target}",
             );
         }
     }

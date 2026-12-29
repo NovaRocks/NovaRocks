@@ -34,7 +34,7 @@ use std::{alloc::Layout, sync::Arc};
 const NAME: &str = "Query Plan";
 
 impl LocalResultProducer {
-    pub(crate) fn plan_cell(self, body: String) -> Result<OwnedLocalResult, QueryServiceError> {
+    pub fn plan_cell(self, body: String) -> Result<OwnedLocalResult, QueryServiceError> {
         let mut backing = self.reserve_result_layout(&[(NAME, Layout::new::<StringArray>())])?;
         // Arrow adopts the complete UTF-8 allocation, including its spare capacity.
         backing

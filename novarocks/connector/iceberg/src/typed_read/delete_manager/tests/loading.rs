@@ -94,7 +94,7 @@ fn open_bound<'a>(
     mode: DeleteEvaluationMode,
 ) -> Open<'a> {
     async move {
-        let mut sizing = crate::file_reader::default_parquet_reader_sizing();
+        let mut sizing = crate::file_reader::default_reader_sizing();
         sizing.max_read_rows = std::num::NonZeroUsize::new(1).unwrap();
         manager
             .open_split_sized(

@@ -315,8 +315,7 @@ impl Control {
         })
     }
 
-    /// Read the hours at and after the bound, or those before it. Without
-    /// pushdown every manifest is required.
+    /// Read the hours at and after the bound, or those before it.
     fn hour_range(
         root: &Path,
         label: &'static str,
@@ -335,24 +334,21 @@ impl Control {
             .flat_map(|m| m.payloads.iter().cloned())
             .collect();
         expected.sort();
-        let (required, skipped): (Vec<_>, Vec<_>) = hours
+        // Formats are known only after each manifest is read. The stored
+        // hour alone cannot exclude an ORC timestamp near the epoch.
+        let required = hours
             .manifests
             .iter()
-            .partition(|m| !pushdown || selected(m));
-        let labels = |manifests: Vec<&HourManifest>| {
-            manifests
-                .into_iter()
-                .map(|m| labels[&m.path].clone())
-                .collect()
-        };
+            .map(|m| labels[&m.path].clone())
+            .collect();
         Ok(Self {
             label,
             sql: format!(
                 "SELECT payload FROM {table} WHERE ts {operator} TIMESTAMP '2026-05-03 09:00:00'"
             ),
             target,
-            required: labels(required),
-            skipped: labels(skipped),
+            required,
+            skipped: vec![],
             expected,
             hold: None,
             check: Check::Hours { pushdown },
@@ -1202,7 +1198,7 @@ mod tests {
 
     /// The split between required and skipped manifests is private to the control.
     #[test]
-    fn hour_controls_split_manifests_at_the_bound() {
+    fn hour_controls_read_all_manifests_and_filter_at_the_bound() {
         let root = tempfile::tempdir().unwrap();
         let hours = HourSnapshot {
             table: "producer.ns.events".into(),
@@ -1239,14 +1235,14 @@ mod tests {
                 "SELECT payload FROM {CATALOG}.ns.events WHERE ts >= TIMESTAMP '2026-05-03 09:00:00'"
             )
         );
-        assert_eq!(from.required, ["493834", "493833"]);
-        assert_eq!(from.skipped, ["493832"]);
+        assert_eq!(from.required, off.required);
+        assert!(from.skipped.is_empty());
         assert_eq!(from.expected, off.expected);
 
         let before = control("before", false, true);
         assert!(before.sql.contains(" ts < "));
-        assert_eq!(before.required, ["493832"]);
-        assert_eq!(before.skipped, ["493834", "493833"]);
+        assert_eq!(before.required, off.required);
+        assert!(before.skipped.is_empty());
         assert_eq!(before.expected, ["before", "before"]);
     }
 }

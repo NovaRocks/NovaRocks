@@ -285,6 +285,7 @@ def load_inputs(
 
 # A consumer declares its runtime roots; build dependencies come from the lock.
 CONSUMER_INPUT_ROOTS = {
+    "aws-emulator": (("images", "aws-emulator"),),
     "trino-gateway": (("images", "trino-gateway"), ("images", "gateway-postgres")),
     "object-store": (("derived_images", "minio"), ("derived_images", "minio-mc")),
     "iceberg-rest": (
@@ -490,6 +491,19 @@ def confirm_container_absent(cid: str, *, timeout_seconds: int) -> None:
                 return
             raise FixtureInputError(f"cannot confirm container removal: {cid}: {result.stderr.strip()}")
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+
+
+def verify_aws_emulator(image: Mapping[str, Any], item: Mapping[str, str], *,
+                        timeout_seconds: int, work_dir: Path) -> None:
+    """Probe the actual local binary in an offline, disposable container."""
+    if f"{image.get('Os')}/{image.get('Architecture')}" != item["platform"]:
+        raise FixtureInputError("local AWS Emulator platform mismatch")
+    checked = _run_owned_container(
+        item["platform"], ["--network", "none", str(image["Id"]), "--version"],
+        timeout_seconds=timeout_seconds, work_dir=work_dir)
+    version = checked.stdout.splitlines()[:1]
+    if version not in ([f"Version: {item['version']}"], [f"Version: v{item['version']}"]):
+        raise FixtureInputError("local AWS Emulator version mismatch")
 
 
 def run_owned_check(image_id: str, platform: str, *, timeout_seconds: int = 180, work_dir: Path | None = None

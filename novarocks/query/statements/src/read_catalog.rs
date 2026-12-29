@@ -26,7 +26,10 @@ use crate::{
         bindings::{QueryTableBinding, QueryTableBindingKey},
     },
 };
-use novarocks_connector_api::connector::{ConnectorRequestContext, read_stack::ConnectorSession};
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext,
+    read_stack::{ConnectorReadRelationPurpose, ConnectorSession},
+};
 use novarocks_sql::{
     binding::SqlTableBindingId,
     compiler::{CatalogQualifications, SqlCompileError, TableChangesFact, TableChangesNeed},
@@ -144,7 +147,7 @@ impl QueryLocalTableOverlay {
 pub struct StatementFactScope<B: ?Sized> {
     pub access: CompilationAccess<B>,
     pub system_table_sources: SystemTableSourcePolicy,
-    pub ordinary_query_reads: bool,
+    pub read_purpose: ConnectorReadRelationPurpose,
     pub statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
     pub planning: Option<StatementPlanningInputs>,
     #[cfg(novarocks_dev_controls)]
@@ -162,8 +165,16 @@ pub struct StatementPlanningInputs {
     pub cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
 }
 impl<B: ?Sized> StatementFactScope<B> {
-    pub fn with_ordinary_query_reads(mut self, ordinary_query_reads: bool) -> Self {
-        self.ordinary_query_reads = ordinary_query_reads;
+    pub fn with_query_scan(self, parameterized: bool) -> Self {
+        self.with_read_purpose(if parameterized {
+            ConnectorReadRelationPurpose::OrdinaryFullTableScan
+        } else {
+            ConnectorReadRelationPurpose::OrdinaryBaseTableScan
+        })
+    }
+
+    pub fn with_read_purpose(mut self, read_purpose: ConnectorReadRelationPurpose) -> Self {
+        self.read_purpose = read_purpose;
         self
     }
 
@@ -197,7 +208,7 @@ impl<B: ?Sized> StatementFactScope<B> {
     pub fn from_access(access: CompilationAccess<B>) -> Self {
         Self {
             access,
-            ordinary_query_reads: false,
+            read_purpose: ConnectorReadRelationPurpose::FullObservation,
             statement_start: None,
             system_table_sources: SystemTableSourcePolicy::Query,
             planning: None,
@@ -289,7 +300,7 @@ impl<B: ?Sized> Clone for StatementFactScope<B> {
         Self {
             access: self.access.clone(),
             system_table_sources: self.system_table_sources,
-            ordinary_query_reads: self.ordinary_query_reads,
+            read_purpose: self.read_purpose,
             statement_start: self.statement_start,
             planning: self.planning.clone(),
             #[cfg(novarocks_dev_controls)]
@@ -377,7 +388,7 @@ impl ReadScope {
         StatementFactScope {
             access: self.access.into_original(bindings),
             system_table_sources: self.system_table_sources,
-            ordinary_query_reads: self.ordinary_query_reads,
+            read_purpose: self.read_purpose,
             statement_start: self.statement_start,
             planning: self.planning,
             #[cfg(novarocks_dev_controls)]

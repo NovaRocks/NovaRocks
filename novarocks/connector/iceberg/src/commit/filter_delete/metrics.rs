@@ -40,9 +40,16 @@ impl<'a> MetricEvidence<'a> {
         primitive: &PrimitiveType,
         version: FormatVersion,
     ) -> Self {
-        let bounds = column_metric_bounds(file, id, primitive, |source| {
-            is_order_preserving_promotion(version, source, primitive)
-        });
+        let bounds = if crate::manifest::scan_pruning::bounds_describe_read_values(
+            primitive,
+            Some(file.file_format()),
+        ) {
+            column_metric_bounds(file, id, primitive, |source| {
+                is_order_preserving_promotion(version, source, primitive)
+            })
+        } else {
+            (None, None)
+        };
         let nulls = file.null_value_counts().get(&id).copied();
         Self {
             bounds,

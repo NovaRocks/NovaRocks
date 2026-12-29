@@ -347,6 +347,17 @@ fn any_delete_forces_ordinary_byte_range_splits() {
             decryption_data: None,
         },
     );
+    let mut orc = planned(read.clone());
+    orc.file_format = IcebergFileFormat::Orc;
+    let count = handle_with(Some(100), BTreeSet::new()).with_static_manifest_pruning();
+    let mut source = split_source_for(&count, vec![orc]);
+    assert_eq!(
+        source
+            .next_batch(1, &DynamicFilterSnapshot::all_complete())
+            .unwrap_err()
+            .kind(),
+        ConnectorErrorKind::Unsupported
+    );
     let file = planned(read);
 
     let mut source = split_source_for(&handle, vec![file]);
@@ -678,7 +689,68 @@ fn close_is_idempotent_and_cannot_retract_a_delivered_batch() {
 }
 
 #[test]
-fn orc_avro_and_encryption_are_rejected_at_split_production() {
+fn ordinary_orc_offsets_cover_the_prefix_once_per_file_after_merging() {
+    for (target, offsets, merge, expected) in [
+        (1000, vec![3, 500], false, vec![(0, 500), (500, 500)]),
+        (997, vec![3, 500], true, vec![(0, 1000)]),
+        (1000, vec![500], false, vec![(0, 1000)]),
+        (500, vec![], false, vec![(0, 500), (500, 500)]),
+        (500, vec![500, 3], false, vec![(0, 500), (500, 500)]),
+    ] {
+        let handle=handle_with(Some(target),BTreeSet::from([amount_column()]))
+        .with_read_purpose(novarocks_connector_api::connector::read_stack::ConnectorReadRelationPurpose::OrdinaryFullTableScan);
+        let files = ["a.orc", "b.parquet"].map(|name| {
+            let mut file = planned(read_file(name, 1000, 4));
+            file.file_format = IcebergFileFormat::Orc;
+            file.split_offsets = offsets.clone();
+            file
+        });
+        let mut enumerator = IcebergSplitEnumerator::try_new(
+            &handle,
+            files.into(),
+            IcebergSplitEnumeratorOptions {
+                merge_adjacent_split_offsets: merge,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let splits = all_splits(&mut enumerator, 1);
+        assert_eq!(splits.len(), expected.len() * 2);
+        for split in splits.chunks(expected.len()) {
+            assert_eq!(
+                split
+                    .iter()
+                    .map(|s| (s.start(), s.length()))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(
+                split
+                    .iter()
+                    .all(|s| s.file_format() == IcebergFileFormat::Orc)
+            );
+        }
+    }
+}
+
+#[test]
+fn ordinary_orc_checks_length_before_counting() {
+    let handle = handle_with(Some(100), BTreeSet::new()).with_static_manifest_pruning();
+    for size in [0, 100] {
+        let mut file = planned(read_file("a", size, 0));
+        file.file_format = IcebergFileFormat::Orc;
+        let mut source = split_source_for(&handle, vec![file]);
+        let result = source.next_batch(1, &DynamicFilterSnapshot::all_complete());
+        if size == 0 {
+            assert_eq!(result.unwrap_err().kind(), ConnectorErrorKind::CorruptData);
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+}
+
+#[test]
+fn specialized_orc_avro_and_encryption_are_rejected_at_split_production() {
     let handle = handle_with(Some(100), BTreeSet::from([amount_column()]));
     let filter = DynamicFilterSnapshot::all_complete();
 

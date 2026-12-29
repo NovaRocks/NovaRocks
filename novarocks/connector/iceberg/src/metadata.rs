@@ -339,6 +339,7 @@ impl IcebergMetadata {
         .and_then(crate::iceberg::spec::TableMetadataBuilder::build)
         .map(|result| result.metadata)
         .map_err(|error| corrupt(format!("bind staged Iceberg data prefix: {error}")))?;
+        crate::schema_capability::check_metadata_defaults(&metadata)?;
         let ident = table.identifier();
         let payload = IcebergTablePayload {
             namespace: ident.namespace.to_url_string(),
@@ -1858,6 +1859,7 @@ pub(crate) fn build_table_metadata_with_domains(
         projection,
     } = input;
     let metadata = loaded.table.metadata();
+    crate::schema_capability::check_metadata_defaults(metadata)?;
     if metadata_table_type == Some(MetadataTableType::Manifests) {
         crate::typed_read::system_table::require_supported_manifests_format(
             metadata.format_version(),

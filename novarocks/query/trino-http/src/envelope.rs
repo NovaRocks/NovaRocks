@@ -112,13 +112,35 @@ fn encoded_uri(uri: String) -> Bytes {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct TrinoWarning {
+    warning_code: WarningCode,
+    message: &'static str,
+}
+
+#[derive(Serialize)]
+struct WarningCode {
+    code: u32,
+    name: &'static str,
+}
+
+// Design: ADR-0456 (docs/adr/ADR-0456-map-display-ids-once-per-distributed-plan.md)
+const LOGICAL_DEPRECATION: &[TrinoWarning] = &[TrinoWarning {
+    warning_code: WarningCode {
+        code: 5,
+        name: "DEPRECATED_SYNTAX",
+    },
+    message: "EXPLAIN TYPE LOGICAL is deprecated. Please use EXPLAIN TYPE DISTRIBUTED instead.",
+}];
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct QueryResultsMetadata<'a> {
     id: &'a str,
     #[serde(skip)]
     info_uri: &'a Bytes,
     #[serde(skip)]
     next_uri: Option<(&'a PageUris, u64)>,
-    warnings: [(); 0],
+    warnings: &'static [TrinoWarning],
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a TrinoQueryError>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,6 +150,18 @@ pub(crate) struct QueryResultsMetadata<'a> {
     // Keep this last so the separately admitted immutable tree can be
     // appended inside stats without copying any of the tree backing.
     pub(crate) stats: StatementStats<'a>,
+}
+impl QueryResultsMetadata<'_> {
+    pub(crate) fn set_logical_deprecation(
+        &mut self,
+        fact: Option<novarocks_query::api::LogicalDeprecation>,
+    ) {
+        self.warnings = if fact.is_some() {
+            LOGICAL_DEPRECATION
+        } else {
+            &[]
+        };
+    }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -285,7 +319,7 @@ pub(crate) fn envelope<'a>(
             physical_written_bytes: None,
             peak_memory_bytes: None,
         },
-        warnings: [],
+        warnings: &[],
         error,
         update_type,
         update_count: None,

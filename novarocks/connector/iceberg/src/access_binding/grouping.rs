@@ -47,7 +47,8 @@ enum AccessTarget {
 
 #[derive(Eq, Hash, PartialEq)]
 enum Credential {
-    Static,
+    /// One catalog-wide source is installed for this entire binding.
+    Catalog,
     Ecs(StorageCredentialScopePrefix),
     Vended(Box<VendedSelection>),
 }
@@ -129,10 +130,13 @@ impl IcebergReadBinding {
                     Some(
                         IcebergStorageAccess::StaticObjectStore { .. }
                         | IcebergStorageAccess::DeploymentObjectStore {
-                            material: DeploymentS3Material::Static(_),
+                            material:
+                                DeploymentS3Material::Static(_)
+                                | DeploymentS3Material::Aws(_)
+                                | DeploymentS3Material::Anonymous,
                             ..
                         },
-                    ) => Credential::Static,
+                    ) => Credential::Catalog,
                     Some(IcebergStorageAccess::DeploymentObjectStore {
                         material: DeploymentS3Material::Ecs(definition),
                         ..

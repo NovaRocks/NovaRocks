@@ -1,5 +1,5 @@
 ---
-id: ADR-0453
+id: ADR-0455
 title: "Explain IO at the selected scan boundary"
 domain: [sql-compiler]
 status: active
@@ -24,7 +24,7 @@ code-anchors:
 
 ## 背景与执行事实
 
-按 [ADR-0446](ADR-0446-validate-statements-at-the-authorized-analysis-boundary.md) 完成绑定后，优化器仍可能消除扫描、引入策略子查询或选择已发布的物化视图。同一张表也可能被扫描多次。Connector 能精确吸收的谓词在后续分片时会离开引擎过滤，只有裁剪作用的提示则没有同等保证。
+按 [ADR-0454](ADR-0454-validate-statements-at-the-authorized-analysis-boundary.md) 完成绑定后，优化器仍可能消除扫描、引入策略子查询或选择已发布的物化视图。同一张表也可能被扫描多次。Connector 能精确吸收的谓词在后续分片时会离开引擎过滤，只有裁剪作用的提示则没有同等保证。
 
 [ADR-0399](ADR-0399-report-planner-estimates-and-rule-costs-in-trino-form.md) 规定文本中的节点成本。IO 的读者还要知道完整根的成本。在选优之后，公共子表达式消除等局部改写会产生新的投影。扫描估算为零时，搜索仍可能采用非零下限。
 

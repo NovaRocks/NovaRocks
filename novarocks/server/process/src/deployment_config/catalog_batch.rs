@@ -61,6 +61,21 @@ pub enum PreparedCatalogDeployment {
 }
 
 impl PreparedCatalogDeployment {
+    pub(crate) async fn install_storage(&mut self) -> Result<()> {
+        if let Self::Static(catalogs) = self {
+            for (name, entry) in catalogs {
+                if let PreparedRoleCatalog::Iceberg(iceberg) = entry
+                    && let Some(storage) = &mut iceberg.storage
+                {
+                    storage.install_storage().await.with_context(|| {
+                        format!("prepare S3 storage for catalog {}", name.as_str())
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn mode(&self) -> CatalogManagementMode {
         match self {
             Self::Static(_) => CatalogManagementMode::Static,

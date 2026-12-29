@@ -109,3 +109,15 @@ DV，再演进当前 spec。NovaRocks 从两个旧文件各删一行。
 动态分区是实际存储的字符串列。所有删除键均落在数据键范围内，只有最后一个文件命中键 0。
 每个数据文件保留两行不同 ID 的相同值。文件数、实际消息字节、出队和投递分别在 Java 输入和
 System 场景中核对。输入规模只用于构造候选数据，不能证明节点分配、跨窗或重放。
+
+## ORC 普通读
+
+显式案例 `spark_rest_minio_orc_scan` 使用 `--mode orc-scan`。订单由 PyArrow 23.0.1 的 ORC 写者生成，
+列为 order_id（11 到 14）、region（CN、US、CN、CN）和 total（金额为订单号乘 100），
+`stripe_size=1, batch_size=2`。按 `novarocks/connector/iceberg/tests/data/orc/iceberg_files.py` 的
+`annotate` 给列 1、2、3 写 ID 1、2、17。空文件使用相同表的空切片。独立目录为 (3, 2)、(189, 2)，
+清单分别记录两项、仅第二项、无偏移。回执比较对象摘要与实际偏移，保留清单、字段和快照。
+
+UTC 负时间样本由 FS 语料的 `stripes.py` 写一行，LONG 的 RLEv1 字面值为 11，
+TIMESTAMP 的秒为 −1420070400，纳秒编码为 10。写入分区日 −1，原始界限为 −999999 微秒。
+与 Trino 484 一样，原点秒加 1000 纳秒会读作正 1 微秒。

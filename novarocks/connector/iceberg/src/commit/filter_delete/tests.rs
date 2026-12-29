@@ -348,6 +348,69 @@ fn date_day_is_exact_and_only_null_matches_the_null_partition() {
 }
 
 #[test]
+fn orc_pre_epoch_fraction_cannot_prove_either_side_of_a_delete() {
+    for (primitive, epoch, stored) in [
+        (
+            PrimitiveType::Timestamp,
+            ConnectorValue::TimestampMicros(0),
+            Datum::timestamp_micros(-999_999),
+        ),
+        (
+            PrimitiveType::Timestamptz,
+            ConnectorValue::TimestampTzMicros(0),
+            Datum::timestamptz_micros(-999_999),
+        ),
+        (
+            PrimitiveType::TimestampNs,
+            ConnectorValue::TimestampNanos(0),
+            Datum::timestamp_nanos(-999_999_999),
+        ),
+        (
+            PrimitiveType::TimestamptzNs,
+            ConnectorValue::TimestampTzNanos(0),
+            Datum::timestamptz_nanos(-999_999_999),
+        ),
+    ] {
+        let base = conditional_metadata(primitive, Some(Transform::Day));
+        let spec = base.default_partition_spec_id();
+        for domain in [
+            range(
+                Bound::Unbounded,
+                Bound::Exclusive(epoch.clone()),
+                epoch.value_type(),
+            ),
+            range(
+                Bound::Inclusive(epoch.clone()),
+                Bound::Unbounded,
+                epoch.value_type(),
+            ),
+        ] {
+            let condition = frozen_condition(&base, domain);
+            let judge = judge(&condition, &base);
+            for has_bounds in [false, true] {
+                let bounds = has_bounds
+                    .then(|| (2, stored.clone()))
+                    .into_iter()
+                    .collect::<std::collections::HashMap<_, _>>();
+                let file = DataFileBuilder::default()
+                    .content(DataContentType::Data)
+                    .file_path(A.to_owned())
+                    .file_format(DataFileFormat::Orc)
+                    .partition(Struct::from_iter([Some(Datum::date(-1).into())]))
+                    .record_count(1)
+                    .file_size_in_bytes(100)
+                    .null_value_counts([(2, 0)].into_iter().collect())
+                    .lower_bounds(bounds.clone())
+                    .upper_bounds(bounds)
+                    .build()
+                    .unwrap();
+                assert_eq!(verdict(&judge, &base, spec, &file), FileVerdict::Partial);
+            }
+        }
+    }
+}
+
+#[test]
 fn shifted_legacy_time_partition_is_inclusive_but_not_a_strict_proof() {
     for (primitive, value, transform) in [
         (

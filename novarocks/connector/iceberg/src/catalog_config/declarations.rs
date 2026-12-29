@@ -123,6 +123,7 @@ enum Canonicalization {
     Security,
     RestSecurity,
     RestSession,
+    S3Auth,
 }
 
 #[derive(Clone, Copy)]
@@ -296,6 +297,7 @@ pub fn access_control<'a>(
     }
 }
 
+pub(super) const S3_AUTH_TYPES: &[&str] = &["DEFAULT", "IAM_ROLE", "WEB_IDENTITY", "ANONYMOUS"];
 const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2"];
 const REST_SESSION_VALUES: &[&str] = &["NONE"];
 const STORAGE_PROTOCOL_VALUES: &[&str] = &["s3", "oss"];
@@ -332,6 +334,28 @@ const RULES: &[Rule] = rules! {
         => binding(Binding::S3);
     "s3.region", ALL, Supported(Text), Unavailable, Role(Both),
         "S3 region"
+        => binding(Binding::S3);
+    "s3.auth-type", ALL, Supported(Enum(S3_AUTH_TYPES)), Trino("DEFAULT"), Role(Both),
+        "Authentication mode for accessing S3"
+        => binding(Binding::S3)
+        => canonicalize(Canonicalization::S3Auth)
+        => digest(DigestDefault::S3);
+    "s3.iam-role", ALL, Supported(Text), Unavailable, Role(Both),
+        "IAM role ARN for S3 access"
+        => binding(Binding::S3);
+    "s3.role-session-name", ALL, Supported(Text), Trino("trino-filesystem"), Role(Both),
+        "Role session name for S3 AssumeRole"
+        => binding(Binding::S3)
+        => digest(DigestDefault::S3);
+    "s3.external-id", ALL, Supported(Text), Unavailable, Role(Both),
+        "External ID for S3 AssumeRole"
+        => binding(Binding::S3)
+        => sensitive();
+    "s3.sts.endpoint", ALL, Supported(Text), Unavailable, Role(Both),
+        "STS endpoint for S3 AssumeRole"
+        => binding(Binding::S3);
+    "s3.sts.region", ALL, Supported(Text), Unavailable, Role(Both),
+        "STS region for S3 AssumeRole"
         => binding(Binding::S3);
     "s3.aws-access-key", ALL, Supported(Text), Unavailable, Role(Both),
         "Role-local S3 access key"
@@ -650,6 +674,7 @@ pub fn normalize_definition_literal<'a>(key: &str, value: &'a str) -> Result<&'a
         }
         Canonicalization::Security => parse_enum(value, SECURITY_VALUES).unwrap_or(value),
         Canonicalization::RestSecurity => parse_enum(value, REST_SECURITY_VALUES).unwrap_or(value),
+        Canonicalization::S3Auth => parse_enum(value, S3_AUTH_TYPES).unwrap_or(value),
         Canonicalization::RestSession => parse_enum(value, REST_SESSION_VALUES).unwrap_or(value),
     })
 }

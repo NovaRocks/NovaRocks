@@ -58,7 +58,7 @@ fn object_store() -> ObjectStoreConfig {
         access_key_secret: SecretValue::new("test"),
         session_token: None,
         enable_path_style_access: Some(true),
-        region: None,
+        region: Some("us-east-1".into()),
         retry_max_times: Some(0),
         retry_min_delay_ms: None,
         retry_max_delay_ms: None,

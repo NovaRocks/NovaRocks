@@ -19,6 +19,7 @@
 
 pub(crate) mod completed;
 pub(crate) mod completed_tree;
+pub(crate) mod distributed_json;
 pub(crate) mod estimate_facts;
 pub(crate) mod estimates;
 pub(crate) mod io;

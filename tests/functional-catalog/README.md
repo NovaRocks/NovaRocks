@@ -736,6 +736,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_metadata_tables`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_partition_evolution`
@@ -759,6 +760,10 @@ Iceberg metadata and data compatibility across engines
 **SQL secondary**
 
 - `sql-case:trino-reference/iceberg_table_changes_window`
+
+**System primary**
+
+- `system-scenario:connector/aws-hms-read` · [definition](../system-test-runner/src/scenarios/aws_hms.rs)
 
 ### `iceberg.metadata`
 
@@ -893,6 +898,7 @@ Iceberg scan results, lineage, and data decoding
 - `system-scenario:connector/iceberg-progressive-discovery` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery.rs)
 - `system-scenario:connector/iceberg-scan-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
+- `system-scenario:iceberg/orc-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 - `system-scenario:iceberg/short-range-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
 **System secondary**
@@ -1496,6 +1502,7 @@ Object-store access and object read, write, and delete behavior
 **System primary**
 
 - `system-scenario:connector/access-domain-cache-isolation` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/aws-storage-identity` · [definition](../system-test-runner/src/scenarios/aws_storage.rs)
 - `system-scenario:connector/managed-output-storage-conformance` · [definition](../system-test-runner/src/scenarios/managed_output_storage.rs)
 - `system-scenario:connector/static-credential-generation` · [definition](../system-test-runner/src/scenarios/connector.rs)
 

@@ -37,6 +37,7 @@ use axum::http::{HeaderMap, StatusCode};
 use bytes::Bytes;
 use futures::FutureExt;
 use novarocks_query::{
+    api::LogicalDeprecation,
     cancellation::QueryCancellationReason,
     query_control::{
         ClientQueryCancellation, ClientQueryConclusion, ClientQueryStart, ClientQueryTime,
@@ -236,7 +237,7 @@ impl TrinoQueryRegistry {
         if let Some(error) = rejection {
             return terminal_error_page(&entry, error, None);
         }
-        let page = ordinary_page(&entry, Some(0), "QUEUED", None, None, None, None, None);
+        let page = ordinary_page(&entry, 0, "QUEUED", None, None, None);
         let timer = self.spawn_supervised(
             "Trino query observer panicked",
             observer::observe(Arc::downgrade(self), Arc::clone(&entry)),
@@ -499,15 +500,12 @@ impl TrinoQueryRegistry {
                     } else {
                         production.update_count
                     };
-                    let window = production.pipeline.as_ref().map(|p| p.window.clone());
                     let page = ordinary_page(
                         entry,
-                        Some(next),
+                        next,
                         entry.registration().state().as_str(),
-                        production.columns.as_ref(),
+                        Some(&production),
                         rows,
-                        window,
-                        production.admission.and_then(command_update_type),
                         count,
                     );
                     #[cfg(test)]
@@ -930,6 +928,7 @@ fn settle_outcome(
     } else {
         None
     };
+    let logical_deprecation = production.logical_deprecation.filter(|_| error.is_none());
     drop(production);
     let columns = if error.is_some() {
         None
@@ -949,6 +948,7 @@ fn settle_outcome(
         headers,
         update,
         count,
+        logical_deprecation,
         replay_usage: outcome.replay_usage,
         minimum: Some(entry.take_terminal_envelope()),
         settled_at: Instant::now(),
@@ -1285,16 +1285,26 @@ fn root_stage(
 
 fn ordinary_page(
     entry: &QueryEntry,
-    next: Option<u64>,
+    next: u64,
     state: &str,
-    columns: Option<&Bytes>,
+    production: Option<&Production>,
     data: Option<DataPage>,
-    window: Option<ResultWindowAlias>,
-    update: Option<&str>,
     count: Option<u64>,
 ) -> Arc<QueryResultsResponse> {
+    // The caller already holds production when a statement has started.
+    let columns = production.and_then(|p| p.columns.as_ref());
+    let update = production
+        .and_then(|p| p.admission)
+        .and_then(command_update_type);
+    let window = production
+        .and_then(|p| p.pipeline.as_ref())
+        .map(|p| p.window.clone());
     let snapshot = execution_snapshot(entry);
-    let mut envelope = timed_envelope(entry, next, state, None, update, Instant::now());
+    let mut envelope = timed_envelope(entry, Some(next), state, None, update, Instant::now());
+    // A status poll may observe the schema while the row is still rendering.
+    if data.is_some() {
+        envelope.set_logical_deprecation(production.and_then(|p| p.logical_deprecation));
+    }
     envelope.stats.apply_execution(&snapshot);
     envelope.update_count = count;
     let replay = window.as_ref().map(ResultWindowAlias::replay_usage);
@@ -1327,6 +1337,7 @@ fn terminal_error_page(
         headers: HeaderMap::new(),
         update: None,
         count: None,
+        logical_deprecation: None,
         replay_usage,
         minimum: entry
             .registration
@@ -1343,6 +1354,7 @@ struct TerminalPage {
     headers: HeaderMap,
     update: Option<&'static str>,
     count: Option<u64>,
+    logical_deprecation: Option<LogicalDeprecation>,
     replay_usage: Option<ResultReplayUsage>,
     minimum: Option<BoundedJsonBytes>,
     settled_at: Instant,
@@ -1368,6 +1380,7 @@ impl TerminalPage {
             self.settled_at,
         );
         envelope.update_count = self.count;
+        envelope.set_logical_deprecation(self.logical_deprecation);
         envelope.stats.apply_execution(snapshot);
         let tree = root_stage(entry, snapshot, self.replay_usage.as_ref());
         let storage = self

@@ -15,4 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod aws_emulator;
+mod aws_protocol;
 mod mv_snapshot_oracle;
