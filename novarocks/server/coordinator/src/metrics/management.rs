@@ -645,6 +645,10 @@ mod tests {
         ) -> Result<WorkerManagementSnapshot, String> {
             Ok(WorkerManagementSnapshot::default())
         }
+
+        fn worker_nodes(&self) -> Result<novarocks_query::worker_snapshot::WorkerNodes, String> {
+            Ok(Default::default())
+        }
     }
 
     fn cluster_snapshot(revision: u64, eligible: usize) -> WorkerClusterSnapshot {
