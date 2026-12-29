@@ -21,6 +21,7 @@ use super::{
     FIXTURE_DOCKER_TIMEOUT, FixtureObjectStore, IsolatedS3Identity, LocalWarehouseRestFixture,
     LoopbackS3RestStorage, PrivateRestInputs, RestStorage, WarehouseScope, unique_fixture_id,
 };
+use crate::resource_registration::{Registration, register};
 use anyhow::{Context, Result, ensure};
 use std::{env, path::Path, time::Instant};
 
@@ -70,7 +71,9 @@ impl SharedMinio {
     }
 
     pub fn start(self, root: &Path, deadline: Instant) -> Result<SharedMvWarehouse> {
-        let warehouse = format!("{}/system/{}", self.base, unique_fixture_id(root));
+        let id = unique_fixture_id(root);
+        let warehouse = format!("{}/system/{id}", self.base);
+        let mut registration = register(root, "shared-mv-warehouse", &id, &warehouse)?;
         let rest = LocalWarehouseRestFixture::start_profile(
             root,
             "mv-shared",
@@ -82,8 +85,23 @@ impl SharedMinio {
                 access_key_id: &self.identity.access_key_id,
                 secret_access_key: &self.identity.secret_access_key,
             }),
-        )?;
+        );
+        let rest = match rest {
+            Ok(rest) => rest,
+            Err(error) => {
+                let failed = Err(anyhow::anyhow!(
+                    "warehouse cleanup unconfirmed after REST launch failure"
+                ));
+                if let Err(receipt) = registration.settle(&failed) {
+                    return Err(error.context(format!(
+                        "reporting the failed launch also failed: {receipt:#}"
+                    )));
+                }
+                return Err(error);
+            }
+        };
         Ok(SharedMvWarehouse {
+            registration: Some(registration),
             rest,
             store: FixtureObjectStore {
                 endpoint: self.endpoint,
@@ -96,6 +114,7 @@ impl SharedMinio {
 }
 
 pub struct SharedMvWarehouse {
+    registration: Option<Registration>,
     rest: LocalWarehouseRestFixture,
     store: FixtureObjectStore,
 }
@@ -118,6 +137,20 @@ impl SharedMvWarehouse {
     }
 
     pub fn shutdown(&mut self) -> Result<()> {
+        let Some(mut registration) = self.registration.take() else {
+            return Ok(());
+        };
+        let result = self.cleanup();
+        match (registration.settle(&result), result) {
+            (Ok(()), result) => result,
+            (Err(receipt), Ok(())) => Err(receipt),
+            (Err(receipt), Err(error)) => Err(error.context(format!(
+                "reporting warehouse cleanup also failed: {receipt:#}"
+            ))),
+        }
+    }
+
+    fn cleanup(&mut self) -> Result<()> {
         self.rest.shutdown()?;
         self.store.work_limit = Some(Instant::now() + FIXTURE_DOCKER_TIMEOUT);
         for location in self.store.table_files(self.warehouse())? {
@@ -129,5 +162,13 @@ impl SharedMvWarehouse {
             "shared MV warehouse still contains objects"
         );
         Ok(())
+    }
+}
+
+impl Drop for SharedMvWarehouse {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            eprintln!("shared MV warehouse cleanup failed: {error:#}");
+        }
     }
 }
