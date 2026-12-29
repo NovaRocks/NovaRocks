@@ -3854,9 +3854,8 @@ impl Scenario for MvLakeRestart {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
-        let launch =
-            fixture.static_launch(scenario_root, "system_mv_restart", fixture.rest_uri())?;
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_restart", deadline)?;
 
         let mut slot = self
             .fixture
@@ -5477,9 +5476,8 @@ impl Scenario for MvFirstRefreshStaging {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
-        let launch =
-            fixture.static_launch(scenario_root, "system_mv_staging", fixture.rest_uri())?;
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_staging", deadline)?;
         let mut slot = self
             .fixture
             .lock()
@@ -5716,9 +5714,8 @@ impl Scenario for MvBaseIdentityReplacement {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
-        let launch =
-            fixture.static_launch(scenario_root, "system_mv_base_identity", fixture.rest_uri())?;
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity", deadline)?;
 
         let mut slot = self
             .fixture
