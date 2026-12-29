@@ -1671,7 +1671,7 @@ fn owned_state_binding(storage: &Value, active: bool) -> Result<(String, String)
             .context("S binding version is absent")?,
     )?;
     let body = version.bytes()?;
-    ensure!(version.id == root && version.identity()? == root && version.format.version == 7);
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 8);
     ensure!(
         binding_view_anchor(&body)?.active_layout == active,
         "B has an unexpected T layout status, expected active={active}"

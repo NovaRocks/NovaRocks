@@ -730,9 +730,9 @@ impl ConnectorDocumentStorage {
             .await?;
         observed.view.validate_for(&request)?;
         if observed
-            .snapshot_path
-            .first()
-            .is_some_and(|snapshot| Some(snapshot.snapshot_id) != observed.view.current_snapshot)
+            .path
+            .as_ref()
+            .is_some_and(|path| path.scan_snapshot != observed.view.current_snapshot)
         {
             return Err(invalid("MV publication path starts at another snapshot").into());
         }

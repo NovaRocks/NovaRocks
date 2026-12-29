@@ -223,6 +223,8 @@ fn tiny_fixture() -> Arc<Fixture> {
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                task_concurrency: None,
+                max_drivers_per_task: i32::MAX,
                 driver_time_slice: Duration::from_millis(2),
                 exchange_send_buffer_bytes: 64 * 1024 * 1024,
                 // Keep real partial/count/commit outputs in separate data frames.

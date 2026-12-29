@@ -186,7 +186,9 @@ impl ScenarioDeclaration {
         }
         if matches!(
             fixture,
-            ScenarioFixture::PrivateMvRest | ScenarioFixture::PrivateAggregateRest
+            ScenarioFixture::PrivateMvRest
+                | ScenarioFixture::PrivateAggregateRest
+                | ScenarioFixture::PrivateStockRest
         ) {
             self = self.with_environment(&[
                 ScenarioEnv::optional_value("AWS_S3_ENDPOINT", "shared MinIO endpoint"),
@@ -296,6 +298,7 @@ pub enum ScenarioFixture {
     InProcessRest,
     PrivateRest,
     PrivateMvRest,
+    PrivateStockRest,
     PrivateAggregateRest,
     PrivateWarehouseRest,
     PrivateLocalWarehouseRest,
@@ -312,7 +315,10 @@ impl ScenarioFixture {
     pub(crate) fn uses_selected_object_store(self) -> bool {
         matches!(
             self,
-            Self::PrivateMvRest | Self::PrivateAggregateRest | Self::PrivateWarehouseRest
+            Self::PrivateStockRest
+                | Self::PrivateMvRest
+                | Self::PrivateAggregateRest
+                | Self::PrivateWarehouseRest
         )
     }
 

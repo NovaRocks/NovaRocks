@@ -64,12 +64,13 @@ pub(crate) struct Omission {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
 pub(crate) enum OmittedForm {
-    SessionHeader,
-    SetSession,
-    ResetSession,
-    WithSession,
+    #[serde(rename = "set-session")]
+    Set,
+    #[serde(rename = "reset-session")]
+    Reset,
+    #[serde(rename = "with-session")]
+    With,
 }
 
 /// One original statement prepared for one engine.
@@ -136,10 +137,10 @@ fn for_reference(original: &str) -> (Option<String>, Vec<Omission>) {
     let query = loop {
         match statement {
             TrinoStatement::SetSession(value) if is_novarocks_property(&value.name) => {
-                return (None, vec![omitted(&value.name, OmittedForm::SetSession)]);
+                return (None, vec![omitted(&value.name, OmittedForm::Set)]);
             }
             TrinoStatement::ResetSession(value) if is_novarocks_property(&value.name) => {
-                return (None, vec![omitted(&value.name, OmittedForm::ResetSession)]);
+                return (None, vec![omitted(&value.name, OmittedForm::Reset)]);
             }
             TrinoStatement::Explain(value) => statement = &value.statement,
             TrinoStatement::ExplainAnalyze(value) => statement = &value.statement,
@@ -151,7 +152,7 @@ fn for_reference(original: &str) -> (Option<String>, Vec<Omission>) {
     let omissions = properties
         .iter()
         .filter(|property| is_novarocks_property(&property.name))
-        .map(|property| omitted(&property.name, OmittedForm::WithSession))
+        .map(|property| omitted(&property.name, OmittedForm::With))
         .collect::<Vec<_>>();
     if omissions.is_empty() {
         return unchanged();
@@ -177,28 +178,6 @@ fn for_reference(original: &str) -> (Option<String>, Vec<Omission>) {
         )
     };
     (Some(submit), omissions)
-}
-
-/// Removes NovaRocks-only properties the runner would send as session headers.
-pub(crate) fn align_reference_session(
-    session: &mut novarocks_test_trino_client::ClientSession,
-) -> Vec<Omission> {
-    let names = session
-        .properties
-        .keys()
-        .filter(|name| is_novarocks_name(name))
-        .cloned()
-        .collect::<Vec<_>>();
-    names
-        .into_iter()
-        .map(|property| {
-            session.properties.remove(&property);
-            Omission {
-                property,
-                form: OmittedForm::SessionHeader,
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

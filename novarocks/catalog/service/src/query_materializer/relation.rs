@@ -462,7 +462,20 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             &relation.namespace,
             &relation.table,
         );
-        if relation.catalog != "default_catalog" && overlay.is_none() {
+        let locator = (
+            relation.catalog.to_ascii_lowercase(),
+            relation.namespace.to_ascii_lowercase(),
+            relation.table.to_ascii_lowercase(),
+        );
+        let mut selected = self
+            .selected_overlays
+            .iter()
+            .filter(|o| o.lookup_key() == locator)
+            .peekable();
+        if relation.catalog != "default_catalog"
+            && overlay.is_none()
+            && (need.version().is_none() || selected.peek().is_none())
+        {
             return None;
         }
         if let Some(version) = need.version() {
@@ -473,6 +486,27 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                 Ok(selection) => selection,
                 Err(error) => return Some(Err(error.into())),
             };
+            for selected_overlay in selected {
+                let Some((choice, snapshot)) = selected_overlay.key.mv_selection() else {
+                    continue;
+                };
+                if choice.selection_key().as_ref() == Some(&selection) {
+                    return Some(
+                        self.resolve_query_local_overlay(
+                            selected_overlay.clone(),
+                            &relation.namespace,
+                            &relation.table,
+                        )
+                        .map_err(CatalogResolutionError::into_compile)
+                        .and_then(|table| {
+                            CatalogRelationFact::resolved_captured_mv_selection(
+                                need, table, choice, snapshot,
+                            )
+                            .map_err(fact_error)
+                        }),
+                    );
+                }
+            }
             // A captured source already owns this exact numeric snapshot.
             // Keep its original binding and validate the actual selector;
             // an overlay cannot resolve another snapshot or a named ref.

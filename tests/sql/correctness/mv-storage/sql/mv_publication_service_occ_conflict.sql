@@ -68,20 +68,17 @@ Iru5SparkCommitInterop.checked("MV_FULL_REBASED") {
   val qualified = "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__"
   val table = Iru5SparkCommitInterop.table(spark, qualified)
   val current = table.currentSnapshot()
-  val rebuiltDelete = table.snapshot(current.parentId())
-  val external = table.snapshot(rebuiltDelete.parentId())
+  val external = table.snapshot(current.parentId())
   val original = table.snapshot(external.parentId())
-  val oldDelete = table.snapshot(original.parentId())
   require(table.snapshots().asScala.map(_.snapshotId()).toSet ==
-    Set(current, rebuiltDelete, external, original, oldDelete).map(_.snapshotId()),
-    "Expected exactly the original pair, one external commit and one rebuilt pair")
-  require(current.operation() == "append" && rebuiltDelete.operation() == "delete")
+    Set(current, external, original).map(_.snapshotId()),
+    "Expected the initial publication, one external commit and one rebuilt snapshot")
+  require(current.operation() == "overwrite" && original.operation() == "append")
   require(original.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     !external.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     current.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     current.summary().get("novarocks.doc.v2.record.novarocks.mv~publication") != original.summary().get("novarocks.doc.v2.record.novarocks.mv~publication"))
-  require(oldDelete.summary().containsKey("novarocks.mv.full-refresh-stage.v1") &&
-    rebuiltDelete.summary().containsKey("novarocks.mv.full-refresh-stage.v1"))
+  require(Seq(original, current).forall(_.summary().containsKey("refresh-state")))
   val rows = spark.sql(s"SELECT k, v FROM $qualified ORDER BY k, v").collect().toVector
   require(rows.map(r => (r.getString(0), r.getLong(1))) == Vector(("east", 10L), ("west", 20L)))
 }

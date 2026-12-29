@@ -971,11 +971,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
         )
         .unwrap();
         engine
-            .stage(&crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh())
-            .await
-            .unwrap();
-        engine
-            .stage(&crate::commit::fast_append::FullRefreshAppendFixture(None))
+            .stage(&crate::commit::overwrite::ReplacementFixture(None))
             .await
             .unwrap();
         let frozen = engine.freeze().unwrap();
@@ -989,13 +985,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            operations,
-            [
-                crate::iceberg::spec::Operation::Delete,
-                crate::iceberg::spec::Operation::Append
-            ]
-        );
+        assert_eq!(operations, [crate::iceberg::spec::Operation::Overwrite]);
         let outcome = crate::catalog::admission_test_support::publish_frozen(
             Arc::clone(base.runtime.novarocks_catalog()),
             base.descriptor.clone(),
@@ -1029,7 +1019,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
         ),
     );
     assert_ne!(target.metadata().uuid(), source.metadata().uuid());
-    assert_eq!(target.metadata().snapshots().len(), 3);
+    assert_eq!(target.metadata().snapshots().len(), 2);
     assert!(target.metadata().snapshot_by_id(copied_snapshot).is_some());
     assert_ne!(
         target.metadata().current_snapshot().unwrap().snapshot_id(),
@@ -2405,7 +2395,7 @@ fn historical_graph(
                 );
                 properties.insert(
                     crate::document_storage::refresh_state::SUMMARY_KEY.into(),
-                    r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#
+                    r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#
                         .into(),
                 );
             }

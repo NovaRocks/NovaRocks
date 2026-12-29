@@ -233,6 +233,7 @@ impl QueryViewService {
         } = create;
         if target.catalog == DEFAULT_CATALOG {
             let declaration = Arc::new(SqlViewDefinition {
+                materialized: false,
                 execution_mode,
                 identity: TableIdentity::new(&target.catalog, &target.database, &target.view),
                 origin: SqlViewOrigin::Session,

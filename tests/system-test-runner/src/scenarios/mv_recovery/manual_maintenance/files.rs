@@ -75,13 +75,16 @@ pub(super) fn run(
         ],
     )?;
     let s17 = window_snapshot(&merged[0])?;
-    let carrier = summary(&merged[0], s17)?;
-    for key in [wire::RECORD, REFRESH_STATE] {
-        ensure!(
-            carrier[key].is_string() && carrier[key] == original[key],
-            "manifest rewrite reauthored {key}"
-        );
-    }
+    let rewritten = summary(&merged[0], s17)?;
+    // Manifest maintenance copied only the private document. Neither that
+    // copy nor the new management root changes the original publication.
+    ensure!(
+        rewritten[wire::RECORD] == original[wire::RECORD]
+            && rewritten.get(REFRESH_STATE).is_none()
+            && wire::Graph::from_metadata(&merged[0])?.publication == Some(s0)
+            && summary(&merged[0], s0)? == original,
+        "manifest rewrite changed the applicable publication"
+    );
     require_bindings(&merged[0], &b1.binding, &b2)?;
     let baseline = tables.counts(proxy);
     require_metrics(&conn.execute(MANIFESTS)?, &[])?;
@@ -139,8 +142,13 @@ pub(super) fn run(
     let result = reader.open(context, "ns", &tables.result)?;
     result.require_window(s19, s18)?;
     result.require_parent(s18, s17)?;
+    result.require_parent(s17, s0)?;
+    let graph = wire::Graph::from_metadata(&retained[0])?;
     ensure!(
-        !result.has_snapshot(s0) && summary(&retained[0], s17)? == carrier,
+        graph.publication == Some(s0)
+            && graph.snapshots.len() == 4
+            && summary(&retained[0], s0)? == original
+            && summary(&retained[0], s17)? == rewritten,
         "expiry lost the active publication or kept older unprotected history"
     );
     for id in [s19, s18] {
@@ -160,7 +168,7 @@ pub(super) fn run(
             "expiry deleted a retained data file {path}"
         );
     }
-    let (_, endpoint) = publication_points(carrier)?;
+    let (_, endpoint) = publication_points(original)?;
     save(
         context,
         "publication-path",
@@ -198,9 +206,16 @@ fn install_management_binding(
     let source = &bytes[occurrence.clone()];
     ensure!(optional_protobuf_bytes_field(source, 15)?.is_none());
     let visibility = protobuf_bytes_field(source, 16)?;
+    let prefix_bytes = source[..visibility.start]
+        .strip_suffix(&[0x82, 1, 2])
+        .context("missing source visibility field")?;
     ensure!(
-        visibility.end == source.len() && source.ends_with(&[0x82, 1, 2, 24, 1]),
+        source[visibility] == [24, 1],
         "unexpected source endpoint visibility"
+    );
+    ensure!(
+        source[protobuf_bytes_field(source, 17)?] == [8, 1],
+        "expected implicit current"
     );
     let domain = b"novarocks.iceberg.mv-source-complete-name-mapping";
     let mapping = br#"[{"field-id":1,"names":["region"]},{"field-id":2,"names":["amount"]}]"#;
@@ -210,15 +225,15 @@ fn install_management_binding(
     fact.extend_from_slice(&1u32.to_be_bytes());
     fact.extend_from_slice(&(mapping.len() as u64).to_be_bytes());
     fact.extend_from_slice(mapping);
-    let mut replacement = source[..source.len() - 5].to_vec();
+    let mut replacement = prefix_bytes.to_vec();
     replacement.push(15 << 3 | 2);
     encode_varint(fact.len() as u64, &mut replacement);
     replacement.extend(fact);
-    replacement.extend_from_slice(&source[source.len() - 5..]);
-    let prefix = [8, 7, 3 << 3 | 2];
+    replacement.extend_from_slice(&source[prefix_bytes.len()..]);
+    let prefix = [8, 8, 3 << 3 | 2];
     ensure!(
         bytes.starts_with(&prefix),
-        "expected B7 and one source occurrence"
+        "expected B8 and one source occurrence"
     );
     let mut next = prefix.to_vec();
     encode_varint(replacement.len() as u64, &mut next);

@@ -312,6 +312,7 @@ mod captured_create_analysis_tests {
             };
             assert_eq!(view.relation().table, "orders_view");
             let definition = Arc::new(SqlViewDefinition {
+                materialized: false,
                 execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                 identity: view.relation().clone(),
                 origin,

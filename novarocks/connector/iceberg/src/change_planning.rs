@@ -36,7 +36,7 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::delete_semantics::{DeleteSet, PositionSource};
 use crate::iceberg::spec::{
-    FormatVersion, NestedField, PartitionSpec, Schema, Snapshot, Struct, TableMetadata, Type,
+    FormatVersion, NestedField, PartitionSpec, Schema, Struct, TableMetadata, Type,
 };
 use crate::read_model::IcebergReadFile;
 use crate::snapshot_history::{SnapshotDataEffect, SnapshotHistory};
@@ -192,13 +192,22 @@ pub(crate) fn finish_change_window(
     to: &[IcebergReadFile],
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
-    analyze_change_window(metadata, from, to, |file| file, context, |_| Ok(()))
+    analyze_change_window(
+        metadata,
+        metadata.current_schema(),
+        from,
+        to,
+        |file| file,
+        context,
+        |_| Ok(()),
+    )
 }
 
 /// Publish file decisions to the same consumer that freezes the window.
 /// Exhausting the optional impact budget never ends the comparison.
 pub(crate) fn analyze_change_window<'a, T>(
     metadata: &TableMetadata,
+    schema: &Schema,
     from: &'a [T],
     to: &'a [T],
     read: impl Fn(&T) -> &IcebergReadFile,
@@ -259,6 +268,7 @@ pub(crate) fn analyze_change_window<'a, T>(
                     collect_partition(
                         &mut impact,
                         metadata,
+                        schema,
                         file,
                         ConnectorChangeWindowPartitionImpactBuilder::add,
                     )?;
@@ -272,6 +282,7 @@ pub(crate) fn analyze_change_window<'a, T>(
                     collect_partition(
                         &mut impact,
                         metadata,
+                        schema,
                         file,
                         ConnectorChangeWindowPartitionImpactBuilder::remove,
                     )?;
@@ -372,6 +383,7 @@ pub(crate) fn append_scan(
     metadata: &TableMetadata,
     from: i64,
     to: i64,
+    projection: &Schema,
     physical_columns: bool,
     context: &ConnectorRequestContext,
 ) -> Result<Option<AppendScan>, ConnectorError> {
@@ -405,7 +417,9 @@ pub(crate) fn append_scan(
             SnapshotDataEffect::Preserves => later_replace = true,
             SnapshotDataEffect::Adds => {
                 let id = step.snapshot.snapshot_id();
-                current_window_schema(metadata, id, to)?;
+                if !projects_snapshot(metadata, id, projection)? {
+                    return Ok(None);
+                }
                 snapshots.push(id);
                 check_live_files |= physical_columns && later_replace;
             }
@@ -466,114 +480,76 @@ fn classify_lineage(
             },
         ))
     };
-    let Some(from) = metadata.snapshot_by_id(from_exclusive) else {
-        return Ok(broken());
-    };
-
-    let mut history = SnapshotHistory::new(metadata, to_inclusive);
-    let mut previous = None;
-    let mut schema_pairs = Vec::new();
-    let mut changed = false;
-    for _ in 0..metadata.snapshots().len() {
-        check_active(context)?;
-        let Some(step) = history.next() else {
-            break;
-        };
-        changed |= step.data_effect != SnapshotDataEffect::Preserves;
-        if matches!(projection, SourceSchema::Snapshot(_))
-            && let Some(child) = previous
-        {
-            remember_schema_pair(&mut schema_pairs, child, step.snapshot);
-        }
-        if history.next_id() == Some(from_exclusive) {
-            if !changed {
-                return Ok(ChangeWindowPlan::Resolved(
-                    ConnectorChangeWindowFacts::NetZero(
-                        ConnectorChangeWindowNetZeroBasis::ReplaceOnly,
-                    ),
-                ));
-            }
-            if matches!(projection, SourceSchema::Current) {
-                return Ok(ChangeWindowPlan::Endpoints {
-                    schema: current_window_schema(metadata, from_exclusive, to_inclusive)?,
-                });
-            }
-            remember_schema_pair(&mut schema_pairs, step.snapshot, from);
-            return classify_proven_change(metadata, to_inclusive, schema_pairs, context);
-        }
-        previous = Some(step.snapshot);
-    }
-    Ok(broken())
-}
-
-fn remember_schema_pair<'a>(
-    pairs: &mut Vec<(&'a Snapshot, &'a Snapshot)>,
-    child: &'a Snapshot,
-    parent: &'a Snapshot,
-) {
-    if child.schema_id() != parent.schema_id() {
-        pairs.push((child, parent));
-    }
-}
-
-fn classify_proven_change(
-    metadata: &TableMetadata,
-    to: i64,
-    schema_pairs: Vec<(&Snapshot, &Snapshot)>,
-    context: &ConnectorRequestContext,
-) -> Result<ChangeWindowPlan, ConnectorError> {
-    for (child, parent) in schema_pairs {
-        check_active(context)?;
-        let resolve = |snapshot: &Snapshot| {
-            snapshot.schema(metadata).map_err(|error| {
-                corrupt(format!(
-                    "resolve Iceberg snapshot {} schema: {error}",
-                    snapshot.snapshot_id()
-                ))
-            })
-        };
-        if !schema_differs_only_by_field_names(resolve(parent)?.as_ref(), resolve(child)?.as_ref())
-        {
+    // The body at From is only necessary for an executable lower read.
+    // Neither a replace-only proof nor a file delta reads intermediate schemas.
+    let evidence = crate::snapshot_history::lineage(
+        metadata,
+        Some(from_exclusive),
+        to_inclusive,
+        false,
+        context,
+    )?;
+    match evidence.relation {
+        novarocks_connector_api::connector::ConnectorMvSourceWindow::Equivalent => {
             return Ok(ChangeWindowPlan::Resolved(
-                ConnectorChangeWindowFacts::NotIncremental(
-                    ConnectorChangeWindowNotIncrementalReason::SchemaChanged {
-                        snapshot_id: child.snapshot_id(),
-                    },
-                ),
+                ConnectorChangeWindowFacts::NetZero(ConnectorChangeWindowNetZeroBasis::ReplaceOnly),
             ));
         }
+        novarocks_connector_api::connector::ConnectorMvSourceWindow::Unproven => {
+            return Ok(broken());
+        }
+        novarocks_connector_api::connector::ConnectorMvSourceWindow::Advanced => {}
     }
-    Ok(ChangeWindowPlan::Endpoints {
-        schema: resolved_window_schema(metadata, to)?,
+    if metadata.snapshot_by_id(from_exclusive).is_none() {
+        return Ok(broken());
+    }
+    let schema = projection.resolve(metadata, to_inclusive)?;
+    let reason = match projection {
+        SourceSchema::Current => {
+            if !projects_snapshot(metadata, to_inclusive, &schema)? {
+                return Err(corrupt(
+                    "Iceberg To snapshot cannot be read with the current schema",
+                ));
+            }
+            (!projects_snapshot(metadata, from_exclusive, &schema)?).then_some(
+                ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
+                    from_snapshot_id: from_exclusive,
+                },
+            )
+        }
+        SourceSchema::Snapshot(_) => {
+            let from = projection.resolve(metadata, from_exclusive)?;
+            (!historical_projection_supported(&from, &schema)).then_some(
+                ConnectorChangeWindowNotIncrementalReason::SchemaChanged {
+                    snapshot_id: to_inclusive,
+                },
+            )
+        }
+    };
+    Ok(match reason {
+        Some(reason) => {
+            ChangeWindowPlan::Resolved(ConnectorChangeWindowFacts::NotIncremental(reason))
+        }
+        None => ChangeWindowPlan::Endpoints { schema },
     })
 }
 
-/// A Current window may read snapshots older than the current schema, even
-/// when both snapshots name exactly the same schema ID. Check only the two
-/// projections we will read, after proving ancestry. A dropped field has no
-/// output slot. Live delete keys are checked separately with their manifests.
-pub(crate) fn current_window_schema(
+/// A dropped field has no output slot. Live delete keys are checked separately
+/// with their manifests. An append uses the selected To interpretation even
+/// if the snapshot being examined was written with another schema.
+fn projects_snapshot(
     metadata: &TableMetadata,
-    from: i64,
-    to: i64,
-) -> Result<Arc<Schema>, ConnectorError> {
-    let current = metadata.current_schema();
-    for id in [from, to] {
-        let source = resolved_window_schema(metadata, id)?;
-        if source.schema_id() != current.schema_id()
-            && !projects_struct(
-                metadata.format_version(),
-                &source,
-                source.as_struct(),
-                current.as_struct(),
-            )
-        {
-            return Err(corrupt(format!(
-                "Iceberg snapshot {id} has field identities or types incompatible with the current schema"
-            )));
-        }
-    }
-    Ok(current.clone())
+    id: i64,
+    projection: &Schema,
+) -> Result<bool, ConnectorError> {
+    let source = resolved_window_schema(metadata, id)?;
+    Ok(source.schema_id() == projection.schema_id()
+        || projects_struct(
+            metadata.format_version(),
+            &source,
+            source.as_struct(),
+            projection.as_struct(),
+        ))
 }
 
 fn projects_struct(
@@ -633,30 +609,34 @@ fn projects_field(
     }
 }
 
-fn schema_differs_only_by_field_names(previous: &Schema, next: &Schema) -> bool {
+/// The single prepared handle must describe every field in its selected
+/// projection. An unselected lower field does not require an output slot.
+/// Removed equality keys are checked separately against the lower manifests.
+fn historical_projection_supported(previous: &Schema, next: &Schema) -> bool {
     previous
         .identifier_field_ids()
         .collect::<std::collections::BTreeSet<_>>()
         == next
             .identifier_field_ids()
             .collect::<std::collections::BTreeSet<_>>()
-        && fields_differ_only_by_names(previous.as_struct().fields(), next.as_struct().fields())
+        && struct_projection_supported(previous.as_struct(), next.as_struct())
 }
 
-fn fields_differ_only_by_names(previous: &[Arc<NestedField>], next: &[Arc<NestedField>]) -> bool {
-    previous.len() == next.len()
-        && previous
-            .iter()
-            .zip(next)
-            .all(|(previous, next)| field_differs_only_by_name(previous, next))
+fn struct_projection_supported(
+    previous: &crate::iceberg::spec::StructType,
+    next: &crate::iceberg::spec::StructType,
+) -> bool {
+    next.fields().iter().all(|field| {
+        previous
+            .field_by_id(field.id)
+            .is_some_and(|prior| field_differs_only_by_name(prior, field))
+    })
 }
 
 fn field_differs_only_by_name(previous: &NestedField, next: &NestedField) -> bool {
     previous.id == next.id
         && previous.required == next.required
-        && previous.doc == next.doc
         && previous.initial_default == next.initial_default
-        && previous.write_default == next.write_default
         && type_differs_only_by_field_names(&previous.field_type, &next.field_type)
 }
 
@@ -664,9 +644,7 @@ fn type_differs_only_by_field_names(previous: &Type, next: &Type) -> bool {
     match (previous, next) {
         (Type::Primitive(previous), Type::Primitive(next)) => previous == next,
         (Type::Variant(previous), Type::Variant(next)) => previous == next,
-        (Type::Struct(previous), Type::Struct(next)) => {
-            fields_differ_only_by_names(previous.fields(), next.fields())
-        }
+        (Type::Struct(previous), Type::Struct(next)) => struct_projection_supported(previous, next),
         (Type::List(previous), Type::List(next)) => {
             field_differs_only_by_name(&previous.element_field, &next.element_field)
         }
@@ -711,6 +689,7 @@ fn file_partition<'a>(
 fn collect_partition(
     impact: &mut Option<ConnectorChangeWindowPartitionImpactBuilder>,
     metadata: &TableMetadata,
+    schema: &Schema,
     file: &IcebergReadFile,
     retain: impl FnOnce(&mut ConnectorChangeWindowPartitionImpactBuilder, ConnectorChangePartition),
 ) -> Result<(), ConnectorError> {
@@ -718,7 +697,7 @@ fn collect_partition(
     let Some(builder) = impact.as_mut().filter(|builder| builder.is_available()) else {
         return Ok(());
     };
-    let fields = change_partition_field_values(metadata, spec, values);
+    let fields = change_partition_field_values(schema, spec, values);
     if let Some(partition) = connector_partition(Some(spec.spec_id()), &fields)? {
         retain(builder, partition);
     } else {
@@ -805,11 +784,10 @@ enum ChangePartitionValue {
 }
 
 fn change_partition_field_values(
-    metadata: &TableMetadata,
+    schema: &Schema,
     spec: &PartitionSpec,
     partition: &Struct,
 ) -> Vec<ChangePartitionFieldValue> {
-    let schema = metadata.current_schema();
     spec.fields()
         .iter()
         .zip(partition.fields())

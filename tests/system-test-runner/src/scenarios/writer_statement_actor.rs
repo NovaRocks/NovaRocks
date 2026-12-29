@@ -56,7 +56,7 @@ impl ReadSessionSettings {
         // by each statement's admitted hint; batch size remains its default.
         // The scenario checks the actual build participant count separately.
         connection.execute(format!(
-            "SET SESSION novarocks_pipeline_dop={}",
+            "SET SESSION task_concurrency={}",
             self.pipeline_dop
         ))?;
         Ok(())

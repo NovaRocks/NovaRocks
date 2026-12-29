@@ -70,14 +70,27 @@ impl SharedMinio {
         })
     }
 
-    pub fn start(self, root: &Path, deadline: Instant) -> Result<SharedMvWarehouse> {
+    pub fn start(
+        self,
+        root: &Path,
+        deadline: Instant,
+        view_storage: bool,
+    ) -> Result<SharedMvWarehouse> {
         let id = unique_fixture_id(root);
         let warehouse = format!("{}/system/{id}", self.base);
         let mut registration = register(root, "shared-mv-warehouse", &id, &warehouse)?;
         let rest = LocalWarehouseRestFixture::start_profile(
             root,
-            "mv-shared",
-            PrivateRestInputs::LocalMv,
+            if view_storage {
+                "mv-shared"
+            } else {
+                "stock-shared"
+            },
+            if view_storage {
+                PrivateRestInputs::LocalMv
+            } else {
+                PrivateRestInputs::Local
+            },
             deadline,
             RestStorage::Loopback(LoopbackS3RestStorage {
                 warehouse_uri: &warehouse,

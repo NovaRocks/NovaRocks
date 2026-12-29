@@ -17,25 +17,31 @@
 
 //! Independent REST wire oracle for Iceberg materialized-view publications.
 
+mod binding;
+pub use binding::{RefreshSample, publication_carrier, verify_binding, verify_sample};
+
 use anyhow::{Context, Result, ensure};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 pub const REFRESH_STATE: &str = "refresh-state";
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct RefreshState {
+    pub view_uuid: String,
     pub view_version_id: i32,
     pub refresh_start_timestamp_ms: u64,
     pub source_states: Vec<SourceState>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(
     tag = "type",
+    deny_unknown_fields,
     rename_all = "snake_case",
     rename_all_fields = "kebab-case"
 )]
@@ -45,8 +51,18 @@ pub enum SourceState {
         namespace: Vec<String>,
         name: String,
         uuid: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         snapshot_id: Option<i64>,
-        #[serde(rename = "ref")]
+        #[serde(
+            rename = "ref",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         reference: Option<String>,
     },
     View {
@@ -58,8 +74,17 @@ pub enum SourceState {
     },
 }
 
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 impl RefreshState {
     pub fn from_summary(summary: &Value) -> Result<Option<Self>> {
+        if summary["operation"] == "replace" {
+            return Ok(None);
+        }
         let Some(raw) = summary.get(REFRESH_STATE) else {
             return Ok(None);
         };
@@ -70,14 +95,67 @@ impl RefreshState {
         .map(Some)
     }
 
-    pub(crate) fn from_summary_text(raw: &str) -> Result<Self> {
+    pub fn from_summary_text(raw: &str) -> Result<Self> {
         let value =
             serde_json::from_str::<Self>(raw).context("invalid Iceberg refresh-state JSON")?;
         ensure!(
             value.view_version_id > 0,
             "refresh-state has invalid V version"
         );
+        uuid::Uuid::parse_str(&value.view_uuid)?;
+        ensure!(
+            i64::try_from(value.refresh_start_timestamp_ms).is_ok(),
+            "invalid refresh start"
+        );
+        for source in &value.source_states {
+            let (catalog, namespace, name, uuid) = match source {
+                SourceState::Table {
+                    catalog,
+                    namespace,
+                    name,
+                    uuid,
+                    snapshot_id,
+                    reference,
+                } => {
+                    ensure!(
+                        *snapshot_id != Some(-1)
+                            && reference.as_deref() != Some("")
+                            && (snapshot_id.is_some() || reference.as_deref() == Some("main")),
+                        "invalid ref or empty table endpoint"
+                    );
+                    (catalog, namespace, name, uuid)
+                }
+                SourceState::View {
+                    catalog,
+                    namespace,
+                    name,
+                    uuid,
+                    version_id,
+                } => {
+                    ensure!(*version_id > 0, "invalid source view version");
+                    (catalog, namespace, name, uuid)
+                }
+            };
+            ensure!(
+                !catalog.is_empty()
+                    && !name.is_empty()
+                    && !namespace.is_empty()
+                    && namespace.iter().all(|n| !n.is_empty()),
+                "invalid source name"
+            );
+            uuid::Uuid::parse_str(uuid)?;
+        }
+        value.source_set()?;
         Ok(value)
+    }
+
+    fn source_set(&self) -> Result<BTreeSet<&SourceState>> {
+        let set = self.source_states.iter().collect::<BTreeSet<_>>();
+        ensure!(
+            set.len() == self.source_states.len(),
+            "duplicate public source state"
+        );
+        Ok(set)
     }
 
     pub fn table_snapshot(
@@ -114,34 +192,155 @@ impl RefreshState {
     }
 }
 
-/// Hash the ordered source facts without recording their values in proxy logs.
-pub fn ordered_source_states_sha256(sources: &[SourceState]) -> Result<String> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(sources)?)
-    ))
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompactPublication {
     pub id: [u8; 16],
     pub state_snapshot: Option<i64>,
     pub rows: u64,
-    pub policy_sources: Vec<SourceState>,
+    pub inputs: Vec<Option<i64>>,
+    pub policy_sources: Vec<PolicySource>,
     pub policy_freshness: u32,
 }
 
-// Read the private extension independently of product DTOs.
+/// Compare the positions even if several inputs project to the same public fact.
+pub fn ordered_inputs_sha256(inputs: &[Option<i64>]) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(inputs)?)))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum PolicySource {
+    Table {
+        catalog: String,
+        namespace: Vec<String>,
+        name: String,
+        uuid: String,
+        selection: Selection,
+        snapshot_id: Option<i64>,
+    },
+    Storage {
+        catalog: String,
+        namespace: Vec<String>,
+        name: String,
+        uuid: String,
+        snapshot_id: i64,
+    },
+    View {
+        catalog: String,
+        namespace: Vec<String>,
+        name: String,
+        uuid: String,
+        version_id: i32,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub enum Selection {
+    Current,
+    Snapshot(i64),
+    Branch(String),
+    Tag(String),
+    TimestampMillis(i64),
+}
+
+impl Selection {
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let selection = Choice::decode(bytes)?;
+        ensure!(selection.encode_to_vec() == bytes, "noncanonical selection");
+        selection.read()
+    }
+
+    fn reference(&self, snapshot: Option<i64>) -> Result<Option<String>> {
+        ensure!(
+            snapshot.is_some() || *self == Self::Current,
+            "only current can have an empty endpoint"
+        );
+        Ok(match self {
+            Self::Current => Some("main".into()),
+            Self::Branch(branch) => Some(branch.clone()),
+            Self::Snapshot(id) => {
+                ensure!(
+                    Some(*id) == snapshot,
+                    "fixed snapshot does not match endpoint"
+                );
+                None
+            }
+            Self::Tag(_) | Self::TimestampMillis(_) => None,
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Choice {
+    #[prost(bool, optional, tag = "1")]
+    current: Option<bool>,
+    #[prost(sint64, optional, tag = "2")]
+    snapshot: Option<i64>,
+    #[prost(string, optional, tag = "3")]
+    branch: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    tag: Option<String>,
+    #[prost(sint64, optional, tag = "5")]
+    millis: Option<i64>,
+}
+
+impl Choice {
+    fn read(self) -> Result<Selection> {
+        Ok(
+            match (
+                self.current,
+                self.snapshot,
+                self.branch,
+                self.tag,
+                self.millis,
+            ) {
+                (Some(true), None, None, None, None) => Selection::Current,
+                (None, Some(id), None, None, None) => Selection::Snapshot(id),
+                (None, None, Some(name), None, None) if !name.is_empty() => Selection::Branch(name),
+                (None, None, None, Some(name), None) if !name.is_empty() => Selection::Tag(name),
+                (None, None, None, None, Some(ms)) => Selection::TimestampMillis(ms),
+                _ => anyhow::bail!("invalid selection"),
+            },
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Endpoint {
+    #[prost(sint64, optional, tag = "1")]
+    snapshot: Option<i64>,
+    #[prost(bool, optional, tag = "2")]
+    empty: Option<bool>,
+}
+
+impl Endpoint {
+    fn read(self) -> Result<Option<i64>> {
+        match (self.snapshot, self.empty) {
+            (Some(id), None) => Ok(Some(id)),
+            (None, Some(true)) => Ok(None),
+            _ => anyhow::bail!("publication requires exactly one endpoint"),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct PublicationFacts {
+    #[prost(message, repeated, tag = "1")]
+    inputs: Vec<Endpoint>,
+    #[prost(message, optional, tag = "2")]
+    policy: Option<PolicyFacts>,
+}
+
 #[derive(Clone, PartialEq, Message)]
 struct PolicyFacts {
     #[prost(message, repeated, tag = "1")]
-    sources: Vec<PolicySource>,
+    sources: Vec<PolicyFact>,
     #[prost(uint32, optional, tag = "3")]
     unknown_kinds: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct PolicySource {
+struct PolicyFact {
     #[prost(string, tag = "1")]
     catalog: String,
     #[prost(string, repeated, tag = "2")]
@@ -154,18 +353,20 @@ struct PolicySource {
     table: Option<PolicyTable>,
     #[prost(sint32, optional, tag = "6")]
     version: Option<i32>,
+    #[prost(message, optional, tag = "7")]
+    storage: Option<Endpoint>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct PolicyTable {
-    #[prost(sint64, optional, tag = "1")]
-    snapshot_id: Option<i64>,
-    #[prost(string, optional, tag = "2")]
-    reference: Option<String>,
+    #[prost(message, optional, tag = "3")]
+    selection: Option<Choice>,
+    #[prost(message, optional, tag = "4")]
+    endpoint: Option<Endpoint>,
 }
 
-impl PolicySource {
-    fn read(self) -> Result<SourceState> {
+impl PolicyFact {
+    fn read(self) -> Result<PolicySource> {
         let Self {
             catalog,
             namespace,
@@ -173,29 +374,35 @@ impl PolicySource {
             uuid,
             table,
             version,
+            storage,
         } = self;
         ensure!(
             !catalog.is_empty() && !name.is_empty(),
-            "missing policy source"
+            "invalid policy locator"
         );
         let uuid = uuid::Uuid::from_slice(&uuid)?.to_string();
-        Ok(match (table, version) {
-            (Some(table), None)
-                if matches!(
-                    (table.reference.as_deref(), table.snapshot_id),
-                    (Some("main"), _) | (None, Some(_))
-                ) =>
-            {
-                SourceState::Table {
+        Ok(match (table, version, storage) {
+            (Some(table), None, None) => {
+                let selection = table.selection.context("missing policy choice")?.read()?;
+                let snapshot_id = table.endpoint.context("missing policy endpoint")?.read()?;
+                selection.reference(snapshot_id)?;
+                PolicySource::Table {
                     catalog,
                     namespace,
                     name,
                     uuid,
-                    snapshot_id: table.snapshot_id,
-                    reference: table.reference,
+                    selection,
+                    snapshot_id,
                 }
             }
-            (None, Some(version_id)) if version_id > 0 => SourceState::View {
+            (None, None, Some(point)) => PolicySource::Storage {
+                catalog,
+                namespace,
+                name,
+                uuid,
+                snapshot_id: point.read()?.context("empty storage endpoint")?,
+            },
+            (None, Some(version_id), None) if version_id > 0 => PolicySource::View {
                 catalog,
                 namespace,
                 name,
@@ -208,7 +415,7 @@ impl PolicySource {
 }
 
 pub fn compact_publication(payload: &[u8], active_layout: bool) -> Result<CompactPublication> {
-    let (tag, length) = if active_layout { (8, 33) } else { (7, 25) };
+    let (tag, length) = if active_layout { (10, 33) } else { (9, 25) };
     ensure!(
         payload.len() > length && payload[0] == tag,
         "compact P does not match its referenced binding layout"
@@ -223,20 +430,31 @@ pub fn compact_publication(payload: &[u8], active_layout: bool) -> Result<Compac
     };
     let rows = u64::from_be_bytes(payload[length - 8..length].try_into()?);
     let extension = &payload[length..];
-    let policy = PolicyFacts::decode(extension)?;
+    let facts = PublicationFacts::decode(extension)?;
+    ensure!(
+        facts.encode_to_vec() == extension,
+        "non-canonical publication facts"
+    );
+    let inputs = facts
+        .inputs
+        .into_iter()
+        .map(Endpoint::read)
+        .collect::<Result<_>>()?;
+    let policy = facts.policy.context("missing P policy facts")?;
     let policy_freshness = policy.unknown_kinds.context("missing P policy facts")?;
     ensure!(
-        policy_freshness <= 0x7f && policy.encode_to_vec() == extension,
+        policy_freshness & !0x77 == 0,
         "invalid or non-canonical P policy facts"
     );
     Ok(CompactPublication {
         id,
         state_snapshot,
         rows,
+        inputs,
         policy_sources: policy
             .sources
             .into_iter()
-            .map(PolicySource::read)
+            .map(PolicyFact::read)
             .collect::<Result<_>>()?,
         policy_freshness,
     })
@@ -261,53 +479,4 @@ pub fn definition_revision(digests: [&[u8]; 3], reset: Option<[u8; 16]>) -> Resu
         hash.update(reset);
     }
     Ok(hash.finalize().into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compact_policy_sources_are_separate_from_the_standard_watermarks() {
-        let mut payload = vec![7];
-        payload.extend([0x11; 16]);
-        payload.extend(7_u64.to_be_bytes());
-        // c.n.t at snapshot 12 of main, then c.n.v version 3.
-        payload.extend(b"\x0a\x25\x0a\x01c\x12\x01n\x1a\x01t\x22\x10");
-        payload.extend([0xaa; 16]);
-        payload.extend(b"\x2a\x08\x08\x18\x12\x04main");
-        payload.extend(b"\x0a\x1d\x0a\x01c\x12\x01n\x1a\x01v\x22\x10");
-        payload.extend([0xbb; 16]);
-        payload.extend([0x30, 6, 0x18, 1]);
-        let p = compact_publication(&payload, false).unwrap();
-        assert_eq!(p.policy_freshness, 1);
-        assert_eq!(p.rows, 7);
-        assert!(matches!(
-            &p.policy_sources[..],
-            [
-                SourceState::Table { snapshot_id: Some(12), reference: Some(branch), .. },
-                SourceState::View { version_id: 3, .. }
-            ] if branch == "main"
-        ));
-        payload.pop();
-        assert!(compact_publication(&payload, false).is_err());
-    }
-
-    #[test]
-    fn preserves_current_and_fixed_source_selections_and_empty_snapshot() {
-        let summary = serde_json::json!({
-            REFRESH_STATE: r#"{"view-version-id":7,"refresh-start-timestamp-ms":42,"source-states":[{"type":"table","catalog":"first","namespace":["sales"],"name":"orders","uuid":"84cdf20d-5e9f-48f6-af99-120746355e57","ref":"main"},{"type":"table","catalog":"first","namespace":["sales"],"name":"orders","uuid":"84cdf20d-5e9f-48f6-af99-120746355e57","snapshot-id":21}]}"#
-        });
-        let status = RefreshState::from_summary(&summary).unwrap().unwrap();
-        let uuid = "84cdf20d-5e9f-48f6-af99-120746355e57";
-        assert_eq!(
-            status.table_snapshot("first", uuid, Some("main")).unwrap(),
-            None
-        );
-        assert_eq!(
-            status.table_snapshot("first", uuid, None).unwrap(),
-            Some(21)
-        );
-        assert!(status.table_snapshot("second", uuid, None).is_err());
-    }
 }

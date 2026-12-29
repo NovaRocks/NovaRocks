@@ -136,22 +136,23 @@ impl Checks {
                 .into();
             let mut facts = scenario.bind_run_inputs(&mut |name| self.inspect(name))?;
             self.programs(&declaration, &mut facts)?;
-            let fixture = match declaration.fixture {
-                fixture if fixture.uses_selected_object_store() && OssConfig::selected()? => {
-                    self.input = "private OSS catalog".into();
-                    OssConfig::check_inputs()?;
-                    facts["storage"] = json!("aliyun-oss");
-                    ScenarioFixture::PrivateLocalMvRest
-                }
-                ScenarioFixture::PrivateMvRest | ScenarioFixture::PrivateAggregateRest => {
-                    self.input = "shared MinIO warehouse".into();
-                    SharedMinio::load()?;
-                    facts["storage"] = json!("minio");
-                    ScenarioFixture::PrivateLocalMvRest
-                }
-                fixture => fixture,
-            };
-            if let Some(profile) = private_profile(fixture) {
+            let fixture = declaration.fixture;
+            let oss = fixture.uses_selected_object_store() && OssConfig::selected()?;
+            if oss {
+                self.input = "private OSS catalog".into();
+                OssConfig::check_inputs()?;
+                facts["storage"] = json!("aliyun-oss");
+            } else if matches!(
+                fixture,
+                ScenarioFixture::PrivateMvRest
+                    | ScenarioFixture::PrivateAggregateRest
+                    | ScenarioFixture::PrivateStockRest
+            ) {
+                self.input = "shared MinIO warehouse".into();
+                SharedMinio::load()?;
+                facts["storage"] = json!("minio");
+            }
+            if let Some(profile) = private_profile(fixture, oss) {
                 if matches!(
                     profile,
                     PrivateRestInputs::Compose
@@ -313,17 +314,18 @@ fn executable(path: &Path) -> bool {
 }
 
 // Distinct native launch paths may have the same public fixture label.
-fn private_profile(fixture: ScenarioFixture) -> Option<PrivateRestInputs> {
+fn private_profile(fixture: ScenarioFixture, oss: bool) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
+        PrivateStockRest => Some(PrivateRestInputs::Local),
+        PrivateMvRest | PrivateAggregateRest => Some(PrivateRestInputs::LocalMv),
+        PrivateWarehouseRest if oss => Some(PrivateRestInputs::LocalMv),
         PrivateRest => Some(PrivateRestInputs::Compose),
         PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
         PrivateWarehouseRest
         | PrivateLocalWarehouseRest
         | PublishedDatasetWithPrivateLocalWarehouseRest => Some(PrivateRestInputs::Local),
-        PrivateMvRest | PrivateAggregateRest | PrivateLocalMvRest => {
-            Some(PrivateRestInputs::LocalMv)
-        }
+        PrivateLocalMvRest => Some(PrivateRestInputs::LocalMv),
         PublicationRest => Some(PrivateRestInputs::Publication),
         _ => Option::None,
     }
@@ -347,16 +349,19 @@ mod tests {
     #[test]
     fn default_scenarios_do_not_require_private_object_store_images() {
         let registry = crate::scenarios::all();
-        for scenario in crate::runner::list_scenarios(&registry, true) {
+        for scenario in super::super::list_scenarios(&registry, true) {
             let fixture = scenario.declaration().fixture;
-            assert!(
-                matches!(
-                    private_profile(fixture),
-                    None | Some(PrivateRestInputs::Local | PrivateRestInputs::LocalMv)
-                ),
-                "{} requires private object storage via {fixture:?}",
-                scenario.name(),
-            );
+            for oss in [false, true] {
+                let profile = private_profile(fixture, oss);
+                assert!(
+                    matches!(
+                        profile,
+                        None | Some(PrivateRestInputs::Local | PrivateRestInputs::LocalMv)
+                    ),
+                    "{} requires {profile:?} with oss={oss}",
+                    scenario.name()
+                );
+            }
         }
     }
 
@@ -400,11 +405,17 @@ mod tests {
         let manifest = scenario("connector/iceberg-manifest-pruning").declaration();
         assert!(manifest.programs.contains(&"java") && manifest.programs.contains(&"mvn"));
         assert_eq!(
-            private_profile(scenario("catalog/real-rest-listing").declaration().fixture),
+            private_profile(
+                scenario("catalog/real-rest-listing").declaration().fixture,
+                false
+            ),
             Some(PrivateRestInputs::Compose)
         );
         assert_eq!(
-            private_profile(scenario("limit/distributed-stages").declaration().fixture),
+            private_profile(
+                scenario("limit/distributed-stages").declaration().fixture,
+                false
+            ),
             Some(PrivateRestInputs::Local)
         );
     }

@@ -425,16 +425,13 @@ pub(crate) fn suite_inputs_for_cases(
             }
             environment_by_member.insert(id.to_owned(), inputs);
         }
-        let mut member = json!({
+        let member = json!({
             "case": id,
             "source": source,
             "source_sha256": hash_file(&source).ok(),
             "expected": expected,
             "expected_sha256": optional_hash(expected.as_deref())?
         });
-        if let Some(session) = conditions.session {
-            member["session"] = json!(session);
-        }
         cases.push(member);
     }
     let environment_inputs = environment_inputs.into_values().collect::<Vec<_>>();
@@ -621,9 +618,6 @@ pub(crate) fn declarations(
         });
         if let Some(inputs) = &declarations.reference_inputs {
             facts["reference_inputs"] = json!(inputs);
-        }
-        if let Some(session) = &declarations.session {
-            facts["session"] = json!(session);
         }
         if let Some(inputs) = &declarations.env_inputs {
             facts["env_inputs"] = json!(inputs);

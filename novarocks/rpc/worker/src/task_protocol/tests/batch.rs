@@ -213,7 +213,7 @@ fn cancel(identity: TaskIdentity, operation: TaskOperationId) -> proto::TaskOper
 
 fn query_options() -> proto::QueryOptions {
     proto::QueryOptions {
-        pipeline_dop: 2,
+        task_concurrency: Some(2),
         ..Default::default()
     }
 }
@@ -230,7 +230,7 @@ fn create(p: NodeExecutionRef, n: u32, operation: TaskOperationId) -> proto::Tas
     let descriptor = proto::TaskDescriptor {
         identity: Some(encode_task_identity(task(p, n))),
         coordinator_process_id: encode_node_execution_ref(p).coordinator_process_id,
-        pipeline_dop: 2,
+        width: Some(proto::task_descriptor::Width::Bound(2)),
         topology: Some(proto::TaskExchangeTopology::default()),
     };
     proto::TaskOperation {

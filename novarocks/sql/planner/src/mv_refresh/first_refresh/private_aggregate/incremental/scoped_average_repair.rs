@@ -45,7 +45,11 @@ pub(in super::super) fn admits_layout(layout: &SqlMvAggregateStateTableLayout) -
             layout.state_columns.get(key.column).is_some_and(|column| {
                 matches!(
                     column.value_type.data_type(),
-                    DataType::Int32 | DataType::Int64 | DataType::Utf8 | DataType::Boolean
+                    DataType::Int32
+                        | DataType::Int64
+                        | DataType::Utf8
+                        | DataType::Utf8View
+                        | DataType::Boolean
                 )
             })
         })

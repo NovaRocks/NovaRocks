@@ -139,8 +139,87 @@ fn sdk_command(python: &Path, config_path: &Path) -> Result<Command> {
     Ok(command)
 }
 
+/// One SQL fixture object. The REST namespace guard selects the location
+/// and the SDK enforces the task prefix on both operations.
+pub struct OssFixtureObject {
+    config_path: PathBuf,
+    python: PathBuf,
+    location: String,
+    deadline: Instant,
+}
+
+impl OssFixtureObject {
+    pub fn put(location: &str, bytes: &[u8], deadline: Instant) -> Result<Self> {
+        let (_, config_path, python) = OssConfig::load()?;
+        put_object(
+            sdk_command(&python, &config_path)?,
+            location,
+            bytes,
+            deadline,
+        )?;
+        Ok(Self {
+            config_path,
+            python,
+            location: location.to_owned(),
+            deadline,
+        })
+    }
+
+    pub fn exists(&self) -> Result<bool> {
+        object_exists(
+            sdk_command(&self.python, &self.config_path)?,
+            &self.location,
+            self.deadline,
+        )
+    }
+}
+
+fn object_exists(command: Command, location: &str, deadline: Instant) -> Result<bool> {
+    observe_object(command, "stat", location, deadline)?["exists"]
+        .as_bool()
+        .context("missing OSS existence fact")
+}
+
+fn observe_object(
+    mut command: Command,
+    action: &str,
+    location: &str,
+    deadline: Instant,
+) -> Result<serde_json::Value> {
+    command.args([action, "--uri", location]);
+    let output = run_managed_command_until(command, deadline)?;
+    ensure!(
+        output.status.success(),
+        "private OSS {action} failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(result["ok"] == true, "missing OSS {action} acknowledgement");
+    Ok(result)
+}
+
+fn put_object(mut command: Command, location: &str, bytes: &[u8], deadline: Instant) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("object");
+    fs::write(&file, bytes)?;
+    command
+        .args(["put", "--uri", location, "--input"])
+        .arg(file);
+    let output = run_managed_command_until(command, deadline)?;
+    ensure!(
+        output.status.success(),
+        "private OSS object write failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    Ok(())
+}
+
 impl OssWarehouse {
-    pub fn start(root: &Path, deadline: Instant) -> Result<(Self, LocalWarehouseRestFixture)> {
+    pub fn start(
+        root: &Path,
+        deadline: Instant,
+        view_storage: bool,
+    ) -> Result<(Self, LocalWarehouseRestFixture)> {
         let (config, config_path, python) = OssConfig::load()?;
         let warehouse = format!(
             "s3://{}/{}/system/{}/warehouse",
@@ -148,8 +227,9 @@ impl OssWarehouse {
             config.root_prefix.trim_end_matches('/'),
             unique_fixture_id(root)
         );
-        let rest = LocalWarehouseRestFixture::start_mv_oss(
+        let rest = LocalWarehouseRestFixture::start_oss(
             root,
+            view_storage,
             deadline,
             OssRestStorage {
                 warehouse_uri: &warehouse,
@@ -183,20 +263,7 @@ impl OssWarehouse {
 
     pub fn write(&self, location: &str, bytes: &[u8]) -> Result<()> {
         self.check_location(location)?;
-        let directory = tempfile::tempdir()?;
-        let file = directory.path().join("object");
-        fs::write(&file, bytes)?;
-        let mut command = self.command()?;
-        command
-            .args(["put", "--uri", location, "--input"])
-            .arg(file);
-        let output = run_managed_command_until(command, self.deadline)?;
-        ensure!(
-            output.status.success(),
-            "private OSS object write failed: {}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        Ok(())
+        put_object(self.command()?, location, bytes, self.deadline)
     }
 
     pub fn read(&self, location: &str) -> Result<Option<Vec<u8>>> {
@@ -223,23 +290,12 @@ impl OssWarehouse {
 
     fn observe(&self, action: &str, location: &str) -> Result<serde_json::Value> {
         self.check_location(location)?;
-        let mut command = self.command()?;
-        command.args([action, "--uri", location]);
-        let output = run_managed_command_until(command, self.deadline)?;
-        ensure!(
-            output.status.success(),
-            "private OSS {action} failed: {}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        ensure!(result["ok"] == true, "missing OSS {action} acknowledgement");
-        Ok(result)
+        observe_object(self.command()?, action, location, self.deadline)
     }
 
     pub fn exists(&self, location: &str) -> Result<bool> {
-        self.observe("stat", location)?["exists"]
-            .as_bool()
-            .context("missing OSS existence fact")
+        self.check_location(location)?;
+        object_exists(self.command()?, location, self.deadline)
     }
 
     pub fn delete(&self, location: &str) -> Result<()> {

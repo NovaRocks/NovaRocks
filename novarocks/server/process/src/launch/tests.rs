@@ -89,6 +89,24 @@ fn single(role: ClusterRole, path: &Path) -> Result<RoleConfig> {
     )
 }
 
+/// Exercise role-specific task inputs through the same preparation as startup.
+pub(crate) fn prepare_task_config(
+    path: &Path,
+    role: ClusterRole,
+    public: &str,
+    sidecar: &str,
+) -> Result<RoleConfig> {
+    write_config(
+        path,
+        role == ClusterRole::Coordinator,
+        "127.0.0.1",
+        (19081, 18041, 19082),
+        public,
+        sidecar,
+    );
+    single(role, path)
+}
+
 fn pair(fe: &Path, be: &Path) -> Result<ResolvedServerLaunch> {
     let args = parse(&[
         "all-in-one",

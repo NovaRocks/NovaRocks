@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+mod mv_persistence;
+
 use std::error::Error;
 use std::sync::Arc;
 
@@ -116,6 +118,7 @@ struct StoredViewCatalog(SqlViewDefinition);
 impl StoredViewCatalog {
     fn new(sql: &str, value_type: FunctionValueType) -> Self {
         Self(SqlViewDefinition {
+            materialized: false,
             execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity: TableIdentity::new("iceberg", DATABASE, "v"),
             origin: SqlViewOrigin::Iceberg {

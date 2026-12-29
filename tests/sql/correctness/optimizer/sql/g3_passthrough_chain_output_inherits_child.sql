@@ -30,6 +30,7 @@ UNION ALL
 SELECT 1, 100 FROM TABLE(sequence(1, 10000)) AS copies(i);
 ANALYZE ${case_db}.g3_pt_a;
 ANALYZE ${case_db}.g3_pt_b;
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, SUM(a.v + b.w) AS s
 FROM ${case_db}.g3_pt_a a

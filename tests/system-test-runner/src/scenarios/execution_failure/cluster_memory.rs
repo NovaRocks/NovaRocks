@@ -216,8 +216,8 @@ impl Scenario for ClusterMemory {
             }
             overlay.set(
                 target,
-                RoleFile::Sidecar,
-                "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+                RoleFile::Config,
+                "task.max-worker-threads",
                 if self.probe.is_some() { "8" } else { "4" },
             );
             overlay.set(

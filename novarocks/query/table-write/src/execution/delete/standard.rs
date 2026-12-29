@@ -1594,6 +1594,7 @@ mod tests {
                 .find(|need| need.relation().table == "allowed")
                 .unwrap();
             let definition = Arc::new(SqlViewDefinition {
+                materialized: false,
                 execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
                     owner: "etl".into(),
                 },

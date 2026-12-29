@@ -13,7 +13,7 @@ pub(super) fn queries() -> Vec<String> {
     // input before evaluating their projections.
     let summed = "SELECT sum(1) AS hits FROM memory_a.ns.input";
     let [b, c] = ["memory_b", "memory_c"].map(super::cluster_memory_limits::projected_branch);
-    let session = "WITH SESSION novarocks_pipeline_dop = 1";
+    let session = "WITH SESSION task_concurrency = 1";
     vec![
         format!("{session} SELECT sum(hits) AS hits FROM ({summed}) input_rows"),
         format!(

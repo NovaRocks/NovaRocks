@@ -143,7 +143,7 @@ pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use metadata::{
     ConnectorDerivedView, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
-    ConnectorMetadata, ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
+    ConnectorMetadata, ConnectorMvSourceChoice, ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
     ConnectorNamespacePageRequest, ConnectorNamespaceRequest, ConnectorReadReferenceFactsRequest,
     ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
     ConnectorTableMetadataHeader, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,

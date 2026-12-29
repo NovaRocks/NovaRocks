@@ -2160,6 +2160,7 @@ mod original_stage_tests {
         let mut occurrence = crate::persistence::test_support::relation(0, 1, "orders");
         occurrence.catalog_at_binding = current_catalog.to_string();
         occurrence.namespace_at_binding = current_database.to_string();
+        occurrence.source_namespace = vec![current_database.to_string()];
         occurrence.facts.object = Bytes::copy_from_slice(persisted_object.as_bytes());
         occurrence.object_id = persisted_object.clone();
         occurrence.data_version = data_format;

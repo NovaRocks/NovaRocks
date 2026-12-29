@@ -97,7 +97,7 @@ fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
             let mapping = document("mapping", 1, vec![]);
             let binding = document(
                 "binding",
-                7,
+                8,
                 vec![
                     ("interpretation".into(), layout.identity()),
                     ("mapping".into(), mapping.identity()),

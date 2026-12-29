@@ -842,7 +842,7 @@ mod tests {
         );
         let error = evaluation_error(
             SqlConstantEvaluationError::Source(original.clone()),
-            "novarocks_pipeline_dop",
+            "task_concurrency",
         );
         assert_eq!(error.failure_cause(), Some(&original));
         assert!(
@@ -855,7 +855,7 @@ mod tests {
         );
         let error = evaluation_error(
             SqlConstantEvaluationError::Source(eligibility.clone()),
-            "novarocks_pipeline_dop",
+            "task_concurrency",
         );
         assert_eq!(
             error.user_error().unwrap().code().as_str(),
@@ -882,7 +882,7 @@ mod tests {
         let source = SharedFailureCause::new(OriginalData);
         let source_error = evaluation_error(
             SqlConstantEvaluationError::Source(source.clone()),
-            "novarocks_pipeline_dop",
+            "task_concurrency",
         );
         assert_eq!(source_error.failure_cause(), Some(&source));
         assert!(
@@ -900,7 +900,7 @@ mod tests {
         );
         let outer = evaluation_error(
             SqlConstantEvaluationError::Outer(source.clone()),
-            "novarocks_pipeline_dop",
+            "task_concurrency",
         );
         assert_eq!(outer.failure_cause(), Some(&source));
         assert!(
@@ -912,7 +912,7 @@ mod tests {
             SqlConstantEvaluationError::Control(
                 novarocks_scalar_types::CompileControlError::Source(source.clone()),
             ),
-            "novarocks_pipeline_dop",
+            "task_concurrency",
         );
         assert!(
             control

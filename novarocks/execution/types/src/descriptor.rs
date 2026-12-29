@@ -717,12 +717,25 @@ impl crate::failure::FailureProjection for DescriptorError {
     }
 }
 
+/// A sender whose routing includes driver ordinals needs a width before dispatch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskWidth {
+    WorkerLocal,
+    Bound(NonZeroUsize),
+}
+
+impl From<NonZeroUsize> for TaskWidth {
+    fn from(value: NonZeroUsize) -> Self {
+        Self::Bound(value)
+    }
+}
+
 /// Deployment facts known before compiling the fragment package.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskDescriptor {
     identity: TaskIdentity,
     coordinator: CoordinatorProcessId,
-    pipeline_dop: NonZeroUsize,
+    width: TaskWidth,
     topology: ExchangeTopology,
 }
 
@@ -730,13 +743,13 @@ impl TaskDescriptor {
     pub fn new(
         identity: TaskIdentity,
         coordinator: CoordinatorProcessId,
-        pipeline_dop: NonZeroUsize,
+        width: impl Into<TaskWidth>,
         topology: ExchangeTopology,
     ) -> Self {
         Self {
             identity,
             coordinator,
-            pipeline_dop,
+            width: width.into(),
             topology,
         }
     }
@@ -760,8 +773,8 @@ impl TaskDescriptor {
     pub const fn task_key(&self) -> UniqueId {
         self.identity.task_key()
     }
-    pub const fn pipeline_dop(&self) -> NonZeroUsize {
-        self.pipeline_dop
+    pub const fn width(&self) -> TaskWidth {
+        self.width
     }
     pub const fn topology(&self) -> &ExchangeTopology {
         &self.topology

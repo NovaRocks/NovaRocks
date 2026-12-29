@@ -4,14 +4,14 @@ Explain String
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
 0:GATHER
     Estimates: {rows: 63 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: HASH_PARTITIONED (a, b)
   STREAM DATA SINK
     EXCHANGE ID: 0
@@ -26,7 +26,7 @@ PLAN FRAGMENT 1
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 3

@@ -110,7 +110,7 @@ pub(crate) fn snapshot_referenced_bytes(
     for snapshot in metadata.snapshots() {
         pending.extend(
             super::view::parse_snapshot_records(
-                &snapshot.summary().additional_properties,
+                snapshot,
                 Some(snapshot.snapshot_id()) == metadata.current_snapshot_id(),
             )
             .map_err(super::super::observation::keyed_read_error)?

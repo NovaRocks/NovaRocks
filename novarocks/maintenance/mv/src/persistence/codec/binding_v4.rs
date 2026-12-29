@@ -438,9 +438,10 @@ mod tests {
             encode_binding(&changed_mapping).unwrap().revision(),
             encoded.revision()
         );
+        assert_eq!(encoded.as_bytes().len(), 1357);
         assert_eq!(
             hex::encode(encoded.as_bytes()),
-            include_str!("../../../../../../tests/sql/runner/library/src/mv_rest_document_graph/binding-v7-source-tree.hex")
+            include_str!("../../../../../../tests/sql/runner/library/src/mv_rest_document_graph/binding-v8-source-tree.hex")
                 .lines()
                 .collect::<String>()
         );

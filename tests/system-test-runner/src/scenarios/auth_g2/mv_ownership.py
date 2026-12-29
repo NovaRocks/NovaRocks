@@ -156,6 +156,9 @@ def upstream(p, c):
     for target, source in pairs:
         etl.sql(ddl(c, target, f"SELECT id FROM {at(c, source)}"))
         p.view(target, "etl", p.schema)
+    c.as_user("dana").sql(
+        f"CREATE VIEW {at(c, 'free_v')} AS SELECT id FROM {at(c, 'free_raw')}")
+    etl.sql(ddl(c, "free_indirect", f"SELECT id FROM {at(c, 'free_v')}"))
     for _, source in pairs:
         set_owner(p, source, None)
 
@@ -174,6 +177,18 @@ def upstream(p, c):
         admin.expect(f"SELECT id FROM {at(c, storage(p, target))} ORDER BY id", [[1], [2]])
         with unchanged(p):
             scheduler.reject(refresh(c, target), source)
+    for missing in ("free_v", "free_raw", "free_orders", None):
+        rules(p, grant("free_indirect", "scheduler", ["UPDATE"]),
+              grant("free_v", "scheduler", [] if missing == "free_v" else ["SELECT"]),
+              *(grant(name, "dana", ["SELECT"] if missing == name else PROVIDE)
+                for name in ("free_raw", "free_orders")))
+        if missing:
+            with unchanged(p):
+                scheduler.reject(refresh(c, "free_indirect"), missing)
+        else:
+            scheduler.sql(refresh(c, "free_indirect"))
+            served = at(c, storage(p, "free_indirect"))
+            admin.expect(f"SELECT id FROM {served} ORDER BY id", [[1], [2]])
     p.policy()
 
 

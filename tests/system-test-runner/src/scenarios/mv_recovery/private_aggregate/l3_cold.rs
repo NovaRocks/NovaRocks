@@ -256,7 +256,7 @@ fn binding(s: &Value, id: &str) -> Result<(Version, ViewBindingAnchor)> {
             && b.identity()? == id
             && b.owner == "novarocks.mv"
             && b.name == "binding"
-            && b.format.version == 7
+            && b.format.version == 8
     );
     let anchor = binding_view_anchor(&b.bytes()?)?;
     ensure!(anchor.active_layout, "reset B has no active T layout");

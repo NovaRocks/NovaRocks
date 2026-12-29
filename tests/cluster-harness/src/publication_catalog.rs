@@ -23,7 +23,7 @@
 //! only authority for every create, commit, ref, object, and package outcome.
 
 use crate::mv_snapshot_oracle::{
-    REFRESH_STATE, RefreshState, compact_publication, ordered_source_states_sha256,
+    REFRESH_STATE, RefreshState, compact_publication, ordered_inputs_sha256,
 };
 use anyhow::{Context, Result};
 use axum::body::{Body, Bytes};
@@ -263,7 +263,7 @@ pub struct MvCommitObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aggregate_publication: Option<AggregatePublicationObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_refresh_stages: Option<FullRefreshStages>,
+    pub publication_snapshot: Option<PublicationSnapshot>,
     pub set_marker_keys: Vec<String>,
     pub removed_marker_keys: Vec<String>,
 }
@@ -286,69 +286,65 @@ pub struct AggregatePublicationObservation {
     pub ordered_inputs_sha256: String,
 }
 
-/// Exact ordered Delete/Append stage edges, linked by the frozen delete witness.
+/// The original publication must move main to one new child of its
+/// asserted head. A later carry can repeat P but is a separate operation.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct FullRefreshStages {
-    pub delete_snapshot: i64,
-    pub append_snapshot: i64,
-    pub asserted_parent: Option<i64>,
-    pub witness_sha256: String,
+pub struct PublicationSnapshot {
+    pub snapshot_id: i64,
+    pub parent: Option<i64>,
+    pub operation: String,
+    pub refresh_state_sha256: String,
 }
 
-impl FullRefreshStages {
-    pub fn observe(
-        uuid: &str,
-        asserted_parent: Option<i64>,
-        selected_append: i64,
-        delete: &Value,
-        append: &Value,
-    ) -> Option<Self> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Witness {
-            version: u8,
-            table_uuid: String,
-            #[serde(rename = "operation_id")]
-            _operation_id: [u8; 16],
-            #[serde(rename = "attempt_ordinal")]
-            _attempt_ordinal: u32,
-            #[serde(rename = "attempt_nonce")]
-            _attempt_nonce: [u8; 16],
-            asserted_parent: Option<i64>,
-            delete_snapshot: i64,
-            append_snapshot: i64,
-        }
+fn publication_snapshot(request: &Value) -> Option<PublicationSnapshot> {
+    result_snapshot(request, RetainedMvCommit::Publication)
+}
 
-        let delete_snapshot = delete["snapshot-id"].as_i64()?;
-        let witness_text = delete["summary"]["novarocks.mv.full-refresh-stage.v1"].as_str()?;
-        let witness: Witness = serde_json::from_str(witness_text).ok()?;
-        let actual_parent = match delete.get("parent-snapshot-id") {
-            None | Some(Value::Null) => None,
-            Some(parent) => Some(parent.as_i64()?),
-        };
-        if delete["summary"]["operation"] != "delete"
-            || append["summary"]["operation"] != "append"
-            || actual_parent != asserted_parent
-            || append["parent-snapshot-id"].as_i64() != Some(delete_snapshot)
-            || append["snapshot-id"].as_i64() != Some(selected_append)
-            || delete_snapshot == selected_append
-            || asserted_parent == Some(delete_snapshot)
-            || asserted_parent == Some(selected_append)
-            || witness.version != 1
-            || witness.table_uuid != uuid
-            || witness.asserted_parent != asserted_parent
-            || witness.delete_snapshot != delete_snapshot
-            || witness.append_snapshot != selected_append
-        {
-            return None;
+fn result_snapshot(request: &Value, kind: RetainedMvCommit) -> Option<PublicationSnapshot> {
+    expected_table_uuid(request)?;
+    let expected = expected_main_requirement(request)?;
+    let parent = if expected.is_null() {
+        None
+    } else {
+        Some(expected.as_i64()?)
+    };
+    let updates = request["updates"].as_array()?;
+    let mut main = updates
+        .iter()
+        .filter(|update| update["action"] == "set-snapshot-ref" && update["ref-name"] == "main");
+    let snapshot_id = main.next()?["snapshot-id"].as_i64()?;
+    let mut added = updates
+        .iter()
+        .filter(|update| update["action"] == "add-snapshot");
+    let snapshot = &added.next()?["snapshot"];
+    let summary = &snapshot["summary"];
+    let operation = summary["operation"].as_str()?;
+    let witness = summary.get("novarocks.mv.view-version-carry.v1");
+    match kind {
+        RetainedMvCommit::Publication if witness.is_none() => {}
+        RetainedMvCommit::VersionCarry if operation == "append" && parent.is_some() => {
+            witness?.as_str()?;
         }
-        Some(Self {
-            delete_snapshot,
-            append_snapshot: selected_append,
-            asserted_parent,
-            witness_sha256: format!("{:x}", Sha256::digest(witness_text)),
-        })
+        _ => return None,
     }
+    if added.next().is_some()
+        || main.next().is_some()
+        || Some(snapshot_id) == parent
+        || snapshot["snapshot-id"].as_i64()? != snapshot_id
+        || snapshot["parent-snapshot-id"] != *expected
+        || !matches!(operation, "append" | "overwrite" | "delete")
+        || summary["novarocks.document.slot-change.v1"] == "true"
+    {
+        return None;
+    }
+    summary[snapshot_record_key(RetainedMvCommit::Publication)?].as_str()?;
+    let refresh = summary[REFRESH_STATE].as_str()?;
+    Some(PublicationSnapshot {
+        snapshot_id,
+        parent,
+        operation: operation.to_owned(),
+        refresh_state_sha256: format!("{:x}", Sha256::digest(refresh)),
+    })
 }
 
 struct CatalogRequestRecording {
@@ -567,6 +563,7 @@ struct ExactTableTarget {
 #[serde(rename_all = "kebab-case")]
 pub enum RetainedMvCommit {
     Publication,
+    VersionCarry,
     AggregateState,
     ManagementSlot,
 }
@@ -2220,6 +2217,12 @@ fn expected_table_uuid(request: &Value) -> Option<&str> {
 }
 
 fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
+    if matches!(
+        kind,
+        RetainedMvCommit::Publication | RetainedMvCommit::VersionCarry
+    ) {
+        return result_snapshot(request, kind).is_some();
+    }
     let Some(updates) = request["updates"].as_array() else {
         return false;
     };
@@ -2255,7 +2258,9 @@ fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
 
 fn snapshot_record_key(kind: RetainedMvCommit) -> Option<&'static str> {
     match kind {
-        RetainedMvCommit::Publication => Some("novarocks.doc.v2.record.novarocks.mv~publication"),
+        RetainedMvCommit::Publication | RetainedMvCommit::VersionCarry => {
+            Some("novarocks.doc.v2.record.novarocks.mv~publication")
+        }
         RetainedMvCommit::AggregateState => {
             Some("novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state")
         }
@@ -2376,6 +2381,7 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
     let kinds = [
         RetainedMvCommit::ManagementSlot,
         RetainedMvCommit::Publication,
+        RetainedMvCommit::VersionCarry,
         RetainedMvCommit::AggregateState,
     ]
     .into_iter()
@@ -2405,22 +2411,7 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         .map(str::to_owned)
         .collect();
     let new_main_snapshot = new_main_snapshot(updates);
-    let full_refresh_stages = (|| {
-        let mut added = updates
-            .iter()
-            .filter(|update| update["action"] == "add-snapshot")
-            .map(|update| &update["snapshot"]);
-        let (Some(delete), Some(append), None) = (added.next(), added.next(), added.next()) else {
-            return None;
-        };
-        FullRefreshStages::observe(
-            expected_table_uuid.as_deref()?,
-            expected_main.as_i64(),
-            new_main_snapshot?,
-            delete,
-            append,
-        )
-    })();
+    let publication_snapshot = publication_snapshot(&request);
     let snapshot_summary = new_main_snapshot.and_then(|id| {
         updates
             .iter()
@@ -2459,7 +2450,7 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
         snapshot_record_sha256,
         aggregate_state_update,
         aggregate_publication,
-        full_refresh_stages,
+        publication_snapshot,
         set_marker_keys,
         removed_marker_keys,
     })
@@ -2507,11 +2498,11 @@ fn aggregate_publication_observation(
         publication_id: publication.id,
         view_version_id: refresh.view_version_id,
         refresh_start_timestamp_ms: refresh.refresh_start_timestamp_ms,
-        ordered_inputs_sha256: ordered_source_states_sha256(&refresh.source_states).ok()?,
+        ordered_inputs_sha256: ordered_inputs_sha256(&publication.inputs).ok()?,
     })
 }
 
-fn bound_record_payload(frame: &str) -> Option<(&str, &str)> {
+pub(crate) fn bound_record_payload(frame: &str) -> Option<(&str, &str)> {
     let (binding, payload) = frame.strip_prefix("2.")?.split_once('.')?;
     (binding.len() == 64
         && binding
@@ -2520,7 +2511,7 @@ fn bound_record_payload(frame: &str) -> Option<(&str, &str)> {
     .then_some((binding, payload))
 }
 
-fn visit_base64url(payload: &str, mut visit: impl FnMut(u8)) -> Option<bool> {
+pub(crate) fn visit_base64url(payload: &str, mut visit: impl FnMut(u8)) -> Option<bool> {
     let mut accumulator = 0_u16;
     let mut bits = 0;
     for ch in payload.bytes() {
@@ -2832,47 +2823,45 @@ mod tests {
     }
 
     #[test]
-    fn full_refresh_stage_facts_require_the_exact_linked_delete_and_append() {
-        let table_uuid = "01010101-0101-0101-0101-010101010101";
-        let operation_id = [1_u8; 16];
-        let attempt_nonce = [2_u8; 16];
-        let witness = json!({
-            "version": 1,
-            "table_uuid": table_uuid,
-            "operation_id": operation_id,
-            "attempt_ordinal": 0,
-            "attempt_nonce": attempt_nonce,
-            "asserted_parent": 5,
-            "delete_snapshot": 6,
-            "append_snapshot": 7,
-        })
-        .to_string();
-        let delete = json!({
-            "snapshot-id": 6,
-            "parent-snapshot-id": 5,
-            "summary": {
-                "operation": "delete",
-                "novarocks.mv.full-refresh-stage.v1": witness,
-            },
+    fn publication_observation_requires_the_original_child_and_excludes_version_carries() {
+        let mut request = json!({
+            "requirements":[{"type":"assert-table-uuid","uuid":"01010101-0101-0101-0101-010101010101"},
+                            {"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":5}],
+            "updates":[{"action":"add-snapshot","snapshot":{"snapshot-id":7,"parent-snapshot-id":5,
+                "summary":{"operation":"overwrite","novarocks.doc.v2.record.novarocks.mv~publication":"P","refresh-state":"state"}}},
+                {"action":"set-snapshot-ref","ref-name":"main","snapshot-id":7}]
         });
-        let append = json!({
-            "snapshot-id": 7,
-            "parent-snapshot-id": 6,
-            "summary": {"operation": "append"},
-        });
-        let observed = FullRefreshStages::observe(table_uuid, Some(5), 7, &delete, &append)
-            .expect("a full write contains its exact ordered witness");
-        assert_eq!(observed.delete_snapshot, 6);
-        assert_eq!(observed.append_snapshot, 7);
-        assert_eq!(observed.asserted_parent, Some(5));
-        assert!(FullRefreshStages::observe(table_uuid, Some(4), 7, &delete, &append).is_none());
-        assert!(FullRefreshStages::observe("wrong", Some(5), 7, &delete, &append).is_none());
-        assert!(FullRefreshStages::observe(table_uuid, Some(5), 8, &delete, &append).is_none());
-        let mut wrong_append = append;
-        wrong_append["parent-snapshot-id"] = json!(5);
-        assert!(
-            FullRefreshStages::observe(table_uuid, Some(5), 7, &delete, &wrong_append).is_none()
+        let observed = publication_snapshot(&request).unwrap();
+        assert_eq!(observed.parent, Some(5));
+        assert_eq!(observed.snapshot_id, 7);
+        assert_eq!(observed.operation, "overwrite");
+        assert_eq!(
+            observed.refresh_state_sha256,
+            format!("{:x}", Sha256::digest("state"))
         );
+        request["updates"][1]["snapshot-id"] = json!(6);
+        assert!(publication_snapshot(&request).is_none());
+        request["updates"][1]["snapshot-id"] = json!(7);
+        request["updates"][0]["snapshot"]["parent-snapshot-id"] = json!(6);
+        assert!(publication_snapshot(&request).is_none());
+        request["updates"][0]["snapshot"]["parent-snapshot-id"] = json!(5);
+        request["updates"][0]["snapshot"]["summary"]["operation"] = json!("replace");
+        assert!(publication_snapshot(&request).is_none());
+        request["updates"][0]["snapshot"]["summary"]["operation"] = json!("append");
+        request["updates"][0]["snapshot"]["summary"]["novarocks.mv.view-version-carry.v1"] =
+            json!("carry");
+        assert!(publication_snapshot(&request).is_none());
+        let body = serde_json::to_vec(&request).unwrap();
+        assert!(is_retained_mv_commit(&body, RetainedMvCommit::VersionCarry));
+        assert_eq!(
+            observe_mv_commit(&body).unwrap().kinds,
+            vec![RetainedMvCommit::VersionCarry]
+        );
+        request["updates"][0]["snapshot"]["summary"]["operation"] = json!("replace");
+        assert!(!matches_mv_commit_updates(
+            &request,
+            RetainedMvCommit::VersionCarry
+        ));
     }
 
     /// Consume the complete bounded request before the downstream fixture replies.
@@ -3171,10 +3160,11 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_publication_trace_projects_the_compact_record_and_ordered_standard_sources() {
+    fn aggregate_publication_trace_projects_the_compact_record_and_ordered_private_inputs() {
         let binding = "0".repeat(64);
-        let frame = format!("2.{binding}.CAMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACGAA");
-        let refresh = r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[{"type":"table","catalog":"ice","namespace":["ns"],"name":"left","uuid":"00000001-0000-4000-8000-000000000000","snapshot-id":9,"ref":"main"},{"type":"table","catalog":"ice","namespace":["ns"],"name":"right","uuid":"00000002-0000-4000-8000-000000000000","snapshot-id":10,"ref":"main"}]}"#;
+        let frame =
+            format!("2.{binding}.CgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACCgIIEgoCCBQSAhgA");
+        let refresh = r#"{"view-uuid":"33333333-3333-3333-3333-333333333333","view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[{"type":"table","catalog":"ice","namespace":["ns"],"name":"left","uuid":"00000001-0000-4000-8000-000000000000","snapshot-id":9,"ref":"main"},{"type":"table","catalog":"ice","namespace":["ns"],"name":"right","uuid":"00000002-0000-4000-8000-000000000000","snapshot-id":10,"ref":"main"}]}"#;
         let observed = aggregate_publication_observation(&frame, refresh).unwrap();
         assert_eq!(observed.binding, binding);
         assert_eq!(observed.state_snapshot, 6);
@@ -3183,17 +3173,26 @@ mod tests {
         assert_eq!(observed.refresh_start_timestamp_ms, 123);
         assert_eq!(
             observed.ordered_inputs_sha256,
-            "d4bacf5be0a4ccf9d8f7ffe97571f9ac516fb942af93c168692b02c90a906578",
+            "11e07e7bb591992307e25655831247578120a67b9436b172b61a4df9ba743557",
         );
         let mut reversed: Value = serde_json::from_str(refresh).unwrap();
         reversed["source-states"].as_array_mut().unwrap().reverse();
         let reversed = aggregate_publication_observation(&frame, &reversed.to_string()).unwrap();
-        assert_ne!(
+        assert_eq!(
             observed.ordered_inputs_sha256,
             reversed.ordered_inputs_sha256
         );
+        let moved =
+            format!("2.{binding}.CgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACCgIIFAoCCBISAhgA");
+        assert_ne!(
+            observed.ordered_inputs_sha256,
+            aggregate_publication_observation(&moved, refresh)
+                .unwrap()
+                .ordered_inputs_sha256
+        );
 
-        let nonaggregate = format!("2.{binding}.BwMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAhgA");
+        let nonaggregate =
+            format!("2.{binding}.CQMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAgoCCBIKAggUEgIYAA");
         assert!(aggregate_publication_observation(&nonaggregate, refresh).is_none());
         assert!(aggregate_publication_observation(&format!("{frame}="), refresh).is_none());
         assert!(aggregate_publication_observation(&frame, "{}").is_none());
@@ -3284,7 +3283,7 @@ mod tests {
             json!({
                 "requirements":[uuid_guard.clone(), guard.clone()],
                 "updates":[
-                    {"action":"add-snapshot","snapshot":{"snapshot-id":9,"summary":{(record):"opaque"}}},
+                    {"action":"add-snapshot","snapshot":{"snapshot-id":9,"parent-snapshot-id":8,"summary":{"operation":"append","refresh-state":"state",(record):"opaque"}}},
                     {"action":"set-snapshot-ref","ref-name":"main","snapshot-id":9}
                 ]
             })
@@ -3336,6 +3335,10 @@ mod tests {
         }
         let mut first = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
         first["requirements"][1]["snapshot-id"] = Value::Null;
+        first["updates"][0]["snapshot"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parent-snapshot-id");
         let marker_key = "novarocks.doc.v2.mark.novarocks.mv~ordinary~original";
         first["updates"].as_array_mut().unwrap().push(json!({
             "action":"remove-properties",
@@ -3364,20 +3367,13 @@ mod tests {
             state
         ));
 
-        let mut full = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
-        full["updates"].as_array_mut().unwrap().splice(
-            0..0,
-            [
-                json!({"action":"add-snapshot","snapshot":{"snapshot-id":10,"summary":{"novarocks.mv.full-refresh-stage.v1":"true"}}}),
-                json!({"action":"set-snapshot-ref","ref-name":"main","snapshot-id":10}),
-            ],
+        let mut duplicate = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
+        duplicate["updates"].as_array_mut().unwrap().push(
+            json!({"action":"add-snapshot","snapshot":{"snapshot-id":10,"summary":{"operation":"append"}}})
         );
-        let body = serde_json::to_vec(&full).unwrap();
-        assert!(is_retained_mv_commit(&body, RetainedMvCommit::Publication));
-        assert_eq!(
-            observe_mv_commit(&body).unwrap().expected_main_snapshot,
-            Some(8)
-        );
+        let body = serde_json::to_vec(&duplicate).unwrap();
+        assert!(!is_retained_mv_commit(&body, RetainedMvCommit::Publication));
+        assert!(observe_mv_commit(&body).is_none());
     }
 
     #[test]
@@ -3651,7 +3647,7 @@ mod tests {
         let create = json!({"requirements":[{"type":"assert-create"}],"updates":[]});
         let publication = json!({
             "requirements":[{"type":"assert-table-uuid","uuid":"01010101-0101-0101-0101-010101010101"},{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":8}],
-            "updates":[{"action":"add-snapshot","snapshot":{"snapshot-id":9,"summary":{"novarocks.doc.v2.record.novarocks.mv~publication":"opaque"}}},
+            "updates":[{"action":"add-snapshot","snapshot":{"snapshot-id":9,"parent-snapshot-id":8,"summary":{"operation":"append","refresh-state":"state","novarocks.doc.v2.record.novarocks.mv~publication":"opaque"}}},
                 {"action":"set-snapshot-ref","ref-name":"main","snapshot-id":9}]
         });
         assert!(!staged().release().unwrap());

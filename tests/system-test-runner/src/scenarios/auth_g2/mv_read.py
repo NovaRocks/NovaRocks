@@ -20,7 +20,7 @@ from contextlib import nullcontext
 from urllib.parse import quote
 
 from client import ALL, PROVIDE, check, table, wait_for
-from mvs import (append, at, catalog, ddl, grant, orders, refresh, rows, rules, seed,
+from mvs import (append, at, catalog, ddl, grant, head, orders, refresh, rows, rules, seed,
                  storage, unchanged)
 
 PRIVATE = "__novarocks_mv_(storage|state)_.*"
@@ -184,6 +184,43 @@ def nested(p, c):
         chain(p, read, [("nest_v_over", "alice", False), ("nest_rows", "dana", True), *needs])
 
 
+def stale_upstream(p, c):
+    """A named read and a downstream refresh can use different inputs."""
+    p.policy()
+    admin, etl, scheduler = (c.as_user(user) for user in ("admin", "etl", "scheduler"))
+    orders(c, "source_orders")
+    names = [("failing", "'0' SECOND"), ("retained", "'1' DAY")]
+    for name, interval in names:
+        etl.sql(f"CREATE MATERIALIZED VIEW {at(c, name)} GRACE PERIOD INTERVAL {interval} "
+                f"WHEN STALE FAIL AS SELECT amount FROM {at(c, 'source_orders')}")
+        etl.sql(refresh(c, name))
+        admin.sql(ddl(c, name + "_child", f"SELECT sum(amount) AS n FROM {at(c, name)}"))
+    admin.sql(f"INSERT INTO {at(c, 'source_orders')} VALUES (3, 'west', 6)")
+
+    def allow(rights):
+        rules(p, grant(".*_child", "scheduler", ["UPDATE"]),
+              grant("failing|retained", "scheduler"), grant("source_orders", "etl", rights))
+
+    allow(["SELECT"])
+    scheduler.expect(f"SELECT sum(amount) FROM {at(c, 'retained')}", [[30]])
+    scheduler.reject(f"SELECT amount FROM {at(c, 'failing')}", error="VIEW_IS_STALE")
+    if c.nova:
+        before = {name: head(p, storage(p, name)) for name, _ in names}
+        with unchanged(p):
+            scheduler.reject(refresh(c, "retained_child"), "source_orders", "'etl'")
+        allow(PROVIDE)
+        for name, _ in names:
+            child = name + "_child"
+            scheduler.sql(refresh(c, child))
+            admin.expect(f"SELECT n FROM {at(c, storage(p, child))}", [[36]])
+            check(head(p, storage(p, name)) == before[name], "downstream refresh rewrote its input")
+    else:
+        scheduler.sql(refresh(c, "retained_child"))
+        admin.expect(f"SELECT n FROM {at(c, 'retained_child')}", [[30]])
+        allow(PROVIDE)
+        scheduler.reject(refresh(c, "failing_child"), error="VIEW_IS_STALE")
+
+
 def columns(p, c):
     """CREATE VIEW and DESCRIBE OUTPUT use the stored result under the same rule."""
     seed(p, c, "col")
@@ -285,7 +322,7 @@ def run(p):
         return
     p.schema = "g3"
     for c in p.clients:
-        for case in (create, stored, inside_grace, outdated, nested, columns):
+        for case in (create, stored, inside_grace, outdated, nested, stale_upstream, columns):
             p.verify(c, case)
     for case in (rewrite, private_tables):
         p.verify(p.nova, case)

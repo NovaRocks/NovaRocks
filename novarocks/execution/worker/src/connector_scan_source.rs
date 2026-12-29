@@ -20,11 +20,11 @@
 //! Responsibilities:
 //! - Turns one validated `ConnectorTableScanSource` plus one installed typed
 //!   provider into an execution `ScanSource`/`ScanOp` pair.
-//! - Hands the scan's driver one stream over the task's runtime split queue:
-//!   one split becomes one provider page stream, whose pages become `Chunk`s
+//! - Hands each installed driver a stream over the Task's shared split queue.
+//!   One split becomes one provider page stream, whose pages become `Chunk`s
 //!   through the execution-owned page converter (see [`stream`]).
 //! - Owns terminal cleanup: terminating the scan stops its successor window,
-//!   closes its queue and cancels its reader.
+//!   closes its queue and cancels its readers.
 //!
 //! Key exported interfaces:
 //! - Types: `ConnectorScanSource`, `ConnectorScanOp`.
@@ -56,7 +56,7 @@ use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPageSourceProvider, ConnectorReadDynamicFilter, ConnectorSession,
 };
-use novarocks_execution::connector::{SplitQueue, SplitQueues};
+use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchemaRef};
 use novarocks_execution::exec::node::scan::{ScanOp, ScanSource, ScanStreamSource};
 use novarocks_execution::runtime_filter::RuntimeFilterConsumerContract;
@@ -64,6 +64,8 @@ use novarocks_local_program::SlotId;
 use novarocks_resource_api::stop::StopSource;
 
 mod stream;
+
+pub use stream::TaskScanCapacity;
 
 type PageSourceProviderFactory =
     Arc<dyn Fn() -> ExecutionResult<Arc<dyn ConnectorPageSourceProvider>> + Send + Sync>;
@@ -214,6 +216,7 @@ fn emit_page_source_marker(
 pub struct ConnectorScanSource {
     shared: Arc<ConnectorScanShared>,
     queues: Arc<SplitQueues<ReceivedReadSplit>>,
+    group: Option<(usize, Arc<TaskScanCapacity>)>,
 }
 
 impl ConnectorScanSource {
@@ -299,6 +302,7 @@ impl ConnectorScanSource {
                 stream_host,
             }),
             queues,
+            group: None,
         }
     }
 
@@ -337,6 +341,13 @@ impl ConnectorScanSource {
             test_observation,
             stream_host,
         )
+    }
+
+    /// Install this ordinary scan with the Task's shared admission limit.
+    /// Dedicated scans retain their independent, single-driver stream.
+    pub fn with_scan_group(mut self, width: usize, capacity: Arc<TaskScanCapacity>) -> Self {
+        self.group = Some((width, capacity));
+        self
     }
 
     /// Build the node's output columns from what the connector read.
@@ -435,6 +446,7 @@ impl ConnectorScanSource {
                 ),
             }),
             queues: Arc::clone(&self.queues),
+            group: self.group.clone(),
         }
     }
 }
@@ -464,21 +476,23 @@ impl ScanSource for ConnectorScanSource {
         Arc::get_mut(&mut shared)
             .expect("bound scan source has one owner")
             .provider = ReadProvider::Ready(self.shared.provider.resolve()?);
+        let (width, capacity) = self
+            .group
+            .clone()
+            .unwrap_or_else(|| (1, TaskScanCapacity::new(1)));
         let flow = StreamPreparationFlow::new(
             shared.stream_host.preparation(),
             Arc::clone(shared.stream_host.timer()),
+            width,
         );
         let stream = stream::ConnectorScanStreamSource::new(
-            Arc::clone(&shared),
-            Arc::clone(&queue),
-            Arc::clone(&flow),
-        );
-        Ok(Arc::new(ConnectorScanOp {
-            flow,
-            stream,
             shared,
             queue,
-        }))
+            Arc::clone(&flow),
+            width,
+            capacity,
+        );
+        Ok(Arc::new(ConnectorScanOp { flow, stream }))
     }
 
     fn profile_name(&self) -> Option<String> {
@@ -488,37 +502,40 @@ impl ScanSource for ConnectorScanSource {
 
 /// One bound connector scan.
 pub struct ConnectorScanOp {
-    shared: Arc<ConnectorScanShared>,
-    queue: Arc<SplitQueue<ReceivedReadSplit>>,
     flow: Arc<StreamPreparationFlow>,
     stream: Arc<stream::ConnectorScanStreamSource>,
 }
 
 impl ScanOp for ConnectorScanOp {
+    fn scan_width(&self) -> usize {
+        self.stream.width()
+    }
+
     fn stream_source(&self) -> Arc<dyn ScanStreamSource> {
         Arc::clone(&self.stream) as Arc<dyn ScanStreamSource>
     }
 
     fn finish_demand(&self) {
-        self.queue.finish_demand();
+        self.stream.stop(true);
     }
 
     fn on_output_backpressure(&self, paused: bool) {
-        self.flow.on_backpressure(paused);
+        self.on_driver_backpressure(0, paused);
+    }
+
+    fn on_driver_backpressure(&self, slot: usize, paused: bool) {
+        self.flow.on_backpressure(slot, paused);
+        #[cfg(novarocks_dev_controls)]
+        self.stream.observe_pressure(slot, paused);
     }
 
     fn on_nonempty_chunk_consumed(&self) {
         self.flow.on_nonempty_chunk_consumed();
     }
 
-    /// Stops the scan and wakes its Driver to close the current stream.
+    /// Stops all new claims and wakes the drivers to close their streams.
     fn terminate(&self) -> ExecutionResult<()> {
-        self.flow.stop();
-        // Idempotent, drops anything still queued, and wakes a stream parked
-        // on the queue through its observer.
-        self.queue.close();
-        self.stream.wake();
-        self.shared.scan_stop.request_stop();
+        self.stream.stop(false);
         Ok(())
     }
 
@@ -537,7 +554,7 @@ impl std::fmt::Display for ConnectorScanBindingFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::OutputSlots => "connector scan read slots do not match the frozen output slots",
-            Self::ReclaimedStream => "connector scan stream is already claimed",
+            Self::ReclaimedStream => "connector scan driver index is unavailable",
             Self::MissingExecutionSource => {
                 "connector scan requires its exact Task execution source"
             }

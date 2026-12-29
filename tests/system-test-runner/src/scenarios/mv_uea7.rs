@@ -130,7 +130,9 @@ impl ManagedMvRestFixture {
         match Self::start_shared_warehouse(root, deadline)? {
             Some(rest) => Ok(rest),
             None => Ok(Self {
-                rest: ManagedStorage::Shared(Box::new(SharedMinio::load()?.start(root, deadline)?)),
+                rest: ManagedStorage::Shared(Box::new(
+                    SharedMinio::load()?.start(root, deadline, true)?,
+                )),
                 view_storage: true,
                 recording: None,
             }),
@@ -143,7 +145,7 @@ impl ManagedMvRestFixture {
             return Ok(None);
         }
         Ok(Some(Self {
-            rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline)?)),
+            rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(root, deadline, true)?)),
             view_storage: true,
             recording: None,
         }))
@@ -193,7 +195,37 @@ impl ManagedMvRestFixture {
         catalog: &str,
         deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let fixture = Self::start_unbound(scenario_root, deadline)?;
+        let fixture = Self::start_with_selected_storage(scenario_root, deadline)?;
+        let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
+        Ok((fixture, launch))
+    }
+
+    pub(super) fn start_stock(
+        scenario_root: &Path,
+        catalog: &str,
+        deadline: std::time::Instant,
+    ) -> Result<(Self, ScenarioLaunchConfig)> {
+        let fixture = if OssConfig::selected()? {
+            Self {
+                rest: ManagedStorage::Oss(Box::new(OssWarehouse::start(
+                    scenario_root,
+                    deadline,
+                    false,
+                )?)),
+                view_storage: false,
+                recording: None,
+            }
+        } else {
+            Self {
+                rest: ManagedStorage::Shared(Box::new(SharedMinio::load()?.start(
+                    scenario_root,
+                    deadline,
+                    false,
+                )?)),
+                view_storage: false,
+                recording: None,
+            }
+        };
         let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
         Ok((fixture, launch))
     }
@@ -255,7 +287,13 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
-        self.launch_catalog(declaration_root, catalog, rest_uri, None, BTreeMap::new())
+        self.launch_catalog(
+            declaration_root,
+            &[catalog],
+            rest_uri,
+            None,
+            BTreeMap::new(),
+        )
     }
 
     pub(super) fn object_store_endpoint(&self) -> Result<&str> {
@@ -288,23 +326,31 @@ impl ManagedMvRestFixture {
     ) -> Result<ScenarioLaunchConfig> {
         self.launch_catalog(
             declaration_root,
-            catalog,
+            &[catalog],
             rest_uri,
             Some(object_store_endpoint),
             properties,
         )
     }
 
-    fn launch_catalog(
+    pub(super) fn launch_catalog(
         &self,
         declaration_root: &Path,
-        catalog: &str,
+        names: &[&str],
         rest_uri: &str,
         object_store_override: Option<&str>,
         properties: BTreeMap<String, String>,
     ) -> Result<ScenarioLaunchConfig> {
         let mut catalogs = ManagedCatalogs::default();
-        catalogs.add(self, catalog, rest_uri, object_store_override, properties);
+        for &catalog in names {
+            catalogs.add(
+                self,
+                catalog,
+                rest_uri,
+                object_store_override,
+                properties.clone(),
+            );
+        }
         catalogs.install(declaration_root)
     }
 
@@ -424,16 +470,14 @@ impl ManagedCatalogs {
                         env.insert("http_proxy".into(), proxy.into());
                     }
                 }
-                let scope = format!("storage-scope-{}.json", self.definitions.len());
-                self.scopes
-                    .insert(scope.clone(), vec![format!("{}/", fixture.warehouse())]);
                 self.definitions.push(oss_catalog(
                     &storage.0,
                     catalog,
                     rest_uri,
-                    proxy.is_some(),
-                    &scope,
+                    proxy,
                     properties,
+                    fixture.view_storage,
+                    &mut self.scopes,
                 ));
                 return;
             }
@@ -492,13 +536,14 @@ fn oss_catalog(
     storage: &OssWarehouse,
     catalog: &str,
     rest_uri: &str,
-    proxied: bool,
-    scope: &str,
+    proxy: Option<&str>,
     mut properties: BTreeMap<String, String>,
+    view_storage: bool,
+    scopes: &mut BTreeMap<String, Vec<String>>,
 ) -> RoleCatalogFixture {
     let region = &storage.config.region;
     // Only the local observation proxy needs to see the signed HTTP request.
-    let scheme = if proxied { "http" } else { "https" };
+    let scheme = if proxy.is_some() { "http" } else { "https" };
     properties.extend([
         ("connector.name".into(), "iceberg".into()),
         ("iceberg.catalog.type".into(), "rest".into()),
@@ -515,21 +560,26 @@ fn oss_catalog(
         ("s3.region".into(), region.clone()),
         ("s3.path-style-access".into(), "false".into()),
     ]);
+    let scope = format!("storage-scope-{}.json", scopes.len());
+    scopes.insert(scope.clone(), vec![format!("{}/", storage.warehouse)]);
+    let mut extension = BTreeMap::from([
+        ("s3.storage-protocol".into(), "oss".into()),
+        ("s3.credential-source".into(), "aliyun-ecs-ram-role".into()),
+        ("s3.role-name".into(), storage.config.role_name.clone()),
+        ("s3.metadata.scope-prefixes-file".into(), scope.clone()),
+        ("s3.data.scope-prefixes-file".into(), scope),
+    ]);
+    if view_storage {
+        extension.insert(
+            "iceberg.rest.view-storage-table.enabled".into(),
+            "true".into(),
+        );
+    }
     RoleCatalogFixture {
         name: catalog.into(),
         properties,
         trino_compatible: true,
-        extension: Some(BTreeMap::from([
-            (
-                "iceberg.rest.view-storage-table.enabled".into(),
-                "true".into(),
-            ),
-            ("s3.storage-protocol".into(), "oss".into()),
-            ("s3.credential-source".into(), "aliyun-ecs-ram-role".into()),
-            ("s3.role-name".into(), storage.config.role_name.clone()),
-            ("s3.metadata.scope-prefixes-file".into(), scope.into()),
-            ("s3.data.scope-prefixes-file".into(), scope.into()),
-        ])),
+        extension: Some(extension),
     }
 }
 

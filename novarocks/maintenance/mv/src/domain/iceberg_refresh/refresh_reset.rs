@@ -101,12 +101,10 @@ pub(super) async fn reset_to_current_view(
         .map_err(|error| {
             definition_error(novarocks_sql::compiler::SqlCompileError::from(error).into())
         })?;
-    let nested = bindings.mv.mv_nested_view_reads();
     let observed = observe_mv_view_binding(
         source.storage_observation(),
         &persistence,
         &bindings,
-        true,
         context.clone(),
         MvViewBindingInput {
             catalog: public.identity.catalog_name.as_str(),
@@ -114,7 +112,6 @@ pub(super) async fn reset_to_current_view(
                 view_uuid: Some(public.version.uuid),
                 reset_operation_id: Some(operation.to_bytes()),
             },
-            nested: &nested,
         },
     )
     .map_err(|error| definition_error(error.into()))?;

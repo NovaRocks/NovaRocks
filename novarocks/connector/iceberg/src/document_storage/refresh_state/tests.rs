@@ -19,6 +19,7 @@ use super::*;
 use serde_json::json;
 
 const GOLDEN: &str = r#"{
+  "view-uuid":"00000000-0000-0000-0000-0000000000ff",
   "view-version-id": 7,
   "refresh-start-timestamp-ms": 1796004000000,
   "source-states": [
@@ -70,6 +71,7 @@ fn standard_refresh_state_preserves_source_names_and_reading_choices() {
     );
     let emitted: Value = serde_json::from_str(&encode(&state).unwrap()).unwrap();
     let original: Value = serde_json::from_str(GOLDEN).unwrap();
+    assert_eq!(emitted["view-uuid"], original["view-uuid"]);
     assert_eq!(emitted["view-version-id"], original["view-version-id"]);
     let mut actual = emitted["source-states"].as_array().unwrap().clone();
     let mut expected = original["source-states"].as_array().unwrap().clone();

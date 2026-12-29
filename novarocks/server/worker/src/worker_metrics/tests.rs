@@ -42,6 +42,8 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                task_concurrency: None,
+                max_drivers_per_task: i32::MAX,
                 driver_time_slice: novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 4096,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,

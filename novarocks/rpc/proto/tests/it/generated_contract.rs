@@ -1045,11 +1045,12 @@ fn deployment_and_receipt_have_only_their_task_facts() {
             "novarocks.TaskDescriptor",
             vec![
                 (1, "identity"),
-                (3, "pipeline_dop"),
                 (5, "topology"),
                 (8, "coordinator_process_id"),
+                (9, "worker_local"),
+                (10, "bound"),
             ],
-            vec![2, 4, 6, 7],
+            vec![2, 3, 4, 6, 7],
         ),
         (
             "novarocks.CreateTaskAck",
