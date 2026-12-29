@@ -483,7 +483,8 @@ impl<'r> StorageReader<'r> {
                 Some(publication),
                 self.relations.control,
                 self.relations.access.connector_context(),
-                None,self.relations.access.bindings(),
+                None,
+                self.relations.access.bindings(),
             )
             .await
             .map_err(connector_error)?;

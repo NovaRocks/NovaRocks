@@ -305,27 +305,33 @@ fn logical_rows_are_distinct_from_physical_records() {
 }
 #[test]
 fn full_refresh_observes_its_one_parent_and_exact_file_effect() {
-    let mut first = snapshot(1,None,"append",Some(frame(0x11)));
+    let mut first = snapshot(1, None, "append", Some(frame(0x11)));
     first["summary"]["added-data-files"] = json!("1");
     first["summary"]["added-records"] = json!("7");
     first["first-row-id"] = json!(0);
     first["added-rows"] = json!(7);
-    let mut next = snapshot(2,Some(1),"overwrite",Some(frame(0x22)));
+    let mut next = snapshot(2, Some(1), "overwrite", Some(frame(0x22)));
     next["summary"]["added-records"] = json!("7");
     next["summary"]["deleted-records"] = json!("7");
     next["first-row-id"] = json!(7);
     next["added-rows"] = json!(7);
-    let expected = parse_expectation("ns.mv,publications=2,full-refreshes=2,full-refresh-last=true").unwrap();
+    let expected =
+        parse_expectation("ns.mv,publications=2,full-refreshes=2,full-refresh-last=true").unwrap();
     let lake = response(vec![first, next]);
-    verify_graph(&lake,&expected).unwrap();
-    for (key,value) in [("operation","append"),("deleted-records","6"),("deleted-data-files","0"),("added-records","6")] {
-        let mut damaged=lake.clone();
-        damaged["metadata"]["snapshots"][1]["summary"][key]=json!(value);
-        assert!(verify_graph(&damaged,&expected).is_err());
+    verify_graph(&lake, &expected).unwrap();
+    for (key, value) in [
+        ("operation", "append"),
+        ("deleted-records", "6"),
+        ("deleted-data-files", "0"),
+        ("added-records", "6"),
+    ] {
+        let mut damaged = lake.clone();
+        damaged["metadata"]["snapshots"][1]["summary"][key] = json!(value);
+        assert!(verify_graph(&damaged, &expected).is_err());
     }
-    let mut damaged=lake;
-    damaged["metadata"]["snapshots"][1]["parent-snapshot-id"]=json!(8);
-    assert!(verify_graph(&damaged,&expected).is_err());
+    let mut damaged = lake;
+    damaged["metadata"]["snapshots"][1]["parent-snapshot-id"] = json!(8);
+    assert!(verify_graph(&damaged, &expected).is_err());
 }
 
 #[test]
@@ -474,7 +480,7 @@ fn state_binding_body(layout_revision: &[u8], layout_digest: &[u8]) -> Vec<u8> {
     proto_bytes(&mut state, 3, &[0x33; 16]);
     proto_bytes(&mut state, 4, &layout);
     let mut binding = bytes(B_HEX);
-    let view = binding.split_off(binding.len()-22);
+    let view = binding.split_off(binding.len() - 22);
     proto_bytes(&mut binding, 7, &state);
     binding.extend(view);
     binding
@@ -517,7 +523,7 @@ fn private_binding_and_publication_discriminate_the_exact_format_pair() {
         assert!(wire::publication(&bad, &binding.formats, AggregateState).is_err());
     }
     let mut duplicate_state = raw;
-    proto_bytes(&mut duplicate_state,7,&[8,1]);
+    proto_bytes(&mut duplicate_state, 7, &[8, 1]);
     assert!(wire::binding(&duplicate_state).is_err());
 }
 
@@ -578,7 +584,7 @@ fn graph_links_private_binding_to_the_exact_layout_and_its_own_publication() {
         4,
         b"\x08\x01\x12\x01o\x1a\x01f\x22\x01t\x28\x00",
     );
-    proto_bytes(&mut target,6,&0_i64.to_le_bytes());
+    proto_bytes(&mut target, 6, &0_i64.to_le_bytes());
     proto_bytes(&mut l, 9, &target);
     let l = insert_version(
         props,
@@ -879,7 +885,7 @@ fn retained_publications_use_their_own_b8_and_l5_after_view_replacement() {
         let mut payload = vec![9];
         payload.extend([index as u8 + 1; 16]);
         payload.extend(7_u64.to_be_bytes());
-        payload.extend([10,2,8,34,18,2,24,0]);
+        payload.extend([10, 2, 8, 34, 18, 2, 24, 0]);
         let summary = &mut lake["metadata"]["snapshots"][index]["summary"];
         summary[wire::PUBLICATION_KEY] = json!(format!("2.{b}.{}", wire::base64url(&payload)));
         summary[REFRESH_STATE] = json!(
@@ -954,8 +960,16 @@ fn b8_empty_and_unknown_inputs_with_suspended_state() {
         proto_bytes(&mut raw, 4, &[8, 0, 18, 1, b'x', 26, 1, b't']);
         let mut digests = Vec::new();
         proto_bytes(&mut digests, 1, &hash.finalize());
-        proto_bytes(&mut digests, 2, &bytes("068f2015c4d800a7d89ece4e43f112f9c18cfc9ecda1408f786423111f1ae71f"));
-        proto_bytes(&mut digests, 3, &bytes("b326727cc9509835c792f3b94d321e69be693357e4971024eb5d7a5d157625b7"));
+        proto_bytes(
+            &mut digests,
+            2,
+            &bytes("068f2015c4d800a7d89ece4e43f112f9c18cfc9ecda1408f786423111f1ae71f"),
+        );
+        proto_bytes(
+            &mut digests,
+            3,
+            &bytes("b326727cc9509835c792f3b94d321e69be693357e4971024eb5d7a5d157625b7"),
+        );
         proto_bytes(&mut raw, 6, &digests);
         let mut state = Vec::new();
         proto_bytes(
@@ -971,10 +985,7 @@ fn b8_empty_and_unknown_inputs_with_suspended_state() {
         proto_bytes(&mut raw, 8, &view);
         let b = wire::binding(&raw).unwrap();
         assert!(b.occurrences.is_empty());
-        assert_eq!(
-            b.view.unknown_sources.is_empty(),
-            unknown.is_empty()
-        );
+        assert_eq!(b.view.unknown_sources.is_empty(), unknown.is_empty());
         assert_ne!(Some(b.definition_revision), previous);
         previous = Some(b.definition_revision);
         assert_eq!(
@@ -983,9 +994,14 @@ fn b8_empty_and_unknown_inputs_with_suspended_state() {
         );
         assert_eq!(b.publication_layout(), Ordinary);
         let mut p = bytes("0911111111111111111111111111111111000000000000000112021800");
-        assert_eq!(wire::publication(&p,&b.formats,b.publication_layout()).unwrap().rows, 1);
+        assert_eq!(
+            wire::publication(&p, &b.formats, b.publication_layout())
+                .unwrap()
+                .rows,
+            1
+        );
         p[0] = 10;
-        assert!(wire::publication(&p,&b.formats,b.publication_layout()).is_err());
+        assert!(wire::publication(&p, &b.formats, b.publication_layout()).is_err());
     }
 }
 
@@ -1013,7 +1029,7 @@ fn view_binding_occurrence_count_is_independent_of_historical_publications() {
             proto_varint(&mut entry, id);
             entry.extend_from_slice(&occurrence[2..]);
             proto_bytes(&mut data, 3, &entry);
-            bytes_fact(&mut hash,&[8,1]);
+            bytes_fact(&mut hash, &[8, 1]);
             hash.update(0u64.to_be_bytes());
             for fact in [b"occurrence".as_slice(), b"iceberg:source", b"a", b"bigint"] {
                 bytes_fact(&mut hash, fact);
@@ -1039,39 +1055,40 @@ fn view_binding_occurrence_count_is_independent_of_historical_publications() {
 
 #[test]
 fn data_preserving_version_carry_keeps_the_original_publication() {
-    let mut lake=response(vec![
-        snapshot(1,None,"append",Some(frame(0x11))),
-        snapshot(2,Some(1),"replace",Some(frame(0x11))),
-        snapshot(3,Some(2),"append",Some(frame(0x11))),
+    let mut lake = response(vec![
+        snapshot(1, None, "append", Some(frame(0x11))),
+        snapshot(2, Some(1), "replace", Some(frame(0x11))),
+        snapshot(3, Some(2), "append", Some(frame(0x11))),
     ]);
-    let snapshots=&mut lake["metadata"]["snapshots"];
-    snapshots[1]["summary"][wire::PUBLICATION_KEY]=json!("broken copy");
-    snapshots[1]["summary"][REFRESH_STATE]=Value::Null;
-    let mut state:Value=serde_json::from_str(snapshots[0]["summary"][REFRESH_STATE].as_str().unwrap()).unwrap();
-    state["view-version-id"]=json!(2);
-    snapshots[2]["summary"][REFRESH_STATE]=json!(state.to_string());
-    lake["metadata"]["properties"]["novarocks.doc.v2.slot.novarocks.mv~configuration"]=
+    let snapshots = &mut lake["metadata"]["snapshots"];
+    snapshots[1]["summary"][wire::PUBLICATION_KEY] = json!("broken copy");
+    snapshots[1]["summary"][REFRESH_STATE] = Value::Null;
+    let mut state: Value =
+        serde_json::from_str(snapshots[0]["summary"][REFRESH_STATE].as_str().unwrap()).unwrap();
+    state["view-version-id"] = json!(2);
+    snapshots[2]["summary"][REFRESH_STATE] = json!(state.to_string());
+    lake["metadata"]["properties"]["novarocks.doc.v2.slot.novarocks.mv~configuration"] =
         fixture()["configuration_writers"]["2"].clone();
-    let expected=parse_expectation("ns.mv,publications=1,slot-changes=1").unwrap();
-    verify_graph(&lake,&expected).unwrap();
-    state["refresh-start-timestamp-ms"]=json!(43);
-    lake["metadata"]["snapshots"][2]["summary"][REFRESH_STATE]=json!(state.to_string());
-    assert!(verify_graph(&lake,&expected).is_err());
+    let expected = parse_expectation("ns.mv,publications=1,slot-changes=1").unwrap();
+    verify_graph(&lake, &expected).unwrap();
+    state["refresh-start-timestamp-ms"] = json!(43);
+    lake["metadata"]["snapshots"][2]["summary"][REFRESH_STATE] = json!(state.to_string());
+    assert!(verify_graph(&lake, &expected).is_err());
 }
 
 #[test]
 fn complete_replacement_can_delete_all_rows_or_publish_an_empty_first_result() {
-    let parent=snapshot(1,None,"append",Some(frame(0x11)));
-    let mut empty=snapshot(2,Some(1),"delete",Some(frame(0x22)));
-    empty["summary"]["total-data-files"]=json!("0");
-    empty["summary"]["total-records"]=json!("0");
-    empty["summary"]["deleted-data-files"]=json!("1");
-    empty["summary"]["deleted-records"]=json!("7");
-    assert!(complete_replacement(&empty,Some(&parent),0).unwrap());
-    empty["summary"]["operation"]=json!("append");
-    assert!(complete_replacement(&empty,Some(&parent),0).is_err());
-    empty["summary"]["deleted-data-files"]=json!("0");
-    empty["summary"]["deleted-records"]=json!("0");
-    empty["parent-snapshot-id"]=Value::Null;
-    assert!(complete_replacement(&empty,None,0).unwrap());
+    let parent = snapshot(1, None, "append", Some(frame(0x11)));
+    let mut empty = snapshot(2, Some(1), "delete", Some(frame(0x22)));
+    empty["summary"]["total-data-files"] = json!("0");
+    empty["summary"]["total-records"] = json!("0");
+    empty["summary"]["deleted-data-files"] = json!("1");
+    empty["summary"]["deleted-records"] = json!("7");
+    assert!(complete_replacement(&empty, Some(&parent), 0).unwrap());
+    empty["summary"]["operation"] = json!("append");
+    assert!(complete_replacement(&empty, Some(&parent), 0).is_err());
+    empty["summary"]["deleted-data-files"] = json!("0");
+    empty["summary"]["deleted-records"] = json!("0");
+    empty["parent-snapshot-id"] = Value::Null;
+    assert!(complete_replacement(&empty, None, 0).unwrap());
 }

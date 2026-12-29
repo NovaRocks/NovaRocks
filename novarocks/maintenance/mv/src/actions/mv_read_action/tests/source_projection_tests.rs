@@ -2218,7 +2218,7 @@ async fn named_grace_skips_definition_and_quoted_catalog_on_initial_and_cached_r
                             .catalog
                             .has_catalog_qualification(&CatalogName::parse("absent").unwrap())
                     );
-                    let nested=bindings.mv.mv_nested_view_reads();
+                    let nested = bindings.mv.mv_nested_view_reads();
                     assert_eq!(nested.len(), 1);
                     assert_eq!(nested.values().next().unwrap().sources_exact, None);
                 }

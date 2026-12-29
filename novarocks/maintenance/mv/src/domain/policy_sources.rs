@@ -82,10 +82,12 @@ pub(crate) async fn policy_sources_current(
     context: &ConnectorRequestContext,
     io: Option<&crate::execution::refresh_preparation::io_gate::MvRefreshPreparationIo>,
 ) -> Result<bool, ConnectorError> {
-    let bindings=crate::bindings::QueryTableBindingStore::try_new().unwrap();
-    Ok(compare_policy_sources(publication, controls, context, io,&bindings)
-        .await?
-        .exact())
+    let bindings = crate::bindings::QueryTableBindingStore::try_new().unwrap();
+    Ok(
+        compare_policy_sources(publication, controls, context, io, &bindings)
+            .await?
+            .exact(),
+    )
 }
 
 pub(crate) async fn compare_policy_sources(
@@ -93,12 +95,27 @@ pub(crate) async fn compare_policy_sources(
     controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     context: &ConnectorRequestContext,
     io: Option<&crate::execution::refresh_preparation::io_gate::MvRefreshPreparationIo>,
-    bindings:&crate::bindings::QueryTableBindingStore,
+    bindings: &crate::bindings::QueryTableBindingStore,
 ) -> Result<crate::freshness::DependencyChanges, ConnectorError> {
     use crate::persistence::codec::keyed::PolicyFreshness;
-    use novarocks_catalog::query_catalog::relation::{StatementCatalogIo,observe_dependency_table};
-    let catalog_io=match io {Some(io)=>StatementCatalogIo::Governed(io),None=>StatementCatalogIo::Async};
-    let cause=|error:novarocks_query::preparation::bindings::CatalogResolutionError|error.original_connector().map(|(error,_)|error.clone()).unwrap_or_else(||ConnectorError::new(ConnectorErrorKind::InvalidRequest,error.message().to_owned()));
+    use novarocks_catalog::query_catalog::relation::{
+        StatementCatalogIo, observe_dependency_table,
+    };
+    let catalog_io = match io {
+        Some(io) => StatementCatalogIo::Governed(io),
+        None => StatementCatalogIo::Async,
+    };
+    let cause = |error: novarocks_query::preparation::bindings::CatalogResolutionError| {
+        error
+            .original_connector()
+            .map(|(error, _)| error.clone())
+            .unwrap_or_else(|| {
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    error.message().to_owned(),
+                )
+            })
+    };
     use novarocks_connector_types::{ConnectorCanonicalReadPoint, ConnectorViewIdentity};
     let mut result = crate::freshness::DependencyChanges::default();
     let Some(publication) = publication else {
@@ -162,13 +179,24 @@ pub(crate) async fn compare_policy_sources(
             }
             continue;
         };
-        let Some(held)=observe_dependency_table(bindings,&pin,ConnectorTableIdentity {
-            catalog_name, namespace:namespace.as_str().into(), table:source.name.as_str().into(),
-        },context.clone(),catalog_io).await.map_err(cause)? else {
+        let Some(held) = observe_dependency_table(
+            bindings,
+            &pin,
+            ConnectorTableIdentity {
+                catalog_name,
+                namespace: namespace.as_str().into(),
+                table: source.name.as_str().into(),
+            },
+            context.clone(),
+            catalog_io,
+        )
+        .await
+        .map_err(cause)?
+        else {
             result.record(None);
             continue;
         };
-        let mut metadata=held.current();
+        let mut metadata = held.current();
         let connector = pin.binding().metadata();
         let selector = match selection {
             ReadSelection::Current | ReadSelection::Snapshot(_) => ConnectorReadSelector::Current,
@@ -194,7 +222,7 @@ pub(crate) async fn compare_policy_sources(
                 let (mut refs, complete) =
                     connector.observed_read_references(metadata, &context)?;
                 if !complete {
-                    metadata=held.complete(bindings,catalog_io).await.map_err(cause)?;
+                    metadata = held.complete(bindings, catalog_io).await.map_err(cause)?;
                     refs = connector.observed_read_references(metadata, &context)?.0;
                 }
                 let Some(entry) = refs
@@ -235,10 +263,12 @@ pub(crate) async fn compare_policy_sources(
         } else if revision.canonical_read_point()
             != Some(ConnectorCanonicalReadPoint::Snapshot(snapshot))
         {
-            let main_clock=match selection{
-                ReadSelection::Current|ReadSelection::Snapshot(_)|ReadSelection::TimestampMillis(_)=>true,
-                ReadSelection::Branch(name)=>name=="main",
-                ReadSelection::Tag(_)=>false,
+            let main_clock = match selection {
+                ReadSelection::Current
+                | ReadSelection::Snapshot(_)
+                | ReadSelection::TimestampMillis(_) => true,
+                ReadSelection::Branch(name) => name == "main",
+                ReadSelection::Tag(_) => false,
             };
             let time = if io.is_none() && main_clock {
                 let object = novarocks_connector_types::ConnectorTableObjectId::try_new(
@@ -247,11 +277,17 @@ pub(crate) async fn compare_policy_sources(
                 let from = novarocks_connector_types::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
                     revision.object_identity().connector().clone(), &object, snapshot)?;
                 use novarocks_connector_api::connector::ConnectorMvSourceChoice;
-                let choice=match selection{
-                    ReadSelection::TimestampMillis(ms)=>ConnectorMvSourceChoice::TimestampMillis(*ms),
-                    _=>ConnectorMvSourceChoice::Current,
+                let choice = match selection {
+                    ReadSelection::TimestampMillis(ms) => {
+                        ConnectorMvSourceChoice::TimestampMillis(*ms)
+                    }
+                    _ => ConnectorMvSourceChoice::Current,
                 };
-                connector.mv_selected_source_window_evidence(metadata,&from,&revision,choice,&context)?.first_switch_ms
+                connector
+                    .mv_selected_source_window_evidence(
+                        metadata, &from, &revision, choice, &context,
+                    )?
+                    .first_switch_ms
             } else {
                 None
             };

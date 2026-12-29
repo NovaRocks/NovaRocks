@@ -72,13 +72,32 @@ fn published_policy_inputs_reuse_only_the_same_selection() {
 
 #[test]
 fn matching_ids_cannot_reuse_another_policy_timestamp_or_reference_kind() {
-    let table=|selection|PolicySource::Table{
-        source:novarocks_connector_api::connector::ConnectorMvSourceName{catalog:"ice".into(),namespace:vec!["sales".into()],name:"orders".into(),uuid:uuid::Uuid::from_bytes([1;16])},
-        snapshot_id:Some(101),selection,
+    let table = |selection| PolicySource::Table {
+        source: novarocks_connector_api::connector::ConnectorMvSourceName {
+            catalog: "ice".into(),
+            namespace: vec!["sales".into()],
+            name: "orders".into(),
+            uuid: uuid::Uuid::from_bytes([1; 16]),
+        },
+        snapshot_id: Some(101),
+        selection,
     };
-    let previous=table(ReadSelection::TimestampMillis(10));
-    let other=[table(ReadSelection::Current),table(ReadSelection::TimestampMillis(20)),table(ReadSelection::Snapshot(101))];
-    assert_eq!(captured_policy_version(&previous,&other),None);
-    assert_eq!(captured_policy_version(&previous,&[table(ReadSelection::TimestampMillis(10))]),Some(true));
-    assert_eq!(captured_policy_version(&table(ReadSelection::Branch("dev".into())),&[table(ReadSelection::Tag("dev".into()))]),None);
+    let previous = table(ReadSelection::TimestampMillis(10));
+    let other = [
+        table(ReadSelection::Current),
+        table(ReadSelection::TimestampMillis(20)),
+        table(ReadSelection::Snapshot(101)),
+    ];
+    assert_eq!(captured_policy_version(&previous, &other), None);
+    assert_eq!(
+        captured_policy_version(&previous, &[table(ReadSelection::TimestampMillis(10))]),
+        Some(true)
+    );
+    assert_eq!(
+        captured_policy_version(
+            &table(ReadSelection::Branch("dev".into())),
+            &[table(ReadSelection::Tag("dev".into()))]
+        ),
+        None
+    );
 }

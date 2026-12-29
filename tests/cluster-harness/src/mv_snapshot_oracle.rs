@@ -21,11 +21,11 @@ mod binding;
 pub use binding::{RefreshSample, publication_carrier, verify_binding, verify_sample};
 
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeSet;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 pub const REFRESH_STATE: &str = "refresh-state";
 
@@ -40,7 +40,8 @@ pub struct RefreshState {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(
-    tag = "type", deny_unknown_fields,
+    tag = "type",
+    deny_unknown_fields,
     rename_all = "snake_case",
     rename_all_fields = "kebab-case"
 )]
@@ -50,9 +51,18 @@ pub enum SourceState {
         namespace: Vec<String>,
         name: String,
         uuid: String,
-        #[serde(default, deserialize_with="present", skip_serializing_if="Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         snapshot_id: Option<i64>,
-        #[serde(rename = "ref", default, deserialize_with="present", skip_serializing_if="Option::is_none")]
+        #[serde(
+            rename = "ref",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         reference: Option<String>,
     },
     View {
@@ -64,7 +74,9 @@ pub enum SourceState {
     },
 }
 
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> std::result::Result<Option<T>, D::Error> {
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
 
@@ -91,19 +103,46 @@ impl RefreshState {
             "refresh-state has invalid V version"
         );
         uuid::Uuid::parse_str(&value.view_uuid)?;
-        ensure!(i64::try_from(value.refresh_start_timestamp_ms).is_ok(),"invalid refresh start");
+        ensure!(
+            i64::try_from(value.refresh_start_timestamp_ms).is_ok(),
+            "invalid refresh start"
+        );
         for source in &value.source_states {
-            let (catalog, namespace, name, uuid)=match source {
-                SourceState::Table{catalog,namespace,name,uuid,snapshot_id,reference}=>{
-                    ensure!(*snapshot_id != Some(-1) && reference.as_deref()!=Some("") && (snapshot_id.is_some() || reference.as_deref()==Some("main")), "invalid ref or empty table endpoint");
-                    (catalog,namespace,name,uuid)
+            let (catalog, namespace, name, uuid) = match source {
+                SourceState::Table {
+                    catalog,
+                    namespace,
+                    name,
+                    uuid,
+                    snapshot_id,
+                    reference,
+                } => {
+                    ensure!(
+                        *snapshot_id != Some(-1)
+                            && reference.as_deref() != Some("")
+                            && (snapshot_id.is_some() || reference.as_deref() == Some("main")),
+                        "invalid ref or empty table endpoint"
+                    );
+                    (catalog, namespace, name, uuid)
                 }
-                SourceState::View{catalog,namespace,name,uuid,version_id}=>{
-                    ensure!(*version_id>0,"invalid source view version");
-                    (catalog,namespace,name,uuid)
+                SourceState::View {
+                    catalog,
+                    namespace,
+                    name,
+                    uuid,
+                    version_id,
+                } => {
+                    ensure!(*version_id > 0, "invalid source view version");
+                    (catalog, namespace, name, uuid)
                 }
             };
-            ensure!(!catalog.is_empty() && !name.is_empty() && !namespace.is_empty() && namespace.iter().all(|n|!n.is_empty()),"invalid source name");
+            ensure!(
+                !catalog.is_empty()
+                    && !name.is_empty()
+                    && !namespace.is_empty()
+                    && namespace.iter().all(|n| !n.is_empty()),
+                "invalid source name"
+            );
             uuid::Uuid::parse_str(uuid)?;
         }
         value.source_set()?;
@@ -111,8 +150,11 @@ impl RefreshState {
     }
 
     fn source_set(&self) -> Result<BTreeSet<&SourceState>> {
-        let set=self.source_states.iter().collect::<BTreeSet<_>>();
-        ensure!(set.len()==self.source_states.len(), "duplicate public source state");
+        let set = self.source_states.iter().collect::<BTreeSet<_>>();
+        ensure!(
+            set.len() == self.source_states.len(),
+            "duplicate public source state"
+        );
         Ok(set)
     }
 
@@ -161,16 +203,35 @@ pub struct CompactPublication {
 }
 
 /// Compare the positions even if several inputs project to the same public fact.
-pub fn ordered_inputs_sha256(inputs:&[Option<i64>])->Result<String>{
-    Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(inputs)?)))
+pub fn ordered_inputs_sha256(inputs: &[Option<i64>]) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(inputs)?)))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag="type",rename_all="kebab-case")]
+#[serde(tag = "type", rename_all = "kebab-case")]
 pub enum PolicySource {
-    Table {catalog:String,namespace:Vec<String>,name:String,uuid:String,selection:Selection,snapshot_id:Option<i64>},
-    Storage {catalog:String,namespace:Vec<String>,name:String,uuid:String,snapshot_id:i64},
-    View {catalog:String,namespace:Vec<String>,name:String,uuid:String,version_id:i32},
+    Table {
+        catalog: String,
+        namespace: Vec<String>,
+        name: String,
+        uuid: String,
+        selection: Selection,
+        snapshot_id: Option<i64>,
+    },
+    Storage {
+        catalog: String,
+        namespace: Vec<String>,
+        name: String,
+        uuid: String,
+        snapshot_id: i64,
+    },
+    View {
+        catalog: String,
+        namespace: Vec<String>,
+        name: String,
+        uuid: String,
+        version_id: i32,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -184,64 +245,90 @@ pub enum Selection {
 
 impl Selection {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let selection=Choice::decode(bytes)?;
-        ensure!(selection.encode_to_vec()==bytes,"noncanonical selection");
+        let selection = Choice::decode(bytes)?;
+        ensure!(selection.encode_to_vec() == bytes, "noncanonical selection");
         selection.read()
     }
 
-    fn reference(&self, snapshot:Option<i64>)->Result<Option<String>> {
-        ensure!(snapshot.is_some() || *self==Self::Current, "only current can have an empty endpoint");
+    fn reference(&self, snapshot: Option<i64>) -> Result<Option<String>> {
+        ensure!(
+            snapshot.is_some() || *self == Self::Current,
+            "only current can have an empty endpoint"
+        );
         Ok(match self {
-            Self::Current=>Some("main".into()),
-            Self::Branch(branch)=>Some(branch.clone()),
-            Self::Snapshot(id)=>{ensure!(Some(*id)==snapshot,"fixed snapshot does not match endpoint");None},
-            Self::Tag(_)|Self::TimestampMillis(_)=>None,
+            Self::Current => Some("main".into()),
+            Self::Branch(branch) => Some(branch.clone()),
+            Self::Snapshot(id) => {
+                ensure!(
+                    Some(*id) == snapshot,
+                    "fixed snapshot does not match endpoint"
+                );
+                None
+            }
+            Self::Tag(_) | Self::TimestampMillis(_) => None,
         })
     }
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct Choice {
-    #[prost(bool, optional, tag="1")] current:Option<bool>,
-    #[prost(sint64, optional, tag="2")] snapshot:Option<i64>,
-    #[prost(string, optional, tag="3")] branch:Option<String>,
-    #[prost(string, optional, tag="4")] tag:Option<String>,
-    #[prost(sint64, optional, tag="5")] millis:Option<i64>,
+    #[prost(bool, optional, tag = "1")]
+    current: Option<bool>,
+    #[prost(sint64, optional, tag = "2")]
+    snapshot: Option<i64>,
+    #[prost(string, optional, tag = "3")]
+    branch: Option<String>,
+    #[prost(string, optional, tag = "4")]
+    tag: Option<String>,
+    #[prost(sint64, optional, tag = "5")]
+    millis: Option<i64>,
 }
 
 impl Choice {
-    fn read(self)->Result<Selection>{
-        Ok(match (self.current,self.snapshot,self.branch,self.tag,self.millis) {
-            (Some(true),None,None,None,None)=>Selection::Current,
-            (None,Some(id),None,None,None)=>Selection::Snapshot(id),
-            (None,None,Some(name),None,None) if !name.is_empty()=>Selection::Branch(name),
-            (None,None,None,Some(name),None) if !name.is_empty()=>Selection::Tag(name),
-            (None,None,None,None,Some(ms))=>Selection::TimestampMillis(ms),
-            _=>anyhow::bail!("invalid selection"),
-        })
+    fn read(self) -> Result<Selection> {
+        Ok(
+            match (
+                self.current,
+                self.snapshot,
+                self.branch,
+                self.tag,
+                self.millis,
+            ) {
+                (Some(true), None, None, None, None) => Selection::Current,
+                (None, Some(id), None, None, None) => Selection::Snapshot(id),
+                (None, None, Some(name), None, None) if !name.is_empty() => Selection::Branch(name),
+                (None, None, None, Some(name), None) if !name.is_empty() => Selection::Tag(name),
+                (None, None, None, None, Some(ms)) => Selection::TimestampMillis(ms),
+                _ => anyhow::bail!("invalid selection"),
+            },
+        )
     }
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct Endpoint {
-    #[prost(sint64, optional, tag="1")] snapshot:Option<i64>,
-    #[prost(bool, optional, tag="2")] empty:Option<bool>,
+    #[prost(sint64, optional, tag = "1")]
+    snapshot: Option<i64>,
+    #[prost(bool, optional, tag = "2")]
+    empty: Option<bool>,
 }
 
 impl Endpoint {
-    fn read(self)->Result<Option<i64>>{
-        match (self.snapshot,self.empty){
-            (Some(id),None)=>Ok(Some(id)),
-            (None,Some(true))=>Ok(None),
-            _=>anyhow::bail!("publication requires exactly one endpoint"),
+    fn read(self) -> Result<Option<i64>> {
+        match (self.snapshot, self.empty) {
+            (Some(id), None) => Ok(Some(id)),
+            (None, Some(true)) => Ok(None),
+            _ => anyhow::bail!("publication requires exactly one endpoint"),
         }
     }
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct PublicationFacts {
-    #[prost(message, repeated, tag="1")] inputs:Vec<Endpoint>,
-    #[prost(message, optional, tag="2")] policy:Option<PolicyFacts>,
+    #[prost(message, repeated, tag = "1")]
+    inputs: Vec<Endpoint>,
+    #[prost(message, optional, tag = "2")]
+    policy: Option<PolicyFacts>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -266,30 +353,63 @@ struct PolicyFact {
     table: Option<PolicyTable>,
     #[prost(sint32, optional, tag = "6")]
     version: Option<i32>,
-    #[prost(message, optional, tag="7")] storage: Option<Endpoint>,
+    #[prost(message, optional, tag = "7")]
+    storage: Option<Endpoint>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct PolicyTable {
-    #[prost(message,optional,tag="3")] selection:Option<Choice>,
-    #[prost(message,optional,tag="4")] endpoint:Option<Endpoint>,
+    #[prost(message, optional, tag = "3")]
+    selection: Option<Choice>,
+    #[prost(message, optional, tag = "4")]
+    endpoint: Option<Endpoint>,
 }
 
 impl PolicyFact {
-    fn read(self)->Result<PolicySource> {
-        let Self { catalog,namespace,name,uuid,table,version,storage }=self;
-        ensure!(!catalog.is_empty() && !name.is_empty(),"invalid policy locator");
-        let uuid=uuid::Uuid::from_slice(&uuid)?.to_string();
-        Ok(match (table,version,storage) {
-            (Some(table),None,None)=>{
-                let selection=table.selection.context("missing policy choice")?.read()?;
-                let snapshot_id=table.endpoint.context("missing policy endpoint")?.read()?;
+    fn read(self) -> Result<PolicySource> {
+        let Self {
+            catalog,
+            namespace,
+            name,
+            uuid,
+            table,
+            version,
+            storage,
+        } = self;
+        ensure!(
+            !catalog.is_empty() && !name.is_empty(),
+            "invalid policy locator"
+        );
+        let uuid = uuid::Uuid::from_slice(&uuid)?.to_string();
+        Ok(match (table, version, storage) {
+            (Some(table), None, None) => {
+                let selection = table.selection.context("missing policy choice")?.read()?;
+                let snapshot_id = table.endpoint.context("missing policy endpoint")?.read()?;
                 selection.reference(snapshot_id)?;
-                PolicySource::Table{catalog,namespace,name,uuid,selection,snapshot_id}
+                PolicySource::Table {
+                    catalog,
+                    namespace,
+                    name,
+                    uuid,
+                    selection,
+                    snapshot_id,
+                }
             }
-            (None,None,Some(point))=>PolicySource::Storage{catalog,namespace,name,uuid,snapshot_id:point.read()?.context("empty storage endpoint")?},
-            (None,Some(version_id),None) if version_id>0=>PolicySource::View{catalog,namespace,name,uuid,version_id},
-            _=>anyhow::bail!("invalid P policy source version"),
+            (None, None, Some(point)) => PolicySource::Storage {
+                catalog,
+                namespace,
+                name,
+                uuid,
+                snapshot_id: point.read()?.context("empty storage endpoint")?,
+            },
+            (None, Some(version_id), None) if version_id > 0 => PolicySource::View {
+                catalog,
+                namespace,
+                name,
+                uuid,
+                version_id,
+            },
+            _ => anyhow::bail!("invalid P policy source version"),
         })
     }
 }
@@ -310,10 +430,17 @@ pub fn compact_publication(payload: &[u8], active_layout: bool) -> Result<Compac
     };
     let rows = u64::from_be_bytes(payload[length - 8..length].try_into()?);
     let extension = &payload[length..];
-    let facts=PublicationFacts::decode(extension)?;
-    ensure!(facts.encode_to_vec()==extension,"non-canonical publication facts");
-    let inputs=facts.inputs.into_iter().map(Endpoint::read).collect::<Result<_>>()?;
-    let policy=facts.policy.context("missing P policy facts")?;
+    let facts = PublicationFacts::decode(extension)?;
+    ensure!(
+        facts.encode_to_vec() == extension,
+        "non-canonical publication facts"
+    );
+    let inputs = facts
+        .inputs
+        .into_iter()
+        .map(Endpoint::read)
+        .collect::<Result<_>>()?;
+    let policy = facts.policy.context("missing P policy facts")?;
     let policy_freshness = policy.unknown_kinds.context("missing P policy facts")?;
     ensure!(
         policy_freshness & !0x77 == 0,

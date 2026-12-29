@@ -299,15 +299,24 @@ pub struct PublicationSnapshot {
 fn publication_snapshot(request: &Value) -> Option<PublicationSnapshot> {
     expected_table_uuid(request)?;
     let expected = expected_main_requirement(request)?;
-    let parent = if expected.is_null() {None} else {Some(expected.as_i64()?)};
+    let parent = if expected.is_null() {
+        None
+    } else {
+        Some(expected.as_i64()?)
+    };
     let updates = request["updates"].as_array()?;
-    let mut main = updates.iter().filter(|update| update["action"] == "set-snapshot-ref" && update["ref-name"] == "main");
+    let mut main = updates
+        .iter()
+        .filter(|update| update["action"] == "set-snapshot-ref" && update["ref-name"] == "main");
     let snapshot_id = main.next()?["snapshot-id"].as_i64()?;
-    let mut added = updates.iter().filter(|update| update["action"] == "add-snapshot");
+    let mut added = updates
+        .iter()
+        .filter(|update| update["action"] == "add-snapshot");
     let snapshot = &added.next()?["snapshot"];
     let summary = &snapshot["summary"];
     let operation = summary["operation"].as_str()?;
-    if added.next().is_some() || main.next().is_some()
+    if added.next().is_some()
+        || main.next().is_some()
         || Some(snapshot_id) == parent
         || snapshot["snapshot-id"].as_i64()? != snapshot_id
         || snapshot["parent-snapshot-id"] != *expected
@@ -2807,8 +2816,11 @@ mod tests {
         let observed = publication_snapshot(&request).unwrap();
         assert_eq!(observed.parent, Some(5));
         assert_eq!(observed.snapshot_id, 7);
-        assert_eq!(observed.operation,"overwrite");
-        assert_eq!(observed.refresh_state_sha256, format!("{:x}",Sha256::digest("state")));
+        assert_eq!(observed.operation, "overwrite");
+        assert_eq!(
+            observed.refresh_state_sha256,
+            format!("{:x}", Sha256::digest("state"))
+        );
         request["updates"][1]["snapshot-id"] = json!(6);
         assert!(publication_snapshot(&request).is_none());
         request["updates"][1]["snapshot-id"] = json!(7);
@@ -2818,7 +2830,8 @@ mod tests {
         request["updates"][0]["snapshot"]["summary"]["operation"] = json!("replace");
         assert!(publication_snapshot(&request).is_none());
         request["updates"][0]["snapshot"]["summary"]["operation"] = json!("append");
-        request["updates"][0]["snapshot"]["summary"]["novarocks.mv.view-version-carry.v1"] = json!("carry");
+        request["updates"][0]["snapshot"]["summary"]["novarocks.mv.view-version-carry.v1"] =
+            json!("carry");
         assert!(publication_snapshot(&request).is_none());
     }
 
@@ -3120,7 +3133,8 @@ mod tests {
     #[test]
     fn aggregate_publication_trace_projects_the_compact_record_and_ordered_private_inputs() {
         let binding = "0".repeat(64);
-        let frame = format!("2.{binding}.CgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACCgIIEgoCCBQSAhgA");
+        let frame =
+            format!("2.{binding}.CgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACCgIIEgoCCBQSAhgA");
         let refresh = r#"{"view-uuid":"33333333-3333-3333-3333-333333333333","view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[{"type":"table","catalog":"ice","namespace":["ns"],"name":"left","uuid":"00000001-0000-4000-8000-000000000000","snapshot-id":9,"ref":"main"},{"type":"table","catalog":"ice","namespace":["ns"],"name":"right","uuid":"00000002-0000-4000-8000-000000000000","snapshot-id":10,"ref":"main"}]}"#;
         let observed = aggregate_publication_observation(&frame, refresh).unwrap();
         assert_eq!(observed.binding, binding);
@@ -3135,11 +3149,21 @@ mod tests {
         let mut reversed: Value = serde_json::from_str(refresh).unwrap();
         reversed["source-states"].as_array_mut().unwrap().reverse();
         let reversed = aggregate_publication_observation(&frame, &reversed.to_string()).unwrap();
-        assert_eq!(observed.ordered_inputs_sha256, reversed.ordered_inputs_sha256);
-        let moved = format!("2.{binding}.CgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACCgIIFAoCCBISAhgA");
-        assert_ne!(observed.ordered_inputs_sha256, aggregate_publication_observation(&moved, refresh).unwrap().ordered_inputs_sha256);
+        assert_eq!(
+            observed.ordered_inputs_sha256,
+            reversed.ordered_inputs_sha256
+        );
+        let moved =
+            format!("2.{binding}.CgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACCgIIFAoCCBISAhgA");
+        assert_ne!(
+            observed.ordered_inputs_sha256,
+            aggregate_publication_observation(&moved, refresh)
+                .unwrap()
+                .ordered_inputs_sha256
+        );
 
-        let nonaggregate = format!("2.{binding}.CQMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAgoCCBIKAggUEgIYAA");
+        let nonaggregate =
+            format!("2.{binding}.CQMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAgoCCBIKAggUEgIYAA");
         assert!(aggregate_publication_observation(&nonaggregate, refresh).is_none());
         assert!(aggregate_publication_observation(&format!("{frame}="), refresh).is_none());
         assert!(aggregate_publication_observation(&frame, "{}").is_none());
@@ -3282,7 +3306,10 @@ mod tests {
         }
         let mut first = snapshot_commit("novarocks.doc.v2.record.novarocks.mv~publication");
         first["requirements"][1]["snapshot-id"] = Value::Null;
-        first["updates"][0]["snapshot"].as_object_mut().unwrap().remove("parent-snapshot-id");
+        first["updates"][0]["snapshot"]
+            .as_object_mut()
+            .unwrap()
+            .remove("parent-snapshot-id");
         let marker_key = "novarocks.doc.v2.mark.novarocks.mv~ordinary~original";
         first["updates"].as_array_mut().unwrap().push(json!({
             "action":"remove-properties",

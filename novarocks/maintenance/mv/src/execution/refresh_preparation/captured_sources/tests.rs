@@ -137,22 +137,34 @@ fn occurrence_aliases_share_the_original_pin_but_other_roots_do_not() {
 }
 
 #[test]
-fn repeated_positions_share_only_the_same_original_selection(){
+fn repeated_positions_share_only_the_same_original_selection() {
     use novarocks_sql::planning::catalog::SqlMvReadChoice as Choice;
-    let stock=CapturedRefreshSources::default();
-    let pin=planning_pin(7);
-    for (index,(choice,id)) in [(Choice::Current,17),(Choice::Branch("main".into()),17),(Choice::Snapshot(17),17),(Choice::Tag("v".into()),15),(Choice::TimestampMillis(42),15),(Choice::Current,17)].into_iter().enumerate(){
-        let mut capture=observed(pin.clone(),id);
-        if choice!=Choice::Current {capture.schema=RefreshSourceSchema::Selected;}
-        capture.choice=choice;
-        stock.install_occurrence(index as u32+1,capture).unwrap();
+    let stock = CapturedRefreshSources::default();
+    let pin = planning_pin(7);
+    for (index, (choice, id)) in [
+        (Choice::Current, 17),
+        (Choice::Branch("main".into()), 17),
+        (Choice::Snapshot(17), 17),
+        (Choice::Tag("v".into()), 15),
+        (Choice::TimestampMillis(42), 15),
+        (Choice::Current, 17),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut capture = observed(pin.clone(), id);
+        if choice != Choice::Current {
+            capture.schema = RefreshSourceSchema::Selected;
+        }
+        capture.choice = choice;
+        stock.install_occurrence(index as u32 + 1, capture).unwrap();
     }
-    assert_eq!(stock.bindings().len(),5);
-    let read=|id|stock.occurrence(id).unwrap();
-    assert!(Arc::ptr_eq(&read(1),&read(6)));
-    assert!(!Arc::ptr_eq(&read(1),&read(2)));
-    assert!(!Arc::ptr_eq(&read(2),&read(3)));
-    assert!(!Arc::ptr_eq(&read(4),&read(5)));
-    assert_eq!(read(4).snapshot,Some(15));
-    assert!(stock.install_occurrence(7,observed(pin,19)).is_err());
+    assert_eq!(stock.bindings().len(), 5);
+    let read = |id| stock.occurrence(id).unwrap();
+    assert!(Arc::ptr_eq(&read(1), &read(6)));
+    assert!(!Arc::ptr_eq(&read(1), &read(2)));
+    assert!(!Arc::ptr_eq(&read(2), &read(3)));
+    assert!(!Arc::ptr_eq(&read(4), &read(5)));
+    assert_eq!(read(4).snapshot, Some(15));
+    assert!(stock.install_occurrence(7, observed(pin, 19)).is_err());
 }

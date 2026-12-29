@@ -356,7 +356,13 @@ impl Resolution {
         value
     }
 
-    pub(super) fn occurrence(&mut self, selection:&[u8],path:&[u32], facts: [&[u8]; 4], paths: &[ReadPath<'_>]) {
+    pub(super) fn occurrence(
+        &mut self,
+        selection: &[u8],
+        path: &[u32],
+        facts: [&[u8]; 4],
+        paths: &[ReadPath<'_>],
+    ) {
         self.bytes(selection);
         self.count(path.len());
         for index in path {

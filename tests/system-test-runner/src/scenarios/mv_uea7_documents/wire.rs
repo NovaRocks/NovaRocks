@@ -591,7 +591,10 @@ impl Graph {
             let id = snapshot["snapshot-id"]
                 .as_i64()
                 .context("snapshot lacks ID")?;
-            ensure!(snapshots.insert(id,snapshot).is_none(),"duplicate S snapshot ID");
+            ensure!(
+                snapshots.insert(id, snapshot).is_none(),
+                "duplicate S snapshot ID"
+            );
             let mut publication = None;
             for (key, value) in snapshot["summary"]
                 .as_object()
@@ -656,7 +659,7 @@ impl Graph {
         graph.mapping = m;
         for (id, p) in &graph.snapshots {
             if let Some(p) = p
-                && let Err(e) = graph.verify_publication(*id,p)
+                && let Err(e) = graph.verify_publication(*id, p)
             {
                 if Some(*id) == graph.publication {
                     return Err(e);
@@ -800,22 +803,36 @@ impl Graph {
     /// Independent decoding of the original publication inputs for publication
     /// window tests; this never imports the product document/revision codec.
     pub fn record_snapshot_watermarks(&self, p: &Record) -> Result<Vec<Option<i64>>> {
-        Ok(self.verify_publication(self.carrier_for(p)?,p)?.inputs)
+        Ok(self.verify_publication(self.carrier_for(p)?, p)?.inputs)
     }
 
-    fn carrier_for(&self, p:&Record)->Result<i64>{
+    fn carrier_for(&self, p: &Record) -> Result<i64> {
         // A carry repeats the exact P. Its positions and row count cannot
         // change, but each paired public state was checked at its own ID.
-        self.snapshots.iter().rev().find_map(|(id,record)| {
-            record.as_ref().filter(|record|record.frame==p.frame).map(|_|*id)
-        }).context("publication has no retained standard refresh-state")
+        self.snapshots
+            .iter()
+            .rev()
+            .find_map(|(id, record)| {
+                record
+                    .as_ref()
+                    .filter(|record| record.frame == p.frame)
+                    .map(|_| *id)
+            })
+            .context("publication has no retained standard refresh-state")
     }
 
-    fn verify_publication(&self, id:i64, p:&Record)->Result<novarocks_cluster_harness::mv_snapshot_oracle::CompactPublication>{
+    fn verify_publication(
+        &self,
+        id: i64,
+        p: &Record,
+    ) -> Result<novarocks_cluster_harness::mv_snapshot_oracle::CompactPublication> {
         let binding = p.binding.as_ref().context("MV publication missing B")?;
         self.closure(binding)?;
-        let state = self.refresh_states.get(&id).context("missing publication state")?;
-        verify_binding(&self.versions[binding].bytes()?,&p.payload,state)
+        let state = self
+            .refresh_states
+            .get(&id)
+            .context("missing publication state")?;
+        verify_binding(&self.versions[binding].bytes()?, &p.payload, state)
     }
 
     pub fn record_iceberg_source_uuids(&self, p: &Record) -> Result<Vec<String>> {
@@ -846,7 +863,7 @@ impl Graph {
     }
 
     pub fn record_logical_rows(&self, p: &Record) -> Result<Option<u64>> {
-        Ok(Some(self.verify_publication(self.carrier_for(p)?,p)?.rows))
+        Ok(Some(self.verify_publication(self.carrier_for(p)?, p)?.rows))
     }
 }
 /// Parse just protobuf wire fields, retaining scalar's canonical varint bytes.
@@ -1062,7 +1079,7 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
                     (17, 2, false),
                     (18, 2, false),
                 ],
-                &[1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 14,16,17],
+                &[1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 14, 16, 17],
             )?;
             let occurrence_fields = proto_fields(&occurrence)?;
             for (tag, field) in &occurrence_fields {
@@ -1078,8 +1095,8 @@ fn binding_descriptors(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
                 matches!(visible.as_slice(), [(3, present)] if present == &[1]),
                 "B8 visibility is missing its static publication-endpoint marker"
             );
-            Selection::decode(required_proto(&occurrence_fields,17)?)?;
-            Ok(required_proto(&occurrence_fields,8)?.to_vec())
+            Selection::decode(required_proto(&occurrence_fields, 17)?)?;
+            Ok(required_proto(&occurrence_fields, 8)?.to_vec())
         })
         .collect()
 }

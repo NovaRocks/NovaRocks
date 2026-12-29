@@ -642,8 +642,10 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     version(&fields, 8, "binding")?;
     let format_version = 8;
     let raw_view = required(&fields, 8)?;
-    let aggregate_state = binding_v8::optional_bytes(&fields, 7)?.map(aggregate_binding).transpose()?;
-    let dependencies = fields.iter().filter(|(tag,_)| *tag==5).count();
+    let aggregate_state = binding_v8::optional_bytes(&fields, 7)?
+        .map(aggregate_binding)
+        .transpose()?;
+    let dependencies = fields.iter().filter(|(tag, _)| *tag == 5).count();
     let mut formats = Vec::new();
     let mut occurrence_ids = BTreeSet::new();
     let mut occurrences = Vec::new();
@@ -698,14 +700,19 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         "empty binding occurrence fact"
                     );
                 }
-                let raw_selection = required(&occurrence,17)?;
-                let selection = novarocks_cluster_harness::mv_snapshot_oracle::Selection::decode(raw_selection)?;
+                let raw_selection = required(&occurrence, 17)?;
+                let selection = novarocks_cluster_harness::mv_snapshot_oracle::Selection::decode(
+                    raw_selection,
+                )?;
                 let mut view_path = Vec::new();
                 if let Some(bytes) = binding_v8::optional_bytes(&occurrence, 18)? {
                     let mut packed = Cursor::new(bytes);
                     while packed.position < bytes.len() {
                         let index = u32::try_from(packed.varint()?)?;
-                        ensure!((index as usize) < dependencies, "unknown view path dependency");
+                        ensure!(
+                            (index as usize) < dependencies,
+                            "unknown view path dependency"
+                        );
                         view_path.push(index);
                     }
                 }
@@ -714,15 +721,14 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                     .map(binding_v8::visibility)
                     .transpose()?;
                 ensure!(
-                    visibility.is_some()
-                        && name_mapping.is_none_or(|facts| !facts.is_empty()),
+                    visibility.is_some() && name_mapping.is_none_or(|facts| !facts.is_empty()),
                     "binding has missing or incompatible Connector occurrence evidence"
                 );
                 let read_paths = occurrence
-                        .iter()
-                        .filter(|(tag, _)| *tag == 13)
-                        .map(|(_, field)| binding_v8::read_path(field.bytes()?))
-                        .collect::<Result<Vec<_>>>()?;
+                    .iter()
+                    .filter(|(tag, _)| *tag == 13)
+                    .map(|(_, field)| binding_v8::read_path(field.bytes()?))
+                    .collect::<Result<Vec<_>>>()?;
                 {
                     ensure!(
                         read_paths.windows(2).all(|p| p[0].fields < p[1].fields),
@@ -731,7 +737,8 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                     let facts = [14, 9, 10, 11].map(|tag| required(&occurrence, tag));
                     let [occurrence_fact, object_fact, path_fact, type_fact] = facts;
                     resolution.occurrence(
-                        raw_selection,&view_path,
+                        raw_selection,
+                        &view_path,
                         [occurrence_fact?, object_fact?, path_fact?, type_fact?],
                         &read_paths,
                     );
@@ -739,7 +746,8 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                 formats.push(data_version_format(required(&occurrence, 8)?)?);
                 occurrences.push(Occurrence {
                     id: u32::try_from(id)?,
-                    selection, view_path,
+                    selection,
+                    view_path,
                     read_paths,
                     name_mapping,
                     visibility,
@@ -774,33 +782,49 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         );
     }
     ensure!(!outputs.is_empty(), "binding lacks outputs");
-    let view = binding_v8::view_binding(raw_view, &occurrences, resolution, required(&digests, 1)?)?;
-    if aggregate_state.as_ref().is_some_and(|state| state.layout.is_some()) {
-        ensure!(!formats.is_empty() && view.unknown_sources.is_empty(),
-            "active T requires comparable input occurrences");
+    let view =
+        binding_v8::view_binding(raw_view, &occurrences, resolution, required(&digests, 1)?)?;
+    if aggregate_state
+        .as_ref()
+        .is_some_and(|state| state.layout.is_some())
+    {
+        ensure!(
+            !formats.is_empty() && view.unknown_sources.is_empty(),
+            "active T requires comparable input occurrences"
+        );
     }
 
     let mut dependencies_wire = Vec::new();
     frame64(&mut dependencies_wire, b"novarocks.mv.binding-dependencies");
     dependencies_wire.extend(2_u32.to_be_bytes());
     dependencies_wire.extend((dependencies as u64).to_be_bytes());
-    for (_, value) in fields.iter().filter(|(tag,_)|*tag==5) {
-        frame64(&mut dependencies_wire,value.bytes()?);
+    for (_, value) in fields.iter().filter(|(tag, _)| *tag == 5) {
+        frame64(&mut dependencies_wire, value.bytes()?);
     }
-    ensure!(&Sha256::digest(&dependencies_wire)[..]==required(&digests,2)?, "dependency digest differs");
+    ensure!(
+        &Sha256::digest(&dependencies_wire)[..] == required(&digests, 2)?,
+        "dependency digest differs"
+    );
 
     let mut output_wire = Vec::new();
-    frame64(&mut output_wire,b"novarocks.mv.binding-outputs");
+    frame64(&mut output_wire, b"novarocks.mv.binding-outputs");
     output_wire.extend(1_u32.to_be_bytes());
     output_wire.extend((outputs.len() as u64).to_be_bytes());
     for (ordinal, output) in outputs.iter().enumerate() {
         output_wire.extend(u32::try_from(ordinal)?.to_be_bytes());
-        frame64(&mut output_wire,output.name.as_bytes());
-        frame64(&mut output_wire,output.logical_type);
+        frame64(&mut output_wire, output.name.as_bytes());
+        frame64(&mut output_wire, output.logical_type);
     }
-    ensure!(&Sha256::digest(&output_wire)[..]==required(&digests,3)?, "output digest differs");
+    ensure!(
+        &Sha256::digest(&output_wire)[..] == required(&digests, 3)?,
+        "output digest differs"
+    );
     let definition_revision = novarocks_cluster_harness::mv_snapshot_oracle::definition_revision(
-        [required(&digests, 1)?,required(&digests, 2)?,required(&digests, 3)?],
+        [
+            required(&digests, 1)?,
+            required(&digests, 2)?,
+            required(&digests, 3)?,
+        ],
         view.reset_operation_id,
     )?;
     Ok(Binding {
@@ -1178,7 +1202,13 @@ pub(super) fn publication(
         raw,
         layout == PublicationLayout::AggregateState,
     )?;
-    ensure!(compact.inputs.len() == formats.len(), "P occurrence count differs from B");
-    ensure!(formats.iter().all(|format| format.maximum == 9), "invalid declared Iceberg value width");
+    ensure!(
+        compact.inputs.len() == formats.len(),
+        "P occurrence count differs from B"
+    );
+    ensure!(
+        formats.iter().all(|format| format.maximum == 9),
+        "invalid declared Iceberg value width"
+    );
     Ok(compact)
 }

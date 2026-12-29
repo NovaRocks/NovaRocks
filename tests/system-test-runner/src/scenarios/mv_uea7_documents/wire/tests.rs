@@ -118,30 +118,30 @@ fn large_publication_keeps_all_ordered_positions() {
     payload.extend_from_slice(&[0x11; 16]);
     payload.extend_from_slice(&7u64.to_be_bytes());
     for _ in 0..1024 {
-        payload.extend([10,2,8,34]);
+        payload.extend([10, 2, 8, 34]);
     }
-    payload.extend([18,2,24,0]);
+    payload.extend([18, 2, 24, 0]);
     assert!(payload.len() > 4_096);
     let binding = "a".repeat(64);
     let framed = record_frame(&binding, &payload);
     let decoded = record(&framed).unwrap();
     assert_eq!(decoded.binding.as_deref(), Some(binding.as_str()));
     assert_eq!(decoded.payload, payload);
-    let publication=compact_publication(&decoded.payload,false).unwrap();
-    assert_eq!(publication.inputs,vec![Some(17);1024]);
-    assert_eq!(publication.rows,7);
+    let publication = compact_publication(&decoded.payload, false).unwrap();
+    assert_eq!(publication.inputs, vec![Some(17); 1024]);
+    assert_eq!(publication.rows, 7);
 }
 
 #[test]
 fn publication_snapshot_endpoints_distinguish_empty_and_signed_ids() {
-    let mut p=vec![9];
-    p.extend([1;16]);
+    let mut p = vec![9];
+    p.extend([1; 16]);
     p.extend(42_u64.to_be_bytes());
     p.extend(bytes("0a0210010a0208540a0b08ffffffffffffffffff0112021800"));
-    let observed=compact_publication(&p,false).unwrap();
-    assert_eq!(observed.inputs,[None,Some(42),Some(i64::MIN)]);
-    p[28]=0;
-    assert!(compact_publication(&p,false).is_err());
+    let observed = compact_publication(&p, false).unwrap();
+    assert_eq!(observed.inputs, [None, Some(42), Some(i64::MIN)]);
+    p[28] = 0;
+    assert!(compact_publication(&p, false).is_err());
 }
 
 fn bytes(hex: &str) -> Vec<u8> {
@@ -157,13 +157,16 @@ fn fixture_bytes(tag: u8, value: &[u8], out: &mut Vec<u8>) {
 }
 
 fn binding_fixture(qualifiers: &[&[u8]]) -> Vec<u8> {
-    let choices = qualifiers.iter().map(|&q|(q,b"\x08\x01".as_slice())).collect::<Vec<_>>();
-    binding_with_choices(&choices,None)
+    let choices = qualifiers
+        .iter()
+        .map(|&q| (q, b"\x08\x01".as_slice()))
+        .collect::<Vec<_>>();
+    binding_with_choices(&choices, None)
 }
 
-fn binding_with_choices(choices:&[(&[u8],&[u8])],dependency:Option<&[u8]>) -> Vec<u8> {
+fn binding_with_choices(choices: &[(&[u8], &[u8])], dependency: Option<&[u8]>) -> Vec<u8> {
     let mut b = vec![8, 8];
-    for (index, &(qualifier,choice)) in choices.iter().enumerate() {
+    for (index, &(qualifier, choice)) in choices.iter().enumerate() {
         let mut occurrence = vec![8, u8::try_from(index).unwrap()];
         for (tag, value) in [
             (2, b"catalog".as_slice()),
@@ -189,13 +192,13 @@ fn binding_with_choices(choices:&[(&[u8],&[u8])],dependency:Option<&[u8]>) -> Ve
             fixture_bytes(tag, value, &mut occurrence);
         }
         if dependency.is_some() {
-            fixture_bytes(18,&[0],&mut occurrence);
+            fixture_bytes(18, &[0], &mut occurrence);
         }
         fixture_bytes(3, &occurrence, &mut b);
     }
     b.extend(bytes("22120800120576616c75651a07696e7465676572"));
     if let Some(dep) = dependency {
-        fixture_bytes(5,dep,&mut b);
+        fixture_bytes(5, dep, &mut b);
     }
     let mut digests = Vec::new();
     for (tag, byte) in [(1, b'r'), (2, b'd'), (3, b'o')] {
@@ -214,9 +217,7 @@ fn binding_with_choices(choices:&[(&[u8],&[u8])],dependency:Option<&[u8]>) -> Ve
 #[test]
 fn independent_b_and_p_match_frozen_manual_vectors() {
     let b = binding_fixture(&[b"left", b"right"]);
-    let p = bytes(
-        "091111111111111111111111111111111100000000000000070a0208220a02082212021800",
-    );
+    let p = bytes("091111111111111111111111111111111100000000000000070a0208220a02082212021800");
     assert_eq!(binding_bounds(&b).unwrap(), [9, 9]);
     let visibility = [0x82, 0x01, 0x02, 0x18, 0x01];
     let offset = b
@@ -234,17 +235,17 @@ fn independent_b_and_p_match_frozen_manual_vectors() {
     let mut wrong_kind = vec![10, 1, 1];
     wrong_kind.extend_from_slice(&b[2..]);
     assert!(binding_bounds(&wrong_kind).is_err());
-    let state=RefreshState::from_summary_text(REFRESH).unwrap();
-    let observed=verify_binding(&b,&p,&state).unwrap();
-    assert_eq!(observed.rows,7);
-    assert_eq!(observed.inputs,[Some(17),Some(17)]);
-    assert!(verify_binding(&binding_fixture(&[b"left"]),&p,&state).is_err());
+    let state = RefreshState::from_summary_text(REFRESH).unwrap();
+    let observed = verify_binding(&b, &p, &state).unwrap();
+    assert_eq!(observed.rows, 7);
+    assert_eq!(observed.inputs, [Some(17), Some(17)]);
+    assert!(verify_binding(&binding_fixture(&[b"left"]), &p, &state).is_err());
     for end in 0..p.len() {
-        assert!(compact_publication(&p[..end],false).is_err());
+        assert!(compact_publication(&p[..end], false).is_err());
     }
     let mut trailing = p;
     trailing.push(0);
-    assert!(compact_publication(&trailing,false).is_err());
+    assert!(compact_publication(&trailing, false).is_err());
 }
 #[test]
 fn independent_semantic_identity_matches_spi_manual_golden() {
@@ -286,7 +287,7 @@ fn interpretation_fixture(schema: u8) -> Vec<u8> {
 
 // Child application payloads are opaque here: this scaffold exercises
 // identity/reference interpretation, not execution or management authority.
-const REFRESH:&str = r#"{"view-uuid":"09090909-0909-0909-0909-090909090909","view-version-id":1,"refresh-start-timestamp-ms":42,"source-states":[{"type":"table","catalog":"catalog","namespace":["ns"],"name":"base","uuid":"84cdf20d-5e9f-48f6-af99-120746355e57","ref":"main","snapshot-id":17}]}"#;
+const REFRESH: &str = r#"{"view-uuid":"09090909-0909-0909-0909-090909090909","view-version-id":1,"refresh-start-timestamp-ms":42,"source-states":[{"type":"table","catalog":"catalog","namespace":["ns"],"name":"base","uuid":"84cdf20d-5e9f-48f6-af99-120746355e57","ref":"main","snapshot-id":17}]}"#;
 
 fn graph_fixture() -> Value {
     let format = |name: &str, version| Format {
@@ -403,20 +404,31 @@ fn current_corruption_names_the_key_and_history_is_only_diagnostic() {
 #[test]
 fn replace_copies_are_ignored_and_no_publication_stops_at_first_data_snapshot() {
     let mut metadata = graph_fixture();
-    metadata["snapshots"].as_array_mut().unwrap().push(serde_json::json!({
-        "snapshot-id":2,"parent-snapshot-id":1,
-        "summary":{"operation":"replace",(RECORD):"invalid",(REFRESH_STATE):false}
-    }));
+    metadata["snapshots"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "snapshot-id":2,"parent-snapshot-id":1,
+            "summary":{"operation":"replace",(RECORD):"invalid",(REFRESH_STATE):false}
+        }));
     metadata["current-snapshot-id"] = serde_json::json!(2);
     let graph = Graph::from_metadata(&metadata).unwrap();
-    assert_eq!(graph.current,Some(2));
-    assert_eq!(graph.publication,Some(1));
+    assert_eq!(graph.current, Some(2));
+    assert_eq!(graph.publication, Some(1));
     let summary = &mut metadata["snapshots"][1]["summary"];
-    summary["operation"]=serde_json::json!("delete");
+    summary["operation"] = serde_json::json!("delete");
     summary.as_object_mut().unwrap().remove(RECORD);
     assert!(Graph::from_metadata(&metadata).is_err());
-    metadata["snapshots"][1]["summary"].as_object_mut().unwrap().remove(REFRESH_STATE);
-    assert!(Graph::from_metadata(&metadata).unwrap().publication.is_none());
+    metadata["snapshots"][1]["summary"]
+        .as_object_mut()
+        .unwrap()
+        .remove(REFRESH_STATE);
+    assert!(
+        Graph::from_metadata(&metadata)
+            .unwrap()
+            .publication
+            .is_none()
+    );
     metadata["current-snapshot-id"] = Value::Null;
     metadata["snapshots"] = serde_json::json!([]);
     assert!(Graph::from_metadata(&metadata).is_ok());
@@ -443,61 +455,70 @@ fn nested_sources_project_five_choices_but_not_private_policy_storage() {
     use serde_json::json;
 
     let mut view = Vec::new();
-    fixture_bytes(4,b"catalog",&mut view);
-    fixture_bytes(5,b"sales.a",&mut view);
-    fixture_bytes(5,b"china",&mut view);
-    fixture_bytes(6,b"upstream",&mut view);
-    fixture_bytes(7,&[0xaa;16],&mut view);
-    view.extend([64,6]); // Signed version 3.
-    let binding = binding_with_choices(&[
-        (b"empty",&[8,1]),
-        (b"branch",b"\x1a\x03dev"),
-        (b"tag",b"\x22\x03tag"),
-        (b"fixed",&[16,34]),
-        (b"time",&[40,0]),
-    ],Some(&view));
+    fixture_bytes(4, b"catalog", &mut view);
+    fixture_bytes(5, b"sales.a", &mut view);
+    fixture_bytes(5, b"china", &mut view);
+    fixture_bytes(6, b"upstream", &mut view);
+    fixture_bytes(7, &[0xaa; 16], &mut view);
+    view.extend([64, 6]); // Signed version 3.
+    let binding = binding_with_choices(
+        &[
+            (b"empty", &[8, 1]),
+            (b"branch", b"\x1a\x03dev"),
+            (b"tag", b"\x22\x03tag"),
+            (b"fixed", &[16, 34]),
+            (b"time", &[40, 0]),
+        ],
+        Some(&view),
+    );
 
-    let mut p=vec![9];
-    p.extend([1;16]);
+    let mut p = vec![9];
+    p.extend([1; 16]);
     p.extend(0u64.to_be_bytes());
     p.extend(bytes("0a0210010a0208220a0208220a0208220a020824"));
-    let mut storage=Vec::new();
-    fixture_bytes(1,b"catalog",&mut storage);
-    fixture_bytes(2,b"ns",&mut storage);
-    fixture_bytes(3,b"hidden",&mut storage);
-    fixture_bytes(4,&[0xbb;16],&mut storage);
-    fixture_bytes(7,&[8,46],&mut storage);
-    let mut policy=Vec::new();
-    fixture_bytes(1,&storage,&mut policy);
-    policy.extend([24,0]);
-    fixture_bytes(2,&policy,&mut p);
+    let mut storage = Vec::new();
+    fixture_bytes(1, b"catalog", &mut storage);
+    fixture_bytes(2, b"ns", &mut storage);
+    fixture_bytes(3, b"hidden", &mut storage);
+    fixture_bytes(4, &[0xbb; 16], &mut storage);
+    fixture_bytes(7, &[8, 46], &mut storage);
+    let mut policy = Vec::new();
+    fixture_bytes(1, &storage, &mut policy);
+    policy.extend([24, 0]);
+    fixture_bytes(2, &policy, &mut p);
 
-    let mut expected:Value=serde_json::from_str(REFRESH).unwrap();
-    let mut fixed=expected["source-states"][0].clone();
-    let mut empty=fixed.clone();
+    let mut expected: Value = serde_json::from_str(REFRESH).unwrap();
+    let mut fixed = expected["source-states"][0].clone();
+    let mut empty = fixed.clone();
     empty.as_object_mut().unwrap().remove("snapshot-id");
-    let mut dev=fixed.clone();
-    dev["ref"]=json!("dev");
+    let mut dev = fixed.clone();
+    dev["ref"] = json!("dev");
     fixed.as_object_mut().unwrap().remove("ref");
-    let mut time=fixed.clone();
-    time["snapshot-id"]=json!(18);
-    expected["source-states"]=json!([time,dev,empty,fixed,{
+    let mut time = fixed.clone();
+    time["snapshot-id"] = json!(18);
+    expected["source-states"] = json!([time,dev,empty,fixed,{
         "type":"view","catalog":"catalog","namespace":["sales.a","china"],"name":"upstream",
         "uuid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","version-id":3
     }]);
-    let state=RefreshState::from_summary_text(&expected.to_string()).unwrap();
-    let seen=verify_binding(&binding,&p,&state).unwrap();
-    assert_eq!(seen.inputs,[None,Some(17),Some(17),Some(17),Some(18)]);
-    assert!(matches!(&seen.policy_sources[..],[PolicySource::Storage{snapshot_id:23,..}]));
+    let state = RefreshState::from_summary_text(&expected.to_string()).unwrap();
+    let seen = verify_binding(&binding, &p, &state).unwrap();
+    assert_eq!(seen.inputs, [None, Some(17), Some(17), Some(17), Some(18)]);
+    assert!(matches!(
+        &seen.policy_sources[..],
+        [PolicySource::Storage {
+            snapshot_id: 23,
+            ..
+        }]
+    ));
 
     // The public set still contains 17 and 18 after changing this fixed input.
-    let mut conflict=p.clone();
-    conflict[40]=36;
-    assert!(verify_binding(&binding,&conflict,&state).is_err());
-    let mut illegal_empty=p.clone();
-    illegal_empty[31..33].copy_from_slice(&[16,1]);
-    assert!(verify_binding(&binding,&illegal_empty,&state).is_err());
-    expected["source-states"][4]["namespace"]=json!(["sales","a","china"]);
-    let wrong=RefreshState::from_summary_text(&expected.to_string()).unwrap();
-    assert!(verify_binding(&binding,&p,&wrong).is_err());
+    let mut conflict = p.clone();
+    conflict[40] = 36;
+    assert!(verify_binding(&binding, &conflict, &state).is_err());
+    let mut illegal_empty = p.clone();
+    illegal_empty[31..33].copy_from_slice(&[16, 1]);
+    assert!(verify_binding(&binding, &illegal_empty, &state).is_err());
+    expected["source-states"][4]["namespace"] = json!(["sales", "a", "china"]);
+    let wrong = RefreshState::from_summary_text(&expected.to_string()).unwrap();
+    assert!(verify_binding(&binding, &p, &wrong).is_err());
 }

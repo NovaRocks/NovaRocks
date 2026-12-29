@@ -8,9 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::mv_snapshot_oracle::{RefreshState, Selection, publication_carrier, verify_binding};
 #[cfg(test)]
 use novarocks_cluster_harness::mv_snapshot_oracle::REFRESH_STATE;
+use novarocks_cluster_harness::mv_snapshot_oracle::{
+    RefreshState, Selection, publication_carrier, verify_binding,
+};
 use serde_json::Value;
 
 use crate::config::FixtureStorageKind;
@@ -434,8 +436,15 @@ fn verify_exact_source(
         .filter(|id| *id != -1);
     let refresh = RefreshState::from_summary(&snapshot["summary"])?
         .context("Current lacks standard refresh-state")?;
-    let publication = verify_binding(&properties.versions[&binding_id].content,&record.payload,&refresh)?;
-    ensure!(publication.inputs == [source_snapshot], "P does not hold the actual Current source snapshot");
+    let publication = verify_binding(
+        &properties.versions[&binding_id].content,
+        &record.payload,
+        &refresh,
+    )?;
+    ensure!(
+        publication.inputs == [source_snapshot],
+        "P does not hold the actual Current source snapshot"
+    );
     Ok(())
 }
 
@@ -681,7 +690,10 @@ fn verify_graph_bound_to_view(
         let id = snapshot["snapshot-id"]
             .as_i64()
             .context("snapshot lacks ID")?;
-        ensure!(previous_id.is_none() || snapshot["parent-snapshot-id"].as_i64() == previous_id, "snapshot does not extend the prior retained head");
+        ensure!(
+            previous_id.is_none() || snapshot["parent-snapshot-id"].as_i64() == previous_id,
+            "snapshot does not extend the prior retained head"
+        );
         previous_id = Some(id);
         let records = wire::records(&snapshot["summary"])?;
         for frame in records.values() {
@@ -760,12 +772,21 @@ fn verify_graph_bound_to_view(
             let record = wire::record(frame)?;
             let binding = record.binding.context("MV P is unbound")?;
             let facts = binding_facts(&properties, &binding, storage_uuid)?;
-            let standard = standard.as_ref().context("P lacks its standard refresh-state")?;
-            let p = verify_binding(&properties.versions[&binding].content,&record.payload,standard)?;
+            let standard = standard
+                .as_ref()
+                .context("P lacks its standard refresh-state")?;
+            let p = verify_binding(
+                &properties.versions[&binding].content,
+                &record.payload,
+                standard,
+            )?;
             if let Some(view) = view {
                 let historical = &facts.decoded.view;
                 view.verify_publication(standard)?;
-                ensure!(historical.view_uuid == Some(view.uuid), "publication does not name its actual V UUID");
+                ensure!(
+                    historical.view_uuid == Some(view.uuid),
+                    "publication does not name its actual V UUID"
+                );
                 if let Some(generation) = generation {
                     ensure!(
                         historical.reset_operation_id == Some(generation),
@@ -798,16 +819,26 @@ fn verify_graph_bound_to_view(
                 ordered_bindings.push(binding.clone());
                 is_publication = true;
             }
-            if is_publication && expectation.full_refreshes > 0 && complete_replacement(snapshot, parent, p.rows)? {
+            if is_publication
+                && expectation.full_refreshes > 0
+                && complete_replacement(snapshot, parent, p.rows)?
+            {
                 full.insert(id);
             }
             if !is_publication {
-                let previous = publication_carrier(&by_id,snapshot["parent-snapshot-id"].as_i64())?.context("carry has no publication parent")?;
-                let mut original = RefreshState::from_summary(&previous["summary"])?.context("carry has no original state")?;
-                ensure!(operation == "append" && !files_changed
-                    && previous["summary"][wire::PUBLICATION_KEY].as_str() == Some(frame.as_str())
-                    && original.view_version_id != standard.view_version_id,
-                    "duplicate P is not a zero-file version carry");
+                let previous =
+                    publication_carrier(&by_id, snapshot["parent-snapshot-id"].as_i64())?
+                        .context("carry has no publication parent")?;
+                let mut original = RefreshState::from_summary(&previous["summary"])?
+                    .context("carry has no original state")?;
+                ensure!(
+                    operation == "append"
+                        && !files_changed
+                        && previous["summary"][wire::PUBLICATION_KEY].as_str()
+                            == Some(frame.as_str())
+                        && original.view_version_id != standard.view_version_id,
+                    "duplicate P is not a zero-file version carry"
+                );
                 original.view_version_id = standard.view_version_id;
                 ensure!(&original == standard, "version carry changed refresh facts");
                 carries += 1;
@@ -855,7 +886,7 @@ fn verify_graph_bound_to_view(
         {
             let parent = parent.context("external replace lacks its retained parent")?;
             ensure!(
-                publication_carrier(&by_id,parent["snapshot-id"].as_i64())?.is_some()
+                publication_carrier(&by_id, parent["snapshot-id"].as_i64())?.is_some()
                     && parent["manifest-list"] != snapshot["manifest-list"]
                     && summary_number(&parent["summary"], "total-records")?
                         == summary_number(&snapshot["summary"], "total-records")?
@@ -879,7 +910,7 @@ fn verify_graph_bound_to_view(
                 let mut other = wire::records(&parent["summary"])?;
                 other.remove(wire::PUBLICATION_KEY);
                 other.remove(wire::STORAGE_RESET_KEY);
-                ensure!(records == other,"slot changed another owner's records");
+                ensure!(records == other, "slot changed another owner's records");
                 for key in ["total-data-files", "total-delete-files", "total-records"] {
                     ensure!(
                         snapshot["summary"][key] == parent["summary"][key],
@@ -904,7 +935,12 @@ fn verify_graph_bound_to_view(
             }
         }
     }
-    ensure!(full.len() == expectation.full_refreshes, "complete replacements {}, expected {}", full.len(),expectation.full_refreshes);
+    ensure!(
+        full.len() == expectation.full_refreshes,
+        "complete replacements {}, expected {}",
+        full.len(),
+        expectation.full_refreshes
+    );
     ensure!(
         publications.len() == expectation.publications,
         "unique publications {}, expected {}",
@@ -1012,29 +1048,45 @@ fn verify_graph_bound_to_view(
 }
 /// A full replacement removes every old file and introduces every result
 /// row in this same snapshot. Empty first results are empty appends.
-fn complete_replacement(snapshot:&Value,parent:Option<&Value>,rows:u64)->Result<bool>{
-    let summary=&snapshot["summary"];
-    let count=|key:&str| if summary.get(key).is_none() { Ok(0) } else { summary_number(summary,key) };
-    let old=|key:&str| parent.map_or(Ok(0), |p|summary_number(&p["summary"],key));
-    let added=count("added-data-files")?;
-    let removed=count("deleted-data-files")?;
-    let deletes=count("removed-delete-files")?;
-    if removed!=old("total-data-files")? || deletes!=old("total-delete-files")?
-        || count("deleted-records")?!=old("total-records")?
-        || count("added-delete-files")?!=0 || added!=summary_number(summary,"total-data-files")?
-        || summary_number(summary,"total-delete-files")?!=0
-        || rows!=summary_number(summary,"total-records")? || rows!=count("added-records")? {
+fn complete_replacement(snapshot: &Value, parent: Option<&Value>, rows: u64) -> Result<bool> {
+    let summary = &snapshot["summary"];
+    let count = |key: &str| {
+        if summary.get(key).is_none() {
+            Ok(0)
+        } else {
+            summary_number(summary, key)
+        }
+    };
+    let old = |key: &str| parent.map_or(Ok(0), |p| summary_number(&p["summary"], key));
+    let added = count("added-data-files")?;
+    let removed = count("deleted-data-files")?;
+    let deletes = count("removed-delete-files")?;
+    if removed != old("total-data-files")?
+        || deletes != old("total-delete-files")?
+        || count("deleted-records")? != old("total-records")?
+        || count("added-delete-files")? != 0
+        || added != summary_number(summary, "total-data-files")?
+        || summary_number(summary, "total-delete-files")? != 0
+        || rows != summary_number(summary, "total-records")?
+        || rows != count("added-records")?
+    {
         return Ok(false);
     }
-    let operation=match (removed>0 || deletes>0,added>0){
-        (true,true)=>"overwrite",
-        (true,false)=>"delete",
-        (false,_)=>"append",
+    let operation = match (removed > 0 || deletes > 0, added > 0) {
+        (true, true) => "overwrite",
+        (true, false) => "delete",
+        (false, _) => "append",
     };
-    ensure!(summary["operation"]==operation,"replacement operation does not match actual file changes");
-    if rows>0 {
-        ensure!(snapshot["first-row-id"].as_u64().is_some() && snapshot["added-rows"].as_u64()==Some(rows),
-            "FULL must introduce lineage for every rebuilt row");
+    ensure!(
+        summary["operation"] == operation,
+        "replacement operation does not match actual file changes"
+    );
+    if rows > 0 {
+        ensure!(
+            snapshot["first-row-id"].as_u64().is_some()
+                && snapshot["added-rows"].as_u64() == Some(rows),
+            "FULL must introduce lineage for every rebuilt row"
+        );
     }
     Ok(true)
 }

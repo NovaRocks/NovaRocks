@@ -18,9 +18,15 @@ pub(super) struct View<'a> {
 }
 
 impl View<'_> {
-    pub(super) fn verify_publication(&self,state:&super::RefreshState)->Result<()> {
-        ensure!(self.uuid == uuid(&state.view_uuid)?, "refresh-state targets another V");
-        ensure!(self.versions.contains(&i64::from(state.view_version_id)), "P refresh-state names an unobserved V version");
+    pub(super) fn verify_publication(&self, state: &super::RefreshState) -> Result<()> {
+        ensure!(
+            self.uuid == uuid(&state.view_uuid)?,
+            "refresh-state targets another V"
+        );
+        ensure!(
+            self.versions.contains(&i64::from(state.view_version_id)),
+            "P refresh-state names an unobserved V version"
+        );
         Ok(())
     }
 }
