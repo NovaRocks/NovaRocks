@@ -99,7 +99,6 @@ impl WriteDescriptions for WriteEngines {
                         statement,
                         request: request.clone(),
                         connector: connector.clone(),
-                        parameters: parameters.clone(),
                         target_span,
                         source: source.clone(),
                     })

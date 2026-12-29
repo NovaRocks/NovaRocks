@@ -16,8 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- SQLX-2 owner coverage: unsupported DELETE predicates fail in SQL admission
--- and leave the frozen target unchanged.
+-- A missing subquery column must fail analysis without changing the target.
 
 -- query 1
 -- @skip_result_check=true
@@ -29,8 +28,8 @@ CREATE TABLE ${case_db}.sqlx2_delete_unsupported_predicate (
 INSERT INTO ${case_db}.sqlx2_delete_unsupported_predicate VALUES ROW(1, 'alpha');
 
 -- query 2
--- @expect_error=phase 1 DELETE WHERE
-DELETE FROM ${case_db}.sqlx2_delete_unsupported_predicate WHERE v LIKE 'a%';
+-- @expect_error=Column 'absent' cannot be resolved
+DELETE FROM ${case_db}.sqlx2_delete_unsupported_predicate WHERE v LIKE 'a%' AND id IN (SELECT absent FROM (VALUES 1) s(x));
 
 -- query 3
 SELECT id, v

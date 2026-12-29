@@ -297,7 +297,6 @@ pub struct DeleteDescriptionInput {
     pub statement: OwnedDeleteStatement,
     pub request: novarocks_query::admitted_query_context::RequestContext,
     pub connector: novarocks_connector_api::connector::ConnectorRequestContext,
-    pub parameters: Arc<novarocks_sql::compiler::SqlPreparedParameters>,
     pub target_span: novarocks_sql_parser::Span,
     pub source: Arc<str>,
 }
@@ -363,7 +362,6 @@ impl DeleteEngine for DmlExecutionKernel {
             &reference,
             pin,
             &input.connector,
-            &input.parameters,
         )
         .await
         .map_err(|error| {

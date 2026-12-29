@@ -27,3 +27,24 @@ CREATE TABLE ${case_db}.t_delete_complex_where (
 INSERT INTO ${case_db}.t_delete_complex_where VALUES ROW(1, 10, 'X'), ROW(2, 20, 'Y'), ROW(3, 30, 'Z');
 DELETE FROM ${case_db}.t_delete_complex_where WHERE LOWER(label) = 'y';
 SELECT id, k, label FROM ${case_db}.t_delete_complex_where ORDER BY id;
+
+DROP TABLE IF EXISTS ${case_db}.blocked;
+CREATE TABLE ${case_db}.blocked (id INT) WITH (format_version = 2);
+INSERT INTO ${case_db}.blocked VALUES (8), (NULL), (8);
+INSERT INTO ${case_db}.t_delete_complex_where VALUES (7, 70, 'A_'), (8, 80, 'B'), (9, 90, 'AX');
+-- @skip_result_check=true
+-- @expect_update_count=0
+DELETE FROM ${case_db}.t_delete_complex_where WHERE id NOT IN (SELECT id FROM ${case_db}.blocked);
+-- @skip_result_check=true
+-- @expect_update_count=1
+DELETE FROM ${case_db}.t_delete_complex_where WHERE id IN (SELECT id FROM ${case_db}.blocked);
+INSERT INTO ${case_db}.t_delete_complex_where VALUES (8, 80, 'B');
+-- @skip_result_check=true
+-- @expect_update_count=1
+DELETE FROM ${case_db}.t_delete_complex_where
+WHERE EXISTS (SELECT 1 FROM ${case_db}.blocked b WHERE b.id = t_delete_complex_where.id);
+-- @skip_result_check=true
+-- @expect_update_count=1
+DELETE FROM ${case_db}.t_delete_complex_where
+WHERE id >= 7 AND (label LIKE 'A!_' ESCAPE '!' OR label IS NULL);
+SELECT id, k, label FROM ${case_db}.t_delete_complex_where ORDER BY id;
