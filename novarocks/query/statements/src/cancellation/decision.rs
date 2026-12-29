@@ -35,6 +35,28 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+type ExecutionSet = Arc<Mutex<std::collections::BTreeSet<novarocks_execution_types::QueryId>>>;
+
+struct AdmissionUsageReader {
+    cumulative: StatementUsageReader,
+    executions: ExecutionSet,
+}
+
+impl novarocks_query_admission::UsageSource for AdmissionUsageReader {
+    fn read_usage(&self) -> novarocks_query_admission::Usage {
+        self.cumulative.read_usage()
+    }
+
+    fn memory_bytes(&self, lookup: &dyn Fn(i64, i64) -> u128) -> u128 {
+        self.executions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|id| lookup(id.high(), id.low()))
+            .sum()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatementFailure {
     Cancellation(CancellationReason),
@@ -119,7 +141,7 @@ pub struct StatementDecision {
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
-    executions: Mutex<std::collections::BTreeSet<novarocks_execution_types::QueryId>>,
+    executions: ExecutionSet,
     usage: StatementUsageWriter,
     pub(crate) progress: StatementProgress,
     #[cfg(any(test, novarocks_dev_controls))]
@@ -157,7 +179,7 @@ impl StatementDecision {
             planning_limit: OnceLock::new(),
             timeout,
             place: cancellation.requester().place().clone(),
-            executions: Mutex::default(),
+            executions: ExecutionSet::default(),
             usage: StatementUsageWriter::new(),
             progress: StatementProgress::default(),
             #[cfg(any(test, novarocks_dev_controls))]
@@ -173,6 +195,13 @@ impl StatementDecision {
 
     pub fn usage_writer(&self) -> StatementUsageWriter {
         self.usage.clone()
+    }
+
+    pub(crate) fn admission_usage(&self) -> impl novarocks_query_admission::UsageSource + use<> {
+        AdmissionUsageReader {
+            cumulative: self.usage_reader(),
+            executions: Arc::clone(&self.executions),
+        }
     }
 
     pub fn usage_reader(&self) -> StatementUsageReader {

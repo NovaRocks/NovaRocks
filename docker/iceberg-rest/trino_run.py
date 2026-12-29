@@ -49,26 +49,34 @@ def reference_catalogs(values, rest_uri):
     }
 
 
-def start(env_file, image, name, config_directory, backend=None, *, cidfile=None, publish_http=False):
+def start(env_file, image, name, config_directory, backend=None, *, cidfile=None, publish_http=False, mysql_network=None):
     if not image or config_directory is None:
         raise runtime.RuntimeFailure("InvalidConfiguration", "Trino start requires an image and config directory")
-    values = runtime.env_values(env_file)
+    values = runtime.env_values(env_file) if env_file is not None else {}
     backend = backend or runtime.Docker(timeout=90)
     runtime.safe_component(name)
     config_directory = Path(config_directory).resolve(strict=True)
-    network = runtime.required(values, "NOVA_ENV_COMPOSE_NETWORK")
-    rest_uri = runtime.required(values, "NOVAROCKS_SPARK_REST_URI")
-    warehouse = ("NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE"
-                 if rest_uri == values.get("NOVAROCKS_SPARK_REST_MV_URI")
-                 else "NOVAROCKS_ICEBERG_REST_WAREHOUSE")
-    credentials = {
-        "NOVA_TRINO_REST_URI": rest_uri,
-        "NOVA_TRINO_REST_WAREHOUSE": runtime.required(values, warehouse),
-        "NOVA_TRINO_S3_ACCESS_KEY": runtime.required(values, "AWS_S3_ACCESS_KEY_ID"),
-        "NOVA_TRINO_S3_SECRET_KEY": runtime.required(values, "AWS_S3_SECRET_ACCESS_KEY"),
-    }
-    if publish_http:
-        credentials.update(reference_catalogs(values, rest_uri))
+    if mysql_network and not publish_http:
+        raise runtime.RuntimeFailure("InvalidConfiguration", "MySQL requires a managed HTTP reference")
+    if env_file is None:
+        if not mysql_network:
+            raise runtime.RuntimeFailure("InvalidConfiguration", "Trino requires a fixture network")
+        network = mysql_network
+        credentials = {}
+    else:
+        network = runtime.required(values, "NOVA_ENV_COMPOSE_NETWORK")
+        rest_uri = runtime.required(values, "NOVAROCKS_SPARK_REST_URI")
+        warehouse = ("NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE"
+                     if rest_uri == values.get("NOVAROCKS_SPARK_REST_MV_URI")
+                     else "NOVAROCKS_ICEBERG_REST_WAREHOUSE")
+        credentials = {
+            "NOVA_TRINO_REST_URI": rest_uri,
+            "NOVA_TRINO_REST_WAREHOUSE": runtime.required(values, warehouse),
+            "NOVA_TRINO_S3_ACCESS_KEY": runtime.required(values, "AWS_S3_ACCESS_KEY_ID"),
+            "NOVA_TRINO_S3_SECRET_KEY": runtime.required(values, "AWS_S3_SECRET_ACCESS_KEY"),
+        }
+        if publish_http:
+            credentials.update(reference_catalogs(values, rest_uri))
     if any(any(character in value for character in "\r\n\0") for value in credentials.values()):
         raise runtime.RuntimeFailure("InvalidConfiguration", "invalid private Trino environment")
     info = backend.inspect("image", image, absent_ok=True)
@@ -82,6 +90,7 @@ def start(env_file, image, name, config_directory, backend=None, *, cidfile=None
         try:
             identity = backend.command(["run", "--detach", "--rm", "--pull", "never", "--name", name,
                 "--cidfile", str(cid), "--label", "org.novarocks.test=trino-fixture", "--network", network,
+                *(["--network", mysql_network] if mysql_network and env_file is not None else []),
                 "--env-file", str(env), "--mount", "type=bind,src=" + str(config_directory) + ",dst=/etc/trino,readonly",
                 *(["--publish", "127.0.0.1::8080"] if publish_http else []),
                 *(["--entrypoint", argv[0]] if argv else []), image_id, *argv[1:]])
@@ -394,7 +403,8 @@ def settle_cluster(backend, receipt):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("start", "start-cluster", "exec", "stop", "stop-cluster", "cli", "protocol", "jdbc"))
-    parser.add_argument("--env-file", required=True, type=Path)
+    parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--mysql-network")
     parser.add_argument("--image")
     parser.add_argument("--remaining", type=float, default=90)
     parser.add_argument("--name")
@@ -409,6 +419,10 @@ def main(argv=None):
     parser.add_argument("--source", type=Path)
     parser.add_argument("--jdbc-jar", help="declared host JDBC driver mounted read-only at /probe/trino-jdbc.jar")
     args, rest = parser.parse_known_args(argv)
+    if args.mysql_network and not (args.operation == "start" and args.publish_http):
+        parser.error("--mysql-network requires start --publish-http")
+    if not args.env_file and not args.mysql_network and args.operation != "stop":
+        parser.error("--env-file is required for this operation")
     rest = rest[1:] if rest[:1] == ["--"] else rest
     runtime.install_signal_handlers()
     if args.publish_http and args.operation != "start":
@@ -432,7 +446,7 @@ def main(argv=None):
         runtime.CommandDeadline(args.remaining)
         backend = runtime.Docker(timeout=args.remaining)
         print(start(args.env_file, args.image, args.name, args.config_dir, backend,
-                    cidfile=args.cidfile, publish_http=args.publish_http))
+                    cidfile=args.cidfile, publish_http=args.publish_http, mysql_network=args.mysql_network))
         return 0
     if args.operation == "start-cluster":
         receipt = start_cluster(args.env_file, args.image, args.name, args.receipt,

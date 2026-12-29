@@ -85,7 +85,7 @@ FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failure
 按原查询 ID 查 `infoUri`。准入器接收申请前，详情省略 `resourceGroupId` 和
 `nova.resourceGroupWaitMillis`。接收后即使建组失败或队满，也保留所选路径。
 `queryStats.queuedTime` 包含领取前的等待，`nova.resourceGroupWaitMillis` 只计实际排队。
-获准后的状态依次为 `WAITING_FOR_RESOURCES`、`PLANNING`、`STARTING` 和 `RUNNING`，短查询可能跳过其中几个，见[查询状态](../sql-statements/system-tables.md#systemruntimequeries)。
+领取运行名额后的状态依次为 `WAITING_FOR_RESOURCES`、`PLANNING`、`STARTING` 和 `RUNNING`，短查询可能跳过其中几个，见[查询状态](../sql-statements/system-tables.md#systemruntimequeries)。
 单看 `QUEUED` 无法区分授权和排队。已有 `nova.queuedAt` 且尚无 `nova.dequeuedAt` 才表示仍在队中。
 再核对 `nova.grantedAt`、`nova.releasedAt`、`nova.releaseReason` 和结果字节。
 每次读取都重新取得准入快照，归还时间可能在稍后的历史详情中才出现。

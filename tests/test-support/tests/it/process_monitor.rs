@@ -194,6 +194,33 @@ fn captured_command_keeps_complete_large_output_and_actual_exit() {
 }
 
 #[test]
+fn cancelled_capture_stops_a_running_payload_and_preserves_its_output() {
+    let directory = Directory::new();
+    let started = directory.0.join("started");
+    let mut request = ManagedCommand::new("/bin/sh");
+    request
+        .args(["-c", r#"echo ready; touch "$1"; exec sleep 600"#, "sh"])
+        .arg(&started);
+    let outcome = novarocks_test_support::capture_command_until_cancelled(
+        request,
+        File::create(directory.0.join("stdout")).unwrap(),
+        File::create(directory.0.join("stderr")).unwrap(),
+        Instant::now() + Duration::from_secs(4),
+        || started.exists(),
+    )
+    .unwrap();
+    assert!(!outcome.timed_out && !outcome.output.status.success());
+    assert!(
+        outcome
+            .failures
+            .iter()
+            .any(|message| message.contains("cancelled"))
+    );
+    assert_eq!(outcome.output.stdout, b"ready\n");
+    final_record(outcome.diagnostic_root());
+}
+
+#[test]
 fn expired_capture_never_spawns() {
     let directory = Directory::new();
     let mut request = ManagedCommand::new("/bin/sh");

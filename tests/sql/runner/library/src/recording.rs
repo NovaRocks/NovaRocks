@@ -65,7 +65,7 @@ impl Names {
         let mut spellings = case
             .expected_variables
             .iter()
-            .filter(|(_, value)| value.contains(run_id.as_str()))
+            .filter(|(name, value)| name.as_str() == "mysql_db" || value.contains(run_id.as_str()))
             .map(|(name, value)| (value.clone(), format!("${{{name}}}")))
             // A name the script never uses would only fit by accident.
             .filter(|(_, spelling)| script.contains(spelling))
@@ -164,6 +164,7 @@ impl Recording {
         );
         let script = fs::read_to_string(&case.source_file)
             .with_context(|| format!("read SQL case {}", case.source_file.display()))?;
+        let script = crate::parser::engine_source(&script)?;
         let mut names = BTreeMap::new();
         for (ctx, case) in sides {
             let mut side = Names::new(ctx, case, &script);
@@ -205,7 +206,11 @@ impl Recording {
         let (source, _) = recording.original_views()?;
         if recording.conversion.is_some() {
             // An old section is converted even where the step only asserts text.
-            for step in &case.steps {
+            for step in case
+                .steps
+                .iter()
+                .filter(|step| step.meta.mysql_native.is_none())
+            {
                 let owner = StepPolicy::from_meta(&step.meta).owner;
                 let legacy = source.sections.iter().any(|section| {
                     section.step == step.query_number

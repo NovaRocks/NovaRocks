@@ -280,6 +280,7 @@ pub struct ExplainInput {
 
 enum ExplainInputMode {
     SessionDetail,
+    Validate,
     Analyze { verbose: bool },
 }
 
@@ -288,6 +289,13 @@ impl ExplainInput {
         Self {
             query,
             mode: ExplainInputMode::SessionDetail,
+        }
+    }
+
+    pub fn validate(query: Box<Query>) -> Self {
+        Self {
+            query,
+            mode: ExplainInputMode::Validate,
         }
     }
 
@@ -300,13 +308,6 @@ impl ExplainInput {
 
     pub fn is_analyze(&self) -> bool {
         matches!(self.mode, ExplainInputMode::Analyze { .. })
-    }
-
-    fn display(&self, detail: crate::sql::session::ExplainDetail) -> (ExplainLevel, bool) {
-        match self.mode {
-            ExplainInputMode::SessionDetail => explain_detail_mode(detail),
-            ExplainInputMode::Analyze { verbose } => (ExplainLevel::Analyze { verbose }, false),
-        }
     }
 }
 

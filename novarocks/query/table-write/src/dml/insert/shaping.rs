@@ -19,11 +19,11 @@ use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::HashMap;
 
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault, SqlType, validate_column_default};
 use novarocks_sql_parser::{Span, ast, build, printer};
 
 use super::command::{literal_query, plain_function};
+use crate::dml::error::DmlExecutionError;
 use novarocks_scalar_types::FunctionValueType;
 
 /// Type direct row sources before their VALUES/UNION common-type analysis.
@@ -35,16 +35,21 @@ pub fn shape_insert_source(
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
 ) -> Result<Option<ast::Query>, String> {
-    shape_insert_source_in(source, insert_columns, source_columns, write_columns, false)
+    let names = insert_columns
+        .iter()
+        .map(|name| build::ident(name, false))
+        .collect::<Vec<_>>();
+    shape_insert_source_in(source, &names, source_columns, write_columns, false)
+        .map_err(|e| e.to_string())
 }
 
 fn shape_insert_source_in(
     source: &ast::Query,
-    insert_columns: &[String],
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
     typed_write: bool,
-) -> Result<Option<ast::Query>, String> {
+) -> Result<Option<ast::Query>, DmlExecutionError> {
     let uncontrolled_values = matches!(source.body.as_ref(), ast::SetExpr::Values(_))
         && source.functions.is_empty()
         && source.with.is_none()
@@ -84,11 +89,11 @@ fn body_has_distinct_set(body: &ast::SetExpr) -> bool {
     }
 }
 
-fn column_mapping(
-    insert_columns: &[String],
+pub(crate) fn column_mapping(
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
-) -> Result<Vec<Option<usize>>, String> {
+) -> Result<Vec<Option<usize>>, DmlExecutionError> {
     if insert_columns.is_empty() {
         return Ok(write_columns
             .iter()
@@ -101,18 +106,31 @@ fn column_mapping(
             })
             .collect());
     }
-    let mut indices = HashMap::new();
-    for (index, name) in insert_columns.iter().enumerate() {
-        if indices.insert(normalize_identifier(name)?, index).is_some() {
-            return Err(format!("duplicate INSERT column `{name}`"));
-        }
-    }
-    let mapping = write_columns
+    use novarocks_sql::analyze_error::AnalyzeError;
+    // Parser identifiers are already decoded. Quoted punctuation and spaces
+    // belong to the column name, including leading and trailing spaces.
+    let targets = write_columns
         .iter()
-        .map(|column| Ok(indices.remove(&normalize_identifier(&column.name)?)))
-        .collect::<Result<Vec<_>, String>>()?;
-    if let Some((name, _)) = indices.into_iter().next() {
-        return Err(format!("unknown INSERT column `{name}`"));
+        .enumerate()
+        .map(|(index, column)| (column.name.to_ascii_lowercase(), index))
+        .collect::<HashMap<_, _>>();
+    let mut mapping = vec![None; write_columns.len()];
+    for (index, column) in insert_columns.iter().enumerate() {
+        let name = &column.value;
+        let Some(&target) = targets.get(&name.to_ascii_lowercase()) else {
+            return Err(DmlExecutionError::Analyze(AnalyzeError::unknown_column(
+                format!("INSERT target has no column '{name}'"),
+                column.span,
+            )));
+        };
+        if mapping[target].replace(index).is_some() {
+            return Err(DmlExecutionError::Analyze(
+                AnalyzeError::duplicate_column_name(
+                    format!("Duplicate INSERT column '{name}'"),
+                    column.span,
+                ),
+            ));
+        }
     }
     Ok(mapping)
 }
@@ -123,10 +141,10 @@ fn shape_body(
     width: usize,
     columns: &[ColumnDef],
     typed_write: bool,
-) -> Result<(), String> {
+) -> Result<(), DmlExecutionError> {
     match body {
         ast::SetExpr::Table(_) => {
-            return Err("INSERT literal source does not support TABLE query bodies".to_string());
+            return Err("INSERT literal source does not support TABLE query bodies".into());
         }
         ast::SetExpr::Values(values) => {
             for row in &mut values.rows {
@@ -138,6 +156,7 @@ fn shape_body(
                 }
                 let row_span = row.span();
                 let syntax = shape_row(
+                    row_span,
                     cells.len(),
                     |index| cells.get(index),
                     mapping,
@@ -154,9 +173,10 @@ fn shape_body(
                 .iter()
                 .all(|item| matches!(item, ast::SelectItem::SingleColumn(_)))
             {
-                return Err("INSERT literal SELECT source only supports expressions".to_string());
+                return Err("INSERT literal SELECT source only supports expressions".into());
             }
             let expressions = shape_row(
+                select.span,
                 select.projection.len(),
                 |index| match select.projection.get(index) {
                     Some(ast::SelectItem::SingleColumn(column)) => Some(&column.expression),
@@ -205,7 +225,7 @@ fn shape_body(
                 || operation.corresponding.is_some()
             {
                 return Err(
-                    "INSERT literal source requires UNION ALL without CORRESPONDING".to_string(),
+                    "INSERT literal source requires UNION ALL without CORRESPONDING".into(),
                 );
             }
             for input in &mut operation.inputs {
@@ -231,17 +251,22 @@ fn values_row(cells: Vec<ast::Expr>, span: Span) -> ast::Expr {
 }
 
 fn shape_row<'a>(
+    span: Span,
     row_len: usize,
     cell: impl Fn(usize) -> Option<&'a ast::Expr>,
     mapping: &[Option<usize>],
     width: usize,
     columns: &[ColumnDef],
     typed_write: bool,
-) -> Result<Vec<ast::Expr>, String> {
+) -> Result<Vec<ast::Expr>, DmlExecutionError> {
     if row_len != width {
-        return Err(format!(
-            "insert column count mismatch: expected {width} values for column list, got {}",
-            row_len
+        return Err(DmlExecutionError::Analyze(
+            novarocks_sql::analyze_error::AnalyzeError::type_mismatch(
+                format!(
+                    "insert column count mismatch: expected {width} values for column list, got {row_len}"
+                ),
+                span,
+            ),
         ));
     }
     mapping
@@ -252,7 +277,7 @@ fn shape_row<'a>(
                 Some(index) => cell(*index)
                     .ok_or_else(|| "INSERT source lost its original cell ordinal".to_string())?
                     .clone(),
-                None => omitted_insert_expr(column)?,
+                None => omitted_insert_expr_at(column, span)?,
             };
             if typed_write {
                 return Ok(expr);
@@ -260,25 +285,39 @@ fn shape_row<'a>(
             let target = column
                 .declared_value_type()
                 .map_err(|error| error.to_string())?;
-            constrain_literal(expr, &target)
+            Ok(constrain_literal(expr, &target)?)
         })
         .collect()
 }
 
 /// Preserve a default's exact coefficient and bytes, including recursive values.
-pub fn omitted_insert_expr(column: &ColumnDef) -> Result<ast::Expr, String> {
+#[cfg(test)]
+fn omitted_insert_expr(column: &ColumnDef) -> Result<ast::Expr, String> {
+    omitted_insert_expr_at(column, novarocks_sql_parser::SYNTHETIC).map_err(|e| e.to_string())
+}
+pub(crate) fn omitted_insert_expr_at(
+    column: &ColumnDef,
+    span: Span,
+) -> Result<ast::Expr, DmlExecutionError> {
     if let Some(default) = &column.write_default {
         validate_column_default(default)
             .map_err(|error| format!("INSERT write-default for `{}`: {error}", column.name))?;
-        return default_to_expr(default, &column.data_type, column.logical_type.as_ref())
-            .map_err(|error| format!("INSERT write-default for `{}`: {error}", column.name));
+        return Ok(
+            default_to_expr(default, &column.data_type, column.logical_type.as_ref())
+                .map_err(|error| format!("INSERT write-default for `{}`: {error}", column.name))?,
+        );
     }
     if column.nullable {
         Ok(null_expr())
     } else {
-        Err(format!(
-            "INSERT omits required column `{}` without a write default",
-            column.name
+        Err(DmlExecutionError::Analyze(
+            novarocks_sql::analyze_error::AnalyzeError::type_mismatch(
+                format!(
+                    "INSERT omits required column `{}` without a write default",
+                    column.name
+                ),
+                span,
+            ),
         ))
     }
 }
@@ -691,10 +730,10 @@ mod tests;
 /// query by the existing writer projection author.
 pub fn shape_typed_write_source(
     source: &ast::Query,
-    insert_columns: &[String],
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
-) -> Result<Option<ast::Query>, String> {
+) -> Result<Option<ast::Query>, DmlExecutionError> {
     shape_insert_source_in(source, insert_columns, source_columns, write_columns, true)
 }
 
@@ -717,7 +756,7 @@ mod typed_write_source_tests {
         columns[1].write_default = Some(ColumnDefault::Int64(9007199254740993));
         let query = shape_typed_write_source(
             &query("VALUES ('abc')"),
-            &["payload".into()],
+            &[build::ident("payload", false)],
             &columns,
             &columns,
         )

@@ -607,7 +607,18 @@ impl AnalyzerScope {
         self.extend_bindings(outer, ScopeSource::Outer);
     }
 
+    /// Like [`Self::include_outer`] for names only. Star expansion and the
+    /// fields of this query level stay as they are.
+    pub(super) fn bind_enclosing(&mut self, enclosing: &AnalyzerScope) {
+        self.extend_names(enclosing, ScopeSource::Outer);
+    }
+
     fn extend_bindings(&mut self, other: &AnalyzerScope, source: ScopeSource) {
+        self.extend_names(other, source);
+        self.ordered.extend_from_slice(&other.ordered);
+    }
+
+    fn extend_names(&mut self, other: &AnalyzerScope, source: ScopeSource) {
         fn extend<K: Clone + Eq + std::hash::Hash>(
             local: &mut HashMap<K, (ColumnId, FunctionValueType)>,
             ambiguous: &mut HashSet<K>,
@@ -640,7 +651,6 @@ impl AnalyzerScope {
             &other.ambiguous_names,
             source,
         );
-        self.ordered.extend_from_slice(&other.ordered);
     }
 
     /// Iterate columns in declaration order (for SELECT * expansion).

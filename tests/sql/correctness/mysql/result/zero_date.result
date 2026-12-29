@@ -1,0 +1,6 @@
+-- query 5
+-- types	integer	timestamp(0)
+id	dt
+1	NULL
+2	NULL
+3	2024-02-29 23:59:59

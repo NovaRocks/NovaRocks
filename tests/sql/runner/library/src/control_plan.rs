@@ -164,6 +164,11 @@ fn budget(
                 )?,
             )?;
             for step in &case.steps {
+                if step.meta.mysql_native.is_some() {
+                    // The MySQL client has one deadline for the entire action.
+                    sum(&mut total, query)?;
+                    continue;
+                }
                 let attempts = crate::results::step_retry_count(step);
                 ensure!(attempts > 0, "SQL retry count must be finite and nonzero");
                 let statements = if crate::shell::is_shell_step(&step.sql) {
@@ -539,6 +544,9 @@ pub(crate) fn build(
             context.apply(sql);
         }
         for step in &case.steps {
+            if step.meta.mysql_native.is_some() {
+                continue;
+            }
             let meta = &step.meta;
             // This external restart occurs in apply_pre_query, before this
             // step's nomination. Its observation must target the successor.

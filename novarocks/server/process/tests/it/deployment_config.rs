@@ -772,14 +772,25 @@ fn listener_preflight_checks_each_role_before_query_availability() {
                 "9223372036854777856ms",
                 DiagnosticKind::InvalidValue,
             ),
-            (
-                "http-server.authentication.type",
-                "OAUTH2",
-                DiagnosticKind::Unsupported(Impact::Security),
-            ),
         ] {
             fixture.config(role, &format!("{key}={value}\n"));
             fixture.refuses(role, expected, Some(key));
+        }
+        fixture.config(role, "http-server.authentication.type=OAUTH2\n");
+        if role == "fe" {
+            fixture.refuses(
+                role,
+                DiagnosticKind::MissingValue,
+                Some("http-server.authentication.oauth2.issuer"),
+            );
+            fixture.config(role,"http-server.authentication.type=OAUTH2\nhttp-server.authentication.oauth2.issuer=https://issuer.example\nhttp-server.authentication.oauth2.client-id=fe\nhttp-server.authentication.oauth2.client-secret=synthetic\n");
+            fixture.prepare(role).unwrap();
+        } else {
+            fixture.refuses(
+                role,
+                DiagnosticKind::Unsupported(Impact::Security),
+                Some("http-server.authentication.type"),
+            );
         }
         fixture.config(role, &format!("{insecure}=false\n"));
         if role == "fe" {
@@ -1140,7 +1151,7 @@ fn resource_group_quotas_are_prepared_for_both_preview_and_startup() {
 }
 
 #[test]
-fn documented_resource_groups_still_require_memory_limits() {
+fn documented_resource_groups_prepare_in_preview_and_startup() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
     );
@@ -1150,17 +1161,8 @@ fn documented_resource_groups_still_require_memory_limits() {
         GROUPS,
         format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
     );
-    let refusal = fixture.refuses(
-        "fe",
-        DiagnosticKind::Unsupported(Impact::ResourceProtection),
-        Some(GROUP_FILE_KEY),
-    );
-    let content = refusal.content.unwrap();
-    assert_eq!(
-        content.path.as_deref(),
-        Some("rootGroups[0].softMemoryLimit")
-    );
-    assert!(content.reason.contains("RG-07"));
+    fixture.prepare_launch(true).unwrap();
+    fixture.prepare("fe").unwrap();
 }
 
 #[test]
@@ -1384,4 +1386,45 @@ fn role_coordination_threads_resolve_before_runtime_construction() {
             fixture.refuses(role, DiagnosticKind::InvalidValue, Some(KEY));
         }
     }
+}
+
+#[test]
+fn oauth2_aliases_and_modes_report_the_selected_property() {
+    let fixture = Directory::role("fe");
+    let settings = "http-server.authentication.type=oauth2\nhttp-server.authentication.oauth2.issuer=https://issuer.example\nhttp-server.authentication.oauth2.client-id=fe\nhttp-server.authentication.oauth2.client-secret=synthetic\n";
+    let prefix = "http-server.authentication.oauth2";
+    fixture.config(
+        "fe",
+        &format!("{settings}{prefix}.challenge-timeout=999us\n"),
+    );
+    fixture.refuses(
+        "fe",
+        DiagnosticKind::InvalidValue,
+        Some("http-server.authentication.oauth2.challenge-timeout"),
+    );
+    fixture.config("fe", &format!("{settings}{prefix}.challenge-timeout=1ms\n{prefix}.state-key=synthetic-state\n{prefix}.domain-hint=example.org\n"));
+    fixture.prepare("fe").unwrap();
+    fixture.config("fe", &format!("{settings}{prefix}.audience=job\n"));
+    fixture.prepare("fe").unwrap();
+    fixture.config(
+        "fe",
+        &format!("{settings}{prefix}.audience=job\n{prefix}.additional-audiences=other\n"),
+    );
+    fixture.refuses(
+        "fe",
+        DiagnosticKind::AliasConflict,
+        Some("http-server.authentication.oauth2.audience"),
+    );
+    fixture.config("fe", &format!("{settings}{prefix}.oidc.discovery=false\n"));
+    fixture.refuses(
+        "fe",
+        DiagnosticKind::MissingValue,
+        Some("http-server.authentication.oauth2.auth-url"),
+    );
+    fixture.config("fe", &format!("{settings}{prefix}.max-clock-skew=-1s\n"));
+    fixture.refuses(
+        "fe",
+        DiagnosticKind::InvalidValue,
+        Some("http-server.authentication.oauth2.max-clock-skew"),
+    );
 }

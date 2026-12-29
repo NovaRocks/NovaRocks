@@ -221,3 +221,22 @@ fn options_that_would_misstate_the_outcome_are_refused() {
         assert!(error.contains(reason), "{error}");
     }
 }
+
+#[test]
+fn native_mysql_actions_never_add_a_policy_engine_or_row_candidate() {
+    let native = r#"-- query 1
+-- @mysql_native={"op":"read","db":"shop","role":"observer","columns":["id"],"rows":[]}
+SELECT id FROM `orders`;
+"#;
+    assert_eq!(record(native, None), (vec![], vec![]));
+    let source = format!("{native}-- query 2\n-- @only_trino=true\nSELECT 41;");
+    let plan = CasePlan::new(&steps(&source), Mode::Diff, None);
+    assert_eq!(plan.engines, BTreeSet::from([Engine::Trino]));
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].step, 2);
+    assert_eq!(record(&source, None), (vec![Engine::Trino], vec![2]));
+    let cli = Cli::try_parse_from(["runner", "--suite", "mysql", "--engine", "trino"]).unwrap();
+    let plan = CasePlan::new(&steps(native), Mode::Verify, Some(Engine::Trino));
+    assert_eq!(plan.engines, BTreeSet::from([Engine::Trino]));
+    assert_eq!(case_engines(&cli, Some(&plan)), plan.engines);
+}

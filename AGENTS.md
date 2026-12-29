@@ -396,7 +396,7 @@ SQL client
   独立于可选详情提供原语句 CPU 毫秒和物理输入字节。见 [ADR-0416](docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)。
   同一份计量还保管 Driver、内存和完全阻塞的判断。语句状态由
   `novarocks/query/statements/src/query_control/client_lifecycle.rs` 的 `StatementProgress` 按已发生的事件得出，
-  系统表、详情和新分页都从这里读，见 [ADR-0444](docs/adr/ADR-0444-report-statement-progress-and-usage-from-the-original-statement.md)。
+  系统表、详情和新分页都从这里读，见 [ADR-0448](docs/adr/ADR-0448-report-statement-progress-and-usage-from-the-original-statement.md)。
 
 - `novarocks/query/statements/src/session_control.rs::queue_original_query` 提交原语句的选择。
   `novarocks/query/admission/src/admission.rs::StatementPlace::submit` 正式接收时发布分段路径。
@@ -416,6 +416,9 @@ SQL client
   `novarocks/server/coordinator/src/application/quota_refresh.rs` 每轮结束后等待 100 ms，
   `application.rs::workload_progress_has_failed` 分别检查刷新和期限作业。
   见 [ADR-0427](docs/adr/ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md)。
+  文件模式还从 `application/quota_refresh/memory.rs` 取得连续成员最近成功的容量和执行余额。
+  成员变化可提前唤醒。整轮替换后再授予，归还只扣原申请的当前余额。授权详情与组指标按 FE 进程区分，
+  见 [ADR-0446](docs/adr/ADR-0446-apply-current-worker-memory-at-statement-admission.md)。
 
 - `novarocks/query/statements/src/cancellation/decision.rs` 保存原代次的首因、期限和外部效果。
   `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记、代次和来源。

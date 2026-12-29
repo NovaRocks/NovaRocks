@@ -1,11 +1,11 @@
 ---
-id: ADR-0444
+id: ADR-0448
 title: "Report statement progress and usage from the original statement"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0312, ADR-0392, ADR-0401, ADR-0406, ADR-0416, ADR-0432]
+related: [ADR-0312, ADR-0392, ADR-0401, ADR-0406, ADR-0416, ADR-0432, ADR-0446]
 date: 2026-12-29
 provenance:
   - "discussion: 2026-12-29, statement phases, cluster statistics and node monitoring for the Trino web UI"
@@ -46,7 +46,7 @@ code-anchors:
 
 ## 裁决
 
-1. **一份进展记录决定状态。** 状态只由已发生的事件推出，优先次序为结论、成功收尾、Task 已离开 `Planned` 或命令已执行、开始启动、实际等 Worker、进入过规划段、已获准。获准后的分析与读元数据显示 `WAITING_FOR_RESOURCES`，规划后、启动前真正等 Worker 时也显示它。发送或安装 Task 不足以进入 `RUNNING`。状态不参与准入、超时或完成的决定。
+1. **一份进展记录决定状态。** 状态只由已发生的事件推出，优先次序为结论、成功收尾、Task 已离开 `Planned` 或命令已执行、开始启动、实际等 Worker、进入过规划段、已领取准入名额。获准但尚未领取时仍是 `QUEUED`，与排队时间的终点一致，见 [ADR-0446](ADR-0446-apply-current-worker-memory-at-statement-admission.md)。领取后的分析与读元数据显示 `WAITING_FOR_RESOURCES`，规划后、启动前真正等 Worker 时也显示它。发送或安装 Task 不足以进入 `RUNNING`。状态不参与准入、超时或完成的决定。
 2. **规划耗时是各规划段之和。** 首次进入规划段是开始时间，没有规划段的命令以进入执行为准。等 Worker 的时间不计入。
 3. **分页记录生成那一刻的状态。** 新的非终页读取当时状态。重放返回原页的字节，不更新其中的状态。
 4. **阻塞由 FE 按计数判断。** 一个 Task 有阻塞的 Driver、没有可运行和排队的 Driver，才算完全阻塞。缺少任何一个计数就不成立。语句为 `RUNNING` 且全部未完成 Task 都完全阻塞时，首页计入阻塞。正在读当前 Split 的 Driver 算可运行，读完必定重新分类。这些分类不改变调度。

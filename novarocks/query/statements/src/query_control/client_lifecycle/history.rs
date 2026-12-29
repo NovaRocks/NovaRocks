@@ -100,6 +100,7 @@ impl HistoricalQuery {
 
     pub(super) fn detail(
         &self,
+        process: novarocks_cluster_types::CoordinatorProcessId,
         columns: ClientQueryColumns,
         now: ClientQueryTime,
         pruned: bool,
@@ -111,6 +112,8 @@ impl HistoricalQuery {
         };
         let message = self.message.as_ref().and_then(|slot| slot.text.get());
         ClientQueryDetail {
+            process,
+            current_group: None,
             failure_message: message.filter(|_| !pruned).cloned().flatten(),
             observation: self.observe(columns, now),
             elapsed: self.ended_at.saturating_duration_since(self.created_at),

@@ -24,7 +24,9 @@ use crate::{
     unix,
 };
 use anyhow::{Context, Result, bail, ensure};
-pub use captured_command::{CapturedCommandOutcome, capture_command_until};
+pub use captured_command::{
+    CapturedCommandOutcome, capture_command_until, capture_command_until_cancelled,
+};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{FileExt, MetadataExt};

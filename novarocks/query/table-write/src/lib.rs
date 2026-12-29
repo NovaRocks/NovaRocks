@@ -46,6 +46,7 @@ pub mod rewrite;
 pub mod table_procedure;
 
 pub mod explain_delete;
+mod explain_insert;
 
 pub mod description;
 

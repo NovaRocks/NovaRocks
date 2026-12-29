@@ -78,6 +78,7 @@ pub enum DecisionOutcome {
 
 #[derive(Default)]
 pub(crate) struct DecisionRecord {
+    pub admission: crate::StatementAdmission,
     pub outcome: DecisionOutcome,
     pub deadline: Option<Instant>,
     pub planning: Option<(Instant, PlanningTimeLimit)>,
@@ -104,6 +105,7 @@ impl DecisionRecord {
                 }
                 _ => CancellationReason::DeadlineExceeded,
             };
+            self.admission.failed(at);
             self.outcome = DecisionOutcome::Failed(AdmissionError::Cancelled(reason), at);
         }
     }
@@ -112,6 +114,9 @@ impl DecisionRecord {
         self.refresh(at);
         if self.outcome != DecisionOutcome::Open {
             return false;
+        }
+        if let DecisionOutcome::Failed(_, failed) = &result {
+            self.admission.failed(*failed);
         }
         self.outcome = result;
         true

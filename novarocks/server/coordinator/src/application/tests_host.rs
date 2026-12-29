@@ -447,6 +447,14 @@ mod quota_refresh {
         let mut host = prepare(config, CoordinationExecutor::for_test(Handle::current()));
         host.open_prepared().await.unwrap();
         host.install_statement_control_for_test();
+        let view = host.applied_memory().snapshot();
+        if file {
+            let view = view.expect("first view precedes the first regular refresh");
+            assert_eq!(view["capacityBytes"], 0);
+            assert_eq!(view["members"], serde_json::json!([]));
+        } else {
+            assert!(view.is_none());
+        }
         let first = rounds.recv().await.unwrap();
         tokio::task::yield_now().await;
         assert!(rounds.is_empty(), "only one refresh per coordinator");
@@ -486,6 +494,30 @@ mod quota_refresh {
                 assert!(job.original_failure().unwrap().is_cancelled());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn disconnected_memory_source_exits_before_another_regular_round() {
+        let (mut host, first) = open(true).await;
+        let manager = host.memory_manager.as_mut().unwrap();
+        manager
+            .shutdown_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        first.send(Step::Resume).unwrap();
+        while !host.execution_runtime_owner.quota_refresh.has_exited() {
+            tokio::task::yield_now().await;
+        }
+        assert!(host.mark_workload_ready().is_err());
+        assert!(host.workload_progress_has_failed());
+        assert!(
+            host.shutdown()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("quota refresh")
+        );
+        assert_collected(&host);
     }
 
     #[tokio::test]

@@ -31,6 +31,30 @@ fn declaration_root() -> tempfile::TempDir {
 }
 
 #[test]
+fn mysql_image_resolves_only_the_selected_native_variant() {
+    let root = declaration_root();
+    let path = root.path().join("docker/fixture-inputs/versions.json");
+    let declared = reference_lock(root.path()).unwrap();
+    let platform = host_platform().unwrap();
+    for (line, version) in [(8, "8.4.13.1"), (9, "9.7.4.1")] {
+        let name = format!("mysql-{line}");
+        let mut lock = json!({"schema": 1, "images": {}});
+        lock["images"][&name] = declared["images"][&name].clone();
+        fs::write(&path, lock.to_string()).unwrap();
+        let image = mysql_image(root.path(), line).unwrap();
+        assert_eq!(image.name, name);
+        assert_eq!(image.version, version);
+        assert_eq!(image.platform, platform);
+        assert_eq!(image.alias, format!("novarocks/fixture-mysql:{version}"));
+
+        lock["images"][&name]["variants"][platform]["platform"] = json!("linux/other");
+        fs::write(&path, lock.to_string()).unwrap();
+        assert!(mysql_image(root.path(), line).is_err());
+    }
+    assert!(mysql_image(root.path(), 5).is_err());
+}
+
+#[test]
 fn image_only_binds_declared_alias_without_a_docker_observation_or_non_image_paths() {
     let root = declaration_root();
     let reference = resolve_with_config(

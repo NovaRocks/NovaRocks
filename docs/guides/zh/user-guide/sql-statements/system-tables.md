@@ -83,8 +83,8 @@ Iceberg 的 `information_schema.columns` 和 `system.jdbc.columns` 逐表列举�
 
 | `state` | 含义 |
 |---|---|
-| `QUEUED` | 已提交，尚未获准。包括等客户端首次取页和在资源组中排队 |
-| `WAITING_FOR_RESOURCES` | 已获准，正在分析、读取表的元数据，或等待足够的 worker。慢目录也会停在这里，不能只凭它断定缺机器 |
+| `QUEUED` | 已提交，语句尚未领取运行名额。包括等客户端首次取页、在资源组中排队，以及刚获准还没领取的片刻 |
+| `WAITING_FOR_RESOURCES` | 已领取名额，正在分析、读取表的元数据，或等待足够的 worker。慢目录也会停在这里，不能只凭它断定缺机器 |
 | `PLANNING` | 正在生成执行计划 |
 | `STARTING` | 计划已就绪，正在启动 worker 上的任务 |
 | `RUNNING` | FE 已看到任务开始执行，或不需要任务的命令已开始执行 |

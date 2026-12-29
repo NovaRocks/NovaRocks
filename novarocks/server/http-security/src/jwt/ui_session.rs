@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Browser sessions of the web UI. They share the compact JWS form with SQL
-//! tokens but use their own key, audience and mandatory lifetime.
+//! UI sessions and OAuth2 state share compact HS256 encoding. Each caller
+//! owns a separate key, audience and required payload field.
 
 use super::{
     Jws,
@@ -31,12 +31,32 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const AUDIENCE: &str = "trino-ui";
 
-pub struct UiSessionKey {
+pub struct UiSessionKey(SignedClaimsKey);
+
+impl UiSessionKey {
+    pub fn from_secret(secret: &SecretValue) -> Self {
+        Self(SignedClaimsKey::from_secret(secret))
+    }
+    pub fn random() -> Self {
+        Self(SignedClaimsKey::random())
+    }
+    pub fn issue(&self, user: &str, now: SystemTime, timeout: Duration) -> String {
+        let issued = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        self.0.sign(
+            json!({"sub":user,"aud":[AUDIENCE],"exp":issued.saturating_add(timeout).as_secs()}),
+        )
+    }
+    pub fn verify(&self, token: &str, now: SystemTime) -> Option<String> {
+        self.0.verify(token, now, AUDIENCE, "sub")
+    }
+}
+
+pub(crate) struct SignedClaimsKey {
     signing: hmac::Key,
     verification: Key,
 }
 
-impl UiSessionKey {
+impl SignedClaimsKey {
     /// Trino 484 signs with the SHA-256 digest of the configured UTF-8 secret.
     pub fn from_secret(secret: &SecretValue) -> Self {
         Self::new(digest::digest(&digest::SHA256, secret.expose_secret().as_bytes()).as_ref())
@@ -53,13 +73,7 @@ impl UiSessionKey {
         }
     }
 
-    pub fn issue(&self, user: &str, now: SystemTime, timeout: Duration) -> String {
-        let issued = now.duration_since(UNIX_EPOCH).unwrap_or_default();
-        let claims = json!({
-            "sub": user,
-            "aud": [AUDIENCE],
-            "exp": issued.saturating_add(timeout).as_secs(),
-        });
+    pub(crate) fn sign(&self, claims: serde_json::Value) -> String {
         let signed = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256"}"#),
@@ -70,17 +84,23 @@ impl UiSessionKey {
     }
 
     /// The session ends at its expiration instant.
-    pub fn verify(&self, token: &str, now: SystemTime) -> Option<String> {
+    pub(crate) fn verify(
+        &self,
+        token: &str,
+        now: SystemTime,
+        audience: &str,
+        field: &str,
+    ) -> Option<String> {
         let jws = Jws::parse(token)?;
         if !matches!(jws.header.alg, Algorithm::Hs256) {
             return None;
         }
         let claims = jws.claims(&self.verification)?;
         let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
-        if now >= claims.get("exp")?.as_f64()? || !names_audience(&claims, AUDIENCE) {
+        if now >= claims.get("exp")?.as_f64()? || !names_audience(&claims, audience) {
             return None;
         }
-        let user = claims.get("sub")?.as_str()?;
-        (!user.is_empty()).then(|| user.to_owned())
+        let value = claims.get(field)?.as_str()?;
+        (!value.is_empty()).then(|| value.to_owned())
     }
 }

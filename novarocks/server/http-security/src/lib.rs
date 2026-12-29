@@ -25,6 +25,7 @@ mod jwt;
 pub use jwt::{RefreshStatus, UiSessionKey};
 mod ldap;
 mod mapping;
+mod oauth2;
 pub mod outbound;
 mod snapshot;
 mod store;

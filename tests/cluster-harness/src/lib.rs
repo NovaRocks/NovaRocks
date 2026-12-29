@@ -38,6 +38,7 @@ pub mod isolated_iceberg_rest;
 pub mod listing_rest;
 pub mod loopback_s3;
 pub mod mv_snapshot_oracle;
+pub mod mysql;
 pub mod preconfigured_catalog;
 pub mod process_resources;
 pub mod publication;

@@ -71,9 +71,19 @@ pub enum CatalogPurpose {
     TpcH,
     #[serde(rename = "ice_tpcds")]
     TpcDs,
+    #[serde(rename = "mysql")]
+    MySql,
+    #[serde(rename = "mysql_ro")]
+    MySqlRo,
+    #[serde(rename = "mysql_zero")]
+    MySqlZero,
 }
 
 impl CatalogPurpose {
+    pub(crate) fn is_mysql(self) -> bool {
+        matches!(self, Self::MySql | Self::MySqlRo | Self::MySqlZero)
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Rest => "ice_rest",
@@ -88,6 +98,9 @@ impl CatalogPurpose {
             Self::Ssb => "ice_ssb",
             Self::TpcH => "ice_tpch",
             Self::TpcDs => "ice_tpcds",
+            Self::MySql => "mysql",
+            Self::MySqlRo => "mysql_ro",
+            Self::MySqlZero => "mysql_zero",
         }
     }
 
@@ -144,13 +157,18 @@ impl FixtureCatalogs {
                 .cloned()
                 .with_context(|| format!("missing projected fixture setting {key}"))
         };
-        let access = (!purposes.is_empty())
+        let access = purposes
+            .iter()
+            .any(|purpose| !purpose.is_mysql())
             .then(|| endpoints.role_local_catalog_access())
             .transpose()?;
         let mut entries = Vec::with_capacity(purposes.len());
         let mut bindings = serde_json::Map::new();
         for purpose in &purposes {
             let (kind, warehouse, origin) = match purpose {
+                CatalogPurpose::MySql | CatalogPurpose::MySqlRo | CatalogPurpose::MySqlZero => {
+                    bail!("catalog {} requires a MySQL batch binding", purpose.name())
+                }
                 CatalogPurpose::Hms => (
                     HMS_METASTORE_CATALOG_TYPE,
                     Some(field("iceberg_hms_warehouse")?),

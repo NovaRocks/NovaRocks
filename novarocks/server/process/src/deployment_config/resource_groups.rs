@@ -140,27 +140,6 @@ fn prepare_file(
 ) -> Result<Arc<dyn ConfigurationManager>, (DiagnosticKind, ContentError)> {
     let configuration =
         FileConfiguration::parse(bytes).map_err(|error| (DiagnosticKind::InvalidValue, error))?;
-    // Check every template, even if no selector currently targets it. Periods
-    // alone have no effect. The default 100% memory limit is not enforced yet.
-    for (id, group) in configuration.groups() {
-        let (field, feature) =
-            if group.effective_soft_memory_limit() != SoftMemoryLimit::Fraction(1.0) {
-                ("softMemoryLimit", "memory limits (RG-07)")
-            } else if group.jmx_export == Some(true) {
-                ("jmxExport", "group statistics export (RG-07)")
-            } else {
-                continue;
-            };
-        return Err((
-            DiagnosticKind::Unsupported(Impact::ResourceProtection),
-            ContentError {
-                path: Some(format!("{}.{field}", configuration.group_path(id))),
-                line: None,
-                column: None,
-                reason: format!("Remove this field from the JSON file or wait for {feature}"),
-            },
-        ));
-    }
     Ok(Arc::new(FileManager {
         configuration: Arc::new(configuration),
         file,
@@ -268,6 +247,18 @@ impl SelectedGroup for SelectedFileGroup {
             }),
             scheduling_weight: settings.scheduling_weight,
             quotas,
+            soft_memory_limit: match settings
+                .soft_memory_limit
+                .unwrap_or(SoftMemoryLimit::Fraction(1.0))
+            {
+                SoftMemoryLimit::Bytes(bytes) => {
+                    novarocks_query_admission::SoftMemoryLimit::Bytes(bytes)
+                }
+                SoftMemoryLimit::Fraction(share) => {
+                    novarocks_query_admission::SoftMemoryLimit::Fraction(share)
+                }
+            },
+            jmx_export: settings.jmx_export.unwrap_or(false),
         })
     }
 }

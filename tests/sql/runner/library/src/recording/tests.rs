@@ -309,3 +309,22 @@ fn an_unchanged_answer_does_not_touch_the_file() {
     );
     assert_eq!(directory.text(), original);
 }
+
+#[test]
+fn a_mysql_read_does_not_own_an_engine_golden_section() {
+    let directory = Directory::new();
+    let mut read = step(1, "SELECT id FROM `receipt`");
+    read.meta.mysql_native = Some(crate::types::MySqlNative::Read {
+        db: crate::types::MySqlDatabase::Case,
+        columns: vec!["id".into()],
+        rows: vec![vec!["41".into()]],
+    });
+    let steps = [read, step(2, "SELECT id FROM receipt")];
+    let mut candidate = recording(&directory.file(), &[Engine::Trino], &steps);
+    assert_eq!(candidate.writable, BTreeMap::from([(2, Engine::Trino)]));
+    candidate
+        .accept(&steps[1], &observed(&steps[1], &[], &[&["41"]]))
+        .unwrap();
+    candidate.publish().unwrap();
+    assert_eq!(directory.text(), "-- query 2\n-- types\tvarchar\nv\n41\n");
+}

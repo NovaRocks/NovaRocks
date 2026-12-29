@@ -4,3 +4,54 @@ id	name	qty
 1	apple	10
 2	banana	20
 3	banana	NULL
+
+-- query 9
+-- types	bigint
+id
+101
+1101
+2202
+
+-- query 11
+-- types	bigint
+n
+5
+
+-- query 13
+-- types	boolean
+Valid
+true
+
+-- query 14
+-- types	boolean
+Valid
+true
+
+-- query 16
+-- types	boolean
+Valid
+true
+
+-- query 23
+-- types	boolean
+Valid
+true
+
+-- query 25
+-- types	bigint
+id
+1
+2
+101
+1101
+2202
+
+-- query 29
+-- types	bigint
+id
+1
+2
+101
+101
+1101
+2202

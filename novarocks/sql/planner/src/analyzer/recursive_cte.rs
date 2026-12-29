@@ -287,7 +287,8 @@ impl AnalyzerContext<'_> {
             CteDefinitionKind::RepeatableRecursiveInput,
         )?;
         sources.repeatable_rounds.push(id);
-        let (relation, scope) = self.bind_cte_reference(id, String::new(), None)?;
+        let (relation, scope) =
+            self.bind_cte_reference(id, String::new(), None, sources.cte.span)?;
         let mut projection = Vec::new();
         let mut output_columns = Vec::new();
         reserve(&mut projection, sources.aliases.len())?;

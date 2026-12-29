@@ -30,7 +30,7 @@ use crate::{
     memory::ClusterMemoryLimits,
     topology::{CoordinatorNodeManager, MemoryMember},
 };
-pub use manager::{Manager, Subscription};
+pub use manager::{Change, Manager, Subscription};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::ClusterMemoryFailure;
 use novarocks_execution_types::{QueryId, RuntimeEndpoint};

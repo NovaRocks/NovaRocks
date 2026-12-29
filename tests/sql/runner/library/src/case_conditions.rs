@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::execution_plan::Engine;
 use crate::parser::CaseSourceDefinition;
 use crate::preconfigured_catalogs::CatalogPurpose;
 use crate::suite_manifest::{
@@ -27,6 +28,48 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(crate) const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 120;
+const MYSQL_VERSIONS: &[u8] = &[8, 9];
+
+/// Inherit the permitted engines and their reason as one condition.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EngineScope {
+    engines: Vec<Engine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl EngineScope {
+    pub(crate) fn validate(&self) -> Result<()> {
+        match self.engines.as_slice() {
+            [_] => ensure!(
+                self.reason.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                "a single engine_scope engine requires a nonempty reason"
+            ),
+            [a, b] if a != b => ensure!(
+                self.reason.is_none(),
+                "engine_scope reason only applies to a single engine"
+            ),
+            _ => anyhow::bail!("engine_scope requires distinct, nonempty engines"),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn paused_reason(&self, cli: &crate::Cli) -> Option<&str> {
+        // An unqualified recording can use both owners. Never silently redirect
+        // such a recording to the only engine a case currently supports.
+        let engine = match cli.mode {
+            crate::Mode::Verify => Some(cli.engine.unwrap_or(Engine::NovaRocks)),
+            crate::Mode::Record => cli.engine,
+            crate::Mode::Diff => None,
+        };
+        if self.engines.len() == 1 && engine != self.engines.first().copied() {
+            self.reason.as_deref()
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -37,6 +80,12 @@ pub struct CaseConditions {
     pub runner_cross_process: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalogs: Option<Vec<CatalogPurpose>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) engine_scope: Option<EngineScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mysql_versions: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mysql_version_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest_isolation: Option<RestIsolation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +202,9 @@ impl CaseConditions {
             real_backends,
             runner_cross_process,
             catalogs,
+            engine_scope,
+            mysql_versions,
+            mysql_version_reason,
             rest_isolation,
             prepared_dataset,
             case_input,
@@ -183,6 +235,36 @@ impl CaseRequirements {
 
     pub(crate) fn catalogs(&self) -> &[CatalogPurpose] {
         self.conditions.catalogs.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn requires_mysql(&self) -> bool {
+        self.catalogs().iter().any(|purpose| purpose.is_mysql())
+    }
+
+    pub(crate) fn requires_rest(&self) -> bool {
+        let c = &self.conditions;
+        // Existing cases, including those without preconfigured catalogs, use
+        // the shared REST environment unless they request an isolated one.
+        self.catalogs().is_empty()
+            || self.catalogs().iter().any(|purpose| !purpose.is_mysql())
+            || c.rest_isolation.is_some()
+            || c.prepared_dataset.is_some()
+            || c.case_input.is_some()
+            || c.spark == Some(true)
+            || self.publication_proxy
+            || self.mv_hook
+            || self.requires_minio_static_credentials
+    }
+
+    pub(crate) fn mysql_versions(&self) -> &[u8] {
+        if self.requires_mysql() {
+            self.conditions
+                .mysql_versions
+                .as_deref()
+                .unwrap_or(MYSQL_VERSIONS)
+        } else {
+            &[]
+        }
     }
 
     pub(crate) fn validate_declarations(&self) -> Result<()> {
@@ -238,6 +320,32 @@ impl CaseRequirements {
             catalogs.iter().collect::<BTreeSet<_>>().len() == catalogs.len(),
             "duplicate catalog purpose"
         );
+        if let Some(scope) = &c.engine_scope {
+            scope.validate()?;
+        }
+        if let Some(versions) = &c.mysql_versions {
+            ensure!(
+                self.requires_mysql(),
+                "mysql_versions requires a MySQL catalog"
+            );
+            ensure!(
+                !versions.is_empty()
+                    && versions.iter().all(|v| MYSQL_VERSIONS.contains(v))
+                    && versions.iter().collect::<BTreeSet<_>>().len() == versions.len(),
+                "mysql_versions requires distinct versions from {MYSQL_VERSIONS:?}"
+            );
+            ensure!(
+                c.mysql_version_reason
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "mysql_versions requires a nonempty mysql_version_reason"
+            );
+        } else {
+            ensure!(
+                c.mysql_version_reason.is_none(),
+                "mysql_version_reason requires mysql_versions"
+            );
+        }
         if let Some(SequentialReason::Cluster { detail }) = &c.sequential_reason {
             ensure!(
                 !detail.trim().is_empty(),

@@ -205,7 +205,7 @@ EXPLAIN (FORMAT JSON) SELECT 1 AS answer;
 
 -- query 47
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-EXPLAIN (TYPE VALIDATE) SELECT 1 AS answer;
+EXPLAIN (TYPE VALIDATE) DROP TABLE t;
 
 -- query 48
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

@@ -601,7 +601,7 @@ impl Scenario for GracefulDrain {
         )?;
         let phase = (|| -> Result<()> {
             wait_for_active_statement(context)?;
-            context.action("observed an admitted public SQL statement lease");
+            context.action("observed the public SQL statement occupying a running slot");
             context
                 .handle()
                 .begin_fe_drain()
@@ -669,7 +669,17 @@ fn wait_for_active_statement(context: &mut ScenarioContext) -> Result<()> {
         let response = context
             .handle()
             .coordinator_management_get("/novarocks/v1/cluster", timeout)?;
-        if response.status == 200 && response.body.contains("\"statement\":1") {
+        ensure!(
+            response.status == 200,
+            "admission observation returned HTTP {}",
+            response.status
+        );
+        let state: serde_json::Value = serde_json::from_str(&response.body)?;
+        ensure!(state["schema_version"] == 8, "unknown cluster schema");
+        // POST registers an active statement before it requests a place.
+        // Start draining only after this client's admission has succeeded.
+        let workload = &state["workload"];
+        if workload["active"]["statement"] == 1 && workload["governance"]["admitted_queries"] == 1 {
             return Ok(());
         }
         if context.remaining("observe admitted statement")?.is_zero() {

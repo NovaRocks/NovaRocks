@@ -371,7 +371,7 @@ impl ClientQueryRegistration {
     /// The one interpretation of this statement's progress. It follows the facts
     /// that were entered and never the order of the states. Reading it takes no
     /// registry lock, so a page can be encoded with it.
-    // Design: ADR-0444 (docs/adr/ADR-0444-report-statement-progress-and-usage-from-the-original-statement.md)
+    // Design: ADR-0448 (docs/adr/ADR-0448-report-statement-progress-and-usage-from-the-original-statement.md)
     pub fn state(&self) -> ClientQueryState {
         let sample = self
             .decision()
@@ -395,9 +395,9 @@ impl ClientQueryRegistration {
         {
             return stage;
         }
-        // The grant counts before the waiting caller has been polled again.
+        // A group grant can precede the statement claiming its place.
         match self.admission() {
-            Some(facts) if facts.admission.snapshot().granted_at().is_some() => {
+            Some(facts) if facts.admission.snapshot().claimed_at().is_some() => {
                 ClientQueryState::WaitingForResources
             }
             _ => ClientQueryState::Queued,
@@ -549,7 +549,7 @@ pub struct ClientQueryObservation {
     /// What its Tasks reported. Fixed once the query settles, whatever becomes
     /// of its retained details.
     pub usage: StatementSample,
-    /// Legacy protocol interval from registration to admission or settlement.
+    /// Dispatch time from admission submission to claim or prior failure.
     pub queued: Duration,
     pub resource_group_wait: Duration,
     registered_at: Instant,
@@ -575,6 +575,8 @@ impl ClientQueryObservation {
 
 #[derive(Debug)]
 pub struct ClientQueryDetail {
+    pub process: novarocks_cluster_types::CoordinatorProcessId,
+    pub current_group: Option<novarocks_query_admission::AdmissionPath>,
     pub failure_message: Option<ClientQueryText>,
     pub observation: ClientQueryObservation,
     pub elapsed: Duration,
@@ -764,7 +766,6 @@ struct ObservationTimes {
     registered_at: Instant,
     // History retains the event source because settlement precedes release.
     admission: Option<crate::cancellation::deadlines::StatementObservation>,
-    queued: Duration,
     analysis: Option<Duration>,
     planning: Option<Duration>,
     created: SystemTime,
@@ -787,7 +788,6 @@ impl ObservationTimes {
             usage,
             admission: admission.cloned(),
             registered_at: query.created.monotonic,
-            queued: elapsed(query.created, times.admitted),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),
@@ -822,6 +822,9 @@ impl ObservationTimes {
             query,
             end,
             error,
+            queued: admission.as_ref().map_or(Duration::ZERO, |facts| {
+                facts.queued_duration(now.monotonic.into())
+            }),
             resource_group_wait: admission.as_ref().map_or(Duration::ZERO, |facts| {
                 facts.wait_duration(now.monotonic.into())
             }),
@@ -829,7 +832,6 @@ impl ObservationTimes {
             usage: self.usage,
             results: self.admission.as_ref().map(|source| source.results.clone()),
             registered_at: self.registered_at,
-            queued: self.queued,
             analysis: self.analysis,
             planning: self.planning,
             created: self.created,
@@ -1550,7 +1552,15 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 || (StatementExecutionSnapshot::default(), Box::default(), true),
                 |execution| execution.detail_observation(pruned),
             );
-            return ClientQueryDetailLookup::Found(ClientQueryDetail {
+            let admission = live
+                .registration
+                .0
+                .admission
+                .get()
+                .map(|a| a.admission.clone());
+            let mut detail = ClientQueryDetail {
+                process: self.process,
+                current_group: None,
                 failure_message: None,
                 observation: live.observe(COLUMNS, now),
                 elapsed: now
@@ -1569,7 +1579,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 },
                 pruned,
                 storage_unavailable,
-            });
+            };
+            drop(state);
+            detail.current_group = admission.and_then(|a| a.active_path());
+            return ClientQueryDetailLookup::Found(detail);
         }
         let Some(row) = queries.history.get_live(expected.as_str(), now.monotonic) else {
             return ClientQueryDetailLookup::Missing;
@@ -1578,6 +1591,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             return ClientQueryDetailLookup::Missing;
         }
         ClientQueryDetailLookup::Found(row.detail(
+            self.process,
             COLUMNS,
             now,
             pruned,

@@ -792,7 +792,7 @@ impl<C: CatalogBindings, M> std::ops::Deref for BindingScope<C, M> {
 impl<C: CatalogBindings> BindingScope<C, ()> {
     /// Attach the storage observer when installing the statement fact source.
     /// All lookup, sealing and receipt state stays in the original allocation.
-    pub(super) fn with_storage<M>(&self, mv: M) -> BindingScope<C, M> {
+    pub fn with_storage<M>(&self, mv: M) -> BindingScope<C, M> {
         BindingScope {
             tables: self.tables.clone(),
             mv,
