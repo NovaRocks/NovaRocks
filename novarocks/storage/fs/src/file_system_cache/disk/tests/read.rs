@@ -297,3 +297,134 @@ async fn exact_ranges_on_zero_ttl_pressure_unknown_generation_and_narrow_authori
         assert_eq!(f.counts(), (262144, 0, first + 196608));
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn source_replacement_cannot_complete_a_partly_hot_pinned_file() {
+    let f = Fixture::new(2 * M, M, 600);
+    let stop = FileCancellation::new();
+    let path = f.dir.path().join("input");
+    let bind = || {
+        f.file
+            .access()
+            .bind(0, FileIdentity::new(path.to_string_lossy(), 2 * M, None))
+            .unwrap()
+    };
+    let pinned = bind().pin_generation([1; 16], 1, &stop).await.unwrap();
+    pinned.read(range(0, 1), &stop).await.unwrap();
+    let replacement = f.dir.path().join("second");
+    std::fs::write(&replacement, vec![5; 2 * M as usize]).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    assert_eq!(
+        pinned
+            .read(FileReadRange::WholeFile, &stop)
+            .await
+            .unwrap_err()
+            .kind(),
+        crate::FileErrorKind::Conflict
+    );
+    assert_eq!(f.counts(), (1, 0, M));
+    let new = bind().pin_generation([1; 16], 1, &stop).await.unwrap();
+    assert_eq!(new.read(range(0, 1), &stop).await.unwrap(), [5][..]);
+    assert_eq!(f.counts(), (2, 0, 2 * M));
+}
+
+#[tokio::test]
+async fn delayed_publication_does_not_hold_the_range_or_extend_scan_accounting() {
+    let mut f = Fixture::new(M, M, 600);
+    let (send, recv) = std::sync::mpsc::channel();
+    let config = DiskConfig {
+        directories: vec![DiskDirectory {
+            path: f.dir.path().join("other"),
+            capacity: M,
+        }],
+        page_size: M,
+        ttl: Duration::from_secs(600),
+    };
+    let store = DiskStore::open_observed(config.clone(), Default::default(), move |work| {
+        send.send(work).unwrap()
+    })
+    .unwrap();
+    store.recover().unwrap();
+    let bind = |store: &Arc<DiskStore>| {
+        FsAccessResolver::new()
+            .resolve_location(
+                StorageAccessDomainId::from_bytes([7; 32]),
+                f.dir.path().join("input").to_string_lossy(),
+                None,
+            )
+            .unwrap()
+            .with_authorized_pages(store.bind(scope(), None))
+            .with_physical_read_bytes(Some(
+                &f.scan
+                    .child_with_read_sources(f.cache.clone(), f.external.clone()),
+            ))
+            .bind(
+                0,
+                FileIdentity::new(f.dir.path().join("input").to_string_lossy(), M, None)
+                    .with_generation(FileGeneration::immutable([1; 16], 1)),
+            )
+            .unwrap()
+    };
+    f.file = bind(&store);
+    f.store = store;
+    let (gate, service, mut request) = f.request(65536, None);
+    gate.release(2);
+    assert_eq!(request.result_ready().await.unwrap(), f.source[..65536]);
+    request.drained().await.unwrap();
+    drop(request);
+    service.close_admission();
+    service.drain().await.unwrap();
+    assert_eq!(f.counts(), (65536, 0, M));
+    assert_eq!(f.store.snapshot()[0].reserved, M);
+    let finish = recv.try_recv().unwrap();
+    // The only directory is still fully reserved. Read just the original range.
+    f.file
+        .read(range(0, 1), &FileCancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(f.counts(), (65537, 0, M + 1));
+    finish();
+    assert_eq!(f.store.snapshot()[0].used, M);
+    drop(f.file);
+    drop(f.store);
+    let restart = DiskStore::open(config).unwrap();
+    restart.recover().unwrap();
+    let file = bind(&restart);
+    assert_eq!(
+        file.read(range(0, 1), &FileCancellation::new())
+            .await
+            .unwrap(),
+        [0][..]
+    );
+    assert_eq!(restart.catalog_stats()["lake"].bytes_read_from_cache, 1);
+    assert_eq!(restart.catalog_stats()["lake"].bytes_read_externally, 0);
+}
+
+#[tokio::test]
+async fn whole_file_of_unknown_size_does_not_become_an_empty_hit() {
+    let f = Fixture::new(M, M, 600);
+    let id =
+        FileIdentity::new("input", 0, None).with_generation(FileGeneration::immutable([1; 16], 1));
+    let file = f.file.access().bind(0, id.clone()).unwrap();
+    let stop = FileCancellation::new();
+    assert_eq!(
+        file.read(FileReadRange::WholeFile, &stop).await.unwrap(),
+        f.source
+    );
+    assert_eq!(f.counts(), (M, 0, M));
+    let restricted = f
+        .file
+        .access()
+        .clone()
+        .with_authorized_pages(f.store.bind(scope(), Some(0..10)))
+        .bind(0, id)
+        .unwrap();
+    assert!(
+        restricted
+            .read(FileReadRange::WholeFile, &stop)
+            .await
+            .is_err()
+    );
+    assert_eq!(f.counts(), (M, 0, M));
+}

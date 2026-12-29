@@ -98,6 +98,7 @@ pub struct FileReadContext {
 /// decoder later borrows only a slice of its bytes.
 /// A clone is a private alias only. Move the original to transfer pending delivery.
 pub struct PreparedFileInput {
+    location: [u8; 32],
     access_domain: StorageAccessDomainId,
     identity: FileIdentity,
     offset: u64,
@@ -117,6 +118,7 @@ struct PendingRead {
 impl Clone for PreparedFileInput {
     fn clone(&self) -> Self {
         Self {
+            location: self.location,
             access_domain: self.access_domain,
             identity: self.identity.clone(),
             offset: self.offset,
@@ -177,6 +179,7 @@ impl PreparedFileInput {
             ));
         }
         Ok(Self {
+            location: file.location_digest(),
             access_domain: file.access_domain(),
             identity: file.identity().clone(),
             offset,
@@ -230,7 +233,13 @@ impl PreparedFileInput {
     }
 
     pub(crate) fn validate_for(&self, file: &BoundFile) -> FileResult<()> {
-        if self.access_domain != file.access_domain() || self.identity != *file.identity() {
+        if let Some(binding) = file.disk_binding() {
+            binding.check_range(&self.range())?;
+        }
+        if self.access_domain != file.access_domain()
+            || self.identity != *file.identity()
+            || self.location != file.location_digest()
+        {
             return Err(FileError::invalid(
                 "prepared file input authorization domain or file identity mismatch",
             ));

@@ -84,7 +84,7 @@ impl DiskScope {
         // resolved object's full location is part of the binding as well.
         let mut hash = Sha256::new();
         hash.update(key.digest);
-        hash.update(file.location().original().as_bytes());
+        hash.update(file.location_digest());
         key.digest = hash.finalize().into();
         Some(key)
     }

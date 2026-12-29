@@ -772,6 +772,23 @@ pub struct BoundFile {
 }
 
 impl BoundFile {
+    /// A reader identity may carry a display alias. Resolve that alias in
+    /// the original operator before reusing either private or shared bytes.
+    pub(crate) fn location_digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let root = self.access.operator.info().root();
+        for part in [
+            self.location().original(),
+            root.as_ref(),
+            self.operator_relative_path(),
+        ] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+        hash.finalize().into()
+    }
+
     pub(crate) fn disk_binding(&self) -> Option<&Arc<DiskBinding>> {
         self.access.disk.as_ref()
     }
@@ -845,7 +862,16 @@ impl BoundFile {
         cancellation: &FileCancellation,
     ) -> FileResult<(Bytes, usize)> {
         cancellation.check()?;
-        if self.disk_binding().is_some() {
+        if let Some(binding) = self.disk_binding() {
+            if range == FileReadRange::WholeFile && self.identity.file_size() == 0 {
+                // A whole-file read with unknown length cannot use an empty
+                // projection as evidence that the object has no bytes.
+                binding.check_unbounded()?;
+                return self
+                    .read_source(range, cancellation)
+                    .await
+                    .map(|bytes| (bytes, 0));
+            }
             let span = self.source_span(range)?;
             if let Some(read) = PageRead::prepare(self, span.clone())? {
                 let mut bytes = Vec::new();

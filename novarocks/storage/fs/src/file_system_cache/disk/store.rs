@@ -34,6 +34,8 @@ use super::PageKey;
 use super::entry::{Entry, FileId, Writing};
 
 pub(crate) struct Directory {
+    pub(super) observation:
+        novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
     root: PathBuf,
     capacity: u64,
     ttl: Duration,
@@ -116,6 +118,7 @@ impl Directory {
         NamedTempFile::new_in(&root)?.close()?;
         Ok(Arc::new(Self {
             root,
+            observation: Default::default(),
             _exclusive: exclusive,
             capacity,
             ttl,
@@ -144,6 +147,15 @@ impl Directory {
 
     pub(crate) fn ready(&self) -> bool {
         self.state().stats.ready
+    }
+
+    pub(super) fn has_room_for(&self, len: u64) -> bool {
+        let state = self.state();
+        // Abandoned files are reaped by reserve itself. Counting them as
+        // in-flight here would prevent the last abandoned fill being reaped.
+        state.stats.ready
+            && (self.capacity.saturating_sub(state.stats.reserved) >= len
+                || !state.abandoned.is_empty())
     }
 
     pub(crate) fn shrink(&self) {
@@ -484,7 +496,7 @@ impl Drop for PageFill {
     fn drop(&mut self) {
         let writing = self.writing.get_mut().expect("page fill").take();
         if let Some(writing) = writing {
-            self.defer(writing);
+            self.directory.observation.run(|| self.defer(writing));
         }
     }
 }

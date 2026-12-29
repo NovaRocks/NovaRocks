@@ -117,3 +117,38 @@ async fn bound_location_and_generation_survive_reader_aliases() {
             .is_err()
     );
 }
+
+#[test]
+fn relative_paths_are_resolved_in_the_original_operator() {
+    use crate::{FsAccessResolver, PreparedFileInput};
+    use bytes::BytesMut;
+    let root = tempfile::tempdir().unwrap();
+    let bind = |name: &str, contents: &[u8]| {
+        let dir = root.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("part");
+        std::fs::write(&path, contents).unwrap();
+        FsAccessResolver::new()
+            .resolve_location(
+                StorageAccessDomainId::from_bytes([7; 32]),
+                path.to_string_lossy(),
+                None,
+            )
+            .unwrap()
+            .bind_location(
+                "part",
+                FileIdentity::new("alias", 4, None)
+                    .with_generation(FileGeneration::immutable([1; 16], 1)),
+            )
+            .unwrap()
+    };
+    let first = bind("a", b"1234");
+    let second = bind("b", b"5678");
+    let scope = DiskScope::installed(&CatalogHandle::new(
+        CatalogName::parse("lake").unwrap(),
+        CatalogVersion::from_bytes([7; 32]),
+    ));
+    assert_ne!(scope.file(&first, 65536), scope.file(&second, 65536));
+    let private = PreparedFileInput::new(&first, 0, BytesMut::from(&b"1234"[..])).unwrap();
+    assert!(private.validate_for(&second).is_err());
+}

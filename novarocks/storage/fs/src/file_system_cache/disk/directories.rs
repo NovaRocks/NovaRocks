@@ -17,6 +17,7 @@
 
 //! One store per role. Only the directory that owns a fill can publish it.
 
+use novarocks_connector_api::connector::read_stack::ConnectorWorkObservation;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,10 @@ use super::recovery::Recovery;
 use super::store::{Directory, DirectorySnapshot, PageFill};
 use super::{DiskConfig, DiskCounters, PageKey};
 
+type Submit = dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync;
 pub struct DiskStore {
+    pub(super) observation: ConnectorWorkObservation,
+    pub(super) submit: Box<Submit>,
     directories: Vec<Arc<Directory>>,
     page_size: u64,
     recovery: Recovery,
@@ -33,9 +37,21 @@ pub struct DiskStore {
 }
 
 impl DiskStore {
+    #[cfg(test)]
+    pub(super) fn open(config: DiskConfig) -> io::Result<Arc<Self>> {
+        Self::open_observed(config, Default::default(), |finish| finish())
+    }
+
     /// Claim the private directories at startup. The role schedules the first
     /// inventory separately so reads can start immediately.
-    pub fn open(config: DiskConfig) -> io::Result<Arc<Self>> {
+    /// Submit completed fills to the role's service without waiting for a
+    /// slot. Dropping the job discards optional copies and keeps their charge
+    /// until the next cleanup. No submission retains reader buffers.
+    pub fn open_observed(
+        config: DiskConfig,
+        observation: ConnectorWorkObservation,
+        submit: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static,
+    ) -> io::Result<Arc<Self>> {
         if !(64 * 1024..=15 * 1024 * 1024).contains(&config.page_size) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -57,9 +73,17 @@ impl DiskStore {
         let directories = config
             .directories
             .iter()
-            .map(|dir| Directory::open(&dir.path, dir.capacity, ttl))
+            .map(|dir| {
+                let mut directory = Directory::open(&dir.path, dir.capacity, ttl)?;
+                Arc::get_mut(&mut directory)
+                    .expect("new directory")
+                    .observation = observation.clone();
+                Ok(directory)
+            })
             .collect::<io::Result<_>>()?;
         Ok(Arc::new(Self {
+            observation,
+            submit: Box::new(submit),
             directories,
             page_size: config.page_size,
             recovery: Recovery::new(),
@@ -79,7 +103,8 @@ impl DiskStore {
 
     /// Run on a role-owned background job at startup or after pressure clears.
     pub fn recover(&self) -> io::Result<()> {
-        self.recovery.run(&self.directories)
+        self.observation
+            .run(|| self.recovery.run(&self.directories))
     }
 
     /// Release indexes without waiting for I/O or forgetting in-flight charges.
@@ -101,6 +126,11 @@ impl DiskStore {
                 .directories
                 .iter()
                 .any(|dir| dir.capacity() >= len as u64 && dir.ready())
+    }
+
+    pub(super) fn may_expand(&self, key: PageKey, len: u64) -> bool {
+        self.owner(key, len)
+            .is_some_and(|owner| owner.has_room_for(len))
     }
 
     pub(crate) fn read(&self, key: PageKey, len: usize, offset: usize, target: &mut [u8]) -> bool {

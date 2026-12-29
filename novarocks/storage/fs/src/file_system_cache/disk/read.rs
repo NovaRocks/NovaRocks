@@ -69,19 +69,46 @@ pub struct DiskBinding {
     allowed: Option<Range<u64>>,
 }
 
+impl DiskBinding {
+    pub(crate) fn check_range(&self, range: &Range<u64>) -> FileResult<()> {
+        if self
+            .allowed
+            .as_ref()
+            .is_some_and(|allowed| range.start < allowed.start || range.end > allowed.end)
+        {
+            return Err(FileError::new(
+                FileErrorKind::Permission,
+                "file request exceeds authorized range",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_unbounded(&self) -> FileResult<()> {
+        if self.allowed.is_some() {
+            return Err(FileError::new(
+                FileErrorKind::Permission,
+                "unbounded read requires whole-file authorization",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl DiskStore {
     pub fn bind(
         self: &Arc<Self>,
         scope: DiskScope,
         allowed: Option<Range<u64>>,
     ) -> Arc<DiskBinding> {
-        let counters = self
-            .meters
-            .lock()
-            .expect("disk cache metrics")
-            .entry(scope.catalog().to_owned())
-            .or_default()
-            .clone();
+        let counters = self.observation.run(|| {
+            self.meters
+                .lock()
+                .expect("disk cache metrics")
+                .entry(scope.catalog().to_owned())
+                .or_default()
+                .clone()
+        });
         Arc::new(DiskBinding {
             counters,
             store: self.clone(),
@@ -145,12 +172,7 @@ impl PageRead {
             ));
         }
         let allowed = binding.allowed.clone().unwrap_or(0..size);
-        if request.start < allowed.start || request.end > allowed.end {
-            return Err(FileError::new(
-                FileErrorKind::Permission,
-                "file request exceeds authorized range",
-            ));
-        }
+        binding.check_range(&request)?;
         let page = binding.store.page_size();
         let key = binding.scope.file(file, page);
         let Some(key) = key.filter(|_| binding.store.can_fill(1)) else {
@@ -208,7 +230,10 @@ impl PageRead {
         let expand = remaining.iter().all(|gap| {
             [gap.start, gap.end - 1].into_iter().all(|pos| {
                 let base = pos - pos % page_size;
-                store.can_fill(page_size.min(self.size - base) as usize)
+                store.may_expand(
+                    self.key.page(base / page_size),
+                    page_size.min(self.size - base),
+                )
             })
         });
         let plans = segments(
@@ -282,7 +307,7 @@ pub(crate) struct PageSegment {
 
 impl PageSegment {
     pub(crate) async fn run(
-        &self,
+        self,
         file: &BoundFile,
         stop: &FileCancellation,
         mut deliver: impl FnMut(u64, &[u8]) + Send,
@@ -300,42 +325,53 @@ impl PageSegment {
                 return;
             }
             local_io(|| {
-                let first = self.fills.partition_point(|fill| fill.range.end <= offset);
-                for fill in &self.fills[first..] {
-                    if fill.range.start >= end {
-                        break;
+                self.store.observation.run(|| {
+                    let first = self.fills.partition_point(|fill| fill.range.end <= offset);
+                    for fill in &self.fills[first..] {
+                        if fill.range.start >= end {
+                            break;
+                        }
+                        let lo = offset.max(fill.range.start);
+                        let hi = end.min(fill.range.end);
+                        let writer = fill.writer.get_or_init(|| {
+                            self.store
+                                .reserve(fill.key, (fill.range.end - fill.range.start) as usize)
+                        });
+                        if let Some(writer) = writer {
+                            writer.write(
+                                (lo - fill.range.start) as usize,
+                                &bytes[(lo - offset) as usize..(hi - offset) as usize],
+                            );
+                        }
                     }
-                    let lo = offset.max(fill.range.start);
-                    let hi = end.min(fill.range.end);
-                    let writer = fill.writer.get_or_init(|| {
-                        self.store
-                            .reserve(fill.key, (fill.range.end - fill.range.start) as usize)
-                    });
-                    if let Some(writer) = writer {
-                        writer.write(
-                            (lo - fill.range.start) as usize,
-                            &bytes[(lo - offset) as usize..(hi - offset) as usize],
-                        );
-                    }
-                }
+                })
             });
         };
         let result = file
             .stream_segment(self.source.clone(), stop, &mut consume)
             .await;
         if !self.fills.is_empty() {
-            local_io(|| {
-                for fill in &self.fills {
-                    if let Some(Some(writer)) = fill.writer.get() {
-                        if result.is_err() {
-                            writer.abort();
-                        } else {
-                            let lo = self.source.start.max(fill.range.start) - fill.range.start;
-                            let hi = self.source.end.min(fill.range.end) - fill.range.start;
-                            writer.complete(lo as usize..hi as usize);
+            // No channel, backing, permit or task reference crosses this boundary.
+            let complete = result.is_ok();
+            let observation = self.store.observation.clone();
+            let source = self.source;
+            let fills = self.fills;
+            self.store.observation.run(|| {
+                (self.store.submit)(Box::new(move || {
+                    observation.run(|| {
+                        for fill in &fills {
+                            if let Some(Some(writer)) = fill.writer.get() {
+                                if complete {
+                                    let lo = source.start.max(fill.range.start) - fill.range.start;
+                                    let hi = source.end.min(fill.range.end) - fill.range.start;
+                                    writer.complete(lo as usize..hi as usize);
+                                } else {
+                                    writer.abort();
+                                }
+                            }
                         }
-                    }
-                }
+                    });
+                }))
             });
         }
         result
