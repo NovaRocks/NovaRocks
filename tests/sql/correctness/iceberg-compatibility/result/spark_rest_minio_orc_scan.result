@@ -122,7 +122,7 @@ id
 
 -- query 26
 -- types	bigint
-n
+unchanged_files
 2
 
 -- query 29
@@ -133,5 +133,5 @@ id
 
 -- query 30
 -- types	bigint
-n
+unchanged_files
 2

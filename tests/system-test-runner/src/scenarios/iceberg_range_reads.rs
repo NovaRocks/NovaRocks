@@ -576,7 +576,7 @@ fn check_orc_reads(
                 .join(format!("orc-{name}-failure.json")),
             serde_json::to_vec_pretty(&error)?,
         )?;
-        let data = error.message.contains("Data failure (reason ");
+        let data = error.message.contains("Data failure (reason 4:9)");
         let driver = error.message.contains("Unexpected failure (reason 7:128)");
         ensure!(
             data || (name == "damaged" && driver),

@@ -122,6 +122,7 @@ object OrcScanFixture {
     val metrics = new Metrics(Long.box(1L), null, null, null, null, bounds, bounds)
     val o = upload(t, day).withPartition(partition(t, -1)).withMetrics(metrics).build()
     t.newFastAppend().appendFile(o).commit()
+    t.manageSnapshots().createTag("before_delete", t.currentSnapshot().snapshotId()).commit()
     observeFiles("days", t)
   }
 

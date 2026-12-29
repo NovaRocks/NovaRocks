@@ -28,6 +28,10 @@ receipt_dir="$(mktemp -d "$repo/logs/orc/scan-${uuid0}-XXXXXX")"
 
 -- query 2
 -- @non_trino=NovaRocks exposes absolute file positions as _pos.
+-- @statement_detail=scope=all,node=scan,metric=readerOpens,sum>=2
+-- @statement_detail=scope=all,node=scan,metric=readerCloses,sum>=2
+-- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_OPEN,2
+-- @be_log_count_at_least=NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE,2
 SELECT order_id, amount, _pos FROM ice_rest_add_files.${case_db}.o_${uuid0}_full ORDER BY order_id;
 
 -- query 3
@@ -121,7 +125,11 @@ DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts < TIMESTAMP '
 SELECT id FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
 
 -- query 26
-SELECT count(*) AS n FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$snapshots";
+SELECT count(DISTINCT f.file_path) AS unchanged_files
+FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS head
+JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS saved ON head.snapshot_id = saved.snapshot_id
+CROSS JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$files" AS f
+WHERE head.name = 'main' AND saved.name = 'before_delete' AND f.content = 0;
 
 -- query 27
 -- @skip_result_check=true
@@ -139,7 +147,11 @@ DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts >= TIMESTAMP 
 SELECT id FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
 
 -- query 30
-SELECT count(*) AS n FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$snapshots";
+SELECT count(DISTINCT f.file_path) AS unchanged_files
+FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS head
+JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS saved ON head.snapshot_id = saved.snapshot_id
+CROSS JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$files" AS f
+WHERE head.name = 'main' AND saved.name = 'before_delete' AND f.content = 0;
 
 -- query 31
 -- @cleanup=true
