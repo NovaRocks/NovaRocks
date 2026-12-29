@@ -119,23 +119,20 @@ for binding in (old_root, new_root):
 history = {item["snapshot-id"]: item for item in current["snapshots"]}
 retained = {item["snapshot-id"]: item for item in prior["snapshots"]}
 assert all(history[snapshot_id] == item for snapshot_id, item in retained.items())
-append = history[current["current-snapshot-id"]]
-delete = history[append["parent-snapshot-id"]]
-assert history.keys() - retained.keys() == {append["snapshot-id"], delete["snapshot-id"]}
-assert delete["parent-snapshot-id"] == prior["current-snapshot-id"]
-assert delete["summary"]["operation"] == "delete"
-assert append["summary"]["operation"] == "append"
-assert all(key not in delete["summary"] for key in (reset, publication, standard))
-assert reset not in append["summary"] and publication in append["summary"]
+replacement = history[current["current-snapshot-id"]]
+assert history.keys() - retained.keys() == {replacement["snapshot-id"]}
+assert replacement["parent-snapshot-id"] == prior["current-snapshot-id"]
+assert replacement["summary"]["operation"] == "overwrite"
+assert reset not in replacement["summary"] and publication in replacement["summary"]
 original_summary = retained[prior["current-snapshot-id"]]["summary"]
 assert original_summary[publication].split(".")[1] == old_root
-assert append["summary"][publication].split(".")[1] == new_root
+assert replacement["summary"][publication].split(".")[1] == new_root
 old = json.loads(original_summary[standard])
-new = json.loads(append["summary"][standard])
+new = json.loads(replacement["summary"][standard])
 assert new["view-version-id"] == original["version"]["version-id"]
 assert old["view-version-id"] != new["view-version-id"]
 assert old["source-states"] == new["source-states"]
-assert int(append["summary"]["total-records"]) == 2
+assert int(replacement["summary"]["total-records"]) == 2
 print("EXTERNAL_VIEW_STORAGE_REPLACED_AND_PUBLISHED")
 ' "$receipt" < "$out/refreshed.json"
 

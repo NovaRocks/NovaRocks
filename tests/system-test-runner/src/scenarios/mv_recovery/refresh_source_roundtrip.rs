@@ -26,7 +26,7 @@ impl Scenario for Roundtrip {
         ScenarioFeatures::primary("mv.refresh")
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        ScenarioDeclaration::member(file!())
             .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
