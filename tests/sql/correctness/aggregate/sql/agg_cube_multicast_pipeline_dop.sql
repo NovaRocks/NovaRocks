@@ -37,4 +37,6 @@ FROM t
 GROUP BY CUBE(a, b)
 ORDER BY a NULLS FIRST, b NULLS FIRST;
 
+-- query 3
+-- @expect_update_count=NULL
 RESET SESSION task_concurrency;
