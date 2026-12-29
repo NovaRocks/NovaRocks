@@ -498,6 +498,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0439](ADR-0439-sample-rows-with-a-filter-at-the-relation.md) — TABLESAMPLE BERNOULLI 为何就是关系上的易变过滤，比例怎样求值，CTE 的样本由谁共享（active）
 - [ADR-0438](ADR-0438-keep-boundary-peers-by-rank-in-topn.md) — FETCH FIRST WITH TIES 为何按 rank 保留候选，哪些 TopN 优化可以沿用、哪些必须停用（active）
 - [ADR-0437](ADR-0437-start-empty-groups-in-the-stage-that-reads-rows.md) — 空的分组集合没有输入时由谁产出一行，多个 Task 怎样只留一行（active）
 - [ADR-0436](ADR-0436-settle-all-set-operations-on-the-left-rows.md) — INTERSECT ALL 与 EXCEPT ALL 为何保留左侧的行，次数由谁统计、怎样逐行结算（active，部分替代 ADR-0243 对 ALL 的拒绝）

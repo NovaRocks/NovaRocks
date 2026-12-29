@@ -203,6 +203,8 @@ pub(crate) enum Relation {
     },
     /// A join between two relations.
     Join(AstBox<JoinRelation>),
+    /// The rows of a relation that TABLESAMPLE keeps, under the same names.
+    Sampled(AstBox<SampledRelation>),
     /// A normalized `TABLE(sequence(...))` range.
     GenerateSeries(GenerateSeriesRelation),
     /// `LATERAL UNNEST(collection[, ...])`.
@@ -341,6 +343,13 @@ pub(crate) struct IcebergDeltaScanRelation {
     /// rest of the plan (SELECT list, WHERE, GROUP BY, etc.) match the scan's
     /// output column ids (same pattern as `Relation::Scan`).
     pub column_ids: Vec<crate::column_id::ColumnId>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SampledRelation {
+    pub input: Relation,
+    /// Decides each input row once.
+    pub filter: TypedExpr,
 }
 
 #[derive(Clone, Debug)]

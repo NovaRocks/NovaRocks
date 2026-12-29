@@ -196,16 +196,15 @@ impl SqlLogicalExplainCatalog {
         policy: novarocks_functions::ConstantValidation,
         environment: SqlPlanningEnvironment,
         evaluate: impl FnOnce(
-            Box<[super::TableSequenceArgumentNeed]>,
-        )
-            -> Result<Box<[super::TableSequenceArgumentFact]>, SqlCompileError>,
+            Box<[super::RelationArgumentNeed]>,
+        ) -> Result<Box<[super::RelationArgumentFact]>, SqlCompileError>,
     ) -> Result<super::SqlBoundQuery, SqlCompileError> {
-        use super::table_sequence::TableSequencePass;
+        use super::relation_arguments::RelationArgumentPass;
         self.control.check()?;
         let facts = self.catalog.fact_catalog(facts)?;
         let snapshot = SqlPlannerTableSnapshot::new(&facts);
         let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
-        let make_request = |pass: &TableSequencePass| {
+        let make_request = |pass: &RelationArgumentPass| {
             let query = Box::new(self.catalog.query().clone());
             let mut input = if self.root_session_admitted {
                 SqlStatementInput::query_with_admitted_session(query)
@@ -225,7 +224,7 @@ impl SqlLogicalExplainCatalog {
                 policy,
                 self.control.clone(),
             );
-            request.table_sequence = Some(pass);
+            request.relation_arguments = Some(pass);
             let analyzed = SqlCompiler::bind_query(request);
             if !matches!(analyzed, Ok(None)) {
                 self.control
@@ -233,7 +232,7 @@ impl SqlLogicalExplainCatalog {
             }
             analyzed
         };
-        let pass = TableSequencePass::request(
+        let pass = RelationArgumentPass::request(
             std::sync::Arc::clone(&sealed_functions),
             self.catalog.next_need_ordinal(),
         );
@@ -246,7 +245,7 @@ impl SqlLogicalExplainCatalog {
                 )
             })?
         } else {
-            let needs = TableSequencePass::needs(&occurrences);
+            let needs = RelationArgumentPass::needs(&occurrences);
             let facts = evaluate(needs.clone())?;
             if facts.len() != needs.len()
                 || !facts
@@ -259,7 +258,7 @@ impl SqlLogicalExplainCatalog {
                         .into(),
                 ));
             }
-            let pass = TableSequencePass::resume(occurrences, facts, &self.control)?;
+            let pass = RelationArgumentPass::resume(occurrences, facts, &self.control)?;
             let analyzed = make_request(&pass)?.ok_or_else(|| {
                 SqlCompileError::InvalidRequest(
                     "Logical EXPLAIN still needs table arguments".into(),

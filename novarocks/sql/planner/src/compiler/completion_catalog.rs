@@ -972,6 +972,10 @@ impl<'a> CatalogNeedCollector<'a> {
         self.step()?;
         match relation {
             ast::Relation::Aliased(node) => self.collect_relation(&node.relation, scope),
+            ast::Relation::Sampled(node) => {
+                self.collect_expr(&node.sample_percentage, scope)?;
+                self.collect_relation(&node.relation, scope)
+            }
             ast::Relation::Join(node) => {
                 self.collect_relation(&node.left, scope)?;
                 self.collect_relation(&node.right, scope)?;
@@ -1041,7 +1045,6 @@ impl<'a> CatalogNeedCollector<'a> {
                 self.collect_json_table_columns(&node.columns, scope)
             }
             ast::Relation::PatternRecognition(_)
-            | ast::Relation::Sampled(_)
             | ast::Relation::Pivot(_)
             | ast::Relation::Nearest(_) => {
                 Err(crate::analyze_error::AnalyzeError::unsupported_expression(

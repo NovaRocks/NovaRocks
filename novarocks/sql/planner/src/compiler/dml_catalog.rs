@@ -23,9 +23,9 @@ use super::{
     SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot, SqlPlanningEnvironment,
     SqlSessionContext, SqlStatementInput, SqlStatementInputKind,
     completion_catalog::CatalogCompletionState,
-    table_sequence::{
-        TableSequenceArgumentFact, TableSequenceArgumentNeed, TableSequenceOccurrence,
-        TableSequencePass,
+    relation_arguments::{
+        RelationArgumentFact, RelationArgumentNeed, RelationArgumentOccurrence,
+        RelationArgumentPass,
     },
 };
 use std::sync::Arc;
@@ -44,29 +44,30 @@ pub struct SqlDmlCatalogPreparation {
 /// The original DML analysis may need statement-scoped table arguments.
 pub enum SqlDmlAnalysisProgress {
     Ready(Box<super::SqlBoundQuery>),
-    TableSequence(Box<SqlDmlTableSequenceAnalysis>),
+    RelationArgument(Box<SqlDmlRelationArgumentAnalysis>),
 }
 
 /// Retains the same completed DML catalog, exact write declarations and
 /// requested occurrences across the original statement's argument evaluation.
-pub struct SqlDmlTableSequenceAnalysis {
+pub struct SqlDmlRelationArgumentAnalysis {
     preparation: SqlDmlCatalogPreparation,
-    occurrences: Vec<TableSequenceOccurrence>,
+    occurrences: Vec<RelationArgumentOccurrence>,
     functions: Arc<dyn SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     policy: ConstantValidation,
 }
 
-impl SqlDmlTableSequenceAnalysis {
-    pub fn needs(&self) -> Box<[TableSequenceArgumentNeed]> {
-        TableSequencePass::needs(&self.occurrences)
+impl SqlDmlRelationArgumentAnalysis {
+    pub fn needs(&self) -> Box<[RelationArgumentNeed]> {
+        RelationArgumentPass::needs(&self.occurrences)
     }
 
     pub fn resume(
         self,
-        facts: Box<[TableSequenceArgumentFact]>,
+        facts: Box<[RelationArgumentFact]>,
     ) -> Result<super::SqlBoundQuery, SqlCompileError> {
-        let pass = TableSequencePass::resume(self.occurrences, facts, &self.preparation.control)?;
+        let pass =
+            RelationArgumentPass::resume(self.occurrences, facts, &self.preparation.control)?;
         let analyzed = self
             .preparation
             .analyze_with_pass(
@@ -78,7 +79,7 @@ impl SqlDmlTableSequenceAnalysis {
             )?
             .ok_or_else(|| {
                 SqlCompileError::InvalidRequest(
-                    "DML source still needs its original table sequence arguments".into(),
+                    "DML source still needs its original relation arguments".into(),
                 )
             })?;
         pass.check_consumed()?;
@@ -212,7 +213,7 @@ impl SqlDmlCatalogPreparation {
         self.analyze_with_pass(facts, functions, sealed_functions, policy, None)?
             .ok_or_else(|| {
                 SqlCompileError::InvalidRequest(
-                    "DML source did not complete its table sequence arguments".into(),
+                    "DML source did not complete its relation arguments".into(),
                 )
             })?
             .plan()
@@ -225,7 +226,7 @@ impl SqlDmlCatalogPreparation {
         policy: ConstantValidation,
     ) -> Result<SqlDmlAnalysisProgress, SqlCompileError> {
         let functions = functions.snapshot_with_execution(Arc::clone(&sealed_functions));
-        let pass = TableSequencePass::request(
+        let pass = RelationArgumentPass::request(
             Arc::clone(&sealed_functions),
             self.catalog.next_need_ordinal(),
         );
@@ -241,17 +242,17 @@ impl SqlDmlCatalogPreparation {
             Some(analyzed) if occurrences.is_empty() => {
                 Ok(SqlDmlAnalysisProgress::Ready(Box::new(analyzed)))
             }
-            None if !occurrences.is_empty() => Ok(SqlDmlAnalysisProgress::TableSequence(Box::new(
-                SqlDmlTableSequenceAnalysis {
+            None if !occurrences.is_empty() => Ok(SqlDmlAnalysisProgress::RelationArgument(
+                Box::new(SqlDmlRelationArgumentAnalysis {
                     preparation: self,
                     occurrences,
                     functions,
                     sealed_functions,
                     policy,
-                },
-            ))),
+                }),
+            )),
             _ => Err(SqlCompileError::InvalidRequest(
-                "DML source analysis returned inconsistent table sequence requests".into(),
+                "DML source analysis returned inconsistent relation argument requests".into(),
             )),
         }
     }
@@ -262,7 +263,7 @@ impl SqlDmlCatalogPreparation {
         functions: &dyn SqlFunctionCatalog,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: ConstantValidation,
-        pass: Option<&TableSequencePass>,
+        pass: Option<&RelationArgumentPass>,
     ) -> Result<Option<super::SqlBoundQuery>, SqlCompileError> {
         self.control.check()?;
         let catalog = self.catalog.fact_catalog(facts)?;
@@ -301,7 +302,7 @@ impl SqlDmlCatalogPreparation {
             policy,
             self.control.clone(),
         );
-        request.table_sequence = pass;
+        request.relation_arguments = pass;
         let request = match &self.write_assignments {
             Some(assignments) => request.with_write_assignments(Arc::clone(assignments))?,
             None => request,
@@ -428,7 +429,7 @@ mod tests {
         let progress = source
             .begin_analysis(installation.metadata(), installation.clone(), policy)
             .unwrap();
-        let SqlDmlAnalysisProgress::TableSequence(pending) = progress else {
+        let SqlDmlAnalysisProgress::RelationArgument(pending) = progress else {
             panic!("computed sequence bound must use the original statement fact source");
         };
         let needs = pending.needs();
@@ -449,7 +450,7 @@ mod tests {
                     prepared.control(),
                 )
                 .unwrap();
-                TableSequenceArgumentFact::from_evaluated(need, value).unwrap()
+                RelationArgumentFact::from_evaluated(need, value).unwrap()
             })
             .collect();
         let analyzed = pending.resume(facts).unwrap().plan().unwrap();

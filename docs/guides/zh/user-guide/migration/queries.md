@@ -98,5 +98,6 @@ ORDER BY region, item NULLS LAST;
 
 ## 不能用少取几行代替的操作
 
-- `TABLESAMPLE BERNOULLI` 和 `TABLESAMPLE SYSTEM` 均不支持。LIMIT 不提供逐行抽样概率，也不保留分段抽样的相关性。要在两端评估同一批样本，可先在源端物化样本并固定快照。需要每次重新抽样的统计任务应保留原抽样步骤。
+- `TABLESAMPLE BERNOULLI` 可以直接使用。在 WITH 里抽样并多次引用时，Trino 按引用各抽一次，这里各处共用同一批行，依赖独立样本的语句要把抽样写到每个引用后面，见[随机抽取一部分行](../sql-statements/select.md#随机抽取一部分行)。
+- `TABLESAMPLE SYSTEM` 不支持。改写成 BERNOULLI 会变成逐行抽样，不保留分段抽样的相关性，也不减少读取量。要在两端评估同一批样本，可先在源端物化样本并固定快照。需要每次重新抽样的统计任务应保留原抽样步骤。
 - `MATCH_RECOGNIZE` 不支持。单个 lag 能查看前一行，无法一般性地还原可变长度匹配、匹配间跳转、重叠与每个匹配的输出行。依赖这些条件时先在原系统产出带匹配标识的结果，再验证下游。

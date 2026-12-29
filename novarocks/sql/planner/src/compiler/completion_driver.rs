@@ -42,8 +42,8 @@ use super::completion::{
 use super::completion_catalog::CatalogCompletionState;
 use super::completion_predicate::{ConnectorPredicateColumn, lower_connector_predicates};
 use super::mv_rewrite::{MvRewriteDefinitionIndex, SqlMvRewriteDefinitionFacts};
-use super::table_sequence::{
-    TableSequenceArgumentFact, TableSequenceOccurrence, TableSequencePass,
+use super::relation_arguments::{
+    RelationArgumentFact, RelationArgumentOccurrence, RelationArgumentPass,
 };
 use super::{
     OptimizerWorkerCount, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlBoundQuery, SqlCompileControl,
@@ -355,9 +355,9 @@ impl SqlCatalogCompletionState {
     }
 }
 
-pub(crate) struct SqlTableSequenceCompletionState {
+pub(crate) struct SqlRelationArgumentCompletionState {
     catalog: SqlCatalogCompletionState,
-    occurrences: Vec<TableSequenceOccurrence>,
+    occurrences: Vec<RelationArgumentOccurrence>,
     next_need_ordinal: u32,
 }
 
@@ -700,7 +700,7 @@ fn analyze_catalog_relations(
     state: SqlCatalogCompletionState,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
-    let pass = TableSequencePass::request(
+    let pass = RelationArgumentPass::request(
         Arc::clone(&state.common.sealed_functions),
         state.catalog.next_need_ordinal(),
     );
@@ -712,10 +712,10 @@ fn analyze_catalog_relations(
         })?;
         return authorize_step(state, analyzed, next_need_ordinal, control);
     }
-    let needs = TableSequencePass::needs(&occurrences);
+    let needs = RelationArgumentPass::needs(&occurrences);
     Ok(CompilerStep::need(
-        SqlNeedBatch::TableSequenceArguments(needs),
-        CompilerContinuation::TableSequence(Box::new(SqlTableSequenceCompletionState {
+        SqlNeedBatch::RelationArguments(needs),
+        CompilerContinuation::RelationArgument(Box::new(SqlRelationArgumentCompletionState {
             catalog: state,
             occurrences,
             next_need_ordinal,
@@ -723,15 +723,15 @@ fn analyze_catalog_relations(
     ))
 }
 
-pub(super) fn resume_table_sequence(
-    state: SqlTableSequenceCompletionState,
-    facts: Box<[TableSequenceArgumentFact]>,
+pub(super) fn resume_relation_arguments(
+    state: SqlRelationArgumentCompletionState,
+    facts: Box<[RelationArgumentFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
-    let pass = TableSequencePass::resume(state.occurrences, facts, control)?;
+    let pass = RelationArgumentPass::resume(state.occurrences, facts, control)?;
     let analyzed =
         analyze_with_completed_catalog(&state.catalog, &pass, control)?.ok_or_else(|| {
-            SqlCompileError::InvalidRequest("Table sequence analysis still needs arguments".into())
+            SqlCompileError::InvalidRequest("Relation analysis still needs arguments".into())
         })?;
     pass.check_consumed()?;
     authorize_step(state.catalog, analyzed, state.next_need_ordinal, control)
@@ -739,7 +739,7 @@ pub(super) fn resume_table_sequence(
 
 fn analyze_with_completed_catalog(
     state: &SqlCatalogCompletionState,
-    pass: &TableSequencePass,
+    pass: &RelationArgumentPass,
     control: &SqlCompileControl,
 ) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
     let fact_catalog = state.catalog.completed_catalog()?;
@@ -756,7 +756,7 @@ fn analyze_with_catalog(
     common: &FinalPlanCommon,
     query: novarocks_sql_parser::ast::Query,
     catalog: &dyn crate::catalog::PlannerTableProvider,
-    table_sequence: Option<&TableSequencePass>,
+    relation_arguments: Option<&RelationArgumentPass>,
     control: &SqlCompileControl,
 ) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
     let catalog = SqlPlannerTableSnapshot::new(catalog);
@@ -800,7 +800,7 @@ fn analyze_with_catalog(
         common.constant_policy,
         control.clone(),
     );
-    request.table_sequence = table_sequence;
+    request.relation_arguments = relation_arguments;
     let analyzed = SqlCompiler::bind_query(request);
     if !matches!(analyzed, Ok(None)) {
         control.observe_final_plan(super::SqlFinalPlanEvent::AnalysisFinished);

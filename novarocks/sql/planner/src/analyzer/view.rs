@@ -450,7 +450,7 @@ impl AnalyzerContext<'_> {
             materialized_values: None,
             statement_relation: None,
             prepared_parameters: None,
-            table_sequence: self.table_sequence,
+            relation_arguments: self.relation_arguments,
             catalog,
             current_database: database,
             function_catalog: self.function_catalog,

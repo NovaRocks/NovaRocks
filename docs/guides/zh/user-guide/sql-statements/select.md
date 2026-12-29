@@ -45,7 +45,22 @@ SELECT [ ALL | DISTINCT ] item [, ...]
 
 - `WITH SESSION enable_dynamic_filtering=false SELECT 1` 只给本条查询指定会话值。跨语句修改用 [SET SESSION](metadata.md)。
 - WITH 关系只在当前查询内有名字。列别名按输出位置对应，可引用前面已定义的关系。不要假定多次引用只执行一次。递归关系需要起始项和终止条件，见[递归与分页](query-forms.md#控制递归与分页)。
-- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)和[表函数](../functions/table.md)。逗号分隔的多个输入会产生组合。直接生成整数行可写 `FROM TABLE(sequence(stop => 3))`。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。`TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。
+- FROM 可接表、带别名的子查询、多个关系、[连接与展开](join.md)和[表函数](../functions/table.md)。逗号分隔的多个输入会产生组合。直接生成整数行可写 `FROM TABLE(sequence(stop => 3))`。访问历史数据时在[表引用上指定快照](../connectors/iceberg/time-travel.md)。按行抽样见[随机抽取一部分行](#随机抽取一部分行)。
+
+### 随机抽取一部分行
+
+在关系后写 `TABLESAMPLE BERNOULLI (p)`，每一行各自以 p% 的概率留下，其余列、类型和名字都不变。下面的比例是 100，两行都保留。
+
+```sql
+SELECT count(*) FROM (VALUES 7, 7) AS t(x) TABLESAMPLE BERNOULLI (100);
+```
+
+- 改成 50 时可能返回 0、1 或 2。内容相同的行也分别决定，每次执行的结果可以不同，返回的行数不固定。
+- 比例是 0 到 100 的常量，可以写算式或用 `?` 传参，不能读列或包含子查询。读列返回 `EXPRESSION_NOT_CONSTANT`，NULL 返回 `INVALID_ARGUMENTS`，超出范围返回 `NUMERIC_VALUE_OUT_OF_RANGE`。
+- 抽样只作用于紧挨着它的关系。写在 JOIN 的一个输入后面，留下的行仍保留全部匹配。要对连接结果抽样，先给 JOIN 加括号。
+- 别名写在 TABLESAMPLE 前面，例如 `orders AS o TABLESAMPLE BERNOULLI (10)`。
+- 抽样不减少读取量，每一行仍会读出来再决定。`TABLESAMPLE SYSTEM` 尚不支持，返回 `NOT_SUPPORTED`。
+- 在 WITH 里抽样并多次引用时，各处看到同一批行。Trino 会按引用各抽一次。需要各自独立的样本时，把 TABLESAMPLE 写在每个引用后面。
 
 ### 按名称排除输入列
 

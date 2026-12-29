@@ -360,7 +360,7 @@ optional	pivotValueGroup	1		1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) AS 
 optional	pivotValueGroup	1		2	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	pivotValueGroup	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	pivotValueGroup	2		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	sampleType	1		0	SELECT * FROM x TABLESAMPLE BERNOULLI ( ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	sampleType	1		0	SELECT * FROM x TABLESAMPLE BERNOULLI ( ? )	supported	accept	reviewed-grammar-path	none
 alternative	sampleType	2		0	SELECT * FROM x TABLESAMPLE SYSTEM ( ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	trimsSpecification	1		0	VALUES TRIM ( LEADING FROM ? )	supported	accept	reviewed-grammar-path	none
 alternative	trimsSpecification	2		0	VALUES TRIM ( TRAILING FROM ? )	supported	accept	reviewed-grammar-path	none
