@@ -3528,6 +3528,46 @@ fn command_completion(
         actual == vec![json!([1, 100]), json!([3, 300])],
         "ordinary DML changed independently expected surviving rows"
     );
+    // Repeat each count and terminal GET via the same raw client. Two updates
+    // to one physical row produce two values but advance the table only once.
+    let snapshots = || -> Result<u64> {
+        let pages = success(
+            actor,
+            r#"SELECT count(*) FROM trc1_catalog.first."completion_items$snapshots""#,
+        )?;
+        for page in pages {
+            if let Some(count) = page.json()?["data"][0][0].as_u64() {
+                return Ok(count);
+            }
+        }
+        anyhow::bail!("missing snapshot count for ordered MERGE")
+    };
+    let before = snapshots()?;
+    let statement = "MERGE INTO trc1_catalog.first.completion_items t
+        USING (VALUES (1,10), (1,20)) s(id, delta) ON t.id=s.id
+        WHEN MATCHED AND s.delta=10 THEN UPDATE SET v=t.v+s.delta
+        WHEN MATCHED THEN UPDATE SET v=t.v+s.delta";
+    let (query_id, _) = raw_completion(actor, actor.submit(statement)?, "MERGE", Counted(2))?;
+    ensure!(
+        snapshots()? == before + 1,
+        "MERGE replay changed snapshot count"
+    );
+    let mut actual = Vec::new();
+    for page in success(
+        actor,
+        "SELECT id, v FROM trc1_catalog.first.completion_items ORDER BY id, v",
+    )? {
+        if let Some(data) = page.json()?.get("data").and_then(Value::as_array) {
+            actual.extend(data.iter().cloned());
+        }
+    }
+    ensure!(
+        actual == vec![json!([1, 110]), json!([1, 120]), json!([3, 300])],
+        "ordered MERGE replay changed the result rows"
+    );
+    context.action(format!(
+        "ordered MERGE replay verified client_query_id={query_id}"
+    ));
     concurrent_delete_statistics(context, actor, statement_controls)?;
     original_reader_close_details(context, actor, &statement_controls.take(1)?)?;
     let truncated = success(actor, "TRUNCATE TABLE trc1_catalog.first.completion_items")?;
