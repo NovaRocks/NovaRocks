@@ -61,3 +61,30 @@ fn disk_ages_round_independently_of_explicit_disable() {
         assert_eq!(config.effective_ttl(), Duration::from_secs(seconds));
     }
 }
+
+#[tokio::test]
+async fn bound_location_and_generation_survive_reader_aliases() {
+    use crate::{FileCancellation, FsAccessResolver};
+
+    let root = tempfile::tempdir().unwrap();
+    let scope = DiskScope::installed(&CatalogHandle::new(
+        CatalogName::parse("lake").unwrap(),
+        CatalogVersion::from_bytes([7; 32]),
+    ));
+    let bind = |name: &str| {
+        let path = root.path().join(name);
+        std::fs::write(&path, b"abcd").unwrap();
+        FsAccessResolver::new()
+            .resolve_location(StorageAccessDomainId::from_bytes([11; 32]), path.to_string_lossy(), None)
+            .unwrap()
+            .bind(0, FileIdentity::new("alias", 4, None)
+                .with_generation(FileGeneration::immutable([1;16], 42)))
+            .unwrap()
+    };
+    let original = bind("one");
+    let next = bind("two");
+    assert_ne!(scope.file(&original, 64), scope.file(&next, 64));
+    let same = original.clone().pin_generation([1;16],42,&FileCancellation::new()).await.unwrap();
+    assert_eq!(scope.file(&original, 64), scope.file(&same, 64));
+    assert!(original.pin_generation([1;16],43,&FileCancellation::new()).await.is_err());
+}

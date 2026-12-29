@@ -80,7 +80,14 @@ impl DiskScope {
     /// Called only after the original resolver authorizes this exact input.
     /// Missing generation evidence bypasses lookup, expansion and publication.
     pub fn file(&self, file: &BoundFile, page_size: u64) -> Option<DiskFileKey> {
-        self.identify(file.access_domain(), file.identity(), page_size)
+        let mut key = self.identify(file.access_domain(), file.identity(), page_size)?;
+        // The connector may use a relative display path for the reader. The
+        // resolved object's full location is part of the binding as well.
+        let mut hash = Sha256::new();
+        hash.update(key.digest);
+        hash.update(file.location().original().as_bytes());
+        key.digest = hash.finalize().into();
+        Some(key)
     }
 
     pub(super) fn identify(
