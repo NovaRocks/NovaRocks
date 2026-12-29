@@ -261,9 +261,10 @@ impl QueryServiceError {
             .user_error()
             .is_some_and(|error| error.location().is_some())
         {
-            self.diagnostic_facts_mut()
-                .trino_statement_source
-                .get_or_insert(source);
+            match &mut self.diagnostic_facts_mut().trino_statement_source {
+                Some(original) => original.restore_argument_origin(&source),
+                slot @ None => *slot = Some(source),
+            }
         }
     }
 

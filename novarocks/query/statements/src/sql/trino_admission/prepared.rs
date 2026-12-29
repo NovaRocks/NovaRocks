@@ -37,8 +37,8 @@ pub(super) const INVALID_PARAMETER_USAGE: ErrorCodeDescriptor = ErrorCodeDescrip
     status: ErrorCodeStatus::Active,
 };
 
-/// The effective AST owns its coordinates. Immediate SQL also keeps the
-/// enclosing source whose literal anchors those coordinates on the wire.
+/// The effective AST owns its coordinates. Both forms of EXECUTE retain
+/// the enclosing source that owns their USING arguments.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TrinoStatementSource(EffectiveSource);
 
@@ -46,7 +46,7 @@ pub struct TrinoStatementSource(EffectiveSource);
 enum EffectiveSource {
     Request(Arc<str>),
     Named {
-        request: Arc<str>,
+        parent: Arc<TrinoStatementSource>,
         definition: PreparedStatementDefinition,
     },
     Immediate {
@@ -76,9 +76,9 @@ impl TrinoStatementSource {
         Self(EffectiveSource::Request(request))
     }
 
-    fn named(request: Arc<str>, definition: PreparedStatementDefinition) -> Self {
+    fn named(parent: Self, definition: PreparedStatementDefinition) -> Self {
         Self(EffectiveSource::Named {
-            request,
+            parent: Arc::new(parent),
             definition,
         })
     }
@@ -101,8 +101,26 @@ impl TrinoStatementSource {
 
     pub fn request_sql(&self) -> &Arc<str> {
         match &self.0 {
-            EffectiveSource::Request(request) | EffectiveSource::Named { request, .. } => request,
-            EffectiveSource::Immediate { parent, .. } => parent.request_sql(),
+            EffectiveSource::Request(request) => request,
+            EffectiveSource::Named { parent, .. } | EffectiveSource::Immediate { parent, .. } => {
+                parent.request_sql()
+            }
+        }
+    }
+
+    /// Analysis carries the original argument SQL Arc, without the enclosing
+    /// statement's literal coordinates. Restore only that exact source.
+    pub(crate) fn restore_argument_origin(&mut self, statement: &Self) {
+        let parent = match &statement.0 {
+            EffectiveSource::Request(_) => return,
+            EffectiveSource::Named { parent, .. } | EffectiveSource::Immediate { parent, .. } => {
+                parent
+            }
+        };
+        if let EffectiveSource::Request(sql) = &self.0
+            && Arc::ptr_eq(sql, parent.sql())
+        {
+            *self = parent.as_ref().clone();
         }
     }
 
@@ -192,7 +210,7 @@ pub fn admit_trino_statement_request_in_namespace(
         }
         Statement::DescribeInput(node) => {
             let source = TrinoStatementSource::named(
-                request,
+                TrinoStatementSource::request(request),
                 find_prepared(snapshot, &node.name.value)?.clone(),
             );
             let target = source.parse_effective()?;
@@ -209,7 +227,7 @@ pub fn admit_trino_statement_request_in_namespace(
             let (source, target) = match node.input {
                 DescribeTarget::Prepared(name) => {
                     let source = TrinoStatementSource::named(
-                        request,
+                        TrinoStatementSource::request(request),
                         find_prepared(snapshot, &name.value)?.clone(),
                     );
                     let target = source.parse_effective()?;
@@ -306,7 +324,7 @@ pub(super) fn prepare_subject(
     let (source, values) = match statement {
         ast::TrinoStatement::Execute(node) => (
             TrinoStatementSource::named(
-                enclosing.request_sql().clone(),
+                enclosing.clone(),
                 find_prepared(snapshot, &node.name.value)?.clone(),
             ),
             node.parameters,
