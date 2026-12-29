@@ -277,7 +277,12 @@ async fn original_gate_resolves_reference_before_historical_schema_and_keeps_its
                 *resolver.counts.resolutions.lock().unwrap(),
                 vec![ConnectorTableResolution::StrictBaseTable]
             );
-            assert_eq!(*resolver.counts.events.lock().unwrap(), vec!["reference"]);
+            assert_eq!(
+                *resolver.counts.events.lock().unwrap(),
+                vec!["table-prepare", "reference"]
+            );
+            assert_eq!(resolver.counts.completions.load(Ordering::Relaxed), 0);
+            assert_eq!(resolver.counts.source_prepare.load(Ordering::Relaxed), 0);
             assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
             assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
         })
@@ -286,7 +291,7 @@ async fn original_gate_resolves_reference_before_historical_schema_and_keeps_its
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn original_gate_keeps_reference_refusals_from_one_complete_observation() {
+async fn original_gate_completes_the_original_observation_once_for_missing_references() {
     with_gate(|gate, context| Box::pin(async move {
         let resolver = fixture(None, Some(None));
         let service = crate::catalog_application::query_catalog::new_query_catalog_service();
@@ -301,9 +306,10 @@ async fn original_gate_keeps_reference_refusals_from_one_complete_observation() 
             assert_eq!(fact.id(), request.id());
             assert!(matches!(fact.outcome(), novarocks_sql::compiler::CatalogRelationOutcome::SelectionRefused(_)));
         }
-        assert_eq!(resolver.counts.reference.load(Ordering::Relaxed), 1);
+        assert_eq!(resolver.counts.reference.load(Ordering::Relaxed), 2);
         assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
-        assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 0);
+        assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
+        assert_eq!(resolver.counts.completions.load(Ordering::Relaxed), 1);
         assert_eq!(resolver.counts.source_prepare.load(Ordering::Relaxed), 1);
         assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
         assert!(bindings.captured_bindings().is_empty());

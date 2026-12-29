@@ -1111,21 +1111,6 @@ impl ConnectorMetadata for SourceFixture {
     ) -> Result<Vec<ConnectorTableIdentity>, ConnectorError> {
         panic!("no table listing")
     }
-    fn prepare_source_table(
-        &self,
-        request: ConnectorTableRequest,
-    ) -> ConnectorTablePreparationFuture<'_> {
-        Box::pin(async move {
-            self.require_table(&request.table)?;
-            assert_eq!(request.table, self.source_identity());
-            *self.captured_context.lock().unwrap() = Some(request.context.clone());
-            self.initial_observations.fetch_add(1, Ordering::SeqCst);
-            Ok(ConnectorTablePreparation::new(
-                self.descriptor.catalog_name.clone(),
-                (true, true, None::<usize>),
-            ))
-        })
-    }
     fn prepare_table(&self, request: ConnectorTableRequest) -> ConnectorTablePreparationFuture<'_> {
         Box::pin(async move {
             if let Some(index) = self
@@ -1139,27 +1124,26 @@ impl ConnectorMetadata for SourceFixture {
                 ));
             }
             self.require_table(&request.table)?;
-            if let Some(read) = &self.read {
-                if request.table == self.source_identity() {
-                    self.initial_observations.fetch_add(1, Ordering::SeqCst);
-                    if read.missing_source {
-                        return Err(ConnectorError::new(
-                            ConnectorErrorKind::NotFound,
-                            "base table is missing",
-                        ));
-                    }
-                } else if let Some(error) = &read.storage_error {
-                    return Err(error.clone());
+            if request.table == self.source_identity() {
+                self.initial_observations.fetch_add(1, Ordering::SeqCst);
+                *self.captured_context.lock().unwrap() = Some(request.context.clone());
+                if self.read.as_ref().is_some_and(|read| read.missing_source) {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::NotFound,
+                        "base table is missing",
+                    ));
                 }
-            }
-            if (self.access.is_some() || self.read.is_some())
-                && request.table == self.source_identity()
-            {
-                // CREATE and view definition analysis use ordinary observations.
                 return Ok(ConnectorTablePreparation::new(
                     self.descriptor.catalog_name.clone(),
                     (true, true, None::<usize>),
                 ));
+            }
+            if let Some(error) = self
+                .read
+                .as_ref()
+                .and_then(|read| read.storage_error.as_ref())
+            {
+                return Err(error.clone());
             }
             assert_eq!(
                 request.table,
