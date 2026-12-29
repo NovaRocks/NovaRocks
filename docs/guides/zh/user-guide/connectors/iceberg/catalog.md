@@ -59,9 +59,31 @@ SELECT id FROM ice_rest.sales.orders LIMIT 1;
 
 ## REST 认证
 
-在各角色的 `catalog/<名称>.properties` 中将 `iceberg.rest-catalog.security` 设为 `NONE` 或 `OAUTH2`。使用 OAuth2 时，各进程可以从自己的环境中读取凭据或令牌。通过 `iceberg.rest-catalog.oauth2.server-uri` 指定令牌端点，通过 `iceberg.rest-catalog.oauth2.scope` 指定授权范围。
+在各角色的 `catalog/<名称>.properties` 中选择目录认证方式和会话范围。两项都默认 `NONE`。它们是部署属性，不能用 SQL 的 `SET SESSION` 覆盖。[English](../../../../en/user-guide/connectors/iceberg/catalog.md)
 
-FE 使用自己的身份请求 `/v1/config`、读取和修改目录、获取本机所需的存储凭据。BE 使用自己的身份，按 FE 加载表时确定的地址申请和续期存储凭据。两次请求使用同一个凭据端点，或都沿用原来的 load-table 地址。
+| 属性 | 选择与效果 |
+|---|---|
+| `iceberg.rest-catalog.security` | `NONE` 不启用 OAuth2。选择 `OAUTH2` 时，至少配置 `oauth2.credential` 或 `oauth2.token` 之一。 |
+| `iceberg.rest-catalog.session` | `NONE` 使用角色部署身份。`USER` 按每次引用的用户建立目录上下文。只有配合 `OAUTH2` 才会申请用户令牌。 |
+| `iceberg.rest-catalog.session-timeout` | 非负 Duration，默认 `1h`。按空闲时间淘汰认证会话。`0ms` 关闭后续复用。令牌到期仍按授权服务的时间处理。 |
+
+### 按用户访问 REST 目录
+
+在已有的 REST 目录和静态对象存储配置上添加以下属性。令牌服务需要支持以目录服务为代理方的用户令牌交换。
+
+```properties
+iceberg.rest-catalog.security=OAUTH2
+iceberg.rest-catalog.session=USER
+iceberg.rest-catalog.session-timeout=1h
+iceberg.rest-catalog.oauth2.credential=${ENV:LAKE_REST_CREDENTIAL}
+iceberg.rest-catalog.oauth2.server-uri=auth/token
+```
+
+将 `LAKE_REST_CREDENTIAL` 设为本机客户端凭据。相对端点 `auth/token` 追加到目录 URI 的路径后，省略端点时使用 `v1/oauth/tokens`，也可指定受信的绝对 HTTP(S) URI。作用域由 `iceberg.rest-catalog.oauth2.scope` 指定，配置了 `oauth2.token` 时不能再配置 scope。设置令牌和凭据两项时，先用令牌认证凭据申请，再用返回的令牌发现配置。
+
+FE 根据当前查询、来源和连接器用户向授权服务申请令牌。服务需验证代理方的凭据，用户声明本身没有签名。SQL 登录令牌不传给目录。`SECURITY INVOKER` 视图沿用调用者，`SECURITY DEFINER` 视图按定义者读取基表。即使在同一语句中读同一快照，也要分别取得访问权限。写操作仍由提交语句的用户负责。当前 `USER` 需要静态存储，不能同时启用 `iceberg.rest-catalog.vended-credentials-enabled`。
+
+`iceberg.rest-catalog.oauth2.token-refresh-enabled` 与 `iceberg.rest-catalog.oauth2.token-exchange-enabled` 均默认 `true`。关闭后者会禁用续期时的交换，首次用户委派仍需成功。表和视图响应可以提供仅限当前操作的授权。读取旧视图定义时取权失败会停止替换。**创建成功后也可能收到 SQL 错误。** 如果空表或视图已经创建，随后授权失败，请先检查目录中的对象，避免重复提交。
 
 ### Iceberg REST 和独立凭据服务
 
@@ -91,6 +113,8 @@ iceberg.rest.allowed-credential-origins=https://credentials.example
 如需调整 FE 在派发变更后等待确认的时长，在同名扩展中设置 `novarocks.publication.evidence-timeout-ms`。取值为 1 至 2,147,483,647 毫秒，默认 300 秒。
 
 ### 请求头与公开路由
+
+启用文件委派后，目录客户端在令牌请求、配置发现、列表、存在性检查、读写和独立凭据请求中发送 `X-Iceberg-Access-Delegation: vended-credentials`。存在性检查只看状态码。BE 按 FE 确定的路由和有效策略使用本机身份获取文件凭据，BE 不读取 `/v1/config`。
 
 - `iceberg.rest-catalog.http-headers` 写入本角色已部署的请求头。认证头和协议头由相应 owner 保管。要转交给 BE 的值必须符合公开路由约束。用本机引用生成的私有路径或头值仅用于本角色请求。
 - `iceberg.rest.server-routing-headers` 声明可以转交的服务端路由头名称。它是同名扩展中的逗号分隔列表。例如 `iceberg.rest.server-routing-headers=x-region` 准许在实际 BE 路由中携带服务器下发的 `x-region`。认证头、协议头和空名称在预检拒绝。
