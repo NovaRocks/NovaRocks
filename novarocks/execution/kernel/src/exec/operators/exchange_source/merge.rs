@@ -288,7 +288,7 @@ fn resume() -> StepResult {
     StepResult::new(None, NextStep::Runnable, 0)
 }
 
-// Design: ADR-0458 (docs/adr/ADR-0458-merge-ordered-exchange-inputs-before-the-final-window.md)
+// Design: ADR-0459 (docs/adr/ADR-0459-merge-ordered-exchange-inputs-before-the-final-window.md)
 impl Merge {
     fn progress(
         &self,
