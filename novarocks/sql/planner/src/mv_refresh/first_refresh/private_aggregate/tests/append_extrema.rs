@@ -27,7 +27,7 @@ use novarocks_connector_api::connector::{
 #[test]
 fn private_append_extrema_uses_one_signed_window_and_ready_only_witnesses() {
     let (query, catalog, layout) = fixture_with_sql(
-        "SELECT region, min(value) AS lo, max(k) AS hi, min(value) AS repeat_lo, sum(value) AS total \
+        "SELECT region, min(value) AS lo, max(k) AS hi, min(value) AS repeat_lo, sum(amount) AS total \
          FROM ice.db.fact GROUP BY region",
     );
     assert!(private_aggregate_append_only_extrema_available(

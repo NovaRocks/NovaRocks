@@ -38,6 +38,8 @@ use super::{
 pub const CONNECTOR_NAME: &str = "connector.name";
 pub const CATALOG_TYPE: &str = "iceberg.catalog.type";
 pub const CATALOG_TYPE_GUIDANCE: &str = "requires REST, GLUE or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md";
+pub const FS_CACHE_ENABLED: &str = "fs.cache.enabled";
+pub const METADATA_CACHE_ENABLED: &str = "iceberg.metadata-cache.enabled";
 pub const S3_ENABLED: &str = "fs.s3.enabled";
 pub const S3_PATH_STYLE: &str = "s3.path-style-access";
 pub const STORAGE_PROTOCOL: &str = "s3.storage-protocol";
@@ -557,9 +559,14 @@ const RULES: &[Rule] = rules! {
     "fs.local.enabled", ALL, Supported(Boolean), Fixed("false"), Role(Both),
         "Trino local filesystem access must remain disabled"
         => disabled_capability("Provide an equivalent Trino local filesystem binding", Binding::Core);
-    "fs.cache.enabled", ALL, Supported(Boolean), Fixed("false"), Role(Both),
-        "Trino filesystem caching must remain disabled"
-        => disabled_capability("Provide an equivalent catalog filesystem cache", Binding::Core);
+    FS_CACHE_ENABLED, ALL, Supported(Boolean), Trino("false"), Role(Both),
+        "Select the file system cache on every node (disk caching is not available)"
+        => check(Check::Boolean, Canonicalization::Boolean)
+        => digest(DigestDefault::Always);
+    METADATA_CACHE_ENABLED, ALL, Supported(Boolean), Trino("true"), Role(Both),
+        "Cache Iceberg metadata files in coordinator memory when fs.cache.enabled is false"
+        => check(Check::Boolean, Canonicalization::Boolean)
+        => digest(DigestDefault::Always);
     "s3.security-mapping.enabled", ALL, Supported(Boolean), Fixed("false"), Role(Both),
         "Trino S3 security mapping must remain disabled"
         => disabled_capability("Provide an equivalent role-local S3 security mapping", Binding::S3);

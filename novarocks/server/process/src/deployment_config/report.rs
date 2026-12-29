@@ -281,6 +281,33 @@ pub struct EffectiveReport {
     pub plugins: Vec<PluginReport>,
 }
 
+impl EffectiveReport {
+    /// Attribute a missing setting to its selected plugin, without inventing
+    /// a file or line for a manager supplied by the engine.
+    pub(super) fn record_plugin_default(&mut self, origin: &Source, key: &str, text: &str) {
+        let source = Source {
+            purpose: FilePurpose::Plugin,
+            path: origin.path.clone(),
+            key: Some(key.to_owned()),
+            line: None,
+        };
+        let declaration = *super::declared(FilePurpose::Plugin, key);
+        let mut row = property_report(
+            key,
+            source,
+            Some(declaration),
+            None,
+            declaration.description,
+        );
+        if declaration.default == DefaultPolicy::Required {
+            row.default.source = DefaultSource::Trino;
+            row.default.reference = Some(text.to_owned());
+        }
+        row.runtime = RuntimeState::Effective(text.to_owned());
+        self.properties.push(row);
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogPropertyReport {
     pub catalog: String,

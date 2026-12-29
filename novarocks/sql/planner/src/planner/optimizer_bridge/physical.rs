@@ -2000,6 +2000,7 @@ mod tests {
         )
         .unwrap();
         let mut node = base_node(Operator::PhysicalChangeEventExpand(ChangeEventExpandOp {
+            old_row_selection: None,
             events: vec![ChangeEventSpec {
                 predicate: Some(predicate),
                 effect: novarocks_connector_types::ConnectorRowMutationEffect::Insert,

@@ -18,3 +18,28 @@ id	v
 5	e
 6	f
 7	g
+
+-- query 10
+-- types	bigint	integer	integer
+id	amount	priority
+7	120	3
+7	150	3
+9	300	4
+10	500	7
+11	600	NULL
+12	801	1
+
+-- query 11
+-- types	bigint
+ids
+6
+-- types	bigint	bigint	bigint
+id	copies	reused
+7	2	0
+9	1	1
+12	1	1
+
+-- query 13
+-- types	integer
+amount
+300

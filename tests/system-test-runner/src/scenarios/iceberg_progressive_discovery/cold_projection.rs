@@ -166,11 +166,12 @@ impl Scenario for IcebergColdProjection {
             proxy: None,
         });
         let proxy = fixture.proxy.insert(fixture.rest.delayed_object_proxy()?);
-        fixture.rest.static_launch_with_s3(
+        fixture.rest.static_launch_with_properties(
             &root.join("reader-catalog"),
             CATALOG,
             fixture.rest.rest_uri(),
             proxy.endpoint(),
+            source_read_properties(),
         )
     }
 

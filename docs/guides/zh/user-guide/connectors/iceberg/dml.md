@@ -220,13 +220,13 @@ SELECT id,r,d FROM inventory ORDER BY id;
 SELECT count(*) FROM "inventory$snapshots";
 ```
 
-首次 MERGE 命中订单 1，更新分支得到 NULL，整句失败。以上三次必填约束失败在 HTTP 错误中均可见 `GENERIC_USER_ERROR` 和 `query.execution.invalid_data`。快照仍是成功更新后的那一个，定义中仍有两处 `NOT NULL`，也没有订单 2。只保留插入分支后返回 1，读回 (1, Infinity, NaN)、(2, NaN, NaN)，共三个快照。来源中仍有 bad，不要依赖未命中分支来屏蔽普通 CAST 的转换错误。
+首次 MERGE 命中订单 1，更新分支得到 NULL，整句失败。以上三次必填约束失败在 HTTP 错误中均可见 `GENERIC_USER_ERROR` 和 `query.execution.invalid_data`。快照仍是成功更新后的那一个，定义中仍有两处 `NOT NULL`，也没有订单 2。只保留插入分支后返回 1，读回 (1, Infinity, NaN)、(2, NaN, NaN)，共三个快照。来源中仍有 bad，若在来源查询里先做普通 CAST，转换可能在选择 WHEN 之前就失败。
 
 确认操作结论且没有其他使用者后，分别执行 `DROP TABLE updates`、`DROP TABLE inventory` 和 `DROP TABLE sales`。断线时先走[提交核对](lake-publication.md#不确定提交)。
 
 ## ✅ MERGE INTO
 
-目标可以是 V2 主分支或 V3 表。以已有表或受支持的 SELECT 子查询作为来源。不能直接在 UPDATE 后添加 FROM。直接使用内联 VALUES 关系作为 MERGE 来源可能被拒绝，先将变更写入来源表。
+目标可以是 V2 主分支或 V3 表。来源可以是表、查询或内联 VALUES。关联更新使用 MERGE，UPDATE 不接受 FROM。
 
 ```sql
 MERGE INTO orders t
@@ -236,7 +236,7 @@ USING (SELECT id, user_id, amount, ts FROM orders_changes) s
  WHEN NOT MATCHED THEN INSERT (id, user_id, amount, ts) VALUES (s.id, s.user_id, s.amount, s.ts);
 ```
 
-每条 MERGE 当前最多有一条 `WHEN MATCHED` 和一条 `WHEN NOT MATCHED`。匹配分支可改用 `WHEN MATCHED THEN DELETE`，不能继续追加第二条匹配分支。需要分两次处理时，先考虑两次提交之间可见的数据变化和并发写入。
+同一条语句可以按顺序写多条 MATCHED 和 NOT MATCHED。对每一对匹配记录，只有第一条条件成立的 MATCHED 生效。没有匹配目标的来源行按顺序选择一条 INSERT。见[同一订单上的多次操作](order-updates.md#同一订单上的多次操作)。
 
 匹配源的多行命中同一目标行可能导致语句失败。先按连接键分组，用 `HAVING count(*) > 1` 排查重复。不要依赖源行顺序来决定保留哪次更新。
 

@@ -17,6 +17,7 @@
 
 use crate::kernel_control::internal;
 use crate::kernel_input::EvaluationCheckpoints;
+use crate::legacy_decimal::{div_round_i256, pow10_i256};
 use crate::*;
 use arrow_array::*;
 use arrow_buffer::i256;
@@ -98,9 +99,11 @@ pub fn read_basic_value(
         _ => BasicValue::Float(numeric(a, row)?),
     }))
 }
+/// Keep the partial total wide until the single HALF_UP division. A lower
+/// output scale multiplies the denominator, so no remainder is discarded.
 pub struct Decimal128AverageRounding {
     scale_delta: std::cmp::Ordering,
-    factor: i128,
+    factor: i256,
 }
 
 impl Decimal128AverageRounding {
@@ -108,31 +111,29 @@ impl Decimal128AverageRounding {
         let diff = i32::from(output_scale) - i32::from(input_scale);
         Ok(Self {
             scale_delta: diff.cmp(&0),
-            factor: 10i128
-                .checked_pow(diff.unsigned_abs())
-                .ok_or_else(numeric_overflow)?,
+            factor: pow10_i256(diff.unsigned_abs() as usize).map_err(|_| numeric_overflow())?,
         })
     }
 
-    pub fn finish(&self, sum: i128, count: i64) -> Result<i128, KernelFailure> {
+    pub fn finish(&self, sum: i256, count: i64) -> Result<i128, KernelFailure> {
         use std::cmp::Ordering;
-        let scaled = match self.scale_delta {
-            Ordering::Greater => sum.checked_mul(self.factor).ok_or_else(numeric_overflow)?,
-            Ordering::Less => sum / self.factor,
-            Ordering::Equal => sum,
+        let divisor = i256::from_i128(i128::from(count));
+        let (sum, divisor) = match self.scale_delta {
+            Ordering::Greater => (
+                sum.checked_mul(self.factor).ok_or_else(numeric_overflow)?,
+                divisor,
+            ),
+            Ordering::Less => (
+                sum,
+                divisor
+                    .checked_mul(self.factor)
+                    .ok_or_else(numeric_overflow)?,
+            ),
+            Ordering::Equal => (sum, divisor),
         };
-        Ok(round_i128(scaled, count))
+        div_round_i256(sum, divisor)
+            .map_err(|_| numeric_overflow())?
+            .to_i128()
+            .ok_or_else(numeric_overflow)
     }
-}
-
-pub fn round_i128(sum: i128, count: i64) -> i128 {
-    let divisor = count as i128;
-    let mut q = sum / divisor;
-    let r = sum % divisor;
-    let abs_b = divisor.abs();
-    let threshold = (abs_b >> 1) + (abs_b & 1);
-    if r.abs() >= threshold {
-        q += if (sum ^ divisor) < 0 { -1 } else { 1 };
-    }
-    q
 }

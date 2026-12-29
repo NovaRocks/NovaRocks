@@ -1487,6 +1487,9 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/decimal_filter` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/decimal_mapping` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/decimal_rounding` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/metadata_mapping`
+- `sql-case:mysql/metadata_names`
+- `sql-case:mysql/metadata_zero`
 - `sql-case:mysql/orders` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/receipt` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/source_types` (paused: NovaRocks MySQL connector support is pending.)
@@ -1494,6 +1497,11 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/time_projection` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/zero_date` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/zero_filter` (paused: NovaRocks MySQL connector support is pending.)
+
+**System primary**
+
+- `system-scenario:mysql/metadata-8` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
+- `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 
 ### `object-storage`
 
@@ -1921,6 +1929,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2527,6 +2536,7 @@ SQL client session, statement completion, and query control
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 
 ### `trino.interop`
 
@@ -2552,6 +2562,7 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 
 ### `trino.protocol`
 
@@ -2563,6 +2574,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g5/proxy` · [definition](../system-test-runner/src/scenarios/auth_g5/proxy.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

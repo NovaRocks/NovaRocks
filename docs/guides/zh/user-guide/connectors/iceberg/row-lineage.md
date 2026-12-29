@@ -37,7 +37,7 @@ v3 表中：
 - INSERT INTO 追加的新逻辑行在实际提交时分配 `_row_id`
 - UPDATE 复用原行的 `_row_id`，仅推进 `_last_updated_sequence_number`
 - DELETE 不分配新 ID；部分覆盖写 DV，完整覆盖逻辑移除数据文件及独占旧位置删除项
-- 写指定 branch / MERGE INTO 等高级 DML 都依赖 row-lineage
+- 写指定分支要求 V3。V2 主分支也可以执行 MERGE
 
 ## ✅ 元数据列读
 
@@ -55,7 +55,7 @@ SELECT id, v, _row_id, _last_updated_sequence_number
 
 首次 v3 提交为保留的历史 manifest 分配范围。UPDATE 与所有 MERGE 形状统一使用 MOR，
 无需设置 write-mode 属性；旧行的匹配与删除仍使用 Connector 签发的物理身份。
-MERGE 按 `_file` 判断匹配，并按物理位置判重，不以可能为空的 `_row_id` 判断是否命中。
+MERGE 按 `_file` 判断匹配，并按物理位置和选中的 WHEN 判重，不以可能为空的 `_row_id` 判断是否命中。
 [物化视图](materialized-views.md)可完整读取 v2 和 v3 基表。依赖行谱系的增量算法还需核对具体快照的 row range。
 
 ## INSERT 的行标识分配
@@ -67,7 +67,7 @@ next-row-id 分配。没有物理行 ID 时，读端从继承的 first_row_id �
 - v2 升级到 v3 后尚未赋值的历史 EXISTING 文件继续留空，在第一次提交中获得 ID，计入实际分配量。
 - snapshot first-row-id 来自本轮 next-row-id，added-rows 来自 manifest-list 的实际分配结果；
   row range 属于 snapshot，不是每个 data file 的预测预算。
-- MERGE 的 replacement 输出保留源 ID，另外声明的新插入输出仍未赋值；后续 INSERT 不会复用这些新 ID。
+- 同一目标行只有一份更新结果时，这份结果继承已有 ID。若不同 WHEN 为该行生成两份更新结果，两份都取得新 ID。新增行也各自取新 ID。
 
 ## ✅ DELETE 与 DV 合并
 
@@ -79,7 +79,7 @@ v3 DELETE 将本次与旧删除位置按文件合并；部分覆盖写最终 DV�
 UPDATE 与 MERGE 的更新分支统一使用 MOR，write-mode 属性不影响策略：
 
 - 旧物理行按同一逐文件规则删除：部分覆盖写 DV；完整覆盖移除 data file 及它独占的旧位置删除项，不新增 DV。这不是 COW 整文件重写
-- 新 data file 中改后的行保留物理 `_row_id`
+- 单次更新沿用已有 `_row_id`。多个更新结果或没有可继承 ID 时按新行分配
 - 改后行的 `_last_updated_sequence_number` 写 NULL，由新文件 data sequence 继承实际提交版本
 
 例如 main 上开始 UPDATE 时表级 sequence 为 10，另一个 branch 先提交用掉 11，而 main head 未变。

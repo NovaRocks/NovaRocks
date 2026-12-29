@@ -1,5 +1,5 @@
 -- query 3
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	2	14
 east	2	300
@@ -9,7 +9,7 @@ west	1	11
 west	1	50
 
 -- query 4
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	2	14
 east	2	300
@@ -19,7 +19,7 @@ west	1	11
 west	1	50
 
 -- query 8
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	3	21
 east	3	390
@@ -31,7 +31,7 @@ west	2	22
 west	2	130
 
 -- query 9
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	3	21
 east	3	390
@@ -43,7 +43,7 @@ west	2	22
 west	2	130
 
 -- query 13
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	2	14
 east	2	290
@@ -55,7 +55,7 @@ west	2	22
 west	2	130
 
 -- query 14
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	2	14
 east	2	290

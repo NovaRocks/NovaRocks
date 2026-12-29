@@ -702,7 +702,7 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
     }
 
     #[cfg(test)]
-    fn for_test() -> Self {
+    pub(crate) fn for_test() -> Self {
         Self::new(
             LogicalExecutionSupervisorConfig::new(
                 std::time::Duration::from_secs(60),

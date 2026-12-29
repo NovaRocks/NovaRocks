@@ -259,29 +259,26 @@ fn rollup_plan_for_groupby_subset() {
         ],
     );
 
-    let plan = plan_rollup(
-        &q_group_by,
-        &q_aggs,
-        &q_arena,
-        &q_names,
-        &mv_agg,
-        &mv_outputs,
-        &mv_arena,
-        &mv_names,
-    )
-    .expect("subset rollup must be rewritable");
-
+    let rollup = |calls: &[ScalarAggregateSpec]| {
+        plan_rollup(
+            &q_group_by,
+            calls,
+            &q_arena,
+            &q_names,
+            &mv_agg,
+            &mv_outputs,
+            &mv_arena,
+            &mv_names,
+        )
+    };
+    // Group totals MAX and 0 cannot distinguish MAX,1,-1 from MAX,-1,1.
+    assert!(rollup(&q_aggs).is_none());
+    let plan = rollup(&q_aggs[1..]).expect("COUNT rollup is still exact");
     assert!(matches!(plan.kind, RollupKind::Rollup));
-    assert_eq!(plan.items.len(), 2);
-    // sum(v) rolls up over MV output `s` (index 2) with rollup_fn=sum.
-    assert_eq!(plan.items[0].mv_output_index, 2);
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(plan.items[0].mv_output_index, 3);
     assert_eq!(plan.items[0].rollup_fn, "sum");
-    assert!(!plan.items[0].needs_coalesce);
-    // count(*) rolls up over MV output `c` (index 3) with rollup_fn=sum.
-    assert_eq!(plan.items[1].mv_output_index, 3);
-    assert_eq!(plan.items[1].rollup_fn, "sum");
-    // SUM remains nullable; preserve COUNT's non-null published type.
-    assert!(plan.items[1].needs_coalesce);
+    assert!(plan.items[0].needs_coalesce);
 }
 
 #[test]

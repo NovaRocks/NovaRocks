@@ -1828,9 +1828,9 @@ avg_huge_decimal
 1546458737.10786224792657569848
 
 -- query 143
--- types	decimal(38, 6)
+-- types	decimal(38, 0)
 avg_max_decimal
-15464587371019.947368
+15464587371020
 
 -- query 144
 -- types	decimal(38, 15)	decimal(38, 15)	decimal(38, 20)	decimal(38, 20)	decimal(38, 0)	decimal(38, 0)

@@ -166,3 +166,70 @@ fn role_preflight_separates_glue_and_file_service_configuration() {
         assert!(!data.exists());
     }
 }
+
+#[test]
+fn cache_manager_paths_follow_the_role_data_root_and_precede_catalog_setup() {
+    for role in ["fe", "be"] {
+        let temp = tempfile::tempdir().unwrap();
+        let etc = temp.path().join("role");
+        let data = temp.path().join("data");
+        write_role(
+            &etc,
+            &data,
+            role,
+            "cache-manager.config-files=cache.properties\n",
+            "",
+        );
+        fs::create_dir(etc.join("catalog")).unwrap();
+        fs::write(etc.join("catalog/orders.properties"), "invalid=hidden\n").unwrap();
+        fs::write(etc.join("cache.properties"), "cache-manager.name=memory\n").unwrap();
+        let selected = data.join("cache.properties");
+        let error = resolve_role(role, &etc)
+            .err()
+            .expect("absent cache manager");
+        let diagnostic = error
+            .downcast_ref::<novarocks_server_process::deployment_config::Diagnostic>()
+            .unwrap();
+        assert_eq!(diagnostic.source.path, selected);
+        assert!(!data.exists());
+
+        fs::create_dir(&data).unwrap();
+        fs::write(
+            selected,
+            "cache-manager.name=memory\nfs.memory-cache.max-size=64kB\n",
+        )
+        .unwrap();
+        fs::write(etc.join("catalog/orders.properties"), REST_DEFINITION).unwrap();
+        let config = match resolve_role(role, &etc).unwrap() {
+            ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => role.config,
+            _ => panic!("expected one role"),
+        };
+        assert_eq!(
+            config.prepared_cache_managers.memory.max_size(1_049),
+            65_536
+        );
+    }
+}
+
+#[test]
+fn cache_manager_memory_cannot_satisfy_a_catalog_request_for_disk() {
+    for role in ["fe", "be"] {
+        let temp = tempfile::tempdir().unwrap();
+        let etc = temp.path().join("role");
+        let data = temp.path().join("data");
+        write_role(&etc, &data, role, "", "");
+        fs::create_dir(etc.join("catalog")).unwrap();
+        fs::write(
+            etc.join("catalog/orders.properties"),
+            format!("{REST_DEFINITION}fs.cache.enabled=true\n"),
+        )
+        .unwrap();
+        let error = resolve_role(role, &etc)
+            .err()
+            .expect("missing disk manager");
+        let visible = format!("{error:#}");
+        assert!(visible.contains("orders.properties:4"), "{visible}");
+        assert!(visible.contains("fs.cache.enabled"), "{visible}");
+        assert!(!data.exists());
+    }
+}

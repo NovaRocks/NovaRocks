@@ -31,6 +31,7 @@ fn lowers_global_and_keyed_assertions_without_losing_their_subjects() {
             subquery_text: "select account_id from accounts".to_string(),
             desired_num_rows: Some(1),
             assertion: PlanRowCountAssertion::Le,
+            partition_keys: None,
             group_key_column_ids: Vec::new(),
             group_key_labels: Vec::new(),
             keyed_message_prefix: None,
@@ -136,14 +137,19 @@ fn conditional_keyed_assertion_keeps_true_only_scope_and_independent_stage() {
         kind: ExprKind::Literal(LiteralValue::String("fixture.parquet".into())),
         value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
     };
+    let mut assertion = PlanAssertOneRowNode::per_key_at_most_one(
+        "mutation",
+        vec![key.column_id, position.column_id, action.column_id],
+        vec!["_file".into(), "_pos".into(), "selected_clause".into()],
+        "duplicate selected target",
+        Some(mask.column_id),
+    )
+    .with_declared_violation(Some(
+        novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES,
+    ));
+    assertion.partition_keys = Some(vec![key.column_id, position.column_id]);
     let keyed = PhysicalPlanNode {
-        kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode::per_key_at_most_one(
-            "mutation",
-            vec![key.column_id, position.column_id, action.column_id],
-            vec!["_file".into(), "_pos".into(), "selected_clause".into()],
-            "duplicate selected target",
-            Some(mask.column_id),
-        )),
+        kind: PhysicalPlanKind::AssertOneRow(assertion),
         children: vec![values(
             columns.clone(),
             vec![
@@ -203,8 +209,8 @@ fn conditional_keyed_assertion_keeps_true_only_scope_and_independent_stage() {
     );
     assert_eq!(
         keys.len(),
-        3,
-        "conditional exchange retains the complete tuple"
+        2,
+        "different clauses for the same target must reach the same worker"
     );
     let fragment = &plan.fragments()[&edge.destination.fragment];
     assert_eq!(
@@ -222,6 +228,7 @@ fn conditional_keyed_assertion_keeps_true_only_scope_and_independent_stage() {
         })
         .unwrap();
     assert!(matches!(assertion, RowCountAssertionSpec::PerKeyAtMostOne {
-        applicability: novarocks_physical_plan::AssertionApplicability::WhenTrue(mask), keys: actual_keys, ..
-    } if mask == applies && actual_keys == keys));
+        applicability: novarocks_physical_plan::AssertionApplicability::WhenTrue(mask), keys: actual_keys, declared_violation, ..
+    } if mask == applies && actual_keys.len() == 3 && actual_keys.starts_with(keys)
+        && *declared_violation == Some(novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES)));
 }

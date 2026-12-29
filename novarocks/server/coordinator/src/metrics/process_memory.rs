@@ -27,6 +27,7 @@ use prometheus::Registry;
 #[derive(Clone)]
 pub struct CoordinatorProcessMemoryObservation {
     pub allocator: &'static str,
+    pub file_system_cache: Option<novarocks_node_management::node_metrics::CacheObservation>,
     pub sample: Arc<dyn Fn() -> PhysicalMemoryReading + Send + Sync>,
 }
 
@@ -40,7 +41,8 @@ impl ProcessMemoryGauges {
         registry: &Registry,
         observation: CoordinatorProcessMemoryObservation,
     ) -> Result<Self, String> {
-        let common = ProcessMemoryMetrics::register(registry, observation.allocator)?;
+        let common = ProcessMemoryMetrics::register(registry, observation.allocator)?
+            .with_cache(registry, observation.file_system_cache.clone())?;
         Ok(Self {
             observation,
             common,

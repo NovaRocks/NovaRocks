@@ -210,6 +210,7 @@ fn source_package_with_input(
     ];
     let routes = (0..2)
         .map(|index| p::ChangeStreamRoute {
+            when_true: None,
             route_id: ConnectorWriteRouteId::from_bytes([index as u8 + 1; 32]),
             write_target_ordinal: ordinals[index],
             accepted_effects: if index == 0 {

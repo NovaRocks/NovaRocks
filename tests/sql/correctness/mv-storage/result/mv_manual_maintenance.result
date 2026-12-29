@@ -51,20 +51,20 @@ metric_name	metric_value
 metric_name	metric_value
 
 -- query 33
--- types	bigint	bigint
+-- types	bigint	decimal(20, 0)
 id	amount
 1	10
 2	20
 3	7
 
 -- query 34
--- types	varchar	bigint
+-- types	varchar	decimal(38, 0)
 region	amount
 east	30
 west	7
 
 -- query 36
--- types	varchar	bigint
+-- types	varchar	decimal(38, 0)
 region	amount
 east	30
 west	7

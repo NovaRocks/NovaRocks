@@ -1,0 +1,19 @@
+-- query 2
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+item	decimal(20,0)	""	public id
+
+-- query 3
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+order_id	decimal(20,0)	""	""
+
+-- query 4
+-- types	varchar	varchar
+table_name	column_name
+orders	order_id
+
+-- query 5
+-- types	varchar	varchar
+column_name	data_type
+item	decimal(20,0)

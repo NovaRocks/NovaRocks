@@ -150,12 +150,16 @@ def mutations(p, c):
     upsert = (f"MERGE INTO {t} t USING (SELECT 2 AS k, 4 AS v UNION ALL SELECT 3, 5) s "
               "ON t.id=s.k WHEN MATCHED THEN UPDATE SET salary=s.v "
               "WHEN NOT MATCHED THEN INSERT (id,salary) VALUES (s.k,s.v)")
+    unselected = (f"MERGE INTO {t} t USING (VALUES 1) s(k) ON t.id=s.k "
+                  "WHEN MATCHED AND s.k=1 THEN UPDATE SET salary=1 "
+                  "WHEN MATCHED AND FALSE THEN DELETE "
+                  "WHEN NOT MATCHED THEN INSERT VALUES (s.k,0)")
     remove = f"MERGE INTO {t} t USING (SELECT 1 AS k) s ON t.id=s.k WHEN MATCHED THEN DELETE"
     for action, specific in [
-        ("INSERT", [upsert, f"INSERT INTO {t} VALUES (4,6)",
+        ("INSERT", [unselected, upsert, f"INSERT INTO {t} VALUES (4,6)",
                     f"ALTER TABLE {t} EXECUTE add_files(location => 's3://warehouse/absent/', format => 'PARQUET')"]),
         ("UPDATE", [upsert, f"UPDATE {t} SET salary=1 WHERE id=1"]),
-        ("DELETE", [remove, f"DELETE FROM {t} WHERE id=2", f"TRUNCATE TABLE {t}"]),
+        ("DELETE", [unselected, remove, f"DELETE FROM {t} WHERE id=2", f"TRUNCATE TABLE {t}"]),
         ("OWNERSHIP", [f"DROP TABLE {t}", f"ALTER TABLE {t} ADD COLUMN extra INTEGER"]),
     ]:
         p.policy(catalog=access(table(name, rights=[r for r in ALL if r != action])))

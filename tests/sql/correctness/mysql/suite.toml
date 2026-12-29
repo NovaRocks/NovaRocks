@@ -36,3 +36,15 @@ catalogs = ["mysql", "mysql_zero"]
 [case_conditions.cross_catalog]
 catalogs = ["mysql", "ice_rest"]
 default_catalog = "ice_rest"
+
+[case_conditions.metadata_mapping]
+engine_scope = { engines = ["novarocks", "trino"] }
+catalogs = ["mysql_cached"]
+
+[case_conditions.metadata_names]
+engine_scope = { engines = ["novarocks", "trino"] }
+catalogs = ["mysql", "mysql_names", "mysql_limited"]
+
+[case_conditions.metadata_zero]
+engine_scope = { engines = ["novarocks", "trino"] }
+catalogs = ["mysql", "mysql_zero"]

@@ -612,33 +612,53 @@ impl CoordinatorSystemTableProvider {
                     .await?;
                 &listed
             };
+            let mut selected = Vec::new();
             for name in names {
-                if !visible.contains(name)
-                    || !request.key_constraint.allows(2, name)
-                    || (exact_names.is_some()
-                        && self.source.can_probe_discovery_name(catalog, name)?)
+                if visible.contains(name)
+                    && request.key_constraint.allows(2, name)
+                    && (exact_names.is_none()
+                        || !self.source.can_probe_discovery_name(catalog, name)?)
                 {
-                    continue;
+                    selected.push(name);
                 }
-                if table == DiscoveryTable::Relations {
-                    emit_relation(batches, request, catalog, schema, name, kind, jdbc).await?;
-                } else if table == DiscoveryTable::ViewDefinitions && !projection.view_definition {
-                    batches
-                        .push(&[Some(catalog), Some(schema), Some(name), None])
+            }
+            let size = novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT.get();
+            for page in selected.chunks(size) {
+                if table == DiscoveryTable::Columns
+                    && kind == DiscoveryRelationKind::Table
+                    && page.len() > 1
+                {
+                    self.source
+                        .prefetch_table_columns(
+                            catalog,
+                            schema,
+                            page.iter().map(|s| (*s).to_owned()).collect(),
+                        )
                         .await?;
-                } else {
-                    self.emit_observed(
-                        batches,
-                        request,
-                        catalog,
-                        schema,
-                        name,
-                        Some(kind),
-                        output,
-                        &mut pending,
-                        None,
-                    )
-                    .await?;
+                }
+                for &name in page {
+                    if table == DiscoveryTable::Relations {
+                        emit_relation(batches, request, catalog, schema, name, kind, jdbc).await?;
+                    } else if table == DiscoveryTable::ViewDefinitions
+                        && !projection.view_definition
+                    {
+                        batches
+                            .push(&[Some(catalog), Some(schema), Some(name), None])
+                            .await?;
+                    } else {
+                        self.emit_observed(
+                            batches,
+                            request,
+                            catalog,
+                            schema,
+                            name,
+                            Some(kind),
+                            output,
+                            &mut pending,
+                            None,
+                        )
+                        .await?;
+                    }
                 }
             }
         }

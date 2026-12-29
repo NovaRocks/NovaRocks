@@ -18,7 +18,7 @@
 //! OAuth2 uses the same declarations and source tracking in preview and startup.
 
 use super::*;
-use novarocks_http_security::config::{Discovery, OAuth2Settings};
+use novarocks_http_security::config::{Discovery, OAuth2Settings, RefreshKey, RefreshTokens};
 use url::Url;
 
 struct Settings<'a>(&'a mut RoleDirectory);
@@ -67,6 +67,49 @@ impl Settings<'_> {
 
     fn text(&mut self, key: &str) -> Result<Option<String>, Diagnostic> {
         self.read(key, None, |s| Some(s.to_owned()))
+    }
+
+    fn refresh(&mut self) -> Result<Option<RefreshTokens>, Diagnostic> {
+        if !self
+            .read("refresh-tokens", Some("false"), |s| parse_boolean(s).ok())?
+            .expect("declared default")
+        {
+            for suffix in [
+                "secret-key",
+                "issued-token.timeout",
+                "issued-token.issuer",
+                "issued-token.audience",
+            ] {
+                self.unused(&format!("refresh-tokens.{suffix}"))?;
+            }
+            return Ok(None);
+        }
+        let key = self
+            .read("refresh-tokens.secret-key", None, |s| {
+                if s.is_empty() {
+                    Some(None)
+                } else {
+                    RefreshKey::parse(s).map(Some)
+                }
+            })?
+            .flatten();
+        let timeout = self
+            .read("refresh-tokens.issued-token.timeout", Some("1h"), |s| {
+                refresh_interval(s, 0)
+            })?
+            .expect("declared default");
+        let mut name = |suffix| {
+            self.read(suffix, Some("Trino_coordinator"), |s| {
+                (!s.is_empty()).then(|| s.to_owned())
+            })
+            .map(|v| v.expect("declared default"))
+        };
+        Ok(Some(RefreshTokens {
+            key,
+            timeout,
+            issuer: name("refresh-tokens.issued-token.issuer")?,
+            audience: name("refresh-tokens.issued-token.audience")?,
+        }))
     }
 
     fn endpoint(&mut self, key: &str, required: bool) -> Result<Option<Url>, Diagnostic> {
@@ -142,6 +185,7 @@ pub(super) fn prepare(
         issuer,
         client_id,
         client_secret,
+        refresh: r.refresh()?,
         state_key: r.text("state-key")?.map(SecretValue::new),
         challenge_timeout: r
             .read("challenge-timeout", Some("15m"), |s| refresh_interval(s, 1))?

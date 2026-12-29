@@ -37,7 +37,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id BIGINT NOT NULL,
   region VARCHAR,
   day VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 
 -- query 4

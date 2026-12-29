@@ -1,0 +1,78 @@
+-- query 3
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+id	integer	""	""
+amount	number	""	""
+
+-- query 4
+-- types	varchar	varchar
+column_name	data_type
+id	integer
+amount	number
+
+-- query 5
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+amount	number	""	""
+
+-- query 7
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+id	integer	""	""
+
+-- query 8
+-- types	varchar	varchar
+column_name	data_type
+id	integer
+
+-- query 9
+-- types	varchar
+Table
+oversize
+prices
+
+-- query 10
+-- types	varchar	varchar
+table_name	column_name
+prices	id
+
+-- query 14
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+id	integer	""	""
+amount	varchar	""	""
+
+-- query 15
+-- types	varchar	varchar
+column_name	data_type
+id	integer
+amount	varchar
+
+-- query 19
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+id	integer	""	""
+amount	decimal(38,0)	""	""
+
+-- query 20
+-- types	varchar	varchar
+column_name	data_type
+id	integer
+amount	decimal(38,0)
+
+-- query 25
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+id	integer	""	""
+amount	number	""	""
+
+-- query 26
+-- types	varchar	varchar
+column_name	data_type
+id	integer
+amount	number
+
+-- query 27
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+amount	number	""	""

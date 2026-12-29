@@ -26,6 +26,8 @@ use crate::{Column, Row, SessionOffset, Value};
 #[derive(Clone)]
 pub enum Tls {
     Disabled,
+    Required,
+    VerifyCa { ca_pem: Vec<u8> },
     VerifyIdentity { ca_pem: Vec<u8> },
 }
 
@@ -106,8 +108,14 @@ impl Endpoint {
     async fn open(&self, access: &'static str) -> Result<Operation, Failure> {
         let ssl = match &self.tls {
             Tls::Disabled => None,
-            Tls::VerifyIdentity { ca_pem } => Some(
+            Tls::Required => Some(
                 SslOpts::default()
+                    .with_danger_accept_invalid_certs(true)
+                    .with_danger_skip_domain_validation(true),
+            ),
+            Tls::VerifyIdentity { ca_pem } | Tls::VerifyCa { ca_pem } => Some(
+                SslOpts::default()
+                    .with_danger_skip_domain_validation(matches!(self.tls, Tls::VerifyCa { .. }))
                     .with_disable_built_in_roots(true)
                     .with_root_certs(vec![ca_pem.clone().into()]),
             ),
@@ -268,11 +276,11 @@ impl Read {
 
     /// The caller controls backpressure and cancellation by polling this future.
     /// A row carries the actual execution metadata, including aliases and flags.
-    pub async fn stream(
+    pub async fn stream<F: Future<Output = ControlFlow<()>>>(
         mut self,
         sql: &str,
         params: Vec<Value>,
-        mut consume: impl AsyncFnMut(Row) -> ControlFlow<()>,
+        mut consume: impl FnMut(Row) -> F,
     ) -> Result<ReadEnd, Failure> {
         let statement = self.0.prepare(sql, params.len()).await?;
         if statement.num_columns() == 0 {

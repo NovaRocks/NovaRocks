@@ -74,7 +74,7 @@ lo_orderkey	lo_linenumber	c
 10007	0	60
 
 -- query 27
--- types	integer	bigint
+-- types	integer	decimal(38, 0)
 lo_orderkey	s
 10000	106480
 10001	107280
@@ -86,7 +86,7 @@ lo_orderkey	s
 10007	109680
 
 -- query 29
--- types	integer	bigint
+-- types	integer	decimal(38, 0)
 lo_orderkey	s
 10000	106480
 10002	108480

@@ -131,6 +131,35 @@ SELECT count(*) AS remaining FROM ${case_db}.rwm18_delete_all_empty FOR VERSION 
 SELECT count(*) AS main_rows FROM ${case_db}.rwm18_delete_all_empty;
 
 -- query 24
+-- @skip_result_check=true
+INSERT INTO ${case_db}.rwm18_delete_all_empty VALUES (7), (8);
+
+-- query 25
+-- @skip_trino=Trino cannot create Iceberg branches.
+-- @skip_result_check=true
+CREATE BRANCH review_changes IN TABLE ice_rest.${case_db}.rwm18_delete_all_empty;
+INSERT INTO ${case_db}.rwm18_delete_all_empty @review_changes VALUES (9);
+
+-- query 26
+-- @skip_trino=The branch exists only in NovaRocks.
+-- @skip_result_check=true
+-- @expect_update_count=2
+DELETE FROM ${case_db}.rwm18_delete_all_empty @review_changes
+WHERE id IN (SELECT id FROM ${case_db}.rwm18_delete_all_empty);
+
+-- query 27
+-- @skip_trino=The branch exists only in NovaRocks.
+SELECT id FROM ${case_db}.rwm18_delete_all_empty FOR VERSION AS OF 'review_changes' ORDER BY id;
+
+-- query 28
+SELECT id FROM ${case_db}.rwm18_delete_all_empty ORDER BY id;
+
+-- query 29
+-- @skip_trino=The branch exists only in NovaRocks.
+-- @skip_result_check=true
+DROP BRANCH review_changes IN TABLE ice_rest.${case_db}.rwm18_delete_all_empty;
+
+-- query 30
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_delete_all;

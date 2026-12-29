@@ -156,6 +156,24 @@ impl PinnedCatalogListing {
         Self::check_discovery(result, &entry.identity, DiscoveryRelationKind::Table)
     }
 
+    pub async fn prefetch_table_columns(
+        &self,
+        schema: &str,
+        tables: Vec<String>,
+    ) -> Result<(), ConnectorError> {
+        self.pin
+            .binding()
+            .metadata()
+            .prefetch_table_columns(
+                ConnectorListTablesRequest {
+                    namespace: self.namespace(schema),
+                    page_size: ConnectorListingPageSize::DEFAULT,
+                    context: self.context.clone(),
+                },
+                tables,
+            )
+            .await
+    }
     pub async fn table_names(
         &self,
         schema: &str,

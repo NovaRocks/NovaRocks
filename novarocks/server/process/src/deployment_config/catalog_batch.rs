@@ -118,6 +118,10 @@ impl PreparedCatalogDeployment {
 
 #[derive(Clone)]
 pub enum PreparedRoleCatalog {
+    MySql {
+        handle: CatalogHandle,
+        configuration: std::sync::Arc<novarocks_mysql::config::Config>,
+    },
     Iceberg(Box<PreparedRoleIcebergCatalog>),
     PausedPaimon {
         handle: CatalogHandle,
@@ -129,7 +133,7 @@ impl PreparedRoleCatalog {
     pub fn handle(&self) -> &CatalogHandle {
         match self {
             Self::Iceberg(entry) => &entry.handle,
-            Self::PausedPaimon { handle, .. } => handle,
+            Self::MySql { handle, .. } | Self::PausedPaimon { handle, .. } => handle,
         }
     }
 
@@ -137,6 +141,7 @@ impl PreparedRoleCatalog {
         let name = match self {
             Self::Iceberg(_) => "iceberg",
             Self::PausedPaimon { .. } => "paimon",
+            Self::MySql { .. } => "mysql",
         };
         ConnectorName::parse(name).expect("sealed catalog connector name")
     }
@@ -148,6 +153,7 @@ pub struct PreparedRoleIcebergCatalog {
     pub handle: CatalogHandle,
     pub catalog: RoleIcebergCatalog,
     pub storage: Option<IcebergS3Deployment>,
+    pub cache: novarocks_iceberg::catalog_config::IcebergCacheConfig,
     pub parquet_use_column_index: bool,
 }
 
@@ -315,6 +321,11 @@ fn visible_catalog_error(
 }
 
 enum FrozenCatalog {
+    MySql(
+        CatalogHandle,
+        BTreeMap<String, String>,
+        Vec<CatalogPropertyReport>,
+    ),
     Iceberg(PreparedIcebergDeclaration),
     PausedPaimon(PreparedRoleCatalog, Vec<CatalogPropertyReport>),
 }
@@ -356,6 +367,17 @@ fn prepare_static_catalogs(
             )
             .with_context(|| origin(name, files))?,
             FrozenCatalog::PausedPaimon(entry, rows) => (entry, rows),
+            FrozenCatalog::MySql(handle, values, rows) => {
+                let configuration = prepare_mysql(values, namespaces, lookup)
+                    .with_context(|| origin(name, files))?;
+                (
+                    PreparedRoleCatalog::MySql {
+                        handle,
+                        configuration: std::sync::Arc::new(configuration),
+                    },
+                    rows,
+                )
+            }
         };
         reports.extend(rows);
         prepared.insert(name.clone(), entry);
@@ -366,8 +388,10 @@ fn prepare_static_catalogs(
 pub(super) fn public_catalog_supported(registry: &DeclarationRegistry, connector: &str) -> bool {
     // The public file shares Trino spelling and is prepared by a shared connector.
     // Connector-only catalogs have a distinct directory.
-    connector == novarocks_iceberg::catalog_config::declarations::DECLARATIONS.connector
-        && registry.catalog_owner(connector).is_some()
+    matches!(
+        connector,
+        novarocks_iceberg::CONNECTOR_NAME | novarocks_mysql::CONNECTOR_NAME
+    ) && registry.catalog_owner(connector).is_some()
 }
 
 fn freeze_catalog(
@@ -381,6 +405,18 @@ fn freeze_catalog(
         .and_then(|value| std::str::from_utf8(&value.value).ok())
         .ok_or_else(|| anyhow!("requires literal connector.name"))?;
     match connector {
+        "mysql" => {
+            if matches!(
+                files,
+                CatalogFiles::Trino {
+                    extension: Some(_),
+                    ..
+                }
+            ) {
+                bail!("MySQL does not accept a catalog extension file")
+            }
+            freeze_mysql(registry, name, properties, files.properties())
+        }
         connector if public_catalog_supported(registry, connector) => {
             prepare_iceberg_catalog_file(registry, name, files, properties)
                 .map(FrozenCatalog::Iceberg)
@@ -403,6 +439,7 @@ fn prepare_role_iceberg(
     file: &Path,
 ) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
     let inputs = definition.resolve_with_namespaces(registry, role, namespaces, lookup)?;
+    let cache = definition.cache_config(&inputs, role)?;
     let access_control = match role {
         ClusterRole::Coordinator => Some(
             novarocks_iceberg::catalog_config::declarations::access_control(|key| {
@@ -438,10 +475,114 @@ fn prepare_role_iceberg(
             access_control,
             catalog,
             storage,
+            cache,
             parquet_use_column_index: inputs.parquet_use_column_index()?,
         })),
         reports,
     ))
+}
+
+fn freeze_mysql(
+    registry: &DeclarationRegistry,
+    name: CatalogName,
+    mut properties: BTreeMap<String, RawProperty>,
+    file: &Path,
+) -> Result<FrozenCatalog> {
+    properties.remove("connector.name");
+    let mut values = BTreeMap::new();
+    let mut reports = Vec::new();
+    let mut fact = CanonicalFactWriter::new("novarocks.catalog.static.mysql", 1);
+    fact.sequence(properties.len());
+    for (key, property) in &properties {
+        let value = std::str::from_utf8(&property.value)
+            .map_err(|_| anyhow!("MySQL property {key} requires valid text"))?;
+        let declaration = registry
+            .catalog_declaration("mysql", key)
+            .ok_or_else(|| anyhow!("Unsupported MySQL property {key} at line {}", property.line))?;
+        values.insert(key.clone(), value.to_owned());
+        fact.text(key);
+        let references = References::scan(value);
+        let shape = match references.shape() {
+            super::references::ReferenceShape::Literal => ReferenceUse::Literal,
+            super::references::ReferenceShape::Whole => ReferenceUse::Whole,
+            super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
+        };
+        let sensitive = declaration.sensitive || shape != ReferenceUse::Literal;
+        reports.push(catalog_property_report(
+            registry,
+            CatalogObservation {
+                catalog: name.as_str(),
+                connector: "mysql",
+                key,
+                source: Source {
+                    purpose: FilePurpose::Catalog,
+                    path: file.to_owned(),
+                    key: Some(key.clone()),
+                    line: Some(property.line),
+                },
+                runtime: if sensitive {
+                    RuntimeState::Redacted
+                } else {
+                    RuntimeState::Effective(value.to_owned())
+                },
+                reference: Some(shape),
+                sensitive,
+            },
+        ));
+        let segments = references.segments().collect::<Vec<_>>();
+        fact.sequence(segments.len());
+        for segment in segments {
+            match segment {
+                ReferenceSegment::Literal(text) => {
+                    fact.u32(0);
+                    // Secret values never contribute to the advertised generation.
+                    if !declaration.sensitive || key == "connection-url" {
+                        fact.text(text);
+                    }
+                }
+                ReferenceSegment::Reference { namespace, key } => {
+                    fact.u32(1);
+                    fact.text(&namespace.to_ascii_lowercase());
+                    fact.text(key);
+                }
+            }
+        }
+    }
+    let handle = CatalogHandle::new(
+        name,
+        CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
+    );
+    Ok(FrozenCatalog::MySql(handle, values, reports))
+}
+
+fn prepare_mysql(
+    values: BTreeMap<String, String>,
+    namespaces: &EnvNamespaces,
+    lookup: &mut impl FnMut(&str) -> Option<OsString>,
+) -> Result<novarocks_mysql::config::Config> {
+    let mut resolved = BTreeMap::new();
+    for (key, value) in values {
+        let text = References::scan(&value)
+            .resolve(namespaces, lookup)
+            .map_err(|_| anyhow!("Cannot resolve MySQL property {key}"))?;
+        resolved.insert(key, text.into_owned());
+    }
+    novarocks_mysql::config::Config::parse(&resolved, |path| {
+        let mut entries = read_catalog_properties(Path::new(path))
+            .map_err(|_| anyhow!("Cannot read connection-credential-file"))?;
+        let mut take = |key: &str| {
+            entries
+                .remove(key)
+                .and_then(|entry| String::from_utf8(entry.value).ok())
+                .ok_or_else(|| anyhow!("Invalid {key} in connection-credential-file"))
+        };
+        let user = take("connection-user")?;
+        let password = take("connection-password")?;
+        if !entries.is_empty() {
+            bail!("Unexpected property in connection-credential-file")
+        }
+        Ok((user, novarocks_mysql::SecretValue::new(password)))
+    })
 }
 
 fn prepare_paused_paimon(

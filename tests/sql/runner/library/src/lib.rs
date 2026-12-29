@@ -7433,16 +7433,50 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         "path": path,
                     }))?;
                 }
-                let fixture_catalogs = fixture_endpoints
-                    .map(|ep| {
+                let _signals = (!cli.dry_run && variant.mysql.is_some())
+                    .then(|| mysql::watch_signals(interrupted.clone(), abort.clone()))
+                    .transpose()?;
+                if !cli.dry_run
+                    && let Some(line) = variant.mysql
+                {
+                    let (service, facts) = mysql_inputs.start(
+                        &base_dir,
+                        line,
+                        cluster::startup_timeout(),
+                        interrupted.clone(),
+                    )?;
+                    mysql_batch = Some((line, Arc::new(service)));
+                    results_writer.write(facts)?;
+                }
+                if batch
+                    .catalogs
+                    .contains(&preconfigured_catalogs::CatalogPurpose::MySqlLimited)
+                    && let Some((_, service)) = &mysql_batch
+                {
+                    service.grant_order_id_only()?;
+                }
+                let target_mysql =
+                    mysql_batch
+                        .as_ref()
+                        .filter(|_| needs_target)
+                        .map(|(_, service)| {
+                            mysql::Catalogs::new(
+                                service,
+                                &batch.catalogs,
+                                novarocks_cluster_harness::mysql::MySqlSide::NovaRocks,
+                            )
+                        });
+                let fixture_catalogs = (fixture_endpoints.is_some() || target_mysql.is_some())
+                    .then(|| {
                         preconfigured_catalogs::FixtureCatalogs::prepare(
                             batch
                                 .catalogs
                                 .iter()
                                 .copied()
-                                .filter(|purpose| !purpose.is_mysql())
+                                .filter(|purpose| !purpose.is_mysql() || target_mysql.is_some())
                                 .collect(),
-                            ep,
+                            fixture_endpoints,
+                            target_mysql.as_ref(),
                             &runner_config,
                             &namespace_catalogs,
                             &dataset_bindings,
@@ -8011,21 +8045,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 } else {
                     (None, None)
                 };
-                let _signals = (!cli.dry_run && variant.mysql.is_some())
-                    .then(|| mysql::watch_signals(interrupted.clone(), abort.clone()))
-                    .transpose()?;
-                if !cli.dry_run
-                    && let Some(line) = variant.mysql
-                {
-                    let (service, facts) = mysql_inputs.start(
-                        &base_dir,
-                        line,
-                        cluster::startup_timeout(),
-                        interrupted.clone(),
-                    )?;
-                    mysql_batch = Some((line, Arc::new(service)));
-                    results_writer.write(facts)?;
-                }
                 if !cli.dry_run && needs_target {
                     server_launch_attempted.store(true, Ordering::Release);
                 }

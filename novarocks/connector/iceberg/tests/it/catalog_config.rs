@@ -298,3 +298,190 @@ fn glue_configuration_defers_credential_lookup_and_never_persists_secrets() {
         "hive.metastore.glue.region"
     );
 }
+
+#[test]
+fn catalog_cache_defaults_apply_to_both_static_profiles_and_only_select_memory_on_fe() {
+    use novarocks_cluster_types::ClusterRole::{Coordinator, Worker};
+    use novarocks_iceberg::catalog_config::{
+        IcebergCacheConfig, IcebergCachePolicy, IcebergCatalogKind,
+        declarations::{
+            FS_CACHE_ENABLED, METADATA_CACHE_ENABLED, digest_defaults, normalize_definition_literal,
+        },
+    };
+
+    let defaults = IcebergCacheConfig::parse(|_| None).unwrap();
+    assert_eq!(
+        defaults.select(Coordinator).unwrap(),
+        IcebergCachePolicy::MetadataMemory
+    );
+    assert_eq!(defaults.select(Worker).unwrap(), IcebergCachePolicy::Direct);
+    for kind in [IcebergCatalogKind::Rest, IcebergCatalogKind::Hive] {
+        let digest =
+            digest_defaults(Some(kind), false, false).collect::<std::collections::BTreeMap<_, _>>();
+        let flags = IcebergCacheConfig::parse(|key| digest.get(key).copied()).unwrap();
+        assert_eq!(flags, defaults);
+        for (key, literal) in [
+            (FS_CACHE_ENABLED, "False"),
+            (METADATA_CACHE_ENABLED, "TRUE"),
+        ] {
+            assert_eq!(
+                normalize_definition_literal(key, literal).unwrap(),
+                digest[key]
+            );
+            assert!(IcebergCacheConfig::parse(|name| (name == key).then_some("1")).is_err());
+        }
+    }
+    let disabled =
+        IcebergCacheConfig::parse(|key| (key == METADATA_CACHE_ENABLED).then_some("false"))
+            .unwrap();
+    assert_ne!(disabled, defaults);
+    for role in [Coordinator, Worker] {
+        assert_eq!(disabled.select(role).unwrap(), IcebergCachePolicy::Direct);
+        for metadata in ["true", "false"] {
+            let disk = IcebergCacheConfig::parse(|key| {
+                Some(if key == FS_CACHE_ENABLED {
+                    "true"
+                } else {
+                    metadata
+                })
+            })
+            .unwrap();
+            assert!(disk.select(role).unwrap_err().contains(FS_CACHE_ENABLED));
+        }
+    }
+}
+
+#[tokio::test]
+async fn disk_cache_requires_support_at_each_static_and_development_binding() {
+    use novarocks_connector_api::connector::{
+        CatalogScopeIdentity, ConnectorControlRoleBindingFactory,
+        ConnectorExecutionRoleBindingFactory, ConnectorMaterializationErrorClass,
+        MaterializationContext,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogName, CatalogProperties, CatalogProperty, CatalogVersion,
+        ConnectorName,
+    };
+    use novarocks_fs::{
+        FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner, TokioRefreshExecutor,
+    };
+    use novarocks_iceberg::access_binding::IcebergReadBinding;
+    use novarocks_iceberg::catalog_config::{IcebergCacheConfig, declarations::FS_CACHE_ENABLED};
+    use novarocks_iceberg::resources::{
+        IcebergCatalogRuntime, IcebergExecutionResources, IcebergMetadataResources,
+    };
+    use novarocks_iceberg::role_binding::{
+        IcebergControlCatalogDeployment, IcebergControlRoleBindingFactory,
+        IcebergExecutionCatalogDeployment, IcebergExecutionRoleBindingFactory,
+    };
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let runtime = tokio::runtime::Handle::current();
+    let access = || {
+        IcebergReadBinding::new(
+            None,
+            FsAccessResolver::new(),
+            Arc::new(TokioFileIoRuntime::new(runtime.clone())),
+            TokioRefreshExecutor::shared(runtime.clone()),
+            Arc::new(TokioFileIoSpawner::new(runtime.clone())),
+        )
+    };
+    for deployed in [true, false] {
+        let handle = CatalogHandle::new(
+            CatalogName::parse("lake").unwrap(),
+            CatalogVersion::from_bytes([9; 32]),
+        );
+        let mut fe = IcebergControlRoleBindingFactory::new(
+            IcebergMetadataResources::new(access(), runtime.clone()),
+            NonZeroUsize::MIN,
+        );
+        let mut be = IcebergExecutionRoleBindingFactory::new(
+            IcebergExecutionResources::new(
+                access(),
+                access(),
+                IcebergCatalogRuntime::new(runtime.clone()),
+            ),
+            Default::default(),
+        );
+        let uri = "https://catalog.invalid";
+        let properties = if deployed {
+            let cache =
+                IcebergCacheConfig::parse(|key| (key == FS_CACHE_ENABLED).then_some("true"))
+                    .unwrap();
+            let configuration = prepare_rest_deployment_configuration(
+                IcebergDeploymentText {
+                    value: uri,
+                    sensitive: false,
+                },
+                None,
+            )
+            .unwrap();
+            fe = fe.with_static_catalogs(
+                [(
+                    handle.clone(),
+                    Arc::new(IcebergControlCatalogDeployment {
+                        access_control: Arc::new(novarocks_access_control_rules::AllowAll),
+                        configuration,
+                        cache,
+                        rest_access: None,
+                        storage: None,
+                    }),
+                )]
+                .into(),
+            );
+            be = be.with_static_catalogs(
+                [(
+                    handle.clone(),
+                    IcebergExecutionCatalogDeployment {
+                        cache,
+                        storage: None,
+                        parquet_use_column_index: true,
+                    },
+                )]
+                .into(),
+            );
+            Vec::new()
+        } else {
+            vec![
+                CatalogProperty::new(FS_CACHE_ENABLED, "true").unwrap(),
+                CatalogProperty::new("iceberg.catalog.type", "rest").unwrap(),
+                CatalogProperty::new("uri", uri).unwrap(),
+            ]
+        };
+        let connector = ConnectorName::parse("iceberg").unwrap();
+        let definition =
+            CatalogProperties::new(handle.clone(), connector.clone(), 1, properties, Vec::new())
+                .unwrap();
+        let normalized = fe.normalize_and_validate(definition).unwrap();
+        let catalog = fe.open_catalog(CatalogScopeIdentity::new(
+            connector,
+            handle.catalog_name().clone(),
+            uuid::Uuid::now_v7(),
+        ));
+        let fe_error = catalog
+            .materialize(
+                normalized.clone(),
+                MaterializationContext::new(Instant::now() + Duration::from_secs(5)),
+            )
+            .await
+            .err()
+            .expect("FE requires disk support");
+        let be_error = be
+            .bind(&normalized)
+            .err()
+            .expect("BE requires disk support");
+        for error in [fe_error, be_error] {
+            assert_eq!(
+                error.class(),
+                ConnectorMaterializationErrorClass::InvalidDefinition
+            );
+            assert!(
+                error.detail().contains(FS_CACHE_ENABLED),
+                "{}",
+                error.detail()
+            );
+        }
+    }
+}

@@ -18,7 +18,10 @@
 //! Provider lifetime follows the FE role. Discovery publishes all endpoints together.
 mod callback;
 mod exchange;
+mod refresh;
 mod results;
+pub(crate) use refresh::{Inspection, Renewal};
+mod session;
 use crate::{
     config::OAuth2Settings,
     jwt::{fetch::get, oauth_keys::AccessKeys},
@@ -42,6 +45,7 @@ pub(crate) struct Provider {
 }
 
 struct Endpoints {
+    session: Option<session::SessionCodec>,
     challenge: HeaderValue,
     verifier: Verifier,
     // Retain the resolved addresses for subsequent authorization and logout consumers.
@@ -135,7 +139,7 @@ impl Provider {
         }
     }
 
-    pub(crate) async fn initialize(&self) -> Result<(), String> {
+    pub(crate) async fn initialize(&self, node_version: &str) -> Result<(), String> {
         self.active
             .get_or_try_init(|| async {
                 let s = &self.settings;
@@ -178,6 +182,11 @@ impl Provider {
                     },
                 };
                 Ok::<_, String>(Endpoints {
+                    session: s
+                        .refresh
+                        .as_ref()
+                        .map(|r| session::SessionCodec::new(r, node_version))
+                        .transpose()?,
                     challenge: challenge(&token, &s.scopes)?,
                     verifier,
                     authorization,

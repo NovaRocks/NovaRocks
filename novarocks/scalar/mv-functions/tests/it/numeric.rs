@@ -546,7 +546,7 @@ fn ordinary_numeric_witnesses_determine_the_result_before_program_resolution() {
             AvgDecimalApply,
             Decimal128(7, 2),
             32,
-            Decimal128(38, 8),
+            Decimal128(7, 2),
         ),
     ] {
         let witness = value(input.clone(), true);

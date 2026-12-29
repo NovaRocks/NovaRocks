@@ -483,7 +483,10 @@ fn mysql_reference_config_keeps_the_template_and_rest_catalogs_separate() {
     .unwrap();
     let catalog = crate::mysql::Catalogs {
         network: "mysql-test",
-        properties: BTreeMap::from([("mysql", "connector.name=mysql".into())]),
+        properties: BTreeMap::from([(
+            "mysql",
+            BTreeMap::from([("connector.name".into(), "mysql".into())]),
+        )]),
     };
     for rest in [false, true] {
         let output = root.path().join(if rest { "both" } else { "mysql" });

@@ -28,6 +28,7 @@ Connector 决定如何理解外部表，Catalog 是这份连接定义的实例�
 | 新建表，写入和查询历史 | [第一张 Iceberg 表](../getting-started/first-iceberg-table.md) | REST Catalog 和可写仓库 |
 | 查询已有 Iceberg 表 | [REST、AWS Glue 和 Hive Metastore](iceberg/catalog.md) | HMS 只读，另需数据文件访问权限 |
 | 查询各版本可执行的操作 | [Iceberg 专题](iceberg/README.md) | 按格式版本和具体操作核对 |
+| 查看 MySQL 元数据 | [MySQL 静态目录](mysql.md) | MySQL 8 和 9，当前开放目录、表和列信息 |
 | 查看 Paimon 状态 | [当前限制](paimon.md) | 保留配置与投影，目录和读取目前返回不支持 |
 
 从 Trino 迁移时，先按[数据源、文件和表操作](../migration/lake.md)逐层核对。

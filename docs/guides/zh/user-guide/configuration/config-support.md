@@ -70,7 +70,7 @@
 | `connector.name` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-iceberg | Literal Iceberg connector name |
 | `fs.alluxio.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `fs.azure.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide a supported Azure filesystem binding |
-| `fs.cache.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide an equivalent catalog filesystem cache |
+| `fs.cache.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select the file system cache on every node (disk caching is not available) |
 | `fs.gcs.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide a supported GCS filesystem binding |
 | `fs.hadoop.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide a supported Hadoop filesystem binding |
 | `fs.local.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide an equivalent Trino local filesystem binding |
@@ -210,7 +210,7 @@
 | `iceberg.max-partitions-per-writer` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum partitions per Iceberg writer |
 | `iceberg.max-previous-versions` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Default retained Iceberg metadata versions |
 | `iceberg.max-split-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.metadata-cache.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.metadata-cache.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Cache Iceberg metadata files in coordinator memory when fs.cache.enabled is false |
 | `iceberg.metadata.parallelism` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum concurrent database listings |
 | `iceberg.metadata.virtual-threads-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.minimum-assigned-split-weight` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -408,7 +408,7 @@
 | `announcer.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `arrayagg.implementation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `bootstrap.quiet` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `cache-manager.config-files` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Selects cache-manager files |
+| `cache-manager.config-files` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Cache manager files loaded on this node |
 | `catalog-prune.http-client.authentication.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `catalog-prune.http-client.authentication.krb5.name-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `catalog-prune.http-client.authentication.krb5.principal` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -760,11 +760,11 @@
 | `http-server.authentication.oauth2.oidc.discovery.timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Discovery retry window |
 | `http-server.authentication.oauth2.oidc.use-userinfo-endpoint` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Use the discovered or explicit UserInfo endpoint |
 | `http-server.authentication.oauth2.principal-field` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 User identity claim |
-| `http-server.authentication.oauth2.refresh-tokens` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.issued-token.audience` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.secret-key` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.refresh-tokens` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Enable refresh tokens for interactive login |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.audience` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Audience for coordinator tokens |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Issuer prefix for versioned coordinator tokens |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Lifetime of each issued token |
+| `http-server.authentication.oauth2.refresh-tokens.secret-key` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Base64 AES key for issued tokens |
 | `http-server.authentication.oauth2.scopes` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Requested scopes |
 | `http-server.authentication.oauth2.state-key` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 State signing secret |
 | `http-server.authentication.oauth2.token-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Token endpoint |
@@ -1643,10 +1643,14 @@
 | `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
 | `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
 | `access-control.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | System access control implementation |
+| `cache-manager.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Cache manager selected by literal name |
 | `file.auth-token-cache.max-size` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Cached results per password file generation (0 disables) |
 | `file.group-file` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Group membership file |
 | `file.password-file` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Password hash file |
 | `file.refresh-period` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Password or group file refresh interval (minimum 1ms) |
+| `fs.memory-cache.max-content-length` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Largest eligible whole metadata file, up to 15MB |
+| `fs.memory-cache.max-size` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Total retained cache weight, defaulting to two percent of the process memory bound |
+| `fs.memory-cache.ttl` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Time to retain a file after insertion |
 | `group-provider.group-case` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Group name normalization |
 | `group-provider.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Group provider implementation |
 | `ldap.allow-insecure` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Allow plaintext LDAP |

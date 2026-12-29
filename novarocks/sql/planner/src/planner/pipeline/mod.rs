@@ -26,6 +26,11 @@ pub(crate) fn insert_pre_expand_keyed_assert(
     if keyed_assert.key_columns.is_empty() {
         return Err("DML change-stream keyed assert requires at least one key".to_string());
     }
+    if let Some(width) = keyed_assert.partition_key_count
+        && (width == 0 || width > keyed_assert.key_columns.len())
+    {
+        return Err("DML partition keys must be a nonempty prefix of the uniqueness key".into());
+    }
     let mut expand_count = 0usize;
     let mut key_column_ids = None;
     let mut applicability_column_id = None;
@@ -131,21 +136,23 @@ fn apply_pre_expand_keyed_assert_in_node(
     }
     let child = node.children.pop().expect("validated single child");
     let output_columns = child.output_columns.clone();
+    let mut assertion = PlanAssertOneRowNode::per_key_at_most_one(
+        "DML change-stream matched row uniqueness",
+        key_column_ids.to_vec(),
+        keyed_assert
+            .key_columns
+            .iter()
+            .map(|(_, label)| label.clone())
+            .collect(),
+        keyed_assert.message_prefix.clone(),
+        applicability_column_id,
+    )
+    .with_declared_violation(keyed_assert.declared_violation);
+    assertion.partition_keys = keyed_assert
+        .partition_key_count
+        .map(|width| key_column_ids[..width].to_vec());
     node.children.push(PhysicalPlanNode {
-        kind: PhysicalPlanKind::AssertOneRow(
-            PlanAssertOneRowNode::per_key_at_most_one(
-                "DML change-stream matched row uniqueness",
-                key_column_ids.to_vec(),
-                keyed_assert
-                    .key_columns
-                    .iter()
-                    .map(|(_, label)| label.clone())
-                    .collect(),
-                keyed_assert.message_prefix.clone(),
-                applicability_column_id,
-            )
-            .with_declared_violation(keyed_assert.declared_violation),
-        ),
+        kind: PhysicalPlanKind::AssertOneRow(assertion),
         children: vec![child],
         output_columns,
         stats: node.stats.clone(),

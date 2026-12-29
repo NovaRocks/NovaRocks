@@ -37,9 +37,14 @@ use novarocks_query::session_control::GovernedStatementAction;
 
 struct DeleteFamily;
 
+struct PreparedDelete {
+    write: PreparedDeleteWrite,
+    session: novarocks_query::request_session::RequestSessionContext,
+}
+
 impl WriteStatementFamily for DeleteFamily {
     type Input = PreparationInput;
-    type Prepared = PreparedDeleteWrite;
+    type Prepared = PreparedDelete;
 
     fn completion(input: &PreparationInput) -> WriteCompletion {
         completion_for_statement(&input.statement)
@@ -47,7 +52,7 @@ impl WriteStatementFamily for DeleteFamily {
 
     async fn prepare(
         input: Arc<PreparationInput>,
-    ) -> Result<Arc<PreparedDeleteWrite>, crate::dml::error::DmlExecutionError> {
+    ) -> Result<Arc<PreparedDelete>, crate::dml::error::DmlExecutionError> {
         crate::execution::delete::prepare_delete_write_async(
             &input.kernel,
             &input.statement,
@@ -55,21 +60,27 @@ impl WriteStatementFamily for DeleteFamily {
             &input.reference,
             input.planning_pin.clone(),
             input.retained_target.clone(),
-            input.execution.clone(),
+            input.request.execution().clone(),
             &input.context,
             input.operation_id,
             Arc::clone(&input.begin_receiving),
         )
         .await
-        .map(Arc::new)
+        .map(|write| {
+            Arc::new(PreparedDelete {
+                write,
+                session: input.request.session().clone(),
+            })
+        })
     }
     async fn compile(
-        prepared: Arc<PreparedDeleteWrite>,
+        prepared: Arc<PreparedDelete>,
         source: Arc<WriteSource>,
         options: QueryOptions,
     ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
         prepared
-            .prepare_assembly_for_execution_async(source.as_ref(), Some(options))
+            .write
+            .prepare_assembly_for_execution_async(&prepared.session, source.as_ref(), Some(options))
             .await
     }
 }
@@ -88,7 +99,7 @@ struct PreparationInput {
     target: novarocks_catalog::resolver::ResolvedTableTarget,
     reference: String,
     context: ConnectorRequestContext,
-    execution: novarocks_query::admitted_query_context::QueryExecutionContext,
+    request: novarocks_query::admitted_query_context::RequestContext,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     retained_target: Option<ConnectorWriteTargetBinding>,
     begin_receiving: Arc<WriteBeginReceiving>,
@@ -229,7 +240,7 @@ fn prepare_row(
         target,
         reference,
         context: context.clone(),
-        execution: input.context.execution().clone(),
+        request: input.context.clone(),
         planning_pin,
         retained_target,
         begin_receiving: Arc::clone(&begin_receiving),

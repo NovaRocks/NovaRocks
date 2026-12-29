@@ -120,6 +120,7 @@ impl PreparedAggregateKernel for MvNumericBuildKernel {
                 .delta
                 .add(value, 1, control)
                 .map_err(maintenance_failure)?;
+            state.delta.check_positive_sum()?;
             state.rows = rows;
         }
         Ok(())
@@ -191,6 +192,7 @@ impl PreparedAggregateKernel for MvNumericBuildKernel {
             .delta
             .merge_positive_state(incoming, incoming_rows)
             .map_err(maintenance_failure)?;
+        state.delta.check_positive_sum()?;
         state.rows = rows;
         Ok(())
     }
@@ -313,10 +315,6 @@ impl MvNumericBuildKernel {
                     .clone()
                     .apply(shape, 0, state.rows)
                     .map_err(maintenance_failure)?;
-                if !include_rows {
-                    self.maintenance
-                        .require_complete_numeric_reproducibility(state_value)?;
-                }
                 match (state_value, &mut sum) {
                     (AggregateNumericState::Count(count), None) => counts.append_value(count),
                     (

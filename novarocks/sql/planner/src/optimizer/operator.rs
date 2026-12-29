@@ -578,6 +578,7 @@ pub(crate) struct ContentApplyOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeEventExpandOp {
+    pub(crate) old_row_selection: Option<usize>,
     pub(crate) events: Vec<ChangeEventSpec>,
     pub(crate) output_columns: Vec<OutputColumn>,
     pub(crate) effect_column_id: ColumnId,
