@@ -516,13 +516,28 @@ fn explain_uses_the_first_type_and_format_before_checking_the_subject() {
             ))
         ));
     }
+    for (options, deprecated) in [
+        ("FORMAT JSON, FORMAT TEXT", false),
+        ("TYPE LOGICAL, TYPE IO, FORMAT JSON", true),
+        ("TYPE DISTRIBUTED, TYPE LOGICAL, FORMAT JSON", false),
+    ] {
+        let sql = format!("EXPLAIN ({options}) SELECT 1");
+        assert!(
+            matches!(admit_trino_statement(&sql,parse_statement(&sql).unwrap()),
+            Ok(TrinoStatementAction::Query(TrinoQueryAction::DistributedJson{logical,..})) if logical==deprecated),
+            "{sql}"
+        );
+    }
     for (sql, refused) in [
         (
             "EXPLAIN (TYPE IO, FORMAT GRAPHVIZ) SELECT 1",
             "FORMAT GRAPHVIZ",
         ),
         ("EXPLAIN (TYPE IO) DELETE FROM t", "DELETE"),
-        ("EXPLAIN (FORMAT JSON, FORMAT TEXT) SELECT 1", "FORMAT JSON"),
+        (
+            "EXPLAIN (FORMAT JSON, FORMAT TEXT) INSERT INTO t VALUES 1",
+            "INSERT",
+        ),
         (
             "EXPLAIN (FORMAT GRAPHVIZ, FORMAT TEXT) SHOW TABLES",
             "FORMAT GRAPHVIZ",
