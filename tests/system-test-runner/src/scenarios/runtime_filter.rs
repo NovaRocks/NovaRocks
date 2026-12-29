@@ -1189,10 +1189,15 @@ fn create_partitioned_tables(
         deadline,
     )
     .context("create Runtime Filter probe table")?;
+    let build_columns = if even_keys {
+        "(k INT, flag VARCHAR(8))"
+    } else {
+        "(k INT, flag VARCHAR(8), part INT) WITH (partitioning = ARRAY['part'])"
+    };
     rf_execute(
         control,
         format!(
-            "CREATE TABLE {}.{}.{} (k INT, flag VARCHAR(8))",
+            "CREATE TABLE {}.{}.{} {build_columns}",
             tables.catalog, tables.database, tables.build
         ),
         deadline,
@@ -1224,13 +1229,14 @@ fn create_partitioned_tables(
             tables.catalog, tables.database, tables.probe
         ), deadline)
         .context("write Runtime Filter probe rows")?;
-        for partition in 0..REQUIRED_BACKENDS {
-            rf_execute(control, format!(
-                "INSERT INTO {}.{}.{} SELECT (sequential_number * 3 + {partition}) % 600, CASE WHEN sequential_number = 1 THEN 'Y' ELSE 'N' END FROM TABLE(sequence(1, 200))",
-                tables.catalog, tables.database, tables.build
-            ), deadline)
-            .with_context(|| format!("write Runtime Filter build partition {partition}"))?;
-        }
+        // One INSERT keeps the file of every partition in one manifest. Files
+        // from separate manifests can arrive in separate split batches, and a
+        // Worker sealed by an empty update never drops the terminal ACK.
+        rf_execute(control, format!(
+            "INSERT INTO {}.{}.{} SELECT sequential_number % 600, CASE WHEN sequential_number <= 5 THEN 'Y' ELSE 'N' END, sequential_number % {REQUIRED_BACKENDS} FROM TABLE(sequence(3, 602))",
+            tables.catalog, tables.database, tables.build
+        ), deadline)
+        .context("write Runtime Filter build rows")?;
     }
     rf_execute(
         control,
