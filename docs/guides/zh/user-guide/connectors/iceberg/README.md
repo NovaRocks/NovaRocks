@@ -29,6 +29,19 @@ under the License.
 
 [按名称查普通表属性](table-property-index.md) · [用 20,000 行对照目标文件和行组](table-properties.md#逐步验证)
 
+## 查询已有 ORC 文件
+
+普通 `SELECT` 可读取 Iceberg 快照内的 ORC 数据文件，包括同一快照中的 Parquet 文件。每个文件以清单登记的格式为准。查询历史快照或使用参数时也遵守以下限制。
+
+| 读取内容 | 当前条件 |
+|---|---|
+| 顶层列 | 支持 Iceberg boolean、int、long、float、double、string。按字段 ID 绑定，完全无 ID 时走名称映射。暂不支持复杂路径、Decimal 和时间列。 |
+| 行位置和身份 | `_pos` 从文件首行的 0 起算，跨条带连续。V3 读已存的行身份，缺失时按清单继承规则计算。 |
+| 删除 | ORC 数据文件有关联删除候选时拒绝读取。只关联到 Parquet 文件的删除仍按原规则处理。 |
+| 其他操作 | 变化窗口、专用扫描和写入不启用 ORC。建表、写出和文件登记的格式限制见下表。 |
+
+旧写者的纪元前小数秒可能与实际读值跨日。不能确定文件格式或时间语义时，相关统计不用于排除数据。元数据删除若无法证明完整匹配会报告提交冲突。外部表中带时区的纪元前非整秒默认值受目录编解码限制，仅读整数列也可能在加载表时失败。
+
 ## 选择表版本
 
 下表针对普通 Parquet 数据和可写的 REST Catalog。表已有特殊列、分区或删除文件时，继续检查对应专题。用 `SHOW CREATE TABLE` 查看表定义，建表时可用 `WITH (format_version = 3)` 明确指定。
@@ -38,9 +51,9 @@ under the License.
 | 建表、追加、查询 | 支持 | 支持 | 支持 | CTAS 需要 REST 支持暂存建表。检查[类型](data-types.md)和目标列约束。 |
 | 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [`add_files`](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
 | 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 有行过滤时走行级删除，V1 无法执行。有列掩码时拒绝。[无策略的主分支](dml.md#-delete-from)可在证明整文件匹配后移除文件引用。 |
-| 更新、合并 | 不支持 | 不支持 | 有条件 | 使用合并读取（MOR）。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
+| 更新、合并 | 不支持 | 主分支 | 主分支和命名分支 | V2 使用位置删除，V3 按文件合并删除位置。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
 | 读取已有快照 | 按已有快照 | 按已有快照 | 按已有快照 | [时间旅行](time-travel.md)使用真实快照 ID 或引用名，保留期会影响可读性。 |
-| 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，在 `"t$refs"` 确认 dev 类型为 BRANCH 再写 `t @dev`。遇到 TAG 就停下，[误写可能移动标签](branches-and-tags.md#标签可能被误写)。 |
+| 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，在 `"t$refs"` 确认 dev 类型为 BRANCH 再写 `t @dev`。遇到 TAG 就停下，[并发更换引用有风险](branches-and-tags.md#标签保护与并发限制)。 |
 | 列默认值、行血缘 | 不支持 | 不支持 | 有条件 | [字面量默认值](default-values.md)与[行血缘](row-lineage.md)分别影响读旧文件和追踪更新。 |
 | 提升格式版本 | 可请求升级，须验证目录及旧文件 | 可升 V3 | 不可降级 | [升级示例](format-versions.md#版本升级)使用 SQL 属性 `format_version`，不能写保留键 `format-version`。 |
 

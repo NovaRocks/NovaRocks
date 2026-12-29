@@ -170,8 +170,15 @@ fn termination_signal() -> std::io::Result<impl std::future::Future<Output = ()>
     })
 }
 
+async fn install_storage(role: &mut launch::RoleConfig) -> anyhow::Result<()> {
+    if let Some(catalogs) = &mut role.config.prepared_catalogs {
+        catalogs.install_storage().await?;
+    }
+    Ok(())
+}
+
 async fn run_coordinator(
-    (role, policies): (launch::RoleConfig, CoordinatorPolicies),
+    (mut role, policies): (launch::RoleConfig, CoordinatorPolicies),
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -182,6 +189,7 @@ async fn run_coordinator(
     events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
+    install_storage(&mut role).await?;
     let filesystem =
         composition::compose_connector_file_planning_resources(&role.config, runtime.clone())?;
     let coordinator = composition::compose_coordinator_role_config(
@@ -210,7 +218,7 @@ async fn run_coordinator(
 
 async fn run_backend(
     build: &crate::build_information::BuildInformation,
-    role: launch::RoleConfig,
+    mut role: launch::RoleConfig,
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
@@ -223,6 +231,7 @@ async fn run_backend(
     events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
+    install_storage(&mut role).await?;
     let worker = composition::compose_worker_resources(
         role.config.runtime.effective_worker_memory_layout()?,
         role.config.runtime.cache.private_cache_budget,
@@ -317,8 +326,8 @@ async fn finish_backend(
 )]
 async fn run_all_in_one(
     build: &crate::build_information::BuildInformation,
-    (fe, policies): (launch::RoleConfig, CoordinatorPolicies),
-    be: launch::RoleConfig,
+    (mut fe, policies): (launch::RoleConfig, CoordinatorPolicies),
+    mut be: launch::RoleConfig,
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
@@ -333,6 +342,8 @@ async fn run_all_in_one(
 ) -> anyhow::Result<()> {
     let fe_started_at = Instant::now();
     let be_started_at = Instant::now();
+    install_storage(&mut fe).await?;
+    install_storage(&mut be).await?;
     let worker = composition::compose_worker_resources(
         be.config.runtime.effective_worker_memory_layout()?,
         be.config.runtime.cache.private_cache_budget,

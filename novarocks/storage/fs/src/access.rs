@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use novarocks_connector_api::connector::read_stack::ConnectorWorkObservation;
+use novarocks_connector_api::connector::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 use novarocks_connector_types::{CatalogHandle, StaticCredentialReference, StorageAccessDomainId};
 use novarocks_failure_types::SharedFailureCause;
 use opendal::layers::{ConcurrentLimitLayer, RetryLayer, TimeoutLayer};
@@ -38,6 +39,9 @@ use opendal::{Buffer, HttpTransporter, Metadata, OperationContext, Operator};
 use url::{Host, Url};
 
 use crate::http_transport::Reqwest012Transport;
+
+#[cfg(unix)]
+mod local_generation;
 
 #[path = "object_store_signing.rs"]
 mod object_store_signing;
@@ -267,7 +271,8 @@ pub struct FsAccessHandle {
     authority: Option<String>,
     root: Option<String>,
     paths: Vec<ResolvedFsPath>,
-    physical_read_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
+    physical_read_bytes: Option<ConnectorIoBytesRecorder>,
+    failed_read_bytes: ConnectorIoBytes,
 }
 
 impl FsAccessHandle {
@@ -327,6 +332,7 @@ impl FsAccessHandle {
             root,
             paths,
             file_cache: None,
+            failed_read_bytes: ConnectorIoBytes::default(),
             physical_read_bytes: None,
         }
     }
@@ -780,49 +786,96 @@ impl BoundFile {
         &self.identity
     }
 
+    pub(crate) fn recorder(&self) -> Option<&ConnectorIoBytesRecorder> {
+        self.access.physical_read_bytes.as_ref()
+    }
+
+    pub(crate) fn accept(&self, bytes: usize, cached: usize) {
+        if let Some(recorder) = self.recorder() {
+            recorder.record(bytes as u64);
+            if cached != 0 {
+                recorder.record_cache(cached as u64);
+            }
+        }
+    }
+
     pub async fn read(
         &self,
         range: FileReadRange,
         cancellation: &FileCancellation,
     ) -> FileResult<Bytes> {
+        let bytes = self.read_source(range, cancellation).await?;
+        self.accept(bytes.len(), 0);
+        Ok(bytes)
+    }
+
+    pub(crate) async fn read_source(
+        &self,
+        range: FileReadRange,
+        cancellation: &FileCancellation,
+    ) -> FileResult<Bytes> {
         cancellation.check()?;
-        let read = async {
-            let buffer = match range {
-                FileReadRange::WholeFile => {
-                    self.access
-                        .operator
-                        .read(self.operator_relative_path())
-                        .await
-                }
-                FileReadRange::Bounded { offset, length } => {
-                    let end = offset
-                        .checked_add(length)
-                        .ok_or_else(|| FileError::invalid("bounded file read range overflows"))?;
-                    self.access
-                        .operator
-                        .read_with(self.operator_relative_path())
-                        .range(offset..end)
-                        .await
-                }
+        let read = self
+            .access
+            .operator
+            .read_with(self.operator_relative_path());
+        let read = match self.condition() {
+            Some(ReadCondition::Version(version)) => read.version(version),
+            Some(ReadCondition::ETag(tag)) => read.if_match(tag),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(_)) => {
+                return self.read_local_bytes(range, cancellation).await;
             }
-            .map_err(|error| map_opendal_error("read file", error))?;
-            self.record_read_bytes(buffer.len());
-            Ok::<Bytes, FileError>(buffer.to_bytes())
+            None => read,
         };
-        let result =
-            match futures::future::select(Box::pin(read), Box::pin(cancellation.ended())).await {
-                futures::future::Either::Left((result, _)) => result,
-                futures::future::Either::Right((error, _)) => {
-                    return Err(error);
-                }
-            };
+        let (read, length) = match range {
+            FileReadRange::WholeFile => {
+                let size = self.identity.file_size();
+                (read, (size != 0).then_some(size))
+            }
+            FileReadRange::Bounded { offset, length } => {
+                let end = offset
+                    .checked_add(length)
+                    .ok_or_else(|| FileError::invalid("bounded file read range overflows"))?;
+                (read.range(offset..end), Some(length))
+            }
+        };
+        let buffer = tokio::select! {
+            biased;
+            result = read => result.map_err(|error| map_opendal_error("read file", error))?,
+            error = cancellation.ended() => return Err(error),
+        };
+        if length.is_some_and(|length| length != buffer.len() as u64) {
+            self.access
+                .failed_read_bytes
+                .recorder()
+                .record(buffer.len() as u64);
+            return Err(FileError::new(
+                FileErrorKind::Corrupt,
+                "unexpected file range length",
+            ));
+        }
+        if let Some(counter) = self.recorder() {
+            counter.record_external(buffer.len() as u64);
+        }
         cancellation.check()?;
-        result
+        Ok(buffer.to_bytes())
     }
 
     /// Fill an already allocated target from one exact authorized range.
     /// Stream chunks never grow the target. Callers discard it on error.
     pub async fn read_into(
+        &self,
+        range: FileReadRange,
+        target: &mut [u8],
+        cancellation: &FileCancellation,
+    ) -> FileResult<()> {
+        self.read_source_into(range, target, cancellation).await?;
+        self.accept(target.len(), 0);
+        Ok(())
+    }
+
+    pub(crate) async fn read_source_into(
         &self,
         range: FileReadRange,
         target: &mut [u8],
@@ -853,8 +906,21 @@ impl BoundFile {
             return Ok(());
         }
 
+        let open = self
+            .access
+            .operator
+            .reader_with(self.operator_relative_path());
+        let open = match self.condition() {
+            Some(ReadCondition::Version(version)) => open.version(version),
+            Some(ReadCondition::ETag(tag)) => open.if_match(tag),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(version)) => {
+                return version.read_into(self, start, target, cancellation).await;
+            }
+            None => open,
+        };
         let reader = tokio::select! {
-            result = self.access.operator.reader_with(self.operator_relative_path()) => {
+            result = open => {
                 result.map_err(|error| map_opendal_error("open file reader", error))?
             }
             error = cancellation.ended() => return Err(error),
@@ -865,6 +931,10 @@ impl BoundFile {
             }
             error = cancellation.ended() => return Err(error),
         };
+        let mut partial = IncompleteRead {
+            observed: 0,
+            failed: &self.access.failed_read_bytes,
+        };
         let mut filled = 0usize;
         loop {
             let chunk = tokio::select! {
@@ -873,6 +943,7 @@ impl BoundFile {
             };
             let Some(chunk) = chunk else { break };
             let chunk = chunk.map_err(|error| map_stream_error("read file range", error))?;
+            partial.observed = partial.observed.saturating_add(chunk.len());
             let next = filled.checked_add(chunk.len()).ok_or_else(|| {
                 FileError::new(FileErrorKind::Corrupt, "file read length overflow")
             })?;
@@ -882,11 +953,9 @@ impl BoundFile {
                     "file range stream exceeded the fixed target length",
                 ));
             }
-            self.record_read_bytes(chunk.len());
             target[filled..next].copy_from_slice(&chunk);
             filled = next;
         }
-        cancellation.check()?;
         if filled != target.len() {
             return Err(FileError::new(
                 FileErrorKind::Corrupt,
@@ -896,37 +965,171 @@ impl BoundFile {
                 ),
             ));
         }
-        Ok(())
+        partial.observed = 0;
+        if let Some(counter) = self.recorder() {
+            counter.record_external(filled as u64);
+        }
+        cancellation.check()
     }
 
-    fn record_read_bytes(&self, bytes: usize) {
-        if let Some(counter) = &self.access.physical_read_bytes {
-            counter.record(bytes as u64);
-        }
+    fn condition(&self) -> Option<&ReadCondition> {
+        self.identity.generation()?.condition.as_ref()
     }
 
     pub async fn stat(&self, cancellation: &FileCancellation) -> FileResult<u64> {
+        Ok(self.stat_metadata(cancellation).await?.content_length())
+    }
+
+    async fn stat_metadata(&self, cancellation: &FileCancellation) -> FileResult<Metadata> {
         cancellation.check()?;
-        let metadata = match futures::future::select(
-            Box::pin(self.access.operator.stat(self.operator_relative_path())),
-            Box::pin(cancellation.ended()),
-        )
-        .await
-        {
-            futures::future::Either::Left((result, _)) => {
-                result.map_err(|error| map_opendal_error("stat file", error))?
+        let stat = self
+            .access
+            .operator
+            .stat_with(self.operator_relative_path());
+        let stat = match self.condition() {
+            Some(ReadCondition::Version(version)) => stat.version(version),
+            Some(ReadCondition::ETag(tag)) => stat.if_match(tag),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(version)) => {
+                return version.stat(self, cancellation).await;
             }
-            futures::future::Either::Right((error, _)) => {
-                return Err(error);
-            }
+            None => stat,
+        };
+        let metadata = tokio::select! {
+            result = stat => result.map_err(|error| map_opendal_error("stat file", error))?,
+            error = cancellation.ended() => return Err(error),
         };
         cancellation.check()?;
-        Ok(metadata.content_length())
+        Ok(metadata)
+    }
+
+    /// Pin one live immutable reference before allowing shared access.
+    /// Every clone and subsequent operation uses the same conditional source.
+    pub async fn pin_generation(
+        mut self,
+        table_uuid: [u8; 16],
+        added_snapshot_id: i64,
+        cancellation: &FileCancellation,
+    ) -> FileResult<Self> {
+        cancellation.check()?;
+        if let Some(generation) = self.identity.generation() {
+            if (generation.table_uuid, generation.added_snapshot_id)
+                != (table_uuid, added_snapshot_id)
+            {
+                return Err(FileError::invalid(
+                    "file generation differs from its original binding",
+                ));
+            }
+            return Ok(self);
+        }
+        #[cfg(unix)]
+        if self.access.scheme == FsScheme::Local {
+            if let Some(version) = self.local_generation(cancellation).await? {
+                self.identity.generation = Some(FileGeneration {
+                    table_uuid,
+                    added_snapshot_id,
+                    condition: Some(ReadCondition::Local(Box::new(version))),
+                });
+            }
+            return Ok(self);
+        }
+        let capabilities = self.access.operator.info().capability();
+        let versioned = capabilities.read_with_version && capabilities.stat_with_version;
+        let conditional = capabilities.read_with_if_match && capabilities.stat_with_if_match;
+        if self.access.scheme != FsScheme::ObjectStore || !(versioned || conditional) {
+            return Ok(self);
+        }
+        let metadata = self.stat_metadata(cancellation).await?;
+        if metadata.content_length() != self.identity.file_size() {
+            return Err(FileError::new(
+                FileErrorKind::Corrupt,
+                "object length differs from bound file",
+            ));
+        }
+        let condition = if versioned
+            && let Some(version) = metadata.version().filter(|v| !v.is_empty() && *v != "null")
+        {
+            ReadCondition::Version(version.into())
+        } else if conditional
+            && let Some(tag) = metadata
+                .etag()
+                .filter(|v| v.len() > 2 && v.starts_with('"') && v.ends_with('"'))
+        {
+            ReadCondition::ETag(tag.into())
+        } else {
+            return Ok(self);
+        };
+        self.identity.generation = Some(FileGeneration {
+            table_uuid,
+            added_snapshot_id,
+            condition: Some(condition),
+        });
+        Ok(self)
+    }
+}
+
+// Only incomplete streams contribute to the role's failure observation,
+// including a future dropped while waiting for another chunk.
+struct IncompleteRead<'a> {
+    observed: usize,
+    failed: &'a ConnectorIoBytes,
+}
+
+impl Drop for IncompleteRead<'_> {
+    fn drop(&mut self) {
+        if self.observed != 0 {
+            self.failed.recorder().record(self.observed as u64);
+        }
+    }
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+enum ReadCondition {
+    #[cfg(unix)]
+    Local(Box<local_generation::LocalGeneration>),
+    Version(Box<str>),
+    ETag(Box<str>),
+}
+
+/// A connector's immutable file reference, scoped by domain and full location.
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub struct FileGeneration {
+    table_uuid: [u8; 16],
+    added_snapshot_id: i64,
+    condition: Option<ReadCondition>,
+}
+
+impl Debug for FileGeneration {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileGeneration")
+            .field("conditional", &self.condition.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FileGeneration {
+    /// The caller guarantees this location cannot change while referenced.
+    pub fn immutable(table_uuid: [u8; 16], added_snapshot_id: i64) -> Self {
+        Self {
+            table_uuid,
+            added_snapshot_id,
+            condition: None,
+        }
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match &self.condition {
+            Some(ReadCondition::Version(v) | ReadCondition::ETag(v)) => v.len(),
+            #[cfg(unix)]
+            Some(ReadCondition::Local(_)) => size_of::<local_generation::LocalGeneration>(),
+            None => 0,
+        }
     }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct FileIdentity {
+    generation: Option<FileGeneration>,
     path: String,
     file_size: u64,
     modification_time: Option<i64>,
@@ -935,6 +1138,7 @@ pub struct FileIdentity {
 impl FileIdentity {
     pub fn new(path: impl Into<String>, file_size: u64, modification_time: Option<i64>) -> Self {
         Self {
+            generation: None,
             path: path.into(),
             file_size,
             modification_time,
@@ -947,6 +1151,15 @@ impl FileIdentity {
 
     pub fn file_size(&self) -> u64 {
         self.file_size
+    }
+
+    pub fn with_generation(mut self, generation: FileGeneration) -> Self {
+        self.generation = Some(generation);
+        self
+    }
+
+    pub fn generation(&self) -> Option<&FileGeneration> {
+        self.generation.as_ref()
     }
 
     pub fn modification_time(&self) -> Option<i64> {
@@ -1556,7 +1769,8 @@ impl ObjectStoreEndpointIdentity {
         let region = config.region.as_deref().filter(|region| !region.is_empty());
         let (region, path_style_default) = match config.protocol {
             ObjectStoreProtocol::S3 => (
-                region.unwrap_or("us-east-1"),
+                region
+                    .ok_or_else(|| FileError::invalid("S3 storage requires a resolved region"))?,
                 !prefer_virtual_host_style(&endpoint),
             ),
             ObjectStoreProtocol::Oss => (
@@ -1830,13 +2044,41 @@ enum ObjectStoreCredentialProviderIdentity {
     Static(StaticCredentialReference),
     /// Static material owned by this role's installed catalog generation.
     DeploymentStatic(CatalogHandle),
+    Aws(CatalogHandle, ProviderInstance),
+    Anonymous(CatalogHandle),
     /// Identity derived from the authority that will sign the request.
     Authority(StorageAuthorityId),
 }
 
+/// One installed AWS provider can rotate its material across requests.
+pub trait AwsSigningProvider: Send + Sync {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, FileResult<ObjectStoreSecretMaterial>>;
+}
+
+/// Keep the instance alive for the lifetime of a pool entry. A new installation
+/// can use different local credentials with an unchanged public catalog version.
+#[derive(Clone)]
+struct ProviderInstance(Arc<dyn AwsSigningProvider>);
+impl PartialEq for ProviderInstance {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for ProviderInstance {}
+impl std::hash::Hash for ProviderInstance {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Arc::as_ptr(&self.0).cast::<()>(), state);
+    }
+}
+impl Debug for ProviderInstance {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AwsSigningProvider")
+    }
+}
+
 /// What one object-store operator signs its requests with.
 ///
-/// The two arms differ in *when* the material is read, not only in where it
+/// The sources differ in *when* the material is read, not only in where it
 /// came from. Static material is welded into the operator at construction and
 /// is valid for as long as the binding that composed it. Authority-backed
 /// material is re-read at every signing boundary, which is what lets one
@@ -1851,6 +2093,8 @@ enum ObjectStoreCredentialSource {
         catalog: CatalogHandle,
         material: ObjectStoreSecretMaterial,
     },
+    Aws(CatalogHandle, ProviderInstance),
+    Anonymous(CatalogHandle),
     Authority(Arc<StorageAuthority>),
 }
 
@@ -1862,6 +2106,12 @@ impl ObjectStoreCredentialSource {
             }
             Self::DeploymentStatic { catalog, .. } => {
                 ObjectStoreCredentialProviderIdentity::DeploymentStatic(catalog.clone())
+            }
+            Self::Aws(catalog, provider) => {
+                ObjectStoreCredentialProviderIdentity::Aws(catalog.clone(), provider.clone())
+            }
+            Self::Anonymous(catalog) => {
+                ObjectStoreCredentialProviderIdentity::Anonymous(catalog.clone())
             }
             Self::Authority(authority) => {
                 ObjectStoreCredentialProviderIdentity::Authority(authority.id().clone())
@@ -1885,6 +2135,8 @@ impl Debug for ObjectStoreCredentialSource {
                 .debug_struct("DeploymentStatic")
                 .field("catalog", catalog)
                 .finish_non_exhaustive(),
+            Self::Aws(catalog, _) => f.debug_tuple("Aws").field(catalog).finish(),
+            Self::Anonymous(catalog) => f.debug_tuple("Anonymous").field(catalog).finish(),
             Self::Authority(authority) => f.debug_tuple("Authority").field(authority).finish(),
         }
     }
@@ -1897,6 +2149,44 @@ pub struct ObjectStoreAccessContext<'a> {
 }
 
 impl<'a> ObjectStoreAccessContext<'a> {
+    /// A shared read has no outgoing request to sign. Use the original
+    /// authority's acquisition path before making cached data visible.
+    pub async fn authorize_cache(
+        &self,
+        request: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
+        cancellation: &FileCancellation,
+    ) -> FileResult<()> {
+        cancellation.check()?;
+        let ObjectStoreCredentialSource::Authority(authority) = &self.credentials else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let timeout = self
+            .endpoint_config
+            .timeout_ms
+            .unwrap_or(DEFAULT_OBJECT_STORE_TIMEOUT_MS);
+        let deadline = now
+            .checked_add(Duration::from_millis(timeout))
+            .unwrap_or(now);
+        let deadline = request.map_or(deadline, |request| deadline.min(request.deadline()));
+        let acquire = async {
+            // Only governed requests install the signing transport's I/O source.
+            match request.filter(|request| request.io_admission().is_some()) {
+                Some(request) => {
+                    authority
+                        .material_for_request_in(now, deadline, request.clone())
+                        .await
+                }
+                None => authority.material_for_request(now, deadline).await,
+            }
+        };
+        tokio::select! {
+            result = acquire => { result?; }
+            error = cancellation.ended() => return Err(error),
+        }
+        cancellation.check()
+    }
+
     /// Bind startup-composed static material to its exact reference.
     pub fn for_static(
         endpoint_config: ObjectStoreEndpointConfig,
@@ -1925,6 +2215,31 @@ impl<'a> ObjectStoreAccessContext<'a> {
         Self {
             endpoint_config,
             credentials: ObjectStoreCredentialSource::DeploymentStatic { catalog, material },
+            provider_pool,
+        }
+    }
+
+    pub fn for_aws(
+        endpoint_config: ObjectStoreEndpointConfig,
+        catalog: CatalogHandle,
+        provider: Arc<dyn AwsSigningProvider>,
+        provider_pool: &'a ObjectStoreProviderPool,
+    ) -> Self {
+        Self {
+            endpoint_config,
+            credentials: ObjectStoreCredentialSource::Aws(catalog, ProviderInstance(provider)),
+            provider_pool,
+        }
+    }
+
+    pub fn for_anonymous_s3(
+        endpoint_config: ObjectStoreEndpointConfig,
+        catalog: CatalogHandle,
+        provider_pool: &'a ObjectStoreProviderPool,
+    ) -> Self {
+        Self {
+            endpoint_config,
+            credentials: ObjectStoreCredentialSource::Anonymous(catalog),
             provider_pool,
         }
     }
@@ -1961,6 +2276,7 @@ impl Debug for ObjectStoreAccessContext<'_> {
 /// HDFS execution requires the role runtime before any cache lookup.
 #[derive(Clone, Default)]
 pub struct FsAccessResolver {
+    failed_read_bytes: ConnectorIoBytes,
     hdfs: Option<Arc<HdfsRuntimeView>>,
     file_cache: Option<Arc<FileCache>>,
 }
@@ -1993,11 +2309,21 @@ impl FsAccessResolver {
     pub fn with_runtime(runtime: tokio::runtime::Handle) -> Self {
         Self {
             file_cache: None,
+            failed_read_bytes: ConnectorIoBytes::default(),
             hdfs: Some(Arc::new(HdfsRuntimeView {
                 runtime,
                 operators: Mutex::new(HashMap::new()),
             })),
         }
+    }
+
+    /// Bytes observed in unsuccessful source segments across this role.
+    pub fn failed_read_bytes(&self) -> Option<u64> {
+        self.failed_read_bytes.snapshot()
+    }
+
+    pub fn has_file_cache(&self) -> bool {
+        self.file_cache.is_some()
     }
 
     /// Share this worker's cache across authorized bindings and I/O views.
@@ -2095,6 +2421,7 @@ impl FsAccessResolver {
             }
         }?;
         access.file_cache = self.file_cache.clone();
+        access.failed_read_bytes = self.failed_read_bytes.clone();
         Ok(access)
     }
 
@@ -2156,6 +2483,7 @@ impl FsAccessResolver {
             }
         }?;
         access.file_cache = self.file_cache.clone();
+        access.failed_read_bytes = self.failed_read_bytes.clone();
         Ok(access)
     }
 

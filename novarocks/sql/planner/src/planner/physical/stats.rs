@@ -60,7 +60,11 @@ pub(crate) struct PhysicalPlanStats {
     pub rows_known: bool,
     pub row_count_confidence: PlannerConfidence,
     pub column_statistics: HashMap<ColumnId, PlannerColumnStatistic>,
+    /// The actual operator's local cost, including CSE and enforcement.
     pub cost_estimate: Option<PlannerCostEstimate>,
+    /// Separate from local and reorder costs. Only the selected root and
+    /// original scan occurrences carry cumulative IO facts.
+    pub estimate_facts: crate::optimizer::statistics::SelectedEstimates,
     /// Cost of a reordered inner join with everything below it.
     pub reorder_cost: Option<PlannerCostEstimate>,
 }

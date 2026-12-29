@@ -141,6 +141,7 @@ impl LoopbackS3Fixture {
         );
 
         let state = Arc::new(SharedState {
+            authorized: Mutex::new(vec![config.access_key_id.clone()]),
             config,
             objects: Mutex::new(BTreeMap::new()),
             requests: Mutex::new(Vec::new()),
@@ -173,6 +174,16 @@ impl LoopbackS3Fixture {
             .lock()
             .expect("loopback S3 fixture request log lock poisoned")
             .clone()
+    }
+
+    /// Replace the fixture's synthetic principal set without changing object contents.
+    pub fn allow_test_principals(&self, keys: &[&str]) {
+        *self
+            .state
+            .authorized
+            .lock()
+            .expect("loopback S3 principal lock") =
+            keys.iter().map(|key| key.to_string()).collect();
     }
 
     pub fn request_count(&self) -> u64 {
@@ -237,6 +248,7 @@ impl Drop for LoopbackS3Fixture {
 }
 
 struct SharedState {
+    authorized: Mutex<Vec<String>>,
     config: LoopbackS3Config,
     objects: Mutex<BTreeMap<String, StoredObject>>,
     requests: Mutex<Vec<LoopbackS3Request>>,
@@ -314,7 +326,13 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> Result<(
         return Ok(());
     }
     let credential_key_id = request.credential_key_id();
-    if credential_key_id.as_deref() != Some(state.config.access_key_id.as_str()) {
+    if !credential_key_id.as_ref().is_some_and(|key| {
+        state
+            .authorized
+            .lock()
+            .expect("loopback S3 principal lock")
+            .contains(key)
+    }) {
         log_request_with_key(&state, &request, credential_key_id, 403);
         write_response(stream, 403, &[], &[])?;
         return Ok(());

@@ -1181,6 +1181,12 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
     let winner = winners
         .get_mut(&(root, required.clone()))
         .expect("fixture should record root winner");
+    winner.cost_estimate = crate::optimizer::statistics::CostEstimate {
+        cpu_cost: 30.25,
+        memory_cost: 14.0,
+        network_cost: 7.0,
+        ..Default::default()
+    };
     winner.operator_cost_estimate = crate::optimizer::statistics::CostEstimate {
         cpu_cost: 11.0,
         memory_cost: 2.0,
@@ -1203,6 +1209,11 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
     )
     .expect("extract");
 
+    let selected = plan.explain_stats.estimate_facts.root.as_ref().unwrap();
+    assert_eq!(selected.cost.cpu_cost, 30.25);
+    assert_eq!(selected.cost.network_cost, 7.);
+    assert_eq!(selected.max_memory, None);
+    assert!(plan.children[0].explain_stats.estimate_facts.root.is_none());
     assert_eq!(
         plan.explain_stats
             .cost_estimate
@@ -1219,6 +1230,97 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
             .expect("inner explain cost")
             .cpu_cost,
         11.0
+    );
+}
+
+#[test]
+fn scan_cumulative_cost_ends_below_the_enforced_exchange() {
+    use crate::optimizer::statistics::CostEstimate;
+    let mut memo = Memo::new();
+    let root = memo.new_group(MExpr {
+        id: 0,
+        op: scan_op("orders"),
+        children: vec![],
+    });
+    memo.groups[root].logical_props =
+        Some(crate::optimizer::memo::LogicalProperties::new(vec![], 4.75));
+    let required = PhysicalPropertySet::gather();
+    let mut winner = winner_for_test(
+        root,
+        0,
+        98.,
+        Some(EnforcerInfo {
+            kind: EnforcerKind::Distribution(required.distribution.clone()),
+            child_props: PhysicalPropertySet::any(),
+            cost_estimate: CostEstimate {
+                network_cost: 23.5,
+                ..Default::default()
+            },
+        }),
+        required.clone(),
+        PropertyAlternativeKind::Default,
+        vec![],
+        vec![],
+    );
+    winner.operator_cumulative_cost = CostEstimate {
+        cpu_cost: 8.125,
+        memory_cost: 0.,
+        network_cost: 0.,
+        ..Default::default()
+    };
+    winner.cost_estimate = CostEstimate {
+        cpu_cost: 8.125,
+        memory_cost: 13.,
+        network_cost: 23.5,
+        ..Default::default()
+    };
+    let winners = HashMap::from([((root, required.clone()), winner)]);
+    let plan = extract_best(
+        &mut memo,
+        root,
+        &required,
+        &winners,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
+    let query = plan.explain_stats.estimate_facts.root.as_ref().unwrap();
+    assert_eq!(query.cost.network_cost, 23.5);
+    assert_eq!(query.max_memory, None);
+    assert!(plan.explain_stats.estimate_facts.scan.is_none());
+    let scan = plan.children[0]
+        .explain_stats
+        .estimate_facts
+        .scan
+        .as_ref()
+        .unwrap();
+    assert_eq!(scan.rows, Some(4.75));
+    assert_eq!(scan.cost.cpu_cost, 8.125);
+    assert_eq!(scan.cost.network_cost, 0.);
+    assert_eq!(scan.max_memory, Some(0.));
+}
+
+#[test]
+fn reordered_join_keeps_its_inner_cost_separate_from_the_selected_root() {
+    let (mut memo, root, mut winners, required) = make_colocate_hash_join_winner_for_test();
+    memo.reordered_joins.insert(root);
+    let winner = winners.get_mut(&(root, required.clone())).unwrap();
+    winner.operator_cost_estimate.cpu_cost = 3.;
+    winner.operator_cumulative_cost.cpu_cost = 11.;
+    winner.cost_estimate.cpu_cost = 14.;
+    let plan = extract_best(
+        &mut memo,
+        root,
+        &required,
+        &winners,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
+    let display = &plan.explain_stats;
+    assert_eq!(display.cost_estimate.as_ref().unwrap().cpu_cost, 3.);
+    assert_eq!(display.reorder_cost.as_ref().unwrap().cpu_cost, 11.);
+    assert_eq!(
+        display.estimate_facts.root.as_ref().unwrap().cost.cpu_cost,
+        14.
     );
 }
 
@@ -1681,7 +1783,7 @@ fn explicit_ordering_sorts_the_full_prefix_after_the_exchange() {
     });
     winner.output = required.clone();
     winners.insert((root, required.clone()), winner);
-    let sort = extract_group(
+    let sort = extract_best(
         &mut memo,
         root,
         &required,

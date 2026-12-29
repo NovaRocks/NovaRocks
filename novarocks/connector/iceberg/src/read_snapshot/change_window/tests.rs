@@ -280,6 +280,7 @@ async fn merged_manifest_preserves_existing_files_and_row_identity_on_both_sides
             .map(|f| (f.path.as_str(), f.first_row_id, f.data_sequence_number))
             .collect::<Vec<_>>();
         assert_eq!(facts, [("a", Some(0), Some(7)), ("b", Some(10), Some(7))]);
+        assert!(files.iter().all(|f| f.added_snapshot_id == Some(77)));
     }
     assert_eq!(probe.reads(), reads(&[0, 1, 2]));
 }

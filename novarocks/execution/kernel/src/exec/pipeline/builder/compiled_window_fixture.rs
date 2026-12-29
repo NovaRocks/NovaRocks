@@ -38,10 +38,11 @@ use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,
 };
 use novarocks_functions::{
-    AggregateKernelPhase, AggregatePreparationOptions, CallEffectInput, ConstantPool,
-    EngineFunctionCatalogBuilder, FunctionArgument, FunctionBindingRequest, FunctionKind,
-    FunctionResultType, InstalledPureKernel, PureCallPreparation, PureEngineFunctionCatalog,
-    ScopedRelationalEffects, WindowCallOptions,
+    AggregateKernelPhase, AggregatePreparationOptions, AggregateWindowPreparationOptions,
+    CallEffectInput, ConstantPool, EngineFunctionCatalogBuilder, FunctionArgument,
+    FunctionBindingRequest, FunctionKind, FunctionResultType, InstalledPureKernel,
+    PureCallPreparation, PureEngineFunctionCatalog, PureKernelAbi, ScopedRelationalEffects,
+    WindowCallOptions,
 };
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
@@ -1122,25 +1123,45 @@ fn build_window(
             children = children.join(effects);
         }
         let arguments = ScopedRelationalEffects::primitive(context, children);
-        // Prepare effects from the same state facts the local compiler reads.
-        // Aggregate-only owners still reach the window ABI check at compile time.
+        let window = WindowCallOptions::try_new(
+            source.frame.map(|frame| frame.shape()),
+            source.ignore_nulls,
+            &FixtureControl,
+        )
+        .unwrap();
         let options = if let Some(binding) = &source.aggregate_binding {
-            PureCallPreparation::Aggregate {
-                arguments,
-                options: AggregatePreparationOptions {
-                    state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
-                    phase: AggregateKernelPhase::Single,
-                    distinct: source.distinct,
-                    order_keys: Arc::from([]),
-                    state_input_type: None,
-                },
+            let aggregate = AggregatePreparationOptions {
+                state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
+                phase: AggregateKernelPhase::Single,
+                distinct: source.distinct,
+                order_keys: Arc::from([]),
+                state_input_type: None,
+            };
+            let installed = catalog
+                .metadata()
+                .pure_overload_declaration_observed(
+                    &function.function_id,
+                    function.kind,
+                    &function.overload,
+                    &FixtureControl,
+                )
+                .unwrap();
+            if installed.implementation().abi == PureKernelAbi::AggregateV1 {
+                // Let the negative fixture reach the compiler's missing window ABI check.
+                PureCallPreparation::Aggregate {
+                    arguments,
+                    options: aggregate,
+                }
+            } else {
+                PureCallPreparation::AggregateWindow {
+                    arguments,
+                    options: AggregateWindowPreparationOptions { aggregate, window },
+                }
             }
         } else {
-            let frame = source.frame.map(|frame| frame.shape());
             PureCallPreparation::Window {
                 arguments,
-                options: WindowCallOptions::try_new(frame, source.ignore_nulls, &FixtureControl)
-                    .unwrap(),
+                options: window,
             }
         };
         let token = catalog

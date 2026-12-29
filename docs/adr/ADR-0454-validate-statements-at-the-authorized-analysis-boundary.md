@@ -1,5 +1,5 @@
 ---
-id: ADR-0446
+id: ADR-0454
 title: "Validate statements at the authorized analysis boundary"
 domain: [sql-compiler]
 status: active

@@ -76,6 +76,7 @@ fn values_draft() -> LoweredSqlPhysicalDraft {
             column_statistics: Default::default(),
             cost_estimate: None,
             reorder_cost: None,
+            estimate_facts: Default::default(),
         },
         probe_runtime_filters: Vec::new(),
     };

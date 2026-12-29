@@ -33,6 +33,8 @@ pub use role_template_digest::role_template_digest;
 mod root_observation_identity;
 
 pub use effective_launch_config::EffectiveLaunchConfigEvidence;
+pub mod aws_emulator;
+pub mod aws_protocol;
 pub mod delayed_s3;
 pub mod isolated_iceberg_rest;
 pub mod listing_rest;

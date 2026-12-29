@@ -744,7 +744,7 @@ mod tests {
                 "/data/a.parquet",
                 &access,
                 &context,
-                crate::file_reader::default_parquet_reader_sizing(),
+                crate::file_reader::default_reader_sizing(),
                 |decoded| progress.push(decoded),
             ))
             .unwrap();
@@ -914,7 +914,7 @@ mod tests {
                 "/data/a.parquet",
                 &access,
                 &context,
-                crate::file_reader::default_parquet_reader_sizing(),
+                crate::file_reader::default_reader_sizing(),
                 |_| {},
             ))
         };
@@ -926,7 +926,7 @@ mod tests {
                 &spec,
                 &access,
                 &context,
-                crate::file_reader::default_parquet_reader_sizing(),
+                crate::file_reader::default_reader_sizing(),
             ))
             .expect("read the complete shared delete object");
         assert_eq!(whole.rows, 4);

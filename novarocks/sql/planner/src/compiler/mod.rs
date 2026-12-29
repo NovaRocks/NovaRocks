@@ -23,6 +23,8 @@
 // Design: ADR-0073 (docs/adr/ADR-0073-sql-compilation-freezes-statistics-after-analysis.md)
 // Design: ADR-0040 (docs/adr/ADR-0040-sql-compiler-dependency-inversion.md)
 
+pub use crate::explain::distributed_json::{DisplayIndex, DisplaySource, DistributedJson};
+pub use crate::explain::visibility::PlanNames;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
@@ -1839,6 +1841,12 @@ pub struct SqlOptimizeRequest<'a> {
 }
 
 impl<'a> SqlOptimizeRequest<'a> {
+    pub(crate) fn reader_filters(&self) -> Option<Vec<crate::analysis::TypedExpr>> {
+        let access = &self.analyzed.factory.access;
+        access
+            .policy_applied()
+            .then(|| access.reader_filters.clone())
+    }
     pub(crate) fn semantic_settings(&self) -> &crate::sql_mode::SqlSemanticSettings {
         &self.analyzed.semantic_settings
     }
@@ -4668,6 +4676,8 @@ pub use completion_catalog::policies::{
 };
 mod completion_driver;
 mod completion_predicate;
+pub(crate) mod io_domain;
+pub use crate::explain::io::IoFacts;
 pub(crate) mod root_output;
 mod root_render_type;
 mod system_table_completion;

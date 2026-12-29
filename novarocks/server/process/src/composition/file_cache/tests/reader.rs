@@ -127,7 +127,10 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
 
         // Count physical bytes only after the footer. Without a predicate no
         // index is requested, so only the first id chunk can be read.
-        let physical = ConnectorIoBytes::default();
+        let cached = ConnectorIoBytes::default();
+        let external = ConnectorIoBytes::default();
+        let physical =
+            ConnectorIoBytes::default().child_with_read_sources(cached.clone(), external.clone());
         let request = FileReadRequest {
             file: file
                 .access()
@@ -192,7 +195,9 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
         );
         assert_eq!(metrics.read_requests, requests);
         assert_eq!(metrics.bytes_read, requests * CHUNK as u64);
-        assert_eq!(physical.snapshot(), Some(metrics.bytes_read));
+        assert_eq!(physical.snapshot(), Some(CHUNK as u64));
+        assert_eq!(cached.snapshot(), Some(u64::from(hit) * CHUNK as u64));
+        assert_eq!(external.snapshot(), Some(metrics.bytes_read));
         assert_eq!(targets.load(Ordering::Relaxed), requests as usize);
         reader.close().unwrap();
         footer

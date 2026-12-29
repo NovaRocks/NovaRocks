@@ -84,9 +84,9 @@ pub use merge::{
     IcebergInsertTableHandle, IcebergInsertTableHandleParams, IcebergMergeTableHandle,
 };
 pub use page_source::{
-    DynamicFilterCheckpoint, DynamicFilterObservation, DynamicFilterVerdict,
-    IcebergPageSourceRequest, IcebergParquetPageSource, IcebergPartitionOnlyPageSource,
-    IcebergReadRelation, ParquetFooterCache,
+    DynamicFilterCheckpoint, DynamicFilterObservation, DynamicFilterVerdict, IcebergDataPageSource,
+    IcebergPageSourceRequest, IcebergPartitionOnlyPageSource, IcebergReadRelation,
+    ParquetFooterCache,
 };
 pub use page_source_provider::{IcebergPageSourceProvider, IcebergPageSourceProviderOptions};
 pub use runtime::{IcebergExecutionReadRuntime, IcebergReadSplit, IcebergRuntimeRelation};

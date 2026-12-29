@@ -86,6 +86,13 @@ impl<'scan> ColumnBinding<'scan> {
         let id = self.column.base_field_id();
         let mut facts =
             ColumnFacts::from_manifest(id, self.primitive, file.record_count, &file.manifest)?;
+        if !crate::manifest::scan_pruning::bounds_describe_read_values(
+            self.primitive,
+            Some(file.manifest.file_format),
+        ) {
+            facts.lower = None;
+            facts.upper = None;
+        }
         if file.record_count != Some(0) {
             let identity = identity_value(id, self.primitive, spec, file.partition_values.as_ref());
             facts.merge_identity(identity, file, id)?;

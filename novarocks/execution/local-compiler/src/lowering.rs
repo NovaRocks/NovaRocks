@@ -43,7 +43,8 @@ use crate::{
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
 use novarocks_local_program::*;
 use novarocks_physical_plan::{
-    Distribution, EdgeKind, FragmentSink, JoinSide, LimitPhase, NodeId, NodeKind, RowMultiplicity,
+    Distribution, EdgeKind, FragmentSink, JoinDistribution, LimitPhase, NestLoopJoinDistribution,
+    NodeId, NodeKind, RowMultiplicity,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType,
@@ -780,16 +781,6 @@ fn lower_with_creation<
                                 == PartitionHashAlgorithm::VariantGroupingV1
                     )
             });
-        // A join's rows are placed where its probe rows are: every instance
-        // holds the whole build it needs, so a join probing a runtime-split
-        // scan inherits that scan's placement.
-        let probe_input = match &node.kind {
-            NodeKind::HashJoin { build_side, .. } if node.inputs.len() == 2 => {
-                Some(node.inputs[usize::from(*build_side == JoinSide::Left)])
-            }
-            NodeKind::NestLoopJoin { .. } if node.inputs.len() == 2 => Some(node.inputs[0]),
-            _ => None,
-        };
         // Projection may drop a checked hash key and therefore publish
         // Unconstrained distribution. Its rows still run in the exact input
         // instances; losing the key does not create a new placement source.
@@ -843,11 +834,27 @@ fn lower_with_creation<
         let repeat_placed = matches!(node.kind, NodeKind::Repeat { .. })
             && node.inputs.len() == 1
             && checked_input_placement(&node.inputs[0]);
-        // A legal build-preserving join may lose both inputs' partition keys
-        // (FULL OUTER), while both inputs retain their checked instance
-        // placement. Keep that placement fact, not a guessed distribution.
-        // Network join admissibility was checked by orient_join above.
-        let join_placed = probe_input.is_some() && node.inputs.iter().all(checked_input_placement);
+        // Each instance has the complete broadcast build. The probe alone
+        // determines placement, even when the join drops its partition key.
+        // Other joins need both inputs placed, including FULL OUTER joins
+        // that cannot retain either side's partition keys.
+        let join_placed = match &node.kind {
+            NodeKind::HashJoin {
+                distribution: JoinDistribution::BroadcastBuild,
+                build_side,
+                ..
+            } => checked_input_placement(
+                &node.inputs[build_side.opposite().input_ordinal() as usize],
+            ),
+            NodeKind::NestLoopJoin {
+                distribution: NestLoopJoinDistribution::BroadcastRight,
+                ..
+            } => checked_input_placement(&node.inputs[0]),
+            NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. } => {
+                node.inputs.iter().all(checked_input_placement)
+            }
+            _ => false,
+        };
         // ContentApply drops the output partition key. Its two inputs still
         // prove the same single-copy owner in the checked physical plan.
         let content_placed = matches!(node.kind, NodeKind::ContentApply(_))
@@ -872,8 +879,7 @@ fn lower_with_creation<
             || union_placed
             || ((preserves_placement || partial_rows)
                 && node.inputs.len() == 1
-                && properties.get(&node.inputs[0]).is_some_and(|p| p.1))
-            || probe_input.is_some_and(|probe| properties.get(&probe).is_some_and(|p| p.1));
+                && properties.get(&node.inputs[0]).is_some_and(|p| p.1));
         let unknown = node.output_properties.distribution == Distribution::Unconstrained;
         // A writer's relation is per-driver summaries of what it wrote, and
         // the writer is its fragment's root: its rows have no placement a

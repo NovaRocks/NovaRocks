@@ -51,6 +51,12 @@ impl QueryFamily {
             TrinoQueryAction::Validate(query) => {
                 Self::Explain(compiler::ExplainInput::validate(Box::new(query)))
             }
+            TrinoQueryAction::DistributedJson { query, logical } => Self::Explain(
+                compiler::ExplainInput::distributed_json(Box::new(query), logical),
+            ),
+            TrinoQueryAction::Io(query) => {
+                Self::Explain(compiler::ExplainInput::io(Box::new(query)))
+            }
             TrinoQueryAction::Explain(query) => {
                 Self::Explain(compiler::ExplainInput::plan(Box::new(query)))
             }
@@ -303,7 +309,7 @@ pub fn preparation_plan(
         Prep::ExplainRefreshMaterializedView(..) => {
             CommandPlan::local(ExplainMaterializedViewRefresh, ResultSet)
         }
-        Prep::ExplainDelete(_) | Prep::ValidateInsert(_) => CommandPlan {
+        Prep::ExplainDelete(_) | Prep::ValidateInsert(_) | Prep::IoInsert(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: Explain,
                 shape: ResultSet,

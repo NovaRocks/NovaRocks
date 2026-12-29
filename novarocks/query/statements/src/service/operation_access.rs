@@ -217,7 +217,7 @@ impl<'a> CommandAccess<'a> {
                 })
                 .await
             }
-            Prep::Insert(node) | Prep::ValidateInsert(node) => {
+            Prep::Insert(node) | Prep::ValidateInsert(node) | Prep::IoInsert(node) => {
                 self.object(&node.table.name, |table| Action::InsertIntoTable {
                     table,
                     branch: branch(&node.table),

@@ -209,6 +209,66 @@ async fn regions(names: &[&str]) -> (Table, Arc<ReadProbe>) {
 }
 
 #[tokio::test]
+async fn partial_orc_offsets_do_not_require_opening_a_data_object_on_the_coordinator() {
+    let data = file(
+        "absent.orc",
+        DataContentType::Data,
+        pruning_partition("east"),
+    )
+    .file_format(crate::iceberg::spec::DataFileFormat::Orc)
+    .split_offsets(Some(vec![500]))
+    .build()
+    .unwrap();
+    let (table, _probe) = probed(&table(vec![vec![(data, 5)]], None, true).await);
+    let stop = StopSource::new();
+    let context = request(&stop);
+    let jobs = jobs(2);
+    let mut opening = Opening::with_jobs(&jobs);
+    opening.prunes_statically = true;
+    let mut source = opening.open(&table, &context);
+    let mut actual = Vec::new();
+    loop {
+        let next = batch(&mut source, 1, &Filter::all_complete())
+            .await
+            .unwrap();
+        for split in next.splits().iter().map(data_split) {
+            actual.push((split.start(), split.length(), split.file_format()));
+        }
+        if next.no_more_splits() {
+            break;
+        }
+    }
+    close(&mut source).await;
+    assert_eq!(
+        actual,
+        [(0, 1024, crate::typed_read::IcebergFileFormat::Orc)]
+    );
+}
+
+#[tokio::test]
+async fn split_inherits_the_manifest_snapshot_when_the_entry_omits_it() {
+    let (table, _) = crate::read_snapshot::tests::descriptor_context_table().await;
+    let stop = StopSource::new();
+    let mut source = Opening::with_jobs(&jobs(1)).open(&table, &request(&stop));
+    let mut seen = 0;
+    loop {
+        let batch = batch(&mut source, 2, &Filter::all_complete())
+            .await
+            .unwrap();
+        for split in batch.splits().iter().map(data_split) {
+            assert_eq!(split.added_snapshot_id(), Some(76));
+            assert_eq!(split.data_sequence_number(), Some(6));
+            seen += 1;
+        }
+        if batch.no_more_splits() {
+            break;
+        }
+    }
+    assert_eq!(seen, 1);
+    close(&mut source).await;
+}
+
+#[tokio::test]
 async fn splits_match_a_complete_observation_with_the_same_deletes() {
     let (table, _probe) = table_with_deletes().await;
     let stop = StopSource::new();
@@ -223,8 +283,15 @@ async fn splits_match_a_complete_observation_with_the_same_deletes() {
     )
     .await
     .unwrap();
-    let facts =
-        |path: &str, row_id, sequence, deletes: usize| (path.to_owned(), row_id, sequence, deletes);
+    assert!(
+        complete
+            .files
+            .iter()
+            .all(|f| f.added_snapshot_id == Some(77))
+    );
+    let facts = |path: &str, row_id, sequence, added, deletes: usize| {
+        (path.to_owned(), row_id, sequence, added, deletes)
+    };
     let mut expected = complete
         .files
         .iter()
@@ -233,12 +300,13 @@ async fn splits_match_a_complete_observation_with_the_same_deletes() {
                 &file.path,
                 file.first_row_id,
                 file.data_sequence_number,
+                file.added_snapshot_id,
                 file.logical_delete_set().member_count(),
             )
         })
         .collect::<Vec<_>>();
     expected.sort();
-    assert_eq!(expected.iter().map(|file| file.3).sum::<usize>(), 2);
+    assert_eq!(expected.iter().map(|file| file.4).sum::<usize>(), 2);
 
     let jobs = jobs(3);
     for opening in [
@@ -260,6 +328,7 @@ async fn splits_match_a_complete_observation_with_the_same_deletes() {
                     split.path(),
                     split.file_first_row_id(),
                     split.data_sequence_number(),
+                    split.added_snapshot_id(),
                     split.deletes().len(),
                 )
             }));

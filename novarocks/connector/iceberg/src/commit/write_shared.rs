@@ -33,11 +33,12 @@ pub(crate) fn write_target_snapshot_id(
     metadata: &TableMetadata,
     target_ref: &str,
 ) -> Result<Option<i64>, ConnectorError> {
-    if target_ref == "main" {
-        return Ok(metadata.current_snapshot_id());
-    }
-    crate::ref_snapshot::resolve_branch_head_snapshot_id(metadata, target_ref)
-        .map_err(|error| ConnectorError::new(ConnectorErrorKind::InvalidRequest, error))
+    super::model::validate_target_branch(metadata, target_ref)
+        .map_err(|error| ConnectorError::new(ConnectorErrorKind::InvalidRequest, error))?;
+    Ok(metadata
+        .refs()
+        .get(target_ref)
+        .map(|reference| reference.snapshot_id))
 }
 
 /// Render a resolved base snapshot for the `base_version` / preparation

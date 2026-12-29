@@ -1371,6 +1371,7 @@ mod tests {
             deletes: deletes.into(),
             file_statistics_domain: TupleDomain::all(),
             data_sequence_number: Some(4),
+            added_snapshot_id: None,
             file_first_row_id: Some(1000),
             decryption_data: None,
             split_weight: SplitWeight::STANDARD,

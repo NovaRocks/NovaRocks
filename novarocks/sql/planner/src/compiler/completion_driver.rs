@@ -340,6 +340,14 @@ impl SqlPostAnalysisState<SqlBoundQuery> {
         &self.analyzed
     }
 
+    pub(super) fn explain_distributed_json(&mut self) {
+        self.catalog.common.display_intent = SqlDisplayIntent::DistributedJson;
+    }
+
+    pub(super) fn explain_io(&mut self) {
+        self.catalog.common.display_intent = SqlDisplayIntent::Io;
+    }
+
     pub(super) fn set_worker_count(&mut self, workers: OptimizerWorkerCount) {
         self.catalog.common.workers = workers;
     }
@@ -370,6 +378,7 @@ pub(crate) struct SqlStatisticsCompletionState {
 }
 
 pub(crate) struct SqlConnectorReadCompletionState {
+    reader_filters: Option<Vec<crate::analysis::TypedExpr>>,
     common: FinalPlanCommon,
     root_semantics: super::root_output::RootOutputSemantics,
     physical: PhysicalPlanNode,
@@ -877,8 +886,14 @@ fn optimize_and_prepare_connector(
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
+    if common.display_intent == SqlDisplayIntent::DistributedJson {
+        analyzed.factory.access.check_display_expressions(control)?;
+    }
+    let filters = (common.display_intent == SqlDisplayIntent::Io
+        && analyzed.factory.access.policy_applied())
+    .then(|| analyzed.factory.access.reader_filters.clone());
     let optimized = optimize_to_physical(analyzed, &statistics_snapshot, common.workers, control)?;
-    connector_or_ready_step(common, optimized, next_need_ordinal, control)
+    connector_or_ready_step(common, optimized, filters, next_need_ordinal, control)
 }
 
 impl SqlCompiler {
@@ -1041,6 +1056,7 @@ fn optimize_to_physical(
 fn connector_or_ready_step(
     mut common: FinalPlanCommon,
     optimized: OptimizedPhysicalPlan,
+    reader_filters: Option<Vec<crate::analysis::TypedExpr>>,
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
@@ -1078,7 +1094,9 @@ fn connector_or_ready_step(
         offer_predicates,
         !matches!(
             common.display_intent,
-            SqlDisplayIntent::Explain { analyze: false, .. }
+            SqlDisplayIntent::Io
+                | SqlDisplayIntent::DistributedJson
+                | SqlDisplayIntent::Explain { analyze: false, .. }
         ),
         &effects,
     )?;
@@ -1093,6 +1111,7 @@ fn connector_or_ready_step(
                 }
             },
             CompilerContinuation::connector_read(SqlConnectorReadCompletionState {
+                reader_filters,
                 common,
                 physical,
                 root_semantics,
@@ -1101,6 +1120,19 @@ fn connector_or_ready_step(
             }),
         ));
     }
+    if common.display_intent == SqlDisplayIntent::Io {
+        return super::IoFacts::collect(
+            &physical,
+            FinalizedConnectorReadSet::try_from_facts([])?,
+            reader_filters.as_deref(),
+            &effects,
+            control,
+        )
+        .map(Box::new)
+        .map(CompilerStep::Io);
+    }
+    let mut json = (common.display_intent == SqlDisplayIntent::DistributedJson)
+        .then(crate::explain::distributed_json::facts::Facts::default);
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
         &physical,
         common.version,
@@ -1111,13 +1143,18 @@ fn connector_or_ready_step(
         Arc::clone(&common.sealed_functions),
         common.constant_policy,
         control,
+        json.as_mut(),
     )
     .map_err(SqlCompileError::from)?;
+    let display = json
+        .into_iter()
+        .map(super::SqlDisplayAnnotation::distributed)
+        .collect::<Vec<_>>();
     Ok(CompilerStep::ready(
         common.version,
         draft,
         common.display_intent,
-        [],
+        display,
     ))
 }
 
@@ -1510,7 +1547,22 @@ pub(super) fn resume_connector_read(
             )));
         }
     }
-    let display = if matches!(
+    if state.common.display_intent == SqlDisplayIntent::Io {
+        let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
+            functions: Some(state.common.functions.as_ref()),
+            control,
+        };
+        return super::IoFacts::collect(
+            &state.physical,
+            FinalizedConnectorReadSet::try_from_facts(facts.into_vec())?,
+            state.reader_filters.as_deref(),
+            &effects,
+            control,
+        )
+        .map(Box::new)
+        .map(CompilerStep::Io);
+    }
+    let mut display = if matches!(
         state.common.display_intent,
         SqlDisplayIntent::Explain { .. }
     ) && !state.needs.is_empty()
@@ -1524,6 +1576,8 @@ pub(super) fn resume_connector_read(
         Vec::new()
     };
     let reads = FinalizedConnectorReadSet::try_from_facts(facts.into_vec())?;
+    let mut json = (state.common.display_intent == SqlDisplayIntent::DistributedJson)
+        .then(crate::explain::distributed_json::facts::Facts::default);
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
         &state.physical,
         state.common.version,
@@ -1534,8 +1588,10 @@ pub(super) fn resume_connector_read(
         Arc::clone(&state.common.sealed_functions),
         state.common.constant_policy,
         control,
+        json.as_mut(),
     )
     .map_err(SqlCompileError::from)?;
+    display.extend(json.map(super::SqlDisplayAnnotation::distributed));
     Ok(CompilerStep::ready(
         state.common.version,
         draft,

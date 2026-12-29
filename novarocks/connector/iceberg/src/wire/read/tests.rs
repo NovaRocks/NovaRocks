@@ -238,6 +238,7 @@ fn split_round_trip_cross_checks_public_scheduling_facts() {
             deletes: vec![].into(),
             file_statistics_domain: TupleDomain::all(),
             data_sequence_number: Some(1),
+            added_snapshot_id: Some(47),
             file_first_row_id: None,
             decryption_data: None,
             split_weight: SplitWeight::STANDARD,
@@ -263,6 +264,10 @@ fn split_round_trip_cross_checks_public_scheduling_facts() {
         )
         .unwrap();
     assert_eq!(decoded.affinity_key(), Some("events"));
+    let IcebergReadSplit::Data(data) = decoded else {
+        panic!("expected a data split")
+    };
+    assert_eq!(data.added_snapshot_id(), Some(47));
 
     let bad_facts = ConnectorReadSplitFacts::new(
         true,
@@ -328,6 +333,7 @@ fn split_projection_preserves_long_identity_and_encodable_metric_sides() {
                 deletes: vec![].into(),
                 file_statistics_domain: file_statistics_domain.clone(),
                 data_sequence_number: Some(1),
+                added_snapshot_id: None,
                 file_first_row_id: None,
                 decryption_data: None,
                 split_weight: SplitWeight::STANDARD,
@@ -355,6 +361,7 @@ fn split_projection_preserves_long_identity_and_encodable_metric_sides() {
         let IcebergReadSplit::Data(data) = decoded else {
             panic!("expected a data split")
         };
+        assert_eq!(data.added_snapshot_id(), None);
         assert_eq!(data.partition_data_json(), json);
         assert_eq!(data.file_statistics_domain(), &file_statistics_domain);
         let domain = |id| {
@@ -680,6 +687,7 @@ fn planned_suffix_wire_expansion_preserves_public_descriptor_charge() {
                 deletes: IcebergSplitDeletes::Planned(view),
                 file_statistics_domain: TupleDomain::all(),
                 data_sequence_number: Some(sequence),
+                added_snapshot_id: None,
                 file_first_row_id: None,
                 decryption_data: None,
                 split_weight: SplitWeight::STANDARD,

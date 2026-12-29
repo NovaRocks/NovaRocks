@@ -40,6 +40,7 @@ use parquet::file::properties::WriterProperties;
 use super::*;
 
 mod dictionary_output;
+mod orc_reads;
 mod output_policy;
 mod pruning;
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema as IcebergSchema, Transform, Type};
@@ -445,6 +446,7 @@ fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
         deletes: options.deletes.into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(3),
+        added_snapshot_id: None,
         file_first_row_id: options.first_row_id,
         decryption_data: options.decryption,
         split_weight: SplitWeight::STANDARD,
@@ -471,11 +473,19 @@ fn harness(groups: usize) -> Harness {
 
 /// A harness over a data file this test wrote itself.
 fn harness_of(write: impl FnOnce(&Path) -> u64) -> Harness {
+    file_harness(write, row_group_offsets)
+}
+
+fn file_harness(
+    write: impl FnOnce(&Path) -> u64,
+    offsets: impl FnOnce(&Path) -> Vec<u64>,
+) -> Harness {
     let runtime = tokio_runtime();
     let directory = tempfile::tempdir().expect("temporary directory");
+    // A suffix is not a format hint, including when this harness writes ORC.
     let data_path = directory.path().join("data.parquet");
     let file_size = write(&data_path);
-    let offsets = row_group_offsets(&data_path);
+    let offsets = offsets(&data_path);
     let context = read_context(&runtime);
     let access_binding = read_binding(&runtime);
     let delete_manager = Arc::new(DeleteManager::new(access_binding.clone(), context.clone()));
@@ -1080,6 +1090,59 @@ fn a_closed_scan_reads_no_footer_and_asks_the_filter_nothing() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn demand_drives_a_suspended_preparations_generation_without_another_head() {
+    struct Inline;
+    impl novarocks_fs::FileCacheScope for Inline {
+        fn run(&self, step: &mut dyn FnMut()) {
+            step();
+        }
+    }
+
+    let runtime = tokio_runtime();
+    let mut context = read_context(&runtime);
+    let gate = GatedFileIoSpawner::closed(runtime.handle().clone());
+    let service = crate::typed_read::test_spawners::route_reads_through(&mut context, gate.clone());
+    let cache =
+        novarocks_fs::FileCache::new(std::num::NonZeroU64::new(1024).unwrap(), Arc::new(Inline));
+    let binding = IcebergReadBinding::new(
+        None,
+        FsAccessResolver::new().with_file_cache(cache),
+        context.runtime.clone(),
+        novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
+        context.io_spawner.clone(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.parquet");
+    let size = write_data_file(&path, 1);
+    let footers = ParquetFooterCache::new();
+    runtime.block_on(async {
+        let bind = || {
+            footers.bind_data(
+                &binding,
+                &context,
+                path.to_str().unwrap(),
+                size,
+                Some(([3; 16], 9)),
+            )
+        };
+        let mut speculative = std::pin::pin!(bind());
+        assert!(futures::poll!(&mut speculative).is_pending());
+        assert_eq!(gate.started(), 1);
+        gate.release(1);
+        let demand = tokio::time::timeout(Duration::from_secs(5), bind())
+            .await
+            .expect("no further preparation turn")
+            .unwrap();
+        assert!(demand.identity().generation().is_some());
+        let original = speculative.await.unwrap();
+        assert_eq!(original.identity(), demand.identity());
+        assert_eq!(gate.started(), 1);
+        service.drain().await.unwrap();
+    });
+}
+
 #[test]
 fn footer_cache_keeps_file_identity_and_checks_stop_on_hit() {
     let harness = harness(1);
@@ -1552,24 +1615,22 @@ fn the_partition_only_fast_path_may_emit_zero_column_pages() {
 }
 
 #[test]
-fn orc_and_avro_are_rejected_at_page_source_admission() {
+fn avro_is_rejected_at_page_source_admission() {
     let harness = harness(1);
     let schema = iceberg_schema();
     let handle = table_handle(&schema, false);
-    for format in [IcebergFileFormat::Orc, IcebergFileFormat::Avro] {
-        let split = build_split(
-            &harness.file_name,
-            SplitOptions {
-                format,
-                ..SplitOptions::whole_file(harness.file_size, ROWS_PER_GROUP as i64)
-            },
-        );
-        let error = harness
-            .page_source(&split, &handle, &id_column(&schema))
-            .err()
-            .expect("only parquet is implemented");
-        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported, "{format:?}");
-    }
+    let split = build_split(
+        &harness.file_name,
+        SplitOptions {
+            format: IcebergFileFormat::Avro,
+            ..SplitOptions::whole_file(harness.file_size, ROWS_PER_GROUP as i64)
+        },
+    );
+    let error = harness
+        .page_source(&split, &handle, &id_column(&schema))
+        .err()
+        .expect("unsupported Avro data file");
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
 }
 
 #[test]
@@ -1613,30 +1674,7 @@ fn a_delete_closure_adds_a_hidden_suffix_that_is_truncated_after_evaluation() {
 
     // An equality delete on `region` needs `region` in the page even though
     // the scan only asked for `id`.
-    let delete_path = std::path::Path::new(&harness.file_name)
-        .parent()
-        .expect("data directory")
-        .join("eq-delete.parquet");
-    write_equality_delete(&delete_path, &["r2", "r5"]);
-    let delete = IcebergDeleteFile::try_new(IcebergDeleteFileParams {
-        partition_spec_id: 0,
-        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
-        content: IcebergDeleteFileContent::EqualityDeletes,
-        path: delete_path.to_string_lossy().to_string(),
-        format: IcebergFileFormat::Parquet,
-        record_count: 2,
-        file_size_in_bytes: fs::metadata(&delete_path).expect("stat").len() as i64,
-        equality_field_ids: vec![2],
-        row_position_lower_bound: None,
-        row_position_upper_bound: None,
-        data_sequence_number: 9,
-        content_offset: None,
-        content_size_in_bytes: None,
-        referenced_data_file: None,
-        decryption_data: None,
-    })
-    .expect("delete descriptor");
-
+    let delete = equality_delete_of(&harness, &["r2", "r5"]);
     let split = build_split(
         &harness.file_name,
         SplitOptions {
@@ -1666,6 +1704,65 @@ fn a_delete_closure_adds_a_hidden_suffix_that_is_truncated_after_evaluation() {
         ids.extend(values.values().iter().copied());
     }
     assert_eq!(ids, vec![0, 1, 3, 4, 6, 7]);
+}
+
+#[test]
+fn an_empty_scan_prefix_can_still_evaluate_a_delete_key() {
+    let harness = harness(2);
+    let schema = iceberg_schema();
+    let split = build_split(
+        &harness.file_name,
+        SplitOptions {
+            deletes: vec![equality_delete_of(&harness, &["r2", "r5"])],
+            ..SplitOptions::whole_file(harness.file_size, (2 * ROWS_PER_GROUP) as i64)
+        },
+    );
+    let mut source = harness
+        .page_source(&split, &table_handle(&schema, false), &[])
+        .unwrap();
+    let mut rows = 0;
+    while let Some(page) = source.next_page().unwrap() {
+        assert_eq!(page.channel_count(), 0);
+        rows += page.position_count();
+    }
+    assert_eq!(rows, 6);
+
+    // A constraint on region must not borrow its only copy from the delete keys.
+    let region = IcebergColumnHandle::base_column_of(&schema, 2).unwrap();
+    let predicate = TupleDomain::with_column_domains(
+        [(region, Domain::only_null(ConnectorValueType::Varchar))].into(),
+    )
+    .unwrap();
+    let handle = table_handle_with_predicate(&schema, predicate);
+    let mut source = harness.page_source(&split, &handle, &[]).unwrap();
+    let error = source.next_page().expect_err("no region assignment");
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+    assert!(error.message().contains("constrains field id 2"));
+}
+
+fn equality_delete(
+    delete_path: &Path,
+    record_count: i64,
+    equality_field_ids: Vec<i32>,
+) -> IcebergDeleteFile {
+    IcebergDeleteFile::try_new(IcebergDeleteFileParams {
+        partition_spec_id: 0,
+        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
+        content: IcebergDeleteFileContent::EqualityDeletes,
+        path: delete_path.to_string_lossy().to_string(),
+        format: IcebergFileFormat::Parquet,
+        record_count,
+        file_size_in_bytes: fs::metadata(delete_path).expect("stat").len() as i64,
+        equality_field_ids,
+        row_position_lower_bound: None,
+        row_position_upper_bound: None,
+        data_sequence_number: 9,
+        content_offset: None,
+        content_size_in_bytes: None,
+        referenced_data_file: None,
+        decryption_data: None,
+    })
+    .expect("delete descriptor")
 }
 
 fn write_equality_delete(path: &Path, regions: &[&str]) {
@@ -1825,24 +1922,7 @@ fn equality_delete_of(harness: &Harness, regions: &[&str]) -> IcebergDeleteFile 
         .expect("data directory")
         .join("eq-delete.parquet");
     write_equality_delete(&delete_path, regions);
-    IcebergDeleteFile::try_new(IcebergDeleteFileParams {
-        partition_spec_id: 0,
-        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
-        content: IcebergDeleteFileContent::EqualityDeletes,
-        path: delete_path.to_string_lossy().to_string(),
-        format: IcebergFileFormat::Parquet,
-        record_count: regions.len() as i64,
-        file_size_in_bytes: fs::metadata(&delete_path).expect("stat").len() as i64,
-        equality_field_ids: vec![2],
-        row_position_lower_bound: None,
-        row_position_upper_bound: None,
-        data_sequence_number: 9,
-        content_offset: None,
-        content_size_in_bytes: None,
-        referenced_data_file: None,
-        decryption_data: None,
-    })
-    .expect("delete descriptor")
+    equality_delete(&delete_path, regions.len() as i64, vec![2])
 }
 
 #[test]

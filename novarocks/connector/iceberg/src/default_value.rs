@@ -30,6 +30,10 @@ use novarocks_catalog_types::schema::{ColumnDefault, validate_column_default};
 use novarocks_connector_types::{ConnectorColumnDefault, ConnectorError, ConnectorErrorKind};
 use novarocks_scalar_types::{TemporalType, TemporalValue};
 
+pub(crate) fn unsupported_zoned_default(value: i64, micros: bool) -> bool {
+    value < 0 && value % if micros { 1_000_000 } else { 1_000_000_000 } != 0
+}
+
 /// A stored default uses the connector's actual target precision, just as a
 /// value assigned by an ordinary write does.
 pub(crate) fn temporal_default_literal(
@@ -52,18 +56,13 @@ pub(crate) fn temporal_default_literal(
         .map_err(|error| invalid(error.to_string()))?;
     // The pinned SDK's JSON codec panics on a negative fractional zoned
     // instant. Remove this refusal when the Iceberg baseline includes #2892.
-    if matches!(storage, TemporalType::TimestampWithTimeZone(_)) && storage_value < 0 {
-        let units_per_second = if storage.precision().fits_microseconds() {
-            1_000_000
-        } else {
-            1_000_000_000
-        };
-        if storage_value % units_per_second != 0 {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::Unsupported,
-                "Iceberg column defaults cannot encode a pre-epoch fractional TIMESTAMP WITH TIME ZONE with this catalog codec",
-            ));
-        }
+    if matches!(storage, TemporalType::TimestampWithTimeZone(_))
+        && unsupported_zoned_default(storage_value, storage.precision().fits_microseconds())
+    {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "Iceberg column defaults cannot encode a pre-epoch fractional TIMESTAMP WITH TIME ZONE with this catalog codec",
+        ));
     }
     Ok(IcebergLiteral::Primitive(PrimitiveLiteral::Long(
         storage_value,

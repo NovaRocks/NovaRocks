@@ -308,6 +308,14 @@ impl<'a> super::AnalyzerContext<'a> {
             None => None,
         };
 
+        if matches!(join_kind, JoinKind::Inner)
+            && let Some(predicate) = &condition
+        {
+            self.factory
+                .borrow_mut()
+                .access
+                .record_reader_filter(predicate);
+        }
         let current_scope = AnalyzerScope::join(current_scope, right_scope, join_kind, &using);
         let current_rel = Relation::Join(novarocks_sql_parser::ast::AstBox::new(JoinRelation {
             naa_author: None,
@@ -762,7 +770,11 @@ impl<'a> super::AnalyzerContext<'a> {
         if self.purpose.is_mv_definition() {
             source.mv_view_path = self.factory.borrow().access.definition_view_path();
         }
-        let mv_view_columns = source.mv_view.take().map(|view| view.storage_ordinals);
+        let mv_view_columns = source.mv_view.take().map(|view| {
+            let ordinals = view.storage_ordinals.clone();
+            source.display_mv = Some(std::sync::Arc::new(view));
+            ordinals
+        });
         let qualifier = alias_name.as_deref().unwrap_or_else(|| {
             if mv_view_columns.is_some() {
                 &tbl

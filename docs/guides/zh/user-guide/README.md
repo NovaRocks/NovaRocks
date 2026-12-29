@@ -57,7 +57,7 @@ under the License.
 
 ## 接入数据湖
 
-从[第一张 Iceberg 表](getting-started/first-iceberg-table.md)开始，或按已有环境选择[数据源](connectors/README.md)和[文件存储](storage/README.md)。建表前先查 [Iceberg 版本](connectors/iceberg/README.md)和[普通表属性](connectors/iceberg/table-property-index.md)。改列前确认[旧文件怎么读](connectors/iceberg/schema-evolution.md#新旧文件同读)。分支写入前[核对引用类型](connectors/iceberg/branches-and-tags.md#标签可能被误写)。
+从[第一张 Iceberg 表](getting-started/first-iceberg-table.md)开始，或按已有环境选择[数据源](connectors/README.md)和[文件存储](storage/README.md)。建表前先查 [Iceberg 版本](connectors/iceberg/README.md)和[普通表属性](connectors/iceberg/table-property-index.md)。改列前确认[旧文件怎么读](connectors/iceberg/schema-evolution.md#新旧文件同读)。分支写入前[核对引用类型](connectors/iceberg/branches-and-tags.md#标签保护与并发限制)。
 
 ## 查 SQL 和配置
 

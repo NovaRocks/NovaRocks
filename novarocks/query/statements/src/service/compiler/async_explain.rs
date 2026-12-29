@@ -34,6 +34,8 @@ pub struct ExplainPreparationPorts<'a> {
 }
 
 pub enum PreparedAsyncExplain {
+    Json(String),
+    LogicalJson(String),
     Valid,
     Lines(Vec<String>),
     Profile(Box<PreparedAsyncProfile>),
@@ -43,6 +45,8 @@ pub use crate::planning_cpu::PreparedAsyncProfile;
 
 enum ExplainTarget {
     Validate,
+    Io,
+    DistributedJson { logical: bool },
     Plan(ExplainLevel),
 }
 
@@ -92,6 +96,10 @@ impl CoordinatorQueryCompiler {
                     .await;
             }
             ExplainInputMode::Validate => ExplainTarget::Validate,
+            ExplainInputMode::Io => ExplainTarget::Io,
+            ExplainInputMode::DistributedJson { logical } => {
+                ExplainTarget::DistributedJson { logical }
+            }
             ExplainInputMode::SessionDetail => {
                 let (level, logical_only) = explain_detail_mode(detail);
                 if logical_only {
@@ -129,7 +137,7 @@ impl CoordinatorQueryCompiler {
             Ok(bound) => bound,
             Err(error) => return Ok(Err(error)),
         };
-        // Design: ADR-0446 (docs/adr/ADR-0446-validate-statements-at-the-authorized-analysis-boundary.md)
+        // Design: ADR-0454 (docs/adr/ADR-0454-validate-statements-at-the-authorized-analysis-boundary.md)
         if matches!(target, ExplainTarget::Validate) {
             connector_source
                 .finish_analysis(authorized, bindings.as_ref())
@@ -139,9 +147,85 @@ impl CoordinatorQueryCompiler {
         let control = authorized.control().clone();
         let workers = match crate::preparation::planning::current_worker_count(execution) {
             Ok(workers) => workers,
-            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Application(error))),
+            Err(error) => {
+                connector_source
+                    .finish_analysis(authorized, bindings.as_ref())
+                    .await?;
+                return Ok(Err(CoordinatorQueryCompilerError::Application(error)));
+            }
         };
-        plan_within_limit(execution.cancellation(), async {
+        // An already cancelled admission can refuse the planning segment
+        // before its future is polled. Keep ownership until planning starts.
+        let mut pending = Some(authorized);
+        let result = plan_within_limit(execution.cancellation(), async {
+            let authorized = pending.take().expect("one planning segment per EXPLAIN");
+            if let ExplainTarget::DistributedJson { logical } = target {
+                let candidate = match connector_source
+                    .json_in(
+                        authorized,
+                        workers,
+                        scope,
+                        planning_cpu.as_ref(),
+                        bindings.as_ref(),
+                    )
+                    .await?
+                {
+                    Ok(candidate) => candidate,
+                    Err(error) => {
+                        return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+                    }
+                };
+                let encoding_control = control.clone();
+                return Ok(planning_cpu
+                    .evaluate_with(
+                        move || {
+                            novarocks_sql::compiler::DistributedJson::new(
+                                candidate.plan(),
+                                candidate.display_annotations(),
+                                &encoding_control,
+                            )
+                            .and_then(|json| json.encode())
+                            .map_err(CoordinatorQueryCompilerError::from_compile)
+                        },
+                        CoordinatorQueryCompilerError::Source,
+                    )
+                    .await?
+                    .map(|body| {
+                        if logical {
+                            PreparedAsyncExplain::LogicalJson(body)
+                        } else {
+                            PreparedAsyncExplain::Json(body)
+                        }
+                    }));
+            }
+            if matches!(target, ExplainTarget::Io) {
+                let io = match connector_source
+                    .io_in(
+                        authorized,
+                        workers,
+                        scope,
+                        planning_cpu.as_ref(),
+                        bindings.as_ref(),
+                    )
+                    .await?
+                {
+                    Ok(io) => io,
+                    Err(error) => {
+                        return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+                    }
+                };
+                let encoding_control = control.clone();
+                return Ok(planning_cpu
+                    .evaluate_with(
+                        move || {
+                            io.encode(&encoding_control)
+                                .map_err(CoordinatorQueryCompilerError::from_compile)
+                        },
+                        CoordinatorQueryCompilerError::Source,
+                    )
+                    .await?
+                    .map(PreparedAsyncExplain::Json));
+            }
             connector_source
                 .plan_in(
                     authorized,
@@ -172,7 +256,13 @@ impl CoordinatorQueryCompiler {
                 .map(PreparedAsyncExplain::Lines)
                 .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
         })
-        .await
+        .await;
+        if let Some(authorized) = pending {
+            connector_source
+                .finish_analysis(authorized, bindings.as_ref())
+                .await?;
+        }
+        result
     }
 
     async fn complete_logical_explain(
@@ -341,8 +431,8 @@ impl CoordinatorQueryCompiler {
         .await
     }
 
-    /// Both VALIDATE and distributed EXPLAIN stop at the same access decision.
-    /// Only the latter consumes the authorization to enter logical planning.
+    /// Validation, IO and distributed plans share the same access decision.
+    /// The caller selects the next step on that authorized completion.
     async fn bind_explain(
         &self,
         query: Box<Query>,
@@ -404,7 +494,11 @@ impl CoordinatorQueryCompiler {
                 crate::preparation::physical_encoding::mint_plan_version(),
                 execution.sql_statement_input(query, true),
                 match target {
-                    ExplainTarget::Validate => SqlCompileIntent::Query,
+                    ExplainTarget::Validate | ExplainTarget::Io => SqlCompileIntent::Query,
+                    ExplainTarget::DistributedJson { .. } => SqlCompileIntent::Explain {
+                        level: ExplainLevel::Normal,
+                        analyze: false,
+                    },
                     ExplainTarget::Plan(level) => SqlCompileIntent::Explain {
                         level: *level,
                         analyze: false,
@@ -492,7 +586,7 @@ impl CoordinatorQueryCompiler {
                 )
                 .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
                 .with_statement_time(execution.sql_semantics().statement_time())
-                .with_ordinary_query_reads(execution.prepared_parameters().is_none())
+                .with_query_scan(execution.prepared_parameters().is_some())
                 .with_snapshot_planning(
                     sql_compile_control_from_execution(execution),
                     execution.cancellation().clone(),

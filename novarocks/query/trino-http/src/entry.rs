@@ -57,6 +57,7 @@ pub(crate) struct Production {
     pub(crate) stream: Option<StreamProgress>,
     pub(crate) pipeline: Option<PagePipeline>,
     pub(crate) columns: Option<Bytes>,
+    pub(crate) logical_deprecation: Option<novarocks_query::api::LogicalDeprecation>,
     pub(crate) outcome: Option<Outcome>,
     pub(crate) retained: bool,
     pub(crate) admission: Option<novarocks_query::session::StatementAdmission>,

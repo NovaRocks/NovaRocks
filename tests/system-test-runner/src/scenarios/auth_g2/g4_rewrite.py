@@ -44,6 +44,9 @@ def rewrite(p, c):
     wait_for(lambda: matched(admin), "original complete candidate was never installed")
     wait_for(lambda: matched(c), "compensated region predicate did not match")
     compare(c, [["east", 600]])
+    if c.nova:
+        c.reject("EXPLAIN (TYPE IO) " + query, "Cannot display protected plan details")
+        c.reject("EXPLAIN (FORMAT JSON) " + query, "Cannot display protected plan details")
     admin.sql(f"INSERT INTO {base} VALUES (1201,'east',1)")
     c.sql(sql)
     admin.expect(f"SELECT region,s FROM {at(c,'mv_region')}", [["east", 601]])

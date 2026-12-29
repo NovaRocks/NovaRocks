@@ -523,6 +523,8 @@ pub enum ConnectorReadRelationPurpose {
     FullObservation,
     /// An ordinary query needs all matching rows and permits a partial file inventory.
     OrdinaryBaseTableScan,
+    /// An ordinary query that still needs a complete file inventory.
+    OrdinaryFullTableScan,
 }
 
 #[derive(Clone, Debug)]

@@ -777,6 +777,7 @@ fn rest_catalog_launch(root: &Path, name: &str) -> Result<ScenarioLaunchConfig> 
             ),
             ("fs.s3.enabled".into(), "true".into()),
             ("s3.endpoint".into(), rest_fixture_input(S3_ENDPOINT)?),
+            ("s3.region".into(), "us-east-1".into()),
             ("s3.path-style-access".into(), "true".into()),
             (
                 "s3.aws-access-key".into(),

@@ -561,6 +561,40 @@ fn verbose_scan_reports_min_max_eligibility_for_canonical_byte_views() {
 }
 
 #[test]
+fn io_estimate_is_available_on_the_real_values_root_before_fragment_building() {
+    use crate::explain::estimate_facts::{IoEstimate, root_estimate, scan_estimate};
+    let control = crate::optimizer::test_optimizer_control();
+    let query = novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
+    let (resolved, registry, mut factory) = crate::analyzer::analyze(
+        sql_catalog![Value],
+        &query,
+        &crate::planning::catalog::PlannerMemoryCatalog::default(),
+        "default",
+    )
+    .unwrap();
+    let logical = crate::planner::plan_query(resolved, registry, &mut factory, control).unwrap();
+    let mut arena = crate::optimizer::scalar::ScalarArena::new();
+    let expr = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
+        &logical, &mut arena, control,
+    )
+    .unwrap();
+    let winner = crate::optimizer::optimize_with_test_table_statistics(
+        expr,
+        arena,
+        &Default::default(),
+        factory,
+        vec![],
+        &Default::default(),
+    )
+    .unwrap();
+    let physical = crate::planner::optimizer_bridge::to_physical_plan(&winner, control).unwrap();
+    let estimate = serde_json::to_value(root_estimate(&physical)).unwrap();
+    assert_eq!(estimate["outputRowCount"], 1.);
+    assert!(estimate["cpuCost"].is_number());
+    assert_eq!(scan_estimate(&physical), IoEstimate::default());
+}
+
+#[test]
 fn completed_display_annotations_are_rendered_explicitly() {
     let annotation = SqlDisplayAnnotation::try_new("optimizer", "stable").expect("annotation");
     let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());

@@ -206,7 +206,12 @@ fn with_range_cache(file: &BoundFile) -> BoundFile {
         .with_file_cache(crate::common::file_cache(1 << 20))
         .resolve_location(file.access_domain(), file.identity().path(), None)
         .expect("resolve cached fixture")
-        .bind(0, file.identity().clone())
+        .bind(
+            0,
+            file.identity()
+                .clone()
+                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
+        )
         .expect("bind cached fixture")
 }
 
@@ -916,8 +921,18 @@ fn orc_exact_range_cache_is_reused_across_independent_reads() {
     let file = with_range_cache(&local.file);
     let handle = local.io.handle();
     for cold in [true, false] {
+        use novarocks_connector_api::connector::ConnectorIoBytes;
+        let cached = ConnectorIoBytes::default();
+        let external = ConnectorIoBytes::default();
+        let physical =
+            ConnectorIoBytes::default().child_with_read_sources(cached.clone(), external.clone());
         let mut request = crate::common::orc::request(&local);
-        request.file = file.clone();
+        request.file = file
+            .access()
+            .clone()
+            .with_physical_read_bytes(Some(&physical))
+            .bind(0, file.identity().clone())
+            .unwrap();
         request.cache = Some(cache_policy(true, true));
         request.projection = FileProjection::RootIndices(vec![0]);
         let mut reader = handle
@@ -926,6 +941,9 @@ fn orc_exact_range_cache_is_reused_across_independent_reads() {
         let first = handle.block_on(reader.next_batch()).unwrap().unwrap();
         assert_eq!(first.physical_row_positions.unwrap().value(1), 1);
         let stats = reader.metrics_snapshot();
+        assert_eq!(physical.snapshot(), Some(16384 + 73 + 524288));
+        assert_eq!(cached.snapshot(), Some(if cold { 0 } else { 73 + 524288 }));
+        assert_eq!(external.snapshot(), Some(stats.bytes_read));
         if cold {
             assert_eq!(stats.cache_hits, 0);
             assert_eq!(stats.bytes_read, 16384 + 73 + 524288);

@@ -23,7 +23,7 @@ under the License.
 
 [按版本选择操作](README.md#选择表版本) · [表属性](schema-evolution.md)
 
-V1 表可以创建、追加和读取。不能用行级删除文件表达部分匹配的删除。V2 可读取位置及等值删除文件，支持写位置删除。需要 UPDATE、MERGE 或指定分支写入时使用 V3，先核对目标列是否可写。
+V1 表可以创建、追加和读取。不能用行级删除文件表达部分匹配的删除。V2 可读取位置及等值删除文件，支持写位置删除。V2 主分支可直接 UPDATE 和 MERGE。写入命名分支时使用 V3，先核对目标列是否可写。
 
 ```sql
 CREATE TABLE orders_v2 (id BIGINT, amount INTEGER) WITH (format_version = 2);
@@ -50,7 +50,7 @@ CREATE TABLE orders_v2 (id BIGINT, amount INTEGER) WITH (format_version = 2);
 CREATE TABLE t (id BIGINT, v INT) WITH (format_version = 3);
 ```
 
-> NovaRocks 中写指定 branch、UPDATE / MERGE 要求 v3；row lineage 随格式版本提供，无需额外开关。
+> V2 的 UPDATE 和 MERGE 无需升级。V3 额外提供行血缘和命名分支写入，无需额外开关。
 
 ## 版本升级
 

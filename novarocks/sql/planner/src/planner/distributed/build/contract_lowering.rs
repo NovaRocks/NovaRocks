@@ -382,6 +382,7 @@ fn lower_final_physical_plan_inner(
         sealed_functions,
         constant_policy,
         control,
+        None,
     )
 }
 
@@ -395,6 +396,7 @@ pub(crate) fn lower_final_physical_plan_with_root_semantics(
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
+    display: Option<&mut crate::explain::distributed_json::facts::Facts>,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     lower_final_physical_plan_inner_with_domains(
         plan,
@@ -406,6 +408,7 @@ pub(crate) fn lower_final_physical_plan_with_root_semantics(
         sealed_functions,
         constant_policy,
         control,
+        display,
     )
 }
 
@@ -419,13 +422,14 @@ fn lower_final_physical_plan_inner_with_domains(
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
     control: &dyn PureCompileControl,
+    display: Option<&mut crate::explain::distributed_json::facts::Facts>,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
     let domains = semantics
         .as_ref()
         .map(|facts| facts.domains(&plan.output_columns))
         .transpose()
         .map_err(invalid_write)?;
-    let visitor = ContractLoweringVisitor::new(
+    let mut visitor = ContractLoweringVisitor::new(
         version,
         dop_domain,
         reads,
@@ -434,6 +438,7 @@ fn lower_final_physical_plan_inner_with_domains(
         constant_policy,
         control,
     )?;
+    visitor.display = display;
     drive_read_emission(visitor, plan, semantics, domains)
 }
 
@@ -516,6 +521,7 @@ mod required_repair_emission;
 use required_repair_emission::RequiredRepairEmission;
 
 struct ContractLoweringVisitor<'a> {
+    display: Option<&'a mut crate::explain::distributed_json::facts::Facts>,
     #[cfg(test)]
     original_emission_observer:
         Option<&'a mut dyn original_emission_test_observer::OriginalEmissionObserver>,
@@ -1244,6 +1250,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             window_widths: BTreeMap::new(),
             cte_producers: BTreeMap::new(),
             cte_estimates: BTreeMap::new(),
+            display: None,
             annotated_nodes: BTreeSet::new(),
             annotated_values: BTreeMap::new(),
             runtime_filter_builds: BTreeMap::new(),
@@ -2264,6 +2271,22 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::CTEConsume(_) => None,
             _ => plan.stats.cost_estimate.as_ref(),
         };
+        if let Some(display) = self.display.as_deref_mut() {
+            let key = crate::compiler::SqlExplainNodeKey::new(lowered.fragment, lowered.node);
+            display
+                .record(key, plan, &lowered.output, self.control)
+                .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
+            if !matches!(plan.kind, PhysicalPlanKind::CTEConsume(_)) {
+                display
+                    .estimate(
+                        key,
+                        &plan.stats,
+                        cost,
+                        matches!(plan.kind, PhysicalPlanKind::Scan(_)),
+                    )
+                    .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
+            }
+        }
         if let Some(estimates) = estimates::node_estimates(&plan.stats, cost) {
             self.plan_builder.add_annotation(PlanAnnotation {
                 subject,
@@ -9736,11 +9759,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .node_output_properties(node)
                 .expect("inserted local exchange")
                 .clone();
-            self.annotate_window_input(&child, stats, local.exchange_cost.as_ref());
+            self.annotate_window_input(&child, stats, local.exchange_cost.as_ref())?;
         }
         if let Some(sort) = &local.sort {
             child = self.append_sort(child, &sort.sort, sort.known_prefix, 0)?;
-            self.annotate_window_input(&child, stats, Some(&sort.cost));
+            self.annotate_window_input(&child, stats, Some(&sort.cost))?;
         }
         Ok(child)
     }
@@ -9750,7 +9773,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         child: &LoweredNode,
         stats: &crate::planner::physical::PhysicalPlanStats,
         cost: Option<&crate::planner::physical::PlannerCostEstimate>,
-    ) {
+    ) -> Result<(), ContractLoweringError> {
+        if let Some(display) = self.display.as_deref_mut() {
+            let key = crate::compiler::SqlExplainNodeKey::new(child.fragment, child.node);
+            display
+                .estimate(key, stats, cost, false)
+                .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
+        }
         if let Some(estimates) = estimates::node_estimates(stats, cost) {
             self.plan_builder.add_annotation(PlanAnnotation {
                 subject: novarocks_physical_plan::AnnotationSubject::Node(
@@ -9761,6 +9790,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 value: estimates.into_boxed_str(),
             });
         }
+        Ok(())
     }
 
     fn lower_window_group(
@@ -13129,6 +13159,7 @@ fn expression_kind_name(kind: &ExprKind) -> &'static str {
 
 #[derive(Debug)]
 pub(crate) enum ContractLoweringError {
+    Display(Box<crate::compiler::SqlCompileError>),
     ComparisonCoercion(novarocks_scalar_types::ComparisonCoercionFailure),
     ConstantSource(novarocks_constant_types::ConstantError),
     Unit(novarocks_expression_types::UnitError),
@@ -13308,6 +13339,7 @@ impl fmt::Display for ContractLoweringError {
             Self::Semantics(cause) => cause.fmt(formatter),
             Self::ComparisonCoercion(cause) => cause.fmt(formatter),
             Self::CallRequests(error) => error.fmt(formatter),
+            Self::Display(error) => error.fmt(formatter),
             Self::Control(error) => error.fmt(formatter),
             Self::AggregateSource(error) => error.fmt(formatter),
             Self::LogicalCallSource(error) => error.fmt(formatter),
@@ -13632,6 +13664,7 @@ impl From<crate::column_value_type::ColumnValueTypeError> for ContractLoweringEr
 impl From<ContractLoweringError> for crate::compiler::SqlCompileError {
     fn from(error: ContractLoweringError) -> Self {
         match error {
+            ContractLoweringError::Display(error) => *error,
             ContractLoweringError::Control(error) => Self::from(error),
             error @ ContractLoweringError::UnsupportedMaintenanceInput(_) => {
                 crate::analyze_error::AnalyzeError::unsupported_query_shape(

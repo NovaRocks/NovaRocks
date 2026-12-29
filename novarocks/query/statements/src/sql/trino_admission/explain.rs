@@ -17,6 +17,8 @@ use crate::{session_error::QueryServiceError, session_value::PreparedStatementSn
 #[derive(Clone, Copy)]
 enum Purpose {
     Text,
+    Io,
+    Json { logical: bool },
     Validate,
 }
 
@@ -36,13 +38,11 @@ impl Purpose {
             OptionKind::Type(kind) => Some((kind, option.span)),
             OptionKind::Format(_) => None,
         });
-        match kind {
+        let purpose = match kind {
             Some((Type::Validate, _)) => return Ok(Self::Validate),
-            Some((Type::Io, span)) => {
-                return Err(unsupported_statement(source, span, "EXPLAIN TYPE IO"));
-            }
-            Some((Type::Logical | Type::Distributed, _)) | None => {}
-        }
+            Some((Type::Io, _)) => Self::Io,
+            Some((Type::Logical | Type::Distributed, _)) | None => Self::Text,
+        };
         let format = options.iter().find_map(|option| match option.kind {
             OptionKind::Format(format) => Some((format, option.span)),
             OptionKind::Type(_) => None,
@@ -53,10 +53,10 @@ impl Purpose {
                 span,
                 "EXPLAIN FORMAT GRAPHVIZ",
             )),
-            Some((Format::Json, span)) => {
-                Err(unsupported_statement(source, span, "EXPLAIN FORMAT JSON"))
-            }
-            Some((Format::Text, _)) | None => Ok(Self::Text),
+            Some((Format::Json, _)) if matches!(purpose, Self::Text) => Ok(Self::Json {
+                logical: matches!(kind, Some((Type::Logical, _))),
+            }),
+            Some((Format::Text | Format::Json, _)) | None => Ok(purpose),
         }
     }
 
@@ -77,6 +77,11 @@ impl Purpose {
             (Self::Validate, Statement::Insert(insert)) => {
                 Ok(Prepare(Preparation::ValidateInsert(insert)))
             }
+            (Self::Json { logical }, Statement::Query(query)) => {
+                Ok(Query(TrinoQueryAction::DistributedJson { query, logical }))
+            }
+            (Self::Io, Statement::Query(query)) => Ok(Query(TrinoQueryAction::Io(query))),
+            (Self::Io, Statement::Insert(insert)) => Ok(Prepare(Preparation::IoInsert(insert))),
             (Self::Text, Statement::Query(query)) => Ok(Query(TrinoQueryAction::Explain(query))),
             (Self::Text, Statement::Delete(delete)) => {
                 if let Some(predicate) = &delete.predicate {
@@ -130,7 +135,9 @@ pub(super) fn admit_request(
         },
         // A prepared EXPLAIN may have checked its own USING list. Only an
         // EXECUTE directly inside EXPLAIN can supply values to its subject.
-        Purpose::Validate => prepare_subject(enclosing, statement, snapshot)?,
+        Purpose::Json { .. } | Purpose::Io | Purpose::Validate => {
+            prepare_subject(enclosing, statement, snapshot)?
+        }
     };
     let span = statement.span();
     let unbound = parameters

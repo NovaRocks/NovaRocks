@@ -28,10 +28,18 @@ use novarocks_failure_types::{
 };
 
 fn insert_intent(fixture: &Fixture, metadata: &TableMetadata) -> OperationIntent {
+    insert_into(fixture, metadata, "main")
+}
+
+pub(super) fn insert_into(
+    fixture: &Fixture,
+    metadata: &TableMetadata,
+    reference: &str,
+) -> OperationIntent {
     let seed = append_intent(fixture, metadata, Vec::new());
     OperationIntent::new(OperationIntentParts {
         target: seed.target().clone(),
-        target_ref: seed.target_ref().to_owned(),
+        target_ref: reference.to_owned(),
         start: seed.start(),
         changes: seed.changes().clone(),
         dependencies: Vec::new(),

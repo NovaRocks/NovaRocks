@@ -150,7 +150,7 @@ pub(crate) struct DistributedChangeEventOutputExpr {
 pub(crate) struct PreExpandKeyedAssertSpec {
     pub(crate) declared_violation: Option<novarocks_failure_types::FailureReason>,
     pub(crate) applicability_output_ordinal: Option<usize>,
-    pub(crate) key_columns: Vec<(String, String)>,
+    pub(crate) key_columns: Vec<(usize, String)>,
     pub(crate) message_prefix: String,
 }
 

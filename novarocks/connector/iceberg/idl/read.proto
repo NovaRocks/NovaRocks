@@ -383,6 +383,7 @@ message IcebergSplit {
   optional int64 data_sequence_number = 11;
   optional int64 file_first_row_id = 12;
   optional ParquetFileDecryptionData decryption_data = 13;
+  optional int64 added_snapshot_id = 15;
 }
 
 enum TableChangesChangeType {

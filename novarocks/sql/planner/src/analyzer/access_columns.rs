@@ -175,6 +175,10 @@ pub(crate) struct AccessColumns {
     views: Vec<ViewFrame>,
     ordinary_table: bool,
     policy_applied: bool,
+    pub(super) display_policies: Vec<Option<crate::analysis::TypedExpr>>,
+    pub(super) collect_reader_filters: bool,
+    /// Independent reader predicates, before merging with any policy terms.
+    pub(crate) reader_filters: Vec<crate::analysis::TypedExpr>,
     physical: Vec<(usize, crate::binding::SqlTableBindingId, String)>,
     pub(super) mv_policy: Option<SqlMvPolicyAnalysis>,
     next_definition_view: usize,
@@ -385,6 +389,52 @@ impl AccessColumns {
             span,
             &read.context,
         )
+    }
+
+    pub(super) fn record_reader_filter(&mut self, filter: &crate::analysis::TypedExpr) {
+        if self.collect_reader_filters && self.views.is_empty() {
+            self.reader_filters.push(filter.clone());
+        }
+    }
+
+    /// Prove independent reader provenance before optimizer rewrites can
+    /// propagate a protected literal to another input. Masks and policy
+    /// subqueries have no independent binding in the reader's WHERE clause.
+    pub(crate) fn check_display_expressions(
+        &self,
+        control: &crate::compiler::SqlCompileControl,
+    ) -> Result<(), crate::compiler::SqlCompileError> {
+        use crate::{
+            analysis::{ExprKind, expr_identity::typed_expr_semantically_eq},
+            common::BooleanOp,
+            explain::visibility::denied,
+        };
+        if !self.policy_applied {
+            return Ok(());
+        }
+        if self.display_policies.is_empty() {
+            return Err(denied());
+        }
+        'policy: for policy in &self.display_policies {
+            let policy = policy.as_ref().ok_or_else(denied)?;
+            let mut pending: Vec<_> = self.reader_filters.iter().collect();
+            while let Some(expr) = pending.pop() {
+                if typed_expr_semantically_eq(expr, policy, control)? {
+                    continue 'policy;
+                }
+                if let ExprKind::BooleanConnective {
+                    op: BooleanOp::And,
+                    left,
+                    right,
+                } = &expr.kind
+                {
+                    pending.push(left);
+                    pending.push(right);
+                }
+            }
+            return Err(denied());
+        }
+        Ok(())
     }
 
     pub(crate) fn policy_applied(&self) -> bool {
@@ -619,6 +669,8 @@ impl AccessColumns {
     pub(crate) fn take(&mut self) -> Vec<AccessRecord> {
         let mut state = std::mem::take(self);
         self.policy_applied = state.policy_applied;
+        self.display_policies = state.display_policies;
+        self.reader_filters = state.reader_filters;
         for index in state.generated_targets.into_iter().rev() {
             if state.reads[index].bound_relation_mut().columns.is_empty() {
                 state.reads.remove(index);

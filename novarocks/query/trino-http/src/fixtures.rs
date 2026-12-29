@@ -80,6 +80,7 @@ pub(crate) struct Captured {
 #[derive(Clone, Copy)]
 pub(crate) enum OutputMode {
     Rows,
+    LogicalExplain(fn() -> String),
     Backpressure,
     Streaming,
     OptimizeRows,
@@ -586,6 +587,9 @@ impl QuerySession for Session {
                 (StatementKind::Insert, StatementOutputShape::Rows)
             }
             OutputMode::OptimizeRows => (StatementKind::Optimize, StatementOutputShape::ResultSet),
+            OutputMode::LogicalExplain(_) => {
+                (StatementKind::Explain, StatementOutputShape::ResultSet)
+            }
             OutputMode::Rows
             | OutputMode::Streaming
             | OutputMode::Backpressure
@@ -648,6 +652,7 @@ impl QuerySession for Session {
                 Some(originating_error(reason).attach_external_effect_disposition(effect))
             }
             OutputMode::Rows
+            | OutputMode::LogicalExplain(_)
             | OutputMode::Backpressure
             | OutputMode::Streaming
             | OutputMode::OptimizeRows
@@ -766,6 +771,20 @@ impl QuerySession for Session {
                 ),
                 kind,
             )
+        } else if let OutputMode::LogicalExplain(document) = self.state.mode {
+            let result = novarocks_query::api::LocalResultProducer::try_new_with_error(
+                statement.scope(),
+                statement.result_window_alias().unwrap(),
+                *self.input.presentation().unwrap(),
+            )
+            .unwrap()
+            .plan_cell(document())
+            .unwrap()
+            .with_logical_deprecation();
+            let result =
+                GovernedImmediateStatementResult::from_owned_local(result, statement, None)
+                    .unwrap_or_else(|(error, _)| panic!("{error}"));
+            (QuerySessionOutput::GovernedQuery(result), kind)
         } else {
             let first = if matches!(self.state.mode, OutputMode::Backpressure) {
                 "x".repeat(crate::paging::PAGE_TARGET)

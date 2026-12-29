@@ -126,6 +126,7 @@ fn columns_of(schema: &IcebergSchema, ids: &[i32]) -> Vec<IcebergColumnHandle> {
 struct Days {
     harness: Harness,
     schema: IcebergSchema,
+    accepted: ConnectorIoBytes,
     storage: ConnectorIoBytes,
     seen: std::cell::Cell<u64>,
     /// Bytes of the projected chunks of each row group, payload first.
@@ -144,13 +145,16 @@ impl Days {
     fn of(payload_bytes: [usize; 4]) -> Self {
         let mut harness = harness_of(|path| write_days(path, payload_bytes));
         let storage = ConnectorIoBytes::default();
+        let accepted = ConnectorIoBytes::default();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request")
-        .with_physical_read_bytes(storage.child());
+        .with_physical_read_bytes(
+            accepted.child_with_read_sources(ConnectorIoBytes::default(), storage.clone()),
+        );
         harness.binding = harness.binding.for_request(request);
         let spawner = Arc::clone(&harness.context.io_spawner);
         route_through(&mut harness, spawner);
@@ -165,6 +169,7 @@ impl Days {
         Self {
             harness,
             schema: days_schema(),
+            accepted,
             storage,
             seen: std::cell::Cell::new(0),
             chunks,
@@ -245,18 +250,32 @@ impl Days {
         split: &IcebergSplit,
         handle: &IcebergTableHandle,
     ) -> Option<PreparedFileInput> {
+        self.first_input_for(split, handle, &self.columns())
+    }
+
+    fn first_input_for(
+        &self,
+        split: &IcebergSplit,
+        handle: &IcebergTableHandle,
+        columns: &[IcebergColumnHandle],
+    ) -> Option<PreparedFileInput> {
         let relation = IcebergReadRelation::of_table(handle, 0).expect("relation");
+        let verified = self
+            .harness
+            ._runtime
+            .block_on(relation.prepare_deletes(split, &self.harness.context))
+            .expect("verified keys");
         let planned = plan_iceberg_prepared_input(PreparedInputRequest {
-            hidden: &[],
+            verified: &verified,
             relation: &relation,
             split,
-            columns: &self.columns(),
+            columns,
             delete_mode: &DeleteEvaluationMode::ExcludeDeleted,
             footer: &self.footer(),
             access_binding: &self.harness.binding,
             context: self.harness.context.clone(),
             cache: None,
-            budget: crate::file_reader::default_parquet_reader_sizing(),
+            budget: crate::file_reader::default_reader_sizing(),
             reader_options: exact_reads(),
             parquet_policy: SCAN_POLICY,
         })
@@ -290,12 +309,12 @@ impl Days {
         split: &IcebergSplit,
         handle: &IcebergTableHandle,
         opening: Opening,
-    ) -> IcebergParquetPageSource {
+    ) -> IcebergDataPageSource {
         let relation = IcebergReadRelation::of_table(handle, 0).expect("relation");
         let columns = self.columns();
         let request = self.harness.request(&relation, split, &columns, opening);
         let admitted = admit_split(&request).expect("admitted split");
-        ParquetSplitRequest::of(request).into_source(
+        DataSplitRequest::of(request).into_source(
             admitted,
             None,
             Arc::new(SuccessorPreparationGroup::new()),
@@ -537,7 +556,9 @@ fn preparation_and_reading_follow_the_same_row_groups() {
     days.footer();
     days.read();
 
+    let before = days.accepted.snapshot().unwrap();
     let input = days.first_input(&split, &handle).expect("first input");
+    assert_eq!(days.accepted.snapshot(), Some(before));
     assert_eq!(days.read(), days.chunks[1][0], "prepared for G1");
     let filter = days.filter();
     let mut source = days.open(&split, &handle, opening(&filter, Some(input)));
@@ -546,8 +567,124 @@ fn preparation_and_reading_follow_the_same_row_groups() {
 
     wait_until_ready(|| source.advance_successor_preparation(PREPARATION_CAPACITY, 1));
     assert_eq!(days.read(), days.chunks[3][0], "prepared for G3");
+    assert_eq!(days.accepted.snapshot(), Some(before + days.group(1)));
     assert_eq!(drain_ids(&mut source), [10, 11]);
     assert_eq!(days.read(), days.group(3) - days.chunks[3][0]);
+    assert_eq!(
+        days.accepted.snapshot(),
+        Some(before + days.group(1) + days.group(3))
+    );
+}
+
+#[test]
+fn a_predicate_on_the_stored_int_cannot_borrow_a_narrow_assignment() {
+    use crate::scalar_integer_domain::ScalarIntegerDomain;
+
+    let schema = days_schema();
+    let (full, predicate) = on(&schema, DAY, Domain::only_null(ConnectorValueType::Integer));
+    let narrow = full
+        .clone()
+        .with_scalar_integer_domain(Some(ScalarIntegerDomain::Int16))
+        .unwrap();
+    let layout = ScanLayout::new(vec![narrow], &[full]);
+    assert!(
+        layout
+            .predicate_checks(&TupleDomain::all())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(layout.predicate_checks(&predicate).is_err());
+}
+
+#[test]
+fn preparation_and_demand_share_scan_order_and_unique_equality_keys() {
+    let days = Days::large();
+    let harness = &days.harness;
+    let id = identified(Field::new("id", DataType::Int64, true), ID);
+    let payload = identified(Field::new("payload", DataType::Utf8, true), PAYLOAD);
+    let pair = RecordBatch::try_new(
+        Arc::new(ArrowSchema::new(vec![payload, id.clone()])),
+        vec![
+            Arc::new(StringArray::from(vec!["x".repeat(30_000)])),
+            Arc::new(Int64Array::from(vec![3])),
+        ],
+    )
+    .unwrap();
+    let single = RecordBatch::try_new(
+        Arc::new(ArrowSchema::new(vec![id])),
+        vec![Arc::new(Int64Array::from(vec![10]))],
+    )
+    .unwrap();
+    let one_path = harness._directory.path().join("one.parquet");
+    let two_path = harness._directory.path().join("two.parquet");
+    write_groups(&one_path, &[single]);
+    write_groups(&two_path, &[pair]);
+    let split = days.with_deletes(vec![
+        equality_delete(&one_path, 1, vec![ID]),
+        equality_delete(&two_path, 1, vec![PAYLOAD, ID]),
+    ]);
+    let handle = days.handle();
+    let relation = IcebergReadRelation::of_table(&handle, 0).unwrap();
+    let columns = columns_of(&days.schema, &[ID, ID, DAY]);
+
+    // Warm the delete artifacts and footer before counting data ranges.
+    let filter = harness
+        ._runtime
+        .block_on(harness.delete_manager.open_split(
+            &split,
+            &days.schema,
+            &relation.delete_domains,
+            DeleteEvaluationMode::ExcludeDeleted,
+        ))
+        .unwrap();
+    let layout = ScanLayout::new(columns.clone(), filter.required_hidden_columns());
+    assert_eq!(layout.prefix_len(), 3);
+    assert_eq!(
+        layout.handles(),
+        columns_of(&days.schema, &[ID, ID, DAY, PAYLOAD, ID])
+    );
+    let checks = layout
+        .predicate_checks(&relation.effective_predicate)
+        .unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].channel, 2);
+    let id_only = on(
+        &days.schema,
+        ID,
+        Domain::single_value(ConnectorValue::BigInt(4)).unwrap(),
+    )
+    .1;
+    assert_eq!(layout.predicate_checks(&id_only).unwrap()[0].channel, 0);
+    let footer = days.footer();
+    let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_schema: &days.schema,
+        file_schema: footer.schema(),
+        name_mapping: None,
+        partition_spec: None,
+        partition_values: None,
+        columns: layout.handles(),
+    })
+    .unwrap();
+    assert_eq!(binding.root_projection(), &[0, 1, 2]);
+    days.read();
+
+    for prepare in [false, true] {
+        let input = prepare.then(|| {
+            days.first_input_for(&split, &handle, &columns)
+                .expect("payload")
+        });
+        let prepared = days.read();
+        // The first physical column occurs only in the suffix.
+        assert_eq!(prepared, if prepare { days.chunks[1][0] } else { 0 });
+        let mut source = harness
+            .open_page_source(&split, &handle, &columns, opening(&days.filter(), input))
+            .unwrap();
+        assert_eq!(
+            drain_i64_columns(&mut source, 2),
+            [vec![4, 11], vec![4, 11]]
+        );
+        assert_eq!(days.read() + prepared, days.group(1) + days.group(3));
+    }
 }
 
 #[test]
@@ -598,7 +735,7 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
     let split = days.whole_file();
     days.footer();
     let (_host, turn) = connector_test_turn();
-    let drained = |source: &mut IcebergParquetPageSource| {
+    let drained = |source: &mut IcebergDataPageSource| {
         let page = source.produce_page_async(&turn);
         assert!(days.harness._runtime.block_on(page).unwrap().is_none());
     };
@@ -625,6 +762,7 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
 
     // A filter that is exhausted after the split is bound accounts only for
     // the groups the condition had left.
+    let before = days.accepted.snapshot();
     let input = days.first_input(&split, &days.handle()).expect("input");
     days.read();
     let filter = days.filter();
@@ -642,6 +780,7 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
     assert_eq!(source.metrics().file.rows_decoded, 0);
     assert_eq!(days.read(), 0);
     source.close_reader().expect("close");
+    assert_eq!(days.accepted.snapshot(), before);
     assert!(source.prepared_input.is_none());
     assert_eq!(source.prepared_retained_capacity, 0);
 }

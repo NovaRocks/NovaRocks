@@ -2845,7 +2845,7 @@ impl SqlMvRewriteDefinitionFacts {
     /// Bind V's ordered outputs to fields resolved from M at the P snapshot.
     pub fn with_publication_output_mapping(
         mut self,
-        name: String,
+        public: &crate::catalog::ResolvedAnalyzerTable,
         storage_names: &[String],
         requested_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
     ) -> Result<Self, String> {
@@ -2855,8 +2855,20 @@ impl SqlMvRewriteDefinitionFacts {
             .ok_or("MV mapping requires a frozen storage scan")?;
         let target_ordinals = bind_output_targets(storage_names, target)
             .ok_or("MV mapping has no exact storage fields")?;
+        use crate::planner::table::ScanSource;
+        let ScanSource::Sql(source) = &public.planner.source;
+        let projection = source
+            .mv_view
+            .as_ref()
+            .ok_or("Missing public MV projection")?;
+        let target = self
+            .target_scan
+            .as_mut()
+            .ok_or("Missing frozen MV target")?;
+        let ScanSource::Sql(storage) = &mut Arc::make_mut(target).source;
+        storage.display_mv = Some(Arc::new(projection.clone()));
         self.public_output_mapping = Some(PublicMvOutputMapping {
-            name,
+            name: projection.identity.table.clone(),
             target_ordinals,
             requested_relations,
         });

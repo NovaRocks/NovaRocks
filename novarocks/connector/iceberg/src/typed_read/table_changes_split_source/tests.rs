@@ -226,6 +226,23 @@ fn inherited_delete_manifest_with_no_live_files_still_rejects_the_window() {
 }
 
 #[test]
+fn external_manifest_defaults_are_checked_before_event_split_encoding() {
+    use crate::iceberg::spec::{Literal, NestedField, PartitionSpec, PrimitiveType, Schema, Type};
+    let bytes = Retention::from_byte_budget(Arc::new(Accounting::default()));
+    let ts = NestedField::optional(1, "ts", Type::Primitive(PrimitiveType::TimestamptzNs))
+        .with_initial_default(Literal::long(-1));
+    let schema = Schema::builder()
+        .with_fields([Arc::new(ts)])
+        .build()
+        .unwrap();
+    let Err(error) = freeze_interpretation(&bytes, &schema, &PartitionSpec::unpartition_spec())
+    else {
+        panic!("expected unsupported negative zoned default")
+    };
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+}
+
+#[test]
 fn delivered_split_keeps_manifest_interpretation_until_the_last_alias() {
     use crate::iceberg::spec::{FormatVersion, ManifestMetadata, PartitionSpec, Schema};
     let owner = Arc::new(Accounting::default());

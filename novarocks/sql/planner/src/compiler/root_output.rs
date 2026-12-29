@@ -716,6 +716,7 @@ mod tests {
                 column_statistics: Default::default(),
                 cost_estimate: None,
                 reorder_cost: None,
+                estimate_facts: Default::default(),
             },
             probe_runtime_filters: vec![],
         };
@@ -734,6 +735,7 @@ mod tests {
                 installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
+                None,
             )
             .unwrap();
         let request = crate::compiler::completion::SqlCompileRequest::pending(

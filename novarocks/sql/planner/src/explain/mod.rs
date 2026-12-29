@@ -19,8 +19,13 @@
 
 pub(crate) mod completed;
 pub(crate) mod completed_tree;
+pub(crate) mod distributed_json;
+pub(crate) mod estimate_facts;
 pub(crate) mod estimates;
+pub(crate) mod io;
 mod logical;
+pub(crate) mod sql_type;
+pub(crate) mod visibility;
 
 use crate::planner::logical::LogicalPlanNode;
 

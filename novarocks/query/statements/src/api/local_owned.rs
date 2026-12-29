@@ -53,6 +53,10 @@ pub struct LocalColumnView<'a> {
     pub kind: LocalColumnKind,
 }
 
+/// A successful EXPLAIN used the deprecated LOGICAL option for JSON.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LogicalDeprecation;
+
 /// Authorizes allocation and delivery against one admitted result window.
 /// Each allocated backing needs a receipt tied to its actual owner.
 pub struct LocalResultProducer {
@@ -380,6 +384,7 @@ fn reserve_local(
 /// ```
 pub struct OwnedLocalResult {
     result: QueryResult,
+    logical_deprecation: Option<LogicalDeprecation>,
     schema: Arc<ClientRenderSchema>,
     retained_backing_bytes: u64,
     // Every graph owner precedes its receipt in drop order.
@@ -576,12 +581,20 @@ impl OwnedLocalResult {
         };
         Ok(Self {
             result,
+            logical_deprecation: None,
             schema,
             retained_backing_bytes,
             source_backing,
             render_backing,
             window,
         })
+    }
+    pub fn with_logical_deprecation(mut self) -> Self {
+        self.logical_deprecation = Some(LogicalDeprecation);
+        self
+    }
+    pub fn logical_deprecation(&self) -> Option<LogicalDeprecation> {
+        self.logical_deprecation
     }
     /// Borrow the exact pure declaration sealed with this owned graph.
     pub fn client_render(&self) -> &ClientRenderSchema {
@@ -600,6 +613,7 @@ impl OwnedLocalResult {
     pub fn into_cursor(self) -> LocalRenderCursor {
         let Self {
             result,
+            logical_deprecation: _,
             schema,
             retained_backing_bytes,
             source_backing,

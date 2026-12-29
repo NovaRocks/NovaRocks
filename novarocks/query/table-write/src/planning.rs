@@ -50,8 +50,27 @@ impl WriteScope {
         work_scope: &StatementContext,
         capacity: QueryResultCapacityBinding,
     ) -> Result<Self, novarocks_query::statement_error::StatementError> {
-        let access = CompilationAccess::new(
+        Self::new(
             ConnectorCreatorMode::BindingOnly,
+            view_owners,
+            bindings,
+            connector_context,
+            current_catalog,
+            work_scope,
+            capacity,
+        )
+    }
+    pub(crate) fn new(
+        creator_mode: ConnectorCreatorMode,
+        view_owners: &ViewOwners,
+        bindings: Arc<WriteBindings>,
+        connector_context: ConnectorRequestContext,
+        current_catalog: Option<&str>,
+        work_scope: &StatementContext,
+        capacity: QueryResultCapacityBinding,
+    ) -> Result<Self, novarocks_query::statement_error::StatementError> {
+        let access = CompilationAccess::new(
+            creator_mode,
             view_owners,
             bindings,
             connector_context,
@@ -125,7 +144,16 @@ pub trait WriteFacts: novarocks_query::service::explain_action::ExplainPrefix {
         &self,
         needs: &[ConnectorReadNeed],
         taken: &ReadAccessSink<FrozenConnectorReadAccess>,
-    ) -> Result<Vec<ConnectorReadFact>, String>;
+    ) -> Result<Vec<ConnectorReadFact>, String> {
+        self.resolve_connector_reads_typed(needs, taken)
+            .await
+            .map_err(|error| error.to_string())
+    }
+    async fn resolve_connector_reads_typed(
+        &self,
+        needs: &[ConnectorReadNeed],
+        taken: &ReadAccessSink<FrozenConnectorReadAccess>,
+    ) -> Result<Vec<ConnectorReadFact>, novarocks_query::connector_read_facts::ConnectorReadError>;
     async fn resolve_write_snapshots(
         &self,
         needs: &[SystemTableSnapshotNeed],

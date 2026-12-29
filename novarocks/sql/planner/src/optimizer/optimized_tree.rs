@@ -67,6 +67,9 @@ impl Default for PlanExecutionProps {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OptimizerExplainStats {
+    /// The cumulative estimates frozen at extraction survive a later CSE pass.
+    pub estimate_facts: super::statistics::SelectedEstimates,
+    /// Cost of this operator alone, refreshed when CSE replaces its expressions.
     pub cost_estimate: Option<CostEstimate>,
     /// Cost of an inner join in a reordered region with everything below it,
     /// if every part of it is known.

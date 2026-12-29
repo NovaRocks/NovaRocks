@@ -252,6 +252,8 @@ pub enum TrinoQueryAction {
     Show(TrinoShowAction),
     Explain(ast::Query),
     Validate(ast::Query),
+    Io(ast::Query),
+    DistributedJson { query: ast::Query, logical: bool },
     ExplainAnalyze { query: ast::Query, verbose: bool },
 }
 
@@ -344,6 +346,7 @@ pub enum TrinoStatementPreparation {
     ExplainRefreshMaterializedView(ast::TrinoRefreshMaterializedView, Span),
     ExplainDelete(ast::TrinoDelete),
     ValidateInsert(ast::TrinoInsert),
+    IoInsert(ast::TrinoInsert),
     SetMaterializedViewProperties {
         name: ast::ObjectName,
         properties: ast::AstVec<ast::StatementProperty>,

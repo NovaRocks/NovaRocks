@@ -2300,6 +2300,8 @@ impl SqlFactBatch {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlDisplayIntent {
+    DistributedJson,
+    Io,
     Execute,
     Explain { level: ExplainLevel, analyze: bool },
 }
@@ -2329,6 +2331,7 @@ pub struct SqlDisplayAnnotation {
     key: Box<str>,
     value: Box<str>,
     connector_filters: Option<std::sync::Arc<ConnectorFilterDisplays>>,
+    pub(crate) distributed: Option<std::sync::Arc<crate::explain::distributed_json::facts::Facts>>,
 }
 
 impl fmt::Debug for SqlDisplayAnnotation {
@@ -2341,6 +2344,18 @@ impl fmt::Debug for SqlDisplayAnnotation {
 }
 
 impl SqlDisplayAnnotation {
+    pub(super) fn distributed(facts: crate::explain::distributed_json::facts::Facts) -> Self {
+        Self {
+            key: "distributed-json".into(),
+            value: "".into(),
+            connector_filters: None,
+            distributed: Some(std::sync::Arc::new(facts)),
+        }
+    }
+    pub fn plan_names(&self) -> Option<&super::PlanNames> {
+        self.distributed.as_deref().map(|f| &f.names)
+    }
+
     pub fn try_new(
         key: impl Into<Box<str>>,
         value: impl Into<Box<str>>,
@@ -2352,6 +2367,7 @@ impl SqlDisplayAnnotation {
         Ok(Self {
             key,
             value: value.into(),
+            distributed: None,
             connector_filters: None,
         })
     }
@@ -2408,6 +2424,7 @@ impl SqlDisplayAnnotation {
         Ok(Self {
             key: "connector-filters".into(),
             value: filters.len().to_string().into(),
+            distributed: None,
             connector_filters: Some(std::sync::Arc::new(filters)),
         })
     }
@@ -2518,6 +2535,7 @@ impl CompilerContinuation {
 /// One private pure-compiler transition. A pending transition cannot contain
 /// a lowered draft; only `Ready` owns the source-certified draft to consume.
 pub(crate) enum CompilerStep {
+    Io(Box<super::IoFacts>),
     Need {
         batch: SqlNeedBatch,
         continuation: CompilerContinuation,
@@ -2644,6 +2662,33 @@ impl SqlCompilation {
         state.set_worker_count(workers);
         Ok(self)
     }
+
+    pub fn for_distributed_json(mut self) -> Result<Self, SqlCompileError> {
+        let CompilerContinuation::RelationAccess(state) = &mut self.continuation else {
+            return Err(SqlCompileError::InvalidRequest(
+                "Distributed JSON requires a bound query".into(),
+            ));
+        };
+        state.explain_distributed_json();
+        Ok(self)
+    }
+
+    /// Pick the IO stop only at the authorized binding boundary.
+    pub fn for_io(mut self) -> Result<Self, SqlCompileError> {
+        let CompilerContinuation::RelationAccess(state) = &mut self.continuation else {
+            return Err(SqlCompileError::InvalidRequest(
+                "IO requires a bound query".into(),
+            ));
+        };
+        state.explain_io();
+        Ok(self)
+    }
+}
+
+/// An IO document never carries or requires a physical fragment.
+pub enum SqlPlanningProgress {
+    Step(SqlCompileProgress),
+    Io(Box<super::IoFacts>),
 }
 
 pub enum SqlCompileProgress {
@@ -2746,6 +2791,20 @@ impl SqlCompiler {
         facts: SqlFactBatch,
         control: &super::SqlCompileControl,
     ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+        match Self::finish_planning(compilation, facts, control)? {
+            SqlPlanningProgress::Step(step) => Ok(step),
+            SqlPlanningProgress::Io(_) => Err(SqlCompileError::InvalidRequest(
+                "Expected physical plan, got IO facts".into(),
+            )
+            .into()),
+        }
+    }
+
+    pub fn finish_planning(
+        compilation: SqlCompilation,
+        facts: SqlFactBatch,
+        control: &super::SqlCompileControl,
+    ) -> Result<SqlPlanningProgress, SqlCompileProgressError> {
         control.check()?;
         let SqlCompilation {
             needs,
@@ -2797,7 +2856,10 @@ impl SqlCompiler {
                 .into());
             }
         };
-        advance_step(step, tracking, control)
+        match step {
+            CompilerStep::Io(io) => Ok(SqlPlanningProgress::Io(io)),
+            _ => advance_step(step, tracking, control).map(SqlPlanningProgress::Step),
+        }
     }
 }
 
@@ -3227,6 +3289,10 @@ fn advance_step(
     control: &super::SqlCompileControl,
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     match step {
+        CompilerStep::Io(_) => Err(SqlCompileError::InvalidRequest(
+            "IO facts require a display consumer".into(),
+        )
+        .into()),
         CompilerStep::Need {
             batch,
             continuation,

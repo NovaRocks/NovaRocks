@@ -371,3 +371,33 @@ fn exclude_columns_records_required_input_before_outer_pruning() {
         Names::from(["k1".into(), "k2".into()])
     );
 }
+
+#[test]
+fn distributed_display_requires_independent_bound_reader_predicates() {
+    for (sql, allowed) in [
+        ("SELECT a.k1 FROM t1 a", false),
+        ("SELECT a.k1 FROM t1 a WHERE a.k1 = 5", true),
+        ("SELECT a.k1 FROM t1 a WHERE a.k1 = 5 AND a.k2 > 0", true),
+        ("SELECT a.k1 FROM t1 a WHERE a.k1 = 5 OR a.k2 > 0", false),
+        ("SELECT a.k1 FROM t1 a WHERE a.k2 = 5", false),
+    ] {
+        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+        let catalog = captured(&query, &["k1 = 5"], &[], true, None).unwrap();
+        let (_, _, mut factory) = analyze(
+            sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+            &query,
+            catalog.provider(),
+            "db",
+        )
+        .unwrap();
+        factory.access.take();
+        assert_eq!(
+            factory
+                .access
+                .check_display_expressions(&SqlCompileControl::unbounded())
+                .is_ok(),
+            allowed,
+            "{sql}"
+        );
+    }
+}

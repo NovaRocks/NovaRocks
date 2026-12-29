@@ -51,6 +51,11 @@ pub struct PreparedShowQuery {
 
 #[async_trait::async_trait]
 pub trait SystemPlanning: Send + Sync {
+    /// Authorize the public plan contents under the original statement caller.
+    async fn check_plan_names(
+        &self,
+        names: &novarocks_sql::compiler::PlanNames,
+    ) -> Result<(), SqlCompileError>;
     async fn prepare_show_query(
         &self,
         show: ShowInput,
@@ -374,7 +379,15 @@ impl CoordinatorCompletionCustody {
         bindings: &dyn crate::read_catalog::OriginalCatalog,
     ) -> Result<(), StatementBackendHealthFailure> {
         drop(authorized);
-        let mut loan = self.borrow_access();
+        self.close_description(self.borrow_access(), bindings).await
+    }
+
+    /// IO and validation have no runtime consumer for borrowed reads.
+    async fn close_description(
+        &self,
+        mut loan: CompletionAccessLoan<'_>,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
+    ) -> Result<(), StatementBackendHealthFailure> {
         let taken = loan.seal(bindings).await;
         drop(taken.into_taken());
         drop(loan);
@@ -406,6 +419,99 @@ impl CoordinatorCompletionCustody {
             }
             Err(health) => Err(self.select_health(health)),
         }
+    }
+
+    pub async fn check_plan_names(
+        &self,
+        names: &novarocks_sql::compiler::PlanNames,
+    ) -> Result<(), SqlCompileError> {
+        let system = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .system
+            .clone()
+            .ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "plan display requires the original statement access source".into(),
+                )
+            })?;
+        system.check_plan_names(names).await
+    }
+
+    pub(crate) async fn json_in(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &crate::cancellation::deadlines::StatementContext,
+        cpu: &dyn crate::preparation::SqlCompletionCpuPort,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
+    ) -> crate::preparation::SqlCompletionCpuResult<
+        crate::preparation::CompletedPhysicalPlanCandidate,
+    > {
+        let driver = FinalPlanCompletionDriver::new(self.installed_facts());
+        let loan = self.borrow_access();
+        let taken = loan
+            .body
+            .as_ref()
+            .and_then(|body| body.taken.as_ref())
+            .expect("the bound JSON request retains its read access");
+        let result = match authorized.for_distributed_json() {
+            Err(e) => Err(e.into()),
+            Ok(authorized) => match driver.plan(authorized, workers, scope, taken, cpu).await {
+                Ok(Ok(candidate)) => {
+                    let names = candidate
+                        .display_annotations()
+                        .iter()
+                        .find_map(|a| a.plan_names());
+                    match names {
+                        Some(names) => self
+                            .check_plan_names(names)
+                            .await
+                            .map(|()| candidate)
+                            .map_err(Into::into),
+                        None => Err(SqlCompileError::Compilation(
+                            "Missing distributed EXPLAIN facts".into(),
+                        )
+                        .into()),
+                    }
+                }
+                Ok(Err(error)) => Err(error),
+                Err(health) => return Err(self.select_health(health)),
+            },
+        };
+        drop(driver);
+        self.close_description(loan, bindings).await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn io_in(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &crate::cancellation::deadlines::StatementContext,
+        cpu: &dyn crate::preparation::SqlCompletionCpuPort,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
+    ) -> crate::preparation::SqlCompletionCpuResult<Box<novarocks_sql::compiler::IoFacts>> {
+        let driver = FinalPlanCompletionDriver::new(self.installed_facts());
+        let loan = self.borrow_access();
+        let taken = loan
+            .body
+            .as_ref()
+            .and_then(|body| body.taken.as_ref())
+            .expect("the bound IO request retains its read access");
+        let result = match driver.plan_io(authorized, workers, scope, taken, cpu).await {
+            Ok(Ok(io)) => self
+                .check_plan_names(io.names())
+                .await
+                .map(|()| io)
+                .map_err(Into::into),
+            Ok(Err(error)) => Err(error),
+            Err(health) => return Err(self.select_health(health)),
+        };
+        drop(driver);
+        self.close_description(loan, bindings).await?;
+        Ok(result)
     }
 
     fn installed_facts(&self) -> Arc<Facts> {

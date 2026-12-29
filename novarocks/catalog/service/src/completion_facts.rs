@@ -425,7 +425,7 @@ pub fn install_coordinator_fact_source<V: CatalogViews>(
             scope.access.capacity().clone(),
         )
         .with_creator_mode(scope.access.creator_mode())
-        .with_ordinary_query_reads(scope.ordinary_query_reads),
+        .with_read_purpose(scope.read_purpose),
     );
     let system = system_source::CoordinatorSystemTableFacts::new(owners.clone(), scope.clone())
         .map_err(|error| error.to_string())?;

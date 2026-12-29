@@ -23,6 +23,7 @@ mod root_input;
 mod termination;
 
 mod task_instance;
+mod task_measurements;
 
 mod split_queue;
 

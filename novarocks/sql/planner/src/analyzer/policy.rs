@@ -234,6 +234,14 @@ impl AnalyzerContext<'_> {
             let result = self.policy_expression(expression, &raw, &fields);
             let (value, frame) = self.finish_policy(result, site, expression, &hidden)?;
             let nested = self.collected_subqueries.take();
+            {
+                let access = &mut self.factory.borrow_mut().access;
+                if access.collect_reader_filters {
+                    access.display_policies.push(
+                        (expression.column.is_none() && nested.is_empty()).then(|| value.clone()),
+                    );
+                }
+            }
             let deferred = (!nested.is_empty()).then_some(DeferredPolicy {
                 frame,
                 nested,

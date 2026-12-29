@@ -281,6 +281,8 @@ pub struct ExplainInput {
 enum ExplainInputMode {
     SessionDetail,
     Validate,
+    Io,
+    DistributedJson { logical: bool },
     Analyze { verbose: bool },
 }
 
@@ -289,6 +291,20 @@ impl ExplainInput {
         Self {
             query,
             mode: ExplainInputMode::SessionDetail,
+        }
+    }
+
+    pub fn distributed_json(query: Box<Query>, logical: bool) -> Self {
+        Self {
+            query,
+            mode: ExplainInputMode::DistributedJson { logical },
+        }
+    }
+
+    pub fn io(query: Box<Query>) -> Self {
+        Self {
+            query,
+            mode: ExplainInputMode::Io,
         }
     }
 

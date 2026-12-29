@@ -113,8 +113,10 @@ fn merge_query_fixture(
             .collect(),
         matched_action,
         insert,
+        MutationIdentity::Lineage,
     )
     .unwrap()
+    .0
 }
 fn connector_context_for_test() -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
@@ -202,12 +204,14 @@ fn mor_source_table_and_internal_names_keep_admitted_identity() {
     );
     let prepared = prepared_update("UPDATE ice.db1.t SET \"odd name\" = 7 WHERE id = 1");
     let columns = [col("id"), col("odd name")];
-    let query = build_update_match_query(
+    let (query, _) = build_update_match_query(
         mutation_target_relation(&iceberg_target(), build::ident("t", false), "main").unwrap(),
         build::ident("t", false),
         None,
         update_assignment_projection(&prepared.assignments, &columns).unwrap(),
         prepared.selection.clone(),
+        &columns,
+        MutationIdentity::Lineage,
     )
     .unwrap();
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
@@ -261,12 +265,24 @@ fn mor_lowering_preserves_admitted_ast_without_reading_source_spans() {
     else {
         panic!("UPDATE");
     };
-    let (expected, _, _) =
-        build_update_mor_producer(&iceberg_target(), &original, Some("ice"), &columns, "main")
-            .unwrap();
-    let (actual, _, _) =
-        build_update_mor_producer(&iceberg_target(), &lowered, Some("ice"), &columns, "main")
-            .unwrap();
+    let (expected, _, _) = build_update_mor_producer(
+        &iceberg_target(),
+        &original,
+        Some("ice"),
+        &columns,
+        "main",
+        MutationIdentity::Lineage,
+    )
+    .unwrap();
+    let (actual, _, _) = build_update_mor_producer(
+        &iceberg_target(),
+        &lowered,
+        Some("ice"),
+        &columns,
+        "main",
+        MutationIdentity::Lineage,
+    )
+    .unwrap();
     assert!(actual.syntax_eq(&expected));
 
     let source = "MERGE INTO ice.db1.t t USING (SELECT 1 AS id, 3 AS v) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = 99";
@@ -295,6 +311,7 @@ fn mor_lowering_preserves_admitted_ast_without_reading_source_spans() {
         &columns,
         None,
         "main",
+        MutationIdentity::Lineage,
     )
     .unwrap();
     let (actual, _, _) = build_merge_mor_producer(
@@ -304,6 +321,7 @@ fn mor_lowering_preserves_admitted_ast_without_reading_source_spans() {
         &columns,
         None,
         "main",
+        MutationIdentity::Lineage,
     )
     .unwrap();
     assert!(actual.syntax_eq(&expected));
@@ -401,6 +419,7 @@ fn mor_generated_errors_point_to_user_expression_and_typed_assignment() {
             &[col("id"), col("v")],
             None,
             "main",
+            MutationIdentity::Lineage,
         )
         .unwrap();
         let ast::SetExpr::Select(select) = query.body.as_mut() else {
@@ -456,15 +475,17 @@ fn replacement_assignment_uses_target_conversion_and_original_old_identity() {
     let projected = update_assignment_projection(&assignments, &columns).unwrap();
     assert_eq!(projected[0].0.value, "p");
     assert!(projected[0].1.syntax_eq(&test_expr("(NULL)")));
-    let query = build_update_match_query(
+    let (query, _) = build_update_match_query(
         test_relation("ice.db.t AS t"),
         build::ident("t", false),
         None,
         projected,
         Some(test_expr("t.id = 1")),
+        &columns,
+        MutationIdentity::Lineage,
     )
     .unwrap();
-    assert!(query.syntax_eq(&test_query("SELECT t._file AS __nr_file, t._pos AS __nr_pos, t._row_id AS __nr_row_id, t._last_updated_sequence_number AS __nr_last_updated_sequence_number, t._spec_id AS __nr_spec_id, t._partition AS __nr_partition, t.*, (NULL) AS __nr_new_p FROM ice.db.t AS t WHERE t.id = 1")));
+    assert!(query.syntax_eq(&test_query("SELECT t._file AS __nr_file, t._pos AS __nr_pos, t._row_id AS __nr_row_id, t._last_updated_sequence_number AS __nr_last_updated_sequence_number, t._spec_id AS __nr_spec_id, t._partition AS __nr_partition, t.\"id\" AS \"id\", t.\"p\" AS \"p\", (NULL) AS __nr_new_p FROM ice.db.t AS t WHERE t.id = 1")));
     for assignments in [
         vec![prepared_assignment("missing", "1")],
         vec![prepared_assignment("p", "1"), prepared_assignment("P", "2")],
@@ -476,15 +497,17 @@ fn replacement_assignment_uses_target_conversion_and_original_old_identity() {
 #[test]
 fn update_match_query_projects_identity_columns() {
     use ast::SyntaxEq;
-    let query = build_update_match_query(
+    let (query, _) = build_update_match_query(
         test_relation("ice.db1.t AS t"),
         build::ident("t", false),
         Some(test_relation("staging.s AS s")),
         vec![(build::ident("v", false), test_expr("s.v"))],
         Some(test_expr("t.id = s.id")),
+        &[col("id"), col("v")],
+        MutationIdentity::Lineage,
     )
     .unwrap();
-    assert!(query.syntax_eq(&test_query("SELECT t._file AS __nr_file, t._pos AS __nr_pos, t._row_id AS __nr_row_id, t._last_updated_sequence_number AS __nr_last_updated_sequence_number, t._spec_id AS __nr_spec_id, t._partition AS __nr_partition, t.*, s.v AS __nr_new_v FROM ice.db1.t AS t CROSS JOIN staging.s AS s WHERE t.id = s.id")));
+    assert!(query.syntax_eq(&test_query("SELECT t._file AS __nr_file, t._pos AS __nr_pos, t._row_id AS __nr_row_id, t._last_updated_sequence_number AS __nr_last_updated_sequence_number, t._spec_id AS __nr_spec_id, t._partition AS __nr_partition, t.\"id\" AS \"id\", t.\"v\" AS \"v\", s.v AS __nr_new_v FROM ice.db1.t AS t CROSS JOIN staging.s AS s WHERE t.id = s.id")));
 }
 
 #[test]
@@ -524,15 +547,17 @@ fn update_change_stream_match_query_uses_casted_assignment_projection() {
         ],
     )
     .expect("assignment projection");
-    let query = build_update_match_query(
+    let (query, _) = build_update_match_query(
         mutation_target_relation(&iceberg_target(), build::ident("t", false), "main").unwrap(),
         build::ident("t", false),
         Some(test_relation("staging.s AS s")),
         projected,
         Some(test_expr("t.id = s.id")),
+        &[col("id"), col("v")],
+        MutationIdentity::Lineage,
     )
     .unwrap();
-    assert!(query.syntax_eq(&test_query("SELECT t._file AS __nr_file, t._pos AS __nr_pos, t._row_id AS __nr_row_id, t._last_updated_sequence_number AS __nr_last_updated_sequence_number, t._spec_id AS __nr_spec_id, t._partition AS __nr_partition, t.*, (src_v) AS __nr_new_v FROM \"ice\".\"db1\".\"t\" AS t CROSS JOIN staging.s AS s WHERE t.id = s.id")));
+    assert!(query.syntax_eq(&test_query("SELECT t._file AS __nr_file, t._pos AS __nr_pos, t._row_id AS __nr_row_id, t._last_updated_sequence_number AS __nr_last_updated_sequence_number, t._spec_id AS __nr_spec_id, t._partition AS __nr_partition, t.\"id\" AS \"id\", t.\"v\" AS \"v\", (src_v) AS __nr_new_v FROM \"ice\".\"db1\".\"t\" AS t CROSS JOIN staging.s AS s WHERE t.id = s.id")));
 }
 
 fn typed_col(name: &str, data_type: DataType) -> ColumnDef {
@@ -549,7 +574,7 @@ fn typed_col(name: &str, data_type: DataType) -> ColumnDef {
 fn merge_actions_keep_clause_predicates_nested_in_original_order() {
     let matched = test_expr("s.v > 5 OR (s.v = 5 AND s.id > 0)");
     let inserted = test_expr("s.id > 10 AND (s.v > 0 OR s.v IS NULL)");
-    let query = build_merge_match_query(
+    let (query, _) = build_merge_match_query(
         test_relation("ice.db1.t AS t"),
         build::ident("t", false),
         test_relation("staging.s AS s"),
@@ -561,6 +586,7 @@ fn merge_actions_keep_clause_predicates_nested_in_original_order() {
         Vec::new(),
         Some(MERGE_ACTION_MATCHED_UPDATE),
         true,
+        MutationIdentity::Lineage,
     )
     .unwrap();
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
@@ -1343,4 +1369,26 @@ fn a_row_mutation_branch_without_routing_facts_fails_closed() {
         error.contains("carries no connector routing facts"),
         "{error}"
     );
+}
+
+fn fixture_merge_layout() -> DmlMatchLayout {
+    DmlMatchLayout {
+        file: 0,
+        position: 1,
+        row_id: Some(2),
+        file_metadata: None,
+        action: Some(6),
+        columns: vec![
+            DmlMatchColumn {
+                before: 7,
+                update: None,
+                insert: Some(10),
+            },
+            DmlMatchColumn {
+                before: 8,
+                update: Some(9),
+                insert: Some(11),
+            },
+        ],
+    }
 }

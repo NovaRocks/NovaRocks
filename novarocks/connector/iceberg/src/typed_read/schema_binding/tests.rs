@@ -625,9 +625,21 @@ fn pre_v3_files_publish_nullable_lineage_without_row_positions() {
             None,
             &facts,
         )
-        .expect("pre-v3 file lineage is null");
-        assert_eq!(array.len(), 2);
-        assert_eq!(array.null_count(), 2);
+        .expect("an upgraded file keeps its data sequence");
+        let expected = if metadata == IcebergMetadataColumn::RowId {
+            vec![None, None]
+        } else {
+            vec![Some(3), Some(3)]
+        };
+        assert_eq!(
+            array
+                .as_any()
+                .downcast_ref::<arrow::array::Int64Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            expected
+        );
     }
 }
 
@@ -1484,3 +1496,5 @@ fn missing_required_list_member_only_fails_for_reachable_elements() {
             .contains("missing required field new_child")
     );
 }
+
+mod orc;

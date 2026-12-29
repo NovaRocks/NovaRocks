@@ -31,8 +31,9 @@ use novarocks_query::preparation::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
 };
 use novarocks_sql::planning::dml::{
-    DmlChangeStreamCompileRequest, DmlChangeStreamKind, DmlChangeStreamRoute,
-    DmlPreExpandKeyedAssert, DmlWriteSinkMode, dml_change_stream_optimizer_settings,
+    DmlChangeStreamCompileRequest, DmlChangeStreamKind, DmlChangeStreamRoute, DmlMatchColumn,
+    DmlMatchLayout, DmlPreExpandKeyedAssert, DmlWriteSinkMode,
+    dml_change_stream_optimizer_settings,
 };
 use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql::semantic::ObjectName;
@@ -165,16 +166,123 @@ impl DmlRowMutationEffectSet {
     }
 }
 
+/// The connector signs the locator, optional lineage pair and source partition.
+#[derive(Clone, Copy)]
+enum MutationIdentity {
+    Position,
+    Lineage,
+}
+
+impl MutationIdentity {
+    fn from_contract(
+        signed: &novarocks_connector_api::connector::ConnectorMutationMatchContract,
+    ) -> Result<Self, String> {
+        let names = signed
+            .identity_fields()
+            .iter()
+            .map(|f| f.field().name().as_str())
+            .collect::<Vec<_>>();
+        match names.as_slice() {
+            ["_file", "_pos", "_spec_id", "_partition"] => Ok(Self::Position),
+            [
+                "_file",
+                "_pos",
+                "_row_id",
+                "_last_updated_sequence_number",
+                "_spec_id",
+                "_partition",
+            ] => Ok(Self::Lineage),
+            _ => Err(format!("Unsupported Iceberg mutation identity {names:?}")),
+        }
+    }
+
+    fn project(
+        self,
+        mut item: impl FnMut(&str, &str) -> Result<ast::SelectItem, String>,
+    ) -> Result<(Vec<ast::SelectItem>, DmlMatchLayout), String> {
+        let mut projection = Vec::new();
+        let mut push = |name: &str| -> Result<usize, String> {
+            let ordinal = projection.len();
+            projection.push(item(name, &format!("__nr{name}"))?);
+            Ok(ordinal)
+        };
+        let file = push("_file")?;
+        let position = push("_pos")?;
+        let row_id = if matches!(self, Self::Lineage) {
+            let id = push("_row_id")?;
+            push("_last_updated_sequence_number")?;
+            Some(id)
+        } else {
+            None
+        };
+        let file_metadata = Some([push("_spec_id")?, push("_partition")?]);
+        Ok((
+            projection,
+            DmlMatchLayout {
+                file,
+                position,
+                row_id,
+                file_metadata,
+                action: None,
+                columns: Vec::new(),
+            },
+        ))
+    }
+}
+
+fn project_target_values(
+    projection: &mut Vec<ast::SelectItem>,
+    layout: &mut DmlMatchLayout,
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
+    mut old: impl FnMut(&str) -> Result<ast::Expr, String>,
+    updates: Vec<(ast::Ident, ast::Expr)>,
+    inserts: Vec<(ast::Ident, ast::Expr)>,
+) -> Result<(), String> {
+    for column in target_columns {
+        layout.columns.push(DmlMatchColumn {
+            before: projection.len(),
+            update: None,
+            insert: None,
+        });
+        projection.push(build::item(
+            old(&column.name)?,
+            Some(build::ident(&column.name, true)),
+        ));
+    }
+    for (insert, values) in [(false, updates), (true, inserts)] {
+        for (column, expr) in values {
+            let target = target_columns
+                .iter()
+                .position(|c| c.name == column.value)
+                .ok_or_else(|| format!("Unknown mutation target column {}", column.value))?;
+            let binding = &mut layout.columns[target];
+            let prefix = if insert {
+                binding.insert = Some(projection.len());
+                "__nr_ins_"
+            } else {
+                binding.update = Some(projection.len());
+                "__nr_new_"
+            };
+            projection.push(build::item(
+                expr,
+                Some(build::ident_at(
+                    format!("{prefix}{}", column.value),
+                    false,
+                    column.span,
+                )),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn mor_change_stream_input_request(
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     signed: &novarocks_connector_api::connector::ConnectorMutationMatchContract,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
     use novarocks_connector_api::connector::ConnectorWriteInputRequest;
     use novarocks_connector_types::ConnectorWriteFieldRequest;
-    use novarocks_sql::planning::dml::{
-        ICEBERG_FILE_PATH_COLUMN, ICEBERG_LAST_UPDATED_SEQUENCE_COLUMN, ICEBERG_ROW_ID_COLUMN,
-        ICEBERG_ROW_POSITION_COLUMN,
-    };
+    use novarocks_sql::planning::dml::{ICEBERG_FILE_PATH_COLUMN, ICEBERG_ROW_POSITION_COLUMN};
 
     use novarocks_scalar_types::FunctionValueType;
     let field =
@@ -214,14 +322,17 @@ fn mor_change_stream_input_request(
             }
         })
         .collect::<Result<Vec<_>, String>>()?;
-    data_fields.push(field(
-        ICEBERG_ROW_ID_COLUMN,
-        FunctionValueType::new(DataType::Int64, true),
-    )?);
-    data_fields.push(field(
-        ICEBERG_LAST_UPDATED_SEQUENCE_COLUMN,
-        FunctionValueType::new(DataType::Int64, true),
-    )?);
+    if matches!(
+        MutationIdentity::from_contract(signed)?,
+        MutationIdentity::Lineage
+    ) {
+        for source in &signed.identity_fields()[2..4] {
+            let value = source
+                .execution_type()
+                .ok_or("MOR lineage lacks its signed type")?;
+            data_fields.push(field(source.field().name(), value.clone())?);
+        }
+    }
     Ok(ConnectorWriteInputRequest::RowLineage {
         data_fields,
         row_identity_fields: vec![
@@ -858,40 +969,28 @@ fn build_update_match_query(
     source: Option<ast::Relation>,
     assignments: Vec<(ast::Ident, ast::Expr)>,
     selection: Option<ast::Expr>,
-) -> Result<ast::Query, String> {
-    let mut projection = [
-        ("_file", "__nr_file"),
-        ("_pos", "__nr_pos"),
-        ("_row_id", "__nr_row_id"),
-        (
-            "_last_updated_sequence_number",
-            "__nr_last_updated_sequence_number",
-        ),
-        ("_spec_id", "__nr_spec_id"),
-        ("_partition", "__nr_partition"),
-    ]
-    .into_iter()
-    .map(|(name, alias)| {
-        build::item(
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
+    identity: MutationIdentity,
+) -> Result<(ast::Query, DmlMatchLayout), String> {
+    let (mut projection, mut layout) = identity.project(|name, alias| {
+        Ok(build::item(
             build::column(target_alias.clone(), build::ident(name, false)),
             Some(build::ident(alias, false)),
-        )
-    })
-    .collect::<Vec<_>>();
-    projection.push(
-        build::qualified_wildcard(vec![build::ident(target_alias.value, target_alias.quoted)])
-            .map_err(|error| error.to_string())?,
-    );
-    projection.extend(assignments.into_iter().map(|(column, expr)| {
-        build::item(
-            expr,
-            Some(build::ident_at(
-                format!("__nr_new_{}", column.value),
-                false,
-                column.span,
-            )),
-        )
-    }));
+        ))
+    })?;
+    project_target_values(
+        &mut projection,
+        &mut layout,
+        target_columns,
+        |name| {
+            Ok(build::column(
+                target_alias.clone(),
+                build::ident(name, true),
+            ))
+        },
+        assignments,
+        Vec::new(),
+    )?;
     let mut from = target;
     if let Some(source) = source {
         from = build::join(
@@ -903,9 +1002,12 @@ fn build_update_match_query(
     }
     let select = build::select(projection, Some(from), selection, None)
         .map_err(|error| error.to_string())?;
-    Ok(build::query(ast::SetExpr::Select(
-        novarocks_sql_parser::ast::AstBox::new(select),
-    )))
+    Ok((
+        build::query(ast::SetExpr::Select(
+            novarocks_sql_parser::ast::AstBox::new(select),
+        )),
+        layout,
+    ))
 }
 
 fn build_update_mor_producer(
@@ -914,6 +1016,7 @@ fn build_update_mor_producer(
     current_catalog: Option<&str>,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     target_ref: &str,
+    identity: MutationIdentity,
 ) -> Result<
     (
         ast::Query,
@@ -927,7 +1030,7 @@ fn build_update_mor_producer(
         .clone()
         .unwrap_or_else(|| build::ident("__nr_t", false));
     let alias = build::ident_at(alias.value, false, alias.span);
-    let query = build_update_match_query(
+    let (query, layout) = build_update_match_query(
         mutation_target_relation(target, alias.clone(), target_ref)?,
         alias,
         stmt.source
@@ -936,11 +1039,17 @@ fn build_update_mor_producer(
             .transpose()?,
         update_assignment_projection(&stmt.assignments, target_columns)?,
         stmt.selection.clone(),
+        target_columns,
+        identity,
     )?;
+    let keys = vec![
+        (layout.file, "_file".into()),
+        (layout.position, "_pos".into()),
+    ];
     Ok((
         query,
         DmlChangeStreamKind::Update {
-            file_metadata: Some([4, 5]),
+            layout,
             target_columns: target_columns.to_vec(),
         },
         Some(DmlPreExpandKeyedAssert {
@@ -948,10 +1057,7 @@ fn build_update_mor_producer(
                 novarocks_failure_types::sql_reason::UPDATE_TARGET_ROW_MULTIPLE_MATCHES,
             ),
             applicability_output_ordinal: None,
-            key_columns: vec![
-                ("__nr_file".into(), "_file".into()),
-                ("__nr_pos".into(), "_pos".into()),
-            ],
+            key_columns: keys,
             message_prefix: "MOR UPDATE matched target row".into(),
         }),
     ))
@@ -973,7 +1079,8 @@ fn build_merge_match_query(
     insert_values: Vec<(ast::Ident, ast::Expr)>,
     matched_action: Option<i32>,
     has_not_matched_insert: bool,
-) -> Result<ast::Query, String> {
+    identity: MutationIdentity,
+) -> Result<(ast::Query, DmlMatchLayout), String> {
     let qualify = |name: &str| build::column(target_alias.clone(), build::ident(name, true));
     let nullable = |name: &str| {
         build::case_when(
@@ -1012,50 +1119,27 @@ fn build_merge_match_query(
     // The right side of this LEFT JOIN already null-extends the locator.
     // A CASE would normalize it to the ordinary string result layout and
     // lose the offsets required by the signed delete route.
-    let mut projection = vec![build::item(
-        qualify("_file"),
-        Some(build::ident("__nr_file", false)),
-    )];
-    for (name, alias) in [
-        ("_pos", "__nr_pos"),
-        ("_row_id", "__nr_row_id"),
-        (
-            "_last_updated_sequence_number",
-            "__nr_last_updated_sequence_number",
-        ),
-        ("_spec_id", "__nr_spec_id"),
-        ("_partition", "__nr_partition"),
-    ] {
-        projection.push(build::item(
-            nullable(name)?,
-            Some(build::ident(alias, false)),
-        ));
-    }
+    let (mut projection, mut layout) = identity.project(|name, alias| {
+        let expr = if name == "_file" {
+            qualify(name)
+        } else {
+            nullable(name)?
+        };
+        Ok(build::item(expr, Some(build::ident(alias, false))))
+    })?;
+    layout.action = Some(projection.len());
     projection.push(build::item(
         action,
         Some(build::ident("__nr_merge_action", false)),
     ));
-    for column in target_columns {
-        projection.push(build::item(
-            nullable(&column.name)?,
-            Some(build::ident(&column.name, true)),
-        ));
-    }
-    for (prefix, values) in [
-        ("__nr_new_", matched_assignments),
-        ("__nr_ins_", insert_values),
-    ] {
-        projection.extend(values.into_iter().map(|(column, expr)| {
-            build::item(
-                expr,
-                Some(build::ident_at(
-                    format!("{prefix}{}", column.value),
-                    false,
-                    column.span,
-                )),
-            )
-        }));
-    }
+    project_target_values(
+        &mut projection,
+        &mut layout,
+        target_columns,
+        nullable,
+        matched_assignments,
+        insert_values,
+    )?;
     let from = build::join(source, novarocks_sql_parser::ast::JoinType::Left, target, {
         let expression = on;
         Some(novarocks_sql_parser::ast::JoinCriteria::On(
@@ -1067,9 +1151,12 @@ fn build_merge_match_query(
     });
     let select =
         build::select(projection, Some(from), None, None).map_err(|error| error.to_string())?;
-    Ok(build::query(ast::SetExpr::Select(
-        novarocks_sql_parser::ast::AstBox::new(select),
-    )))
+    Ok((
+        build::query(ast::SetExpr::Select(
+            novarocks_sql_parser::ast::AstBox::new(select),
+        )),
+        layout,
+    ))
 }
 
 fn build_merge_mor_producer(
@@ -1079,6 +1166,7 @@ fn build_merge_mor_producer(
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
     insert_columns: Option<&[MergeInsertColumn]>,
     target_ref: &str,
+    identity: MutationIdentity,
 ) -> Result<
     (
         ast::Query,
@@ -1134,7 +1222,7 @@ fn build_merge_mor_producer(
         PreparedMergeMatchedAction::Update { .. } => MERGE_ACTION_MATCHED_UPDATE,
         PreparedMergeMatchedAction::Delete => MERGE_ACTION_MATCHED_DELETE,
     });
-    let query = build_merge_match_query(
+    let (query, layout) = build_merge_match_query(
         mutation_target_relation(target, alias.clone(), target_ref)?,
         alias,
         source,
@@ -1150,17 +1238,19 @@ fn build_merge_mor_producer(
         insert_values,
         action,
         stmt.not_matched.is_some(),
+        identity,
     )?;
+    let assertion = mor_merge_pre_expand_assertion(&layout)?;
     Ok((
         query,
         DmlChangeStreamKind::Merge {
-            file_metadata: Some([4, 5]),
+            layout,
             target_columns: target_columns.to_vec(),
             matched_update: action == Some(MERGE_ACTION_MATCHED_UPDATE),
             matched_delete: action == Some(MERGE_ACTION_MATCHED_DELETE),
             not_matched_insert: stmt.not_matched.is_some(),
         },
-        Some(mor_merge_pre_expand_assertion()),
+        Some(assertion),
     ))
 }
 
@@ -1310,21 +1400,26 @@ fn resolve_merge_insert_columns(
 /// Every matched target row participates, including rows for which no WHEN
 /// clause applies. Unmatched INSERT rows keep their actual NULL target locator.
 // Design: ADR-0219 (docs/adr/ADR-0219-iceberg-v3-lineage-and-planned-duplicate-match-errors.md)
-fn mor_merge_pre_expand_assertion() -> DmlPreExpandKeyedAssert {
-    DmlPreExpandKeyedAssert {
+fn mor_merge_pre_expand_assertion(
+    layout: &DmlMatchLayout,
+) -> Result<DmlPreExpandKeyedAssert, String> {
+    Ok(DmlPreExpandKeyedAssert {
         declared_violation: Some(
             novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES,
         ),
         applicability_output_ordinal: None,
         key_columns: vec![
-            ("__nr_file".into(), "_file".into()),
-            ("__nr_pos".into(), "_pos".into()),
+            (layout.file, "_file".into()),
+            (layout.position, "_pos".into()),
             // With one supported WHEN MATCHED clause, action identifies the
             // selected clause; zero is the group for no selected clause.
-            ("__nr_merge_action".into(), "__nr_merge_action".into()),
+            (
+                layout.action.ok_or("MERGE lost its selected action")?,
+                "__nr_merge_action".into(),
+            ),
         ],
         message_prefix: "MOR MERGE matched target row".to_string(),
-    }
+    })
 }
 
 mod prepared_merge_description;

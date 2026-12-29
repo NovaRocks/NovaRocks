@@ -258,6 +258,7 @@ fn set_group_logical_rows_for_test(
 ) {
     memo.groups[group].logical_props = Some(crate::optimizer::memo::LogicalProperties {
         grounded_rows: crate::optimizer::statistics::GroundedRows::known(rows),
+        reported_scan_rows: None,
         row_layout: vec![],
         filter: None,
         output_columns: vec![],

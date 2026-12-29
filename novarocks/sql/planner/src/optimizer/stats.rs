@@ -120,6 +120,7 @@ pub(crate) fn derive_statistics(
                 Statistics {
                     output_row_count: rows,
                     grounded_rows: GroundedRows::known(rows),
+                    reported_scan_rows: None,
                     row_count_confidence: Confidence::Exact,
                     row_layout: vec![gs.output_column_id],
                     column_statistics: generate_series_column_statistics(
@@ -305,6 +306,7 @@ pub(crate) fn derive_statistics(
                 let mut child =
                     limited_statistics(child_statistics(memo, &expr.children, 0), Some(1.0));
                 child.grounded_rows = GroundedRows::Known(1.0);
+                child.reported_scan_rows = None;
                 child
             }
 
@@ -488,6 +490,7 @@ pub(crate) fn project_statistics(
 ) -> Statistics {
     let mut stats = Statistics {
         output_row_count: child.output_row_count,
+        reported_scan_rows: child.reported_scan_rows,
         grounded_rows: child.grounded_rows,
         row_count_confidence: Confidence::Estimated,
         ..Default::default()
@@ -2006,8 +2009,10 @@ fn derive_scan(
         .and_then(|r| stats_input.query_stats().get(r))
         .and_then(|base| TableStatistics::try_from_base_stats_with_confidence(base, &scan.columns));
     let mut stats = if let Some((table, confidence)) = table {
+        let reported_scan_rows = Some(table.row_count as f64);
         let rows = table.row_count.max(1) as f64;
         Statistics {
+            reported_scan_rows,
             output_row_count: rows,
             row_count_confidence: confidence,
             grounded_rows: GroundedRows::known(rows),
@@ -2355,6 +2360,7 @@ fn match_statistics(
     Statistics {
         row_layout,
         grounded_rows,
+        reported_scan_rows: None,
         filter: None,
         output_row_count: output_rows,
         row_count_confidence,

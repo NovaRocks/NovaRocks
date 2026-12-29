@@ -27,8 +27,8 @@ under the License.
 | --- | --- | --- |
 | INSERT INTO（VALUES / SELECT） | ✅ | 零行结果跳过提交 |
 | DELETE FROM（元数据删除、V2 位置删除、V3 DV） | ✅ | |
-| UPDATE（MOR） | ✅ | V3，关联更新用 MERGE |
-| MERGE INTO（matched UPDATE / matched DELETE / not matched INSERT） | ✅ | V3 |
+| UPDATE（MOR） | ✅ | V2 主分支和 V3，关联更新用 MERGE |
+| MERGE INTO（matched UPDATE / matched DELETE / not matched INSERT） | ✅ | V2 主分支和 V3 |
 | `ALTER TABLE … EXECUTE optimize` | ✅ | 见 [maintenance](maintenance.md) |
 | CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create，格式版本 1–3，缺省 2 |
 | TRUNCATE TABLE | ✅ | 清空主分支，含不可见行，保留 schema 和历史 |
@@ -137,11 +137,14 @@ ON t.id = s.id
 WHEN MATCHED THEN UPDATE SET amount = s.new_amount;
 ```
 
-NovaRocks 的 UPDATE 与所有 MERGE 形状只走 MOR。有删除效果时按上述逐文件规则物化：部分覆盖写 DV，完整覆盖移除数据文件及独占旧位置删除项；更新分支另写 after-image。完整覆盖移除属于同一 MOR 路径，不是 COW 整文件重写。
-`novarocks.update.mode`、`write.update.mode` 及其他 `write.*.mode` 不选择执行算法；已有值、
-`copy-on-write` 或非法值均不能改变原 v3、类型与 ref 准入。
+UPDATE 和 MERGE 采用合并读取（MOR）。一次更新只计一行。删除原位置和写入新值在同一次提交中生效，原位置沿用旧文件的分区定义，新值按当前分区定义写出。
 
-MOR 更新行的 `_last_updated_sequence_number` 写 NULL，读时继承实际提交的 data sequence；
+- **V2 主分支**写位置删除文件。即使替换了整个文件的所有行，也保留原文件和位置删除记录。仅读取新增数据文件的下游会漏掉删除效果。
+- **V3** 按文件合并删除位置。部分覆盖写删除向量，完整覆盖移除数据文件引用及其独占的旧位置删除项。
+
+`novarocks.update.mode`、`write.update.mode` 及其他 `write.*.mode` 不改变算法、可写类型或目标引用限制。
+
+V3 的 MOR 更新行的 `_last_updated_sequence_number` 写 NULL，读时继承实际提交的 data sequence；
 其他 branch 先提交也不会使它落到预测的旧版本。入口：`novarocks/query/table-write/src/execution/mutation_flow.rs`。
 
 ### 赋值类型与必填约束
@@ -223,7 +226,7 @@ SELECT count(*) FROM "inventory$snapshots";
 
 ## ✅ MERGE INTO
 
-目标表使用 V3。以已有表或受支持的 SELECT 子查询作为来源。不能直接在 UPDATE 后添加 FROM。直接使用内联 VALUES 关系作为 MERGE 来源可能被拒绝，先将变更写入来源表。
+目标可以是 V2 主分支或 V3 表。以已有表或受支持的 SELECT 子查询作为来源。不能直接在 UPDATE 后添加 FROM。直接使用内联 VALUES 关系作为 MERGE 来源可能被拒绝，先将变更写入来源表。
 
 ```sql
 MERGE INTO orders t

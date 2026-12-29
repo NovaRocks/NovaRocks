@@ -327,6 +327,7 @@ fn estimate_with_keys(
         grounded_rows,
         row_count_confidence,
         column_statistics: combined_column_statistics(&l.column_statistics, &r.column_statistics),
+        reported_scan_rows: None,
         filter: None,
     };
     for lane in [Lane::Cost, Lane::Grounded] {

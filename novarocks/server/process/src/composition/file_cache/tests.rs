@@ -77,7 +77,11 @@ fn bind(fs: &FsAccessResources, path: &str, size: usize) -> BoundFile {
     fs.access_resolver()
         .resolve_location(StorageAccessDomainId::from_bytes([1; 32]), path, None)
         .unwrap()
-        .bind(0, FileIdentity::new(path, size as u64, None))
+        .bind(
+            0,
+            FileIdentity::new(path, size as u64, None)
+                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
+        )
         .unwrap()
 }
 

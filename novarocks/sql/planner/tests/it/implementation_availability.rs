@@ -512,6 +512,48 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
     }
 
+    for (expression, expected) in [
+        ("var_samp(DISTINCT k ORDER BY x)", vec![DataType::Int64]),
+        ("stddev(DISTINCT x)", vec![DataType::Float64]),
+        ("covar_pop(DISTINCT k,k)", vec![DataType::Float32; 2]),
+        ("corr(DISTINCT k,x)", vec![DataType::Float64; 2]),
+    ] {
+        let sql = format!("SELECT {expression} OVER (ORDER BY k) FROM t");
+        let source = try_sql_source_with_declared_fields_in(installed![Aggregate], &sql, &fields)
+            .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
+        let (fragment, node, window) = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values().map(move |node| (fragment, node)))
+            .find_map(|(fragment, node)| match &node.kind {
+                NodeKind::Window(window) => Some((fragment, node, window)),
+                _ => None,
+            })
+            .expect("statistical window");
+        let [call] = window.calls.as_ref() else {
+            panic!("one statistical call")
+        };
+        assert!(call.distinct);
+        assert!(call.order_by.is_empty());
+        assert_eq!(window.order_by.len(), 1);
+        assert_eq!(
+            call.aggregate_binding.as_ref().unwrap().phase,
+            AggregatePhase::Single
+        );
+        assert_eq!(call.arguments.len(), expected.len());
+        for (arg, ty) in call.arguments.iter().zip(expected) {
+            assert_eq!(
+                fragment
+                    .root_expression(node.id, *arg)
+                    .unwrap()
+                    .ty
+                    .data_type(),
+                &ty
+            );
+        }
+    }
+
     let json_distinct = try_sql_source_with_declared_fields_in(
         installed![Aggregate],
         r#"SELECT array_agg(DISTINCT JSON '{"x":1}') OVER (ORDER BY k) FROM t"#,
@@ -550,6 +592,16 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
     assert_eq!(input.ty.logical_type(), ValueLogicalType::Json);
 
     for (sql, kind, overload) in [
+        (
+            "SELECT var_pop(DISTINCT b) OVER () FROM t",
+            AnalyzeErrorKind::UnknownFunction,
+            "",
+        ),
+        (
+            "SELECT corr(DISTINCT b,k) OVER () FROM t",
+            AnalyzeErrorKind::UnknownFunction,
+            "",
+        ),
         (
             "SELECT map_agg(k, v) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::UnavailableImplementation,

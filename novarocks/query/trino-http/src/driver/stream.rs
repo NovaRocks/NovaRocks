@@ -125,7 +125,7 @@ pub(super) async fn deliver(
             .client_render()
             .ok_or_else(|| internal_delivery("stream has no frozen client presentation"))?;
         let window = window.map_err(|_| internal_delivery("statement result window is absent"))?;
-        initialize(entry, render, window)
+        initialize(entry, render, window, None)
     })();
     if let Err(error) = initialized {
         report(entry, error);

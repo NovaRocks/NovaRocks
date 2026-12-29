@@ -48,7 +48,7 @@ CREATE BRANCH repair_test IN TABLE lake.demo_archive.sales;
 SELECT name, type, snapshot_id FROM lake.demo_archive."sales$refs" ORDER BY name;
 ```
 
-确认 repair_test 是本次新建的 BRANCH、指向 c，且 main、标签未动。任何不符即停。不要把下面的写入目标改成标签，当前[标签可能被误写](branches-and-tags.md#标签可能被误写)。
+确认 repair_test 是本次新建的 BRANCH、指向 c，且 main、标签未动。任何不符即停。不要把下面的写入目标改成标签，请遵循[标签保护与并发限制](branches-and-tags.md#标签保护与并发限制)。
 
 ```sql
 DELETE FROM lake.demo_archive.sales @repair_test WHERE id=2;
