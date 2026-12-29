@@ -128,6 +128,14 @@ EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM 
 SELECT id FROM ice_rest.dst_${uuid0}.report ORDER BY id;
 
 -- query 26
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report ("id ") VALUES 42;
+
+-- query 27
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+INSERT INTO ice_rest.dst_${uuid0}.report ("bad-name") VALUES 42;
+
+-- query 28
 -- @skip_result_check=true
 DROP TABLE ice_rest.dst_${uuid0}.report;
 DROP TABLE ice_rest.dst_${uuid0}.orders;

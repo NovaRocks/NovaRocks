@@ -19,7 +19,6 @@ use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::HashMap;
 
 use arrow::datatypes::{DataType, TimeUnit};
-use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault, SqlType, validate_column_default};
 use novarocks_sql_parser::{Span, ast, build, printer};
 
@@ -108,15 +107,17 @@ pub(crate) fn column_mapping(
             .collect());
     }
     use novarocks_sql::analyze_error::AnalyzeError;
+    // Parser identifiers are already decoded. Quoted punctuation and spaces
+    // belong to the column name, including leading and trailing spaces.
     let targets = write_columns
         .iter()
         .enumerate()
-        .map(|(index, column)| Ok((normalize_identifier(&column.name)?, index)))
-        .collect::<Result<HashMap<_, _>, String>>()?;
+        .map(|(index, column)| (column.name.to_ascii_lowercase(), index))
+        .collect::<HashMap<_, _>>();
     let mut mapping = vec![None; write_columns.len()];
     for (index, column) in insert_columns.iter().enumerate() {
         let name = &column.value;
-        let Some(&target) = targets.get(&normalize_identifier(name)?) else {
+        let Some(&target) = targets.get(&name.to_ascii_lowercase()) else {
             return Err(DmlExecutionError::Analyze(AnalyzeError::unknown_column(
                 format!("INSERT target has no column '{name}'"),
                 column.span,
