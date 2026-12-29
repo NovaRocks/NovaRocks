@@ -3,3 +3,8 @@
 g	sd_v
 1	30
 2	5
+
+-- query 4
+-- types	real	decimal(38, 2)	varchar
+real_total	amount	real_type
+35.0	35.00	real

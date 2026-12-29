@@ -318,6 +318,71 @@ fn aggregate_maintenance_decimal_sum_persists_wide_negative_and_overflowing_valu
 }
 
 #[test]
+fn aggregate_maintenance_checked_sum_rebuilds_and_decimal_average_divides_before_narrowing() {
+    use novarocks_failure_types::FailureProjection;
+    let integers: ArrayRef = Arc::new(Int64Array::from(vec![i64::MAX, 1, -1]));
+    let sum = contract(
+        "sum",
+        Some(DataType::Int64),
+        false,
+        DecimalOverflowPolicy::OutputNull,
+    );
+    assert_eq!(sum.kind(), AggregateMaintenanceKind::Recompute);
+    let mut checked = sum.numeric_delta().unwrap();
+    for row in [0, 1] {
+        checked
+            .add(Some(value(&integers, row)), 1, &Control)
+            .unwrap();
+        let result = checked.check_positive_sum();
+        if row == 0 {
+            result.unwrap();
+        } else {
+            let err = evaluate("sum", std::slice::from_ref(&integers), &[0, 1, 2]).unwrap_err();
+            assert_eq!(result.unwrap_err().failure_fact(), err.failure_fact());
+        }
+    }
+    let mut checked = sum.numeric_delta().unwrap();
+    for row in [0, 2, 1] {
+        checked
+            .add(Some(value(&integers, row)), 1, &Control)
+            .unwrap();
+        checked.check_positive_sum().unwrap();
+    }
+    let state = checked
+        .apply(sum.numeric_empty_state().unwrap(), 0, 3)
+        .unwrap();
+    assert_eq!(
+        sum.finish_numeric(state, 3).unwrap(),
+        AggregateNumericResult::BigInt(Some(i64::MAX))
+    );
+
+    let d = 10_i128.pow(38) - 1;
+    let decimals: ArrayRef = Arc::new(
+        Decimal128Array::from(vec![d, d - 1])
+            .with_precision_and_scale(38, 0)
+            .unwrap(),
+    );
+    let avg = contract(
+        "avg",
+        Some(decimals.data_type().clone()),
+        false,
+        DecimalOverflowPolicy::ReportError,
+    );
+    assert_eq!(avg.kind(), AggregateMaintenanceKind::Reversible);
+    let mut delta = avg.numeric_delta().unwrap();
+    for row in 0..2 {
+        delta.add(Some(value(&decimals, row)), 1, &Control).unwrap();
+    }
+    let state = delta
+        .apply(avg.numeric_empty_state().unwrap(), 0, 2)
+        .unwrap();
+    assert_eq!(
+        avg.finish_numeric(state, 2).unwrap(),
+        AggregateNumericResult::Decimal128(Some(d))
+    );
+}
+
+#[test]
 fn aggregate_maintenance_avg_keeps_original_floating_order_and_decimal_rounding() {
     let integers = Arc::new(Int64Array::from(vec![
         9_007_199_254_740_993,

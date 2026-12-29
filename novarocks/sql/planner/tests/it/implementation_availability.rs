@@ -349,10 +349,6 @@ mod fold_frontiers {
                 "SELECT multi_distinct_avg(1)",
                 AnalyzeErrorKind::UnknownFunction,
             ),
-            (
-                "SELECT sum(DISTINCT 1) OVER ()",
-                AnalyzeErrorKind::UnavailableImplementation,
-            ),
         ] {
             let error = analyze(installed![Aggregate], sql, &probe).unwrap_err();
             let SqlCompileError::Analyze(error) = error else {
@@ -367,6 +363,8 @@ mod fold_frontiers {
         for sql in [
             "SELECT count(1) OVER ()",
             "SELECT count(DISTINCT 1) OVER ()",
+            "SELECT sum(DISTINCT 1) OVER ()",
+            "SELECT avg(DISTINCT 1) OVER ()",
             "SELECT max_by(1, 2) OVER ()",
             "SELECT min_by(1, 2) OVER ()",
             "SELECT row_number() OVER ()",
@@ -512,17 +510,44 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
     }
 
-    for name in ["sum", "avg"] {
-        let sql = format!("SELECT {name}(DISTINCT x ORDER BY k) OVER (ORDER BY k) FROM t");
+    for (name, arg, input_type, output_type) in [
+        ("sum", "x", DataType::Float64, DataType::Float64),
+        ("avg", "x", DataType::Float64, DataType::Float64),
+        (
+            "sum",
+            "CAST(k AS REAL)",
+            DataType::Float32,
+            DataType::Float32,
+        ),
+        (
+            "avg",
+            "CAST(k AS REAL)",
+            DataType::Float32,
+            DataType::Float32,
+        ),
+        (
+            "sum",
+            "CAST(k AS DECIMAL(10,2))",
+            DataType::Decimal128(10, 2),
+            DataType::Decimal128(38, 2),
+        ),
+        (
+            "avg",
+            "CAST(k AS DECIMAL(10,2))",
+            DataType::Decimal128(10, 2),
+            DataType::Decimal128(10, 2),
+        ),
+    ] {
+        let sql = format!("SELECT {name}(DISTINCT {arg} ORDER BY k) OVER (ORDER BY k) FROM t");
         let source =
             try_sql_source_with_declared_fields_in(installed![Aggregate], &sql, &fields).unwrap();
-        let window = source
+        let (fragment, node, window) = source
             .plan()
             .fragments()
             .values()
-            .flat_map(|f| f.nodes().values())
-            .find_map(|n| match &n.kind {
-                NodeKind::Window(window) => Some(window),
+            .flat_map(|f| f.nodes().values().map(move |n| (f, n)))
+            .find_map(|(f, n)| match &n.kind {
+                NodeKind::Window(window) => Some((f, n, window)),
                 _ => None,
             })
             .unwrap();
@@ -535,7 +560,18 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         );
         assert!(call.distinct);
         assert!(call.order_by.is_empty());
-        assert_eq!(call.arguments.len(), 1);
+        let [argument] = call.arguments.as_ref() else {
+            panic!("one numeric argument")
+        };
+        assert_eq!(
+            fragment
+                .root_expression(node.id, *argument)
+                .unwrap()
+                .ty
+                .data_type(),
+            &input_type
+        );
+        assert_eq!(call.binding.result_type.data_type(), &output_type);
         assert_eq!(window.order_by.len(), 1);
         assert_eq!(
             call.aggregate_binding.as_ref().unwrap().phase,

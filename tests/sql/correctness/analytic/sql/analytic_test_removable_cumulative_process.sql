@@ -187,3 +187,33 @@ ROW(11, '60'), ROW(12, '10'), ROW(13, '20');
 -- query 33
 -- @order_sensitive=true
 SELECT v1, v2, MIN(v2) OVER (ORDER BY v1 DESC ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS _min FROM ${case_db}.t2 ORDER BY v1 DESC;
+
+-- query 34
+-- @order_sensitive=true
+WITH quotes(i, price) AS (
+    VALUES (1, 1), (2, 1), (3, 3), (4, NULL), (5, 3), (6, 1)
+)
+SELECT i, price,
+       sum(DISTINCT price) OVER w AS total,
+       avg(DISTINCT price) OVER w AS mean_price
+FROM quotes
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+
+-- query 35
+-- @order_sensitive=true
+SELECT i, sum(DISTINCT v) OVER (
+    ORDER BY i ROWS BETWEEN d PRECEDING AND CURRENT ROW
+) AS s
+FROM (VALUES (1,BIGINT '1',0),
+             (2,BIGINT '9223372036854775807',0),
+             (3,BIGINT '-1',1),
+             (4,NULL,3)) t(i,v,d)
+ORDER BY i;
+
+-- query 36
+-- @order_sensitive=true
+SELECT g, i, sum(DISTINCT v) OVER w AS total, avg(DISTINCT v) OVER w AS mean_price
+FROM (VALUES (1,1,1), (1,2,1), (1,3,3), (2,1,NULL), (2,2,7)) t(g,i,v)
+WINDOW w AS (PARTITION BY g ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW)
+ORDER BY g, i;

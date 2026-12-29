@@ -185,6 +185,69 @@ fn numeric_distinct_replaces_departed_keys_and_extends_both_edges_once() {
 }
 
 #[test]
+fn numeric_distinct_resumes_without_replaying_a_prefix_and_releases_on_failure() {
+    use WindowFrameExclusion::NoOthers;
+    use std::sync::atomic::Ordering::SeqCst;
+    let n = 512;
+    let data = int64s(&(0..n as i64).map(Some).collect::<Vec<_>>());
+    for name in ["sum", "avg"] {
+        let host = Arc::new(TrackedHost::default());
+        let view = Segments::new(std::slice::from_ref(&data), &[], 3);
+        let kernel = Fixture::new(name, nullable(&data), DecimalOverflowPolicy::ReportError)
+            .try_window(None, false, true, &CompileControl::default())
+            .unwrap();
+        let mut cursor = start(kernel.clone(), WindowClass::Partition, &host);
+        let initial = host.live();
+        for i in 0..n - 1 {
+            step(cursor.as_mut(), &view, frame(i, 0, i + 1, NoOthers)).unwrap();
+        }
+        // One key lookup and one numeric contribution per unique value.
+        assert_eq!(view.reads.get(), 2 * (n - 1));
+        assert!(host.live() > initial);
+        let rebuild = frame(n - 1, 1, n, NoOthers);
+        let mut no_more = |_| 0;
+        assert!(matches!(
+            cursor
+                .advance(
+                    &view,
+                    rebuild,
+                    &mut WindowWork::new(&mut no_more),
+                    &Control::default()
+                )
+                .unwrap(),
+            WindowProgress::Pending
+        ));
+        let control = Control {
+            refusal: Some((1, KernelFailure::Cancelled)),
+            ..Default::default()
+        };
+        assert_eq!(
+            controlled_step(cursor.as_mut(), &view, rebuild, &control).unwrap_err(),
+            WindowEvaluationFailure::Kernel(KernelFailure::Cancelled)
+        );
+        drop(cursor);
+        assert_eq!(host.live(), 0);
+
+        let mut cursor = start(kernel.clone(), WindowClass::Partition, &host);
+        host.refuse.store(true, SeqCst);
+        assert_eq!(
+            step(cursor.as_mut(), &view, frame(0, 0, n, NoOthers)).unwrap_err(),
+            WindowEvaluationFailure::Kernel(KernelFailure::ResourceExhausted)
+        );
+        drop(cursor);
+        assert_eq!(host.live(), 0);
+        host.refuse.store(false, SeqCst);
+        let mut cursor = start(kernel, WindowClass::Partition, &host);
+        step(cursor.as_mut(), &view, frame(0, 0, n, NoOthers)).unwrap();
+        view.reads.set(0);
+        step(cursor.as_mut(), &view, frame(1, 1, n, NoOthers)).unwrap();
+        assert_eq!(view.reads.get(), 2 * (n - 1));
+        drop(cursor);
+        assert_eq!(host.live(), 0);
+    }
+}
+
+#[test]
 fn floating_updates_depend_on_frame_overlap_and_distinct() {
     use WindowFrameExclusion::NoOthers;
     let host = Arc::new(TrackedHost::default());

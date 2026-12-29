@@ -56,5 +56,11 @@ SELECT avg(DISTINCT x) AS signed_zero_avg
 FROM (VALUES ROW(CAST(0.0 AS DOUBLE)),ROW(CAST(-DECIMAL '0.0' AS DOUBLE)),ROW(CAST(4.0 AS DOUBLE)),ROW(CAST(4.0 AS DOUBLE))) AS source(x);
 
 -- query 8
+SELECT avg(DISTINCT CAST(x AS REAL)) AS real_mean,
+       typeof(avg(DISTINCT d)) AS decimal_type,
+       avg(DISTINCT CAST(d AS DECIMAL(16,8))) AS widened
+FROM ${case_db}.t_avg_distinct;
+
+-- query 9
 -- @skip_result_check=true
 DROP TABLE ${case_db}.t_avg_distinct;

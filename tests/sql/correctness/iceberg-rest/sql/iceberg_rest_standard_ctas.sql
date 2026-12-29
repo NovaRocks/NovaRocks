@@ -47,12 +47,27 @@ ORDER BY id;
 
 -- query 6
 -- @skip_result_check=true
-DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
+CREATE TABLE ice_rest.ctas_db_${uuid0}.numeric_${uuid0} AS
+  SELECT avg(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS mean_id,
+         avg(DISTINCT CAST(id AS REAL)) OVER () AS real_mean,
+         sum(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS total_id
+  FROM ice_rest.ctas_db_${uuid0}.src_${uuid0} WHERE id <= 2;
 
 -- query 7
+SELECT * FROM ice_rest.ctas_db_${uuid0}.numeric_${uuid0};
+
+-- query 8
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.numeric_${uuid0};
+
+-- query 9
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
+
+-- query 10
 -- @skip_result_check=true
 DROP TABLE ice_rest.ctas_db_${uuid0}.src_${uuid0};
 
--- query 8
+-- query 11
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.ctas_db_${uuid0};
