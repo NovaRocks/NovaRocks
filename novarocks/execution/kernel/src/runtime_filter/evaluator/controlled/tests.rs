@@ -93,21 +93,14 @@ impl RuntimeFilterArtifactQuery for Query {
     fn data_type(&self) -> &DataType {
         &self.data_type
     }
-    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
-        self.installed.then_some(self)
-    }
+
     fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
         panic!("the controlled evaluator must not fall back to the old null port");
     }
     fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
         panic!("the controlled row policy needs no uncontrolled existence query");
     }
-    fn non_null_value_may_match(
-        &self,
-        _: RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        panic!("the controlled evaluator must not fall back to the old scalar port");
-    }
+
     fn non_null_range_may_match(
         &self,
         _: &ConnectorScalarValue,
@@ -116,6 +109,18 @@ impl RuntimeFilterArtifactQuery for Query {
         panic!("row evaluation must not query a connector range");
     }
 }
+impl crate::runtime_filter::RuntimeFilterOrderedQuery for Query {
+    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
+        self.installed.then_some(self)
+    }
+    fn non_null_value_may_match(
+        &self,
+        _: RuntimeFilterScalarRef<'_>,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        panic!("the controlled evaluator must not fall back to the old scalar port");
+    }
+}
+
 impl RuntimeFilterControlledScalarQuery for Query {
     fn matches_null_controlled(
         &self,
@@ -223,6 +228,7 @@ fn controlled_row_evaluator_uses_only_installed_queries_and_literal_utf8_mask_ef
     let RuntimeFilterRowEvaluation::Evaluated {
         mask,
         logical_version,
+        ..
     } = result.outcome().evaluation()
     else {
         panic!("the declared artifact has an evaluated row mask")

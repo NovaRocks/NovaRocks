@@ -143,7 +143,7 @@ impl DynamicFilter<ConnectorReadColumnHandle> for ConnectorScanDynamicFilter {
         let Some(snapshot) = covered.snapshot() else {
             return BoundsMatch::Unknown;
         };
-        evaluate_bounds(snapshot.artifact_query().as_ref(), bounds)
+        evaluate_bounds(snapshot.artifact_query(), bounds)
     }
 }
 
@@ -292,7 +292,6 @@ fn artifact_arrow_type(value: &ConnectorScalarValue) -> Option<&'static DataType
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_execution::runtime_filter::RuntimeFilterScalarRef;
 
     struct Oracle {
         matches_null: bool,
@@ -312,13 +311,6 @@ mod tests {
 
         fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
             Ok(self.has_non_null_matches)
-        }
-
-        fn non_null_value_may_match(
-            &self,
-            _: RuntimeFilterScalarRef<'_>,
-        ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-            Ok(self.range_may_match)
         }
 
         fn non_null_range_may_match(

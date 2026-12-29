@@ -165,10 +165,10 @@ impl RuntimeFilterKeyProvider for CompiledRuntimeFilterKeys {
         let Some(host) = &self.controlled_host else {
             return super::apply_legacy_runtime_filter_snapshot(input, array, snapshot);
         };
-        let outcome = execution::evaluator::evaluate_rows_controlled(
+        let outcome = execution::evaluator::membership::evaluate_membership_rows_controlled(
             snapshot.binding_id(),
             snapshot.logical_version(),
-            snapshot.artifact_query().as_ref(),
+            snapshot.membership()?,
             array,
             Arc::clone(host),
             &self.control,

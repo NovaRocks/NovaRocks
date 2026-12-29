@@ -18,32 +18,25 @@
 //! Ordered and membership coexistence under the original checked component
 //! rebuild author. This is NOT physical-compiler mixed-route, Worker feedback
 //! or distributed qualification. The real source, gate, key evaluators and creators
-//! execute; local artifacts only declare literal scalar membership.
+//! execute; local artifacts only declare literal batch membership.
 use super::*;
 use crate::exec::operators::runtime_filter::CompiledRuntimeFilterConsumers;
 use crate::exec::pipeline::schedule::observer::Observable;
 use std::time::Duration;
 
-struct NumericQuery(AtomicUsize);
+struct NumericQuery(Mutex<Vec<i64>>);
 impl RuntimeFilterArtifactQuery for NumericQuery {
     fn data_type(&self) -> &DataType {
         &DataType::Int64
     }
-    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
-        Some(self)
-    }
+
     fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        panic!("uncontrolled membership NULL port")
+        Ok(false)
     }
     fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
         panic!("uncontrolled membership existence port")
     }
-    fn non_null_value_may_match(
-        &self,
-        _: RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        panic!("uncontrolled membership scalar port")
-    }
+
     fn non_null_range_may_match(
         &self,
         _: &ConnectorScalarValue,
@@ -52,28 +45,30 @@ impl RuntimeFilterArtifactQuery for NumericQuery {
         panic!("uncontrolled membership range port")
     }
 }
-impl RuntimeFilterControlledScalarQuery for NumericQuery {
-    fn matches_null_controlled(
+impl crate::runtime_filter::MembershipBatchQuery for NumericQuery {
+    fn probe(
         &self,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<bool, RuntimeFilterControlledQueryError> {
-        control.checkpoint(1)?;
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(false)
-    }
-    fn non_null_value_may_match_controlled(
-        &self,
-        value: RuntimeFilterScalarRef<'_>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<bool, RuntimeFilterControlledQueryError> {
-        control.checkpoint(1)?;
-        self.0.fetch_add(1, Ordering::SeqCst);
-        let RuntimeFilterScalarRef::Int64(value) = value else {
-            panic!("independently declared nullable Int64 membership key")
+        values: crate::runtime_filter::MembershipValuesRef<'_>,
+        hits: &mut [u64],
+        control: Option<&dyn crate::runtime_filter::KernelEvaluationControl>,
+    ) -> Result<(), crate::runtime_filter::RuntimeFilterControlledQueryError> {
+        let crate::runtime_filter::MembershipValuesRef::Int64(keys) = values else {
+            panic!("unexpected membership carrier")
         };
-        Ok(matches!(value, 7 | 1))
+        control
+            .expect("controlled membership")
+            .checkpoint(keys.len() as u32)?;
+        self.0.lock().unwrap().extend_from_slice(keys);
+        hits.fill(0);
+        for (i, key) in keys.iter().enumerate() {
+            if matches!(*key, 7 | 1) {
+                hits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        Ok(())
     }
 }
+
 // The original public blocking-subscription protocol, with one explicit
 // publication. It authors no row, matching, gate or timeout computation.
 struct Publication {
@@ -289,7 +284,7 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
         &case.consumer.session.expected
     );
     drop(ordered_requests);
-    let numeric = Arc::new(NumericQuery(AtomicUsize::new(0)));
+    let numeric = Arc::new(NumericQuery(Mutex::new(Vec::new())));
     let rf::RuntimeFilterExecutionContract::Membership(schema) = membership.contract() else {
         unreachable!()
     };
@@ -297,7 +292,7 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
         membership.binding_id(),
         rf::LogicalVersion::FIRST,
         schema.digest(),
-        numeric.clone(),
+        crate::runtime_filter::RuntimeFilterQuery::Membership(numeric.clone()),
     )));
     let original = Arc::downgrade(&case.consumer.fixture.input.columns()[0]);
     let authority = case
@@ -310,8 +305,8 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
     assert_eq!(publication.accepted.load(Ordering::SeqCst), 1);
     assert_eq!(ordered_query.calls.load(Ordering::SeqCst), 8);
     assert_eq!(
-        numeric.0.load(Ordering::SeqCst),
-        4,
+        *numeric.0.lock().unwrap(),
+        [10, 7, 2, 1],
         "membership sees only actual ordered-filter survivors"
     );
     assert_eq!(output.len(), 1);

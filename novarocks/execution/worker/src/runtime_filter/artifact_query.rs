@@ -24,8 +24,7 @@ use arrow::datatypes::DataType;
 use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_execution::runtime_filter::{
     KernelEvaluationControl, RuntimeFilterArtifactQuery, RuntimeFilterArtifactQueryError,
-    RuntimeFilterControlledQueryError, RuntimeFilterControlledScalarQuery,
-    RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics, RuntimeFilterScalarRef,
+    RuntimeFilterControlledQueryError, RuntimeFilterControlledScalarQuery, RuntimeFilterScalarRef,
     contribution::{
         ControlledOrderedTupleError, OrderedScalar, OrderedScalarRef, OrderedTuple,
         OrderedTupleRef, RuntimeOrderContract,
@@ -35,28 +34,17 @@ use novarocks_execution::runtime_filter::{
 
 use crate::runtime_filter::artifact::{
     ArtifactBundle, ArtifactKind, ConsumerArtifactProfile, PhysicalArtifact, RangeResidentData,
-    ResidentMembershipIndex,
 };
-use crate::runtime_filter::codec::leaf::{
-    ArtifactCodecError, ControlledMembershipProbeError, MembershipProbe,
-    indexed_membership_contains, indexed_membership_contains_controlled,
-    indexed_membership_range_may_match,
-};
+mod integer;
+mod membership;
+pub use membership::WorkerMembershipQuery;
+use novarocks_execution::runtime_filter::RuntimeFilterOrderedQuery;
 
-/// Immutable adapter over one Backend artifact bundle. It has no Arrow batch,
-/// scan-unit fact, reader, connector, outcome, or Effect API.
-pub enum WorkerRuntimeFilterArtifactQuery {
-    Membership {
-        artifact: Arc<PhysicalArtifact>,
-        data_type: DataType,
-        null_semantics: RuntimeFilterNullSemantics,
-        temporal: Option<novarocks_scalar_types::TemporalType>,
-    },
-    Ordered {
-        artifact: Arc<PhysicalArtifact>,
-        data_type: DataType,
-        temporal: Option<novarocks_scalar_types::TemporalType>,
-    },
+/// Ordered filters retain a bound and compare one scalar at a time.
+pub struct WorkerOrderedQuery {
+    artifact: Arc<PhysicalArtifact>,
+    data_type: DataType,
+    temporal: Option<novarocks_scalar_types::TemporalType>,
 }
 
 enum ScalarQueryMode<'a> {
@@ -73,62 +61,7 @@ fn legacy_query_error(error: RuntimeFilterControlledQueryError) -> RuntimeFilter
     }
 }
 
-impl WorkerRuntimeFilterArtifactQuery {
-    pub fn membership(
-        bundle: &ArtifactBundle,
-        data_type: DataType,
-        null_semantics: RuntimeFilterNullSemantics,
-    ) -> Result<Self, RuntimeFilterArtifactQueryError> {
-        let schema = RuntimeFilterMembershipSchema::new(&data_type, null_semantics)
-            .map_err(|_| RuntimeFilterArtifactQueryError::ContractViolation)?;
-        Self::membership_typed(bundle, &schema)
-    }
-
-    pub fn membership_typed(
-        bundle: &ArtifactBundle,
-        schema: &RuntimeFilterMembershipSchema,
-    ) -> Result<Self, RuntimeFilterArtifactQueryError> {
-        let data_type = schema.key_data_type();
-        let null_semantics = schema.null_semantics();
-        let temporal = schema
-            .value_type()
-            .and_then(|value_type| value_type.value_type().temporal());
-        if matches!(data_type, DataType::FixedSizeBinary(10 | 12 | 14)) && temporal.is_none() {
-            return Err(RuntimeFilterArtifactQueryError::ContractViolation);
-        }
-        let profile = ConsumerArtifactProfile::new(
-            BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
-            None,
-        )
-        .map_err(|_| RuntimeFilterArtifactQueryError::ContractViolation)?;
-        if bundle.profile_id() != profile.id() {
-            return Err(RuntimeFilterArtifactQueryError::ContractViolation);
-        }
-        let [(kind, artifact)] = bundle.artifacts() else {
-            return Err(RuntimeFilterArtifactQueryError::ContractViolation);
-        };
-        let Some(index) = artifact.membership_index() else {
-            return Err(RuntimeFilterArtifactQueryError::ContractViolation);
-        };
-        let empty = matches!(index, ResidentMembershipIndex::EmptyDomain);
-        if !matches!(kind, ArtifactKind::ValueSet | ArtifactKind::EmptyDomain)
-            || artifact.kind() != *kind
-            || artifact.version() != bundle.version()
-            || artifact.schema_digest().bytes() != schema.digest()
-            || (artifact.contains_null()
-                && null_semantics != RuntimeFilterNullSemantics::NullSafeEqual)
-            || (matches!(kind, ArtifactKind::EmptyDomain) != empty)
-        {
-            return Err(RuntimeFilterArtifactQueryError::ContractViolation);
-        }
-        Ok(Self::Membership {
-            artifact: Arc::clone(artifact),
-            data_type: data_type.clone(),
-            null_semantics,
-            temporal,
-        })
-    }
-
+impl WorkerOrderedQuery {
     pub fn ordered(
         bundle: &ArtifactBundle,
         contract: &RuntimeOrderContract,
@@ -156,48 +89,15 @@ impl WorkerRuntimeFilterArtifactQuery {
         {
             return Err(RuntimeFilterArtifactQueryError::ContractViolation);
         }
-        Ok(Self::Ordered {
+        Ok(Self {
             artifact: Arc::clone(artifact),
             data_type: contract.keys()[0].data_type().clone(),
             temporal: contract.keys()[0].temporal_type(),
         })
     }
 
-    fn membership_matches_scalar(
-        artifact: &PhysicalArtifact,
-        data_type: &DataType,
-        value: RuntimeFilterScalarRef<'_>,
-        mode: ScalarQueryMode<'_>,
-    ) -> Result<bool, RuntimeFilterControlledQueryError> {
-        let index = artifact
-            .membership_index()
-            .ok_or(RuntimeFilterArtifactQueryError::ContractViolation)?;
-        let probe = membership_probe(value, data_type)?;
-        match mode {
-            ScalarQueryMode::Legacy => {
-                indexed_membership_contains(artifact.canonical_bytes(), index, probe)
-                    .map_err(|cause| map_query_error(cause).into())
-            }
-            ScalarQueryMode::Controlled(control) => indexed_membership_contains_controlled(
-                artifact.canonical_bytes(),
-                index,
-                probe,
-                control,
-            )
-            .map_err(|cause| match cause {
-                ControlledMembershipProbeError::Codec(cause) => map_query_error(cause).into(),
-                ControlledMembershipProbeError::Kernel(cause) => {
-                    RuntimeFilterControlledQueryError::Kernel(cause)
-                }
-            }),
-        }
-    }
-
     fn ordered_range(&self) -> Result<&RangeResidentData, RuntimeFilterArtifactQueryError> {
-        let Self::Ordered { artifact, .. } = self else {
-            return Err(RuntimeFilterArtifactQueryError::ContractViolation);
-        };
-        artifact
+        self.artifact
             .range_data()
             .map(AsRef::as_ref)
             .ok_or(RuntimeFilterArtifactQueryError::ContractViolation)
@@ -249,310 +149,82 @@ impl WorkerRuntimeFilterArtifactQuery {
     }
 }
 
-impl RuntimeFilterArtifactQuery for WorkerRuntimeFilterArtifactQuery {
+impl RuntimeFilterArtifactQuery for WorkerOrderedQuery {
     fn temporal_type(&self) -> Option<novarocks_scalar_types::TemporalType> {
-        match self {
-            Self::Membership { temporal, .. } | Self::Ordered { temporal, .. } => *temporal,
-        }
+        self.temporal
     }
-
-    fn temporal_relation_key_type(&self) -> Option<novarocks_scalar_types::TemporalType> {
-        match self {
-            Self::Ordered { temporal, .. }
-            | Self::Membership {
-                data_type: DataType::FixedSizeBinary(10 | 12 | 14),
-                temporal,
-                ..
-            } => *temporal,
-            Self::Membership { .. } => None,
-        }
-    }
-
     fn data_type(&self) -> &DataType {
-        match self {
-            Self::Membership { data_type, .. } | Self::Ordered { data_type, .. } => data_type,
-        }
+        &self.data_type
     }
-
-    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
-        match self {
-            Self::Membership { .. } => Some(self),
-            Self::Ordered {
-                data_type,
-                temporal,
-                ..
-            } if temporal.is_some() || is_aggregate_topn_key_carrier(data_type) => Some(self),
-            _ => None,
-        }
-    }
-
     fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        match self {
-            Self::Membership {
-                artifact,
-                null_semantics,
-                ..
-            } => Ok(membership_matches_null(artifact, *null_semantics)),
-            Self::Ordered { .. } => self
-                .ordered_matches_scalar(None, ScalarQueryMode::Legacy)
-                .map_err(legacy_query_error),
-        }
+        self.ordered_matches_scalar(None, ScalarQueryMode::Legacy)
+            .map_err(legacy_query_error)
     }
-
     fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        match self {
-            Self::Membership { artifact, .. } => Ok(!matches!(
-                artifact.membership_index(),
-                Some(ResidentMembershipIndex::EmptyDomain)
-            )),
-            Self::Ordered { .. } => Ok(true),
-        }
+        Ok(true)
     }
-
-    fn non_null_value_may_match(
-        &self,
-        value: RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        match self {
-            Self::Membership {
-                artifact,
-                data_type,
-                ..
-            } => {
-                Self::membership_matches_scalar(artifact, data_type, value, ScalarQueryMode::Legacy)
-                    .map_err(legacy_query_error)
-            }
-            Self::Ordered {
-                data_type,
-                temporal,
-                ..
-            } => {
-                self.ordered_range()?;
-                let scalar = ordered_scalar_ref(value, data_type, *temporal)?;
-                self.ordered_matches_scalar(Some(scalar), ScalarQueryMode::Legacy)
-                    .map_err(legacy_query_error)
-            }
-        }
-    }
-
     fn non_null_range_may_match(
         &self,
         inclusive_min: &ConnectorScalarValue,
         inclusive_max: &ConnectorScalarValue,
     ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        match self {
-            Self::Membership {
-                artifact,
-                data_type,
-                ..
-            } => indexed_membership_range_may_match(
-                artifact.canonical_bytes(),
-                artifact
-                    .membership_index()
-                    .ok_or(RuntimeFilterArtifactQueryError::ContractViolation)?,
-                connector_membership_probe(inclusive_min, data_type)?,
-                connector_membership_probe(inclusive_max, data_type)?,
-            )
-            .map_err(map_query_error),
-            Self::Ordered {
-                temporal: Some(_), ..
-            } => Err(RuntimeFilterArtifactQueryError::Unsupported),
-            Self::Ordered { data_type, .. } => {
-                let range = self.ordered_range()?;
-                let min = OrderedTuple::try_new(
-                    &range.contract,
-                    [Some(connector_ordered_scalar(inclusive_min, data_type)?)],
-                )
-                .map_err(|_| RuntimeFilterArtifactQueryError::ContractViolation)?;
-                let max = OrderedTuple::try_new(
-                    &range.contract,
-                    [Some(connector_ordered_scalar(inclusive_max, data_type)?)],
-                )
-                .map_err(|_| RuntimeFilterArtifactQueryError::ContractViolation)?;
-                Ok(self.ordered_matches_tuple(min)? || self.ordered_matches_tuple(max)?)
-            }
+        if self.temporal.is_some() {
+            return Err(RuntimeFilterArtifactQueryError::Unsupported);
         }
+        let data_type = &self.data_type;
+        let range = self.ordered_range()?;
+        let min = OrderedTuple::try_new(
+            &range.contract,
+            [Some(connector_ordered_scalar(inclusive_min, data_type)?)],
+        )
+        .map_err(|_| RuntimeFilterArtifactQueryError::ContractViolation)?;
+        let max = OrderedTuple::try_new(
+            &range.contract,
+            [Some(connector_ordered_scalar(inclusive_max, data_type)?)],
+        )
+        .map_err(|_| RuntimeFilterArtifactQueryError::ContractViolation)?;
+        Ok(self.ordered_matches_tuple(min)? || self.ordered_matches_tuple(max)?)
     }
 }
 
-impl RuntimeFilterControlledScalarQuery for WorkerRuntimeFilterArtifactQuery {
+impl RuntimeFilterOrderedQuery for WorkerOrderedQuery {
+    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
+        (self.temporal.is_some() || is_aggregate_topn_key_carrier(&self.data_type)).then_some(self)
+    }
+    fn non_null_value_may_match(
+        &self,
+        value: RuntimeFilterScalarRef<'_>,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        let scalar = ordered_scalar_ref(value, &self.data_type, self.temporal)?;
+        self.ordered_matches_scalar(Some(scalar), ScalarQueryMode::Legacy)
+            .map_err(legacy_query_error)
+    }
+}
+
+impl RuntimeFilterControlledScalarQuery for WorkerOrderedQuery {
     fn matches_null_controlled(
         &self,
         control: &dyn KernelEvaluationControl,
     ) -> Result<bool, RuntimeFilterControlledQueryError> {
         control.checkpoint(0)?;
-        match self {
-            Self::Membership {
-                artifact,
-                null_semantics,
-                ..
-            } => Ok(membership_matches_null(artifact, *null_semantics)),
-            Self::Ordered {
-                data_type,
-                temporal,
-                ..
-            } if temporal.is_some() || is_aggregate_topn_key_carrier(data_type) => {
-                self.ordered_matches_scalar(None, ScalarQueryMode::Controlled(control))
-            }
-            _ => Err(RuntimeFilterArtifactQueryError::Unsupported.into()),
+        if self.controlled_scalar_query().is_none() {
+            return Err(RuntimeFilterArtifactQueryError::Unsupported.into());
         }
+        self.ordered_matches_scalar(None, ScalarQueryMode::Controlled(control))
     }
-
     fn non_null_value_may_match_controlled(
         &self,
         value: RuntimeFilterScalarRef<'_>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<bool, RuntimeFilterControlledQueryError> {
         control.checkpoint(0)?;
-        match self {
-            Self::Membership {
-                artifact,
-                data_type,
-                ..
-            } => Self::membership_matches_scalar(
-                artifact,
-                data_type,
-                value,
-                ScalarQueryMode::Controlled(control),
-            ),
-            Self::Ordered {
-                data_type,
-                temporal,
-                ..
-            } if temporal.is_some() || is_aggregate_topn_key_carrier(data_type) => {
-                self.ordered_range()?;
-                let scalar = ordered_scalar_ref(value, data_type, *temporal)?;
-                self.ordered_matches_scalar(Some(scalar), ScalarQueryMode::Controlled(control))
-            }
-            _ => Err(RuntimeFilterArtifactQueryError::Unsupported.into()),
+        if self.controlled_scalar_query().is_none() {
+            return Err(RuntimeFilterArtifactQueryError::Unsupported.into());
         }
+        let scalar = ordered_scalar_ref(value, &self.data_type, self.temporal)?;
+        self.ordered_matches_scalar(Some(scalar), ScalarQueryMode::Controlled(control))
     }
 }
-
-fn membership_matches_null(
-    artifact: &PhysicalArtifact,
-    null_semantics: RuntimeFilterNullSemantics,
-) -> bool {
-    null_semantics == RuntimeFilterNullSemantics::NullSafeEqual && artifact.contains_null()
-}
-
-fn map_query_error(error: ArtifactCodecError) -> RuntimeFilterArtifactQueryError {
-    match error {
-        ArtifactCodecError::ResourceLimit => RuntimeFilterArtifactQueryError::ResourceUnavailable,
-        ArtifactCodecError::ContractViolation
-        | ArtifactCodecError::Malformed
-        | ArtifactCodecError::Truncated
-        | ArtifactCodecError::InvalidLogicalVersion
-        | ArtifactCodecError::UnknownVersion
-        | ArtifactCodecError::UnknownKind
-        | ArtifactCodecError::InvalidFlags
-        | ArtifactCodecError::InvalidHashContract
-        | ArtifactCodecError::KindMismatch
-        | ArtifactCodecError::SchemaMismatch
-        | ArtifactCodecError::VersionMismatch
-        | ArtifactCodecError::HashContractMismatch
-        | ArtifactCodecError::LengthOverflow
-        | ArtifactCodecError::TrailingBytes
-        | ArtifactCodecError::NonCanonicalPayload
-        | ArtifactCodecError::EncodedSizeExceeded => {
-            RuntimeFilterArtifactQueryError::ContractViolation
-        }
-    }
-}
-
-fn membership_probe<'a>(
-    value: RuntimeFilterScalarRef<'a>,
-    expected: &DataType,
-) -> Result<MembershipProbe<'a>, RuntimeFilterArtifactQueryError> {
-    match (value, expected) {
-        (RuntimeFilterScalarRef::Temporal(value), DataType::FixedSizeBinary(10 | 12 | 14)) => {
-            Ok(MembershipProbe::Temporal(value))
-        }
-        (RuntimeFilterScalarRef::Boolean(value), DataType::Boolean) => {
-            Ok(MembershipProbe::Boolean(value))
-        }
-        (RuntimeFilterScalarRef::Int8(value), DataType::Int8) => Ok(MembershipProbe::Int8(value)),
-        (RuntimeFilterScalarRef::Int16(value), DataType::Int16) => {
-            Ok(MembershipProbe::Int16(value))
-        }
-        (RuntimeFilterScalarRef::Int32(value), DataType::Int32) => {
-            Ok(MembershipProbe::Int32(value))
-        }
-        (RuntimeFilterScalarRef::Int64(value), DataType::Int64) => {
-            Ok(MembershipProbe::Int64(value))
-        }
-        (RuntimeFilterScalarRef::LargeInt(value), DataType::FixedSizeBinary(16)) => {
-            Ok(MembershipProbe::LargeInt(value))
-        }
-        (RuntimeFilterScalarRef::Float32(value), DataType::Float32) => {
-            Ok(MembershipProbe::Float32(value))
-        }
-        (RuntimeFilterScalarRef::Float64(value), DataType::Float64) => {
-            Ok(MembershipProbe::Float64(value))
-        }
-        (RuntimeFilterScalarRef::Utf8(value), DataType::Utf8 | DataType::Utf8View) => {
-            Ok(MembershipProbe::Utf8(value))
-        }
-        (RuntimeFilterScalarRef::Date32(value), DataType::Date32) => {
-            Ok(MembershipProbe::Date32(value))
-        }
-        (
-            RuntimeFilterScalarRef::TimestampSecond(value),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Second, None),
-        )
-        | (
-            RuntimeFilterScalarRef::TimestampMillisecond(value),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None),
-        )
-        | (
-            RuntimeFilterScalarRef::TimestampMicrosecond(value),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
-        )
-        | (
-            RuntimeFilterScalarRef::TimestampNanosecond(value),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None),
-        ) => Ok(MembershipProbe::Timestamp(value)),
-        (RuntimeFilterScalarRef::Decimal128(value), DataType::Decimal128(_, _)) => {
-            Ok(MembershipProbe::Decimal128(value))
-        }
-        _ => Err(RuntimeFilterArtifactQueryError::Unsupported),
-    }
-}
-
-fn connector_membership_probe<'a>(
-    value: &'a ConnectorScalarValue,
-    expected: &DataType,
-) -> Result<MembershipProbe<'a>, RuntimeFilterArtifactQueryError> {
-    match (value, expected) {
-        (ConnectorScalarValue::Boolean(value), DataType::Boolean) => {
-            Ok(MembershipProbe::Boolean(*value))
-        }
-        (ConnectorScalarValue::Int8(value), DataType::Int8) => Ok(MembershipProbe::Int8(*value)),
-        (ConnectorScalarValue::Int16(value), DataType::Int16) => Ok(MembershipProbe::Int16(*value)),
-        (ConnectorScalarValue::Int32(value), DataType::Int32) => Ok(MembershipProbe::Int32(*value)),
-        (ConnectorScalarValue::Int64(value), DataType::Int64) => Ok(MembershipProbe::Int64(*value)),
-        (ConnectorScalarValue::Date32(value), DataType::Date32) => {
-            Ok(MembershipProbe::Date32(*value))
-        }
-        (
-            ConnectorScalarValue::TimestampMillis(value),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None),
-        )
-        | (
-            ConnectorScalarValue::TimestampMicros(value),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
-        )
-        | (
-            ConnectorScalarValue::TimestampNanos(value),
-            DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None),
-        ) => Ok(MembershipProbe::Timestamp(*value)),
-        (ConnectorScalarValue::Utf8(value), DataType::Utf8 | DataType::Utf8View) => {
-            Ok(MembershipProbe::Utf8(value))
-        }
-        _ => Err(RuntimeFilterArtifactQueryError::Unsupported),
-    }
-}
-
 fn ordered_scalar_ref<'a>(
     value: RuntimeFilterScalarRef<'a>,
     expected: &DataType,
@@ -670,7 +342,7 @@ mod tests {
         direction: RuntimeOrderSortDirection,
         null_order: RuntimeOrderNullOrder,
         bound: Option<OrderedScalar>,
-    ) -> WorkerRuntimeFilterArtifactQuery {
+    ) -> WorkerOrderedQuery {
         let contract = RuntimeOrderContract::from_frozen(
             [RuntimeOrderKey::with_order(
                 data_type.clone(),
@@ -688,7 +360,7 @@ mod tests {
         .unwrap();
         let (artifact, _) =
             decode_range_leaf(&bytes, &contract, LogicalVersion::FIRST, bytes.len()).unwrap();
-        WorkerRuntimeFilterArtifactQuery::Ordered {
+        WorkerOrderedQuery {
             artifact,
             data_type,
             temporal: None,
@@ -824,7 +496,7 @@ mod tests {
             decode_range_leaf(&encoded, &foreign, LogicalVersion::FIRST, encoded.len()),
             Err(ArtifactCodecError::ContractViolation)
         ));
-        let query = WorkerRuntimeFilterArtifactQuery::Ordered {
+        let query = WorkerOrderedQuery {
             artifact,
             data_type: ty.carrier(),
             temporal: Some(ty),
@@ -1323,7 +995,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "controlled_membership_tests.rs"]
-mod controlled_membership_tests;

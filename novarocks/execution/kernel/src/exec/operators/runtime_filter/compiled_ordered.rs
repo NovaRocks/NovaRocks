@@ -444,7 +444,7 @@ impl CompiledOrderedScanEvaluator {
             let outcome = execution::evaluator::evaluate_rows_controlled(
                 snapshot.binding_id(),
                 snapshot.logical_version(),
-                snapshot.artifact_query().as_ref(),
+                snapshot.ordered()?,
                 &value,
                 self.factory.host.scalar_allocator(),
                 &self.control,
