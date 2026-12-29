@@ -185,6 +185,7 @@ fn delete_descriptor(
         .file_metadata()
         .num_rows(),
         file_size_in_bytes: file_size_of(path),
+        added_snapshot_id: None,
         equality_field_ids,
         row_position_lower_bound: None,
         row_position_upper_bound: None,

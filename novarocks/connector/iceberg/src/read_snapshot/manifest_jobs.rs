@@ -313,7 +313,7 @@ impl ObservationInputs {
                         fact,
                         manifest_path: descriptor.manifest_path.clone(),
                         first_row_id: entry.first_row_id,
-                        added_snapshot_id: entry.sequences.snapshot_id,
+                        added_snapshot_id: entry.added_snapshot_id(),
                         raw_copy,
                         output_backing,
                         output_bytes,
