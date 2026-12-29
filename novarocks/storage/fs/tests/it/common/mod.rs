@@ -17,6 +17,7 @@
 
 #![allow(dead_code)]
 
+pub mod orc;
 pub mod receipts;
 pub mod statistics_file;
 
