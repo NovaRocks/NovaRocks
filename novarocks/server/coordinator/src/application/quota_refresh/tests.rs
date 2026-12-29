@@ -56,7 +56,13 @@ async fn slow_refresh_leaves_deadlines_live_and_delays_from_completion() {
     let (gate, mut rounds) = tokio::sync::mpsc::unbounded_channel();
     let start = Instant::now();
     let mut refresh = WorkloadJob::spawn(&runtime, |stop| {
-        run(service.admission.clone(), stop, Some(gate))
+        run(
+            service.admission.clone(),
+            stop,
+            None,
+            Default::default(),
+            Some(gate),
+        )
     });
     let first = rounds.recv().await.unwrap();
     assert_eq!(Instant::now(), start);

@@ -44,7 +44,9 @@ hdfs-native = "=0.14.6"
 http-body = "1"
 libc.workspace = true
 opendal = { workspace = true, features = ["services-fs", "services-s3", "services-oss", "services-memory", "executors-tokio", "layers-concurrent-limit", "layers-retry", "layers-timeout"] }
+orc-rust.workspace = true
 percent-encoding.workspace = true
+prost.workspace = true
 serde = { workspace = true, features = ["derive"] }
 parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
 # Provider-owned S3 signing uses this registry implementation directly;

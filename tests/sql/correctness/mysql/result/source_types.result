@@ -1,0 +1,10 @@
+-- query 5
+-- types	varchar
+zone_name
+UTC
+
+-- query 6
+-- types	integer	varbinary	json	boolean	timestamp(6)	timestamp(6) with time zone
+id	bytes_value	payload	no_payload	wall_clock	instant
+1	AP8=	null	false	2024-02-29 23:59:59.123456	2024-02-29 23:59:59.123456 UTC
+2	NULL	NULL	true	NULL	NULL

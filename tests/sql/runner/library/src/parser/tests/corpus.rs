@@ -41,6 +41,15 @@ fn repository_corpus_uses_the_runner_step_and_statement_boundaries() -> Result<(
                     file.display()
                 );
                 previous = step.source_range.end;
+                if step.meta.mysql_native.is_some() {
+                    ensure!(
+                        source[step.source_range].ends_with(&step.sql),
+                        "native step {} did not preserve original SQL in {}",
+                        step.query_number,
+                        file.display()
+                    );
+                    continue;
+                }
                 if is_shell_step(&step.sql) {
                     shell_steps += 1;
                     ensure!(
@@ -160,6 +169,59 @@ fn bound_complex_type_corpus_preserves_original_step_and_error_ordinals() -> Res
                     Some(2)
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mysql_corpus_binds_private_names_and_checks_only_engine_row_sections() -> Result<()> {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let meta = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$")?;
+    let markers = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
+    let suites = build_suite_configs(&workspace)?;
+    let suite = &suites["mysql"];
+    let sources = BTreeMap::from([(
+        "mysql".to_owned(),
+        list_sql_files(&suite.sql_dir, &suite.sql_glob)?,
+    )]);
+    let mut names = RunNames::prepare(crate::fixture_context::TEST_RUN_ID, &sources)?;
+    let mut config = RunnerConfig::default();
+    names.seal_catalogs(&config, &sources, &suites)?;
+    config.fixture_names = Some(Arc::new(names));
+    let vars = crate::config::placeholder_variables(&config, "mysql")?;
+    for path in &sources["mysql"] {
+        let load =
+            || load_sql_case_from_file(path, &meta, &markers, &vars)?.context("missing MySQL case");
+        let case = load().with_context(|| format!("bind {}", path.display()))?;
+        if let Some(db) = case.expected_variables.get("mysql_db") {
+            assert_ne!(db, &load()?.expected_variables["mysql_db"]);
+        }
+        let result =
+            crate::results::case_result_path(suite.result_dir.as_ref().unwrap(), &case.case_id);
+        let expected = if result.exists() {
+            crate::load_case_expectation(&result, &case)?
+        } else {
+            BTreeMap::new()
+        };
+        let writable = case
+            .steps
+            .iter()
+            .filter(|s| crate::execution_plan::row_owner(&s.sql, &s.meta).is_some())
+            .map(|s| s.query_number)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            expected.keys().copied().collect::<Vec<_>>(),
+            writable,
+            "{}",
+            path.display()
+        );
+        for step in &case.steps {
+            if step.meta.mysql_native.is_some() {
+                continue;
+            }
+            assert!(!step.sql.contains("${mysql_db}"));
+            split_trino_step_sql(&step.sql, step.meta.expect_trino_error.as_ref())?;
         }
     }
     Ok(())

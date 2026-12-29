@@ -145,3 +145,72 @@ fn report_quota(token: &str, statement: super::StatementToken, event: &QuotaEven
         );
     }
 }
+
+impl super::StatementObservationOwner {
+    pub fn observe_admission(
+        self: &std::sync::Arc<Self>,
+        bindings: &std::sync::Arc<novarocks_dev_controls::observation_binding::ObservationBindings>,
+        decision: &StatementDecision,
+        sql: &str,
+    ) {
+        use sha2::{Digest, Sha256};
+        use std::sync::Arc;
+        let statement = decision.token();
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if !self.active(&mut state) {
+            return;
+        }
+        let digest: [u8; 32] = Sha256::digest(sql.as_bytes()).into();
+        let Some((token, run)) = state.runs.iter().find(|(_, run)| {
+            matches!(&run.target, super::ObservationTarget::ClientQuery(_))
+                && run.session == Some(statement.session())
+                && run.sql_digest == digest
+                && run.binding_error.is_none()
+        }) else {
+            return;
+        };
+        let Ok(input) = self.input_for_session(statement.session(), token, digest) else {
+            return;
+        };
+        if !bindings.observes_admission(&input) {
+            return;
+        }
+        let generation = run.generation;
+        let owner = Arc::downgrade(self);
+        let binding = Arc::downgrade(bindings);
+        let admission = decision.place.observation();
+        decision.place.observe_memory(move |event| {
+            let Some((owner,bindings)) = owner.upgrade().zip(binding.upgrade()) else { return };
+            let Ok(mut state) = owner.state.lock() else { return };
+            if !owner.active(&mut state) {return}
+            let token = &input.statement_run_token;
+            let Some(run) = state.runs.get(token) else { return };
+            if run.generation != generation || run.session != Some(statement.session())
+                || run.statement.is_some_and(|s| s != statement) || run.binding_error.is_some()
+                || !bindings.observes_admission(&input) { return }
+            drop(state);
+            let Some(path) = admission.group() else {return};
+            let levels = event.path.groups.iter().map(|g|serde_json::json!({
+                "index":g.index, "running":g.quota.running,"queued":g.quota.queued,
+                "used":g.bytes, "limit":g.limit, "started":g.started,
+                "memory":g.limit.is_some_and(|limit| g.bytes > limit),
+                "cpu":g.quota.cpu_blocked,"scan":g.quota.scan_blocked,
+                "concurrency":g.quota.concurrency_full
+            })).collect::<Vec<_>>();
+            let body = serde_json::json!({
+                "process":input.coordinator_process_id, "request":event.request_id, "sequence":event.sequence,
+                "kind":format!("{:?}",event.kind),"update":event.path.update.sequence,
+                "source":format!("{:?}",event.path.update.source),
+                "path":path.segments(),"levels":levels,
+                "view":event.path.memory.map(|m|serde_json::json!({
+                    "version":m.version,"capacity":m.capacity,"members":m.members,
+                    "sampled":m.sampled,"retained":m.retained
+                }))
+            });
+            eprintln!("{} token={token} session_key={} statement_generation={} event={body}",
+                markers::ADMISSION_MEMORY, statement.session().key().get(),statement.generation());
+        });
+    }
+}

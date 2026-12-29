@@ -196,8 +196,28 @@ impl StatementRunner for ReferenceCase {
 
     fn run(&mut self, ordinal: usize, sql: &str, syntax_refusal: bool) -> SqlStatementOutcome {
         let timeout = self.ctx.query_timeout;
-        self.session
-            .execute_statement(ordinal, timeout, sql, syntax_refusal, |_, _, _| Ok(()))
+        let mut outcome =
+            self.session
+                .execute_statement(ordinal, timeout, sql, syntax_refusal, |_, _, _| Ok(()));
+        if let Some(result) = &mut outcome.result {
+            align_reference_columns(&mut result.columns);
+        }
+        outcome
+    }
+}
+
+// Without the NUMBER capability, Trino 484 ProtocolUtil sends NUMBER as
+// varchar with no length argument. Align only this reference spelling with
+// the unbounded type in golden files. The target must keep its full signature.
+fn align_reference_columns(columns: &mut [novarocks_test_trino_client::Column]) {
+    for column in columns {
+        if column.type_name == "varchar"
+            && column.type_signature.raw_type == "varchar"
+            && column.type_signature.arguments.is_empty()
+        {
+            column.type_signature =
+                crate::golden::parse_type("varchar").expect("unbounded varchar");
+        }
     }
 }
 
@@ -726,6 +746,7 @@ pub(crate) fn run_reference_case(
     case: &SqlCase,
     abort: &AtomicBool,
     evidence: &mut CaseEvidence,
+    native: Option<&crate::mysql::NativeCase>,
 ) -> CaseOutcome {
     let mut log = String::new();
     let started = Instant::now();
@@ -764,6 +785,8 @@ pub(crate) fn run_reference_case(
             &CaseInputs::new(ctx, case, None),
             evidence,
             &mut log,
+            || native.is_some() && abort.load(Ordering::Relaxed),
+            native.map(|case| move |engine, step: &SqlStep| case.execute(engine, step)),
         ),
     };
     if failed {
@@ -803,17 +826,38 @@ fn run_reference_steps(
     inputs: &CaseInputs<'_>,
     evidence: &mut CaseEvidence,
     log: &mut String,
+    cancelled: impl Fn() -> bool,
+    mut native: Option<impl FnMut(Engine, &SqlStep) -> Result<()>>,
 ) -> bool {
     let mut failed = false;
     let mut cleaning = false;
     let mut blocked = Vec::new();
     for step in &inputs.case.steps {
+        if !step.meta.cleanup && replay.stopped().is_none() && cancelled() {
+            replay.stop(step, "batch cancelled");
+            evidence.record_independent_failure(Some(step.query_number), "batch cancelled".into());
+            failed = true;
+        }
         if !step.meta.cleanup && replay.stopped().is_some() {
             blocked.push(step.query_number);
             continue;
         }
         evidence.begin_step(step.query_number, failed);
         let _ = writeln!(log, "  step {}", step.query_number);
+        if step.meta.mysql_native.is_some() {
+            let result = native
+                .as_mut()
+                .context("MySQL step requires a MySQL fixture")
+                .and_then(|execute| execute(Engine::Trino, step));
+            if let Err(error) = result {
+                failed = true;
+                let reason = format!("MySQL action for Trino: {error:#}");
+                let _ = writeln!(log, "    ❌ {reason}");
+                replay.stop(step, &reason);
+                evidence.record_independent_failure(Some(step.query_number), reason);
+            }
+            continue;
+        }
         if step.meta.cleanup {
             evidence.mark_cleanup_step();
             if !cleaning {
@@ -833,9 +877,16 @@ fn run_reference_steps(
             continue;
         }
         replay.run_without_target();
-        failed |= replay
+        let step_failed = replay
             .finish_step(inputs, evidence, log)
             .is_none_or(|report| report.failed);
+        failed |= step_failed;
+        if step_failed
+            && native.is_some()
+            && !matches!(inputs.expectation, CaseExpectation::Recording)
+        {
+            replay.stop(step, "MySQL reference verification failed");
+        }
     }
     failed |= !conclude(&replay, &blocked, evidence, log);
     evidence.finish_execution(failed);

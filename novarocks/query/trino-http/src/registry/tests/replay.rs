@@ -23,6 +23,9 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     let (entry, queued) = fixture.register();
     assert_eq!(queued["stats"]["state"], "QUEUED");
     assert_eq!(queued["stats"]["scheduled"], false);
+    assert_eq!(queued["stats"]["queued"], true);
+    assert_eq!(queued["stats"]["queuedTimeMillis"], 0);
+    tokio::time::advance(Duration::from_secs(2)).await;
     assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
     let data = get(&fixture.registry, &entry, 0).await;
     assert_eq!(
@@ -30,6 +33,8 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
         serde_json::json!([["row-one"], ["row-two"]])
     );
     assert_eq!(json(&data)["stats"]["state"], "RUNNING");
+    assert_eq!(json(&data)["stats"]["queued"], false);
+    assert_eq!(json(&data)["stats"]["queuedTimeMillis"], 0);
     let token = next(&data);
     fixture.outcome(&entry).await;
     fixture.assert_decided();

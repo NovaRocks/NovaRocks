@@ -37,26 +37,30 @@ pub(super) const INVALID_PARAMETER_USAGE: ErrorCodeDescriptor = ErrorCodeDescrip
     status: ErrorCodeStatus::Active,
 };
 
-/// The source of an effective AST and its location relative to the request,
-/// when it was embedded as an immediate SQL string literal.
+/// The effective AST owns its coordinates. Both forms of EXECUTE retain
+/// the enclosing source that owns their USING arguments.
 #[derive(Clone, Eq, PartialEq)]
-pub struct TrinoStatementSource {
-    request: Arc<str>,
-    effective: EffectiveSource,
-}
+pub struct TrinoStatementSource(EffectiveSource);
 
 #[derive(Clone, Eq, PartialEq)]
 enum EffectiveSource {
-    Request,
-    Named(PreparedStatementDefinition),
-    Immediate { sql: Arc<str>, literal_span: Span },
+    Request(Arc<str>),
+    Named {
+        parent: Arc<TrinoStatementSource>,
+        definition: PreparedStatementDefinition,
+    },
+    Immediate {
+        parent: Arc<TrinoStatementSource>,
+        sql: Arc<str>,
+        literal_span: Span,
+    },
 }
 
 impl fmt::Debug for TrinoStatementSource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let origin = match self.effective {
-            EffectiveSource::Request => "request",
-            EffectiveSource::Named(_) => "named definition",
+        let origin = match &self.0 {
+            EffectiveSource::Request(_) => "request",
+            EffectiveSource::Named { .. } => "named definition",
             EffectiveSource::Immediate { .. } => "immediate SQL",
         };
         formatter
@@ -69,42 +73,69 @@ impl fmt::Debug for TrinoStatementSource {
 
 impl TrinoStatementSource {
     pub fn request(request: Arc<str>) -> Self {
-        Self {
-            request,
-            effective: EffectiveSource::Request,
-        }
+        Self(EffectiveSource::Request(request))
     }
 
-    fn named(request: Arc<str>, definition: PreparedStatementDefinition) -> Self {
-        Self {
-            request,
-            effective: EffectiveSource::Named(definition),
-        }
+    fn named(parent: Self, definition: PreparedStatementDefinition) -> Self {
+        Self(EffectiveSource::Named {
+            parent: Arc::new(parent),
+            definition,
+        })
     }
 
-    fn immediate(request: Arc<str>, sql: Arc<str>, literal_span: Span) -> Self {
-        Self {
-            request,
-            effective: EffectiveSource::Immediate { sql, literal_span },
-        }
+    fn immediate(parent: Self, sql: Arc<str>, literal_span: Span) -> Self {
+        Self(EffectiveSource::Immediate {
+            parent: Arc::new(parent),
+            sql,
+            literal_span,
+        })
     }
 
     pub fn sql(&self) -> &Arc<str> {
-        match &self.effective {
-            EffectiveSource::Request => &self.request,
-            EffectiveSource::Named(definition) => definition.sql(),
+        match &self.0 {
+            EffectiveSource::Request(request) => request,
+            EffectiveSource::Named { definition, .. } => definition.sql(),
             EffectiveSource::Immediate { sql, .. } => sql,
         }
     }
 
     pub fn request_sql(&self) -> &Arc<str> {
-        &self.request
+        match &self.0 {
+            EffectiveSource::Request(request) => request,
+            EffectiveSource::Named { parent, .. } | EffectiveSource::Immediate { parent, .. } => {
+                parent.request_sql()
+            }
+        }
+    }
+
+    /// Analysis carries the original argument SQL Arc, without the enclosing
+    /// statement's literal coordinates. Restore only that exact source.
+    pub(crate) fn restore_argument_origin(&mut self, statement: &Self) {
+        let parent = match &statement.0 {
+            EffectiveSource::Request(_) => return,
+            EffectiveSource::Named { parent, .. } | EffectiveSource::Immediate { parent, .. } => {
+                parent
+            }
+        };
+        if let EffectiveSource::Request(sql) = &self.0
+            && Arc::ptr_eq(sql, parent.sql())
+        {
+            *self = parent.as_ref().clone();
+        }
     }
 
     pub fn immediate_literal_span(&self) -> Option<Span> {
-        match &self.effective {
-            EffectiveSource::Immediate { literal_span, .. } => Some(*literal_span),
-            EffectiveSource::Request | EffectiveSource::Named(_) => None,
+        self.immediate_literal().map(|(_, span)| span)
+    }
+
+    pub fn immediate_literal(&self) -> Option<(&Self, Span)> {
+        match &self.0 {
+            EffectiveSource::Immediate {
+                parent,
+                literal_span,
+                ..
+            } => Some((parent, *literal_span)),
+            EffectiveSource::Request(_) | EffectiveSource::Named { .. } => None,
         }
     }
 
@@ -168,24 +199,18 @@ pub fn admit_trino_statement_request_in_namespace(
             find_prepared(snapshot, &name)?;
             TrinoStatementAction::Session(TrinoSessionAction::DeallocatePrepare { name })
         }
-        Statement::Execute(node) => {
-            let source = TrinoStatementSource::named(
+        Statement::Execute(_) | Statement::ExecuteImmediate(_) | Statement::Explain(_) => {
+            return admit_effective(
                 request,
-                find_prepared(snapshot, &node.name.value)?.clone(),
+                statement,
+                snapshot,
+                current_catalog,
+                current_schema,
             );
-            return admit_execute(source, node.parameters, current_catalog, current_schema);
-        }
-        Statement::ExecuteImmediate(node) => {
-            let source = TrinoStatementSource::immediate(
-                request,
-                node.statement_text.into(),
-                node.statement_text_span,
-            );
-            return admit_execute(source, node.parameters, current_catalog, current_schema);
         }
         Statement::DescribeInput(node) => {
             let source = TrinoStatementSource::named(
-                request,
+                TrinoStatementSource::request(request),
                 find_prepared(snapshot, &node.name.value)?.clone(),
             );
             let target = source.parse_effective()?;
@@ -202,7 +227,7 @@ pub fn admit_trino_statement_request_in_namespace(
             let (source, target) = match node.input {
                 DescribeTarget::Prepared(name) => {
                     let source = TrinoStatementSource::named(
-                        request,
+                        TrinoStatementSource::request(request),
                         find_prepared(snapshot, &name.value)?.clone(),
                     );
                     let target = source.parse_effective()?;
@@ -283,29 +308,82 @@ fn admit_prepare(
     })
 }
 
-fn admit_execute(
-    source: TrinoStatementSource,
-    values: ast::AstVec<ast::Expr>,
-    current_catalog: Option<&str>,
-    current_schema: Option<&str>,
-) -> Result<AdmittedTrinoStatement, QueryServiceError> {
+pub(super) struct PreparedSubject {
+    pub source: TrinoStatementSource,
+    pub statement: ast::TrinoStatement,
+    pub parameters: Option<Arc<SqlPreparedParameters>>,
+}
+
+/// Open at most one EXECUTE. Both the request and an EXPLAIN subject may
+/// have a USING list, each owned by the SQL in which it was written.
+pub(super) fn prepare_subject(
+    enclosing: TrinoStatementSource,
+    statement: ast::TrinoStatement,
+    snapshot: &PreparedStatementSnapshot,
+) -> Result<PreparedSubject, QueryServiceError> {
+    let (source, values) = match statement {
+        ast::TrinoStatement::Execute(node) => (
+            TrinoStatementSource::named(
+                enclosing.clone(),
+                find_prepared(snapshot, &node.name.value)?.clone(),
+            ),
+            node.parameters,
+        ),
+        ast::TrinoStatement::ExecuteImmediate(node) => (
+            TrinoStatementSource::immediate(
+                enclosing.clone(),
+                node.statement_text.into(),
+                node.statement_text_span,
+            ),
+            node.parameters,
+        ),
+        statement => {
+            return Ok(PreparedSubject {
+                source: enclosing,
+                statement,
+                parameters: None,
+            });
+        }
+    };
     let target = source.parse_effective()?;
     refuse_persistent_parameters(source.sql(), &target)
         .map_err(|error| error.with_trino_statement_source(source.clone()))?;
     let parameters = SqlPreparedParameters::bind(
         &target,
         values.into_iter().collect(),
-        source.request_sql().clone(),
+        enclosing.sql().clone(),
     )
-    .map_err(|error| binding_error(&source, target.span(), error))?;
-    let query_type = query_type(&target);
+    .map_err(|error| binding_error(&source, &enclosing, target.span(), error))?;
+    Ok(PreparedSubject {
+        source,
+        statement: target,
+        parameters: Some(Arc::new(parameters)),
+    })
+}
+
+fn admit_effective(
+    request: Arc<str>,
+    statement: ast::TrinoStatement,
+    snapshot: &PreparedStatementSnapshot,
+    current_catalog: Option<&str>,
+    current_schema: Option<&str>,
+) -> Result<AdmittedTrinoStatement, QueryServiceError> {
+    let PreparedSubject {
+        source,
+        statement,
+        parameters,
+    } = prepare_subject(TrinoStatementSource::request(request), statement, snapshot)?;
+    let query_type = query_type(&statement);
+    if let ast::TrinoStatement::Explain(node) = statement {
+        return super::explain::admit_request(source, node, parameters, snapshot);
+    }
     let action =
-        select_trino_statement_owner(source.sql(), target, current_catalog, current_schema)
+        select_trino_statement_owner(source.sql(), statement, current_catalog, current_schema)
             .map_err(|error| error.with_trino_statement_source(source.clone()))?;
     Ok(AdmittedTrinoStatement {
         source,
         query_type,
-        parameters: Some(Arc::new(parameters)),
+        parameters,
         action,
     })
 }
@@ -345,17 +423,23 @@ pub(super) fn admit_ordinary_statement(
     let positions = SqlPreparedParameters::positions_in(&statement);
     let span = statement.span();
     let action = select_trino_statement_owner(source, statement, current_catalog, current_schema)?;
-    if !positions.is_empty() {
+    require_no_parameters(source, span, positions.len())?;
+    Ok(action)
+}
+
+pub(super) fn require_no_parameters(
+    source: &str,
+    span: Span,
+    expected: usize,
+) -> Result<(), QueryServiceError> {
+    if expected != 0 {
         return Err(prepared_error(
             INVALID_PARAMETER_USAGE,
-            format!(
-                "Incorrect number of parameters: expected {} but found 0",
-                positions.len()
-            ),
+            format!("Incorrect number of parameters: expected {expected} but found 0"),
             Some((source, span)),
         ));
     }
-    Ok(action)
+    Ok(())
 }
 
 fn refuse_persistent_parameters(
@@ -381,6 +465,7 @@ fn refuse_persistent_parameters(
 
 fn binding_error(
     source: &TrinoStatementSource,
+    enclosing: &TrinoStatementSource,
     target_span: Span,
     error: PreparedParameterError,
 ) -> QueryServiceError {
@@ -394,15 +479,15 @@ fn binding_error(
         PreparedParameterError::NonConstant(span) => prepared_error(
             EXPRESSION_NOT_CONSTANT,
             "Constant expression cannot contain column references",
-            Some((source.request_sql(), span)),
+            Some((enclosing.sql(), span)),
         )
-        .with_trino_statement_source(TrinoStatementSource::request(source.request_sql().clone())),
+        .with_trino_statement_source(enclosing.clone()),
         PreparedParameterError::UnboundArgument(span) => prepared_error(
             INVALID_PARAMETER_USAGE,
             "USING expression contains an unbound parameter",
-            Some((source.request_sql(), span)),
+            Some((enclosing.sql(), span)),
         )
-        .with_trino_statement_source(TrinoStatementSource::request(source.request_sql().clone())),
+        .with_trino_statement_source(enclosing.clone()),
     }
 }
 

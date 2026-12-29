@@ -263,3 +263,76 @@ fn a_claimed_run_keeps_its_ancestors_until_settlement_even_after_failure() {
         counts(&q, &[g], 0, 0);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn original_clock_includes_dispatch_and_stops_on_first_outcome() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+    let seconds = Duration::from_secs;
+    for cancel in [false, true] {
+        let q = scheduler();
+        let path = [("batch", settings(1, 1))];
+        let mut first = submit(&q, &path, 1);
+        let mut next = submit(&q, &path, 1);
+        let events = next.place.observation();
+        advance(seconds(5)).await;
+        first.finish();
+        advance(seconds(1)).await;
+        let pending = events.snapshot();
+        assert!(pending.granted_at().is_some());
+        assert_eq!(pending.claimed_at(), None);
+        assert_eq!(pending.queued_duration(Instant::now()), seconds(6));
+        assert_eq!(pending.wait_duration(Instant::now()), seconds(5));
+        if cancel {
+            assert!(
+                next.place
+                    .record_cancel(CancellationReason::Requested, None)
+                    .0
+            );
+        }
+        advance(seconds(1)).await;
+        if cancel {
+            assert!(matches!(next.poll(), Poll::Ready(Err(_))));
+        } else {
+            next.finish();
+        }
+        advance(seconds(2)).await;
+        let done = events.snapshot();
+        assert_eq!(done.claimed_at().is_some(), !cancel);
+        assert_eq!(
+            done.queued_duration(Instant::now()),
+            seconds(if cancel { 6 } else { 7 })
+        );
+        assert_eq!(done.wait_duration(Instant::now()), seconds(5));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiry_freezes_dispatch_before_actual_removal() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+    let seconds = Duration::from_secs;
+    let q = scheduler();
+    let path = [("batch", settings(1, 1))];
+    let mut first = submit(&q, &path, 1);
+    let next = q.statement();
+    next.bind_deadline(Some(Instant::now() + seconds(5)));
+    let claim = next
+        .submit(Binding::new(&path).schedule(1), None, idle_usage())
+        .unwrap();
+    let events = next.observation();
+    advance(seconds(6)).await;
+    assert_eq!(
+        events.snapshot().queued_duration(Instant::now()),
+        seconds(5)
+    );
+    assert_eq!(events.wait_duration(Instant::now()), seconds(6));
+    advance(seconds(1)).await;
+    first.finish();
+    assert!(claim.await.is_err());
+    assert_eq!(
+        events.snapshot().queued_duration(Instant::now()),
+        seconds(5)
+    );
+    assert_eq!(events.wait_duration(Instant::now()), seconds(7));
+}

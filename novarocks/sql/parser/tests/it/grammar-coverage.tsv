@@ -2296,7 +2296,7 @@ alternative	explainOption	1		g1.b2	EXPLAIN (FORMAT GRAPHVIZ) SELECT 1 AS answer	
 alternative	explainOption	1		g1.b3	EXPLAIN (FORMAT JSON) SELECT 1 AS answer	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	explainOption	2		g1.b1	EXPLAIN (TYPE LOGICAL) SELECT 1 AS answer	supported	accept	reviewed-grammar-path	none
 alternative	explainOption	2		g1.b2	EXPLAIN (TYPE DISTRIBUTED) SELECT 1 AS answer	supported	accept	reviewed-grammar-path	none
-alternative	explainOption	2		g1.b3	EXPLAIN (TYPE VALIDATE) SELECT 1 AS answer	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	explainOption	2		g1.b3	EXPLAIN (TYPE VALIDATE) SELECT 1 AS answer	supported	accept	reviewed-grammar-path	none
 alternative	explainOption	2		g1.b4	EXPLAIN (TYPE IO) SELECT 1 AS answer	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	transactionMode	2		g1.b1	START TRANSACTION READ ONLY	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	transactionMode	2		g1.b2	START TRANSACTION READ WRITE	parsed-not-supported	accept	reviewed-grammar-path	none

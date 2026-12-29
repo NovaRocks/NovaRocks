@@ -156,6 +156,9 @@ pub(crate) struct AggregateOutputLayout {
     /// set. Each has a value for every key: NULL, or the constant that Repeat
     /// writes for that set.
     pub empty_groups: Vec<Vec<Option<i64>>>,
+    /// Keys that have one value per combination of the other keys. Without a
+    /// reader such a key can be dropped.
+    pub determined_keys: Vec<ColumnId>,
 }
 
 impl AggregateOutputLayout {
@@ -167,12 +170,23 @@ impl AggregateOutputLayout {
             group_key_columns,
             aggregate_columns,
             empty_groups: Vec::new(),
+            determined_keys: Vec::new(),
         }
     }
 
     pub(crate) fn with_empty_groups(mut self, empty_groups: Vec<Vec<Option<i64>>>) -> Self {
         self.empty_groups = empty_groups;
         self
+    }
+
+    pub(crate) fn with_determined_keys(mut self, determined_keys: Vec<ColumnId>) -> Self {
+        self.determined_keys = determined_keys;
+        self
+    }
+
+    /// Whether the key with output `key` stays when a parent reads `needed`.
+    pub(crate) fn keeps_key(&self, key: ColumnId, needed: &HashSet<ColumnId>) -> bool {
+        needed.contains(&key) || !self.determined_keys.contains(&key)
     }
 
     pub(crate) fn full_output_columns(&self) -> Vec<OutputColumn> {

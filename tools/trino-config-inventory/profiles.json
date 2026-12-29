@@ -465,5 +465,74 @@
       "iceberg.security": "FILE",
       "security.config-file": "http://127.0.0.1:1/rules"
     }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-oauth2-static",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.authentication.oauth2.auth-url": "https://localhost/auth",
+      "http-server.authentication.oauth2.client-id": "probe",
+      "http-server.authentication.oauth2.client-secret": "synthetic",
+      "http-server.authentication.oauth2.end-session-url": "https://localhost/end-session",
+      "http-server.authentication.oauth2.issuer": "https://localhost",
+      "http-server.authentication.oauth2.jwks-url": "https://localhost/jwks",
+      "http-server.authentication.oauth2.token-url": "https://localhost/token",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.oauth2.oidc.discovery": "false",
+      "http-server.authentication.oauth2.refresh-tokens": "false",
+      "http-server.authentication.type": "OAUTH2",
+      "http-server.https.enabled": "true",
+      "web-ui.enabled": "false"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-oauth2-discovery",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.authentication.oauth2.client-id": "probe",
+      "http-server.authentication.oauth2.client-secret": "synthetic",
+      "http-server.authentication.oauth2.issuer": "https://localhost",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.oauth2.oidc.discovery": "true",
+      "http-server.authentication.oauth2.refresh-tokens": "false",
+      "http-server.authentication.type": "OAUTH2",
+      "http-server.https.enabled": "true",
+      "web-ui.enabled": "false"
+    }
+  },
+  {
+    "domain": "server",
+    "id": "server-coordinator-oauth2-discovery-refresh",
+    "properties": {
+      "discovery.uri": "http://127.0.0.1:8080",
+      "http-server.authentication.oauth2.client-id": "probe",
+      "http-server.authentication.oauth2.client-secret": "synthetic",
+      "http-server.authentication.oauth2.issuer": "https://localhost",
+      "http-server.http.port": "8080",
+      "http-server.https.keystore.path": "/inventory-input/config.properties"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "catalog.management": "static",
+      "coordinator": "true",
+      "http-server.authentication.oauth2.oidc.discovery": "true",
+      "http-server.authentication.oauth2.refresh-tokens": "true",
+      "http-server.authentication.type": "OAUTH2",
+      "http-server.https.enabled": "true"
+    }
   }
 ]

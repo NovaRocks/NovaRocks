@@ -104,6 +104,8 @@ impl SelectedGroup for Selection {
             soft_concurrency_limit: None,
             scheduling_weight: None,
             quotas: Default::default(),
+            soft_memory_limit: Default::default(),
+            jmx_export: false,
             scheduling_policy: Some(if self.depth == 2 && self.segments[0] == "private-marker" {
                 SchedulingPolicy::Fair
             } else {

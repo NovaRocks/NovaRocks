@@ -25,14 +25,14 @@ const MIB: u64 = 1024 * 1024;
 type DuringRead = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
-struct Meter {
+pub(super) struct Meter {
     value: Mutex<Usage>,
     reads: AtomicUsize,
     hook: Mutex<Option<DuringRead>>,
 }
 
 impl Meter {
-    fn set(&self, cpu_ms: u64, physical_bytes: u64) {
+    pub(super) fn set(&self, cpu_ms: u64, physical_bytes: u64) {
         *self.value.lock().unwrap() = Usage {
             cpu_ms,
             physical_bytes,
@@ -47,6 +47,10 @@ impl Meter {
 }
 
 impl UsageSource for Meter {
+    fn memory_bytes(&self, _: &dyn Fn(i64, i64) -> u128) -> u128 {
+        0
+    }
+
     fn read_usage(&self) -> Usage {
         self.reads.fetch_add(1, Relaxed);
         let cpu_ms = self.value.lock().unwrap().cpu_ms;
@@ -62,7 +66,7 @@ impl UsageSource for Meter {
     }
 }
 
-fn metered(q: &QueryAdmission, path: &[Level<'_>]) -> (Entry, Arc<Meter>) {
+pub(super) fn metered(q: &QueryAdmission, path: &[Level<'_>]) -> (Entry, Arc<Meter>) {
     let source = Arc::new(Meter::default());
     let count = PositionCount::default();
     let place = q.statement();

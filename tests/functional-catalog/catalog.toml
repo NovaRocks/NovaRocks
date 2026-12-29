@@ -203,6 +203,10 @@ id = "mv.storage"
 description = "Materialized view storage identities, layout, and result read contracts"
 
 [[feature]]
+id = "mysql"
+description = "MySQL connector compatibility, remote reads, and write effects"
+
+[[feature]]
 id = "rpc.ingress"
 description = "Native request bounds, admission, and concurrent control"
 

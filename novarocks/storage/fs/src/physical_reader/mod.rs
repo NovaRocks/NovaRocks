@@ -16,6 +16,8 @@
 // under the License.
 
 mod chunk_reader;
+mod orc;
+pub use orc::{OrcFileFacts, OrcFooterRead, OrcStripe, OrcType, read_orc_footer_async};
 mod parquet;
 mod range_io;
 

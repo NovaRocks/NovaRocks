@@ -39,6 +39,13 @@ pub(crate) struct InstalledWriteFacts {
 }
 #[async_trait::async_trait]
 impl WriteFacts for InstalledWriteFacts {
+    fn description_catalog(
+        &self,
+        requests: novarocks_query::read_catalog::ReadRequests,
+        bindings: &novarocks_table_write::planning::WriteBindings,
+    ) -> Result<Arc<dyn novarocks_query::read_catalog::OriginalCatalog>, String> {
+        Ok(self.owners.clone()?.open_for_write(requests, bindings))
+    }
     fn install_rewrite(
         &self,
         access: novarocks_query::preparation::CompilationAccess<

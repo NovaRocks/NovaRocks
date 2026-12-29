@@ -112,7 +112,7 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 按配置顺序在有效 HTTPS 上尝试认证。PASSWORD 使用文件或 LDAP 插件。只启用 JWT 时无需安装密码插件。自报模式只适用于受信环境。
 
-`config.properties` · FE、BE · 有序方法列表，可选 INSECURE、PASSWORD、JWT · 默认值为 `insecure`。示例为 `http-server.authentication.type=PASSWORD,JWT`。
+`config.properties` · FE、BE · 有序方法列表，两种角色都可选 INSECURE、PASSWORD、JWT，只有 FE 可选 OAUTH2 · 默认值为 `insecure`。示例为 `http-server.authentication.type=PASSWORD,JWT`。
 
 ### `http-server.authentication.allow-insecure-over-http`
 
@@ -191,6 +191,194 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 替换文本含固定文字时，用 `+` 代替 `*`，或在两端写 `^` 和 `$`。
 
 错误会指出规则中的字段，例如 `rules[1].pattern`。先做[配置预检](roles.md)，再用允许、拒绝和不匹配的登录名各试一次，用 `current_user` 核对结果。
+
+## OAuth2 访问令牌与作业认证
+
+只有 FE 的 SQL 认证列表包含 `OAUTH2` 时才使用以下配置。配置示例和客户端选择见 [OAuth2 作业与预置访问令牌](../security/README.md#oauth2-作业与预置访问令牌)。
+
+### `http-server.authentication.oauth2.issuer`
+
+<!-- doc:config config.properties -->
+
+指定提供方的发行者。开启发现时使用绝对地址，发现文档的 issuer 必须完全匹配，注意末尾的斜杠。
+
+`config.properties` · FE · 字符串，必填。示例为 `http-server.authentication.oauth2.issuer=https://id.example.com`。
+
+### `http-server.authentication.oauth2.client-id`
+
+<!-- doc:config config.properties -->
+
+指定 FE 在提供方注册的客户端标识。本地验证接受该受众。作业取令牌时使用自己的服务账号。
+
+`config.properties` · FE · 字符串，必填。示例为 `http-server.authentication.oauth2.client-id=analytics`。
+
+### `http-server.authentication.oauth2.client-secret`
+
+<!-- doc:config config.properties -->
+
+提供 FE 的客户端秘密。使用角色环境变量注入，预检只显示脱敏状态。
+
+`config.properties` · FE · 秘密字符串，必填。示例为 `http-server.authentication.oauth2.client-secret=${ENV:SQL_OAUTH_CLIENT_SECRET}`。
+
+### `http-server.authentication.oauth2.state-key`
+
+<!-- doc:config config.properties -->
+
+FE 用它签名并核对浏览器回调中的 state。未设置时在进程内随机生成。使用相同密钥的 FE 仍各自保管本机的登录结果。
+
+`config.properties` · FE · 可选秘密字符串。示例为 `http-server.authentication.oauth2.state-key=${ENV:OAUTH_STATE_KEY}`。
+
+### `http-server.authentication.oauth2.challenge-timeout`
+
+<!-- doc:config config.properties -->
+
+限制授权挑战的有效时间。浏览器发起时开始计算 state 的有效期，FE 首次收到轮询、删除或交付结果时开始计算等待时间。驱动另有自己的等待期限。
+
+`config.properties` · FE · 时长，默认 `15m`，最小 `1ms`。示例为 `http-server.authentication.oauth2.challenge-timeout=10m`。
+
+### `http-server.authentication.oauth2.domain-hint`
+
+<!-- doc:config config.properties -->
+
+设置后，FE 在授权请求中同时发送 `domain_hint` 和 `prompt=select_account`。未设置时省略这两个参数。
+
+`config.properties` · FE · 可选字符串。示例为 `http-server.authentication.oauth2.domain-hint=example.org`。
+
+### `http-server.authentication.oauth2.oidc.discovery`
+
+<!-- doc:config config.properties -->
+
+启动时按 issuer 读取发现文档。设为 `false` 时需显式配置授权、令牌和公钥地址。
+
+`config.properties` · FE · 布尔值，默认 `true`。示例为 `http-server.authentication.oauth2.oidc.discovery=false`。
+
+### `http-server.authentication.oauth2.oidc.discovery.timeout`
+
+<!-- doc:config config.properties -->
+
+限定发现时等待和重试的总时间。临时网络错误、HTTP 408、429 和服务端错误可重试。发行者不符时停止启动。
+
+`config.properties` · FE · 时长，默认 `30s`，仅开启发现时适用。示例为 `http-server.authentication.oauth2.oidc.discovery.timeout=45s`。
+
+### `http-server.authentication.oauth2.auth-url`
+
+<!-- doc:config config.properties -->
+
+指定授权端点，显式值优先于发现文档中的 `authorization_endpoint`。作业凭据流程不访问此地址。
+
+`config.properties` · FE · URI，静态模式必填。示例为 `http-server.authentication.oauth2.auth-url=https://id.example.com/authorize`。
+
+### `http-server.authentication.oauth2.token-url`
+
+<!-- doc:config config.properties -->
+
+指定令牌端点，显式值优先于 `token_endpoint`。FE 在挑战中给出此地址，作业客户端需要能访问它。
+
+`config.properties` · FE · URI，静态模式必填。示例为 `http-server.authentication.oauth2.token-url=https://id.example.com/token`。
+
+### `http-server.authentication.oauth2.jwks-url`
+
+<!-- doc:config config.properties -->
+
+指定公钥集地址，显式值优先于 `jwks_uri`。本地验证使用提供方发布的 RSA 或 EC 公钥。
+
+`config.properties` · FE · URI，静态模式必填。示例为 `http-server.authentication.oauth2.jwks-url=https://id.example.com/keys`。
+
+### `http-server.authentication.oauth2.end-session-url`
+
+<!-- doc:config config.properties -->
+
+仅关闭发现时接受此键。开启发现时只读取 `end_session_endpoint`，省略即没有退出地址。SQL 登录不访问该端点。
+
+`config.properties` · FE · URI，静态模式可选。示例为 `http-server.authentication.oauth2.end-session-url=https://id.example.com/logout`。
+
+### `http-server.authentication.oauth2.oidc.use-userinfo-endpoint`
+
+<!-- doc:config config.properties -->
+
+允许使用 UserInfo 端点。设为 `false` 时同时忽略显式及发现的 UserInfo 地址，使用本地 JWT 验证。
+
+`config.properties` · FE · 布尔值，默认 `true`，仅开启发现时适用。示例为 `http-server.authentication.oauth2.oidc.use-userinfo-endpoint=false`。
+
+### `http-server.authentication.oauth2.userinfo-url`
+
+<!-- doc:config config.properties -->
+
+显式地址优先于 `userinfo_endpoint`。静态模式省略时使用本地验签。选中 UserInfo 后，服务拒绝或请求失败时该方法认证失败。
+
+`config.properties` · FE · URI，可选。示例为 `http-server.authentication.oauth2.userinfo-url=https://id.example.com/userinfo`。
+
+### `http-server.authentication.oauth2.access-token-issuer`
+
+<!-- doc:config config.properties -->
+
+指定本地验证所需的访问令牌发行者。省略时先取发现文档的 `access_token_issuer`，再取配置的 `issuer`。
+
+`config.properties` · FE · 字符串，可选。示例为 `http-server.authentication.oauth2.access-token-issuer=https://tokens.example.com`。
+
+### `http-server.authentication.oauth2.scopes`
+
+<!-- doc:config config.properties -->
+
+指定作业挑战中提示的授权范围。客户端显式指定的 scope 优先。
+
+`config.properties` · FE · 逗号分隔的字符串集合，默认 `openid`。示例为 `http-server.authentication.oauth2.scopes=openid,email`。
+
+### `http-server.authentication.oauth2.additional-audiences`
+
+<!-- doc:config config.properties -->
+
+扩展本地验证的受众集合。令牌列出受众时，至少一个值须匹配此列表或 FE 的客户端标识。未提供受众或空列表也可通过此项检查。
+
+`config.properties` · FE · 逗号分隔的字符串列表，默认无额外受众。示例为 `http-server.authentication.oauth2.additional-audiences=nightly,reporting`。
+
+### `http-server.authentication.oauth2.audience`
+
+<!-- doc:config config.properties -->
+
+沿用 [`additional-audiences`](#http-serverauthenticationoauth2additional-audiences) 的类型、默认行为和作用范围。两种拼写只能使用一种。
+
+`config.properties` · FE · 兼容别名。示例为 `http-server.authentication.oauth2.audience=nightly`。
+
+### `http-server.authentication.oauth2.jwt-type`
+
+<!-- doc:config config.properties -->
+
+限定本地验证的 JWT 头字段 `typ`，忽略大小写。省略配置时允许字段缺失或值为 `JWT`。
+
+`config.properties` · FE · 字符串，可选。示例为 `http-server.authentication.oauth2.jwt-type=at+jwt`。
+
+### `http-server.authentication.oauth2.max-clock-skew`
+
+<!-- doc:config config.properties -->
+
+指定本地检查 `exp` 和 `nbf` 时容许的时钟偏差。直接提交的令牌可省略这两个字段。
+
+`config.properties` · FE · 时长，默认 `1m`，最小 `0s`。示例为 `http-server.authentication.oauth2.max-clock-skew=30s`。
+
+### `http-server.authentication.oauth2.principal-field`
+
+<!-- doc:config config.properties -->
+
+从已验证的声明读取字符串主体。即使 UserInfo 请求成功，缺少指定字段也无法登录。
+
+`config.properties` · FE · 字符串，默认 `sub`。示例为 `http-server.authentication.oauth2.principal-field=email`。
+
+### `http-server.authentication.oauth2.user-mapping.file`
+
+<!-- doc:config config.properties -->
+
+按文件中的规则顺序将主体映射为 SQL 用户。与正则选项互斥。
+
+`config.properties` · FE · 非空文件路径，可选。示例为 `http-server.authentication.oauth2.user-mapping.file=etc/oauth-mapping.json`。
+
+### `http-server.authentication.oauth2.user-mapping.pattern`
+
+<!-- doc:config config.properties -->
+
+通过捕获组提取用户名。不能与规则文件同时配置。两项都省略时使用主体原名。
+
+`config.properties` · FE · 正则文本，可选。示例为 `http-server.authentication.oauth2.user-mapping.pattern=^([^@]+)@example[.]com$`。
 
 ## JWT 验签和用户映射
 

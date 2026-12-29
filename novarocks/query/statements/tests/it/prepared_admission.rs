@@ -155,6 +155,133 @@ fn execution_classifies_the_bound_statement_and_preserves_both_sources() {
 }
 
 #[test]
+fn validation_keeps_the_explain_category_and_the_inner_execution_arguments() {
+    for definition in [
+        "SELECT ? FROM orders LIMIT ?",
+        "INSERT INTO lake.dst.report SELECT ? FROM orders LIMIT ?",
+    ] {
+        let snapshot = one_definition("p", definition);
+        for execute in [
+            "EXECUTE p".to_owned(),
+            format!("EXECUTE IMMEDIATE '{definition}'"),
+        ] {
+            let request = format!("EXPLAIN (TYPE VALIDATE, FORMAT JSON) {execute} USING 42, 1 + 1");
+            let admitted = admit(&request, &snapshot).unwrap();
+            assert_eq!(admitted.query_type, Some(QueryType::Explain));
+            assert_eq!(admitted.source.request_sql().as_ref(), request);
+            assert_eq!(admitted.source.sql().as_ref(), definition);
+            let query = match &admitted.action {
+                TrinoStatementAction::Query(TrinoQueryAction::Validate(query))
+                    if definition.starts_with("SELECT") =>
+                {
+                    query
+                }
+                TrinoStatementAction::Prepare(TrinoStatementPreparation::ValidateInsert(
+                    insert,
+                )) if definition.starts_with("INSERT") => insert.query.as_ref(),
+                _ => panic!("expected a validation action for {request}"),
+            };
+            let parameters = admitted.parameters.unwrap();
+            let [value, limit] = parameters.positions() else {
+                panic!("expected value and row count parameters");
+            };
+            assert_eq!(value.start(), definition.find('?').unwrap());
+            assert_eq!(limit.start(), definition.rfind('?').unwrap());
+            assert_eq!(parameters.argument_sql().unwrap().as_ref(), request);
+            for (position, expected) in [(*value, "42"), (*limit, "1 + 1")] {
+                let span = parameters.argument_at(position).unwrap().span();
+                assert_eq!(&request[span.start()..span.end()], expected);
+            }
+            let needs = parameters.contextual_needs(query);
+            assert_eq!(needs.len(), 1);
+            assert_eq!(needs[0].span(), *limit);
+        }
+    }
+}
+
+#[test]
+fn validation_does_not_forward_arguments_across_an_explain_boundary() {
+    for subject in ["SELECT", "INSERT INTO dst SELECT"] {
+        for (expression, arguments) in [("?", " USING 7"), ("1", "")] {
+            let definition = format!("EXPLAIN (TYPE VALIDATE) {subject} {expression}");
+            let snapshot = one_definition("p", &definition);
+            for execute in [
+                "EXECUTE p".to_owned(),
+                format!("EXECUTE IMMEDIATE '{definition}'"),
+            ] {
+                let request = format!("{execute}{arguments}");
+                let result = admit(&request, &snapshot);
+                if expression == "?" {
+                    let error = result.unwrap_err();
+                    assert_eq!(error_code(&error), "sql.admit.invalid_parameter_usage");
+                    assert_eq!(
+                        error.trino_statement_source().unwrap().sql().as_ref(),
+                        definition
+                    );
+                    assert_eq!(
+                        error.user_error().unwrap().location().unwrap().column() as usize,
+                        definition.find(subject).unwrap() + 1
+                    );
+                } else {
+                    let admitted = result.unwrap();
+                    assert_eq!(admitted.query_type, Some(QueryType::Explain));
+                    assert!(admitted.parameters.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn validation_reports_the_origin_of_the_failed_subject_or_argument() {
+    let snapshot = one_definition("p", "SELECT ?");
+    for (tail, code) in [
+        ("SELECT ?", "sql.admit.invalid_parameter_usage"),
+        ("EXECUTE absent", "sql.admit.prepared_statement_not_found"),
+        ("EXECUTE p", "sql.admit.invalid_parameter_usage"),
+        ("EXECUTE p USING 1, 2", "sql.admit.invalid_parameter_usage"),
+        ("EXECUTE p USING ?", "sql.admit.invalid_parameter_usage"),
+        (
+            "EXECUTE IMMEDIATE 'SELECT ?' USING x",
+            "sql.admit.expression_not_constant",
+        ),
+        (
+            "EXECUTE IMMEDIATE 'EXECUTE p'",
+            "sql.admit.unsupported_statement",
+        ),
+        (
+            "EXECUTE IMMEDIATE 'SET SESSION query_priority = 1'",
+            "sql.admit.unsupported_statement",
+        ),
+        (
+            "EXECUTE IMMEDIATE 'DELETE FROM t'",
+            "sql.admit.unsupported_statement",
+        ),
+    ] {
+        let request = format!("EXPLAIN (TYPE VALIDATE) {tail}");
+        let error = admit(&request, &snapshot).unwrap_err();
+        assert_eq!(error_code(&error), code, "{request}");
+    }
+
+    let request = "EXPLAIN (TYPE VALIDATE) EXECUTE p\n USING missing_column";
+    let error = admit(request, &snapshot).unwrap_err();
+    assert_eq!(error_code(&error), "sql.admit.expression_not_constant");
+    assert_eq!(
+        error.trino_statement_source().unwrap().sql().as_ref(),
+        request
+    );
+    assert_eq!(error.user_error().unwrap().location().unwrap().line(), 2);
+
+    let request = "EXPLAIN (TYPE VALIDATE) EXECUTE q";
+    let error = admit(request, &one_definition("q", "\n  DELETE FROM t")).unwrap_err();
+    assert_eq!(error_code(&error), "sql.admit.unsupported_statement");
+    let source = error.trino_statement_source().unwrap();
+    assert_eq!(source.request_sql().as_ref(), request);
+    assert_eq!(source.sql().as_ref(), "\n  DELETE FROM t");
+    assert_eq!(error.user_error().unwrap().location().unwrap().line(), 2);
+}
+
+#[test]
 fn prepare_and_deallocate_publish_the_original_name_and_replayable_definition() {
     let original = one_definition("a,=+é", "SELECT 11");
     let admitted = admit(

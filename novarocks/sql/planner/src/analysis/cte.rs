@@ -22,6 +22,7 @@
 
 use super::{AnalyzedOutputField as OutputColumn, ResolvedQuery};
 use crate::analyze_error::AnalyzeError;
+use crate::column_id::ColumnId;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::Span;
 use std::sync::Arc;
@@ -35,6 +36,17 @@ pub(crate) use crate::common::CteId;
 pub(crate) struct CTERegistry {
     pub entries: Vec<Arc<CTEEntry>>,
     recursive_references: Vec<RecursiveReferences>,
+    correlated: Vec<CorrelatedDefinition>,
+    /// Columns outside the current LATERAL subquery that were read through a
+    /// correlated WITH query, one entry per read.
+    pub correlated_reads: Vec<ColumnId>,
+}
+
+#[derive(Clone, Debug)]
+struct CorrelatedDefinition {
+    id: CteId,
+    reads: Vec<ColumnId>,
+    referenced: bool,
 }
 
 /// The visible name still participates in normal lexical CTE resolution.
@@ -65,6 +77,16 @@ pub(crate) enum CteDefinitionKind {
     Named,
     IndependentRecursiveInput,
     RepeatableRecursiveInput,
+    /// A WITH query that reads a LATERAL's left side. It has one value per
+    /// left row, so it is planned in place at its only reference.
+    Correlated,
+}
+
+impl CteDefinitionKind {
+    /// Whether the planner puts the definition where it is referenced.
+    pub fn is_inlined(self) -> bool {
+        matches!(self, Self::IndependentRecursiveInput | Self::Correlated)
+    }
 }
 
 impl CTERegistry {
@@ -85,6 +107,43 @@ impl CTERegistry {
             output_columns,
             CteDefinitionKind::Named,
         )
+    }
+
+    pub fn register_correlated(
+        &mut self,
+        name: String,
+        resolved_query: ResolvedQuery,
+        output_columns: Vec<OutputColumn>,
+        reads: Vec<ColumnId>,
+    ) -> Result<CteId, AnalyzeError> {
+        let id = self.register_definition(
+            name,
+            resolved_query,
+            output_columns,
+            CteDefinitionKind::Correlated,
+        )?;
+        self.correlated.push(CorrelatedDefinition {
+            id,
+            reads,
+            referenced: false,
+        });
+        Ok(id)
+    }
+
+    /// Record a reference to `id`. `visible` tells whether the referencing
+    /// query can read one outer column. Returns whether the definition can be
+    /// planned at this reference.
+    pub fn reference_correlated(&mut self, id: CteId, visible: impl Fn(ColumnId) -> bool) -> bool {
+        let Some(definition) = self.correlated.iter_mut().find(|entry| entry.id == id) else {
+            return true;
+        };
+        if std::mem::replace(&mut definition.referenced, true)
+            || !definition.reads.iter().all(|column| visible(*column))
+        {
+            return false;
+        }
+        self.correlated_reads.extend_from_slice(&definition.reads);
+        true
     }
 
     pub fn register_recursive_input(

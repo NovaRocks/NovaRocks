@@ -38,6 +38,7 @@ fn config() -> AuthenticationConfig {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         passwords: vec![],
         groups: None,
@@ -60,33 +61,34 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     let role = prepared.start(0).unwrap();
     let empty = HeaderMap::new();
     assert_eq!(
-        role.authenticate(&empty, false, Statement).await,
+        role.authenticate(&empty, origin(false), Statement).await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     assert_eq!(
-        role.authenticate(&empty, false, ManagementRead)
+        role.authenticate(&empty, origin(false), ManagementRead)
             .await
             .unwrap()
             .method,
         Method::FixedManagement
     );
     assert_eq!(
-        role.authenticate(&empty, true, ManagementRead).await,
-        Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
-        ))
-    );
-    assert_eq!(
-        role.authenticate(&basic(b"alice:pw"), false, Statement)
+        role.authenticate(&empty, origin(true), ManagementRead)
             .await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     assert_eq!(
-        role.authenticate(&basic(b"jos\xe9:"), true, Statement)
+        role.authenticate(&basic(b"alice:pw"), origin(false), Statement)
+            .await,
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::basic()
+        ))
+    );
+    assert_eq!(
+        role.authenticate(&basic(b"jos\xe9:"), origin(true), Statement)
             .await
             .unwrap()
             .user,
@@ -96,7 +98,7 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     headers.insert("x-trino-original-user", "bob".parse().unwrap());
     headers.insert("x-trino-user", "alice".parse().unwrap());
     assert_eq!(
-        role.authenticate(&headers, false, Statement).await,
+        role.authenticate(&headers, origin(false), Statement).await,
         Err(Error::PermissionDenied)
     );
     role.shutdown().await;
@@ -107,11 +109,11 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
         .start(0)
         .unwrap();
     assert_eq!(
-        role.authenticate(&empty, false, Statement).await,
+        role.authenticate(&empty, origin(false), Statement).await,
         Err(Error::Disabled)
     );
     assert_eq!(
-        role.authenticate(&empty, true, ManagementRead)
+        role.authenticate(&empty, origin(true), ManagementRead)
             .await
             .unwrap()
             .user,
@@ -143,44 +145,49 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     let role = prepared.start(1).unwrap();
     let mut headers = basic(b"ALICE@acme:user123");
     headers.insert("x-trino-user", "ALICE@acme".parse().unwrap());
-    let alice = role.authenticate(&headers, true, Statement).await.unwrap();
+    let alice = role
+        .authenticate(&headers, origin(true), Statement)
+        .await
+        .unwrap();
     assert_eq!(alice.user, "alice_ops");
     assert_eq!(alice.mapped_user, "alice_ops");
     assert_eq!(alice.original_user, "alice_ops");
     assert_eq!(alice.principal, "ALICE@acme");
     assert_eq!(alice.method, Method::Password);
     assert_eq!(
-        role.authenticate(&headers, false, Statement).await,
+        role.authenticate(&headers, origin(false), Statement).await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     headers.insert("x-trino-original-user", "ALICE@acme".parse().unwrap());
     assert_eq!(
-        role.authenticate(&headers, true, Statement).await,
+        role.authenticate(&headers, origin(true), Statement).await,
         Err(Error::PermissionDenied)
     );
     headers.insert("x-trino-user", "alice_ops".parse().unwrap());
     assert_eq!(
-        role.authenticate(&headers, true, Statement).await.unwrap(),
+        role.authenticate(&headers, origin(true), Statement)
+            .await
+            .unwrap(),
         alice
     );
     assert_eq!(
-        role.authenticate(&basic(b"bob:password"), true, Statement)
+        role.authenticate(&basic(b"bob:password"), origin(true), Statement)
             .await
             .unwrap()
             .method,
         Method::Password
     );
     assert_eq!(
-        role.authenticate(&basic(b"bob:wrong"), true, Statement)
+        role.authenticate(&basic(b"bob:wrong"), origin(true), Statement)
             .await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     assert_eq!(
-        role.authenticate(&basic(b"bob:"), true, Statement)
+        role.authenticate(&basic(b"bob:"), origin(true), Statement)
             .await
             .unwrap()
             .method,
@@ -225,23 +232,26 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
         .start(1)
         .unwrap();
     let login = basic(b"b:password");
-    let old = role.authenticate(&login, true, Statement).await.unwrap();
+    let old = role
+        .authenticate(&login, origin(true), Statement)
+        .await
+        .unwrap();
     assert_eq!(old.groups, ["other", "staff"]);
     write(&path, "broken").unwrap();
     tokio::time::sleep(refresh).await;
     assert_eq!(
-        role.authenticate(&login, true, Statement).await,
+        role.authenticate(&login, origin(true), Statement).await,
         Err(Error::Unavailable)
     );
     write(&path, format!("b:{PBKDF}")).unwrap();
     write(&group, "broken").unwrap();
     assert_eq!(
-        role.authenticate(&login, true, Statement).await,
+        role.authenticate(&login, origin(true), Statement).await,
         Err(Error::Unavailable)
     );
     write(&group, "Staff:a").unwrap();
     assert!(
-        role.authenticate(&login, true, Statement)
+        role.authenticate(&login, origin(true), Statement)
             .await
             .unwrap()
             .groups
@@ -251,9 +261,9 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
     write(&path, "").unwrap();
     tokio::time::sleep(refresh).await;
     assert_eq!(
-        role.authenticate(&login, true, Statement).await,
+        role.authenticate(&login, origin(true), Statement).await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     role.shutdown().await;
@@ -288,7 +298,7 @@ async fn ordered_files_distinguish_rejection_from_a_service_failure() {
         .unwrap();
     let headers = basic(b"alice:password");
     assert_eq!(
-        role.authenticate(&headers, true, Statement)
+        role.authenticate(&headers, origin(true), Statement)
             .await
             .unwrap()
             .method,
@@ -297,11 +307,11 @@ async fn ordered_files_distinguish_rejection_from_a_service_failure() {
     write(&first, "bad file").unwrap();
     tokio::time::sleep(Duration::from_millis(2)).await;
     assert_eq!(
-        role.authenticate(&headers, true, Statement).await,
+        role.authenticate(&headers, origin(true), Statement).await,
         Err(Error::Unavailable)
     );
     assert_eq!(
-        role.authenticate(&basic(b"alice"), true, Statement)
+        role.authenticate(&basic(b"alice"), origin(true), Statement)
             .await
             .unwrap()
             .method,
@@ -319,11 +329,14 @@ async fn insecure_mapping_preserves_original_header_and_rejects_unsupported_patt
         .start(0)
         .unwrap();
     let mut headers = basic(b"alice@corp.org");
-    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    let identity = role
+        .authenticate(&headers, origin(false), Statement)
+        .await
+        .unwrap();
     assert_eq!(identity.user, "alice");
     headers.insert("x-trino-user", "alice@corp.org".parse().unwrap());
     assert_eq!(
-        role.authenticate(&headers, false, Statement).await,
+        role.authenticate(&headers, origin(false), Statement).await,
         Err(Error::PermissionDenied)
     );
     role.shutdown().await;
@@ -341,7 +354,7 @@ async fn login(mapping: Mapping, principal: &str) -> Option<String> {
         .start(0)
         .unwrap();
     let headers = basic(principal.as_bytes());
-    let result = role.authenticate(&headers, false, Statement).await;
+    let result = role.authenticate(&headers, origin(false), Statement).await;
     role.shutdown().await;
     result.ok().map(|identity| identity.user)
 }
@@ -559,7 +572,10 @@ async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
         .unwrap()
         .start(0)
         .unwrap();
-    let id = role.authenticate(&bearer, true, Statement).await.unwrap();
+    let id = role
+        .authenticate(&bearer, origin(true), Statement)
+        .await
+        .unwrap();
     assert_eq!(id.mapped_user, "alice");
     assert_eq!(id.original_user, "alice");
     assert_eq!(
@@ -568,19 +584,19 @@ async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
     );
     bearer.insert("x-trino-user", "alice@corp".parse().unwrap());
     assert_eq!(
-        role.authenticate(&bearer, true, Statement).await,
+        role.authenticate(&bearer, origin(true), Statement).await,
         Err(Error::PermissionDenied)
     );
     bearer.insert("x-trino-user", "alice".parse().unwrap());
     assert_eq!(
-        role.authenticate(&bearer, true, Statement)
+        role.authenticate(&bearer, origin(true), Statement)
             .await
             .unwrap()
             .method,
         Method::Jwt
     );
     assert_eq!(
-        role.authenticate(&bearer, false, Statement)
+        role.authenticate(&bearer, origin(false), Statement)
             .await
             .unwrap()
             .method,
@@ -593,7 +609,7 @@ async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
         .start(0)
         .unwrap();
     assert_eq!(
-        role.authenticate(&bearer, true, Statement)
+        role.authenticate(&bearer, origin(true), Statement)
             .await
             .unwrap()
             .method,
@@ -638,7 +654,7 @@ async fn bind_once(listener: &tokio::net::TcpListener, code: u8) {
 
 #[tokio::test]
 async fn only_explicit_service_account_rejection_advances_to_the_password_file() {
-    use novarocks_http_access::Challenges::*;
+    use novarocks_http_access::Challenges;
     let dir = tempfile::tempdir().unwrap();
     let (jwt, bearer) = jwt_config(&dir.path().join("key"));
     let path = dir.path().join("passwords");
@@ -646,10 +662,14 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
     for (methods, all, attempted) in [
         (
             vec![Method::Jwt, Method::Password],
-            BearerThenBasic,
-            BearerThenBasic,
+            Challenges::for_methods(&[Method::Jwt, Method::Password], None),
+            Challenges::for_methods(&[Method::Jwt, Method::Password], None),
         ),
-        (vec![Method::Password, Method::Jwt], BasicThenBearer, Basic),
+        (
+            vec![Method::Password, Method::Jwt],
+            Challenges::for_methods(&[Method::Password, Method::Jwt], None),
+            Challenges::basic(),
+        ),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut ldap = directory(listener.local_addr().unwrap());
@@ -678,12 +698,12 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
         let role = prepared.start(1).unwrap();
         for headers in [HeaderMap::new(), basic(b"unknown")] {
             assert_eq!(
-                role.authenticate(&headers, true, Statement).await,
-                Err(Error::Unauthorized(all))
+                role.authenticate(&headers, origin(true), Statement).await,
+                Err(Error::Unauthorized(all.clone()))
             );
         }
         assert_eq!(
-            role.authenticate(&bearer, true, Statement)
+            role.authenticate(&bearer, origin(true), Statement)
                 .await
                 .unwrap()
                 .method,
@@ -692,7 +712,7 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
         let login = basic(b"alice:password");
         let ((), id) = tokio::join!(
             bind_once(&listener, 49),
-            role.authenticate(&login, true, Statement)
+            role.authenticate(&login, origin(true), Statement)
         );
         assert_eq!(id.unwrap().method, Method::Password);
         // The direct entry shares the sources but reports no SQL challenge.
@@ -704,7 +724,7 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
         assert_eq!(user, Ok(Some("alice".into())));
         drop(listener);
         assert_eq!(
-            role.authenticate(&login, true, Statement).await,
+            role.authenticate(&login, origin(true), Statement).await,
             Err(Error::Unauthorized(attempted))
         );
         assert_eq!(
@@ -713,7 +733,7 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
         );
         role.stop();
         assert_eq!(
-            role.authenticate(&login, true, Statement).await,
+            role.authenticate(&login, origin(true), Statement).await,
             Err(Error::Unavailable)
         );
         assert_eq!(
@@ -765,12 +785,15 @@ async fn password_sources_supplied_for_another_entry_leave_sql_methods_unchanged
     assert_eq!(role.map_insecure_user("bob@corp"), None);
     assert!(!role.allows_insecure_http());
     assert_eq!(
-        role.authenticate(&basic(b"alice@corp:password"), true, Statement)
+        role.authenticate(&basic(b"alice@corp:password"), origin(true), Statement)
             .await,
-        Err(Error::Unauthorized(Challenges::Bearer))
+        Err(Error::Unauthorized(Challenges::for_methods(
+            &[novarocks_http_access::Method::Jwt],
+            None
+        )))
     );
     assert_eq!(
-        role.authenticate(&bearer, true, Statement)
+        role.authenticate(&bearer, origin(true), Statement)
             .await
             .unwrap()
             .method,
@@ -800,18 +823,18 @@ async fn shared_and_cached_directory_logins_authorize_each_header_pair_independe
     other.insert("x-trino-user", "bob".parse().unwrap());
     let ((), ok, bad) = tokio::join!(
         bind_once(&listener, 0),
-        role.authenticate(&login, true, Statement),
-        role.authenticate(&other, true, Statement)
+        role.authenticate(&login, origin(true), Statement),
+        role.authenticate(&other, origin(true), Statement)
     );
     assert_eq!(ok.unwrap().user, "alice");
     assert_eq!(bad, Err(Error::PermissionDenied));
     drop(listener);
     assert_eq!(
-        role.authenticate(&other, true, Statement).await,
+        role.authenticate(&other, origin(true), Statement).await,
         Err(Error::PermissionDenied)
     );
     assert_eq!(
-        role.authenticate(&login, true, Statement)
+        role.authenticate(&login, origin(true), Statement)
             .await
             .unwrap()
             .user,
@@ -842,7 +865,10 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
     let mut headers = basic(b"alice:");
     headers.insert("x-trino-original-user", "bob".parse().unwrap());
     headers.insert("x-trino-user", "carol".parse().unwrap());
-    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    let identity = role
+        .authenticate(&headers, origin(false), Statement)
+        .await
+        .unwrap();
     assert_eq!(identity.user, "carol");
     assert_eq!(identity.original_user, "bob");
     assert_eq!(identity.groups, ["audit"]);
@@ -873,14 +899,14 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
         });
         let before = policy.calls().len();
         assert_eq!(
-            role.authenticate(&headers, false, Statement).await,
+            role.authenticate(&headers, origin(false), Statement).await,
             Err(Error::PermissionDenied)
         );
         assert_eq!(policy.calls().len() - before, index + 1);
     }
     policy.decide(|_, _| Err(AccessError::SourceUnavailable("offline".into())));
     assert_eq!(
-        role.authenticate(&headers, false, Statement).await,
+        role.authenticate(&headers, origin(false), Statement).await,
         Err(Error::Unavailable)
     );
     role.shutdown().await;
@@ -967,9 +993,13 @@ async fn management_reads_and_writes_share_one_identity_and_check_their_own_perm
     ] {
         let policy = Arc::new(TestPolicy::default());
         let role = start(fixed, allow_http, &policy);
-        let read = role.authenticate(&headers, secure, ManagementRead).await;
+        let read = role
+            .authenticate(&headers, origin(secure), ManagementRead)
+            .await;
         let reads = policy.calls();
-        let written = role.authenticate(&headers, secure, ManagementWrite).await;
+        let written = role
+            .authenticate(&headers, origin(secure), ManagementWrite)
+            .await;
         assert_eq!(read, written);
         assert_eq!(
             written.as_ref().map(|id| (id.user.as_str(), id.method)),
@@ -993,7 +1023,7 @@ async fn management_reads_and_writes_share_one_identity_and_check_their_own_perm
             });
             for purpose in [ManagementRead, ManagementWrite] {
                 assert_eq!(
-                    role.authenticate(&headers, secure, purpose).await,
+                    role.authenticate(&headers, origin(secure), purpose).await,
                     Err(Error::PermissionDenied)
                 );
             }
@@ -1023,16 +1053,20 @@ async fn management_reads_and_writes_share_one_identity_and_check_their_own_perm
                 Ok(())
             }
         });
-        assert!(role.authenticate(&credentials, true, granted).await.is_ok());
+        assert!(
+            role.authenticate(&credentials, origin(true), granted)
+                .await
+                .is_ok()
+        );
         assert_eq!(
-            role.authenticate(&credentials, true, refused).await,
+            role.authenticate(&credentials, origin(true), refused).await,
             Err(Error::PermissionDenied)
         );
     }
     policy.decide(|_, _| Err(AccessError::SourceUnavailable("offline".into())));
     for purpose in [ManagementRead, ManagementWrite] {
         assert_eq!(
-            role.authenticate(&credentials, true, purpose).await,
+            role.authenticate(&credentials, origin(true), purpose).await,
             Err(Error::Unavailable)
         );
     }
@@ -1074,7 +1108,10 @@ async fn owner_refresh_uses_the_login_snapshot_from_a_regular_thread() {
     let source = PreparedAuthentication::prepare(cfg).unwrap();
     let role = source.start(0).unwrap();
     let headers = basic(b"Owner:");
-    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    let identity = role
+        .authenticate(&headers, origin(false), Statement)
+        .await
+        .unwrap();
     assert_eq!(identity.groups, ["staff"]);
     assert_eq!(
         source.subject("Owner").await.unwrap().groups(),
@@ -1095,7 +1132,7 @@ async fn owner_refresh_uses_the_login_snapshot_from_a_regular_thread() {
     assert_eq!(owner.groups(), ["loaders"]);
     assert_eq!(identity.groups, ["staff"]);
     let (login, other) = tokio::join!(
-        role.authenticate(&headers, false, Statement),
+        role.authenticate(&headers, origin(false), Statement),
         source.subject("Owner")
     );
     assert_eq!(login.unwrap().groups, owner.groups());
@@ -1103,7 +1140,7 @@ async fn owner_refresh_uses_the_login_snapshot_from_a_regular_thread() {
     std::fs::remove_file(&path).unwrap();
     tokio::time::sleep(refresh).await;
     let (login, other) = tokio::join!(
-        role.authenticate(&headers, false, Statement),
+        role.authenticate(&headers, origin(false), Statement),
         source.subject("Owner")
     );
     assert_eq!(login, Err(Error::Unavailable));
@@ -1147,7 +1184,7 @@ fn concurrent_login_and_owner_lookup_share_one_expired_group_read() {
         assert!(futures::poll!(&mut blocked).is_pending());
         write(&path, "now:etl").unwrap();
         let headers = basic(b"etl:");
-        let mut login = Box::pin(role.authenticate(&headers, false, Statement));
+        let mut login = Box::pin(role.authenticate(&headers, origin(false), Statement));
         assert!(futures::poll!(&mut login).is_pending());
         let mut change = Box::pin(files.run(move || write(path, "later:etl").unwrap()));
         assert!(futures::poll!(&mut change).is_pending());
@@ -1161,4 +1198,148 @@ fn concurrent_login_and_owner_lookup_share_one_expired_group_read() {
         assert_eq!(source.subject("etl").await.unwrap().groups(), ["later"]);
         role.shutdown().await;
     });
+}
+
+#[tokio::test]
+async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::OAuth2];
+    cfg.allow_insecure_http = false;
+    cfg.oauth2 = Some(OAuth2Settings {
+        issuer: url.to_string(),
+        client_id: "fe".into(),
+        state_key: None,
+        challenge_timeout: std::time::Duration::from_secs(900),
+        domain_hint: None,
+        client_secret: SecretValue::new("synthetic"),
+        discovery: None,
+        auth_url: Some(url.join("auth").unwrap()),
+        token_url: Some(url.join("token").unwrap()),
+        jwks_url: Some(url.join("keys").unwrap()),
+        userinfo_url: Some(url.join("info").unwrap()),
+        end_session_url: Some(url.join("end").unwrap()),
+        access_token_issuer: None,
+        scopes: vec!["openid".into()],
+        principal_field: "email".into(),
+        additional_audiences: vec![],
+        jwt_type: None,
+        max_clock_skew: Duration::from_secs(60),
+        mapping: Mapping::Pattern("^([^@]+)@example[.]com$".into()),
+    });
+    let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+    assert!(prepared.start(0).is_err());
+    prepared.initialize().await.unwrap();
+    let role = prepared.start(0).unwrap();
+    use axum::{Extension, Router, body::Body, routing::get};
+    use novarocks_http_access::{
+        AccessLevel, ConnectionFacts, ForwardedPolicy, HttpAccess, HttpRole,
+    };
+    use tower::ServiceExt;
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+    let router = access
+        .route(
+            Router::new(),
+            "/sql",
+            AccessLevel::Statement,
+            get(|| async { "unexpected" }),
+        )
+        .merge(role.oauth2_routes(access));
+    let auth: std::sync::Arc<dyn Authenticator> = role.clone();
+    let app = access.finish(router).layer(Extension(auth));
+    let request = |uri: &str| {
+        http::Request::get(uri)
+            .header("host", "sql.example:8443")
+            .extension(ConnectionFacts {
+                tls: true,
+                peer: "127.0.0.1:1234".parse().unwrap(),
+            })
+    };
+    let conflict = app
+        .clone()
+        .oneshot(
+            request("/sql")
+                .header("x-forwarded-proto", "http")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), 400);
+    assert!(
+        !conflict
+            .headers()
+            .contains_key(http::header::WWW_AUTHENTICATE)
+    );
+    let mut previous = None;
+    for _ in 0..2 {
+        let denial = app
+            .clone()
+            .oneshot(request("/sql").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(denial.status(), 401);
+        let challenge = &denial.headers()[http::header::WWW_AUTHENTICATE];
+        assert!(challenge.is_sensitive() && previous.as_ref() != Some(challenge));
+        previous = Some(challenge.clone());
+        let fields = challenge.to_str().unwrap().split('"').collect::<Vec<_>>();
+        let initiate = fields[1].strip_prefix("https://sql.example:8443").unwrap();
+        assert!(fields[3].starts_with("https://sql.example:8443/oauth2/token/"));
+        assert!(fields[5] == url.join("token").unwrap().as_str() && fields[7] == "openid");
+        let answer = app
+            .clone()
+            .oneshot(request(initiate).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 303);
+        assert!(
+            answer.headers()[http::header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Path=/oauth2/callback;")
+        );
+    }
+    let timer = role.login_timer().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer opaque".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&headers, origin(false), Statement).await,
+        Err(Error::Disabled)
+    );
+    let endpoint = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        assert!(request.starts_with(b"GET /info "));
+        let body = r#"{"sub":"service","email":"etl@example.com"}"#;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(
+        role.authenticate(&headers, origin(true), Statement),
+        endpoint
+    );
+    let id = result.unwrap();
+    assert_eq!(id.method, Method::OAuth2);
+    assert_eq!(id.principal, "etl@example.com");
+    assert_eq!(id.mapped_user, "etl");
+    assert_eq!(id.user, "etl");
+    tokio::join!(timer, role.shutdown());
+}
+
+fn origin(secure: bool) -> &'static novarocks_http_access::PublicOrigin {
+    use novarocks_http_access::PublicOrigin;
+    use std::sync::LazyLock;
+    static TLS: LazyLock<PublicOrigin> = LazyLock::new(|| PublicOrigin {
+        secure: true,
+        base: "https://example.org".into(),
+    });
+    static HTTP: LazyLock<PublicOrigin> = LazyLock::new(|| PublicOrigin {
+        secure: false,
+        base: "http://example.org".into(),
+    });
+    if secure { &TLS } else { &HTTP }
 }

@@ -72,3 +72,44 @@ fn hms_preconfiguration_writes_the_trino_catalog_type_for_both_roles() {
         );
     }
 }
+
+#[test]
+fn mysql_catalogs_are_separate_from_rest_and_can_share_a_case() {
+    let manifest = crate::SuiteManifest::parse(
+        r#"
+[case_conditions.mysql]
+catalogs = ["mysql", "mysql_ro", "mysql_zero"]
+[case_conditions.cross]
+catalogs = ["mysql", "ice_rest"]
+[case_conditions.ready]
+catalogs = ["ice_tpch"]
+[case_conditions.mv]
+catalogs = ["ice_rest_mv"]
+rest_isolation = "mv"
+[case_conditions.isolated]
+catalogs = ["mysql"]
+rest_isolation = "mv"
+"#,
+    )
+    .unwrap();
+    let requirements = |case| manifest.requirements(Path::new("suite.toml"), case);
+    let mysql = requirements("mysql");
+    assert_eq!(
+        mysql.catalogs(),
+        &[
+            CatalogPurpose::MySql,
+            CatalogPurpose::MySqlRo,
+            CatalogPurpose::MySqlZero
+        ]
+    );
+    assert!(mysql.requires_mysql() && !mysql.requires_rest());
+    for case in ["cross", "isolated"] {
+        let mixed = requirements(case);
+        assert!(mixed.requires_mysql() && mixed.requires_rest());
+    }
+    for case in ["default", "ready", "mv"] {
+        let existing = requirements(case);
+        assert!(!existing.requires_mysql() && existing.requires_rest());
+        assert!(existing.mysql_versions().is_empty());
+    }
+}

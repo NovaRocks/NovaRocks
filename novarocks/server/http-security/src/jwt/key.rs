@@ -38,7 +38,7 @@ const BASE64_URL: GeneralPurpose = GeneralPurpose::new(
     PAD.with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "UPPERCASE")]
 pub(super) enum Algorithm {
     Hs256,
@@ -169,20 +169,20 @@ impl Key {
 }
 
 #[derive(Deserialize)]
-struct Document {
-    keys: Vec<Jwk>,
+pub(super) struct Document {
+    pub(super) keys: Vec<Jwk>,
 }
 
 #[derive(Deserialize)]
-struct Jwk {
+pub(super) struct Jwk {
     kty: String,
-    kid: Option<String>,
+    pub(super) kid: Option<String>,
     #[serde(flatten)]
-    parameters: HashMap<String, Value>,
+    pub(super) parameters: HashMap<String, Value>,
 }
 
 impl Jwk {
-    fn decode(&self) -> Option<Key> {
+    pub(super) fn decode(&self) -> Option<Key> {
         let param = |name: &str| {
             self.parameters
                 .get(name)?

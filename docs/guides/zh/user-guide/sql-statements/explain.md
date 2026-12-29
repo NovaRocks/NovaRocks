@@ -27,19 +27,28 @@ under the License.
 
 ```text
 EXPLAIN [ ( TYPE { LOGICAL | DISTRIBUTED } [, FORMAT TEXT ] ) ] query
+EXPLAIN (TYPE VALIDATE) statement
 ```
 
-单列 `Explain String` 逐行返回计划。可单独写 FORMAT TEXT。支持范围取决于目标语句，TYPE IO、VALIDATE 和 FORMAT JSON、GRAPHVIZ 不可用。规划可访问元数据，普通查询不执行数据扫描。
+单列 `Explain String` 逐行返回计划。可单独写 FORMAT TEXT。规划可以访问元数据，普通查询不执行数据扫描。当前不支持 TYPE IO 和 JSON、GRAPHVIZ 计划。
+
+## 校验语句
+
+`TYPE VALIDATE` 支持查询和 Iceberg INSERT，也可以在它后面使用 `EXECUTE` 或 `EXECUTE IMMEDIATE`。校验检查名称、类型、权限和写入目标，成功返回一列 `Valid`，只有一行布尔值 `true`。失败时客户端收到错误。重复指定选项时分别取第一个 TYPE 和第一个 FORMAT。校验忽略 FORMAT。
+
+校验会读取必要的目录信息，执行 LIMIT 等位置所需的参数计算。它不扫描数据，不写入表，也无法预判执行阶段的数据错误或提交冲突。INSERT 使用当前会话解析未限定的源表，目标分支必须可写。
 
 ## 示例
 
 使用独占的 Iceberg REST Schema `lake.demo_shop`，将名称替换为本次专用值。先在当前连接执行 `USE lake.demo_shop`，用 `CREATE TABLE sales (id INTEGER, total DOUBLE)` 建表并执行 `INSERT INTO sales VALUES (1, 5.0), (2, NULL)`。
 
 ```sql
+EXPLAIN (TYPE VALIDATE) INSERT INTO sales VALUES (2, 12.5);
+EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'SELECT id FROM sales LIMIT ?' USING 1 + 1;
 EXPLAIN (TYPE LOGICAL, FORMAT TEXT) SELECT sum(id) FROM lake.demo_shop.sales;
 ```
 
-寻找 SCAN、聚合和数据汇合。不要把行号当作时间或把扫描节点当成真实读取量。
+前两条各返回一个真值。最后一条计划中可以看到 SCAN、聚合和数据汇合。不要把行号当作时间或把扫描节点当成真实读取量。
 
 ## 估算行
 

@@ -410,10 +410,20 @@ impl Serialize for QueryNova<'_> {
                 ("queuedAt", admission.queued_at()),
                 ("dequeuedAt", admission.dequeued_at()),
                 ("grantedAt", admission.granted_at()),
+                ("claimedAt", admission.claimed_at()),
                 ("releasedAt", admission.released_at()),
             ] {
                 if let Some(time) = event.and_then(|event| base.group_event_time(event)) {
                     nova.serialize_entry(field, &timestamp(time))?;
+                }
+            }
+            for (name, path) in [
+                ("resourceGroupBlocked", admission.blocked.as_deref()),
+                ("resourceGroupGrant", admission.grant.as_deref()),
+                ("resourceGroupCurrent", detail.current_group.as_ref()),
+            ] {
+                if let Some(path) = path {
+                    nova.serialize_entry(name, &group_path(detail, path))?;
                 }
             }
             if admission.released_at().is_some() && base.end.is_some() {
@@ -970,3 +980,34 @@ impl Serialize for Metrics<'_> {
 
 #[cfg(test)]
 mod tests;
+
+fn group_path(
+    detail: &ClientQueryDetail,
+    path: &novarocks_query_admission::AdmissionPath,
+) -> serde_json::Value {
+    use serde_json::json;
+    let groups = path.groups.iter().map(|g| {
+        let q = &g.quota;
+        json!({
+            "groupId": novarocks_query::workload_lifecycle::resource_group_id(detail.process,g.index),
+            "running": q.running, "queued":q.queued, "maxQueued":g.max_queued,
+            "hardConcurrencyLimit":q.hard_concurrency, "effectiveConcurrency":q.effective_concurrency,
+            "memoryBytes":g.limit.map(|_| g.bytes), "softMemoryLimitBytes":g.limit,
+            "cpuMillis":q.spent_cpu_ms,"softCpuMillis":q.soft_cpu_ms,"hardCpuMillis":q.hard_cpu_ms,
+            "physicalInputBytes":q.spent_bytes,"hardPhysicalDataScanLimitBytes":q.hard_bytes,
+            "blocked":{"memory":g.limit.is_some_and(|l|g.bytes>l), "cpu":q.cpu_blocked,
+                       "scan":q.scan_blocked,"concurrency":q.concurrency_full},
+            "lastRelief":g.relief.map(|r|json!({
+                "sequence":r.update.sequence,"source":r.update.source.name(),
+                "memory":r.cleared.memory,"cpu":r.cleared.cpu,
+                "scan":r.cleared.scan,"concurrency":r.cleared.concurrency
+            }))
+        })
+    }).collect::<Vec<_>>();
+    json!({
+        "sequence":path.update.sequence,"source":path.update.source.name(),
+        "memory":path.memory.map(|m|json!({"version":m.version,"capacityBytes":m.capacity,
+           "members":m.members,"sampled":m.sampled,"retained":m.retained})),
+        "groups":groups
+    })
+}

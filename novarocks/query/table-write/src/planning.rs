@@ -96,6 +96,11 @@ pub type WriteEncoding =
 pub type EncodeWrite = Box<dyn FnOnce() -> WriteEncoding + Send>;
 #[async_trait::async_trait]
 pub trait WriteFacts: novarocks_query::service::explain_action::ExplainPrefix {
+    fn description_catalog(
+        &self,
+        requests: novarocks_query::read_catalog::ReadRequests,
+        bindings: &WriteBindings,
+    ) -> Result<Arc<dyn novarocks_query::read_catalog::OriginalCatalog>, String>;
     fn install_rewrite(
         &self,
         access: CompilationAccess<WriteBindings>,

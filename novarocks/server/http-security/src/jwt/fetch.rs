@@ -42,12 +42,51 @@ const REDIRECTS: usize = 8;
 enum Response {
     Body(Vec<u8>),
     Redirect(Url),
+    Status(StatusCode),
 }
 
 pub(super) async fn fetch(
     url: &Url,
-    mut tls: Option<Arc<ClientConfig>>,
+    tls: Option<Arc<ClientConfig>>,
 ) -> Result<Vec<u8>, &'static str> {
+    match get(url, tls, None).await? {
+        (StatusCode::OK, body) => Ok(body),
+        _ => Err("unexpected HTTP status"),
+    }
+}
+
+pub(crate) async fn get(
+    url: &Url,
+    tls: Option<Arc<ClientConfig>>,
+    bearer: Option<&str>,
+) -> Result<(StatusCode, Vec<u8>), &'static str> {
+    request(url, tls, Operation::Read(bearer)).await
+}
+
+enum Operation<'a> {
+    Read(Option<&'a str>),
+    Token { basic: &'a str, form: &'a str },
+}
+
+pub(crate) async fn exchange_code(
+    url: &Url,
+    basic: &str,
+    form: &str,
+) -> Result<Vec<u8>, &'static str> {
+    match request(url, None, Operation::Token { basic, form }).await? {
+        (StatusCode::OK, body) => Ok(body),
+        _ => Err("OAuth2 token endpoint rejected request"),
+    }
+}
+
+async fn request(
+    url: &Url,
+    mut tls: Option<Arc<ClientConfig>>,
+    operation: Operation<'_>,
+) -> Result<(StatusCode, Vec<u8>), &'static str> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("unsupported endpoint scheme");
+    }
     timeout(TOTAL, async {
         let mut url = url.clone();
         for _ in 0..=REDIRECTS {
@@ -61,10 +100,20 @@ pub(super) async fn fetch(
             // Include partial headers, writes and TLS records in progress.
             let response = tokio::select! {
                 _ = socket.idle(IDLE) => return Err("transport timeout"),
-                result = exchange(&url, stream) => result?,
+                result = exchange(&url, stream, &operation) => result?,
             };
             match response {
-                Response::Body(body) => return Ok(body),
+                Response::Body(body) => return Ok((StatusCode::OK, body)),
+                Response::Status(status) => return Ok((status, Vec::new())),
+                Response::Redirect(_) if matches!(operation, Operation::Token { .. }) => {
+                    return Err("Unexpected OAuth2 token redirect");
+                }
+                Response::Redirect(next)
+                    if matches!(operation, Operation::Read(Some(_)))
+                        && next.origin() != url.origin() =>
+                {
+                    return Err("cross-origin UserInfo redirect");
+                }
                 Response::Redirect(next) => url = next,
             }
         }
@@ -102,14 +151,36 @@ async fn connect(
     Ok((socket, stream))
 }
 
-async fn exchange(url: &Url, stream: Box<dyn HttpStream>) -> Result<Response, &'static str> {
-    let request = Request::get(&url[Position::BeforePath..Position::AfterQuery])
+async fn exchange(
+    url: &Url,
+    stream: Box<dyn HttpStream>,
+    operation: &Operation<'_>,
+) -> Result<Response, &'static str> {
+    let path = &url[Position::BeforePath..Position::AfterQuery];
+    let (request, body) = match operation {
+        Operation::Read(None) => (Request::get(path), Body::empty()),
+        Operation::Read(Some(token)) => (
+            Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}")),
+            Body::empty(),
+        ),
+        Operation::Token { basic, form } => (
+            Request::post(path)
+                .header(header::AUTHORIZATION, format!("Basic {basic}"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json"),
+            Body::from(form.to_string()),
+        ),
+    };
+    let mut request = request
         .header(
             header::HOST,
             &url[Position::BeforeHost..Position::AfterPort],
         )
-        .body(Body::empty())
+        .body(body)
         .map_err(|_| "invalid request")?;
+    if let Some(value) = request.headers_mut().get_mut(header::AUTHORIZATION) {
+        value.set_sensitive(true);
+    }
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|_| "HTTP transport failure")?;
@@ -143,7 +214,7 @@ async fn exchange(url: &Url, stream: Box<dyn HttpStream>) -> Result<Response, &'
                 .filter(|u| matches!(u.scheme(), "http" | "https"))
                 .map(Response::Redirect)
                 .ok_or("invalid redirect"),
-            _ => Err("unexpected HTTP status"),
+            status => Ok(Response::Status(status)),
         }
     };
     tokio::pin!(receive);

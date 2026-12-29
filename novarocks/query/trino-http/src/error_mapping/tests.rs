@@ -1573,6 +1573,134 @@ fn prepared_diagnostics_project_their_original_named_immediate_and_using_sources
 }
 
 #[test]
+fn validation_projects_literal_locations_in_their_enclosing_sql() {
+    use novarocks_query::{
+        session_value::{PreparedStatementDefinition, PreparedStatementSnapshot},
+        sql::{parse_single_statement, trino_admission::admit_trino_statement_request},
+    };
+    use std::sync::Arc;
+
+    let snapshot = PreparedStatementSnapshot::new(vec![(
+        "p".into(),
+        PreparedStatementDefinition::new(Arc::from(
+            "\nEXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'SELECT ?'",
+        )),
+    )])
+    .unwrap();
+    for (request, code, line_number, column_number) in [
+        (
+            "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'SELECT )'",
+            "SYNTAX_ERROR",
+            1,
+            51,
+        ),
+        (
+            "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'SELECT ?' USING bad",
+            "EXPRESSION_NOT_CONSTANT",
+            1,
+            60,
+        ),
+        // The literal starts at column 43 on line 2 of the named definition.
+        ("EXECUTE p", "INVALID_PARAMETER_USAGE", 2, 44),
+        // The decoded inner statement starts at column 44. The outer literal
+        // adds its own column (19) when both anchors are on the first line.
+        (
+            "EXECUTE IMMEDIATE 'EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE ''SELECT ?'''",
+            "INVALID_PARAMETER_USAGE",
+            1,
+            63,
+        ),
+    ] {
+        let error = admit_trino_statement_request(
+            Arc::from(request),
+            parse_single_statement(request).unwrap(),
+            &snapshot,
+        )
+        .unwrap_err();
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: request,
+        });
+        assert_wire(&wire, code);
+        assert_eq!(
+            wire.error_location,
+            Some(TrinoErrorLocation {
+                line_number,
+                column_number
+            }),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn analyzed_using_locations_follow_the_sql_containing_the_argument() {
+    use novarocks_query::{
+        session_value::{PreparedStatementDefinition, PreparedStatementSnapshot},
+        sql::{
+            parse_single_statement,
+            trino_admission::{TrinoStatementSource, admit_trino_statement_request},
+        },
+    };
+    use std::sync::Arc;
+
+    let snapshot = PreparedStatementSnapshot::new(vec![(
+        "p".into(),
+        PreparedStatementDefinition::new(Arc::from("INSERT INTO t VALUES (?)")),
+    )])
+    .unwrap();
+    for (request, column_number) in [
+        ("-- request\nEXECUTE p USING 1 + TRUE", 17),
+        (
+            "-- request\nEXECUTE IMMEDIATE 'SELECT ?' USING 1 + TRUE",
+            36,
+        ),
+        (
+            "EXECUTE IMMEDIATE\n'EXPLAIN (TYPE VALIDATE) EXECUTE p USING 1 + TRUE'",
+            42,
+        ),
+        // The inner literal's quotes are decoded in the SQL owning USING.
+        (
+            "EXECUTE IMMEDIATE\n'EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE ''SELECT ?'' USING 1 + TRUE'",
+            61,
+        ),
+    ] {
+        let admitted = admit_trino_statement_request(
+            Arc::from(request),
+            parse_single_statement(request).unwrap(),
+            &snapshot,
+        )
+        .unwrap();
+        let parameters = admitted.parameters.unwrap();
+        let sql = parameters.argument_sql().unwrap();
+        let argument = parameters.argument_at(parameters.positions()[0]).unwrap();
+        let user = novarocks_sql::analyze_error::AnalyzeError::type_mismatch(
+            "Invalid argument type",
+            argument.span(),
+        )
+        .to_user_error(Some(sql));
+        // The compiler supplies the expression's SQL before the session
+        // attaches the effective statement and its enclosing sources.
+        let error = QueryServiceError::from_user_error(user)
+            .with_trino_statement_source(TrinoStatementSource::request(sql.clone()))
+            .with_trino_statement_source(admitted.source);
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: request,
+        });
+        assert_wire(&wire, "TYPE_MISMATCH");
+        assert_eq!(
+            wire.error_location,
+            Some(TrinoErrorLocation {
+                line_number: 2,
+                column_number,
+            }),
+            "{request}"
+        );
+    }
+}
+
+#[test]
 fn location_columns_are_java_utf16_indices_at_the_same_original_character() {
     // The byte-column source contract is different from Java substring's
     // indexing. Multiple Chinese/non-BMP characters also expose CLI OOB risk.

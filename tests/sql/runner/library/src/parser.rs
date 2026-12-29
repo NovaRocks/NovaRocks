@@ -1291,6 +1291,7 @@ fn merge_lifecycle_structured_assertion(
 
 pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
     QueryMeta {
+        mysql_native: override_meta.mysql_native.clone(),
         order_sensitive: override_meta.order_sensitive.or(base.order_sensitive),
         non_trino: override_meta
             .non_trino
@@ -1564,6 +1565,147 @@ pub fn extract_query_number(line: &str, marker_re: &Regex) -> Option<usize> {
     captures.get(1)?.as_str().parse::<usize>().ok()
 }
 
+static MYSQL_DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[\t ]*--[\t ]*@mysql_native\b").expect("MySQL directive regex")
+});
+
+fn parse_mysql_native(raw: &str) -> Result<MySqlNative> {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+    enum Directive {
+        Prepare {
+            db: MySqlDatabase,
+            role: String,
+        },
+        Read {
+            db: MySqlDatabase,
+            role: String,
+            columns: Vec<String>,
+            rows: Vec<Vec<String>>,
+        },
+    }
+    match serde_json::from_str(raw)? {
+        Directive::Prepare { db, role } => {
+            ensure!(
+                db == MySqlDatabase::Case && role == "setup",
+                "prepare requires db=case and role=setup"
+            );
+            Ok(MySqlNative::Prepare)
+        }
+        Directive::Read {
+            db,
+            role,
+            columns,
+            rows,
+        } => {
+            ensure!(role == "observer", "read requires role=observer");
+            ensure!(!columns.is_empty(), "read requires at least one column");
+            ensure!(
+                rows.iter().all(|row| row.len() == columns.len()),
+                "read requires one value per column in each row"
+            );
+            Ok(MySqlNative::Read { db, columns, rows })
+        }
+    }
+}
+
+/// The declaration and body belong to the MySQL client. The marker stays
+/// visible in every engine view so later steps keep their original numbers.
+struct MySqlSection {
+    masked: std::ops::Range<usize>,
+    body: std::ops::Range<usize>,
+    action: MySqlNative,
+}
+
+impl MySqlSection {
+    fn parse(source: &str, range: &std::ops::Range<usize>) -> Result<Option<Self>> {
+        let section = &source[range.clone()];
+        let Some(directive) = MYSQL_DIRECTIVE.find(section) else {
+            return Ok(None);
+        };
+        let start = range.start + directive.start();
+        let line = line_at(source, start);
+        ensure!(
+            section.split_inclusive('\n').next().map(str::len) == Some(directive.start()),
+            "line {line}: @mysql_native must immediately follow a query marker"
+        );
+        let tail = &section[directive.end()..];
+        let (declaration, sql) = tail.split_once('\n').unwrap_or((tail, ""));
+        let raw = declaration
+            .trim_start()
+            .strip_prefix('=')
+            .with_context(|| format!("line {line}: expected @mysql_native=<JSON>"))?;
+        let action = parse_mysql_native(raw)
+            .with_context(|| format!("line {line}: invalid @mysql_native"))?;
+        ensure!(
+            !sql.lines().any(|line| line
+                .trim_start()
+                .strip_prefix("--")
+                .is_some_and(|comment| comment.trim_start().starts_with('@'))),
+            "line {line}: @mysql_native cannot be combined with other directives"
+        );
+        let first = sql
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("--"))
+            .with_context(|| format!("line {line}: @mysql_native requires SQL"))?;
+        ensure!(
+            !crate::shell::is_shell_step(first),
+            "line {line}: @mysql_native cannot execute a shell step"
+        );
+        Ok(Some(Self {
+            masked: start..range.end,
+            body: range.end - sql.len()..range.end,
+            action,
+        }))
+    }
+
+    fn into_step(self, source: &str, query_number: usize) -> SqlStep {
+        SqlStep {
+            query_number,
+            sql: source[self.body].to_owned(),
+            meta: QueryMeta {
+                mysql_native: Some(self.action),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+pub(crate) fn mask_range(source: &mut String, range: std::ops::Range<usize>) {
+    let blank = source[range.clone()]
+        .bytes()
+        .map(|byte| match byte {
+            b'\r' | b'\n' => byte,
+            _ => b' ',
+        })
+        .collect::<Vec<_>>();
+    source.replace_range(range, std::str::from_utf8(&blank).expect("ASCII mask"));
+}
+
+fn mysql_source<'a>(
+    source: &'a str,
+    marker_re: &Regex,
+) -> Result<(std::borrow::Cow<'a, str>, HashMap<usize, MySqlSection>)> {
+    let mut masked = std::borrow::Cow::Borrowed(source);
+    if !MYSQL_DIRECTIVE.is_match(source) {
+        return Ok((masked, HashMap::new()));
+    }
+    let frames = frame_case_source(source, marker_re)?;
+    for section in frames.mysql.values() {
+        mask_range(masked.to_mut(), section.masked.clone());
+    }
+    Ok((masked, frames.mysql))
+}
+
+/// Preserve original byte offsets and line numbers through whole-file analysis.
+pub(crate) fn engine_source(source: &str) -> Result<std::borrow::Cow<'_, str>> {
+    static MARKER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").expect("query marker regex")
+    });
+    mysql_source(source, &MARKER).map(|(masked, _)| masked)
+}
+
 /// The native case framing shared by execution and source-position consumers.
 /// Ranges refer to the supplied bytes; no SQL or metadata is rewritten here.
 pub(crate) struct CaseSourceFrames {
@@ -1571,6 +1713,7 @@ pub(crate) struct CaseSourceFrames {
     /// Where engine directives are file defaults: the text before any marker.
     engine_preface: std::ops::Range<usize>,
     pub sections: Vec<(usize, std::ops::Range<usize>)>,
+    mysql: HashMap<usize, MySqlSection>,
 }
 
 pub(crate) fn frame_case_source(source: &str, marker_re: &Regex) -> Result<CaseSourceFrames> {
@@ -1589,9 +1732,25 @@ pub(crate) fn frame_case_source(source: &str, marker_re: &Regex) -> Result<CaseS
             extract_query_number(line, marker_re).map(|number| (*start, number))
         })
         .collect();
-    // A single marker is decorative. Multiple markers must be consecutive
-    // from one, exactly as in the native loader's original line framing.
-    if markers.len() > 1 {
+    // A single marker is decorative except for explicitly framed MySQL input.
+    let native = MYSQL_DIRECTIVE.find(source);
+    if let Some(directive) = native.as_ref() {
+        let line = line_at(source, directive.start());
+        ensure!(
+            markers
+                .first()
+                .is_some_and(|(start, _)| *start < directive.start()),
+            "line {line}: @mysql_native requires an explicit query marker"
+        );
+        ensure!(
+            source[..markers[0].0].lines().all(|line| {
+                let line = line.trim();
+                line.is_empty() || line.starts_with("--")
+            }),
+            "line {line}: all SQL in a MySQL script requires explicit query markers"
+        );
+    }
+    if markers.len() > 1 || native.is_some() {
         for (index, (_, number)) in markers.iter().enumerate() {
             let expected = index + 1;
             if *number != expected {
@@ -1602,21 +1761,25 @@ pub(crate) fn frame_case_source(source: &str, marker_re: &Regex) -> Result<CaseS
                 );
             }
         }
-        let sections = markers
-            .iter()
-            .enumerate()
-            .map(|(index, (start, number))| {
-                let end = markers
-                    .get(index + 1)
-                    .map(|(next, _)| *next)
-                    .unwrap_or(source.len());
-                (*number, *start..end)
-            })
-            .collect();
+        let mut sections = Vec::with_capacity(markers.len());
+        let mut mysql = HashMap::new();
+        for (index, &(start, number)) in markers.iter().enumerate() {
+            let end = markers
+                .get(index + 1)
+                .map_or(source.len(), |(next, _)| *next);
+            let range = start..end;
+            if native.is_some()
+                && let Some(section) = MySqlSection::parse(source, &range)?
+            {
+                mysql.insert(number, section);
+            }
+            sections.push((number, range));
+        }
         return Ok(CaseSourceFrames {
             file_preface: 0..markers[0].0,
             engine_preface: 0..markers[0].0,
             sections,
+            mysql,
         });
     }
 
@@ -1646,6 +1809,7 @@ pub(crate) fn frame_case_source(source: &str, marker_re: &Regex) -> Result<CaseS
         file_preface: 0..source.len(),
         engine_preface: 0..markers.first().map_or(source.len(), |(start, _)| *start),
         sections,
+        mysql: HashMap::new(),
     })
 }
 
@@ -1669,10 +1833,10 @@ pub struct CaseSourceStep {
 
 /// Extract the original framing and metadata without substituting variables.
 ///
-/// Ranges refer to `source`. `sql` uses the same preface and line-ending
-/// handling as the native loader; it is not a contiguous source range or a
-/// guarantee that the SQL parses. Callers retain the original source and own
-/// any subsequent preparation receipts. Parsed metadata grants no runtime
+/// Ranges refer to `source`. MySQL actions keep their literal body. Ordinary
+/// steps use the loader's preface and line-ending handling, which does not
+/// guarantee a contiguous source range or that the SQL parses. Callers retain
+/// the source and own subsequent preparation receipts. Metadata grants no runtime
 /// control authority. The regular expressions are the caller's existing
 /// metadata and query-marker inputs, as for `load_sql_case_from_file`.
 pub fn extract_case_source_definition(
@@ -1680,7 +1844,7 @@ pub fn extract_case_source_definition(
     meta_re: &Regex,
     marker_re: &Regex,
 ) -> Result<CaseSourceDefinition> {
-    let frames = frame_case_source(source, marker_re)?;
+    let mut frames = frame_case_source(source, marker_re)?;
     let file_meta = extract_file_meta(
         source,
         &frames,
@@ -1690,6 +1854,16 @@ pub fn extract_case_source_definition(
     .context("invalid file-level metadata for query 1")?;
     let mut steps = Vec::with_capacity(frames.sections.len());
     for (query_number, source_range) in frames.sections {
+        if let Some(section) = frames.mysql.remove(&query_number) {
+            let step = section.into_step(source, query_number);
+            steps.push(CaseSourceStep {
+                query_number,
+                source_range,
+                sql: step.sql,
+                meta: step.meta,
+            });
+            continue;
+        }
         let section = source[source_range.clone()]
             .lines()
             .map(str::to_string)
@@ -1722,7 +1896,10 @@ pub fn extract_case_source_definition(
             Some((index + 1, start, line))
         })
         .find_map(|(line_number, start, line)| {
-            (legacy_name_line_has_sequential_tag(line)
+            ((legacy_name_line_has_sequential_tag(line)
+                && !steps.iter().any(|step| {
+                    step.meta.mysql_native.is_some() && step.source_range.contains(&start)
+                }))
                 || (frames.file_preface.contains(&start) && is_sequential_metadata(line, meta_re)))
             .then_some(line_number)
         });
@@ -1820,9 +1997,25 @@ fn prepare_sql_case(
         .and_then(|s| s.to_str())
         .ok_or_else(|| anyhow::anyhow!("invalid SQL file name: {}", sql_path.display()))?
         .to_string();
-    let case_dbs = detect_case_dbs(content, case_variables);
+    let original = content;
+    let (engine, mut native) = mysql_source(original, marker_re)
+        .with_context(|| format!("{}: invalid MySQL step", sql_path.display()))?;
+    let mut expected_variables = case_variables.clone();
+    if matches!(name_binding, MetadataNameBinding::Bound)
+        && (engine.contains("${mysql_db}")
+            || native
+                .values()
+                .any(|section| section.action.db() == MySqlDatabase::Case))
+    {
+        expected_variables.insert(
+            "mysql_db".into(),
+            novarocks_cluster_harness::mysql::private_database(),
+        );
+    }
+    let case_variables = &expected_variables;
+    let case_dbs = detect_case_dbs(&engine, case_variables);
     let content = substitute_placeholders(
-        content,
+        &engine,
         case_variables,
         &format!("{}: placeholder substitution", sql_path.display()),
     )?;
@@ -1864,6 +2057,10 @@ fn prepare_sql_case(
 
     let mut steps = Vec::new();
     for (query_number, range) in frames.sections {
+        if let Some(section) = native.remove(&query_number) {
+            steps.push(section.into_step(original, query_number));
+            continue;
+        }
         let prepared_section = &content[range.clone()];
         let section: Vec<_> = prepared_section.lines().map(ToString::to_string).collect();
         let section_id = if query_number == 1 {
@@ -1953,9 +2150,9 @@ fn prepare_sql_case(
     }
 
     Ok(Some(SqlCase {
-        expected_variables: case_variables.clone(),
-        namespace_rewrites,
         auto_db: case_variables.get("case_db").cloned().unwrap_or_default(),
+        expected_variables,
+        namespace_rewrites,
         source_file: sql_path.to_path_buf(),
         case_id: base_name,
         steps,

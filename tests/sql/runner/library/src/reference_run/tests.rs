@@ -130,8 +130,9 @@ esac
                 health_interval: Duration::from_millis(20),
             },
             Path::new("/repository"),
-            Path::new("/fixture/env.sh"),
+            Some(Path::new("/fixture/env.sh")),
             &image(Some("sha256:bound")),
+            None,
         )
     }
 
@@ -466,5 +467,38 @@ fn provided_catalogs_are_exactly_the_configured_ones() {
     assert_eq!(
         configured,
         names(&PROVIDED_CATALOGS.map(CatalogPurpose::name))
+    );
+}
+
+#[test]
+fn mysql_reference_config_keeps_the_template_and_rest_catalogs_separate() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("template");
+    std::fs::create_dir_all(source.join("catalog")).unwrap();
+    std::fs::write(source.join("jvm.config"), "-Xmx1G\n").unwrap();
+    std::fs::write(
+        source.join("catalog/ice_rest.properties"),
+        "connector.name=iceberg",
+    )
+    .unwrap();
+    let catalog = crate::mysql::Catalogs {
+        network: "mysql-test",
+        properties: BTreeMap::from([("mysql", "connector.name=mysql".into())]),
+    };
+    for rest in [false, true] {
+        let output = root.path().join(if rest { "both" } else { "mysql" });
+        create_config(&source, &output, rest, &catalog).unwrap();
+        assert_eq!(output.join("catalog/ice_rest.properties").exists(), rest);
+        assert!(output.join("catalog/mysql.properties").exists());
+        assert!(
+            std::fs::read_to_string(output.join("jvm.config"))
+                .unwrap()
+                .contains("-Duser.timezone=UTC")
+        );
+    }
+    assert!(!source.join("catalog/mysql.properties").exists());
+    assert_eq!(
+        std::fs::read_to_string(source.join("jvm.config")).unwrap(),
+        "-Xmx1G\n"
     );
 }

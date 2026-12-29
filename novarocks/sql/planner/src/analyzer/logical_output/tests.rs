@@ -156,6 +156,7 @@ fn context_with_control<'a>(
         next_subquery_id: Cell::new(0),
         collected_subqueries: RefCell::new(Vec::new()),
         cte_registry: RefCell::new(Default::default()),
+        enclosing: None,
     }
 }
 

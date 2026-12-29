@@ -7,6 +7,7 @@
 pub(super) mod client;
 pub(super) mod configuration;
 mod scheduling;
+mod statistics;
 
 use super::{
     REQUIRED_BACKENDS, Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures,
@@ -32,6 +33,7 @@ impl Scenario for FileResourceGroups {
             primary: "query.admission",
             secondary: &[
                 "role.configuration",
+                "role.health",
                 "trino.protocol",
                 "query.cancel",
                 "sql.session",
@@ -52,10 +54,16 @@ impl Scenario for FileResourceGroups {
         require_three_backends(context)?;
         configuration::rejected_preview(context)?;
         context.action(
-            "verified rejection and process exit for an independent unsupported memory limit",
+            "verified rejection and process exit for an independent invalid memory percentage",
         );
+        let before = statistics::verify(context, "before-restart")?;
+        context
+            .handle()
+            .restart_fe_with_after_exit_hook(&mut || Ok(()))?;
+        let after = statistics::verify(context, "after-restart")?;
+        ensure!(before != after, "group id reused after coordinator restart");
         let baseline = query_resources(context)?;
-        let mut trial = Trial::new(context)?;
+        let mut trial = Trial::new(context, "http")?;
         let primary = exercise(&mut trial);
         let cursors = trial.cleanup();
         drop(trial);
@@ -92,6 +100,8 @@ fn original_input(t: &mut Trial<'_>) -> Result<()> {
         "p=WITH+SESSION+query_priority+%3D+7+SELECT+1",
     )]);
     t.select(&prepared, "EXECUTE p", &["text"])?;
+    t.select(&prepared, "EXPLAIN (TYPE VALIDATE) EXECUTE p", &["text"])?;
+    t.select(&prepared, "EXPLAIN (TYPE VALIDATE) EXECUTE p  ", &["other"])?;
     t.select(&prepared, "EXECUTE p  ", &["other"])?;
     t.select(&prepared, "EXECUTE p\n", &["other"])?;
     let cases: [(&str, Group); 5] = [

@@ -37,10 +37,11 @@ fn key(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
-/// Preserve source offsets while excluding shell blocks and explicitly expected,
-/// actually rejected syntax payloads from catalog ownership analysis.
-pub(crate) fn trino_catalog_source(source: &str) -> String {
-    source_without_non_sql(source, |_, raw| {
+/// Preserve offsets while excluding MySQL and shell actions, plus explicitly
+/// expected and actually rejected syntax payloads, from catalog analysis.
+pub(crate) fn trino_catalog_source(source: &str) -> Result<String> {
+    let engine = crate::parser::engine_source(source)?;
+    Ok(source_without_non_sql(&engine, |_, raw| {
         let Ok(frames) = parser::frame_statements(raw) else {
             return false;
         };
@@ -49,7 +50,7 @@ pub(crate) fn trino_catalog_source(source: &str) -> String {
         };
         let sql = &raw[frame.source.start()..frame.source.end()];
         frame.lexical_failure.is_some() || parser::parse_statement(sql).is_err()
-    })
+    }))
 }
 
 fn source_without_non_sql(source: &str, rejected_statement: impl Fn(&str, &str) -> bool) -> String {
@@ -125,17 +126,13 @@ fn source_without_non_sql(source: &str, rejected_statement: impl Fn(&str, &str) 
         };
         // Only the analysis copy is masked. Valid statements retain their
         // spans and the rejected statement is submitted unchanged.
-        let blank = source[rejected.clone()]
-            .bytes()
-            .map(|byte| if byte == b'\n' { b'\n' } else { b' ' })
-            .collect::<Vec<_>>();
-        masked.replace_range(rejected, std::str::from_utf8(&blank).unwrap());
+        crate::parser::mask_range(&mut masked, rejected);
     }
     masked
 }
 #[cfg(test)]
 fn sql_source(source: &str) -> String {
-    trino_catalog_source(source)
+    trino_catalog_source(source).unwrap()
 }
 
 #[cfg(test)]
@@ -152,7 +149,7 @@ impl CatalogSymbols {
         crate::fixture_context::validate_run_id(run)?;
         let mut declared = BTreeSet::new();
         for source in sources {
-            let masked = trino_catalog_source(source);
+            let masked = trino_catalog_source(source)?;
             for frame in parser::frame_statements(&masked)? {
                 ensure!(
                     frame.lexical_failure.is_none(),
@@ -235,7 +232,7 @@ impl CatalogSymbols {
         if self.0.is_empty() {
             return Ok(source.into());
         }
-        let masked = trino_catalog_source(source);
+        let masked = trino_catalog_source(source)?;
         let frames =
             parser::frame_statements(&masked).context("frame prepared Trino catalog SQL")?;
         let mut edits = BTreeMap::new();

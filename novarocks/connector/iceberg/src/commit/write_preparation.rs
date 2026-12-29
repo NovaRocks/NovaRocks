@@ -294,7 +294,9 @@ pub(crate) fn insert_intent_support_denial(
         }
     }
 
-    None
+    crate::commit::model::validate_target_branch(metadata, target_ref)
+        .err()
+        .map(invalid)
 }
 
 fn bind_write_input(

@@ -62,6 +62,7 @@ pub fn authentication() -> AuthenticationConfig {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         passwords: vec![],
         groups: None,

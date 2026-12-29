@@ -109,6 +109,18 @@ struct CompletionAccessLoan<'a> {
     original: &'a CompletionAccessOriginal,
     body: Option<CompletionAccessBody>,
 }
+impl CompletionAccessLoan<'_> {
+    async fn seal(
+        &mut self,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
+    ) -> crate::preparation::ReadAccessSink<FrozenConnectorReadAccess> {
+        bindings.seal_catalog_observations().await;
+        self.body
+            .as_mut()
+            .and_then(|body| body.taken.take())
+            .expect("the same completion retains its read access")
+    }
+}
 impl Drop for CompletionAccessLoan<'_> {
     fn drop(&mut self) {
         let mut target = self.original.body.lock().unwrap_or_else(|p| p.into_inner());
@@ -354,6 +366,21 @@ impl CoordinatorCompletionCustody {
         }
     }
 
+    /// End a successful analysis without resuming SQL or publishing a plan.
+    /// The original owner releases unpaired access and closes its sources.
+    pub(crate) async fn finish_analysis(
+        &self,
+        authorized: AuthorizedCompletion,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
+    ) -> Result<(), StatementBackendHealthFailure> {
+        drop(authorized);
+        let mut loan = self.borrow_access();
+        let taken = loan.seal(bindings).await;
+        drop(taken.into_taken());
+        drop(loan);
+        self.close().await
+    }
+
     /// Plan the authorized statement for `workers`, then close its original
     /// sources.
     /// No caller cancellation can detach the borrowed close from its holder.
@@ -416,12 +443,7 @@ impl CoordinatorCompletionCustody {
         >,
         bindings: &dyn crate::read_catalog::OriginalCatalog,
     ) -> Result<(), StatementBackendHealthFailure> {
-        bindings.seal_catalog_observations().await;
-        let taken = loan
-            .body
-            .as_mut()
-            .and_then(|body| body.taken.take())
-            .expect("the same completion retains its read access");
+        let taken = loan.seal(bindings).await;
         let outcome = FinalPlanCompletionDriver::pair_completed(candidate, taken);
         {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -561,6 +583,18 @@ impl CoordinatorCompletionCustody {
         }
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn install_analysis_for_test(
+        &self,
+        facts: Arc<Facts>,
+        system: Arc<dyn SystemPlanning>,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        assert!(state.facts.is_none() && state.system.is_none() && !state.joined);
+        state.facts = Some(facts);
+        state.system = Some(system);
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn install_connector_for_test(&self, connector: Arc<CoordinatorConnectorReadFacts>) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
