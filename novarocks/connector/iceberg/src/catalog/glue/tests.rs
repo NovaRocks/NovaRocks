@@ -269,3 +269,21 @@ async fn drop_requires_positive_classification_and_an_acknowledged_delete() {
         2
     );
 }
+
+#[test]
+fn iceberg_defaults_to_skipping_glue_archives() {
+    for (value, expected) in [(None, true), (Some("false"), false), (Some("true"), true)] {
+        let config = prepare_glue_deployment_configuration(|key| {
+            if key == "hive.metastore.glue.skip-archive" {
+                value.map(|value| IcebergDeploymentText {
+                    value,
+                    sensitive: false,
+                })
+            } else {
+                None
+            }
+        })
+        .unwrap();
+        assert_eq!(config.glue.unwrap().skip_archive, expected);
+    }
+}
