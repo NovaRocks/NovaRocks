@@ -1947,7 +1947,10 @@ pub(crate) mod tests {
             ) -> StatementSessionRequest,
         ),
     ) {
+        use crate::application::CoordinatorLogicalExecutionRuntimeConfig;
         use crate::fixtures::functions::{Value, bundle_metadata, scalar_subset};
+        use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
+        use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;
         use novarocks_query::sql::session::registry::{
             EmptyCatalogPropertyDeclarationFactory, SessionPropertyRegistry,
         };
@@ -1958,25 +1961,31 @@ pub(crate) mod tests {
             &bundle_metadata(&[&Value]),
             &[OperatorFunction::Equal.catalog_name()],
         );
+        let policy = crate::application::test_constant_policy();
+        let properties = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
+            EmptyCatalogPropertyDeclarationFactory::new(
+                novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+            ),
+        )])
+        .unwrap();
         run_statement_service(
-            CoordinatorExecutionConfig::new_for_test(
+            CoordinatorExecutionConfig::new(
                 Arc::new(functions.metadata().clone()),
-                crate::application::test_constant_policy(),
+                CoordinatorLogicalExecutionRuntimeConfig::for_test(),
+                policy,
+                CompiledPackageCarrier::for_test(),
+                Arc::new(RequiredConstantInterpreter::new(
+                    Arc::new(functions),
+                    policy,
+                )),
+                Arc::new(properties),
             )
             // A held write and an independent Action must both be admitted.
             .with_statement_limits(novarocks_query_admission::AdmissionConfig {
                 query_concurrency_limit: 2,
                 ..crate::workload::original_owner_test_workload()
             })
-            .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DevMemory)
-            .with_session_property_registry_for_test(Arc::new(
-                SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
-                    EmptyCatalogPropertyDeclarationFactory::new(
-                        novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
-                    ),
-                )])
-                .unwrap(),
-            )),
+            .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DevMemory),
             connector_control,
             run,
         )
