@@ -270,6 +270,7 @@ impl ExprIndex {
 pub(crate) struct LogicalProperties {
     pub(crate) output_columns: Vec<OutputColumn>,
     pub(crate) grounded_rows: GroundedRows,
+    pub(crate) reported_scan_rows: Option<f64>,
     pub(crate) row_layout: Vec<ColumnId>,
     pub(crate) filter: Option<Arc<super::stats::FilterEvidence>>,
     pub(crate) row_count: f64,
@@ -283,6 +284,7 @@ impl LogicalProperties {
     pub(crate) fn statistics(&self) -> Statistics {
         Statistics {
             grounded_rows: self.grounded_rows,
+            reported_scan_rows: self.reported_scan_rows,
             row_layout: self.row_layout.clone(),
             filter: self.filter.clone(),
             column_statistics: self.column_statistics.clone(),
@@ -295,6 +297,7 @@ impl LogicalProperties {
             output_columns,
             row_count: stats.output_row_count,
             grounded_rows: stats.grounded_rows,
+            reported_scan_rows: stats.reported_scan_rows,
             row_layout: stats.row_layout,
             filter: stats.filter,
             row_count_confidence: stats.row_count_confidence,
@@ -308,6 +311,7 @@ impl LogicalProperties {
         Self {
             row_layout: output_columns.iter().map(|c| c.column_id).collect(),
             grounded_rows: GroundedRows::known(row_count),
+            reported_scan_rows: None,
             filter: None,
             output_columns,
             row_count,

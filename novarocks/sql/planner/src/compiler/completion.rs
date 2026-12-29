@@ -2300,6 +2300,7 @@ impl SqlFactBatch {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlDisplayIntent {
+    Io,
     Execute,
     Explain { level: ExplainLevel, analyze: bool },
 }
@@ -2518,6 +2519,7 @@ impl CompilerContinuation {
 /// One private pure-compiler transition. A pending transition cannot contain
 /// a lowered draft; only `Ready` owns the source-certified draft to consume.
 pub(crate) enum CompilerStep {
+    Io(Box<super::IoFacts>),
     Need {
         batch: SqlNeedBatch,
         continuation: CompilerContinuation,
@@ -2644,6 +2646,23 @@ impl SqlCompilation {
         state.set_worker_count(workers);
         Ok(self)
     }
+
+    /// Pick the IO stop only at the authorized binding boundary.
+    pub fn for_io(mut self) -> Result<Self, SqlCompileError> {
+        let CompilerContinuation::RelationAccess(state) = &mut self.continuation else {
+            return Err(SqlCompileError::InvalidRequest(
+                "IO requires a bound query".into(),
+            ));
+        };
+        state.explain_io();
+        Ok(self)
+    }
+}
+
+/// An IO document never carries or requires a physical fragment.
+pub enum SqlPlanningProgress {
+    Step(SqlCompileProgress),
+    Io(Box<super::IoFacts>),
 }
 
 pub enum SqlCompileProgress {
@@ -2746,6 +2765,20 @@ impl SqlCompiler {
         facts: SqlFactBatch,
         control: &super::SqlCompileControl,
     ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+        match Self::finish_planning(compilation, facts, control)? {
+            SqlPlanningProgress::Step(step) => Ok(step),
+            SqlPlanningProgress::Io(_) => Err(SqlCompileError::InvalidRequest(
+                "Expected physical plan, got IO facts".into(),
+            )
+            .into()),
+        }
+    }
+
+    pub fn finish_planning(
+        compilation: SqlCompilation,
+        facts: SqlFactBatch,
+        control: &super::SqlCompileControl,
+    ) -> Result<SqlPlanningProgress, SqlCompileProgressError> {
         control.check()?;
         let SqlCompilation {
             needs,
@@ -2797,7 +2830,10 @@ impl SqlCompiler {
                 .into());
             }
         };
-        advance_step(step, tracking, control)
+        match step {
+            CompilerStep::Io(io) => Ok(SqlPlanningProgress::Io(io)),
+            _ => advance_step(step, tracking, control).map(SqlPlanningProgress::Step),
+        }
     }
 }
 
@@ -3227,6 +3263,10 @@ fn advance_step(
     control: &super::SqlCompileControl,
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     match step {
+        CompilerStep::Io(_) => Err(SqlCompileError::InvalidRequest(
+            "IO facts require a display consumer".into(),
+        )
+        .into()),
         CompilerStep::Need {
             batch,
             continuation,

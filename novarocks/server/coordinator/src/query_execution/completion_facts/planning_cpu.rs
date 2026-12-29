@@ -26,7 +26,7 @@ use novarocks_sql::compiler::{
 };
 use novarocks_sql::compiler::{
     SqlCompileControl, SqlCompileProgress, SqlFactBatch, SqlFinalPlanCompileRequest,
-    SqlPlanningEnvironment, SqlSessionContext,
+    SqlPlanningEnvironment, SqlPlanningProgress, SqlSessionContext,
 };
 use std::sync::Arc;
 
@@ -71,14 +71,14 @@ fn request() -> SqlFinalPlanCompileRequest {
     )
 }
 
-fn verify_on_original_cpu(input: &mut Option<SqlCompileProgress>) -> Option<()> {
+fn verify_on_original_cpu(input: &mut Option<SqlPlanningProgress>) -> Option<()> {
     assert!(
         std::thread::current()
             .name()
             .expect("named dispatcher")
             .starts_with("dispatcher-query-")
     );
-    let SqlCompileProgress::Complete(completed) =
+    let SqlPlanningProgress::Step(SqlCompileProgress::Complete(completed)) =
         input.take().expect("original completion moved once")
     else {
         panic!("source-free derived maps must not request catalog observations");

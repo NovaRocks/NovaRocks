@@ -69,6 +69,7 @@ pub(super) fn stats() -> PhysicalPlanStats {
         column_statistics: HashMap::new(),
         cost_estimate: None,
         reorder_cost: None,
+        estimate_facts: Default::default(),
     }
 }
 

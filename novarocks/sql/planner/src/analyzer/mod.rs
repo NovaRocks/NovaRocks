@@ -687,6 +687,9 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
                 .map_err(|error| AnalyzeError::internal(error.to_string()))
         })
         .transpose()?;
+    // A policy on a later UNION arm must not discard evidence from earlier arms.
+    let mut factory = factory;
+    factory.access.collect_reader_filters |= catalog.policy_bindings().is_some_and(|p| p.applied());
     let factory = std::rc::Rc::new(std::cell::RefCell::new(factory));
     let ctx = AnalyzerContext {
         grouping_scope: std::cell::RefCell::new(None),
@@ -2002,6 +2005,12 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
 
+        if let Some(predicate) = &filter {
+            self.factory
+                .borrow_mut()
+                .access
+                .record_reader_filter(predicate);
+        }
         let auto = is_auto_group_by(&select.group_by);
         let group_by_keys = match grouping {
             Some(spec) => spec.keys.clone(),

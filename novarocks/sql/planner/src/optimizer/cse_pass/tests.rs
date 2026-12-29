@@ -1291,6 +1291,7 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         explain_stats: OptimizerExplainStats {
             cost_estimate: Some(stale_filter_estimate.clone()),
             reorder_cost: Some(stale_filter_estimate.clone()),
+            ..Default::default()
         },
         output_columns: vec![output_column(101, "a"), output_column(102, "b")],
         execution_props: PlanExecutionProps::default(),
@@ -1398,6 +1399,15 @@ fn cse_inserted_project_freezes_explain_self_cost() {
         execution_props: PlanExecutionProps::default(),
     };
 
+    let selected = Arc::new(crate::optimizer::statistics::SelectedEstimate::freeze(
+        &node.stats,
+        &CostEstimate {
+            cpu_cost: 123.75,
+            ..Default::default()
+        },
+        false,
+    ));
+    node.explain_stats.estimate_facts.root = Some(selected.clone());
     super::rewrite(
         &mut node,
         &mut arena,
@@ -1407,6 +1417,17 @@ fn cse_inserted_project_freezes_explain_self_cost() {
     )
     .unwrap();
     assert!(matches!(node.op, Operator::PhysicalProject(_)));
+    let root = node.explain_stats.estimate_facts.root.as_ref().unwrap();
+    assert!(Arc::ptr_eq(root, &selected));
+    assert_eq!(root.rows, Some(64.));
+    assert!(node.children[0].explain_stats.estimate_facts.root.is_none());
+    assert!(
+        node.children[0].children[0]
+            .explain_stats
+            .estimate_facts
+            .root
+            .is_none()
+    );
     let restored = &node.output_columns;
     let node = &node.children[0];
     assert_eq!(node.output_columns.len(), restored.len() + 1);

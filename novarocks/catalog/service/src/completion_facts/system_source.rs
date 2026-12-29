@@ -869,6 +869,19 @@ impl<V: CatalogViews> CoordinatorSystemTableFacts<V> {
 }
 #[async_trait]
 impl<V: CatalogViews> SystemPlanning for CoordinatorSystemTableFacts<V> {
+    async fn check_plan_names(
+        &self,
+        names: &novarocks_sql::compiler::PlanNames,
+    ) -> Result<(), SqlCompileError> {
+        let access = statement_access(&self.owners, &self.scope)?;
+        novarocks_query::preparation::access_checks::check_plan_names(
+            self.scope.access.connector_context().stop(),
+            &access,
+            names,
+        )
+        .await
+    }
+
     async fn prepare_show_query(
         &self,
         show: ShowInput,

@@ -16,6 +16,7 @@
 # under the License.
 
 """Read stored results directly and expand outdated definitions as their owners."""
+import json
 from contextlib import nullcontext
 from urllib.parse import quote
 
@@ -274,7 +275,29 @@ def rewrite(p, c):
              "query was not rewritten under file rules")
     etl.expect(query, [["east", 1800], ["north", 1800], ["west", 1800]])
     etl.reject(f"SELECT region FROM {at(c, 'facts_mv')}", "facts_mv")
+    if c.nova:
+        def io(statement):
+            doc = json.loads(etl.sql("EXPLAIN (TYPE IO) " + statement)[0][0])
+            names = [e["table"]["schemaTable"]["table"] for e in doc["inputTableColumnInfos"]]
+            check(names == ["facts_mv"], "expected only the public rewritten input")
+            check("__novarocks_mv_" not in str(doc), "hidden MV input escaped")
+            return doc["inputTableColumnInfos"][0]["constraint"]
+
+        io(query)
+        filtered = query.replace(" GROUP BY", " WHERE region='east' GROUP BY")
+        check("rewritten with mv: facts_mv" in str(etl.sql("EXPLAIN " + filtered)),
+              "filtered read must use the same publication")
+        etl.reject("EXPLAIN (TYPE IO) " + filtered, "Cannot display protected plan details")
+        rules(p, grant("facts", "etl"), schemas=[])
+        check("rewritten with mv: facts_mv" in str(etl.sql("EXPLAIN " + query)),
+              "hiding metadata should not disable rewriting")
+        etl.reject("EXPLAIN (TYPE IO) " + query, "Cannot display protected plan details")
+        rules(p, grant("facts", "etl"), grant("facts_mv", "etl"))
+        check(io(filtered)["columnConstraints"][0]["columnName"] == "region",
+              "rewritten predicate lost its public column")
     rules(p, grant("facts", "etl", denied=["amount"]), grant("facts_mv", "etl"))
+    if c.nova:
+        etl.reject("EXPLAIN (TYPE IO) " + query, "facts")
     for sql in (query, "EXPLAIN " + query):
         etl.reject(sql, "facts")
     etl.expect(f"SELECT count(*) FROM {at(c, 'facts_mv')}", [[6]])

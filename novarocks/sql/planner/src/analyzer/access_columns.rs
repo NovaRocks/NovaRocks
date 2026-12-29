@@ -175,6 +175,9 @@ pub(crate) struct AccessColumns {
     views: Vec<ViewFrame>,
     ordinary_table: bool,
     policy_applied: bool,
+    pub(super) collect_reader_filters: bool,
+    /// Independent reader predicates, before merging with any policy terms.
+    pub(crate) reader_filters: Vec<crate::analysis::TypedExpr>,
     physical: Vec<(usize, crate::binding::SqlTableBindingId, String)>,
     pub(super) mv_policy: Option<SqlMvPolicyAnalysis>,
     next_definition_view: usize,
@@ -385,6 +388,12 @@ impl AccessColumns {
             span,
             &read.context,
         )
+    }
+
+    pub(super) fn record_reader_filter(&mut self, filter: &crate::analysis::TypedExpr) {
+        if self.collect_reader_filters && self.views.is_empty() {
+            self.reader_filters.push(filter.clone());
+        }
     }
 
     pub(crate) fn policy_applied(&self) -> bool {
@@ -619,6 +628,7 @@ impl AccessColumns {
     pub(crate) fn take(&mut self) -> Vec<AccessRecord> {
         let mut state = std::mem::take(self);
         self.policy_applied = state.policy_applied;
+        self.reader_filters = state.reader_filters;
         for index in state.generated_targets.into_iter().rev() {
             if state.reads[index].bound_relation_mut().columns.is_empty() {
                 state.reads.remove(index);

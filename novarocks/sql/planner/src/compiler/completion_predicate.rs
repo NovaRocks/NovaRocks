@@ -19,7 +19,7 @@
 //! Column identity comes from the original scan projection or declaration.
 //! The original root shape determines read eligibility independently of extraction precision.
 
-mod translation;
+pub(super) mod translation;
 use super::SqlCompileError;
 use translation::{Environment, checked_intersect, resolve, translate_connector};
 pub(super) use translation::{TranslationOutcome, translate_system};
@@ -409,7 +409,7 @@ fn exact_predicate_value_type(data_type: &DataType) -> Option<ConnectorValueType
         _ => super::completion::connector_type_for_engine(data_type),
     }
 }
-const fn reverse_comparison(op: BinOp) -> BinOp {
+pub(super) const fn reverse_comparison(op: BinOp) -> BinOp {
     match op {
         BinOp::Lt => BinOp::Gt,
         BinOp::Le => BinOp::Ge,
@@ -444,4 +444,4 @@ pub(super) fn reads_predicate_value(expression: &TypedExpr) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
