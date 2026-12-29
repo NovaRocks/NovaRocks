@@ -377,7 +377,7 @@ impl Seen {
     }
 }
 
-// Design: ADR-0448 (docs/adr/ADR-0448-keep-numeric-aggregate-order-and-result-types.md)
+// Design: ADR-0450 (docs/adr/ADR-0450-keep-numeric-aggregate-order-and-result-types.md)
 // The closed partition and the resumable stream use the same transitions.
 // A DISTINCT frame owns its first occurrences, never a retractable subtotal.
 pub(super) struct NumericFrames<K: InlineAggregateWindowKernel> {

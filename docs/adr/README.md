@@ -165,7 +165,7 @@ code-anchors:
 
 ### pipeline-execution
 
-- [ADR-0448](ADR-0448-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
+- [ADR-0450](ADR-0450-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0438](ADR-0438-keep-boundary-peers-by-rank-in-topn.md) — FETCH FIRST WITH TIES 为何按 rank 保留候选，哪些 TopN 优化可以沿用、哪些必须停用（active）
 - [ADR-0437](ADR-0437-start-empty-groups-in-the-stage-that-reads-rows.md) — 空的分组集合没有输入时由谁产出一行，多个 Task 怎样只留一行（active）
 - [ADR-0436](ADR-0436-settle-all-set-operations-on-the-left-rows.md) — INTERSECT ALL 与 EXCEPT ALL 为何保留左侧的行，次数由谁统计、怎样逐行结算（active，部分替代 ADR-0243 对 ALL 的拒绝）
@@ -501,9 +501,10 @@ code-anchors:
 
 ### sql-compiler
 
-- [ADR-0448](ADR-0448-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
+- [ADR-0450](ADR-0450-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
+- [ADR-0449](ADR-0449-group-lateral-aggregates-by-a-row-key.md) — 读左列的 LATERAL 聚合为何按左行编号分组，空明细、参数错误和 LEFT 补行怎样处理（active）
+- [ADR-0448](ADR-0448-rewrite-lateral-queries-into-joins.md) — 读左列的 LATERAL 为何在构建逻辑计划时改写成连接，左连接的命中和求值范围怎样保住（active）
 - [ADR-0446](ADR-0446-validate-statements-at-the-authorized-analysis-boundary.md) — 校验何时完成授权，怎样复用 INSERT 目标声明且不打开写会话（active）
-- [ADR-0445](ADR-0445-rewrite-lateral-queries-into-joins.md) — 读左列的 LATERAL 为何在构建逻辑计划时改写成连接，左连接的命中和求值范围怎样保住（active）
 - [ADR-0442](ADR-0442-share-pivot-inputs-below-the-aggregation.md) — PIVOT 的多个聚合、元组取值和子查询哪些要按取值复制，哪些每行只算一次，分组集合何时展开（active，部分替代 ADR-0441 裁决 2 和 4）
 - [ADR-0441](ADR-0441-expand-pivot-into-filtered-aggregates.md) — PIVOT 为何在分析时展开成带 FILTER 的聚合，列名和易变输入怎样处理（active，逐调用复制和共用输入的完整规则见 ADR-0442）
 - [ADR-0440](ADR-0440-sample-data-splits-before-assignment.md) — TABLESAMPLE SYSTEM 的一段是什么，为何在分配 Split 之前取舍，哪些关系可以抽样（active）

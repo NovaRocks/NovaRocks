@@ -171,6 +171,7 @@ fn inner_correlated_agg() -> LogicalPlanNode {
             }],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![filter],
         None,
@@ -359,6 +360,7 @@ fn push_down_apply_agg_filter_keeps_residual_filter() {
             }],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -660,6 +662,7 @@ fn push_down_apply_agg_filter_promotes_multiple_correlation_keys() {
             }],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![filter],
         None,

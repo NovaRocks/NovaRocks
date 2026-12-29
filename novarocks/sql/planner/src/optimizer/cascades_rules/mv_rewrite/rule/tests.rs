@@ -299,6 +299,7 @@ fn mv_descriptor(mv_low: i64) -> (SpjgDescriptor, ScalarArena) {
             output_columns: vec![a.clone(), b.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -338,6 +339,7 @@ fn direct_agg_candidate(mv_low: i64) -> MvRewriteCandidate {
             output_columns: vec![a.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -434,6 +436,7 @@ fn rollup_binding_control_is_fatal_instead_of_an_optional_candidate_miss() {
             output_columns: vec![a.clone(), s],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -498,6 +501,7 @@ fn rollup_candidate_miss_stops_before_a_later_binding_control_failure() {
             output_columns: vec![a.clone(), first, second],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![base_scan(&[a, v])],
         None,
@@ -575,6 +579,7 @@ fn injects_rollup_alternative() {
             output_columns: vec![a.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -666,6 +671,7 @@ fn direct_and_rollup_preserve_guard_before_fallible_key_compensation() {
             output_columns: vec![a.clone(), s],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode { predicate }),
@@ -756,6 +762,7 @@ fn stored_text_of_a_floating_group_key_cannot_hide_its_original_dependency() {
                 output_columns: keys.iter().chain([&sum]).cloned().collect(),
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![input],
             None,
@@ -863,6 +870,7 @@ fn candidate_without_publication_proof_never_reaches_the_rewrite_rule() {
             output_columns: vec![a.clone(), s],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -908,6 +916,7 @@ fn direct_rewrite_uses_layout_when_group_key_output_pruned() {
             output_columns: vec![a.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -970,6 +979,7 @@ fn rollup_rewrite_uses_layout_when_group_key_output_pruned() {
             output_columns: vec![a.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -1034,6 +1044,7 @@ fn rejects_multitable_mv_descriptor_candidate() {
             output_columns: vec![a.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -1110,6 +1121,7 @@ fn multi_table_query_descriptor_does_not_rewrite_against_single_table_candidate(
             output_columns: vec![a.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -1167,6 +1179,7 @@ fn no_injection_when_predicate_not_contained() {
             output_columns: vec![a.clone(), s.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -1602,6 +1615,7 @@ fn global_count_direct_accepts_exact_input_and_rejects_even_constant_compensatio
                 output_columns: vec![output.clone()],
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![input],
             None,
@@ -1692,6 +1706,7 @@ fn scalar_count_rollup_and_coalesce_keep_original_decimal_policy() {
             output_columns: vec![mv_a.clone(), mv_c.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
@@ -1755,6 +1770,7 @@ fn scalar_count_rollup_and_coalesce_keep_original_decimal_policy() {
             output_columns: vec![cnt.clone()],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         }),
         vec![LogicalPlanNode::new(
             LogicalPlanKind::Filter(PlanFilterNode {
