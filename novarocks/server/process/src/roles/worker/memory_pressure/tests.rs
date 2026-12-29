@@ -36,6 +36,7 @@ fn controller() -> Controller {
     let layout = WorkerMemoryLayout::new(1000, Some(100), Some(800)).unwrap();
     let manager = LocalMemoryManager::from_worker_layout(layout).unwrap();
     Controller {
+        disk: None,
         layout,
         pool: manager.pool_handle().unwrap(),
         history: History {
@@ -50,6 +51,50 @@ fn signals() -> Stop {
         role: role_stop_channel().1,
         local: role_stop_channel().1,
     }
+}
+
+#[test]
+fn pressure_releases_the_disk_index_before_purge_and_resumes_on_a_valid_low_sample() {
+    use novarocks_fs::file_system_cache::disk::{DiskConfig, DiskDirectory, DiskStore};
+
+    let root = tempfile::tempdir().unwrap();
+    let disk = DiskStore::open_observed(
+        DiskConfig {
+            directories: vec![DiskDirectory {
+                path: root.path().to_owned(),
+                capacity: 1 << 20,
+            }],
+            page_size: 64 * 1024,
+            ttl: Duration::from_secs(3600),
+        },
+        Default::default(),
+        |work| work(),
+    )
+    .unwrap();
+    disk.recover().unwrap();
+    assert!(disk.snapshot()[0].ready);
+    let mut controller = controller();
+    controller.disk = Some(disk.clone());
+    let mut unavailable = reading(300, 700);
+    unavailable.stats.as_mut().unwrap().resident_bytes = Err("resident".into());
+    let mut samples = [reading(300, 900), reading(300, 810), unavailable, reading(300, 899)].into_iter();
+    let stop = signals();
+    for expected in [false, false, true] {
+        controller
+            .tick(
+                &stop,
+                Instant::now,
+                || samples.next().unwrap(),
+                || {
+                    assert!(!disk.snapshot()[0].ready);
+                    Ok(())
+                },
+                |_, _| panic!("no protection expected"),
+            )
+            .unwrap();
+        assert_eq!(disk.snapshot()[0].ready, expected);
+    }
+    assert!(samples.next().is_none());
 }
 
 #[test]
@@ -262,6 +307,7 @@ fn slow_exit_does_not_reduce_the_new_resident_sample() {
     let memory = LocalMemoryManager::from_worker_layout(layout).unwrap();
     for high in [16 * GIB, 17 * GIB, 18 * GIB] {
         let mut controller = Controller {
+            disk: None,
             layout,
             pool: memory.pool_handle().unwrap(),
             history: History {

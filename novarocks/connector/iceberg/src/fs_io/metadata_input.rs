@@ -29,7 +29,7 @@ use std::sync::{Arc, OnceLock};
 
 pub(super) type InputSlot = Arc<tokio::sync::OnceCell<Arc<PreparedRead>>>;
 
-use novarocks_fs::{BoundFile, FileCancellation, FileIdentity, FileReadRange, FileReference};
+use novarocks_fs::{BoundFile, FileCancellation, FileReadRange};
 
 pub(super) enum PreparedRead {
     Memory(MemoryRead),
@@ -80,16 +80,7 @@ impl IcebergFsStorage {
                         .request_context()
                         .map(FileCancellation::from_connector_request)
                         .unwrap_or_default();
-                    let bind = |len| {
-                        handle
-                            .bind_location(path, FileIdentity::new(path, len, None))
-                            .map_err(disk_error)
-                    };
-                    let len = bind(0)?.stat(&stop).await.map_err(disk_error)?;
-                    let file = bind(len)?
-                        .pin_reference(FileReference::Metadata, &stop)
-                        .await
-                        .map_err(disk_error)?;
+                    let file = handle.bind_metadata(path, &stop).await.map_err(disk_error)?;
                     return Ok(Arc::new(PreparedRead::Disk {
                         access: IcebergFsAccess::new(handle),
                         file: Box::new(file),

@@ -417,6 +417,19 @@ impl FsAccessHandle {
         })
     }
 
+    /// Discover length and the conditional identity from the same metadata
+    /// response. A connector-supplied file length is never overwritten here.
+    pub async fn bind_metadata(
+        &self,
+        path: &str,
+        cancellation: &FileCancellation,
+    ) -> FileResult<BoundFile> {
+        let mut file = self.bind_location(path, FileIdentity::new(path, 0, None))?;
+        let metadata = file.stat_metadata(cancellation).await?;
+        file.identity.file_size = metadata.content_length();
+        file.pin_observed(FileReference::Metadata, cancellation, Some(metadata)).await
+    }
+
     fn resolve_bound_relative_path(&self, location: &FsLocation) -> FileResult<String> {
         if location.scheme() != self.scheme {
             return Err(FileError::invalid(
@@ -1190,9 +1203,18 @@ impl BoundFile {
     }
 
     pub async fn pin_reference(
+        self,
+        reference: FileReference,
+        cancellation: &FileCancellation,
+    ) -> FileResult<Self> {
+        self.pin_observed(reference, cancellation, None).await
+    }
+
+    async fn pin_observed(
         mut self,
         reference: FileReference,
         cancellation: &FileCancellation,
+        observed: Option<Metadata>,
     ) -> FileResult<Self> {
         cancellation.check()?;
         if let Some(generation) = self.identity.generation() {
@@ -1219,7 +1241,10 @@ impl BoundFile {
         if self.access.scheme != FsScheme::ObjectStore || !(versioned || conditional) {
             return Ok(self);
         }
-        let metadata = self.stat_metadata(cancellation).await?;
+        let metadata = match observed {
+            Some(metadata) => metadata,
+            None => self.stat_metadata(cancellation).await?,
+        };
         if metadata.content_length() != self.identity.file_size() {
             return Err(FileError::new(
                 FileErrorKind::Corrupt,

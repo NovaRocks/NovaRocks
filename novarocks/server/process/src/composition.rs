@@ -1272,10 +1272,10 @@ impl crate::launch::RoleHttpConfig {
 #[test]
 fn worker_memory_scrapes_share_allocator_epoch() {
     use novarocks_memory::pressure::{PressureSample, PurgeOutcome, decide};
+    use novarocks_memory::protection::WorkerMemoryLayout;
     use novarocks_node_management::management_http::RoleMetricsRenderer;
     use novarocks_worker_server::worker_metrics::WorkerMetricsRegistry;
     use std::time::Instant;
-    use novarocks_memory::protection::WorkerMemoryLayout;
     use tokio::runtime::Builder;
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let layout = WorkerMemoryLayout::new(1 << 30, None, None).unwrap();

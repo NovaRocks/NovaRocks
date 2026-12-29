@@ -168,6 +168,7 @@ struct History {
 }
 
 struct Controller {
+    disk: Option<Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
     layout: WorkerMemoryLayout,
     pool: Arc<MemoryPool>,
     history: History,
@@ -203,7 +204,15 @@ impl Controller {
             return None;
         }
         let mut elapsed = Duration::ZERO;
-        let outcome = if pressure::classify(self.layout, &before) == InitialReading::Purge {
+        let reading = pressure::classify(self.layout, &before);
+        if let Some(store) = &self.disk {
+            match reading {
+                InitialReading::Purge => store.set_pressure(true),
+                InitialReading::Direct => store.set_pressure(false),
+                InitialReading::Unavailable => {}
+            }
+        }
+        let outcome = if reading == InitialReading::Purge {
             let started = Instant::now();
             let result = purge();
             elapsed = started.elapsed();
@@ -266,6 +275,7 @@ pub(super) fn install(
     };
     let layout = observation.layout;
     let mut controller = Controller {
+        disk: disk.clone(),
         layout,
         pool: worker
             .memory
@@ -282,7 +292,6 @@ pub(super) fn install(
     let (pages, sampler) = pages::install(role, host, layout, origin, &worker.memory);
     #[cfg(novarocks_dev_controls)]
     let mut cycle = 0u64;
-    let manager = disk.clone();
     let supervisor = Supervisor::start(role, move |stop| {
         #[cfg(novarocks_dev_controls)]
         let started = Instant::now();
@@ -322,13 +331,6 @@ pub(super) fn install(
                 result
             },
         ) {
-            if let Some(store) = &manager {
-                match pressure::classify(layout, &decision.before) {
-                    InitialReading::Purge => store.set_pressure(true),
-                    InitialReading::Direct => store.set_pressure(false),
-                    InitialReading::Unavailable => {}
-                }
-            }
             if let Some(report) = &protection {
                 tracing::warn!(
                     process=%worker.process,

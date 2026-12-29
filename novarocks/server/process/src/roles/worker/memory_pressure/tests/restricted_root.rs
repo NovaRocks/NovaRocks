@@ -158,6 +158,7 @@ fn accepted_root_allocates_under_pressure_and_only_affects_later_samples() {
         let layout = WorkerMemoryLayout::new(p, Some(8 * MIB), Some(32 * MIB)).unwrap();
         let memory = LocalMemoryManager::from_worker_layout(layout).unwrap();
         let mut controller = Controller {
+            disk: None,
             layout,
             pool: memory.pool_handle().unwrap(),
             history: History {
