@@ -297,6 +297,10 @@ pub struct PublicationSnapshot {
 }
 
 fn publication_snapshot(request: &Value) -> Option<PublicationSnapshot> {
+    result_snapshot(request, RetainedMvCommit::Publication)
+}
+
+fn result_snapshot(request: &Value, kind: RetainedMvCommit) -> Option<PublicationSnapshot> {
     expected_table_uuid(request)?;
     let expected = expected_main_requirement(request)?;
     let parent = if expected.is_null() {
@@ -315,13 +319,20 @@ fn publication_snapshot(request: &Value) -> Option<PublicationSnapshot> {
     let snapshot = &added.next()?["snapshot"];
     let summary = &snapshot["summary"];
     let operation = summary["operation"].as_str()?;
+    let witness = summary.get("novarocks.mv.view-version-carry.v1");
+    match kind {
+        RetainedMvCommit::Publication if witness.is_none() => {}
+        RetainedMvCommit::VersionCarry if operation == "append" && parent.is_some() => {
+            witness?.as_str()?;
+        }
+        _ => return None,
+    }
     if added.next().is_some()
         || main.next().is_some()
         || Some(snapshot_id) == parent
         || snapshot["snapshot-id"].as_i64()? != snapshot_id
         || snapshot["parent-snapshot-id"] != *expected
         || !matches!(operation, "append" | "overwrite" | "delete")
-        || summary.get("novarocks.mv.view-version-carry.v1").is_some()
         || summary["novarocks.document.slot-change.v1"] == "true"
     {
         return None;
@@ -552,6 +563,7 @@ struct ExactTableTarget {
 #[serde(rename_all = "kebab-case")]
 pub enum RetainedMvCommit {
     Publication,
+    VersionCarry,
     AggregateState,
     ManagementSlot,
 }
@@ -2205,8 +2217,11 @@ fn expected_table_uuid(request: &Value) -> Option<&str> {
 }
 
 fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
-    if kind == RetainedMvCommit::Publication {
-        return publication_snapshot(request).is_some();
+    if matches!(
+        kind,
+        RetainedMvCommit::Publication | RetainedMvCommit::VersionCarry
+    ) {
+        return result_snapshot(request, kind).is_some();
     }
     let Some(updates) = request["updates"].as_array() else {
         return false;
@@ -2243,7 +2258,9 @@ fn matches_mv_commit_updates(request: &Value, kind: RetainedMvCommit) -> bool {
 
 fn snapshot_record_key(kind: RetainedMvCommit) -> Option<&'static str> {
     match kind {
-        RetainedMvCommit::Publication => Some("novarocks.doc.v2.record.novarocks.mv~publication"),
+        RetainedMvCommit::Publication | RetainedMvCommit::VersionCarry => {
+            Some("novarocks.doc.v2.record.novarocks.mv~publication")
+        }
         RetainedMvCommit::AggregateState => {
             Some("novarocks.doc.v2.record.novarocks.mv.aggregate-state~aggregate-state")
         }
@@ -2364,6 +2381,7 @@ fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
     let kinds = [
         RetainedMvCommit::ManagementSlot,
         RetainedMvCommit::Publication,
+        RetainedMvCommit::VersionCarry,
         RetainedMvCommit::AggregateState,
     ]
     .into_iter()
@@ -2833,6 +2851,17 @@ mod tests {
         request["updates"][0]["snapshot"]["summary"]["novarocks.mv.view-version-carry.v1"] =
             json!("carry");
         assert!(publication_snapshot(&request).is_none());
+        let body = serde_json::to_vec(&request).unwrap();
+        assert!(is_retained_mv_commit(&body, RetainedMvCommit::VersionCarry));
+        assert_eq!(
+            observe_mv_commit(&body).unwrap().kinds,
+            vec![RetainedMvCommit::VersionCarry]
+        );
+        request["updates"][0]["snapshot"]["summary"]["operation"] = json!("replace");
+        assert!(!matches_mv_commit_updates(
+            &request,
+            RetainedMvCommit::VersionCarry
+        ));
     }
 
     /// Consume the complete bounded request before the downstream fixture replies.
