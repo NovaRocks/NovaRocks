@@ -1,29 +1,29 @@
--- query 6
+-- query 7
 -- types	integer	varchar	date	timestamp(6)
 id	name	d	dt
 1	alice	2024-01-01	2024-01-01 12:00:00.123456
 2	bob	2024-01-01	2024-01-01 12:00:00.123456
 
--- query 8
+-- query 9
 -- types	integer	varchar	date	timestamp(6)
 id	name	d	dt
 1	alice	2024-01-01	2024-01-01 12:00:00.123456
 2	bob	2024-01-01	2024-01-01 12:00:00.123456
 3	charlie	2024-01-01	2024-01-01 12:00:00.123456
 
--- query 11
+-- query 12
 -- types	bigint
 changed_files
 0
 
--- query 12
+-- query 13
 -- types	integer	timestamp(6)	timestamp(6)
 id	d	dt
 1	2024-01-01 00:00:00.000000	2024-01-01 12:00:00.123456
 2	2024-01-01 00:00:00.000000	2024-01-01 12:00:00.123456
 3	2024-01-01 00:00:00.000000	2024-01-01 12:00:00.123456
 
--- query 15
+-- query 16
 -- types	integer	timestamp(6)	timestamp(6)
 id	d	dt
 1	2024-01-01 00:00:00.000000	2024-01-01 12:00:00.123456
@@ -32,12 +32,12 @@ id	d	dt
 4	2024-01-01 00:00:00.000000	2024-01-01 12:00:00.123456
 5	NULL	2024-01-01 12:00:00.123456
 
--- query 23
+-- query 24
 -- types	bigint
 changed_files
 0
 
--- query 25
+-- query 26
 -- types	integer	date
 id	d
 1	2300-01-01
