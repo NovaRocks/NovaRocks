@@ -588,8 +588,10 @@ fn only_the_parquet_variant_annotation_hides_encoding_fields() {
     let mapping = parse_name_mapping(r#"[{"field-id":1,"names":["payload"],"fields":[{"field-id":2,"names":["metadata"]},{"field-id":3,"names":["value"]}]}]"#).unwrap();
     let mapped = apply_name_mapping_to_schema(&plain, &mapping).unwrap();
     assert_eq!(schema_field_id_coverage(&mapped).unwrap(), (3, 3));
-    let identified =
-        row.with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), "1".into())].into());
+    let identified = row.with_metadata(std::collections::HashMap::from([(
+        PARQUET_FIELD_ID_META_KEY.to_string(),
+        "1".to_string(),
+    )]));
     let partial = Arc::new(Schema::new(vec![identified.clone()]));
     assert!(crate::file_reader::field_identity::original_field_id_coverage(&partial).is_err());
     let variant = Arc::new(Schema::new(vec![
@@ -603,8 +605,10 @@ fn extra_field_ids_must_not_overlap_future_allocations() {
     use super::check_registration_ids;
     use arrow::datatypes::Schema;
     let field = |name: &str, ty, id: i32| {
-        Field::new(name, ty, true)
-            .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_owned(), id.to_string())].into())
+        Field::new(name, ty, true).with_metadata(std::collections::HashMap::from([(
+            PARQUET_FIELD_ID_META_KEY.to_owned(),
+            id.to_string(),
+        )]))
     };
     let item = field("item", DataType::Int32, 9);
     let list = field("old", DataType::List(Arc::new(item)), 4);
