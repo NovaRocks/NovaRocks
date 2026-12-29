@@ -193,7 +193,7 @@ pub(super) fn plan_relation_scoped(
                         condition,
                     };
                     let join = match lateral {
-                        Some(span) => LateralPlanner::new(span, factory, control)
+                        Some(lateral) => LateralPlanner::new(lateral, factory, control)
                             .plan_join(left, right, join)?,
                         None => LogicalPlanNode::new(
                             LogicalPlanKind::Join(join),

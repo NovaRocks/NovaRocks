@@ -154,7 +154,9 @@ impl<'a> super::AnalyzerContext<'a> {
         let siblings = reads_siblings(&join.right).then_some(&current_scope);
         let (right_rel, right_scope) = self.analyze_from_with_outer(&join.right, siblings)?;
         let (mut join_kind, constraint) = parse_join_operator(join.kind, join.criteria.as_ref());
-        let lateral = lateral_query(&join.right).map(|query| query.span);
+        let lateral = lateral_query(&join.right)
+            .map(|query| self.bind_lateral(query.span))
+            .transpose()?;
         if super::json_table::occurrence(&join.right).is_some() {
             join_kind = self.check_json_table_join(join, &right_rel, &current_scope)?;
         } else if lateral.is_some() {
@@ -318,6 +320,36 @@ impl<'a> super::AnalyzerContext<'a> {
         }));
 
         Ok((current_rel, current_scope))
+    }
+
+    fn bind_lateral(&self, span: novarocks_sql_parser::Span) -> Result<Lateral, AnalyzeError> {
+        // The key only separates rows, so the definition of a view that uses
+        // LATERAL does not become volatile. This binding records no effects.
+        let key = super::expression_typing::type_scalar_call_with_catalog(
+            self.function_catalog,
+            novarocks_expression::typing::NodeShape::CatalogCall {
+                name: "uuid",
+                expected_result: None,
+            },
+            vec![],
+            self.sql_semantics.sql_mode().decimal_overflow_policy(),
+            self.constant_policy,
+            self.control,
+            span,
+        )?;
+        Ok(Lateral {
+            span,
+            row_key: TypedExpr {
+                value_type: key.value_type().clone(),
+                kind: ExprKind::FunctionCall {
+                    name: "uuid".to_owned(),
+                    args: key.args.into(),
+                    distinct: false,
+                    volatility: key.binding.semantics.volatility,
+                    binding: key.binding,
+                },
+            },
+        })
     }
 
     /// RIGHT and FULL joins keep right rows that have no left row, so their

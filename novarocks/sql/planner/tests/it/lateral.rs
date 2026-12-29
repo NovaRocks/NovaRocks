@@ -140,3 +140,68 @@ fn only_a_lateral_query_after_the_relation_reads_it() {
         assert!(sql[start..].starts_with(text), "{sql}: {start}");
     }
 }
+
+/// The joins of a plan and the key counts of its aggregates. Both stages of a
+/// split aggregate have the same keys.
+#[track_caller]
+fn aggregation(sql: &str) -> (Vec<(&'static str, JoinKind)>, Vec<usize>) {
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Aggregate, Numeric, Value, Conversion],
+        sql,
+        &[
+            Field::new("a", DataType::Int64, true),
+            Field::new("b", DataType::Int64, true),
+        ],
+    );
+    let (mut joins, mut keys) = (Vec::new(), Vec::new());
+    for fragment in compiled.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            match &node.kind {
+                NodeKind::HashJoin { kind, .. } => joins.push(("hash", *kind)),
+                NodeKind::NestLoopJoin { kind, .. } => joins.push(("loop", *kind)),
+                NodeKind::Aggregate { group_by, .. } => keys.push(group_by.len()),
+                _ => {}
+            }
+        }
+    }
+    keys.dedup();
+    (joins, keys)
+}
+
+#[test]
+fn a_lateral_aggregate_joins_once_and_groups_by_the_left_row() {
+    use JoinKind::{Inner, LeftOuter};
+    let global = "(SELECT count(*) AS n FROM t r WHERE r.a = o.a) u";
+    let grouped = "(SELECT r.b, count(*) AS n FROM t r WHERE r.a = o.a GROUP BY r.b) u";
+    for (sql, join, keys) in [
+        // The key of the left row, and the left columns that have a reader.
+        (
+            format!("SELECT u.n FROM t o, LATERAL {global}"),
+            LeftOuter,
+            1,
+        ),
+        (
+            format!("SELECT o.b, u.n FROM t o, LATERAL {global}"),
+            LeftOuter,
+            2,
+        ),
+        (
+            format!("SELECT u.n FROM t o LEFT JOIN LATERAL {global} ON TRUE"),
+            LeftOuter,
+            1,
+        ),
+        (format!("SELECT u.n FROM t o, LATERAL {grouped}"), Inner, 2),
+        // Grouped before the join, by its own key and the correlated one.
+        (
+            format!("SELECT o.b, u.n FROM t o LEFT JOIN LATERAL {grouped} ON u.n > 1"),
+            LeftOuter,
+            2,
+        ),
+    ] {
+        assert_eq!(
+            aggregation(&sql),
+            (vec![("hash", join)], vec![keys]),
+            "{sql}"
+        );
+    }
+}

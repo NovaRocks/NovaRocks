@@ -1227,6 +1227,7 @@ mod tests {
                 output_columns: vec![output_column(1, "l_k"), output_column(10, "r_k")],
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![input],
             None,

@@ -54,7 +54,7 @@ pub struct ClientQuerySummary {
 }
 
 impl ClientQueries {
-    // Design: ADR-0448 (docs/adr/ADR-0448-report-statement-progress-and-usage-from-the-original-statement.md)
+    // Design: ADR-0450 (docs/adr/ADR-0450-report-statement-progress-and-usage-from-the-original-statement.md)
     /// The caller holds the registry, so no statement can settle in between.
     pub(super) fn summary(&self) -> ClientQuerySummary {
         let mut summary = ClientQuerySummary {
