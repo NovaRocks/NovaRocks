@@ -1,0 +1,137 @@
+-- query 2
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+11	1100	0
+12	1200	1
+13	1300	2
+14	1400	3
+
+-- query 3
+-- types	bigint
+n
+4
+
+-- query 4
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+11	1100	0
+12	1200	1
+13	1300	2
+14	1400	3
+
+-- query 5
+-- types	bigint
+n
+4
+
+-- query 6
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+11	1100	0
+12	1200	1
+13	1300	2
+14	1400	3
+
+-- query 7
+-- types	bigint
+n
+4
+
+-- query 8
+-- types	bigint	varchar	bigint
+order_id	region	amount
+10	CN	1000
+11	CN	1100
+12	US	1200
+13	CN	1300
+14	CN	1400
+
+-- query 9
+-- types	bigint	bigint
+order_id	amount
+10	1000
+11	1100
+13	1300
+14	1400
+
+-- query 10
+-- types	bigint	bigint
+order_id	amount
+10	1000
+11	1100
+13	1300
+14	1400
+
+-- query 11
+-- types	bigint	bigint
+amount	amount
+1000	1000
+1100	1100
+1300	1300
+1400	1400
+
+-- query 12
+-- types	bigint
+n
+5
+
+-- query 13
+-- types	bigint
+n
+0
+
+-- query 14
+-- types	bigint	bigint
+order_id	copies
+11	2
+12	2
+13	2
+14	2
+
+-- query 15
+-- types	bigint
+order_id
+11
+12
+13
+14
+
+-- query 16
+-- types	bigint
+order_id
+11
+12
+13
+14
+
+-- query 21
+-- types	bigint
+n
+0
+
+-- query 22
+-- types	bigint
+n
+0
+
+-- query 25
+-- types	bigint
+id
+10
+11
+
+-- query 26
+-- types	bigint
+n
+2
+
+-- query 29
+-- types	bigint
+id
+10
+11
+
+-- query 30
+-- types	bigint
+n
+2

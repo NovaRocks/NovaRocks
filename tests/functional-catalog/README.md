@@ -736,6 +736,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_metadata_tables`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_partition_evolution`
@@ -892,6 +893,7 @@ Iceberg scan results, lineage, and data decoding
 - `system-scenario:connector/iceberg-progressive-discovery` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery.rs)
 - `system-scenario:connector/iceberg-scan-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
+- `system-scenario:iceberg/orc-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 - `system-scenario:iceberg/short-range-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
 **System secondary**
