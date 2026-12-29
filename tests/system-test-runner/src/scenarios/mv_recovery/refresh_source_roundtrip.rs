@@ -4,6 +4,7 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 //! Compare public names, bound input positions and physical results across FE restart.
+use super::super::mv_uea7_documents::commit_updates;
 use super::*;
 use novarocks_cluster_harness::mv_snapshot_oracle::{
     RefreshSample, RefreshState, SourceState, verify_sample,
@@ -97,6 +98,7 @@ impl Scenario for Roundtrip {
         };
         lake.five_choices(cx, &mut conn)?;
         lake.nested(cx, &mut conn)?;
+        lake.empty_main(cx, &mut conn)?;
         cx.handle().kill_fe()?;
         restart_coordinator(cx, "reopen MV source selections and public dependencies")?;
         let mut conn = connect(cx)?;
@@ -106,7 +108,7 @@ impl Scenario for Roundtrip {
             cx,
             &mut conn,
             "SELECT k1,v2 FROM choices ORDER BY k1",
-            &[(1, 36), (2, 30), (3, 36), (4, 30), (5, 36)],
+            &[(1, 36), (2, 30), (3, 36), (4, 36), (5, 36)],
             "read reopened selections",
         )?;
         for (name, freshness) in [
@@ -122,6 +124,7 @@ impl Scenario for Roundtrip {
                 "unexpected freshness for {name}"
             );
         }
+        lake.resume_empty_main(cx, &mut conn)?;
         let before = load_mv_storage_metadata(cx, lake.uri, "ns", "choices")?;
         refresh(cx, &mut conn, "choices")?;
         ensure!(
@@ -161,14 +164,15 @@ fn now() -> Result<u64> {
 fn table_state(
     doc: &Value,
     catalog: &str,
+    name: &str,
     snapshot_id: Option<i64>,
     reference: Option<&str>,
 ) -> Result<SourceState> {
     Ok(SourceState::Table {
         catalog: catalog.into(),
         namespace: vec!["ns".into()],
-        name: "orders".into(),
-        uuid: doc["table-uuid"].as_str().context("no orders UUID")?.into(),
+        name: name.into(),
+        uuid: doc["table-uuid"].as_str().context("no table UUID")?.into(),
         snapshot_id,
         reference: reference.map(str::to_owned),
     })
@@ -294,12 +298,13 @@ impl Lake<'_> {
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
-        conn.execute(&format!(
+        conn.execute(format!(
             "CREATE MATERIALIZED VIEW choices GRACE PERIOD INTERVAL '0' SECOND AS {body}"
         ))?;
         let mut main = first;
         let mut branch = first;
-        for step in 0..3 {
+        let mut tag = first;
+        for step in 0..4 {
             if step == 1 {
                 conn.execute("INSERT INTO orders VALUES (3,6)")?;
                 main = window_snapshot(&load_metadata(cx, self.uri, "ns", "orders")?)?;
@@ -311,23 +316,22 @@ impl Lake<'_> {
                         && table.rows(main, &["k1", "v2"])?.len() == 3
                 );
             } else if step == 2 {
-                self.client.post(format!("{}/v1/namespaces/ns/tables/orders",self.uri.trim_end_matches('/'))).json(&json!({
-                    "requirements":[{"type":"assert-table-uuid","uuid":base["table-uuid"]},
-                        {"type":"assert-ref-snapshot-id","ref":"dev","snapshot-id":first}],
-                    "updates":[{"action":"set-snapshot-ref","ref-name":"dev","type":"branch","snapshot-id":main}]
-                })).send()?.error_for_status()?;
+                self.move_ref(cx, "dev", "branch", main, "advance-dev")?;
                 branch = main;
+            } else if step == 3 {
+                self.move_ref(cx, "saved", "tag", main, "move-saved")?;
+                tag = main;
             }
             let doc = load_metadata(cx, self.uri, "ns", "orders")?;
             ensure!(
                 doc["refs"]["dev"]["snapshot-id"] == branch
-                    && doc["refs"]["saved"]["snapshot-id"] == first
+                    && doc["refs"]["saved"]["snapshot-id"] == tag
             );
-            let inputs = [main, first, branch, first, main];
+            let inputs = [main, first, branch, tag, main];
             let sources = inputs
                 .into_iter()
                 .zip([Some("main"), None, Some("dev"), None, None])
-                .map(|(id, r)| table_state(&base, "lake_a", Some(id), r))
+                .map(|(id, r)| table_state(&base, "lake_a", "orders", Some(id), r))
                 .collect::<Result<Vec<_>>>()?;
             let expected = inputs
                 .into_iter()
@@ -343,7 +347,142 @@ impl Lake<'_> {
                 &expected,
             )?;
         }
+        self.rollback(cx, conn, first, main)
+    }
+
+    fn move_ref(
+        &self,
+        cx: &ScenarioContext,
+        name: &str,
+        kind: &str,
+        to: i64,
+        label: &str,
+    ) -> Result<()> {
+        let doc = load_metadata(cx, self.uri, "ns", "orders")?;
+        ensure!(doc["refs"][name]["type"] == kind && doc["refs"][name]["snapshot-id"] != to);
+        let moved = commit_updates(
+            cx,
+            self.uri,
+            "ns",
+            "orders",
+            &doc,
+            vec![json!({
+                "action":"set-snapshot-ref","ref-name":name,"type":kind,"snapshot-id":to
+            })],
+            label,
+        )?;
+        ensure!(moved["refs"][name]["snapshot-id"] == to);
         Ok(())
+    }
+
+    fn rollback(
+        &self,
+        cx: &mut ScenarioContext,
+        conn: &mut SqlSession,
+        first: i64,
+        main: i64,
+    ) -> Result<()> {
+        for (name, grace) in [
+            ("daily", "'1' DAY"),
+            ("strict_dev", "'0' SECOND WHEN STALE FAIL"),
+        ] {
+            conn.execute(format!("CREATE MATERIALIZED VIEW {name} GRACE PERIOD INTERVAL {grace} AS SELECT 3 AS k1,sum(v2) AS v2 FROM orders FOR VERSION AS OF 'dev'"))?;
+            refresh(cx, conn, name)?;
+        }
+        let before = load_mv_storage_metadata(cx, self.uri, "ns", "choices")?;
+        self.move_ref(cx, "dev", "branch", first, "roll-dev-back")?;
+        for name in ["daily", "strict_dev", "choices"] {
+            let sql = format!(
+                "SELECT freshness FROM system.metadata.materialized_views WHERE catalog_name='lake_a' AND schema_name='ns' AND name='{name}'"
+            );
+            ensure!(
+                mv_text_lines(&conn.execute(sql)?)? == [("STALE".to_owned(),)],
+                "rollback did not stale {name}"
+            );
+        }
+        assert_rows(
+            cx,
+            conn,
+            "SELECT k1,v2 FROM daily",
+            &[(3, 36)],
+            "retain daily result",
+        )?;
+        assert_rows(
+            cx,
+            conn,
+            "SELECT k1,v2 FROM choices WHERE k1=3",
+            &[(3, 30)],
+            "inline rolled-back branch",
+        )?;
+        let error = conn
+            .execute("SELECT k1,v2 FROM strict_dev")
+            .expect_err("rollback is stale");
+        ensure!(
+            mv_public_error(&error)?.error_name == "VIEW_IS_STALE",
+            "unexpected error {error:?}"
+        );
+        ensure!(before == load_mv_storage_metadata(cx, self.uri, "ns", "choices")?);
+        self.move_ref(cx, "dev", "branch", main, "restore-dev")
+    }
+
+    fn empty_main(&mut self, cx: &mut ScenarioContext, conn: &mut SqlSession) -> Result<()> {
+        conn.execute("CREATE TABLE mixed (k1 INTEGER, v2 BIGINT) WITH (format_version=3)")?;
+        conn.execute("INSERT INTO mixed VALUES (1,1),(2,2),(3,3)")?;
+        conn.execute("CREATE BRANCH dev IN TABLE mixed")?;
+        let doc = load_metadata(cx, self.uri, "ns", "mixed")?;
+        let dev = window_snapshot(&doc)?;
+        let doc = commit_updates(
+            cx,
+            self.uri,
+            "ns",
+            "mixed",
+            &doc,
+            vec![json!({"action":"remove-snapshot-ref","ref-name":"main"})],
+            "empty-main",
+        )?;
+        ensure!(doc["refs"]["dev"]["snapshot-id"] == dev && doc["refs"].get("main").is_none());
+        conn.execute("CREATE MATERIALIZED VIEW mixed_counts GRACE PERIOD INTERVAL '0' SECOND AS SELECT 1 AS k1,count(*) AS v2 FROM mixed UNION ALL SELECT 2 AS k1,count(*) AS v2 FROM mixed FOR VERSION AS OF 'dev'")?;
+        self.publish(
+            cx,
+            conn,
+            "mixed_counts",
+            vec![
+                table_state(&doc, "lake_a", "mixed", None, Some("main"))?,
+                table_state(&doc, "lake_a", "mixed", Some(dev), Some("dev"))?,
+            ],
+            vec![None, Some(dev)],
+            &[(1, 0), (2, 3)],
+        )
+    }
+
+    fn resume_empty_main(&mut self, cx: &mut ScenarioContext, conn: &mut SqlSession) -> Result<()> {
+        assert_rows(
+            cx,
+            conn,
+            "SELECT k1,v2 FROM mixed_counts ORDER BY k1",
+            &[(1, 0), (2, 3)],
+            "read empty current and nonempty branch",
+        )?;
+        let before = load_metadata(cx, self.uri, "ns", "mixed")?;
+        let dev = before["refs"]["dev"]["snapshot-id"]
+            .as_i64()
+            .context("no dev")?;
+        ensure!(before["refs"].get("main").is_none());
+        conn.execute("INSERT INTO mixed VALUES (4,4)")?;
+        let doc = load_metadata(cx, self.uri, "ns", "mixed")?;
+        let main = window_snapshot(&doc)?;
+        ensure!(main != dev && doc["refs"]["dev"]["snapshot-id"] == dev);
+        self.publish(
+            cx,
+            conn,
+            "mixed_counts",
+            vec![
+                table_state(&doc, "lake_a", "mixed", Some(main), Some("main"))?,
+                table_state(&doc, "lake_a", "mixed", Some(dev), Some("dev"))?,
+            ],
+            vec![Some(main), Some(dev)],
+            &[(1, 1), (2, 3)],
+        )
     }
 
     fn nested(&mut self, cx: &mut ScenarioContext, conn: &mut SqlSession) -> Result<()> {
@@ -354,7 +493,7 @@ impl Lake<'_> {
             ("lake_b", "via_b", "remote_child"),
         ] {
             select_catalog_and_database(cx, conn, "lake_b")?;
-            conn.execute(&format!(
+            conn.execute(format!(
                 "CREATE MATERIALIZED VIEW {upstream} AS SELECT k1,v2 FROM {catalog}.ns.orders"
             ))?;
             if catalog == "lake_b" {
@@ -363,11 +502,11 @@ impl Lake<'_> {
             let view = self.view(upstream)?;
             let before = load_mv_storage_metadata(cx, self.uri, "ns", upstream)?;
             select_catalog_and_database(cx, conn, "lake_a")?;
-            conn.execute(&format!(
+            conn.execute(format!(
                 "CREATE MATERIALIZED VIEW {child} AS SELECT k1,v2 FROM lake_b.ns.{upstream}"
             ))?;
             let sources = vec![
-                table_state(&doc, catalog, Some(main), Some("main"))?,
+                table_state(&doc, catalog, "orders", Some(main), Some("main"))?,
                 SourceState::View {
                     catalog: "lake_b".into(),
                     namespace: vec!["ns".into()],
