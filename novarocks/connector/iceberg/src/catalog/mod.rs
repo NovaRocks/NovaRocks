@@ -601,6 +601,19 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError>;
 
+    /// Native directories may expose tables and views through one unfiltered listing.
+    async fn native_namespace_occupancy(
+        &self,
+        _namespace: &str,
+        _bound: ConnectorListingPageSize,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_types::ConnectorNamespaceOccupancy, ConnectorError> {
+        Err(ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
+            "Iceberg catalog cannot inspect physical namespace occupancy",
+        ))
+    }
+
     async fn list_tables_for_read(
         &self,
         namespace: CatalogNamespaceName,

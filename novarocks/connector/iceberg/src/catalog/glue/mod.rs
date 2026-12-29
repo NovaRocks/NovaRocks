@@ -236,6 +236,30 @@ impl NovaRocksCatalog for GlueCatalog {
             .await
     }
 
+    async fn native_namespace_occupancy(
+        &self,
+        namespace: &str,
+        bound: ConnectorListingPageSize,
+        context: &ConnectorRequestContext,
+    ) -> Result<novarocks_connector_types::ConnectorNamespaceOccupancy, ConnectorError> {
+        use novarocks_connector_api::connector::is_private_mv_table_name;
+        use novarocks_connector_types::ConnectorNamespaceOccupancy;
+        let names = self
+            .listing
+            .run(
+                context,
+                self.selected(context, self.client.table_names(namespace, bound, false)),
+            )
+            .await?;
+        Ok(match names.first() {
+            None => ConnectorNamespaceOccupancy::Empty,
+            Some(name) if is_private_mv_table_name(name) => {
+                ConnectorNamespaceOccupancy::PrivateMvStorage
+            }
+            Some(_) => ConnectorNamespaceOccupancy::PublicRelation,
+        })
+    }
+
     async fn list_tables_for_read(
         &self,
         namespace: CatalogNamespaceName,

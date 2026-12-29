@@ -220,7 +220,16 @@ impl Scenario for GlueNativeLifecycle {
             .context("create Glue database")?;
         sql.execute("CREATE TABLE lake.orders.items (id bigint)")
             .context("create Glue table")?;
-        ensure!(sql.execute("DROP SCHEMA lake.orders").is_err());
+        let error = sql
+            .execute("DROP SCHEMA lake.orders")
+            .err()
+            .context("dropped non-empty Glue database")?;
+        ensure!(
+            error
+                .to_string()
+                .contains("Cannot drop non-empty schema 'orders'"),
+            "unexpected DROP SCHEMA error: {error}"
+        );
         for table in ["items", r#""items$snapshots""#, r#""items$history""#] {
             let expected = if table == "items" { 0 } else { 1 };
             ensure!(

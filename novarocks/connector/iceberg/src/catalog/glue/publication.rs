@@ -52,21 +52,14 @@ impl GlueCatalog {
             // A presentation listing may omit inaccessible pages. A drop
             // needs a complete, unfiltered observation of all object kinds.
             if request.operation == CatalogOperation::DropNamespace {
-                let entries = self
-                    .listing
-                    .run(
+                let occupancy = self
+                    .native_namespace_occupancy(
+                        &namespace.namespace,
+                        ConnectorListingPageSize::DEFAULT,
                         &context,
-                        self.selected(
-                            &context,
-                            self.client.table_names(
-                                &namespace.namespace,
-                                ConnectorListingPageSize::DEFAULT,
-                                false,
-                            ),
-                        ),
                     )
                     .await?;
-                if !entries.is_empty() {
+                if occupancy != novarocks_connector_types::ConnectorNamespaceOccupancy::Empty {
                     return Err(PreparationFailure(MutationFailure::new(
                         Kind::NamespaceNotEmpty,
                         "Glue database is not empty",
