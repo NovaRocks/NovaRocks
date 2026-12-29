@@ -27,6 +27,7 @@ mod execution_failure_representation;
 mod execution_failure_streaming;
 mod glue_native_lifecycle;
 mod glue_native_publication;
+mod iceberg_cache_affinity;
 mod iceberg_complex_defaults;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
@@ -173,6 +174,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());
     scenarios.extend(iceberg_delete_warm::scenarios());
     scenarios.extend(iceberg_large_read::scenarios());
+    scenarios.push(iceberg_large_read::affinity());
     scenarios.push(Box::new(
         iceberg_large_schema::LargeSchemaStatements::default(),
     ));

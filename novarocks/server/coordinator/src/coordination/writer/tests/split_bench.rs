@@ -277,12 +277,18 @@ impl Bench {
         plan: RoundSplitAssignmentPlan,
     ) -> Self {
         let tasks = layout.stages.iter().flatten().copied();
-        let by_key = tasks.map(|task| {
-            let node_id = novarocks_cluster_types::InstallationNodeId::try_new(
-                &task.worker_process_id().to_string(),
-            ).unwrap();
-            (layout.key(task), novarocks_coordination::split::SplitDestination { task, node_id })
-        }).collect();
+        let by_key = tasks
+            .map(|task| {
+                let node_id = novarocks_cluster_types::InstallationNodeId::try_new(
+                    &task.worker_process_id().to_string(),
+                )
+                .unwrap();
+                (
+                    layout.key(task),
+                    novarocks_coordination::split::SplitDestination { task, node_id },
+                )
+            })
+            .collect();
         let (publish, profile) = oneshot::channel();
         let splits = crate::coordination::writer::splits::prepare(
             layout.execution(),

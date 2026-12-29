@@ -406,7 +406,7 @@ impl Scenario for Affinity {
             crate::scenario::effective_unsigned(fe, COUNT)?
                 == self.case.count().unwrap_or(1) as u64
                 && crate::scenario::effective_property(fe, LOCAL)?["value"]["text"]
-                    == self.case.count().is_some().to_string(),
+                    == if self.case.count().is_some() { "true" } else { "false" },
             "wrong split affinity settings"
         );
         let (user, port) = sql_endpoint(context);

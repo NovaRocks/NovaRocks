@@ -554,6 +554,30 @@ pub(super) fn verify(
     let fe = frontend(context, selected)?;
     let root = context.scenario_root().to_path_buf();
     write(root.join(format!("{name}-frontend.json")), json!(fe))?;
+    if name == "affinity" {
+        let (_, mut ranges) = crate::scenarios::iceberg_cache_affinity::expected(case)?;
+        let log = context.handle().fe_log_contents()?;
+        for event in log.lines().filter(|l| {
+            l.contains(markers::TASK_SPLIT_PLACEMENT)
+                && field(l, "token").ok() == Some(selected.token.as_str())
+        }) {
+            let i = ranges
+                .remove(field(event, "range_key")?)
+                .context("unknown or duplicate pressure split")?;
+            let preferred = format!("be-{i}");
+            let mut seen = 0;
+            for target in field(event, "targets")?.split(',') {
+                let parts = target.split(':').collect::<Vec<_>>();
+                ensure!(
+                    parts.len() == 9 && parts[3].parse::<bool>()? == (parts[0] == preferred),
+                    "unexpected affinity"
+                );
+                seen += 1;
+            }
+            ensure!(seen == 3, "incomplete frozen target set");
+        }
+        ensure!(ranges.is_empty(), "incomplete pressure placement");
+    }
     let mut total = 0;
     let mut target_checked = false;
     let mut results = vec![];
@@ -660,6 +684,16 @@ pub(super) fn verify(
                     && num(wire[0], "first")? == num(wire[0], "last")?,
                 "missing complete single-item wire observation"
             );
+        } else if name == "affinity" {
+            let target = held.first().context("missing held target")?;
+            if i == target.statement.backend_index {
+                ensure!(
+                    matches_target(anchor, target) && consumed.len() >= FILLED as usize,
+                    "wrong held queue"
+                );
+                verify_hold(context, selected, i, target)?;
+                target_checked = true;
+            }
         } else if name == "pressure" {
             ensure!(
                 delete_count > 1024 && consumed.len() > 1,
@@ -753,4 +787,61 @@ mod tests {
         fe[4] = terminal.replace("fingerprint=d3", "fingerprint=d4");
         assert!(verify_replay(&fe, QUEUE, &[installed]).is_err());
     }
+}
+
+/// A single held queue must retain its entire window while a real peer
+/// receives a range for which the held installation was the first choice.
+pub(super) fn overflow(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    case: &Value,
+) -> Result<Option<(StatementSplitBinding, Vec<String>)>> {
+    let (i, ranks) = crate::scenarios::iceberg_cache_affinity::expected(case)?;
+    let Some(target) = context.handle().selected_split_hold(i, &selected.token)? else {
+        return Ok(None);
+    };
+    let log = context.handle().be_stdout_contents(i, usize::MAX)?;
+    ensure!(
+        !log.lines()
+            .any(|l| l.contains(DEQUEUE) && matches_target(l, &target)),
+        "held target dequeued"
+    );
+    let fe = frontend(context, selected)?;
+    let sent = sends(&fe, &target)
+        .map(|l| num(l, "retained_bytes"))
+        .sum::<Result<u64>>()?;
+    let all = context.handle().fe_log_contents()?;
+    for event in all.lines().filter(|l| {
+        l.contains(markers::TASK_SPLIT_PLACEMENT)
+            && field(l, "token").ok() == Some(selected.token.as_str())
+    }) {
+        if ranks.get(field(event, "range_key")?) != Some(&i)
+            || field(event, "backend")? == target.statement.worker_process_id
+        {
+            continue;
+        }
+        let window = num(event, "window_bytes")?;
+        let record = field(event, "targets")?
+            .split(',')
+            .find(|s| s.split(':').nth(1) == Some(target.statement.worker_process_id.as_str()))
+            .context("missing preferred process")?;
+        let fields = record.split(':').collect::<Vec<_>>();
+        ensure!(
+            fields.len() == 9
+                && fields[3..6] == ["true", "false", "true"]
+                && fields[8].parse::<u64>()? >= window,
+            "spill before full window"
+        );
+        if sent < window {
+            return Ok(None);
+        }
+        if fe.iter().any(|l| {
+            l.contains(SEND) && same_queue(l, event) && num(l, "selected").is_ok_and(|n| n > 0)
+        }) {
+            let mut evidence = fe;
+            evidence.push(event.to_owned());
+            return Ok(Some((target, evidence)));
+        }
+    }
+    Ok(None)
 }

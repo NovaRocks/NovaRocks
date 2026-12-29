@@ -10,7 +10,7 @@ use crate::scenarios::trino_protocol::{
     query_observation::{OriginalQuery, with_original_query},
 };
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::{RoleFile, RoleTarget, TestClusterOwner};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 
