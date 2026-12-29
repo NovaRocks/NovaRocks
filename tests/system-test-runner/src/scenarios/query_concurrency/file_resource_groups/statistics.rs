@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{ScenarioContext, TestClusterOwner, Trial};
+use super::{ScenarioContext, Trial};
 use crate::scenarios::trino_protocol::query_observation::{observe, with_original_query};
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -84,8 +84,8 @@ fn query(t: &mut Trial<'_>, source: &str, expected: &[&str]) -> Result<Vec<Strin
             .collect()
     })
 }
-pub(super) fn verify(context: &mut ScenarioContext, directory:&str) -> Result<String> {
-    let mut trial = Trial::new(context,directory)?;
+pub(super) fn verify(context: &mut ScenarioContext, directory: &str) -> Result<String> {
+    let mut trial = Trial::new(context, directory)?;
     ensure!(
         scrape(trial.context)?.is_empty(),
         "uninstantiated groups exported"
@@ -106,10 +106,20 @@ pub(super) fn verify(context: &mut ScenarioContext, directory:&str) -> Result<St
             check(body, id, "running_queries", 0)?;
             check(body, id, "started_queries_total", total)?;
             check(body, id, "queued_queries", 0)?;
-            check(body,id,"waiting_queued_queries",0)?;
-            check(body,id,"max_queued_queries",0)?;
-            check(body,id,"hard_concurrency_limit",if id==parent {3} else {2})?;
-            check(body,id,"soft_concurrency_limit",if id==parent {3} else {2})?;
+            check(body, id, "waiting_queued_queries", 0)?;
+            check(body, id, "max_queued_queries", 0)?;
+            check(
+                body,
+                id,
+                "hard_concurrency_limit",
+                if id == parent { 3 } else { 2 },
+            )?;
+            check(
+                body,
+                id,
+                "soft_concurrency_limit",
+                if id == parent { 3 } else { 2 },
+            )?;
             check(body, id, "memory_usage_bytes", 0)?;
         }
     }

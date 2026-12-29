@@ -149,8 +149,11 @@ pub(super) fn exercise(
                 .transpose()?
                 == Some(false)
         {
-            let detail=holder.details.read(Some(false))?.assert_success()?;
-            ensure!(!matches!(detail["state"].as_str(),Some("FAILED"|"FINISHED")), "holder terminated before input: {detail}");
+            let detail = holder.details.read(Some(false))?.assert_success()?;
+            ensure!(
+                !matches!(detail["state"].as_str(), Some("FAILED" | "FINISHED")),
+                "holder terminated before input: {detail}"
+            );
             node_execution::wait(context, "waiting for original projection")?;
         }
         for &(worker, kind) in &main.faults {
@@ -198,8 +201,8 @@ pub(super) fn exercise(
                             && group["blocked"]["memory"] == true,
                         "expected two memory waiters: {queued}"
                     );
-                    evidence::unstarted(context,&first.token)?;
-                    evidence::unstarted(context,&second.token)?;
+                    evidence::unstarted(context, &first.token)?;
+                    evidence::unstarted(context, &second.token)?;
                     if index == 3 {
                         full(context, actor, holder, &main)?;
                         finish(cancelled, actor, ROWS * 8192)?;
