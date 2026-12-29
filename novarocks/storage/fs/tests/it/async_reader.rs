@@ -735,3 +735,177 @@ fn orc_footer_stops_on_failed_prefix_read_or_cancellation() {
         );
     }
 }
+
+#[test]
+fn orc_stripe_requests_share_the_footer_and_charge_every_returned_byte() {
+    use crate::common::orc::{Object, fixture, request};
+    use arrow::array::Float64Array;
+    use novarocks_fs::{open_orc_footer_read, read_orc_footer_async};
+    let local = fixture("orders");
+    let handle = local.io.handle();
+    for coalesce in [false, true] {
+        let object = Object::new("ranges", false);
+        let mut req = request(&local);
+        req.file = object.file.clone();
+        req.sizing.max_read_rows = NonZeroUsize::new(4096).unwrap();
+        req.options.coalesce_reads = coalesce;
+        req.options.coalesce_max_gap = 1515;
+        let footer = handle.block_on(read_orc_footer_async(req)).unwrap();
+        let mut reader =
+            open_orc_footer_read(footer, FileProjection::RootIndices(vec![4, 2, 0, 0]), true)
+                .unwrap();
+        let mut row = 0u64;
+        while let Some(b) = handle.block_on(reader.next_batch()).unwrap() {
+            for (slot, expected) in [5., 3., 1., 1.].into_iter().enumerate() {
+                let column = b
+                    .batch
+                    .column(slot)
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap();
+                assert!(column.values().iter().all(|&v| v == expected));
+            }
+            let positions = b.physical_row_positions.unwrap();
+            for &position in positions.values() {
+                assert_eq!(position, row);
+                row += 1;
+            }
+        }
+        assert_eq!(row, 65536);
+        let actual = Arc::clone(&object.requests);
+        drop(object);
+        let mut expected = vec![2082451..2098835, 2098670..2098743];
+        if coalesce {
+            expected.push(3..1050094);
+        } else {
+            expected.extend([3..524291, 525806..1050094]);
+        }
+        expected.push(1574382..2098670);
+        assert_eq!(*actual.lock().unwrap(), expected);
+        let m = reader.metrics_snapshot();
+        assert_eq!(
+            m.bytes_read,
+            expected.iter().map(|r| r.len() as u64).sum::<u64>()
+        );
+        assert_eq!(m.rows_decoded, row);
+    }
+}
+
+#[test]
+fn orc_binary_conflict_fails_before_reading_stripe_streams() {
+    use crate::common::orc::{Object, fixture, request};
+    let local = fixture("orders");
+    let object = Object::new("binary_change", false);
+    let mut req = request(&local);
+    req.file = object.file.clone();
+    req.projection = FileProjection::RootIndices(vec![0]);
+    let handle = local.io.handle();
+    let mut reader = handle.block_on(open_file_reader_async(req, None)).unwrap();
+    let first = handle.block_on(reader.next_batch()).unwrap().unwrap();
+    assert_eq!(first.physical_row_positions.unwrap().value(0), 0);
+    let error = handle.block_on(reader.next_batch()).unwrap_err();
+    assert_eq!(error.kind(), FileErrorKind::Corrupt);
+    assert!(error.to_string().contains("DICTIONARY"));
+    assert_eq!(reader.metrics_snapshot().batches_delivered, 1);
+    let actual = Arc::clone(&object.requests);
+    drop(object);
+    assert_eq!(
+        *actual.lock().unwrap(),
+        [63816..80200, 40010..40056, 3..6, 80065..80121]
+    );
+}
+
+#[test]
+fn orc_two_disjoint_groups_use_the_same_window_and_stop_together() {
+    use crate::common::orc::fixture;
+    use arrow::array::Float64Array;
+    let local = fixture("ranges");
+    let handle = local.io.handle();
+    for fault in [
+        None,
+        Some(FileErrorKind::Internal),
+        Some(FileErrorKind::Cancelled),
+    ] {
+        let gated = OrderedGateSpawner::new(handle.clone(), true);
+        let spawner: Arc<dyn FileIoSpawner> = gated.clone();
+        let ranges = service(Arc::clone(&spawner), 2);
+        let mut req = request_through(&local.file, &handle, spawner, Some(Arc::clone(&ranges)));
+        req.format = FileFormat::Orc;
+        req.projection = FileProjection::RootIndices(vec![4, 0]);
+        req.options.coalesce_reads = false;
+        let stop = req.context.cancellation.clone();
+        gated.release(0);
+        gated.release(1);
+        if fault == Some(FileErrorKind::Internal) {
+            gated.fail_unrun(2);
+        }
+        let reading = handle.spawn(async move {
+            let mut reader = open_file_reader_async(req, None).await?;
+            reader.next_batch().await
+        });
+        handle.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while gated.started() < 4 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+        if fault == Some(FileErrorKind::Cancelled) {
+            stop.cancel();
+        }
+        if fault.is_none() {
+            gated.release(3);
+        }
+        gated.release(2);
+        let result = handle.block_on(reading).unwrap();
+        if let Some(kind) = fault {
+            gated.release(3);
+            assert_eq!(result.unwrap_err().kind(), kind);
+        } else {
+            let batch = result.unwrap().unwrap();
+            for (index, value) in [5., 1.].into_iter().enumerate() {
+                let col = batch
+                    .batch
+                    .column(index)
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap();
+                assert_eq!(col.value(0), value);
+            }
+        }
+        handle.block_on(ranges.drain()).unwrap();
+    }
+}
+
+#[test]
+fn orc_zero_columns_and_small_files_do_not_trigger_extra_reads() {
+    use crate::common::orc::{Object, fixture, request};
+    let local = fixture("orders");
+    let handle = local.io.handle();
+    for (name, projection, size) in [
+        ("orders", FileProjection::All, 961),
+        ("ranges", FileProjection::RootNames(vec![]), 16384),
+    ] {
+        let object = Object::new(name, false);
+        let mut req = request(&local);
+        req.file = object.file.clone();
+        req.projection = projection;
+        req.sizing.max_read_rows = NonZeroUsize::new(4096).unwrap();
+        let mut reader = handle.block_on(open_file_reader_async(req, None)).unwrap();
+        let batches = handle.block_on(collect_awaited(&mut reader)).unwrap();
+        let metrics = reader.metrics_snapshot();
+        assert_eq!(metrics.bytes_read, size);
+        if name == "ranges" {
+            assert_eq!(metrics.rows_decoded, 0);
+            assert_eq!(
+                batches.iter().map(|b| b.batch.num_rows()).sum::<usize>(),
+                65536
+            );
+        }
+        let actual = Arc::clone(&object.requests);
+        drop(object);
+        assert_eq!(actual.lock().unwrap().len(), 1);
+    }
+}

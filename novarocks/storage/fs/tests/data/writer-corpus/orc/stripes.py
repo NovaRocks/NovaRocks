@@ -100,7 +100,7 @@ def make():
         dictionary = {1: [enc], 2: [1]}
         file("nested_binary" + suffix, [root(b"row", b"id", ids=[1, 3]), root(b"v", ids=[2]), binary, long],
              [stripe(1, [0, 0, dictionary, 0], [(2, 1, index), (2, 3, b"A"), (2, 2, length), (3, 1, one)])])
-    blob = b"Q" * 20000
+    blob = b"Q" * 40000
     file("binary_change", [root(b"v", b"id"), binary, binary], [
         stripe(1, [0, 0, 0], [(1, 2, b"\xff\x01"), (1, 1, b"A"), (2, 2, b"\xff" + varint(len(blob))), (2, 1, blob)]),
         stripe(1, [0, {1: [1], 2: [1]}, 0], [(1, 1, b"\xff\x00"), (1, 3, b"A"), (1, 2, b"\xff\x01"),

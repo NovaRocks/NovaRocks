@@ -981,7 +981,7 @@ fn orc_binary_direct_and_string_dictionaries_are_distinct() {
     let good = orc_batches(
         "binary_change",
         FileProjection::RootIndices(vec![0]),
-        FileReadRange::bounded(0, 20056).unwrap(),
+        FileReadRange::bounded(0, 40056).unwrap(),
     )
     .unwrap();
     assert_eq!(good.len(), 1);
