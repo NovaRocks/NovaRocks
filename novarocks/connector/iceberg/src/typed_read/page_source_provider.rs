@@ -244,7 +244,7 @@ impl IcebergPreparedPageSource {
                 let table = self.table.clone();
                 let binding = self.access_binding.clone();
                 let footers = self.footers.clone();
-                let cache = DataCachePolicy::external(self.options.cache_options.clone());
+
                 let mut context = self.context.clone();
                 // Preparation is advanced by a synchronous host step. Yield
                 // back to it between chunks even for fully cached metadata.
@@ -255,10 +255,8 @@ impl IcebergPreparedPageSource {
                     let verified = relation.prepare_deletes(&split, &context).await?;
                     let size = u64::try_from(split.file_size())
                         .map_err(|_| invalid("negative iceberg file size"))?;
-                    let live = relation
-                        .live_file(&split)
-                        .filter(|_| cache.datacache_requested());
-                    let file = if live.is_some() && binding.has_file_cache() {
+                    let live = relation.live_file(&split);
+                    let file = if live.is_some() && binding.disk_enabled() {
                         // The host can poll preparation on a CPU thread without
                         // a Tokio reactor. Keep authorization and the managed
                         // metadata wait on the original file runtime. Dropping

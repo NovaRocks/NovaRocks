@@ -329,7 +329,28 @@ async fn bind_sized(
             .await
             .map_err(map_file_error)?,
     };
-    bind(size)
+    bind_input(access, path, size, context)
+        .await
+        .map_err(map_file_error)
+}
+
+async fn bind_input(
+    access: &FsAccessHandle,
+    path: &str,
+    size: u64,
+    context: &FileReadContext,
+) -> FileResult<BoundFile> {
+    let file = access.bind_location(path, FileIdentity::new(path, size, None))?;
+    let Some(reference) = access.page_reference() else {
+        return Ok(file);
+    };
+    let stop = context.bounded_cancellation();
+    if let Some(range) = &context.range {
+        let identity = range.pin_reference(file, reference, stop).await?;
+        access.bind_location(path, identity)
+    } else {
+        file.pin_reference(reference, &stop).await
+    }
 }
 
 async fn drain_batches<F>(
@@ -454,9 +475,9 @@ fn read_range(
     let context = context.clone();
     Ok(async move {
         let cancellation = context.bounded_cancellation();
-        let Some(binding) = context.range.clone() else {
+        if context.range.is_none() && access.page_reference().is_none() {
             return provisional.read(range, &cancellation).await;
-        };
+        }
         let size = match known_size(file_size) {
             Some(size) => size,
             None => stat_size(provisional, context.clone()).await?,
@@ -466,7 +487,10 @@ fn read_range(
             FileReadRange::WholeFile if size == 0 => return Ok(Bytes::new()),
             FileReadRange::WholeFile => FileReadRange::bounded(0, size)?,
         };
-        let file = access.bind_location(&path, FileIdentity::new(&path, size, None))?;
+        let file = bind_input(&access, &path, size, &context).await?;
+        let Some(binding) = context.range else {
+            return file.read(range, &cancellation).await;
+        };
         let mut request = binding.start_wait(file, range, cancellation).await?;
         request.result_ready().await
     })

@@ -298,7 +298,21 @@ impl FileRangeBinding {
         added_snapshot_id: i64,
         cancellation: FileCancellation,
     ) -> FileResult<crate::FileIdentity> {
-        let operation = StatOperation::Pin(table_uuid, added_snapshot_id);
+        self.pin_reference(
+            file,
+            crate::FileReference::Snapshot(table_uuid, added_snapshot_id),
+            cancellation,
+        )
+        .await
+    }
+
+    pub async fn pin_reference(
+        &self,
+        file: BoundFile,
+        reference: crate::FileReference,
+        cancellation: FileCancellation,
+    ) -> FileResult<crate::FileIdentity> {
+        let operation = StatOperation::Pin(reference);
         let mut request = self.metadata_wait(file, cancellation, operation).await?;
         match request.metadata_ready().await? {
             StatOutput::Pinned(identity) => Ok(*identity),
@@ -857,7 +871,7 @@ fn send_result<T>(sender: Option<oneshot::Sender<FileResult<T>>>, result: FileRe
 #[derive(Clone, Copy)]
 enum StatOperation {
     Size,
-    Pin([u8; 16], i64),
+    Pin(crate::FileReference),
 }
 
 enum StatOutput {
@@ -1642,9 +1656,8 @@ impl FileRangeService {
                             StatOperation::Size => {
                                 StatOutput::Size(file.stat(&cancellation).await?)
                             }
-                            StatOperation::Pin(uuid, added) => {
-                                let pinned =
-                                    file.pin_generation(uuid, added, &cancellation).await?;
+                            StatOperation::Pin(reference) => {
+                                let pinned = file.pin_reference(reference, &cancellation).await?;
                                 StatOutput::Pinned(Box::new(pinned.identity().clone()))
                             }
                         };

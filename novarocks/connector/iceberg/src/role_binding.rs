@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use crate::catalog_config::{IcebergCacheConfig, IcebergCachePolicy};
+use crate::catalog_config::IcebergCacheConfig;
 use futures::future::BoxFuture;
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
@@ -527,7 +527,7 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
                 }
             };
         let read_binding = bind_resources(self.resources.read_binding())?
-            .with_metadata_cache_enabled(policy == IcebergCachePolicy::MetadataMemory);
+            .with_cache_policy(policy, catalog_properties.handle());
         let typed_read = IcebergPageSourceProviderFactory::new(read_binding, read_options)
             .build(catalog_properties)
             .map_err(ConnectorMaterializationError::from)?;

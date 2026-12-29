@@ -46,6 +46,7 @@ use sha2::{Digest, Sha256};
 
 use crate::catalog_config::{IcebergS3Deployment, IcebergS3DeploymentAuthority};
 
+use novarocks_fs::file_system_cache::disk::DiskScope;
 use novarocks_fs::file_system_cache::{MemoryScope, MemoryStore, MetadataKey};
 
 mod grouping;
@@ -196,6 +197,7 @@ enum DeploymentS3Material {
 #[derive(Clone)]
 pub struct IcebergReadBinding {
     metadata_scope: Option<MemoryScope>,
+    disk_scope: Option<DiskScope>,
     deployment_catalog: Option<Arc<CatalogProperties>>,
     development_catalogs: bool,
     execution_rest_authority: Option<Arc<crate::IcebergExecutionRestAuthority>>,
@@ -295,6 +297,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             metadata_scope: None,
+            disk_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -337,6 +340,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             metadata_scope: None,
+            disk_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -362,6 +366,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             metadata_scope: None,
+            disk_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -503,6 +508,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             metadata_scope: None,
+            disk_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -666,6 +672,7 @@ impl IcebergReadBinding {
             catalog_runtime: self.catalog_runtime.clone(),
             execution_rest_authority: self.execution_rest_authority.clone(),
             metadata_scope: self.metadata_scope.clone(),
+            disk_scope: self.disk_scope.clone(),
             deployment_catalog: self.deployment_catalog.clone(),
             development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]
@@ -824,6 +831,7 @@ impl IcebergReadBinding {
             catalog_runtime: None,
             execution_rest_authority: None,
             metadata_scope: None,
+            disk_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -833,6 +841,56 @@ impl IcebergReadBinding {
 
     /// Called at catalog materialization, never per statement. Reinstalling
     /// the same template can change both the endpoint and the credentials.
+    pub(crate) fn with_cache_policy(
+        self,
+        policy: crate::catalog_config::IcebergCachePolicy,
+        owner: &novarocks_connector_types::CatalogHandle,
+    ) -> Self {
+        use crate::catalog_config::IcebergCachePolicy;
+        let mut binding =
+            self.with_metadata_cache_enabled(policy == IcebergCachePolicy::MetadataMemory);
+        binding.disk_scope = (policy == IcebergCachePolicy::Disk).then(|| {
+            // Credentials and their hashes never enter a persistent key. For
+            // these deployments, only this installation proves equivalence.
+            let mut facts = CanonicalFactWriter::new("novarocks.iceberg.public-cache-source", 1);
+            facts.u32(u32::from(
+                binding.credential_purpose == CatalogCredentialPurpose::ObjectStoreMetadata,
+            ));
+            match &binding.storage_access {
+                Some(IcebergStorageAccess::Uncredentialed { .. }) => facts.text("local"),
+                Some(IcebergStorageAccess::DeploymentObjectStore {
+                    material: DeploymentS3Material::Anonymous,
+                    endpoint_config: endpoint,
+                    ..
+                }) => {
+                    facts.text("anonymous");
+                    facts.text(&endpoint.endpoint);
+                    facts.text(endpoint.region.as_deref().unwrap_or_default());
+                    facts.text(&format!(
+                        "{:?}/{:?}",
+                        endpoint.protocol, endpoint.enable_path_style_access
+                    ));
+                }
+                _ => return DiskScope::installed(owner),
+            };
+            DiskScope::stable(owner, &Sha256::digest(facts.finish()).into())
+        });
+        binding
+    }
+
+    pub(crate) fn disk_enabled(&self) -> bool {
+        self.disk_scope.is_some() && self.disk_available()
+    }
+
+    fn attach_pages(&self, access: FsAccessHandle) -> FsAccessHandle {
+        match (&self.disk_scope, self.resources.disk_store()) {
+            (Some(scope), Some(store)) => {
+                access.with_authorized_pages(store.bind(scope.clone(), None))
+            }
+            _ => access,
+        }
+    }
+
     pub(crate) fn with_metadata_cache_enabled(mut self, enabled: bool) -> Self {
         self.metadata_scope = if enabled
             && self.credential_purpose == CatalogCredentialPurpose::ObjectStoreMetadata
@@ -865,6 +923,14 @@ impl IcebergReadBinding {
         else {
             return Err(invalid("metadata input has no bound cache"));
         };
+        let (handle, domain) = self.authorized_metadata_access(location).await?;
+        Ok((handle, scope.key(domain, location), Arc::clone(store)))
+    }
+
+    pub(crate) async fn authorized_metadata_access(
+        &self,
+        location: &str,
+    ) -> Result<(FsAccessHandle, StorageAccessDomainId), ConnectorError> {
         let (domain, locations, credentials) = self.access_resolution([location])?;
         let request = self.request_context();
         let cancellation = request
@@ -886,7 +952,7 @@ impl IcebergReadBinding {
             Some(request) => handle.with_request_context(request.clone()),
             None => handle,
         };
-        Ok((handle, scope.key(domain, location), Arc::clone(store)))
+        Ok((self.attach_pages(handle), domain))
     }
 
     /// Bind this provider template to one admitted request. This local view is
@@ -908,6 +974,7 @@ impl IcebergReadBinding {
             catalog_runtime: self.catalog_runtime.clone(),
             execution_rest_authority: self.execution_rest_authority.clone(),
             metadata_scope: self.metadata_scope.clone(),
+            disk_scope: self.disk_scope.clone(),
             deployment_catalog: self.deployment_catalog.clone(),
             development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]
@@ -1135,8 +1202,19 @@ impl IcebergReadBinding {
         self.resolve_reader_access(locations, context, false).await
     }
 
-    pub(crate) fn has_file_cache(&self) -> bool {
-        self.resources.access_resolver().has_file_cache()
+    pub(crate) async fn resolve_file_input(
+        &self,
+        path: &str,
+        context: &FileReadContext,
+        reference: Option<novarocks_fs::FileReference>,
+    ) -> Result<FsAccessHandle, ConnectorError> {
+        let access = self
+            .resolve_reader_access([path], context, reference.is_some())
+            .await?;
+        Ok(match reference {
+            Some(reference) => access.with_page_reference(reference),
+            None => access,
+        })
     }
 
     pub(crate) async fn resolve_reader_access<I, S>(
@@ -1156,7 +1234,7 @@ impl IcebergReadBinding {
         // A shared hit has no signer. Authorize the very same credential
         // selection used to resolve the operator, including fill-only reads.
         if shared
-            && resolver.has_file_cache()
+            && self.disk_enabled()
             && let Some(credentials) = &object_store_access
         {
             credentials
@@ -1167,6 +1245,13 @@ impl IcebergReadBinding {
         resolver
             .resolve_locations_async(access_domain, locations, object_store_access, &cancellation)
             .await
+            .map(|access| {
+                if shared {
+                    self.attach_pages(access)
+                } else {
+                    access
+                }
+            })
             .map(|access| match self.request_context.as_ref() {
                 Some(request) => access.with_request_context(request.clone()),
                 None => access,

@@ -266,6 +266,7 @@ impl ResolvedFsPath {
 #[derive(Clone)]
 pub struct FsAccessHandle {
     disk: Option<Arc<DiskBinding>>,
+    page_reference: Option<FileReference>,
     access_domain: StorageAccessDomainId,
     file_cache: Option<Arc<FileCache>>,
     scheme: FsScheme,
@@ -283,6 +284,18 @@ impl FsAccessHandle {
     pub fn with_authorized_pages(mut self, binding: Arc<DiskBinding>) -> Self {
         self.disk = Some(binding);
         self
+    }
+
+    /// Set the reference for a single resolved delete or metadata input.
+    pub fn with_page_reference(mut self, reference: FileReference) -> Self {
+        if self.disk.is_some() {
+            self.page_reference = Some(reference);
+        }
+        self
+    }
+
+    pub fn page_reference(&self) -> Option<FileReference> {
+        self.page_reference
     }
 
     /// Derive only a request view. The pooled operator, signer, client and
@@ -341,6 +354,7 @@ impl FsAccessHandle {
             root,
             paths,
             disk: None,
+            page_reference: None,
             file_cache: None,
             failed_read_bytes: ConnectorIoBytes::default(),
             physical_read_bytes: None,
@@ -1171,16 +1185,26 @@ impl BoundFile {
     /// Pin one live immutable reference before allowing shared access.
     /// Every clone and subsequent operation uses the same conditional source.
     pub async fn pin_generation(
-        mut self,
+        self,
         table_uuid: [u8; 16],
         added_snapshot_id: i64,
         cancellation: &FileCancellation,
     ) -> FileResult<Self> {
+        self.pin_reference(
+            FileReference::Snapshot(table_uuid, added_snapshot_id),
+            cancellation,
+        )
+        .await
+    }
+
+    pub async fn pin_reference(
+        mut self,
+        reference: FileReference,
+        cancellation: &FileCancellation,
+    ) -> FileResult<Self> {
         cancellation.check()?;
         if let Some(generation) = self.identity.generation() {
-            if (generation.table_uuid, generation.added_snapshot_id)
-                != (table_uuid, added_snapshot_id)
-            {
+            if generation.reference != reference {
                 return Err(FileError::invalid(
                     "file generation differs from its original binding",
                 ));
@@ -1191,8 +1215,7 @@ impl BoundFile {
         if self.access.scheme == FsScheme::Local {
             if let Some(version) = self.local_generation(cancellation).await? {
                 self.identity.generation = Some(FileGeneration {
-                    table_uuid,
-                    added_snapshot_id,
+                    reference,
                     condition: Some(ReadCondition::Local(Box::new(version))),
                 });
             }
@@ -1225,8 +1248,7 @@ impl BoundFile {
             return Ok(self);
         };
         self.identity.generation = Some(FileGeneration {
-            table_uuid,
-            added_snapshot_id,
+            reference,
             condition: Some(condition),
         });
         Ok(self)
@@ -1268,11 +1290,18 @@ enum ReadCondition {
     ETag(Box<str>),
 }
 
+/// Immutable metadata names are observed through a current table reference.
+/// A snapshot file additionally requires proof of the original live entry.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub enum FileReference {
+    Snapshot([u8; 16], i64),
+    Metadata,
+}
+
 /// A connector's immutable file reference, scoped by domain and full location.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct FileGeneration {
-    table_uuid: [u8; 16],
-    added_snapshot_id: i64,
+    reference: FileReference,
     condition: Option<ReadCondition>,
 }
 
@@ -1288,8 +1317,13 @@ impl FileGeneration {
     pub(crate) fn update_digest(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
 
-        hash.update(self.table_uuid);
-        hash.update(self.added_snapshot_id.to_le_bytes());
+        match self.reference {
+            FileReference::Snapshot(uuid, added) => {
+                hash.update(uuid);
+                hash.update(added.to_le_bytes());
+            }
+            FileReference::Metadata => hash.update(b"immutable-metadata-input\xff"),
+        }
         match &self.condition {
             None => hash.update([0]),
             Some(ReadCondition::Version(version)) => {

@@ -584,7 +584,7 @@ impl ParquetFooterCache {
         let file = access
             .bind_location(path, raw.clone())
             .map_err(map_file_error)?;
-        let Some((uuid, added)) = live.filter(|_| file.file_cache().is_some()) else {
+        let Some((uuid, added)) = live.filter(|_| binding.disk_enabled()) else {
             return Ok(file);
         };
         // A speculative reader may stop polling at any yield. Any other
@@ -1071,6 +1071,7 @@ fn partition_only_source(
 /// stream can build it in its first poll.
 #[derive(Clone)]
 struct DataFileRange {
+    event_generation: Option<LiveFile>,
     path: Arc<str>,
     start: i64,
     length: i64,
@@ -1082,6 +1083,7 @@ struct DataFileRange {
 impl DataFileRange {
     fn of_split(split: &IcebergSplit) -> Self {
         Self {
+            event_generation: None,
             path: split.path_arc(),
             start: split.start(),
             length: split.length(),
@@ -1093,6 +1095,9 @@ impl DataFileRange {
 
     fn of_event(split: &TableChangesSplit) -> Self {
         Self {
+            event_generation: split
+                .added_snapshot_id()
+                .map(|id| (*split.read_identity().table_uuid().as_bytes(), id)),
             path: split.path_arc(),
             start: split.start(),
             length: split.length(),
@@ -1832,12 +1837,8 @@ impl IcebergDataPageSource {
         let live = self
             .snapshot
             .as_ref()
-            .filter(|_| {
-                self.cache
-                    .as_ref()
-                    .is_some_and(novarocks_fs::DataCachePolicy::datacache_requested)
-            })
-            .and_then(|s| live_file(&s.domains, &s.split));
+            .and_then(|s| live_file(&s.domains, &s.split))
+            .or(self.file.event_generation);
         let file = self
             .footers
             .bind_data(
