@@ -907,7 +907,11 @@ struct AdmittedSplit {
 
 fn admit_split(request: &IcebergPageSourceRequest<'_>) -> Result<AdmittedSplit, ConnectorError> {
     let split = request.split;
-    if split.file_format() == IcebergFileFormat::Orc {
+    if split.file_format() == IcebergFileFormat::Orc
+        && request.relation.table_scan
+        && request.relation.read_projection == IcebergReadProjection::Sql
+        && request.delete_mode == DeleteEvaluationMode::ExcludeDeleted
+    {
         orc::admit(request)?;
     } else {
         admit_parquet_format(split.file_format())?;

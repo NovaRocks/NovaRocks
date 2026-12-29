@@ -20,12 +20,6 @@ use crate::typed_read::schema_binding::{admit_orc_columns, bind_orc_columns, orc
 use novarocks_fs::{FileFormat, open_orc_footer_read, read_orc_footer_async};
 
 pub(super) fn admit(request: &IcebergPageSourceRequest<'_>) -> Result<(), ConnectorError> {
-    if !request.relation.table_scan
-        || request.relation.read_projection != IcebergReadProjection::Sql
-        || request.delete_mode != DeleteEvaluationMode::ExcludeDeleted
-    {
-        return Err(unsupported("Iceberg ORC requires an ordinary table scan"));
-    }
     if request.split.file_size() == 0 {
         return Err(corrupt("empty Iceberg ORC data file".to_owned()));
     }
