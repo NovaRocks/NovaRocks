@@ -476,6 +476,29 @@ pub(super) fn terminal(pages: &[RawResponse]) -> Result<&RawResponse> {
     Ok(terminal)
 }
 
+/// Wait until a Task of this query is seen running. Until then an accepted
+/// query names the phase it has actually reached.
+pub(in crate::scenarios) fn await_running(query: &QueryDetails) -> Result<()> {
+    loop {
+        let detail = query.read(None)?.assert_success()?;
+        match detail["state"].as_str() {
+            Some("RUNNING") => return Ok(()),
+            Some("QUEUED" | "WAITING_FOR_RESOURCES" | "PLANNING" | "STARTING") => {
+                thread::sleep(POLL)
+            }
+            _ => anyhow::bail!("query {} did not stay running: {detail}", query.id()),
+        }
+    }
+}
+
+/// Wait until a statement held back by its resources goes on.
+pub(in crate::scenarios) fn await_past_resources(query: &QueryDetails) -> Result<()> {
+    while query.read(None)?.assert_success()?["state"] == "WAITING_FOR_RESOURCES" {
+        thread::sleep(POLL);
+    }
+    Ok(())
+}
+
 fn require_detail_state(query: &QueryDetails, state: &str) -> Result<Value> {
     let response = query.read(None)?;
     ensure!(
@@ -623,9 +646,26 @@ fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let mut expected = 1usize;
     let mut data_pages = 0;
     let mut last_data_had_next = false;
+    // Resources can be awaited again after planning. Any other phase stays past.
+    let mut reached = 0;
     loop {
         let page = actor.get(&uri)?;
         let value = page.assert_success()?;
+        let phase = match value["stats"]["state"].as_str() {
+            Some("QUEUED") => 0,
+            Some("WAITING_FOR_RESOURCES" | "PLANNING") => 1,
+            Some("STARTING") => 2,
+            Some("RUNNING") => 3,
+            Some("FINISHING") => 4,
+            Some("FINISHED") => 5,
+            _ => anyhow::bail!("unexpected page state: {}", value["stats"]),
+        };
+        ensure!(
+            phase >= reached,
+            "a new page went back to an earlier phase: {}",
+            value["stats"]
+        );
+        reached = phase;
         if data_pages == 0 && value.get("data").is_some() {
             let primary_uri = reqwest::Url::parse(&uri)?;
             ensure!(
@@ -1433,7 +1473,7 @@ fn cancel(
         "DELETE input never entered active execution"
     );
     require_original_statement_held(context, "delete-running")?;
-    require_detail_state(&details, "RUNNING")?;
+    await_running(&details)?;
     ensure!(
         actor.delete(&uri)?.status == 204,
         "DELETE did not return 204"
@@ -2509,6 +2549,7 @@ pub(super) fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Resul
         "drain input did not enter execution"
     );
     require_original_statement_held(context, "drain-running")?;
+    await_running(&details)?;
     let detail = require_detail_state(&details, "RUNNING")?;
     ensure!(
         detail["queryStats"]["executionStartTime"].is_string()

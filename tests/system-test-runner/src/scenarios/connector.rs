@@ -883,6 +883,12 @@ impl Scenario for DistributedReaderCancel {
                         context.remaining("observe running Task CPU and physical input")?;
                     thread::sleep(remaining.min(Duration::from_millis(50)));
                 }
+                // The held readers keep every counter still.
+                let running = statement_usage::verify_running_summary(
+                    context,
+                    &owned.observation,
+                    &selected.statement.token,
+                )?;
                 // Kept alongside the barrier's own liveness check rather than folded
                 // into it: the barrier covers the wait, this covers the instant
                 // between its last poll and the cancellation below.
@@ -901,6 +907,17 @@ impl Scenario for DistributedReaderCancel {
                     &target.done,
                     context.remaining("await connector read cancellation")?,
                 )?;
+                let settled = statement_usage::verify_settled_summary(
+                    context,
+                    &owned.observation,
+                    &selected.statement.token,
+                    "FAILED",
+                    false,
+                )?;
+                ensure!(
+                    statement_usage::covers(&settled, &running),
+                    "cancellation lost work: {running:?} -> {settled:?}"
+                );
                 assert_target_connection_remains_usable(
                     target,
                     context.remaining("verify KILL QUERY target connection remains usable")?,
