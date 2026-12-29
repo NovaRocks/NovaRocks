@@ -359,6 +359,7 @@ fn ledger(session: &mut SqlSession) -> Result<()> {
 struct Case {
     sort: &'static str,
     sql: String,
+    types: &'static [&'static str],
     expected: Vec<Value>,
     exchanges: usize,
     distribution: Distribution,
@@ -389,6 +390,7 @@ fn queries() -> Vec<Case> {
             let mut tags = [left, right];
             tags.sort();
             cases.push(Case {
+                types: &[],
                 sort: "Full",
                 sql: format!(
                     "SELECT tag, count(*) OVER w, rank() OVER w FROM {SAMPLES}
@@ -405,6 +407,7 @@ fn queries() -> Vec<Case> {
         }
     }
     cases.push(Case {
+        types: &[],
         sort: "Full",
         sql: format!(
             "SELECT tag, count(*) OVER w, rank() OVER w FROM {CHAR_INPUT}
@@ -446,6 +449,7 @@ fn queries() -> Vec<Case> {
             })
             .collect();
         cases.push(Case {
+            types: &[],
             sort: "Full",
             sql,
             expected,
@@ -474,6 +478,7 @@ fn queries() -> Vec<Case> {
             })
             .collect();
         cases.push(Case {
+            types: &[],
             sort: "Full",
             sql,
             expected,
@@ -488,6 +493,7 @@ fn queries() -> Vec<Case> {
     // Equal pairs come from different files. On row four the duplicate
     // becomes the representative after the first occurrence leaves.
     cases.push(Case {
+        types: &[],
         sort: "Full",
         sql: format!(
             "SELECT id, var_pop(DISTINCT y) OVER w, covar_samp(DISTINCT y,x) OVER w,
@@ -509,8 +515,47 @@ fn queries() -> Vec<Case> {
         exchanges: 1,
         distribution: Distribution::DistributedHash,
     });
+    // The first A and its duplicate belong to different writes. On the
+    // fourth row, the remaining A follows B, and the NULL payload wins
+    // independently when its key is raised to ten.
+    cases.push(Case {
+        types: &[
+            "bigint",
+            "boolean",
+            "integer",
+            "integer",
+            "varchar(1)",
+            "varchar(1)",
+            "varchar(1)",
+        ],
+        sort: "Full",
+        sql: format!(
+            "SELECT id, every(DISTINCT v <> 8) OVER w,
+                    min(DISTINCT score) OVER w, max(DISTINCT score) OVER w,
+                    min_by(DISTINCT device, score) OVER w,
+                    max_by(DISTINCT device, score) OVER w,
+                    max_by(DISTINCT IF(v=8,NULL,device), IF(v=8,10,score)) OVER w
+             FROM (SELECT id, tenant, v, IF(v=8,3,9) AS score,
+                          CASE v WHEN 2 THEN 'B' WHEN 8 THEN 'C' ELSE 'A' END AS device
+                   FROM {LEDGER}) t
+             WINDOW w AS (PARTITION BY tenant ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+             ORDER BY id"
+        ),
+        expected: (0..4 * TENANTS)
+            .map(|id| {
+                if id % 4 == 3 {
+                    json!([id, false, 3, 9, "C", "B", null])
+                } else {
+                    json!([id, true, 9, 9, "A", "A", "A"])
+                }
+            })
+            .collect(),
+        exchanges: 1,
+        distribution: Distribution::DistributedHash,
+    });
     // Final TopN establishes a single, ordered producer without an H.
     cases.push(Case {
+        types: &[],
         sort:"Full",
         sql:format!("SELECT id,sum(v) OVER (PARTITION BY tenant,account_id),sum(v) OVER (PARTITION BY tenant,merchant_id)
                      FROM (SELECT * FROM {LEDGER} ORDER BY id LIMIT 100) s ORDER BY id"),
@@ -522,6 +567,7 @@ fn queries() -> Vec<Case> {
         exchanges:0,distribution: Distribution::Hash,
     });
     cases.push(Case {
+        types: &[],
         sort:"None",
         sql:format!("SELECT tenant,n FROM (SELECT tenant,row_number() OVER (PARTITION BY tenant) AS n FROM {LEDGER}) s WHERE n <= 2 ORDER BY tenant,n"),
         expected:(0..TENANTS).flat_map(|t|[json!([t,1]),json!([t,2])]).collect(),exchanges:1,distribution: Distribution::DistributedHash,
@@ -543,6 +589,7 @@ fn queries() -> Vec<Case> {
             }
         }
         cases.push(Case {
+            types: &[],
             sort:"PartitionTopN",
             sql:format!("SELECT tenant,id,r FROM
                 (SELECT tenant,id,{function}() OVER (PARTITION BY tenant ORDER BY score DESC{suffix}) AS r FROM
@@ -552,6 +599,7 @@ fn queries() -> Vec<Case> {
         });
     }
     cases.push(Case {
+        types: &[],
         sort: "Full",
         sql: format!(
             "SELECT tenant,v,sum(CASE v WHEN 1 THEN 7 WHEN 2 THEN -2 ELSE 4 END)
@@ -569,6 +617,7 @@ fn queries() -> Vec<Case> {
         ("DESC", "Incremental", [Some(2), None, Some(8), None]),
     ] {
         cases.push(Case {
+            types: &[],
             sort,
             sql:format!("SELECT id,lag(v) OVER (PARTITION BY tenant,account_id ORDER BY id {direction})
                 FROM (SELECT * FROM {LEDGER} ORDER BY tenant,account_id,id LIMIT 100) s ORDER BY id"),
@@ -706,7 +755,20 @@ impl OrderedWindow {
         )]);
         let selected = self.intent.take(index * 2)?;
         let pages = observe_statement(context, &client, &selected, &case.sql)?;
-        let (_, rows) = read_typed_pages(&pages, "ordered window")?;
+        let (columns, rows) = read_typed_pages(&pages, "ordered window")?;
+        if !case.types.is_empty() {
+            let metadata = columns.as_array().context("missing window metadata")?;
+            ensure!(
+                metadata.len() == case.types.len(),
+                "unexpected columns {columns}"
+            );
+            for (column, expected) in metadata.iter().zip(case.types) {
+                ensure!(
+                    column["type"] == *expected,
+                    "expected {expected}, got {column}"
+                );
+            }
+        }
         ensure!(
             rows == case.expected,
             "window {index} changed its output: {rows:?}"

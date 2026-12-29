@@ -220,6 +220,25 @@ ORDER BY i;
 
 总体方差依次为 0、0、0、1，样本协方差依次为 NULL、0、0、1。第 3 行的读数只有一个，完整观测却有两对。第 4 行移出了第一对 (1,2)，第 3 行的 (1,2) 还在帧内。输入转换可能改变不同观测的数量，详见[统计函数的实参类型](statistics.md#实参类型与样本数)。
 
+### 同分时选择哪一行
+
+查看最近三次质检的最高分和对应设备。按唯一的 `i` 排列输入，让同分时先进入当前帧的设备胜出。
+
+```sql
+SELECT i, max(DISTINCT score) OVER w AS high_score,
+       max_by(DISTINCT device, score) OVER w AS device_at_high_score
+FROM (VALUES (1,'A',9),(2,'B',9),(3,'A',9),(4,'C',3),(5,NULL,10))
+     t(i,device,score)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+```
+
+前三行都返回 9 和 A。第 4 行的帧依次是 B、A、C，B 和 A 同为 9 分，先遇到的 B 胜出。第 5 行的 10 分获胜，设备名为 NULL。若窗口排序不能确定同分记录的先后，就不能依赖某台设备一定胜出。
+
+`min_by` 和 `max_by` 的 DISTINCT 作用于完整的值和键。两者都要能判断相等，只有键需要能排序。比较键为 NULL 时跳过该行。函数括号里的 ORDER BY 不能用来指定同分优先级。请在 OVER 中写明顺序。
+
+`bool_and`、`every`、`bool_or` 和单参数 `min`、`max` 也支持窗口 DISTINCT。它们忽略 NULL，空帧或全为 NULL 的帧返回 NULL。单参数极值窗口仍不支持 VARBINARY 和 UUID。按数量取多项的重载不在此范围内。
+
 ### 比较分组与逐行求和
 
 第一句按组计算，得到 2、2、4。第二句对整个窗口内的 ID 去重，每行都得到 2。第三句用分组结果回连，最后两句比较按组和按行滑动的差别。

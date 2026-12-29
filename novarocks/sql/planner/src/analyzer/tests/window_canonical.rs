@@ -1792,6 +1792,30 @@ fn statistical_windows_preserve_frame_direction_and_null_placement_after_pruning
 }
 
 #[test]
+fn distinct_by_resolves_the_orderable_key_before_function_order() {
+    let source = SourceCatalog {
+        offset_nullable: true,
+    };
+    let functions = sql_catalog![Window, Aggregate, Collection, Value, Numeric, Conversion];
+    for expression in [
+        "max_by(DISTINCT v, MAP(ARRAY[v], ARRAY[off]) ORDER BY missing)",
+        "min(DISTINCT MAP(ARRAY[v], ARRAY[off]) ORDER BY missing)",
+    ] {
+        let sql = format!("SELECT {expression} OVER () FROM source");
+        assert_eq!(
+            analyze(&sql, &source, functions).unwrap_err().kind(),
+            AnalyzeErrorKind::UnknownFunction
+        );
+    }
+    analyze(
+        "SELECT max_by(DISTINCT MAP(ARRAY[v], ARRAY[off]), v) OVER () FROM source",
+        &source,
+        functions,
+    )
+    .expect("MAP is comparable as a payload");
+}
+
+#[test]
 fn map_aggregate_windows_only_retain_multimap_order_channels() {
     for (call, logical, retained) in [
         ("histogram(DISTINCT off ORDER BY v DESC)", 1, 0),

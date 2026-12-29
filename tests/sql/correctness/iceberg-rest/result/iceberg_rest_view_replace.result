@@ -26,3 +26,9 @@ NULL	0.0
 narrow_pair	wide_pair
 NULL	0.0
 NULL	0.0
+
+-- query 18
+-- types	integer	boolean	boolean	integer
+i	all_ok	also_all	best
+1	true	true	7
+2	false	false	NULL

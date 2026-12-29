@@ -147,34 +147,32 @@ impl FunctionBindingResolver for ByOwner {
         lifecycle: PureCallLifecycle,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle {
-            if ordered {
+        if let PureCallLifecycle::AggregateWindow { ordered: true, .. } = lifecycle {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        if let PureCallLifecycle::AggregateWindow { distinct: true, .. } = lifecycle {
+            let [
+                FunctionArgumentType::Value(value),
+                FunctionArgumentType::Value(key),
+            ] = selected.argument_types.as_ref()
+            else {
+                return Err(FunctionBindingError::InvalidBinding(
+                    "BY requires a value and a key".into(),
+                ));
+            };
+            // A payload need not supply an ordering or a materialized hash key.
+            // Strict replacement never reads it to break ties.
+            if value.value_type().non_comparable_leaf().is_some()
+                || !novarocks_functions::position_order::is_orderable_type(
+                    key.value_type(),
+                    &mut || control.checkpoint(CompilePhase::FunctionSpecialization, 1),
+                )?
+            {
                 return Err(FunctionBindingError::UnavailableImplementation(
                     selected.overload.clone(),
                 ));
-            }
-            if distinct {
-                // Both arguments must be comparable. Only the key needs an order.
-                super::aggregate_window_adapter::admit_frame_modifiers(
-                    selected,
-                    logical_argument_count,
-                    distinct,
-                    ordered,
-                    control,
-                )?;
-                let Some(FunctionArgumentType::Value(key)) = selected.argument_types.get(1) else {
-                    return Err(FunctionBindingError::InvalidBinding(
-                        "BY requires a value and a key".into(),
-                    ));
-                };
-                if !novarocks_functions::position_order::is_orderable_type(
-                    key.value_type(),
-                    &mut || control.checkpoint(CompilePhase::FunctionSpecialization, 1),
-                )? {
-                    return Err(FunctionBindingError::UnavailableImplementation(
-                        selected.overload.clone(),
-                    ));
-                }
             }
         }
         self.admit_selected_profile_observed(selected, logical_argument_count, control)
