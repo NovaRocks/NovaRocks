@@ -439,6 +439,10 @@ default suite. Select each exact name with a fresh `--artifact-root`:
   records the held request's actual REST status and whether it committed or
   encountered a conflict and reloaded the table in `expiry-peer-branch.json`.
   Separate FE logs and object inventories are kept with the scenario evidence.
+- `catalog-publication/atomic-replacement` holds real REST commits while a
+  second catalog reads or writes the same table. It checks self-read CTAS,
+  historical snapshots, tags, and append retries across compatible and
+  incompatible replacements.
 - `catalog-publication/manifest-reprepare` freezes rewrite manifests, appends
   through a separate logical catalog, observes a real CAS conflict, then
   requires successful reprepare to preserve the append snapshot, its exact

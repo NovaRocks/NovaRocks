@@ -20,6 +20,7 @@
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
+mod atomic_replacement;
 mod expiry_reclamation;
 mod termination;
 
@@ -57,6 +58,7 @@ enum Property {
     StreamDeadline,
     ExpiryConcurrency,
     ManifestReprepare,
+    AtomicReplacement,
 }
 
 impl Property {
@@ -74,7 +76,7 @@ impl Property {
                 ("publication_branch_writer", 30_000),
                 ("publication_unknown", EVIDENCE_MS),
             ],
-            Self::ManifestReprepare => &[
+            Self::ManifestReprepare | Self::AtomicReplacement => &[
                 ("publication_setup", 30_000),
                 (CATALOG, 30_000),
                 ("publication_competitor", 30_000),
@@ -89,6 +91,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Property::StreamDeadline,
         Property::ExpiryConcurrency,
         Property::ManifestReprepare,
+        Property::AtomicReplacement,
     ]
     .into_iter()
     .map(|property| {
@@ -116,6 +119,11 @@ impl Scenario for PublicationScenario {
             ScenarioFeatures {
                 primary: "catalog.publication",
                 secondary: &["table-maintenance"],
+            }
+        } else if matches!(self.property, Property::AtomicReplacement) {
+            ScenarioFeatures {
+                primary: "iceberg.publication",
+                secondary: &["catalog.publication"],
             }
         } else {
             ScenarioFeatures::primary("catalog.publication")
@@ -149,6 +157,7 @@ impl Scenario for PublicationScenario {
             Property::StreamDeadline => "catalog-publication/stream-deadline",
             Property::ExpiryConcurrency => "catalog-publication/expiry-concurrency",
             Property::ManifestReprepare => "catalog-publication/manifest-reprepare",
+            Property::AtomicReplacement => "catalog-publication/atomic-replacement",
         }
     }
     fn is_explicit_stage(&self) -> bool {
@@ -238,6 +247,7 @@ impl Scenario for PublicationScenario {
                 termination::run(context, fixture, &self.intent)
             }
             Property::StreamDeadline => stream_deadline(context, fixture),
+            Property::AtomicReplacement => atomic_replacement::run(context, fixture),
             Property::ExpiryConcurrency | Property::ManifestReprepare => {
                 for value in 1..=4 {
                     execute_sql(

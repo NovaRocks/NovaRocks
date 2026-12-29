@@ -244,6 +244,10 @@ Catalog commit outcomes, preparation replay, and visibility
 - `system-scenario:connector/vended-credential-write-outcome-post-publish-400` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-write-outcome-post-publish-404` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
+**System secondary**
+
+- `system-scenario:catalog-publication/atomic-replacement` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+
 ### `catalog.view`
 
 View definition, replacement, resolution, and removal
@@ -907,6 +911,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 **System primary**
 
+- `system-scenario:catalog-publication/atomic-replacement` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:connector/glue-native-publication` · [definition](../system-test-runner/src/scenarios/glue_native_publication.rs)
 
 **System secondary**
