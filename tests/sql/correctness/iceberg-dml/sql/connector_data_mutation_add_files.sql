@@ -41,7 +41,7 @@ store copy "$(table rwm17c_source_${uuid0} location)/data/" \
   "$root/skip/top.parquet" "$root/skip/nested/more.parquet" \
   "$root/fail/top.parquet" "$root/fail/nested/more.parquet" \
   "$root/mixed/z/nested.parquet" "$root/v1/top.parquet" \
-  "$root/incompatible/top.parquet" "$root/missing-column/top.parquet"
+  "$root/foreign/top.parquet" "$root/incompatible/top.parquet" "$root/missing-column/top.parquet"
 store copy "$(table rwm17c_null_source_${uuid0} location)/data/" "$root/nullable/top.parquet"
 invalid="$(mktemp "${TMPDIR:-/tmp}/novarocks-add-files-XXXXXX")"
 trap 'rm -f "$invalid"' EXIT
@@ -226,6 +226,51 @@ print("RWM17C_REST_MAPPING_AND_EMPTY_APPEND_VERIFIED")
 PYTHON
 
 -- query 42
+-- @skip_result_check=true
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} RENAME COLUMN id TO renamed;
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} ADD COLUMN fee INTEGER;
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} (id BIGINT) WITH (format_version = 2);
+
+-- query 43
+SELECT renamed, note, fee FROM ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} ORDER BY renamed;
+
+-- query 44
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/foreign', format => 'PARQUET');
+
+-- query 45
+-- @result_contains=MAPPING_EVOLUTION_OK
+shell: python3 - '${iceberg_rest_uri}/v1/namespaces/${case_db}/tables' '${uuid0}' <<'PYTHON'
+import json
+import sys
+from urllib.request import urlopen
+
+def metadata(name):
+    with urlopen(f"{sys.argv[1]}/rwm17c_{name}_{sys.argv[2]}", timeout=15) as response:
+        return json.load(response)["metadata"]
+
+main = metadata("main")
+mapping = json.loads(main["properties"]["schema.name-mapping.default"])
+assert {f["field-id"]: set(f["names"]) for f in mapping} == {
+    1: {"id", "old_id", "renamed"}, 2: {"note", "old_note"}, 3: {"fee"}}
+assert len(main["snapshots"]) == 1
+assert not metadata("foreign").get("snapshots")
+print("MAPPING_EVOLUTION_OK")
+PYTHON
+
+-- query 46
+-- After ID 2 is assigned and retired, the original file must still be available.
+-- @skip_result_check=true
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} ADD COLUMN note VARCHAR;
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} DROP COLUMN note;
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/foreign', format => 'PARQUET');
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} ADD COLUMN fee VARCHAR;
+
+-- query 47
+SELECT id, fee FROM ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} ORDER BY id;
+
+-- query 48
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_partitioned_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_single_${uuid0};

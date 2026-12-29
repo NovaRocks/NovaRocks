@@ -5,7 +5,7 @@ id	price	absent
 10	1.23	false
 30	3.45	false
 
--- query 8
+-- query 9
 -- types	bigint
 remaining_rows
 0

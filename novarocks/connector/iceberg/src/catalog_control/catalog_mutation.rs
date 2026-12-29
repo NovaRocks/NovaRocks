@@ -76,6 +76,8 @@ mod async_reconciliation;
 pub(in crate::catalog_control) mod create_cpu;
 #[path = "catalog_mutation/keyed.rs"]
 mod keyed;
+#[path = "catalog_mutation/mapping.rs"]
+mod mapping;
 #[path = "catalog_mutation/materialized_views.rs"]
 pub(super) mod materialized_views;
 #[path = "catalog_mutation/promotion.rs"]
@@ -2247,7 +2249,9 @@ fn prepare_schema_change(
     {
         return Err(invalid("Iceberg column defaults require format-version 3"));
     }
-    prepare_schema_updates(metadata, change)
+    let mut prepared = prepare_schema_updates(metadata, change)?;
+    mapping::prepare(runtime, loaded, change, &mut prepared, context)?;
+    Ok(prepared)
 }
 
 fn schema_add_path(parent: &ConnectorColumnPath, name: &str) -> String {

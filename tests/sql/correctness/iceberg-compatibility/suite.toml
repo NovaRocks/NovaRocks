@@ -22,7 +22,7 @@ explicit_only = false
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.java_uuid_write_rejected]
+[case_conditions.java_uuid_write]
 spark = true
 explicit_only = true
 catalogs = ["ice_rest_add_files"]
@@ -71,7 +71,7 @@ catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 heavy = { reason = "fixture", detail = "The Java SDK writes the Variant or UUID files under test" }
 
-[case_conditions.variant_write_rejected]
+[case_conditions.variant_write]
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 

@@ -1,0 +1,17 @@
+-- query 10
+-- types	integer	integer
+id	n
+1	NULL
+2	NULL
+3	NULL
+9	1
+99	NULL
+
+-- query 20
+-- types	integer	boolean	varchar
+id	v_is_null	note_renamed
+1	true	NULL
+2	true	NULL
+3	true	NULL
+9	false	NULL
+99	true	NULL

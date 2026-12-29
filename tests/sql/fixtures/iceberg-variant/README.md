@@ -13,7 +13,7 @@ sufficient level. Expected values come from fixed Java construction inputs and
 the Variant physical-type specification, not from NovaRocks output.
 
 The Iceberg connector owns this fixture and its maintenance. Consumers are the
-`java_variant_*`, `java_uuid_write_rejected`, and
+`java_variant_*`, `java_uuid_write`, and
 `java_timestamptz_write_adaptation` cases in `iceberg-compatibility`, the three
 `iceberg-dml/variant_*` cases, and `trino-interop/encoding-conformance`. Run the
 affected SQL cases and System scenarios when changing the corresponding fixture mode; the full

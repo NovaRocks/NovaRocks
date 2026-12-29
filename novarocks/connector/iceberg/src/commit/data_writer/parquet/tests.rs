@@ -100,3 +100,76 @@ async fn writes_uuid_annotation_only_for_the_bound_id() {
     assert_eq!(k.value(0), last.as_bytes());
     assert_eq!(k.value(1), first.as_bytes());
 }
+
+#[tokio::test]
+async fn variant_keeps_the_outer_id_and_never_indexes_the_encoding_fields() {
+    use arrow::array::{Array, BinaryArray, LargeBinaryArray};
+    let schema = Arc::new(
+        IcebergSchema::builder()
+            .with_fields([NestedField::optional(
+                19,
+                "v",
+                Type::Variant(crate::iceberg::spec::VariantType),
+            )
+            .into()])
+            .build()
+            .unwrap(),
+    );
+    let arrow = Arc::new(schema_to_arrow_schema(&schema).unwrap());
+    // Empty dictionary followed by a signed INT8 payload, a Variant null and SQL NULL.
+    let input = LargeBinaryArray::from(vec![
+        Some(&[5u8, 0, 0, 0, 1, 0, 0, 12, 42][..]),
+        Some(&[4, 0, 0, 0, 1, 0, 0, 0][..]),
+        None,
+    ]);
+    let batch = RecordBatch::try_from_iter([("v", Arc::new(input) as ArrayRef)]).unwrap();
+    let batch = crate::commit::write_adaptation::adapt_batch(&batch, &arrow).unwrap();
+    let io = FileIO::new_with_memory();
+    let path = "memory:///variant.parquet";
+    let mut writer = DataParquetBuilder::new(WriterProperties::default(), schema, &arrow)
+        .unwrap()
+        .build(io.new_output(path).unwrap())
+        .await
+        .unwrap();
+    writer.write(&batch).await.unwrap();
+    let report = writer
+        .close()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(report.record_count(), 3);
+    assert!(report.lower_bounds().is_empty());
+    assert!(report.upper_bounds().is_empty());
+    assert!(report.value_counts().is_empty());
+    let bytes = io.new_input(path).unwrap().read().await.unwrap();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(bytes).unwrap();
+    let group = &reader.parquet_schema().root_schema().get_fields()[0];
+    assert_eq!(group.get_basic_info().id(), 19);
+    assert_eq!(
+        group.get_basic_info().logical_type_ref(),
+        Some(&LogicalType::variant(Some(1)))
+    );
+    assert_eq!(group.get_fields().len(), 2);
+    for (field, name) in group.get_fields().iter().zip(["metadata", "value"]) {
+        assert_eq!(field.name(), name);
+        assert!(!field.get_basic_info().has_id());
+    }
+    let batch = reader.build().unwrap().next().unwrap().unwrap();
+    let array = batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    assert!(array.is_null(2));
+    assert!(!array.is_null(1));
+    let values = array
+        .column(1)
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap();
+    assert_eq!(values.value(0), &[12, 42]);
+    assert_eq!(values.value(1), &[0]);
+}

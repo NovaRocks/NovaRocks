@@ -18,6 +18,7 @@
 -- @order_sensitive=true
 -- @expect_error_tier=drift
 -- Rewrites preserve the entire typed value, including an omitted assignment.
+
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
@@ -55,34 +56,36 @@ SELECT id, TRY_CAST(v AS DECIMAL(4,2)) AS price, v IS NULL AS absent
 FROM ice_rest.${case_db}.t_v3_variant_mut WHERE id <> 20 ORDER BY id;
 
 -- query 8
+-- @skip_result_check=true
 DELETE FROM ice_rest.${case_db}.t_v3_variant_mut WHERE id = 2;
 TRUNCATE TABLE ice_rest.${case_db}.t_v3_variant_mut;
 
+-- query 9
 SELECT COUNT(*) AS remaining_rows FROM ice_rest.${case_db}.t_v3_variant_mut;
 
--- query 9
+-- query 10
 -- @expect_error=does not support writing Iceberg Variant values
 ALTER TABLE ice_rest.${case_db}.t_v3_variant_mut EXECUTE add_equality_delete(columns => ARRAY['v'], rows => ARRAY[ROW(NULL)]);
 
--- query 10
+-- query 11
 -- @expect_error=variant columns cannot appear in the partition spec
 CREATE TABLE ${case_db}.t_v3_variant_partition_bad (id BIGINT,v VARIANT) WITH (partitioning = ARRAY['v'], format_version = 3);
 
--- query 11
+-- query 12
 -- @expect_error=variant columns cannot appear in the partition spec
 ALTER TABLE ice_rest.${case_db}.t_v3_variant_mut SET PROPERTIES partitioning = ARRAY['v'];
 
--- query 12
+-- query 13
 -- @result_contains=ICEBERG_TABLE_CHANGED
 -- Start from an externally created table.
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 't_v3_variant_part_mut' create id long region string v variant --partition 'identity(region)' --property format-version=3
 
--- query 13
+-- query 14
 -- @skip_result_check=true
 INSERT INTO ice_rest.${case_db}.t_v3_variant_part_mut
 VALUES ROW(4,'us',CAST(JSON '{"a":4}' AS VARIANT));
 
--- query 14
+-- query 15
 -- @skip_result_check=true
 DROP TABLE ice_rest.${case_db}.t_v3_variant_mut ;
 DROP TABLE ${case_db}.s_v3_variant_mut ;

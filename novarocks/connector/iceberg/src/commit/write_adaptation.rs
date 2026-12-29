@@ -42,6 +42,7 @@ pub(crate) enum WriteAdaptationError {
         expected: usize,
         actual: usize,
     },
+    VariantOffset(String),
     RequiredNull {
         path: String,
     },
@@ -63,6 +64,10 @@ impl fmt::Display for WriteAdaptationError {
                 f,
                 "Iceberg write adaptation required column `{path}` contains NULL; the upstream writer obligation must reject it before Connector I/O"
             ),
+            Self::VariantOffset(path) => write!(
+                f,
+                "Iceberg VARIANT batch at {path} exceeds the Arrow binary offset range"
+            ),
             Self::Contract(message) => message.fmt(f),
             Self::Temporal(error) => error.fmt(f),
         }
@@ -81,6 +86,7 @@ impl WriteAdaptationError {
         }
         let kind = match self {
             Self::ValueWidth { .. } => ConnectorErrorKind::InvalidRequest,
+            Self::VariantOffset(_) => ConnectorErrorKind::ResourceExhausted,
             Self::RequiredNull { .. } | Self::Contract(_) => ConnectorErrorKind::Internal,
             Self::Temporal(_) => unreachable!("temporal failure is already typed"),
         };

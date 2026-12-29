@@ -71,11 +71,7 @@ fn append(
     path: &str,
 ) -> Result<(), WriteAdaptationError> {
     if builder.values_slice().len().saturating_add(bytes.len()) > i32::MAX as usize {
-        return Err(WriteAdaptationError::ValueWidth {
-            path: path.to_owned(),
-            expected: i32::MAX as usize,
-            actual: builder.values_slice().len().saturating_add(bytes.len()),
-        });
+        return Err(WriteAdaptationError::VariantOffset(path.to_owned()));
     }
     builder.append_value(bytes);
     Ok(())

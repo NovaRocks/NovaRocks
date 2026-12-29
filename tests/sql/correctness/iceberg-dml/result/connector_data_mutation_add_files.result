@@ -64,3 +64,15 @@ id	note
 -- types	bigint	bigint	bigint	bigint	bigint	bigint
 fail_rows	mixed_rows	bad_rows	null_rows	missing_rows	incompatible_rows
 0	0	0	0	0	0
+
+-- query 43
+-- types	bigint	varchar	integer
+renamed	note	fee
+11	alpha	NULL
+22	beta	NULL
+
+-- query 47
+-- types	bigint	varchar
+id	fee
+11	NULL
+22	NULL

@@ -716,7 +716,7 @@ Iceberg metadata and data compatibility across engines
 
 - `sql-case:iceberg-compatibility/append_without_sketches_keeps_ndv`
 - `sql-case:iceberg-compatibility/composite_scan_units`
-- `sql-case:iceberg-compatibility/java_uuid_write_rejected`
+- `sql-case:iceberg-compatibility/java_uuid_write`
 - `sql-case:iceberg-compatibility/java_variant_bounds_hint`
 - `sql-case:iceberg-compatibility/java_variant_dv_delete`
 - `sql-case:iceberg-compatibility/java_variant_nested_projection`
@@ -753,7 +753,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/timestamptz_write_adaptation`
 - `sql-case:iceberg-compatibility/trc6c_temporal_add_files_range`
 - `sql-case:iceberg-compatibility/v2_upgrade_first_novarocks_write`
-- `sql-case:iceberg-compatibility/variant_write_rejected`
+- `sql-case:iceberg-compatibility/variant_write`
 - `sql-case:iceberg-compatibility/writer_wide_page`
 - `sql-case:iceberg-hms/iceberg_hms_read_only_compatibility`
 

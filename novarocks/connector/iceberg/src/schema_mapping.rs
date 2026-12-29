@@ -700,10 +700,10 @@ pub fn field_id_for_arrow_field(field: &Field) -> Result<Option<i32>, String> {
 mod tests;
 
 pub(crate) mod catalog_value;
+pub(crate) mod evolution;
 
 /// Author the default mapping from Iceberg's logical schema, including its
 /// canonical element/key/value roles. Names are individual path components.
-#[allow(dead_code, reason = "ADD FILES publication consumes this fact in P08")]
 pub(crate) fn name_mapping_from_schema(schema: &crate::iceberg::spec::Schema) -> NameMapping {
     use crate::iceberg::spec::{NestedField, Type};
 
@@ -744,7 +744,6 @@ pub(crate) fn mapped_path_id(
     mapped_path_segments(mapping, path.iter().map(String::as_str))
 }
 
-#[cfg(test)]
 fn mapped_path_segments<'a>(
     mapping: &NameMapping,
     mut segments: impl Iterator<Item = &'a str>,
