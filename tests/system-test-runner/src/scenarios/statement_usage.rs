@@ -111,6 +111,13 @@ impl Latest {
     }
 }
 
+/// The accepted samples of a log that is still being written. A marker reaches
+/// it in pieces, so its unterminated last line is not a sample yet.
+fn accepted(log: &str) -> impl Iterator<Item = &str> {
+    log.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n') && line.contains(markers::TASK_USAGE_ACCEPTED))
+}
+
 fn field<'a>(line: &'a str, key: &str) -> Result<&'a str> {
     line.split_ascii_whitespace()
         .filter_map(|s| s.split_once('='))
@@ -209,10 +216,7 @@ struct Expected {
 impl Expected {
     fn of(log: &str, token: &str) -> Result<Self> {
         let mut tasks = BTreeMap::<Task<'_>, Latest>::new();
-        for line in log
-            .lines()
-            .filter(|line| line.contains(markers::TASK_USAGE_ACCEPTED))
-        {
+        for line in accepted(log) {
             if field(line, "token")? == token {
                 let (task, source, _, values) = sample(line)?;
                 tasks.entry(task).or_default().accept(source, values)?;
@@ -368,12 +372,7 @@ pub(super) fn covers(later: &StatementUsageSummary, earlier: &StatementUsageSumm
 }
 
 pub(super) fn running(context: &mut ScenarioContext, token: &str) -> Result<bool> {
-    for line in context
-        .handle()
-        .fe_log_contents()?
-        .lines()
-        .filter(|line| line.contains(markers::TASK_USAGE_ACCEPTED))
-    {
+    for line in accepted(&context.handle().fe_log_contents()?) {
         if field(line, "token")? != token || field(line, "source")? != "running" {
             continue;
         }

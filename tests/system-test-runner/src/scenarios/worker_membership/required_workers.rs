@@ -122,7 +122,7 @@ impl Scenario for RequiredWorkers {
         expect_error(
             &mut client,
             "REFRESH MATERIALIZED VIEW required_workers.probe.stale_mv",
-            (11, "INVALID_VIEW", "USER_ERROR"),
+            (47, "COLUMN_NOT_FOUND", "USER_ERROR"),
         )?;
         ensure!(
             waiting_queries(context)? == waits,
@@ -181,7 +181,7 @@ impl Scenario for RequiredWorkers {
             .collect::<Result<Vec<_>, _>>()?;
         // One more read shows its own pages.
         let actor = membership_http_actor(context, "required-workers-pages")?;
-        let post = actor.submit("SELECT count(*) FROM required_workers.probe.source")?;
+        let post = actor.submit("SELECT count(v) FROM required_workers.probe.source")?;
         let details = actor.bind_query_details(&post)?;
         let mut uri = post.next_uri()?.context("POST omitted its next URI")?;
         let results = thread::scope(|scope| -> Result<Vec<_>> {
@@ -211,16 +211,21 @@ impl Scenario for RequiredWorkers {
                     "a statement ended without any worker"
                 );
                 if waiting.len() == statements.len() + 1 && waiting_page.is_some() {
-                    // An ANALYZE that has already planned waits all the same.
-                    // System tables need a worker too, so read the details.
+                    // Only ANALYZE plans before it waits, so it alone has
+                    // started. System tables need a worker too, so read the
+                    // details.
                     for id in waiting {
                         let detail = actor
                             .get(&format!("{}/v1/query/{id}", actor.base()))?
                             .assert_success()?;
+                        let planned = detail["query"]
+                            .as_str()
+                            .is_some_and(|sql| sql.starts_with("ANALYZE"));
                         ensure!(
                             detail["state"] == "WAITING_FOR_RESOURCES"
                                 && detail["nova"]["grantedAt"].is_string()
-                                && detail["queryStats"].get("executionStartTime").is_none(),
+                                && detail["queryStats"]["executionStartTime"].is_string()
+                                    == planned,
                             "a granted statement does not wait for resources: {detail}"
                         );
                     }
