@@ -406,8 +406,7 @@ mod tests {
         let properties: HashMap<_, _> = prepared.catalog.properties.into_iter().collect();
         let persistent = PersistentRestConfig::from_properties(&properties).unwrap();
         let owner = RestAuthOwner::for_deployment(
-            ClusterRole::Coordinator,
-            prepared.access.oauth2(),
+            &prepared.access,
             persistent,
             RestHttpClient::new().unwrap(),
             None,

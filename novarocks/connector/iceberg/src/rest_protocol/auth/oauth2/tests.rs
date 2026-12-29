@@ -64,8 +64,7 @@ fn owner(
     )]))
     .unwrap();
     RestAuthOwner::for_deployment(
-        role,
-        prepared.access.oauth2(),
+        &prepared.access,
         persistent,
         RestHttpClient::with_timeouts(Duration::from_secs(2), Duration::from_secs(5)).unwrap(),
         None,
@@ -121,7 +120,7 @@ async fn secret_only_omits_client_id_and_opaque_token_is_reused() {
 }
 
 #[tokio::test]
-async fn coordinator_initializes_with_bearer_and_credential_while_backend_uses_its_bearer() {
+async fn both_roles_initialize_with_bearer_and_credential() {
     let server =
         TestServer::start(Script::new().on("POST", PATH, Reply::token("coordinator-session")));
     let input = || IcebergOAuth2DeploymentInput {
@@ -132,14 +131,13 @@ async fn coordinator_initializes_with_bearer_and_credential_while_backend_uses_i
     let fe = owner(ClusterRole::Coordinator, &server, input());
     let be = owner(ClusterRole::Worker, &server, input());
 
-    assert_eq!(authorization(&be).await, "Bearer configured-token");
-    assert!(server.requests().is_empty());
+    assert_eq!(authorization(&be).await, "Bearer coordinator-session");
     assert_eq!(authorization(&fe).await, "Bearer coordinator-session");
     assert_eq!(authorization(&fe).await, "Bearer coordinator-session");
-    assert_eq!(authorization(&be).await, "Bearer configured-token");
+    assert_eq!(authorization(&be).await, "Bearer coordinator-session");
 
     let requests = server.requests_to("POST", PATH);
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 2);
     let post = &requests[0];
     assert_eq!(
         post.header("authorization"),

@@ -1,0 +1,116 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Only the authorization parameters consumed by a role may cross discovery.
+//! Service credentials and the permitted endpoint always belong to the deployment.
+
+use super::*;
+
+pub(super) const TIMEOUT: &str = "auth.session-timeout-ms";
+const REFRESH: &str = "token-refresh-enabled";
+const EXCHANGE: &str = "token-exchange-enabled";
+const EXPIRES: &str = "token-expires-in-ms";
+
+#[derive(Clone)]
+pub(crate) struct SessionPolicy {
+    pub(crate) timeout_ms: u64,
+    pub(crate) refresh: bool,
+    pub(crate) exchange: bool,
+    pub(crate) expires_in_ms: Option<i64>,
+    // None means to use the local deployment value, including private scope.
+    pub(crate) scope: Option<String>,
+    pub(crate) audience: Option<String>,
+    pub(crate) resource: Option<String>,
+}
+
+impl RestAuthOwner {
+    pub(crate) fn client_parameters(&self, merged: &mut HashMap<String,Option<String>>) {
+        let Some(access) = &self.access else {return};
+        merged.insert(TIMEOUT.to_owned(),Some(access.session_timeout_ms().to_string()));
+        if let Some(auth)=access.oauth2(){
+            for (key,enabled) in [(REFRESH,auth.token_refresh_enabled()),(EXCHANGE,auth.token_exchange_enabled())]{
+                merged.insert(key.to_owned(),Some(enabled.to_string()));
+            }
+            if let Some(scope)=auth.identity().scope(){
+                merged.insert(PROP_SCOPE.to_owned(), Some(scope.expose_secret().to_owned()));
+            }
+        }
+    }
+
+    pub(crate) fn establish_policy(&self, merged:&HashMap<String,String>, uri:&str)->Result<(),BindingFailure>{
+        let Some(access)=&self.access else{return Ok(())};
+        let Some(deployment)=access.oauth2() else{return Ok(())};
+        let persistent=&self.persistent;
+        let invalid=BindingFailure::InvalidServerConfig;
+        let endpoint=deployment.server_uri_for(uri).map_err(|_|invalid)?;
+        if endpoint.as_str()!=persistent.token_endpoint && !access.allows_credential_request(&endpoint){
+            return Err(invalid);
+        }
+        if let Some(supplied)=merged.get(PROP_OAUTH2_SERVER_URI){
+            let resolved=if supplied.starts_with("http://") || supplied.starts_with("https://") {
+                supplied.clone()
+            } else {
+                format!("{}/{}",uri.trim_end_matches('/'),supplied)
+            };
+            if reqwest::Url::parse(&resolved).ok().as_ref()!=Some(&endpoint) {
+                return Err(invalid);
+            }
+        }
+        let flag=|name|match merged.get(name){
+            None=>Ok(true),
+            Some(value) if value.eq_ignore_ascii_case("true")=>Ok(true),
+            Some(value) if value.eq_ignore_ascii_case("false")=>Ok(false),
+            _=>Err(invalid),
+        };
+        let scope=merged.get(PROP_SCOPE).map_or(DEFAULT_SCOPE,String::as_str);
+        let policy=SessionPolicy {
+            timeout_ms:merged.get(TIMEOUT).map(|s|s.parse::<u64>()).transpose().map_err(|_|invalid)?.unwrap_or(3_600_000),
+            refresh:flag(REFRESH)?,
+            exchange:flag(EXCHANGE)?,
+            expires_in_ms:merged.get(EXPIRES).map(|s|s.parse::<i64>()).transpose().map_err(|_|invalid)?,
+            scope:(scope!=persistent.scope.expose_secret()).then(||scope.to_owned()),
+            audience:merged.get(PROP_AUDIENCE).cloned(),
+            resource:merged.get(PROP_RESOURCE).cloned(),
+        };
+        self.install_policy(policy,uri)
+    }
+
+    pub(crate) fn install_policy(&self, policy:SessionPolicy, uri:&str)->Result<(),BindingFailure>{
+        let Some(access)=&self.access else{return Err(BindingFailure::InvalidServerConfig)};
+        let Some(deployment)=access.oauth2() else{return Ok(())};
+        let mut config=(*self.persistent).clone();
+        let endpoint=deployment.server_uri_for(uri).map_err(|_|BindingFailure::InvalidServerConfig)?;
+        if endpoint.as_str()!=config.token_endpoint && !access.allows_credential_request(&endpoint){
+            return Err(BindingFailure::InvalidServerConfig);
+        }
+        config.token_endpoint=endpoint.to_string();
+        if let Some(scope)=&policy.scope {config.scope=SecretValue::new(scope.as_str());}
+        config.audience=policy.audience.clone();
+        config.resource=policy.resource.clone();
+        self.effective.set((policy,Arc::new(config))).map_err(|_|BindingFailure::InvalidServerConfig)
+    }
+}
+
+pub(super) fn delegation(headers:&mut HeaderMap,enabled:bool) {
+    use super::super::binding::X_ICEBERG_ACCESS_DELEGATION;
+    if enabled {
+        headers.insert(X_ICEBERG_ACCESS_DELEGATION,HeaderValue::from_static("vended-credentials"));
+    }else{
+        headers.remove(X_ICEBERG_ACCESS_DELEGATION);
+    }
+}
+

@@ -44,10 +44,6 @@ const PROP_PREFIX: &str = "prefix";
 const HEADER_PROPERTY_PREFIX: &str = "header.";
 /// Server-sent authentication material the owner rejects (L5).
 const SERVER_AUTHENTICATION_PROPERTIES: [&str; 2] = ["token", "credential"];
-/// Token-request properties only the persistent definition decides (L16);
-/// differing merged values are reported, never used.
-const TOKEN_REQUEST_PROPERTIES: [&str; 4] = ["oauth2-server-uri", "scope", "audience", "resource"];
-
 /// The three protocol headers upstream sends on every request, with the
 /// values upstream sends (L30).
 pub(crate) fn protocol_headers() -> HeaderMap {
@@ -120,9 +116,6 @@ pub(crate) struct SessionBinding {
     /// Server-sent protocol headers left out of NovaRocks requests (L26);
     /// diagnostics only.
     excluded_protocol_headers: Vec<HeaderName>,
-    /// Server-sent token-request properties that differ from the persistent
-    /// definition and are ignored (L16); diagnostics only.
-    ignored_token_properties: Vec<&'static str>,
     /// Whether the server advertised the table `HEAD` endpoint, learned from
     /// the session probe; `false` when no probe method was observed.
     table_head_advertised: bool,
@@ -138,7 +131,6 @@ impl fmt::Debug for SessionBinding {
             .field("has_prefix", &self.prefix.is_some())
             .field("headers", &self.headers)
             .field("excluded_protocol_headers", &self.excluded_protocol_headers)
-            .field("ignored_token_properties", &self.ignored_token_properties)
             .field("table_head_advertised", &self.table_head_advertised)
             .field("idempotency", &self.idempotency)
             .finish_non_exhaustive()
@@ -206,14 +198,6 @@ impl SessionBinding {
         }
         headers.sort_by(|left, right| left.name.as_str().cmp(right.name.as_str()));
         excluded_protocol_headers.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-        let ignored_token_properties = TOKEN_REQUEST_PROPERTIES
-            .into_iter()
-            .filter(|key| {
-                merged
-                    .get(*key)
-                    .is_some_and(|value| persistent.token_property(key) != Some(value.as_str()))
-            })
-            .collect();
         let uri = merged
             .get(PROP_URI)
             .cloned()
@@ -229,7 +213,6 @@ impl SessionBinding {
             warehouse: merged.get("warehouse").cloned(),
             headers,
             excluded_protocol_headers,
-            ignored_token_properties,
             table_head_advertised: false,
             namespace_head_advertised: false,
             endpoints: None,
@@ -324,10 +307,6 @@ impl SessionBinding {
 
     pub(crate) fn excluded_protocol_headers(&self) -> &[HeaderName] {
         &self.excluded_protocol_headers
-    }
-
-    pub(crate) fn ignored_token_properties(&self) -> &[&'static str] {
-        &self.ignored_token_properties
     }
 
     pub(crate) fn table_head_advertised(&self) -> bool {
@@ -639,7 +618,6 @@ mod tests {
         let tenant = header(&binding, "x-tenant").unwrap();
         assert_eq!(tenant.provenance(), HeaderProvenance::Server);
         assert_eq!(binding.excluded_protocol_headers(), &[CONTENT_TYPE]);
-        assert_eq!(binding.ignored_token_properties(), &["scope"]);
 
         // Upstream addresses the same resources NovaRocks composes (L30).
         let namespace = NamespaceIdent::from_strs(["a", "b"]).unwrap();
@@ -718,7 +696,6 @@ mod tests {
             warehouse: None,
             headers: Vec::new(),
             excluded_protocol_headers: Vec::new(),
-            ignored_token_properties: Vec::new(),
             table_head_advertised: false,
             namespace_head_advertised: false,
             endpoints: None,

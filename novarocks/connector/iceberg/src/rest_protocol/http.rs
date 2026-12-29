@@ -329,6 +329,10 @@ impl fmt::Debug for RequestContext {
     }
 }
 impl RequestContext {
+    pub(crate) fn connector(&self) -> Option<&novarocks_connector_api::connector::ConnectorRequestContext>{
+        self.original.as_ref()
+    }
+
     /// Configuration, OAuth and catalog reads have one finite phase budget,
     /// shared by response headers and every body chunk.
     pub(crate) fn for_read() -> Self {

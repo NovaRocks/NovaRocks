@@ -46,8 +46,8 @@ pub(crate) enum IdempotencyCapability {
 
 #[derive(Deserialize)]
 struct Configuration {
-    defaults: HashMap<String, String>,
-    overrides: HashMap<String, String>,
+    defaults: HashMap<String, Option<String>>,
+    overrides: HashMap<String, Option<String>>,
     endpoints: Option<Vec<String>>,
     // A raw value deliberately distinguishes absence from JSON null and never
     // makes an otherwise valid configuration fail to decode.
@@ -188,21 +188,20 @@ pub(crate) async fn establish_in(
         .map_err(|_| BindingFailure::ConfigFetch)?;
     let mut config: Configuration =
         serde_json::from_slice(&bytes).map_err(|_| BindingFailure::InvalidServerConfig)?;
-    // URI is special in the upstream merge: only overrides can change it.
-    let uri = config
-        .overrides
-        .remove("uri")
-        .unwrap_or_else(|| owner.persistent().uri().to_string());
-    let mut merged = config.defaults;
-    merged.extend(properties.clone());
-    merged.extend(config.overrides);
-    merged.insert("uri".to_string(), uri);
+    // ConfigResponse.merge applies deletion only after all three layers.
+    let mut values=config.defaults;
+    values.extend(properties.iter().map(|(k,v)|(k.clone(),Some(v.clone()))));
+    values.insert("uri".into(),Some(owner.persistent().uri().to_owned()));
+    owner.client_parameters(&mut values);
+    values.extend(config.overrides);
+    let merged=values.into_iter().filter_map(|(key,value)|value.map(|v|(key,v))).collect();
     let mut binding = SessionBinding::from_merged_properties(&merged, owner.persistent())?;
     binding.record_deployment_path_sources(
         owner.persistent().uri(),
         properties.get("prefix").map(String::as_str),
     );
     binding.set_capabilities(config.endpoints, capability(config.lifetime.as_deref()))?;
+    owner.establish_policy(&merged,binding.uri())?;
     Ok(binding)
 }
 

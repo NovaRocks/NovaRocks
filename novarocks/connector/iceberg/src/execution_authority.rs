@@ -89,8 +89,7 @@ impl IcebergExecutionRestAuthority {
         let http = RestHttpClient::new()
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
         let owner = RestAuthOwner::for_deployment(
-            ClusterRole::Worker,
-            access.oauth2(),
+            access,
             persistent,
             http,
             None,
