@@ -156,6 +156,8 @@ remove the generated runtime directory.
 
 `--only oauth/access-tokens` 需要三台 Worker、私有 REST、Python 3、OpenSSL 和已供应的 Trino 484 镜像与 JDBC 驱动。先用同样的参数执行 `--check-run-inputs`。场景用独立的 IdP 和测试身份对照静态与发现配置、预置与作业令牌、挑战顺序及身份拒绝。检查终页、真实写入次数、进程退出和资源回收。该场景不在默认批次中。
 
+`--only oauth/external-authentication` 复用上述输入，另需 Chromium、匹配的 chromedriver 和 certutil。设置三台 Worker 和 `--timeout-secs 900`，先执行 `--check-run-inputs`。该显式场景隔离浏览器目录与证书，核对 CLI 和 JDBC 默认打开与 PRINT、回调前缀、Cookie、轮询、取消和 SQL 表效果。不要收集浏览器历史、截图、原始请求或驱动输出。
+
 ## 受保护部署的显式验收
 
 `auth-g5/` 下的 `remote-auth`、`proxy`、`objects`、`views-mv`、`policies`、`nodes`、`gateway` 和 `errors` 都使用[四机指南](../../docs/guides/zh/user-guide/deployment/linux-cluster.md#四台主机启用密码与加密)的角色目录。每组独立创建临时凭据和私有 REST 湖。通过 `--list-declarations` 确认输入，先逐组加 `--check-run-inputs` 预检，再以相同选择和独立的空目录运行。例如在仓库根目录执行下面的代理检查，`runner` 指向开发构建的 System runner，`server` 指向解包后的正式程序。

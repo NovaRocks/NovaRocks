@@ -198,10 +198,16 @@ if last and request("GET", info)["state"] == "FINISHED":
 
 ```http
 HTTP/1.1 401 Unauthorized
-WWW-Authenticate: Bearer x_token_endpoint="https://id.example.com/token", scope="openid email"
+WWW-Authenticate: Bearer x_redirect_server="https://sql.example.com/lake/oauth2/token/initiate/H", x_token_server="https://sql.example.com/lake/oauth2/token/I", x_token_endpoint="https://id.example.com/token", scope="openid email"
 WWW-Authenticate: Bearer realm="Trino", token_type="JWT"
 ```
 
 Trino 484 作业客户端读取第一条 Bearer。需要自动取得令牌端点时把 OAUTH2 放在 JWT 之前。只信任预期的 HTTPS 服务和 IdP，作业向 IdP 取令牌，再向 FE 提交 Bearer。预置令牌失效时由调用者更换。不要记录令牌、客户端秘密或完整请求头。
 
 **HTTP example** · Preserve both challenges and their order. A Trino 484 job client reads the first Bearer challenge. Use the trusted IdP for client credentials and send the resulting access token to the coordinator.
+
+## 在浏览器与驱动之间交接
+
+示例中的 `I` 代表随机 UUID，`H` 是其规范文本 UTF-8 字节的 SHA-256 小写十六进制摘要。浏览器只访问 `x_redirect_server`，收到 303 后到提供方登录。驱动在原 FE 上 GET `x_token_server`，单次最多等待 10 秒。200 JSON 只包含 `nextUri`、`token`、`error` 三者之一。收到 `nextUri` 时继续轮询。收到令牌后可 DELETE 轮询地址，再带 Bearer 重发原请求。DELETE 返回 200 空响应，已完成的结果在保留期内仍可重取。关闭窗口不会通知 FE 取消登录。
+
+**Browser and driver** · Give only the redirect URL to the browser. Poll the token URL on the original coordinator. Follow `nextUri` until the response contains a token or an error. Resubmit the SQL request with the returned Bearer token. A successful browser page alone does not confirm query execution. Suppress both URLs, callback parameters and cookies in access logs.
