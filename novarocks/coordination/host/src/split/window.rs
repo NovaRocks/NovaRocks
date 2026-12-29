@@ -70,7 +70,30 @@ pub struct WindowDecision {
     pub send: Option<WindowSend>,
 }
 
+/// One frozen Task, immediately before placing the current head.
+pub struct WindowTarget<'a> {
+    pub node_id: &'a str,
+    pub task: novarocks_execution_types::TaskIdentity,
+    pub preferred: bool,
+    pub ready: bool,
+    pub needed: bool,
+    pub outstanding_weight: u64,
+    pub occupancy: WindowOccupancy,
+}
+
+pub struct SplitPlacement<'a> {
+    pub scan: super::ScanNodeKey,
+    pub ordinal: u64,
+    pub catalog: &'a str,
+    pub key: Option<&'a str>,
+    pub next: usize,
+    pub chosen: usize,
+    pub window_bytes: u64,
+    pub targets: Vec<WindowTarget<'a>>,
+}
+
 pub trait WindowObserver: Send + Sync {
+    fn placement(&self, placement: SplitPlacement<'_>);
     fn adopted(&self, progress: &TaskSplitSnapshot) {
         for queue in progress.queues.iter() {
             self.observe(

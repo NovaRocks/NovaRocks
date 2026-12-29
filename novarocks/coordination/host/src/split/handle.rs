@@ -49,6 +49,11 @@ impl MeasuredSplit {
         }
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn catalog_name(&self) -> &str {
+        self.split.binding().catalog_handle().catalog_name().as_str()
+    }
+
     pub fn into_split(self) -> ConnectorReadSplit {
         self.split
     }

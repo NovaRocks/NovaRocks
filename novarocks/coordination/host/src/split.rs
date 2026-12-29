@@ -28,7 +28,7 @@ pub use scheduler::*;
 pub use scheduling::SplitAssignmentError;
 pub use update::SplitUpdateSource;
 #[cfg(novarocks_dev_controls)]
-pub use window::{WindowDecision, WindowObserver};
+pub use window::{WindowDecision, WindowObserver, SplitPlacement};
 
 use novarocks_attempt::split_delivery::TaskSplitSnapshot;
 use novarocks_connector_api::connector::{

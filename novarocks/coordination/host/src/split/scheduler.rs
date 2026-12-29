@@ -285,6 +285,10 @@ struct ScanAssignment {
     /// Admitted tasks, frozen before the first round.
     targets: Vec<AssignmentTarget>,
     affinity: ScanAffinity,
+    #[cfg(novarocks_dev_controls)]
+    identities: Vec<novarocks_execution_types::TaskIdentity>,
+    #[cfg(novarocks_dev_controls)]
+    placed: u64,
     /// Enumerated splits that no target had room for yet.
     suffix: VecDeque<MeasuredSplit>,
     /// The source is exhausted and its close succeeded.
@@ -446,6 +450,10 @@ impl SplitAssignmentScheduler {
             .into_iter()
             .map(|(scan, targets)| {
                 let assignment = ScanAssignment {
+                    #[cfg(novarocks_dev_controls)]
+                    identities: targets.iter().map(|target| destinations[&target.task_key].task).collect(),
+                    #[cfg(novarocks_dev_controls)]
+                    placed: 0,
                     affinity: ScanAffinity::new(
                         policy,
                         targets.iter().map(|target| {
@@ -690,6 +698,33 @@ impl SplitAssignmentScheduler {
                     break;
                 };
                 let index = candidates[position].1;
+                #[cfg(novarocks_dev_controls)]
+                if let Some(observer) = self.window.as_deref() {
+                    let window_bytes = self.codec.window_bytes();
+                    assignment.placed += 1;
+                    observer.placement(super::window::SplitPlacement {
+                        scan: *scan,
+                        ordinal: assignment.placed,
+                        catalog: head.catalog_name(),
+                        key: head.remote_affinity_key(),
+                        next: assignment.next_target,
+                        chosen: index,
+                        window_bytes,
+                        targets: assignment.targets.iter().enumerate().map(|(i, target)| {
+                            let task = &self.tasks[target];
+                            let state = &task.scans[scan];
+                            super::window::WindowTarget {
+                                node_id: assignment.affinity.worker(i).node_id.as_str(),
+                                task: assignment.identities[i],
+                                preferred: assignment.affinity.is_preferred(i),
+                                ready: state.is_needed() && state.has_room(window_bytes),
+                                needed: state.is_needed(),
+                                outstanding_weight: task.outstanding_weight,
+                                occupancy: state.occupancy(assignment.suffix.len()),
+                            }
+                        }).collect(),
+                    });
+                }
                 let split = assignment.suffix.pop_front().expect("nonempty suffix");
                 let task = self
                     .tasks
