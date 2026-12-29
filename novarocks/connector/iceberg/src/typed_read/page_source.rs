@@ -79,12 +79,13 @@ type FooterCache = HashMap<
 type FooterCacheGuard<'a> = std::sync::MutexGuard<'a, FooterCache>;
 
 mod layout;
+mod orc;
 mod stream;
 use super::delete_manager::VerifiedDeletes;
 use layout::ScanLayout;
 pub(super) use stream::create_verified_stream;
 pub use stream::{
-    IcebergParquetPageStream, IcebergPartitionOnlyPageStream, create_iceberg_page_stream,
+    IcebergDataPageStream, IcebergPartitionOnlyPageStream, create_iceberg_page_stream,
 };
 pub(crate) use stream::{MaterializedPageStream, MaterializedPages};
 
@@ -611,6 +612,7 @@ impl ParquetFooterCache {
 /// directly instead of forcing one relation to impersonate the other.
 #[derive(Clone, Debug)]
 pub struct IcebergReadRelation {
+    table_scan: bool,
     read_projection: IcebergReadProjection,
     table_schema: Arc<Schema>,
     partition_spec: PartitionSpec,
@@ -642,6 +644,7 @@ impl IcebergReadRelation {
         partition_spec_id: i32,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
+            table_scan: true,
             read_projection: IcebergReadProjection::for_table(handle),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
@@ -666,6 +669,7 @@ impl IcebergReadRelation {
         partition_spec_id: i32,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
+            table_scan: false,
             read_projection: IcebergReadProjection::for_state_owner(handle.aggregate_state_owner()),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
@@ -780,7 +784,7 @@ pub(super) fn create_table_changes_page_stream(
         ));
     }
     request.context.check_active().map_err(map_file_error)?;
-    admit_file_format(split.file_format())?;
+    admit_parquet_format(split.file_format())?;
     reject_encryption_material(split.decryption_data(), split.path())?;
     let table_schema: Arc<Schema> = Arc::new(
         crate::metadata_json::from_str(request.handle.table_schema_json())
@@ -788,7 +792,7 @@ pub(super) fn create_table_changes_page_stream(
     );
     let (partition_spec, partition_values) = event_partition(split, &table_schema)?;
     let name_mapping = parse_name_mapping(request.handle.name_mapping_json())?;
-    let file = ParquetFileRange::of_event(split);
+    let file = DataFileRange::of_event(split);
     let (columns, output_projection) =
         super::output::table_changes_projection(request.columns, split)?;
     let read_projection = IcebergReadProjection::Sql;
@@ -808,8 +812,8 @@ pub(super) fn create_table_changes_page_stream(
     {
         return Ok(stream::partition_only_page_stream(source, turn, None));
     }
-    stream::parquet_page_stream(
-        ParquetSplitRequest {
+    stream::data_page_stream(
+        DataSplitRequest {
             file,
             snapshot: None,
             read_projection,
@@ -903,7 +907,11 @@ struct AdmittedSplit {
 
 fn admit_split(request: &IcebergPageSourceRequest<'_>) -> Result<AdmittedSplit, ConnectorError> {
     let split = request.split;
-    admit_file_format(split.file_format())?;
+    if split.file_format() == IcebergFileFormat::Orc {
+        orc::admit(request)?;
+    } else {
+        admit_parquet_format(split.file_format())?;
+    }
     reject_encryption_material(
         split.decryption_data(),
         &format!("iceberg data file {}", split.path()),
@@ -966,7 +974,7 @@ fn partition_only_source(
 /// Everything one data split's reader is built from, owned so that a page
 /// stream can build it in its first poll.
 #[derive(Clone)]
-struct ParquetFileRange {
+struct DataFileRange {
     path: Arc<str>,
     start: i64,
     length: i64,
@@ -975,7 +983,7 @@ struct ParquetFileRange {
     retained_bytes: u64,
 }
 
-impl ParquetFileRange {
+impl DataFileRange {
     fn of_split(split: &IcebergSplit) -> Self {
         Self {
             path: split.path_arc(),
@@ -1007,20 +1015,20 @@ impl ParquetFileRange {
     }
 
     fn read_range(&self) -> Result<FileReadRange, ConnectorError> {
-        parquet_file_read_range(self.start, self.length, self.is_whole_file())
+        file_read_range(self.start, self.length, self.is_whole_file())
     }
 }
 
-struct SnapshotParquetRead {
+struct SnapshotDataRead {
     split: IcebergSplit,
     manager: Arc<DeleteManager>,
     domains: super::delete_manager::DeleteDomainBindings,
     mode: DeleteEvaluationMode,
 }
 
-struct ParquetSplitRequest {
-    file: ParquetFileRange,
-    snapshot: Option<SnapshotParquetRead>,
+struct DataSplitRequest {
+    file: DataFileRange,
+    snapshot: Option<SnapshotDataRead>,
     read_projection: IcebergReadProjection,
     name_mapping: Option<Arc<NameMapping>>,
     columns: Vec<IcebergColumnHandle>,
@@ -1038,11 +1046,11 @@ struct ParquetSplitRequest {
     output_projection: Option<super::output::OutputProjection>,
 }
 
-impl ParquetSplitRequest {
+impl DataSplitRequest {
     fn of(request: IcebergPageSourceRequest<'_>) -> Self {
         Self {
-            file: ParquetFileRange::of_split(request.split),
-            snapshot: Some(SnapshotParquetRead {
+            file: DataFileRange::of_split(request.split),
+            snapshot: Some(SnapshotDataRead {
                 split: request.split.clone(),
                 manager: request.delete_manager,
                 domains: request.relation.delete_domains.clone(),
@@ -1087,12 +1095,12 @@ impl ParquetSplitRequest {
         admitted: AdmittedSplit,
         delete_filter: Option<SplitDeleteFilter>,
         successor_control: Arc<SuccessorPreparationGroup>,
-    ) -> IcebergParquetPageSource {
+    ) -> IcebergDataPageSource {
         let hidden_columns = delete_filter
             .as_ref()
             .map_or(&[][..], SplitDeleteFilter::required_hidden_columns);
         let prepared_retained_capacity = self.prepared_retained_capacity();
-        IcebergParquetPageSource {
+        IcebergDataPageSource {
             snapshot: self.snapshot,
             table_schema: admitted.table_schema,
             read_projection: self.read_projection,
@@ -1262,7 +1270,7 @@ pub(super) fn plan_iceberg_prepared_input(
         reader_options,
         parquet_policy,
     } = request;
-    admit_file_format(split.file_format())?;
+    admit_parquet_format(split.file_format())?;
     reject_encryption_material(
         split.decryption_data(),
         &format!("iceberg data file {}", split.path()),
@@ -1305,7 +1313,7 @@ pub(super) fn plan_iceberg_prepared_input(
         partition_values: Some(&partition_values),
         columns: layout.handles(),
     })?;
-    let range = parquet_file_read_range(split.start(), split.length(), split.is_whole_file())?;
+    let range = file_read_range(split.start(), split.length(), split.is_whole_file())?;
     let read = SplitReadPlan::new(&binding, &relation.effective_predicate, footer, range)?;
     let planner = SplitInputPlanner {
         access_binding: access_binding.clone(),
@@ -1320,7 +1328,7 @@ pub(super) fn plan_iceberg_prepared_input(
     planner.first_range(footer, &read.projection, &read.candidates, context)
 }
 
-fn parquet_file_read_range(
+fn file_read_range(
     start: i64,
     length: i64,
     whole_file: bool,
@@ -1335,9 +1343,8 @@ fn parquet_file_read_range(
     FileReadRange::bounded(start, length).map_err(map_file_error)
 }
 
-/// Parquet is implemented; the other formats keep their contract slot and a
-/// stable rejection rather than a partially working reader.
-fn admit_file_format(format: IcebergFileFormat) -> Result<(), ConnectorError> {
+/// Change feeds and prepared byte plans are specific to Parquet.
+fn admit_parquet_format(format: IcebergFileFormat) -> Result<(), ConnectorError> {
     match format {
         IcebergFileFormat::Parquet => Ok(()),
         IcebergFileFormat::Orc => Err(unsupported(
@@ -1406,7 +1413,7 @@ fn try_partition_only_page_source(
         return Ok(None);
     }
     partition_constants_source(
-        &ParquetFileRange::of_split(split),
+        &DataFileRange::of_split(split),
         columns,
         PartitionOnlyLayout {
             schema: &relation.table_schema,
@@ -1427,7 +1434,7 @@ struct PartitionOnlyLayout<'a> {
 }
 
 fn partition_constants_source(
-    file: &ParquetFileRange,
+    file: &DataFileRange,
     columns: &[IcebergColumnHandle],
     layout: PartitionOnlyLayout<'_>,
     context: FileReadContext,
@@ -1599,11 +1606,16 @@ fn runtime_page_schema(schema: &ArrowSchema, columns: &[ArrayRef]) -> Arc<ArrowS
 }
 
 // ---------------------------------------------------------------------------
-// The Parquet split
+// The data split
 // ---------------------------------------------------------------------------
 
 /// The physical reader of one run, awaited by the split's page stream.
 type SplitReader = Box<novarocks_fs::AsyncFileBatchReader>;
+
+struct ParquetRuns {
+    plan: RowGroupPlan,
+    read: Arc<SplitReadPlan>,
+}
 
 enum ReaderState {
     NotOpened,
@@ -1611,8 +1623,7 @@ enum ReaderState {
         /// Absent between two runs of the plan, while the next surviving row
         /// groups are still being chosen.
         reader: Option<SplitReader>,
-        plan: RowGroupPlan,
-        read: Arc<SplitReadPlan>,
+        parquet: Option<ParquetRuns>,
         binding: Box<IcebergSchemaBinding>,
         page_schema: Arc<ArrowSchema>,
         output_targets: Vec<arrow::datatypes::DataType>,
@@ -1667,11 +1678,11 @@ struct PredicateCheck {
     domain: Domain,
 }
 
-/// The per-split Parquet reader state a page stream moves through its steps.
-pub struct IcebergParquetPageSource {
+/// The per-split reader state a page stream moves through its steps.
+pub struct IcebergDataPageSource {
     output_projection: Option<super::output::OutputProjection>,
     pending_output: Option<super::output::OutputCursor>,
-    file: ParquetFileRange,
+    file: DataFileRange,
     table_schema: Arc<Schema>,
     read_projection: IcebergReadProjection,
     name_mapping: Option<Arc<NameMapping>>,
@@ -1679,7 +1690,7 @@ pub struct IcebergParquetPageSource {
     partition_values: Struct,
     layout: ScanLayout,
     delete_filter: Option<SplitDeleteFilter>,
-    snapshot: Option<SnapshotParquetRead>,
+    snapshot: Option<SnapshotDataRead>,
     effective_predicate: TupleDomain<IcebergColumnHandle>,
     access_binding: IcebergReadBinding,
     context: FileReadContext,
@@ -1721,7 +1732,7 @@ pub struct IcebergParquetPageSource {
     finished: bool,
 }
 
-impl IcebergParquetPageSource {
+impl IcebergDataPageSource {
     /// Resolves the file's access, reads its footer and binds the split to
     /// it.
     async fn open(&mut self) -> Result<(), ConnectorError> {
@@ -1729,6 +1740,13 @@ impl IcebergParquetPageSource {
             .access_binding
             .resolve_access_for_locations_async([self.file.path()], &self.context)
             .await?;
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.split.file_format() == IcebergFileFormat::Orc)
+        {
+            return self.open_orc(&access).await;
+        }
         let file_size = self.file_size()?;
         let footer = self
             .footers
@@ -1787,38 +1805,6 @@ impl IcebergParquetPageSource {
             )
             .map_err(map_file_error)?;
 
-        // A bounded split is defined by a row range, so its rows can only be
-        // named by their file-level absolute positions. Deletes and row
-        // lineage need them for the same reason.
-        let positions_required = !self.file.is_whole_file()
-            || self
-                .delete_filter
-                .as_ref()
-                .is_some_and(|filter| !filter.is_empty())
-            || binding.requires_row_positions();
-
-        let page_schema = Arc::new(ArrowSchema::new(
-            binding
-                .columns()
-                .iter()
-                .map(|column| Arc::clone(column.target()))
-                .collect::<Vec<_>>(),
-        ));
-        let (scan, _) = self.layout.split(binding.columns());
-        let output_targets = scan
-            .iter()
-            .map(|column| {
-                output_carrier(
-                    column.target(),
-                    self.read_projection
-                        .for_column(column.handle().base_field_id()),
-                    &self.table_schema,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let temporal_output =
-            super::output::temporal_output(scan, self.output_projection.as_ref())?;
-
         let read = Arc::new(SplitReadPlan::new(
             &binding,
             &self.effective_predicate,
@@ -1851,10 +1837,61 @@ impl IcebergParquetPageSource {
         };
 
         self.footer = Some(footer);
+        let positions_required = self.positions_required(&binding);
+        self.install_scan(
+            binding,
+            checks,
+            positions_required,
+            None,
+            Some(ParquetRuns { plan, read }),
+        )
+    }
+
+    fn positions_required(&self, binding: &IcebergSchemaBinding) -> bool {
+        // A bounded split is defined by a row range, so its rows can only be
+        // named by their file-level absolute positions. Deletes and row
+        // lineage need them for the same reason.
+        !self.file.is_whole_file()
+            || self
+                .delete_filter
+                .as_ref()
+                .is_some_and(|filter| !filter.is_empty())
+            || binding.requires_row_positions()
+    }
+
+    fn install_scan(
+        &mut self,
+        binding: IcebergSchemaBinding,
+        checks: Vec<PredicateCheck>,
+        positions_required: bool,
+        reader: Option<SplitReader>,
+        parquet: Option<ParquetRuns>,
+    ) -> Result<(), ConnectorError> {
+        let page_schema = Arc::new(ArrowSchema::new(
+            binding
+                .columns()
+                .iter()
+                .map(|column| Arc::clone(column.target()))
+                .collect::<Vec<_>>(),
+        ));
+        let (scan, _) = self.layout.split(binding.columns());
+        let output_targets = scan
+            .iter()
+            .map(|column| {
+                output_carrier(
+                    column.target(),
+                    self.read_projection
+                        .for_column(column.handle().base_field_id()),
+                    &self.table_schema,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let temporal_output =
+            super::output::temporal_output(scan, self.output_projection.as_ref())?;
+
         self.state = ReaderState::Open {
-            reader: None,
-            plan,
-            read,
+            reader,
+            parquet,
             binding: Box::new(binding),
             page_schema,
             output_targets,
@@ -2004,7 +2041,11 @@ impl IcebergParquetPageSource {
 
     /// Take the row groups the plan offers next, marking that offer consumed.
     fn take_next_candidates(&mut self) -> Option<(NextCandidates, DynamicFilterCheckpoint)> {
-        let ReaderState::Open { plan, .. } = &mut self.state else {
+        let ReaderState::Open {
+            parquet: Some(ParquetRuns { plan, .. }),
+            ..
+        } = &mut self.state
+        else {
             return None;
         };
         match plan {
@@ -2041,7 +2082,11 @@ impl IcebergParquetPageSource {
     /// Give the plan back the row groups this run did not claim.
     fn restore_remaining(&mut self, rest: std::collections::VecDeque<u32>) {
         if let ReaderState::Open {
-            plan: RowGroupPlan::PerRowGroup { remaining, .. },
+            parquet:
+                Some(ParquetRuns {
+                    plan: RowGroupPlan::PerRowGroup { remaining, .. },
+                    ..
+                }),
             ..
         } = &mut self.state
         {
@@ -2075,7 +2120,11 @@ impl IcebergParquetPageSource {
         row_groups: Option<Vec<u32>>,
     ) -> Result<FileReadRequest, ConnectorError> {
         let file_size = self.file_size()?;
-        let ReaderState::Open { read, .. } = &self.state else {
+        let ReaderState::Open {
+            parquet: Some(ParquetRuns { read, .. }),
+            ..
+        } = &self.state
+        else {
             return Err(invalid(
                 "iceberg page source opened a reader before binding its columns",
             ));
@@ -2123,7 +2172,7 @@ impl IcebergParquetPageSource {
     }
 }
 
-impl IcebergParquetPageSource {
+impl IcebergDataPageSource {
     /// Advances the preparation of the next ordered row group within the
     /// supplied capacity, without moving the decode cursor.
     fn advance_successor_preparation(
@@ -2137,8 +2186,11 @@ impl IcebergParquetPageSource {
         let next = match &self.state {
             ReaderState::Open {
                 reader: Some(_),
-                plan: RowGroupPlan::PerRowGroup { remaining, .. },
-                read,
+                parquet:
+                    Some(ParquetRuns {
+                        plan: RowGroupPlan::PerRowGroup { remaining, .. },
+                        read,
+                    }),
                 ..
             } => remaining
                 .front()
@@ -2210,7 +2262,7 @@ impl IcebergParquetPageSource {
     }
 }
 
-impl IcebergParquetPageSource {
+impl IcebergDataPageSource {
     /// Memory the split itself retains, apart from its successor and promoted
     /// preparation, which report their own live retention.
     fn retained_base_bytes(&self) -> u64 {
@@ -2250,7 +2302,7 @@ impl IcebergParquetPageSource {
     }
 }
 
-impl IcebergParquetPageSource {
+impl IcebergDataPageSource {
     /// The split's next page: a decoded batch judged by deletes and the
     /// remaining predicate. A run of fully filtered batches still has
     /// cooperation points at its original decode and filter boundaries.
@@ -2362,10 +2414,13 @@ impl IcebergParquetPageSource {
     fn retire_run(&mut self) -> Result<bool, ConnectorError> {
         self.retired_bytes = self.completed_bytes;
         self.retired_file_metrics = self.file_metrics;
-        let ReaderState::Open { reader, plan, .. } = &mut self.state else {
+        let ReaderState::Open {
+            reader, parquet, ..
+        } = &mut self.state
+        else {
             return Ok(true);
         };
-        let exhausted = plan.is_exhausted();
+        let exhausted = parquet.as_ref().is_none_or(|runs| runs.plan.is_exhausted());
         if let Some(mut reader) = reader.take() {
             reader.close().map_err(map_file_error)?;
         }
@@ -2392,7 +2447,7 @@ impl IcebergParquetPageSource {
         let positions = file_batch.physical_row_positions;
         if *positions_required && positions.is_none() {
             return Err(corrupt(format!(
-                "iceberg data file {} did not report the absolute row position of the split's first row group",
+                "iceberg data file {} did not report required absolute row positions",
                 self.file.path()
             )));
         }

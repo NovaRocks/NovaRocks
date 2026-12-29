@@ -175,7 +175,13 @@ impl FileSchema<'_> {
             DOUBLE => DataType::Float64,
             STRING | VARCHAR | CHAR => DataType::Utf8,
             BINARY => DataType::Binary,
-            STRUCT => DataType::Struct(self.members(node, is_variant(&metadata))?),
+            STRUCT => DataType::Struct(self.members(
+                node,
+                is_variant(
+                    metadata.get("iceberg.struct-type"),
+                    metadata.get("iceberg.variant-type"),
+                ),
+            )?),
             LIST => {
                 let [element] = node.subtypes.as_slice() else {
                     return Err(corrupt("invalid ORC list child count"));
@@ -226,13 +232,8 @@ fn boolean(metadata: &HashMap<String, String>, key: &str) -> Result<Option<bool>
         .transpose()
 }
 
-fn is_variant(metadata: &HashMap<String, String>) -> bool {
-    metadata
-        .get("iceberg.struct-type")
-        .is_some_and(|s| s == "VARIANT")
-        || metadata
-            .get("iceberg.variant-type")
-            .is_some_and(|s| s == "true")
+fn is_variant(kind: Option<&String>, flag: Option<&String>) -> bool {
+    kind.is_some_and(|s| s == "VARIANT") || flag.is_some_and(|s| s == "true")
 }
 
 fn attributes(node: &OrcType, id: u32) -> Result<HashMap<String, String>, ConnectorError> {
@@ -284,7 +285,12 @@ pub(super) fn resolve(
             schema,
             mapping,
             |_, _| {},
-            |field| is_variant(field.metadata()),
+            |field| {
+                is_variant(
+                    field.metadata().get("iceberg.struct-type"),
+                    field.metadata().get("iceberg.variant-type"),
+                )
+            },
         )
         .map_err(|e| corrupt(format!("Iceberg ORC name mapping: {e}")))?,
         None => Arc::clone(schema),

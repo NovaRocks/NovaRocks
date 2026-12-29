@@ -304,12 +304,12 @@ impl Days {
         split: &IcebergSplit,
         handle: &IcebergTableHandle,
         opening: Opening,
-    ) -> IcebergParquetPageSource {
+    ) -> IcebergDataPageSource {
         let relation = IcebergReadRelation::of_table(handle, 0).expect("relation");
         let columns = self.columns();
         let request = self.harness.request(&relation, split, &columns, opening);
         let admitted = admit_split(&request).expect("admitted split");
-        ParquetSplitRequest::of(request).into_source(
+        DataSplitRequest::of(request).into_source(
             admitted,
             None,
             Arc::new(SuccessorPreparationGroup::new()),
@@ -723,7 +723,7 @@ fn a_split_whose_every_group_is_excluded_accounts_for_them_and_reads_nothing() {
     let split = days.whole_file();
     days.footer();
     let (_host, turn) = connector_test_turn();
-    let drained = |source: &mut IcebergParquetPageSource| {
+    let drained = |source: &mut IcebergDataPageSource| {
         let page = source.produce_page_async(&turn);
         assert!(days.harness._runtime.block_on(page).unwrap().is_none());
     };

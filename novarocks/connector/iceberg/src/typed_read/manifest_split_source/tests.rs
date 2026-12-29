@@ -209,6 +209,43 @@ async fn regions(names: &[&str]) -> (Table, Arc<ReadProbe>) {
 }
 
 #[tokio::test]
+async fn partial_orc_offsets_do_not_require_opening_a_data_object_on_the_coordinator() {
+    let data = file(
+        "absent.orc",
+        DataContentType::Data,
+        pruning_partition("east"),
+    )
+    .file_format(crate::iceberg::spec::DataFileFormat::Orc)
+    .split_offsets(Some(vec![500]))
+    .build()
+    .unwrap();
+    let (table, _probe) = probed(&table(vec![vec![(data, 5)]], None, true).await);
+    let stop = StopSource::new();
+    let context = request(&stop);
+    let jobs = jobs(2);
+    let mut opening = Opening::with_jobs(&jobs);
+    opening.prunes_statically = true;
+    let mut source = opening.open(&table, &context);
+    let mut actual = Vec::new();
+    loop {
+        let next = batch(&mut source, 1, &Filter::all_complete())
+            .await
+            .unwrap();
+        for split in next.splits().iter().map(data_split) {
+            actual.push((split.start(), split.length(), split.file_format()));
+        }
+        if next.no_more_splits() {
+            break;
+        }
+    }
+    close(&mut source).await;
+    assert_eq!(
+        actual,
+        [(0, 1024, crate::typed_read::IcebergFileFormat::Orc)]
+    );
+}
+
+#[tokio::test]
 async fn splits_match_a_complete_observation_with_the_same_deletes() {
     let (table, _probe) = table_with_deletes().await;
     let stop = StopSource::new();

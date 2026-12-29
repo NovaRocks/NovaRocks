@@ -1552,24 +1552,22 @@ fn the_partition_only_fast_path_may_emit_zero_column_pages() {
 }
 
 #[test]
-fn orc_and_avro_are_rejected_at_page_source_admission() {
+fn avro_is_rejected_at_page_source_admission() {
     let harness = harness(1);
     let schema = iceberg_schema();
     let handle = table_handle(&schema, false);
-    for format in [IcebergFileFormat::Orc, IcebergFileFormat::Avro] {
-        let split = build_split(
-            &harness.file_name,
-            SplitOptions {
-                format,
-                ..SplitOptions::whole_file(harness.file_size, ROWS_PER_GROUP as i64)
-            },
-        );
-        let error = harness
-            .page_source(&split, &handle, &id_column(&schema))
-            .err()
-            .expect("only parquet is implemented");
-        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported, "{format:?}");
-    }
+    let split = build_split(
+        &harness.file_name,
+        SplitOptions {
+            format: IcebergFileFormat::Avro,
+            ..SplitOptions::whole_file(harness.file_size, ROWS_PER_GROUP as i64)
+        },
+    );
+    let error = harness
+        .page_source(&split, &handle, &id_column(&schema))
+        .err()
+        .expect("unsupported Avro data file");
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
 }
 
 #[test]
