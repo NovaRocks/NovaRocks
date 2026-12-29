@@ -2157,6 +2157,15 @@ impl<'a> ObjectStoreAccessContext<'a> {
         cancellation: &FileCancellation,
     ) -> FileResult<()> {
         cancellation.check()?;
+        if let ObjectStoreCredentialSource::Aws(_, provider) = &self.credentials {
+            // Rotating AWS providers acquire credentials at signing time. A
+            // shared read must observe the same acquisition failure on a hit.
+            tokio::select! {
+                result = provider.0.credentials() => { result?; }
+                error = cancellation.ended() => return Err(error),
+            }
+            return cancellation.check();
+        }
         let ObjectStoreCredentialSource::Authority(authority) = &self.credentials else {
             return Ok(());
         };
@@ -4029,6 +4038,41 @@ mod tests {
             );
         }
         assert!(ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn cache_reads_observe_aws_refresh_denial_without_a_storage_request() {
+        use novarocks_connector_types::{CatalogName, CatalogVersion};
+
+        struct Expiring(std::sync::atomic::AtomicBool);
+        impl AwsSigningProvider for Expiring {
+            fn credentials(
+                &self,
+            ) -> futures::future::BoxFuture<'_, FileResult<ObjectStoreSecretMaterial>> {
+                Box::pin(async {
+                    if self.0.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        return Err(FileError::new(FileErrorKind::Permission, "refresh denied"));
+                    }
+                    Ok(secret_material("initial"))
+                })
+            }
+        }
+
+        let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default()).unwrap();
+        let access = ObjectStoreAccessContext::for_aws(
+            endpoint_config("https://objects.example.test"),
+            CatalogHandle::new(
+                CatalogName::parse("lake").unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            Arc::new(Expiring(Default::default())),
+            &pool,
+        );
+        let stop = FileCancellation::new();
+        access.authorize_cache(None, &stop).await.unwrap();
+        let error = access.authorize_cache(None, &stop).await.unwrap_err();
+        assert_eq!(error.kind(), FileErrorKind::Permission);
+        assert_eq!(pool.metrics_snapshot().unwrap().operator_constructions, 0);
     }
 
     #[test]
