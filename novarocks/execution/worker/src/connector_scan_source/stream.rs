@@ -645,6 +645,11 @@ impl Stream for ConnectorScanStream {
 }
 
 impl ScanChunkStream for ConnectorScanStream {
+    fn reads_current_page(&self) -> bool {
+        // Every pending poll keeps the step it waits in.
+        matches!(self.step, SplitStep::Reading(_))
+    }
+
     fn has_current_split(&self) -> bool {
         self.permit.is_some()
     }

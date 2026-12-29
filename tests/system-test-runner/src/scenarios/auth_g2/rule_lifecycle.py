@@ -226,7 +226,9 @@ def run(p):
         c.expect("EXECUTE amount_query", [[42]], headers)
         initial = c.submit("SELECT amount FROM lake.sales.orders")
         _, first, _ = c.request("GET", initial[0]["nextUri"])
-        while first.get("nextUri") and (first.get("stats") or {}).get("state") == "QUEUED":
+        # The access checks belong to the analysis, which ends with planning.
+        analyzing = ("QUEUED", "WAITING_FOR_RESOURCES", "PLANNING")
+        while first.get("nextUri") and (first.get("stats") or {}).get("state") in analyzing:
             _, first, _ = c.request("GET", first["nextUri"])
         p.policy(catalog=access(table(denied=["amount"])))
         c.denied("EXECUTE amount_query", headers)

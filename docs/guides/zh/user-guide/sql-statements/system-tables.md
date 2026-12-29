@@ -79,6 +79,28 @@ Iceberg 的 `information_schema.columns` 和 `system.jdbc.columns` 逐表列举�
 
 `query_id varchar`、`state varchar`、`user varchar`、`source varchar`、`query varchar`、`resource_group_id array(varchar)`、`queued_time_ms bigint`、`analysis_time_ms bigint`、`planning_time_ms bigint`、`created timestamp(3) with time zone`、`started timestamp(3) with time zone`、`last_heartbeat timestamp(3) with time zone`、`end timestamp(3) with time zone`、`error_type varchar`、`error_code varchar`。
 
+`state` 与查询详情、客户端新取到的分页使用同一份记录。
+
+| `state` | 含义 |
+|---|---|
+| `QUEUED` | 已提交，语句尚未领取运行名额。包括等客户端首次取页、在资源组中排队，以及刚获准还没领取的片刻 |
+| `WAITING_FOR_RESOURCES` | 已领取名额，正在分析、读取表的元数据，或等待足够的 worker。慢目录也会停在这里，不能只凭它断定缺机器 |
+| `PLANNING` | 正在生成执行计划 |
+| `STARTING` | 计划已就绪，正在启动 worker 上的任务 |
+| `RUNNING` | FE 已看到任务开始执行，或不需要任务的命令已开始执行 |
+| `FINISHING` | 执行已成功，正在交付最后的结果 |
+| `FINISHED`、`FAILED` | 已结束。取消的查询也是 `FAILED`，原因看 `error_code` |
+
+写入、刷新和 `ANALYZE` 也可能在规划后才等 worker，这时会从 `PLANNING` 回到 `WAITING_FOR_RESOURCES`。
+`started` 是首次开始规划的时刻，没有规划步骤的命令取开始执行的时刻。`planning_time_ms` 是各次规划用时之和，不含等待 worker 的时间。
+
+客户端重取同一个 `nextUri` 时，返回的仍是原来那一页，其中的状态不更新。例如下面两行来自同一个查询：
+
+```text
+GET .../executing/<id>/<slug>/3   state=WAITING_FOR_RESOURCES   重取第 3 页，结果相同
+GET .../executing/<id>/<slug>/4   state=PLANNING                新页，显示当时的状态
+```
+
 ### system.runtime.optimizer_rule_stats
 
 查本 FE 启动以来每条优化规则的执行次数和耗时，重启后清零。没有执行过的规则也有一行，次数为 0，耗时为 NaN。

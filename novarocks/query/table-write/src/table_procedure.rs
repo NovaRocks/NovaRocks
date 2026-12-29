@@ -72,7 +72,7 @@ impl WriteProcedures for TableWrites {
                           cancellation,
                           owner,
                           window,
-                          timing,
+                          start,
                       }| {
                     let planning_cancellation = cancellation.clone();
                     let dispatch_cancellation = cancellation.clone();
@@ -81,7 +81,7 @@ impl WriteProcedures for TableWrites {
                         cancellation,
                         owner,
                         window,
-                        timing,
+                        start,
                         move || {
                             add_files_dml_result(
                                 planner.prepare_resolved_add_files(

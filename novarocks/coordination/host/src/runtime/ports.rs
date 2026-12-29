@@ -89,7 +89,7 @@ pub struct PublicationResult {
 }
 pub trait Publish<S>: Send + 'static {
     fn writer(&self) -> Option<&S>;
-    fn note_unobserved_attempt(&mut self);
+    fn attempt_started(&mut self);
     fn register_computation_cut(
         &self,
         ready: ComputationReadyToken,

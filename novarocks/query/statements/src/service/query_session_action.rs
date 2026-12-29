@@ -78,6 +78,9 @@ pub struct ScopedQueryAction {
 }
 
 impl GovernedStatementAction for ScopedQueryAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn external_effect_disposition(
         &self,
     ) -> Option<crate::api::StatementExternalEffectDisposition> {

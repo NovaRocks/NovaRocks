@@ -21,7 +21,7 @@ pub(super) fn reason_priority(reason: WaitReason) -> u8 {
     match reason {
         WaitReason::Memory => 2,
         WaitReason::Output | WaitReason::Finish => 1,
-        WaitReason::Input | WaitReason::Dependency => 0,
+        WaitReason::Input | WaitReason::PageRead | WaitReason::Dependency => 0,
     }
 }
 

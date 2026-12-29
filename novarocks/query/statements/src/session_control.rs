@@ -40,14 +40,15 @@ use crate::cancellation::deadlines::{
     CancellationReceipt, CancellationView, StatementContext, StatementService,
 };
 use crate::cancellation::{
-    QueryCancellationReason, QueryCancellationSource, QueryCancellationView, governed_timeout_ms,
+    CommandStart, QueryCancellationReason, QueryCancellationSource, QueryCancellationView,
+    governed_timeout_ms,
 };
 use crate::identity::StatementIdentity;
 use crate::query_control::{
     ClientQueryCancellation, ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion,
     ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
-    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryText,
-    ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
+    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQuerySummary,
+    ClientQueryText, ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
     ManagementCancellationRequest,
 };
 use crate::statement_error::StatementError;
@@ -474,10 +475,6 @@ impl ClientQueryTiming {
             lifecycle.record_client_query_event(self.statement, event, time);
         }
     }
-
-    pub fn start_control(self) {
-        self.record(ClientQueryEvent::ControlStarted, ClientQueryTime::now());
-    }
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -847,6 +844,11 @@ impl QueryControlService {
         )
     }
 
+    /// The process totals of client queries, read at one instant.
+    pub fn client_query_summary(&self) -> Option<ClientQuerySummary> {
+        Some(self.client_query_lifecycle().ok()?.client_query_summary())
+    }
+
     pub fn client_query_history_status(&self) -> Option<ClientQueryHistoryStatus> {
         Some(
             self.client_query_lifecycle()
@@ -1075,7 +1077,6 @@ impl QueryControlService {
             result_window: None,
             session_query_admission: None,
             accepted_delivery_cut: None,
-            control_start_pending: true,
             success_visibility_sealed: false,
             finished: false,
         }
@@ -1573,7 +1574,6 @@ pub struct GovernedQueryStatementOwner {
     result_window: Option<StatementResultCapacity>,
     session_query_admission: Option<SessionQueryAdmissionSlots>,
     accepted_delivery_cut: Option<ResultClosingCut>,
-    control_start_pending: bool,
     success_visibility_sealed: bool,
     finished: bool,
 }
@@ -1662,7 +1662,7 @@ impl GovernedQueryStatementOwner {
         self.registration.token()
     }
 
-    /// Observe query planning without transferring the command control-start observation.
+    /// Observe query analysis.
     pub fn client_query_timing(&self) -> ClientQueryTiming {
         ClientQueryTiming {
             port: Arc::downgrade(&self.service.port()),
@@ -1670,16 +1670,16 @@ impl GovernedQueryStatementOwner {
         }
     }
 
-    /// Transfer the one timing observation to the original command execution edge.
-    pub fn take_control_timing(&mut self) -> Option<ClientQueryTiming> {
-        std::mem::take(&mut self.control_start_pending).then(|| self.client_query_timing())
+    /// The report of the stage that does the work of a command without Tasks.
+    pub fn command_start(&self) -> CommandStart {
+        CommandStart::new(self.decision())
     }
 
-    pub fn observe_control_start(&mut self) {
-        if let Some(timing) = self.take_control_timing()
-            && self.scope.check().is_ok()
-        {
-            timing.start_control();
+    /// A command without Tasks runs from here, once it is admitted.
+    pub fn observe_execution(&self) {
+        let decision = self.decision();
+        if decision.place.is_granted() && self.scope.check().is_ok() {
+            decision.begin_execution();
         }
     }
 

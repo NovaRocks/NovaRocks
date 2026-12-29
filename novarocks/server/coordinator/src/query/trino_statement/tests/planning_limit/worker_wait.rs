@@ -19,6 +19,7 @@
 //! here: planning stops behind a gate, or the wait itself ends the statement.
 
 use super::*;
+use novarocks_query::query_control::ClientQueryState;
 
 const NO_WAIT: (&str, &str) = ("required_workers_max_wait_time", "0s");
 
@@ -46,9 +47,20 @@ async fn waiting_for_workers_spends_no_planning_time() {
             lake.workers.set_active(0);
             hold_planning(&lake);
             let arrivals = || lake.gates.metadata.arrivals() + lake.gates.statistics.arrivals();
-            let (outcome, ()) = tokio::join!(lake.run("2s", sql), async {
+            let registration = std::cell::OnceCell::new();
+            let properties = [("query_max_planning_time", "2s")];
+            let run = lake.run_observed(&properties, sql, |query| {
+                assert!(registration.set(query.clone()).is_ok());
+            });
+            let (outcome, ()) = tokio::join!(run, async {
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 assert_eq!(arrivals(), 0, "{sql}");
+                let registration = registration.get().unwrap();
+                assert_eq!(
+                    registration.state(),
+                    ClientQueryState::WaitingForResources,
+                    "{sql}"
+                );
                 let waiting = lake.workload.admission.snapshot();
                 assert_eq!(waiting.admitted_queries, 1, "{sql}");
                 assert_eq!(waiting.queued_queries, 0, "{sql}");
@@ -61,9 +73,11 @@ async fn waiting_for_workers_spends_no_planning_time() {
                 "{sql}"
             );
             outcome.assert_planning_timeout("2.00s");
-            if let Some(planning) = outcome.planning {
-                assert!(planning < Duration::from_secs(3), "{sql}: {planning:?}");
-            }
+            let planning = outcome.planning.unwrap();
+            assert!(
+                (Duration::from_secs(2)..Duration::from_secs(3)).contains(&planning),
+                "{sql}: {planning:?}"
+            );
             release_planning(&lake);
         }
     })

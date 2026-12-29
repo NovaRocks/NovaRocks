@@ -100,7 +100,7 @@ pub fn update(task: u32, status: TaskStatus) -> Update {
     let status = Arc::new(status);
     Update {
         index: task as usize - 1,
-        next_usage: None,
+        accepted: None,
         writer_witness: status.writer().map(|_| Arc::clone(&status)),
         status: Some(status),
     }

@@ -1201,13 +1201,12 @@ pub enum SqlPlanningEnvironment {
     NotApplicable,
 }
 
-/// Actual boundaries of the final-plan completion driver.
+/// Actual analysis boundaries of the final-plan completion driver. The planning
+/// owner times its own segments, because they also cover encoding and rendering.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlFinalPlanEvent {
     AnalysisStarted,
     AnalysisFinished,
-    PlanningStarted,
-    PlanningFinished,
 }
 
 /// Passive observation only. Compilation takes no authority from the observer.
@@ -1315,12 +1314,6 @@ impl SqlCompileControl {
         if let Some(observer) = &self.final_plan_observer {
             observer(event);
         }
-    }
-
-    /// The planning owner reports the end after it has encoded the package or
-    /// rendered the text, because the compiler never sees that work.
-    pub fn observe_planning_finished(&self) {
-        self.observe_final_plan(SqlFinalPlanEvent::PlanningFinished);
     }
 
     pub(crate) fn fold_dependency_observer(&self) -> Option<&Arc<dyn SqlFoldDependencyObserver>> {
@@ -2480,14 +2473,11 @@ impl SqlBoundQuery {
     }
 
     pub fn plan(self) -> Result<SqlAnalyzedQuery, SqlCompileError> {
-        self.control
-            .observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?.into_pending()
     }
 
     pub fn explain(self, level: ExplainLevel) -> Result<Vec<String>, SqlCompileError> {
         let control = self.control.clone();
-        control.observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?
             .into_complete()?
             .into_explain_lines(level, true, &control)

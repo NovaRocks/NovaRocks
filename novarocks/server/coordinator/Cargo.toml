@@ -18,6 +18,7 @@ novarocks-coordination-runtime.workspace = true
 novarocks-rpc-transport.workspace = true
 novarocks-node-management.workspace = true
 novarocks-web-ui.workspace = true
+novarocks-config-value.workspace = true
 tower = { workspace = true, features = ["util"] }
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true

@@ -21,7 +21,9 @@ use novarocks_cluster_types::NodeVersion;
 use novarocks_coordination::topology::{CoordinatorNodeManager, WorkerClusterSnapshot};
 use std::sync::{Arc, OnceLock};
 mod management;
+mod nodes;
 pub use management::{CoordinatorNodeIdentity, NodeConflict, WorkerManagementSnapshot};
+pub use nodes::{WorkerNode, WorkerNodes};
 
 /// Read-only topology capability used only by the Coordinator management surface.
 pub trait WorkerClusterSnapshotReader: Send + Sync {
@@ -30,6 +32,8 @@ pub trait WorkerClusterSnapshotReader: Send + Sync {
         &self,
         coordinator: &CoordinatorNodeIdentity,
     ) -> Result<WorkerManagementSnapshot, String>;
+    /// Fails while no topology is installed, which differs from no workers.
+    fn worker_nodes(&self) -> Result<WorkerNodes, String>;
 }
 
 /// Starts management observability with the Server-materialized node version,
@@ -71,6 +75,13 @@ impl WorkerClusterSnapshotReader for LateBoundWorkerClusterSnapshotReader {
             .ok_or_else(|| "coordinator topology reader is not installed".to_string())?
             .workers_snapshot(coordinator)
     }
+
+    fn worker_nodes(&self) -> Result<WorkerNodes, String> {
+        self.reader
+            .get()
+            .ok_or_else(|| "coordinator topology reader is not installed".to_string())?
+            .worker_nodes()
+    }
 }
 
 impl WorkerClusterSnapshotReader for CoordinatorNodeManager {
@@ -88,6 +99,10 @@ impl WorkerClusterSnapshotReader for CoordinatorNodeManager {
                 conflicts: management::installation_conflicts(descriptors, coordinator),
             }),
         )
+    }
+
+    fn worker_nodes(&self) -> Result<WorkerNodes, String> {
+        WorkerNodes::observe(self)
     }
 }
 

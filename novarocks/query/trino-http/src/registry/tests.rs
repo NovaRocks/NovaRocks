@@ -85,6 +85,32 @@ async fn empty_long_poll_retains_its_token_and_does_not_fabricate_completion() {
     fixture.registry.finalize().await;
 }
 
+/// A new page reads the stage it is encoded in. A replayed page never does.
+#[tokio::test]
+async fn new_pages_follow_the_statement_while_replayed_pages_keep_their_state() {
+    let fixture = Fixture::new(true, false, Duration::from_secs(60));
+    fixture.state.preparing.store(true, Ordering::Release);
+    let (entry, _) = fixture.register();
+    let waiting = get(&fixture.registry, &entry, 0).await;
+    fixture.started().await;
+    let stats = &json(&waiting)["stats"];
+    assert_eq!(stats["state"], "WAITING_FOR_RESOURCES");
+    assert_eq!(stats["queued"], false);
+    let decision = entry.registration().decision().unwrap();
+    decision.begin_execution();
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(bytes(&replay), bytes(&waiting));
+    let running = get(&fixture.registry, &entry, next(&waiting)).await;
+    assert_eq!(json(&running)["stats"]["state"], "RUNNING");
+    let token = next(&running);
+    fixture.registry.cancel(&entry).await;
+    let terminal = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&terminal)["stats"]["state"], "FAILED");
+    drop((waiting, replay, running, terminal, decision));
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
+}
+
 #[tokio::test]
 async fn delete_before_success_seal_cancels_the_real_original_scope_once() {
     let fixture = Fixture::new(true, false, Duration::from_secs(60));
@@ -1522,7 +1548,14 @@ async fn waiting_page_survives_grant_until_claim_and_replays_its_own_clock() {
     // before the woken statement can poll its claim.
     assert!(holder.settle());
     let now = Instant::now();
-    let granted = super::timed_envelope(&entry, Some(1), "RUNNING", None, None, now.into_std());
+    let granted = super::timed_envelope(
+        &entry,
+        Some(1),
+        entry.registration().state().as_str(),
+        None,
+        None,
+        now.into_std(),
+    );
     let stats = serde_json::to_value(granted.stats).unwrap();
     assert_eq!(stats["state"], "QUEUED");
     assert_eq!(stats["queued"], true);

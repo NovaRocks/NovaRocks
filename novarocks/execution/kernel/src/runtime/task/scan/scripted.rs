@@ -151,6 +151,10 @@ impl Stream for FixtureStream {
 }
 
 impl ScanChunkStream for FixtureStream {
+    fn reads_current_page(&self) -> bool {
+        true
+    }
+
     fn close(
         self: Pin<Box<Self>>,
     ) -> BoxFuture<'static, crate::runtime::task::ExecutionResult<()>> {

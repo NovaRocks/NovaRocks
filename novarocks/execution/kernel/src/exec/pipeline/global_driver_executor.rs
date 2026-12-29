@@ -668,13 +668,14 @@ impl DriverRunner {
         self.driver_mut().begin_memory_park();
     }
 
-    pub(crate) fn set_in_blocked(&self, value: bool) {
+    /// Every way into and out of the scheduler's wait set passes here.
+    pub(crate) fn set_in_blocked(&mut self, value: bool) {
         if value {
             self.driver().observe_memory_activity_state(
                 crate::runtime::node_memory::MemoryActivityState::Waiting,
             );
         }
-        self.driver().set_in_blocked(value);
+        self.driver_mut().set_in_blocked(value);
     }
 
     pub(crate) fn set_ready(&mut self) {
