@@ -424,15 +424,15 @@ RESET SESSION "ice_rest".incremental_refresh_enabled;
 -- @skip_result_check=true
 -- @result_rows_where=discrepancies=0
 -- @result_rows_count=1
-WITH actual AS (
-  SELECT 1 AS source_id,id,x FROM live_scores UNION ALL SELECT 2,id,x FROM ref_scores
-), expected AS (
-  SELECT 1 AS source_id,id,x FROM live_full UNION ALL SELECT 2,id,x FROM ref_full
+WITH copies AS (
+  SELECT 1 AS source_id,id,x,1 AS weight FROM live_scores
+  UNION ALL SELECT 2,id,x,1 FROM ref_scores
+  UNION ALL SELECT 1,id,x,-1 FROM live_full
+  UNION ALL SELECT 2,id,x,-1 FROM ref_full
 )
 SELECT count(*) AS discrepancies FROM (
-  (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
-  UNION ALL
-  (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+  SELECT source_id,id,x FROM copies
+  GROUP BY source_id,id,x HAVING sum(weight) <> 0
 ) AS differences;
 
 -- query 60
