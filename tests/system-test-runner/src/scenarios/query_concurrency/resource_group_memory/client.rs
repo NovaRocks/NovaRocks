@@ -151,6 +151,9 @@ pub(super) fn exercise(
         {
             node_execution::wait(context, "waiting for original projection")?;
         }
+        for &(worker,kind) in &main.faults {
+            if kind==HOLD {ensure!(context.handle().selected_query_lifecycle_fault_hit(worker,kind,&main.token)?,"unconfirmed input hold on Worker {worker}");}
+        }
         if index == 3 {
             evidence::held(context, &main.token)?;
         }

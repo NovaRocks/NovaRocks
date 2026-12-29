@@ -28,6 +28,7 @@ pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclarati
         super::scheduling::SOURCE,
         InputKind::Member,
     ));
+    declaration.owned_inputs.push(definition_input(super::statistics::SOURCE,InputKind::Member));
     shared_inputs(declaration)
 }
 
@@ -254,6 +255,13 @@ const GROUPS: &str = r#"{
       {"name":"b","hardConcurrencyLimit":1,"maxQueued":1}
     ]},
     {"name":"internal","hardConcurrencyLimit":1,"maxQueued":0},
+    {"name":"exported","hardConcurrencyLimit":3,"jmxExport":true,"softMemoryLimit":"80%","schedulingPolicy":"weighted","subGroups":[
+      {"name":"${part}","hardConcurrencyLimit":2,"jmxExport":true,"schedulingWeight":7},
+      {"name":"hidden","hardConcurrencyLimit":2}
+    ]},
+    {"name":"private","hardConcurrencyLimit":3,"subGroups":[
+      {"name":"public","hardConcurrencyLimit":2,"jmxExport":true}
+    ]},
     {"name":"privacy","hardConcurrencyLimit":1,"subGroups":[
       {"name":"${Q}","hardConcurrencyLimit":0,"maxQueued":0}
     ]}
@@ -261,6 +269,9 @@ const GROUPS: &str = r#"{
   "selectors": [
     {"user":"novarocks-test|root","group":"probe"},
     {"user":"observer|blind","group":"inspection"},
+    {"source":"count-(?<part>.*)","group":"exported.${part}"},
+    {"source":"outer","group":"exported.hidden"},
+    {"source":"inner","group":"private.public"},
     {"source":"jdbc.*","group":"global.interactive"},
     {"source":"batch","group":"global.batch"},
     {"source":"prepared","queryText":"EXECUTE p","queryType":"SELECT","group":"text"},
