@@ -1465,7 +1465,11 @@ impl FileRangeService {
                         observation,
                         delivery,
                     };
-                    let has_more = request.work.has_pending();
+                    // Lookup may produce more segments. Retain its queue
+                    // position until that decision so a full queue never
+                    // has to admit a continuation a second time.
+                    let has_more = request.work.has_pending()
+                        || matches!(work.unit, DispatchUnit::Segment(Segment::Lookup { .. }));
                     let class = request.class;
                     request.active += 1;
                     state.active += 1;
@@ -1498,6 +1502,7 @@ impl FileRangeService {
             for id in queue {
                 let request = &state.requests[id];
                 if !request.paused
+                    && request.work.has_pending()
                     && state
                         .source_active
                         .get(&request.scope)
@@ -1526,6 +1531,7 @@ impl FileRangeService {
             for id in queue {
                 let request = &state.requests[id];
                 if !request.paused
+                    && request.work.has_pending()
                     && request.scope.query == query
                     && state
                         .source_active
@@ -1558,6 +1564,7 @@ impl FileRangeService {
                 .position(|id| {
                     let request = &state.requests[id];
                     !request.paused
+                        && request.work.has_pending()
                         && request.scope.query == query
                         && request.scope.source == source
                 })
@@ -1679,10 +1686,12 @@ impl FileRangeService {
                 Ok(output) if !request.failed => {
                     let planned = matches!(output, UnitOutput::Planned { .. });
                     request.observation.run(|| request.work.record(output));
-                    if planned && request.work.has_pending() {
+                    if planned && !request.work.has_pending() {
                         match request.class {
-                            FileRangeClass::Demand => state.demand.push_back(id),
-                            FileRangeClass::Prefetch => state.prefetch.push_back(id),
+                            FileRangeClass::Demand => state.demand.retain(|queued| *queued != id),
+                            FileRangeClass::Prefetch => {
+                                state.prefetch.retain(|queued| *queued != id)
+                            }
                         }
                     }
                 }

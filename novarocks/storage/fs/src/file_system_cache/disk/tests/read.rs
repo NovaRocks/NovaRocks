@@ -184,7 +184,7 @@ async fn wait_started(spawner: &GateSpawner, count: usize) {
 #[tokio::test]
 async fn fill_only_tail_controls_delivery_even_after_target_is_complete() {
     use futures::FutureExt;
-    for truncate in [false, true] {
+    for (truncate, remove_temp) in [(false, false), (true, false), (false, true)] {
         let fixture = Fixture::new(30 * M, 15 * M, 600);
         let (gate, service, mut request) = fixture.request(16 * M, None);
         gate.release(3);
@@ -203,6 +203,15 @@ async fn fill_only_tail_controls_delivery_even_after_target_is_complete() {
                 .set_len(25 * M)
                 .unwrap();
         }
+        if remove_temp {
+            let root = fixture.dir.path().join("pages/.novarocks-pages-v1");
+            let temp = std::fs::read_dir(root)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+                .unwrap();
+            std::fs::remove_file(temp).unwrap();
+        }
         gate.release(1);
         let result = request.result_ready().await;
         if truncate {
@@ -212,6 +221,11 @@ async fn fill_only_tail_controls_delivery_even_after_target_is_complete() {
         } else {
             assert_eq!(result.unwrap(), fixture.source[..16 * M as usize]);
             assert_eq!(fixture.counts(), (16 * M, 0, 30 * M));
+            if remove_temp {
+                let snapshot = fixture.store.snapshot()[0];
+                assert_eq!(snapshot.entries, 1);
+                assert_eq!(snapshot.fill_failures, 1);
+            }
         }
         request.drained().await.unwrap();
         service.close_admission();
@@ -427,4 +441,43 @@ async fn whole_file_of_unknown_size_does_not_become_an_empty_hit() {
             .is_err()
     );
     assert_eq!(f.counts(), (M, 0, M));
+}
+
+#[tokio::test]
+async fn outstanding_lookup_reserves_one_continuation_and_releases_it_on_hit() {
+    let f = Fixture::new(M, M, 600);
+    f.file
+        .read(range(0, 1), &FileCancellation::new())
+        .await
+        .unwrap();
+    let (gate, service, mut request) = f.request(1024, None);
+    let binding = service.bind(
+        FileRangeScope::for_test(2, 0, 1, 1, 0, 1).unwrap(),
+        Default::default(),
+        Default::default(),
+    );
+    let start = || {
+        binding
+            .try_start(
+                FileRangeClass::Prefetch,
+                f.file.clone(),
+                range(0, 1024),
+                FileCancellation::new(),
+            )
+            .unwrap()
+    };
+    assert!(matches!(start(), FileRangeStart::Deferred));
+    gate.release(1);
+    assert_eq!(request.result_ready().await.unwrap(), f.source[..1024]);
+    request.drained().await.unwrap();
+    let FileRangeStart::Started(mut next) = start() else {
+        panic!("lookup did not return the queue position")
+    };
+    next.request_stop();
+    gate.release(1);
+    assert!(next.result_ready().await.is_err());
+    next.drained().await.unwrap();
+    assert_eq!(f.counts(), (1025, 1024, M));
+    service.close_admission();
+    service.drain().await.unwrap();
 }
