@@ -436,6 +436,10 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         Ok(())
     }
 
+    fn creates_with_snapshot(&self) -> bool {
+        false
+    }
+
     async fn ordinary_create_table_location(
         &self,
         table: &CatalogTableName,

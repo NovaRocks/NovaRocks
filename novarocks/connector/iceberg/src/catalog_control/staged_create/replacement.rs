@@ -22,7 +22,6 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorReplacementTarget, ConnectorRequestContext,
-    ConnectorStagedCreatePrepareRequest,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, InvalidTableProperty};
 
@@ -271,15 +270,16 @@ pub(super) fn intent(
 /// while the REST request still starts at the previously observed main.
 pub(super) async fn stage(
     runtime: &super::IcebergMetadataContext,
-    request: &ConnectorStagedCreatePrepareRequest,
+    target: &novarocks_connector_types::ConnectorTableIdentity,
+    context: &ConnectorRequestContext,
     proposed: PreparedStagedTable,
     original: &ConnectorReplacementTarget,
 ) -> Result<super::RestStagedTableCreate, ConnectorError> {
     let loaded = runtime
         .observe_table_original_for_request_with_snapshots_async(
-            &request.table.namespace,
-            &request.table.table,
-            &request.context,
+            &target.namespace,
+            &target.table,
+            context,
             crate::catalog::SnapshotLoading::All,
         )
         .await?;
@@ -288,8 +288,8 @@ pub(super) async fn stage(
         .metadata_location()
         .ok_or_else(|| invalid("Missing replacement metadata location"))?;
     validate_original(original, table.metadata())?;
-    let (change, preview) = prepare(&table, proposed, &request.context).await?;
-    request.context.check_active()?;
+    let (change, preview) = prepare(&table, proposed, context).await?;
+    context.check_active()?;
     let target = Table::builder()
         .runtime(
             runtime

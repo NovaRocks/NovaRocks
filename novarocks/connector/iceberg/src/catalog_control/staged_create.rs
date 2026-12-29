@@ -57,6 +57,7 @@ mod existing_layout;
 mod native;
 #[path = "staged_create/publication.rs"]
 mod publication;
+pub(in crate::catalog_control) use publication::publish_definition;
 mod replacement;
 pub(crate) use existing_layout::{
     enable_state_metadata_cleanup, layout_requirements, prepare_mv_storage_reset,
@@ -120,13 +121,13 @@ pub(crate) struct StagedTableCreate {
 
 /// One request journal survives both initial staging and final publication.
 #[derive(Clone)]
-pub(crate) struct StagePublication {
-    journal: crate::commit::attempt::observation::PublicationJournal<ConnectorStagedCreateReceipt>,
-    receipt: ConnectorStagedCreateReceipt,
+pub(crate) struct StagePublication<R = ConnectorStagedCreateReceipt> {
+    journal: crate::commit::attempt::observation::PublicationJournal<R>,
+    receipt: R,
     evidence: ExternalMutationEvidence,
     policy: crate::catalog::publication::CatalogEvidencePolicy,
 }
-impl StagePublication {
+impl<R: Clone + Send + Sync + 'static> StagePublication<R> {
     fn context(
         &self,
         original: &ConnectorRequestContext,
@@ -961,21 +962,29 @@ impl IcebergStagedCreateAdapter {
     }
 }
 
-async fn prepare_rest_staged_table_async(
+struct NewTableRequest<'a> {
+    table: &'a ConnectorTableIdentity,
+    context: &'a ConnectorRequestContext,
+    operation_id: ConnectorStagedCreateOperationId,
+    intent: crate::catalog::CatalogCreateIntent,
+    marker: String,
+    replace: bool,
+    managed: bool,
+}
+
+async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
     runtime: &IcebergMetadataContext,
-    request: &ConnectorStagedCreatePrepareRequest,
-    stage: &mut StagePublication,
+    request: NewTableRequest<'_>,
+    stage: &mut StagePublication<R>,
     table: PreparedStagedTable,
+    created_receipt: impl FnOnce(R) -> Result<R, ConnectorError>,
+    observe_created: impl FnOnce(&R) -> Result<(), ConnectorError>,
 ) -> Result<StagedTableCreate, RestStagedPrepareFailure> {
     let namespace_name = request.table.namespace.as_ref();
     let table_name = request.table.table.as_ref();
-    let original = &request.context;
+    let original = request.context;
     let operation_id = request.operation_id;
-    let publication_id = request.publication_id;
-    let ordinary = request.ordinary_typed_properties()?;
-    let replace = ordinary
-        .and_then(ConnectorStagedCtasProperties::replacement)
-        .is_some();
+    let replace = request.replace;
     // The generation-level twin of the operation-shaped CTAS admission. Both
     // gates decide the same thing from the same generation, and both must
     // decide it before anything is attempted.
@@ -986,9 +995,7 @@ async fn prepare_rest_staged_table_async(
     // those steps happens to fail first.
     if let Err(reason) = owner.admit(
         &crate::catalog::admission::CatalogAdmissionRequest::statement(
-            crate::catalog::admission::CatalogOperation::CreateTable(
-                crate::catalog::CatalogCreateIntent::CreateTableAsSelect,
-            ),
+            crate::catalog::admission::CatalogOperation::CreateTable(request.intent),
             crate::catalog::CatalogTableName::new(namespace_name, table_name),
         ),
     ) {
@@ -1018,10 +1025,7 @@ async fn prepare_rest_staged_table_async(
         "format-version".to_string(),
         (format_version as u8).to_string(),
     );
-    properties.insert(
-        CTAS_OPERATION_MARKER.to_string(),
-        publication_marker(publication_id),
-    );
+    properties.insert(CTAS_OPERATION_MARKER.to_string(), request.marker);
     let publication_properties = properties
         .iter()
         .filter(|(key, _)| !key.eq_ignore_ascii_case("format-version"))
@@ -1042,9 +1046,9 @@ async fn prepare_rest_staged_table_async(
     use crate::catalog::catalog_request::CatalogPublicationRequest;
     use crate::commit::attempt::observation::PublicationReceipts;
     let namespace = crate::catalog::CatalogNamespaceName::new(namespace_name.clone());
-    // A service-selected location forces ordinary CTAS to open an already
+    // A service-selected location forces ordinary creation to open an already
     // visible table. A replacement of an absent name still uses assert-create.
-    let immediate = ordinary.is_some() && !replace && location.is_none();
+    let immediate = !request.managed && !replace && location.is_none();
     let (frozen, receipts) = if immediate {
         let frozen = CatalogPublicationRequest::CreateTable {
             namespace,
@@ -1054,7 +1058,7 @@ async fn prepare_rest_staged_table_async(
         .freeze(operation_id.to_bytes())
         .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?
         .returning_created_table();
-        stage.receipt = stage.receipt.clone().for_created_table()?;
+        stage.receipt = created_receipt(stage.receipt.clone())?;
         (frozen, PublicationReceipts::same(stage.receipt.clone()))
     } else {
         let frozen = CatalogPublicationRequest::StageCreate {
@@ -1132,6 +1136,8 @@ async fn prepare_rest_staged_table_async(
         }
     }
     if immediate {
+        observe_created(&stage.receipt)
+            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
         runtime
             .control_state()
             .invalidate_table_cache(&namespace_name, &request.table.table);
@@ -1415,7 +1421,15 @@ impl IcebergStagedCreateAdapter {
         if let Some(original) = replacement {
             // No stage-create request is sent for an existing table. No
             // publication entry or external cleanup exists before file I/O.
-            let staged = match replacement::stage(&self.runtime, &request, typed, original).await {
+            let staged = match replacement::stage(
+                &self.runtime,
+                &request.table,
+                &request.context,
+                typed,
+                original,
+            )
+            .await
+            {
                 Ok(staged) => staged,
                 Err(error) => {
                     return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
@@ -1480,9 +1494,26 @@ impl IcebergStagedCreateAdapter {
         if let Some(retained) = bridge {
             *retained = Some(stage_publication.clone());
         }
-        let result =
-            prepare_rest_staged_table_async(&self.runtime, &request, &mut stage_publication, typed)
-                .await;
+        let result = prepare_rest_staged_table_async(
+            &self.runtime,
+            NewTableRequest {
+                table: &request.table,
+                context: &request.context,
+                operation_id: request.operation_id,
+                intent: crate::catalog::CatalogCreateIntent::CreateTableAsSelect,
+                marker: publication_marker(request.publication_id),
+                replace: request
+                    .ordinary_typed_properties()?
+                    .and_then(ConnectorStagedCtasProperties::replacement)
+                    .is_some(),
+                managed: document_admission.is_some(),
+            },
+            &mut stage_publication,
+            typed,
+            ConnectorStagedCreateReceipt::for_created_table,
+            |_| Ok(()),
+        )
+        .await;
         match result {
             Ok(staged) => {
                 let finalization_context = match stage_publication.context(&request.context) {

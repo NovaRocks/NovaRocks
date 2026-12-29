@@ -38,6 +38,9 @@ use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_api::connector::ExternalMutationOutcome;
 use novarocks_connector_types::LocalConnectorBindingEpoch;
 
+mod definition;
+pub(in crate::catalog_control) use definition::publish_definition;
+
 fn iceberg_error(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::DataInvalid, message)
 }
@@ -99,7 +102,6 @@ pub(super) fn create_intent(
     prepared: &PreparedOperation,
     token: OperationToken,
 ) -> crate::iceberg::Result<OperationIntent> {
-    use crate::commit::model::CommitProtocol;
     let write = prepared
         .write
         .as_ref()
@@ -110,58 +112,10 @@ pub(super) fn create_intent(
             "Document-managed create requires a zero-row sealed write",
         ));
     }
-    if matches!(prepared.staged.base, CreateBase::Created) {
-        let table = &prepared.staged.table;
-        let metadata = table.metadata();
-        return OperationIntent::new(OperationIntentParts {
-            target: TableTarget {
-                ident: table.identifier().clone(),
-                uuid: Some(metadata.uuid()),
-            },
-            target_ref: "main".into(),
-            start: None,
-            changes: FileChanges::default(),
-            dependencies: vec![],
-            protocol: CommitProtocol::Append {
-                schema: metadata.current_schema().clone(),
-                output_spec_id: metadata.default_partition_spec_id(),
-            },
-            shape: RequestShape::SnapshotProducing,
-            summary: BTreeMap::from([(
-                CTAS_OPERATION_MARKER.into(),
-                publication_marker(prepared.publication_id),
-            )]),
-            token,
-        })?
-        .with_compact_stage(0);
-    }
-    if let CreateBase::Replace(base) = &prepared.staged.base {
-        return replacement::intent(
-            prepared.staged.table.identifier(),
-            &base.metadata,
-            token,
-            publication_marker(prepared.publication_id),
-        )?
-        .with_compact_stage(0);
-    }
-    let intent = OperationIntent::new(OperationIntentParts {
-        target: TableTarget {
-            ident: prepared.staged.table.identifier().clone(),
-            uuid: None,
-        },
-        target_ref: "main".into(),
-        start: None,
-        changes: FileChanges::default(),
-        dependencies: vec![],
-        protocol: if managed {
-            CommitProtocol::Legacy
-        } else {
-            CommitProtocol::CreateTable
-        },
-        shape: RequestShape::Create,
-        summary: BTreeMap::new(),
-        token,
-    })?;
+    let intent =
+        prepared
+            .staged
+            .intent(token, publication_marker(prepared.publication_id), managed)?;
     if managed {
         Ok(intent)
     } else {
@@ -169,22 +123,81 @@ pub(super) fn create_intent(
     }
 }
 
+impl RestStagedTableCreate {
+    fn intent(
+        &self,
+        token: OperationToken,
+        marker: String,
+        managed: bool,
+    ) -> crate::iceberg::Result<OperationIntent> {
+        use crate::commit::model::CommitProtocol;
+        if matches!(self.base, CreateBase::Created) {
+            let table = &self.table;
+            let metadata = table.metadata();
+            return OperationIntent::new(OperationIntentParts {
+                target: TableTarget {
+                    ident: table.identifier().clone(),
+                    uuid: Some(metadata.uuid()),
+                },
+                target_ref: "main".into(),
+                start: None,
+                changes: FileChanges::default(),
+                dependencies: vec![],
+                protocol: CommitProtocol::Append {
+                    schema: metadata.current_schema().clone(),
+                    output_spec_id: metadata.default_partition_spec_id(),
+                },
+                shape: RequestShape::SnapshotProducing,
+                summary: BTreeMap::from([(CTAS_OPERATION_MARKER.into(), marker)]),
+                token,
+            });
+        }
+        if let CreateBase::Replace(base) = &self.base {
+            return replacement::intent(self.table.identifier(), &base.metadata, token, marker);
+        }
+        OperationIntent::new(OperationIntentParts {
+            target: TableTarget {
+                ident: self.table.identifier().clone(),
+                uuid: None,
+            },
+            target_ref: "main".into(),
+            start: None,
+            changes: FileChanges::default(),
+            dependencies: vec![],
+            protocol: if managed {
+                CommitProtocol::Legacy
+            } else {
+                CommitProtocol::CreateTable
+            },
+            shape: RequestShape::Create,
+            summary: if managed {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([(CTAS_OPERATION_MARKER.into(), marker)])
+            },
+            token,
+        })
+    }
+    fn prefix(&self) -> PreparedChange {
+        PreparedChange {
+            updates: self.publication_updates.clone(),
+            requirements: match &self.base {
+                CreateBase::Replace(base) => base.requirements.clone(),
+                CreateBase::Created | CreateBase::Staged => Vec::new(),
+            },
+        }
+    }
+}
 pub(super) fn create_prefix(
     prepared: &PreparedOperation,
 ) -> Result<PreparedChange, ConnectorError> {
-    let mut updates = prepared.staged.publication_updates.clone();
+    let mut prefix = prepared.staged.prefix();
     if let Some(properties) = &prepared.document_properties {
-        updates.push(TableUpdate::SetProperties {
+        prefix.updates.push(TableUpdate::SetProperties {
             updates: properties.clone(),
         });
     }
-    Ok(PreparedChange {
-        updates,
-        requirements: match &prepared.staged.base {
-            CreateBase::Replace(base) => base.requirements.clone(),
-            CreateBase::Created | CreateBase::Staged => Vec::new(),
-        },
-    })
+    Ok(prefix)
 }
 
 pub(super) struct CreateStages {
@@ -225,22 +238,21 @@ pub(super) struct CreatePublisher {
     pub(super) journal: PublicationJournal<ConnectorStagedCreateReceipt>,
 }
 
-#[async_trait]
-impl PublicationPreparer for CreatePublisher {
-    async fn load_target(
+impl RestStagedTableCreate {
+    async fn load_base(
         &self,
+        runtime: &IcebergMetadataContext,
+        token: OperationToken,
         attempt: &IcebergCommitAttempt,
     ) -> crate::iceberg::Result<StagingBase> {
         attempt.check_active()?;
-        if matches!(self.prepared.staged.base, CreateBase::Created) {
+        if matches!(self.base, CreateBase::Created) {
             // Read fresh metadata on every append round. The intent still
             // binds the response UUID, schema and spec that the writer used.
-            let catalog = self.adapter.runtime.novarocks_catalog();
+            let catalog = runtime.novarocks_catalog();
             let base = catalog
                 .load_commit_base_for_request(
-                    crate::catalog::CatalogTableName::from_identifier(
-                        self.prepared.staged.table.identifier(),
-                    ),
+                    crate::catalog::CatalogTableName::from_identifier(self.table.identifier()),
                     attempt.file_io().clone(),
                     crate::catalog::SnapshotLoading::All,
                     attempt.read_binding(),
@@ -252,20 +264,34 @@ impl PublicationPreparer for CreatePublisher {
                 metadata_location: base.metadata_location,
             });
         }
-        if let CreateBase::Replace(base) = &self.prepared.staged.base {
+        if let CreateBase::Replace(base) = &self.base {
             return Ok(StagingBase::Existing {
                 metadata: base.metadata.as_ref().clone(),
                 metadata_location: base.metadata_location.clone(),
             });
         }
         Ok(StagingBase::Create {
-            native: self.prepared.staged.source == StageSource::Native,
-            staged: StagedCreateIdentity::new(
-                OperationToken::from_mutation(self.operation_id),
-                Arc::new(self.prepared.staged.table.metadata().clone()),
-            ),
-            initialization_updates: self.prepared.staged.initialization_updates.clone(),
+            native: self.source == StageSource::Native,
+            staged: StagedCreateIdentity::new(token, Arc::new(self.table.metadata().clone())),
+            initialization_updates: self.initialization_updates.clone(),
         })
+    }
+}
+
+#[async_trait]
+impl PublicationPreparer for CreatePublisher {
+    async fn load_target(
+        &self,
+        attempt: &IcebergCommitAttempt,
+    ) -> crate::iceberg::Result<StagingBase> {
+        self.prepared
+            .staged
+            .load_base(
+                &self.adapter.runtime,
+                OperationToken::from_mutation(self.operation_id),
+                attempt,
+            )
+            .await
     }
 
     fn preflight_recovery(

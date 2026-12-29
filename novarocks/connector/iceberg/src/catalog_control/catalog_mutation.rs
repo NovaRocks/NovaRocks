@@ -1067,6 +1067,13 @@ impl From<crate::catalog::publication_send::PreparationFailure> for CreatePrepar
 
 // Frozen facts are independent of the entry point's read transport.
 pub(in crate::catalog_control) enum PreparedCreate {
+    Transaction(
+        Box<(
+            TableCreation,
+            ExternalMutationEvidence,
+            ConnectorCatalogMutationReceipt,
+        )>,
+    ),
     NoOp(Box<ConnectorCatalogMutationReceipt>),
     Mutation(
         Box<(
@@ -1148,15 +1155,6 @@ fn freeze_ordinary_create(
     let seed = facts.seed.clone();
     let (_, creation) =
         prepare_table_creation(table, columns, &facts.properties, &request.context)?;
-    let frozen = connector
-        .runtime()
-        .novarocks_catalog()
-        .freeze_create_publication(CatalogCreatePublicationRequest {
-            operation_id: request.operation_id.to_bytes(),
-            namespace: CatalogNamespaceName::new(namespace.clone()),
-            creation,
-            no_op_if_exists: policy == CreatePolicy::NoOpIfExists,
-        })?;
     let evidence = evidence(
         connector,
         request.operation_id,
@@ -1168,6 +1166,24 @@ fn freeze_ordinary_create(
             before_uuid: None,
         },
     )?;
+    if connector
+        .runtime()
+        .novarocks_catalog()
+        .creates_with_snapshot()
+    {
+        return Ok(PreparedCreate::Transaction(Box::new((
+            creation, evidence, seed,
+        ))));
+    }
+    let frozen = connector
+        .runtime()
+        .novarocks_catalog()
+        .freeze_create_publication(CatalogCreatePublicationRequest {
+            operation_id: request.operation_id.to_bytes(),
+            namespace: CatalogNamespaceName::new(namespace.clone()),
+            creation,
+            no_op_if_exists: policy == CreatePolicy::NoOpIfExists,
+        })?;
     Ok(PreparedCreate::Mutation(Box::new((
         frozen,
         evidence,
@@ -1190,7 +1206,15 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
             async {
                 let mut facts = reads.preflight().await?;
                 let target = CatalogTableName::new(facts.namespace.clone(), facts.name.clone());
-                let exists = reads.table_exists(target, request.context.clone()).await?;
+                let ConnectorCatalogMutationOperation::CreateTable { replacement, .. } = &request.operation else {
+                    unreachable!("CREATE preparation requires its original operation")
+                };
+                let transactional = connector.runtime().novarocks_catalog().creates_with_snapshot();
+                if !transactional && replacement.is_some() {
+                    return Err(unsupported("Catalog does not support atomic replacement").into());
+                }
+                let replacing = matches!(replacement, Some(novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }));
+                let exists = !replacing && reads.table_exists(target, request.context.clone()).await?;
                 request.context.check_active()?;
                 if exists {
                     return if policy == CreatePolicy::NoOpIfExists {
@@ -1205,6 +1229,9 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
                 }
                 if let Some(refusal) = facts.json_refusal.take() {
                     return Err(refusal.into_error().into());
+                }
+                if transactional {
+                    return reads.freeze(facts).await;
                 }
                 let target = CatalogTableName::new(facts.namespace.clone(), facts.name.clone());
                 facts.properties.location = reads
@@ -1256,6 +1283,24 @@ fn execute_create_table(
             receipt: *receipt,
             finalization: ExternalMutationFinalization::Complete,
         }),
+        Ok(PreparedCreate::Transaction(prepared)) => {
+            let runtime = connector.runtime().resources().catalog_runtime();
+            let mut journal = crate::commit::attempt::observation::PublicationJournal::for_runtime(
+                crate::commit::model::OperationToken::from_mutation(request.operation_id),
+                runtime,
+            );
+            let result = runtime.block_on(super::staged_create::publish_definition(
+                connector.runtime(),
+                request,
+                *prepared,
+                &mut journal,
+                None,
+            ));
+            match result {
+                Ok(result) => result,
+                Err(message) => Ok(journal.catalog_bridge_failure(message.to_string())),
+            }
+        }
         Ok(PreparedCreate::Mutation(prepared)) => {
             let (frozen, evidence, receipts) = *prepared;
             let outcome = execute_catalog_publication_with_receipts(
@@ -3656,6 +3701,24 @@ async fn reconcile_glue_alter(
     Ok(journal.catalog_entry_outcome(entry))
 }
 
+fn create_snapshot_probe(
+    target: &IcebergMutationEvidenceTarget,
+    descriptor: &crate::commit::publication_descriptor::PublicationDescriptor,
+    evidence: &ExternalMutationEvidence,
+) -> bool {
+    use crate::commit::publication_descriptor::{AttributionPlan, CTAS_OPERATION_MARKER};
+    evidence.operation_kind() == "create-table"
+        && matches!(
+            target,
+            IcebergMutationEvidenceTarget::Table {
+                should_exist: true,
+                ..
+            }
+        )
+        && matches!(&descriptor.attribution,AttributionPlan::Snapshot{marker_key,marker_value,..}
+        if marker_key==CTAS_OPERATION_MARKER && marker_value==&uuid::Uuid::from_bytes(evidence.operation_id().to_bytes()).to_string())
+}
+
 fn reconcile_evidence(
     connector: &IcebergMetadata,
     target: IcebergMutationEvidenceTarget,
@@ -3714,6 +3777,24 @@ fn reconcile_evidence(
     }
     let fresh = context.clone().after_external_effect();
     let probe = || -> Result<Option<Observation>, ConnectorError> {
+        if let IcebergMutationEvidenceTarget::Table {
+            namespace, table, ..
+        } = &target
+            && create_snapshot_probe(&target, &descriptor, &evidence)
+        {
+            let observed = connector
+                .runtime()
+                .observe_table_for_request_with_snapshots(
+                    namespace,
+                    table,
+                    &fresh,
+                    crate::catalog::SnapshotLoading::All,
+                )
+                .map_err(unavailable)?;
+            return Ok(descriptor
+                .attribution
+                .observe_table_metadata(observed.table.metadata()));
+        }
         match (&target, &descriptor.attribution) {
             (
                 IcebergMutationEvidenceTarget::ViewOperation {

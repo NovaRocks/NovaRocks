@@ -35,10 +35,15 @@ enum CreateResult {
 
 fn catalog_server(namespace: Option<&str>, assigned: String, response: CreateResult) -> TestServer {
     let namespace = namespace.map_or_else(|| json!({}), |location| json!({"location": location}));
+    let visible = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let current = visible.clone();
     TestServer::start(
         Script::new()
             .on("GET", "/v1/config", Reply::config(&[], &[], None))
-            .on("GET", "/v1/namespaces/db/tables/t", Reply::status(404))
+            .on_fn("GET", "/v1/namespaces/db/tables/t", move |_,_|{
+                current.lock().unwrap().as_ref().map_or_else(||Reply::status(404),|metadata|Reply::json(200,metadata))
+            })
+            .on("POST","/v1/namespaces/db/tables/t",Reply::status(400))
             .on(
                 "GET",
                 "/v1/namespaces/db",
@@ -78,10 +83,11 @@ fn catalog_server(namespace: Option<&str>, assigned: String, response: CreateRes
                 .build()
                 .unwrap()
                 .metadata;
-                Reply::json(
-                    200,
-                    &json!({"metadata-location": (!staged).then(||format!("{location}/metadata/v1.json")), "metadata": metadata}),
-                )
+                let body=json!({"metadata-location": (!staged).then(||format!("{location}/metadata/v1.json")), "metadata": metadata});
+                if !staged{
+                    *visible.lock().unwrap()=Some(body.clone());
+                }
+                Reply::json(200,&body)
             }),
     )
 }
@@ -292,6 +298,97 @@ fn staged_create_checks_its_calculated_location_after_the_stage_response() {
 }
 
 // Observes the ordinary request's frozen REST location and the storage-first refusal.
+fn definition_request(
+    original: ConnectorStagedCreatePrepareRequest,
+) -> ConnectorCatalogMutationRequest {
+    let properties = original
+        .ordinary_typed_properties()
+        .unwrap()
+        .unwrap()
+        .properties()
+        .to_vec();
+    ConnectorCatalogMutationRequest {
+        operation_id: original.operation_id,
+        target: original.owner,
+        operation: ConnectorCatalogMutationOperation::CreateTable {
+            replacement: None,
+            table: original.table,
+            columns: original.columns,
+            comment: None,
+            properties,
+            policy: CreatePolicy::FailIfExists,
+        },
+        context: original.context,
+    }
+}
+
+#[test]
+fn empty_create_sends_one_snapshot_with_the_original_creation_condition() {
+    use novarocks_connector_api::connector::ConnectorReplacementTarget;
+    for (explicit, replace) in [(true, false), (false, false), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let location = format!("file://{}/target", root.path().display());
+        let server = catalog_server(None, location.clone(), CreateResult::Accepted);
+        let (_executor, adapter) = stage_http_adapter(&server);
+        let mut request = definition_request(request_with_properties(
+            &adapter,
+            explicit.then_some(location.as_str()),
+            2,
+        ));
+        let marker = operation_marker(request.operation_id);
+        if replace {
+            let ConnectorCatalogMutationOperation::CreateTable { replacement, .. } =
+                &mut request.operation
+            else {
+                unreachable!()
+            };
+            *replacement = Some(ConnectorReplacementTarget::Absent);
+        }
+        let outcome =
+            ConnectorCatalogMutation::execute(adapter.connector.as_ref(), request).unwrap();
+        let first = server.requests_to("POST", "/v1/namespaces/db/tables");
+        assert_eq!(first.len(), 1, "{outcome:?}");
+        let body: serde_json::Value = serde_json::from_slice(&first[0].body).unwrap();
+        let staged = explicit || replace;
+        assert_eq!(body["stage-create"] == true, staged);
+        let commits = server.requests_to("POST", "/v1/namespaces/db/tables/t");
+        assert_eq!(commits.len(), 1, "{outcome:?}");
+        let commit: serde_json::Value = serde_json::from_slice(&commits[0].body).unwrap();
+        let requirements = commit["requirements"].as_array().unwrap();
+        assert_eq!(
+            requirements
+                .iter()
+                .any(|item| item["type"] == "assert-create"),
+            staged
+        );
+        assert_eq!(
+            requirements
+                .iter()
+                .any(|item| item["type"] == "assert-table-uuid"),
+            !staged
+        );
+        let snapshots = commit["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|u| u["action"] == "add-snapshot")
+            .collect::<Vec<_>>();
+        assert_eq!(snapshots.len(), 1);
+        let snapshot = &snapshots[0]["snapshot"];
+        assert_eq!(snapshot["summary"][CTAS_OPERATION_MARKER], marker);
+        assert!(snapshot["parent-snapshot-id"].is_null());
+        assert!(matches!(
+            outcome,
+            ExternalMutationOutcome::KnownUncommitted { .. }
+        ));
+        assert!(
+            server
+                .requests_to("DELETE", "/v1/namespaces/db/tables/t")
+                .is_empty()
+        );
+    }
+}
+
 #[test]
 fn ordinary_create_uses_the_same_location_author_in_its_catalog_publication() {
     let root = tempfile::tempdir().unwrap();
@@ -308,41 +405,40 @@ fn ordinary_create_uses_the_same_location_author_in_its_catalog_publication() {
         (None, None, false),
         (None, Some(nonempty.as_str()), true),
     ] {
-        let server = catalog_server(namespace, nonempty.clone(), CreateResult::Conflict);
+        let server = catalog_server(
+            namespace,
+            nonempty.clone(),
+            if refuses {
+                CreateResult::Accepted
+            } else {
+                CreateResult::Conflict
+            },
+        );
         let (_executor, adapter) = stage_http_adapter(&server);
         let original = request_with_properties(&adapter, explicit, 2);
-        let properties = original
-            .ordinary_typed_properties()
-            .unwrap()
-            .unwrap()
-            .properties()
-            .to_vec();
-        let request = ConnectorCatalogMutationRequest {
-            operation_id: original.operation_id,
-            target: original.owner,
-            operation: ConnectorCatalogMutationOperation::CreateTable {
-                replacement: None,
-                table: original.table,
-                columns: original.columns,
-                comment: None,
-                properties,
-                policy: CreatePolicy::FailIfExists,
-            },
-            context: original.context,
-        };
+        let request = definition_request(original);
         let outcome =
             ConnectorCatalogMutation::execute(adapter.connector.as_ref(), request).unwrap();
         let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
             panic!("the spy only responds with a commit rejection");
         };
         let posts = server.requests_to("POST", "/v1/namespaces/db/tables");
+        assert_eq!(posts.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&posts[0].body).unwrap();
+        assert_eq!(
+            body["stage-create"] == true,
+            explicit.is_some() || namespace.is_some()
+        );
+        assert!(
+            server
+                .requests_to("POST", "/v1/namespaces/db/tables/t")
+                .is_empty()
+        );
         if refuses {
             assert_eq!(failure.failure_fact().reason(), ICEBERG_FILESYSTEM_ERROR);
-            assert!(posts.is_empty());
             assert_eq!(std::fs::read(&sentinel).unwrap(), b"prior content");
         } else {
             assert_eq!(failure.kind(), ConnectorMutationFailureKind::AlreadyExists);
-            assert_eq!(posts.len(), 1);
             let recorded = recorded_location(&posts[0]);
             match (explicit, namespace) {
                 (Some(explicit), _) => assert_eq!(recorded.as_deref(), Some(explicit)),

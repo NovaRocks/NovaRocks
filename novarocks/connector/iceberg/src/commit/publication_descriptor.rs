@@ -599,6 +599,12 @@ impl PublicationDescriptor {
                     }
                 }
                 crate::iceberg::TableUpdate::SetProperties { updates } => {
+                    // A persisted creation property must not supersede the
+                    // snapshot proof when the request publishes both.
+                    if matches!(&attribution,AttributionPlan::Snapshot{marker_key,..} if marker_key==CTAS_OPERATION_MARKER)
+                    {
+                        continue;
+                    }
                     if let Some((key, value)) = updates.iter().find(|(key, _)| {
                         matches!(
                             key.as_str(),

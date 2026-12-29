@@ -192,6 +192,10 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             .await
     }
 
+    fn creates_with_snapshot(&self) -> bool {
+        true
+    }
+
     async fn ordinary_create_table_location(
         &self,
         table: &CatalogTableName,
@@ -491,14 +495,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 }
             }
             BaseIdentity::Create { staged } => {
-                if operation
-                    != super::admission::CatalogOperation::CreateTable(
-                        super::CatalogCreateIntent::CreateTableAsSelect,
-                    )
-                {
+                if !matches!(
+                    operation,
+                    super::admission::CatalogOperation::CreateTable(_)
+                ) {
                     return Err(crate::iceberg::Error::new(
                         crate::iceberg::ErrorKind::DataInvalid,
-                        "Staged publication requires its actual create-table-as-select operation",
+                        "Staged publication requires a create table operation",
                     )
                     .into());
                 }

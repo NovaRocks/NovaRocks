@@ -412,6 +412,16 @@ impl Source {
             })
     }
     fn effect(&self) -> Option<Effect> {
+        let initial = self
+            .execute
+            .receiving
+            .observation()
+            .initial_create()
+            .is_some()
+            .then_some(Effect::KnownCommitted);
+        Effect::combine(initial, self.publication_effect())
+    }
+    fn publication_effect(&self) -> Option<Effect> {
         if self.execute.applied() || self.reconcile.applied() {
             return Some(Effect::KnownCommitted);
         }
