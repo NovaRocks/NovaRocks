@@ -210,7 +210,11 @@ impl RefreshBindingCandidate {
             }
             if evidence.observed_change
                 || !evidence.missing_body
-                || source.completed.get().is_some()
+                || pin
+                    .binding()
+                    .metadata()
+                    .observed_read_references(metadata, &context)?
+                    .1
             {
                 return Ok(Equivalence::NotProven);
             }
@@ -221,15 +225,7 @@ impl RefreshBindingCandidate {
         }
         for (source, from, context) in missing {
             let pin = &source.planning_pin;
-            if source.completed.get().is_none() {
-                let metadata = crate::domain::persistence::mapping::complete_observation(
-                    pin,
-                    &source.observed,
-                    &context,
-                )
-                .await?;
-                source.completed.get_or_init(|| metadata);
-            }
+            source.complete_history(io).await?;
             let evidence = pin
                 .binding()
                 .metadata()
@@ -519,7 +515,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
     }
     // Do not fetch history for new or already incompatible sources. The
     // provider's equivalence proof applies only to comparison, never to B.
-    let (source_mappings, mapping_changed, previous, completed) =
+    let (source_mappings, mapping_changed, previous) =
         if let Some(publication) = stored.publication().filter(|_| !force_source) {
             let proof = crate::domain::persistence::mapping::compare_source_mappings(
                 source.storage_observation(),
@@ -529,15 +525,15 @@ pub(crate) async fn prepare_refresh_binding_candidate(
                 &sql,
                 &bindings,
                 context,
+                Some(io),
             )
             .await?;
-            (proof.mappings, proof.changed, proof.from, proof.completed)
+            (proof.mappings, proof.changed, proof.from)
         } else {
             (
                 MvSourceMappings::from_binding(&observed.document),
                 None,
                 Vec::new(),
-                BTreeMap::new(),
             )
         };
     let exact = schema.exact_schema();
@@ -639,12 +635,6 @@ pub(crate) async fn prepare_refresh_binding_candidate(
     .map_err(|error| RefreshError::user(error.to_string()))?;
     io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, context)
         .await?;
-    for occurrence in &observed.document.occurrences {
-        if let Some(metadata) = completed.get(&occurrence.occurrence_id) {
-            let source = io.captured_sources().occurrence(occurrence.occurrence_id)?;
-            source.completed.get_or_init(|| metadata.clone());
-        }
-    }
     io.captured_sources()
         .capture_views(bindings.freeze_statement_views().await?)?;
     Ok(RefreshBindingObservation::Complete(Box::new(

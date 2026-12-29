@@ -99,6 +99,142 @@ pub(crate) fn policy_analysis(
     .map_err(MvApplicationError::from_compile)
 }
 
+/// Return only the data checks required by this particular expansion. The
+/// unfiltered report remains the authority for policies and their dependencies.
+pub(crate) async fn definition_data_checks(
+    io: &MvRefreshPreparationIo,
+    ports: &IcebergMvCorePorts,
+    captured: &super::async_original::MvCatalogCaptureOutput,
+    root: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
+    report: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
+    context: &ConnectorRequestContext,
+) -> Result<Box<[AccessRecord]>, MvApplicationError> {
+    use crate::domain::view_read::{MvStorageReadCandidate, observe_mv_storage_candidate};
+    use crate::freshness::MvReadFreshness;
+    use std::collections::{HashMap, HashSet};
+    let bindings = &captured.bindings;
+    let views = bindings.mv.definition_views.lock().await.clone();
+    let mut protected = HashSet::new();
+    for occurrence in &report.occurrences {
+        if occurrence.prevents_substitution() {
+            let mut parent = occurrence.parent_view;
+            while let Some(index) = parent {
+                protected.insert(index);
+                parent = report.occurrences[index].parent_view;
+            }
+        }
+    }
+    let mut stopped = HashSet::new();
+    let mut checks = Vec::new();
+    let mut observations = HashMap::new();
+    for (index, (record, site)) in report.access.iter().zip(&report.occurrences).enumerate() {
+        if site
+            .parent_view
+            .is_some_and(|parent| stopped.contains(&parent))
+        {
+            stopped.insert(index);
+            continue;
+        }
+        checks.push(record.clone());
+        let Some(relation) = record.relation() else {
+            continue;
+        };
+        let Some(view) = views.get(&relation.relation) else {
+            continue;
+        };
+        let definition = &view.definition;
+        if !definition.materialized || protected.contains(&index) {
+            continue;
+        }
+        let pending = observations.entry(&definition.identity);
+        let candidate = match pending {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                observe_mv_storage_candidate(view, context.clone(), Some(io))
+                    .await
+                    .map_err(MvApplicationError::from_compile)?,
+            ),
+        };
+        let Some(candidate) = candidate else { continue };
+        if !candidate.usable_refresh_dependency() || candidate.current.publication_policy_applied()
+        {
+            continue;
+        }
+        let query = crate::domain::refresh::definition::read_stored_mv_query(
+            &definition.raw_sql,
+            &definition.identity,
+        )
+        .map_err(|e| MvApplicationError::from_compile(e.into()))?;
+        let catalog = captured
+            .catalog
+            .for_stored_definition(&definition.default_catalog, &definition.default_database);
+        let local = crate::domain::analysis_adapter::analyze_mv_select_with_captured_catalog(
+            Some(&definition.default_catalog),
+            &catalog,
+            &definition.default_database,
+            &query,
+            record.context.subject.clone(),
+            ports.function_catalog().as_ref(),
+            ports.sealed_functions().clone(),
+            ports.constant_policy(),
+            novarocks_query::preparation::planning::sql_compile_control_from_connector_request(
+                context,
+            ),
+        )
+        .map_err(MvApplicationError::from_compile)?;
+        let sql = local
+            .refresh_input
+            .create_persistence_facts()
+            .map_err(|e| MvApplicationError::from_compile(e.into()))?;
+        if let Some(position) = site.definition_view {
+            let dependency = root.view_dependencies().get(position).ok_or_else(|| {
+                super::io_gate::contract_error("Missing MV subtree in declaration")
+            })?;
+            let projected = root
+                .relation_occurrences()
+                .iter()
+                .filter(|leaf| leaf.view_path().contains(&position));
+            if dependency.identity() != &definition.identity
+                || !projected.map(|leaf| (leaf.binding(), leaf.choice())).eq(sql
+                    .relation_occurrences()
+                    .iter()
+                    .map(|leaf| (leaf.binding(), leaf.choice())))
+            {
+                return Err(super::io_gate::contract_error(
+                    "MV subtree differs from its original definition path",
+                ));
+            }
+        }
+        let proof = MvStorageReadCandidate::prove_sources(
+            &candidate.current,
+            ports.storage_observation(),
+            &sql,
+            bindings,
+            context.clone(),
+            Some(io),
+        )
+        .await
+        .map_err(MvApplicationError::from_compile)?;
+        if proof.freshness != MvReadFreshness::Exact {
+            continue;
+        }
+        // Validate the full public-to-physical output map. This does not
+        // make storage a logical input or an executed policy read.
+        candidate
+            .clone()
+            .bind(
+                ports.storage_observation(),
+                bindings,
+                None,
+                Some(proof),
+                context.clone(),
+            )
+            .map_err(MvApplicationError::from_compile)?;
+        stopped.insert(index);
+    }
+    Ok(checks.into_boxed_slice())
+}
+
 fn not_supported(message: String) -> MvApplicationError {
     connector_error(ConnectorError::from_domain(
         ConnectorErrorKind::Unsupported,

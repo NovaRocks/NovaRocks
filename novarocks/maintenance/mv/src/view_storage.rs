@@ -678,6 +678,7 @@ impl<'r> StorageReader<'r> {
             &sql,
             self.relations.access.bindings(),
             context.clone(),
+            None,
         )
         .await
     }

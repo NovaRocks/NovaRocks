@@ -5,7 +5,10 @@
 
 //! Mapping evidence belongs to a single occurrence at the original statement pin.
 
-use std::collections::BTreeMap;
+use crate::execution::refresh_preparation::io_gate::MvRefreshPreparationIo;
+use novarocks_catalog::query_catalog::relation::{
+    HeldTableObservation, StatementCatalogIo, held_table_observation,
+};
 
 use crate::freshness::{
     MvIneligibleReason, MvSourceMappings, mv_declaration_difference, mv_read_source_from_revision,
@@ -30,7 +33,6 @@ pub(crate) struct SourceMappingProof {
     pub(crate) changed: Option<u32>,
     pub(crate) difference: Option<MvIneligibleReason>,
     pub(crate) from: Vec<novarocks_connector_types::ConnectorExactSemanticRevision>,
-    pub(crate) completed: BTreeMap<u32, ConnectorTableMetadata>,
 }
 
 pub(crate) async fn complete_observation(
@@ -49,6 +51,35 @@ pub(crate) async fn complete_observation(
     .map_err(|error| connector_error(connector_schema_error(error)))
 }
 
+pub(crate) async fn source_observation(
+    bindings: &QueryTableBindingStore,
+    metadata: &ConnectorTableMetadata,
+) -> Result<std::sync::Arc<HeldTableObservation>, SqlCompileError> {
+    let name = &metadata.identity;
+    let key = novarocks_query::preparation::bindings::QueryTableBindingKey::strict_base(
+        name.catalog_name.as_str(),
+        &name.namespace,
+        &name.table,
+    );
+    held_table_observation(bindings, &key)
+        .await
+        .map_err(|error| error.into_compile())
+}
+
+pub(crate) async fn complete_source<'a>(
+    held: &'a HeldTableObservation,
+    bindings: &QueryTableBindingStore,
+    io: Option<&MvRefreshPreparationIo>,
+) -> Result<&'a ConnectorTableMetadata, SqlCompileError> {
+    let io = match io {
+        Some(io) => StatementCatalogIo::Governed(io),
+        None => StatementCatalogIo::Async,
+    };
+    held.complete(bindings, io)
+        .await
+        .map_err(|error| error.into_compile())
+}
+
 pub(crate) async fn compare_source_mappings(
     storage: &dyn MvStorageObservationPort,
     published: &BindingDocument,
@@ -57,13 +88,13 @@ pub(crate) async fn compare_source_mappings(
     sql: &SqlMvCreatePersistenceFacts,
     bindings: &QueryTableBindingStore,
     context: &ConnectorRequestContext,
+    io: Option<&MvRefreshPreparationIo>,
 ) -> Result<SourceMappingProof, SqlCompileError> {
     let mut proof = SourceMappingProof {
         mappings: MvSourceMappings::Unproven,
         from: Vec::with_capacity(inputs.len()),
         changed: None,
         difference: mv_declaration_difference(published, &current.document),
-        completed: BTreeMap::new(),
     };
     if proof.difference.is_some() {
         return Ok(proof);
@@ -126,11 +157,10 @@ pub(crate) async fn compare_source_mappings(
                 .compare_source_mapping(&pin, metadata, previous, next, snapshot, &context)
                 .map_err(connector_error)
         };
-        let mut result = compare(metadata)?;
+        let held = source_observation(bindings, metadata).await?;
+        let mut result = compare(held.current())?;
         if result == MvSourceMappingComparison::NeedHistory {
-            let complete = complete_observation(&pin, metadata, &context).await?;
-            result = compare(&complete)?;
-            proof.completed.insert(id, complete);
+            result = compare(complete_source(&held, bindings, io).await?)?;
         }
         match result {
             MvSourceMappingComparison::Same => {}

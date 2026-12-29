@@ -385,22 +385,17 @@ impl MvRefreshPreparationIo {
                 .get(&relation.occurrence_id().get())
                 .ok_or("MV analyzed occurrence has no exact data revision")?;
             let lease = binding.admission.exact_planning_pin()?;
-            let (schema, original) = match relation.choice() {
-                novarocks_sql::planning::catalog::SqlMvReadChoice::Current => {
-                    (RefreshSourceSchema::Current, metadata.clone())
-                }
-                _ => {
-                    let key = QueryTableBindingKey::strict_base(
-                        &table.catalog,
-                        &table.namespace,
-                        &table.table,
-                    );
-                    let held = held_table_observation(bindings, &key)
-                        .await
-                        .map_err(|e| MvApplicationError::from_compile(e.into_compile()))?;
-                    (RefreshSourceSchema::Selected, held.current().clone())
-                }
+            let key =
+                QueryTableBindingKey::strict_base(&table.catalog, &table.namespace, &table.table);
+            let held = held_table_observation(bindings, &key)
+                .await
+                .map_err(|e| MvApplicationError::from_compile(e.into_compile()))?;
+            let schema = if relation.choice().selection_key().is_none() {
+                RefreshSourceSchema::Current
+            } else {
+                RefreshSourceSchema::Selected
             };
+            let original = held.original().clone();
             let base = crate::domain::refresh_io::observe_loaded_refresh_base(
                 source.storage_observation(),
                 &lease,
@@ -436,6 +431,7 @@ impl MvRefreshPreparationIo {
                 snapshot,
                 exact.clone(),
             );
+            captured.held = Some(held);
             captured.choice = relation.choice().clone();
             captured.selected = metadata.clone();
             inventory.install_occurrence(relation.occurrence_id().get(), captured)?;
@@ -483,6 +479,30 @@ impl MvRefreshPreparationIo {
             let from = previous.map(|v| &v.semantic_revision);
             if captured.receipt(from).is_some() {
                 continue;
+            }
+            if let Some(from) = from
+                && from != &captured.revision
+            {
+                let pin = &captured.planning_pin;
+                let local = novarocks_query::preparation::request::context_for_planning_pin_typed(
+                    pin,
+                    context.clone(),
+                )?;
+                let connector = pin.binding().metadata();
+                let evidence = connector.mv_selected_source_window_evidence(
+                    captured.read_observation(),
+                    from,
+                    &captured.revision,
+                    captured.connector_choice(),
+                    &local,
+                )?;
+                if evidence.missing_body
+                    && !connector
+                        .observed_read_references(captured.read_observation(), &local)?
+                        .1
+                {
+                    captured.complete_history(self).await?;
+                }
             }
             let observed_facts = captured
                 .read_observation()

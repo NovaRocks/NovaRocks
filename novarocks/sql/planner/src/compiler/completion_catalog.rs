@@ -1589,6 +1589,13 @@ impl CatalogCompletionState {
 }
 
 impl FactBackedCatalog {
+    pub(super) fn in_stored_definition(&mut self, catalog: &str, database: &str) {
+        self.current_catalog = Some(catalog.into());
+        self.current_database = database.into();
+        self.root_local_view_shadow = false;
+        self.policies = Default::default();
+    }
+
     pub(super) fn inherit_policies(
         &mut self,
         from: &Self,

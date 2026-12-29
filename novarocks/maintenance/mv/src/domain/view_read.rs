@@ -458,6 +458,7 @@ impl MvStorageReadCandidate {
         sql: &SqlMvCreatePersistenceFacts,
         bindings: &QueryTableBindingStore,
         context: ConnectorRequestContext,
+        io: Option<&MvRefreshPreparationIo>,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
         let public = &current.public_view;
         let Some(publication) = current.servable_publication() else {
@@ -466,14 +467,6 @@ impl MvStorageReadCandidate {
             ));
         };
         let published = &current.versions.binding_document;
-        let nested = bindings
-            .mv
-            .nested_mv_view_reads
-            .lock()
-            .map_err(|_| {
-                SqlCompileError::Compilation("MV source observation lock poisoned".into())
-            })?
-            .clone();
         let observed = observe_mv_view_binding(
             storage,
             sql,
@@ -496,6 +489,7 @@ impl MvStorageReadCandidate {
             sql,
             bindings,
             &context,
+            io,
         )
         .await?;
         if let Some(reason) = proof.difference {
@@ -534,32 +528,6 @@ impl MvStorageReadCandidate {
             .map_err(connector_error)?;
             let same_content = if unknown.iter().any(|u| u.occurrence_id == id) {
                 false
-            } else if let Some(upstream) = nested.get(&relation.binding()) {
-                if let Some(child) = upstream.changes {
-                    changes.merge(child);
-                }
-                let live = pin
-                    .binding()
-                    .metadata()
-                    .exact_semantic_revision(
-                        &upstream.original_metadata.table,
-                        novarocks_connector_types::ConnectorReadSelector::Current,
-                    )
-                    .map_err(connector_error)?;
-                if from != live {
-                    let edge = pin
-                        .binding()
-                        .metadata()
-                        .mv_source_window_evidence(
-                            &upstream.original_metadata,
-                            &from,
-                            &live,
-                            &context,
-                        )
-                        .map_err(connector_error)?;
-                    changes.record(edge.first_switch_ms);
-                }
-                from == live && upstream.sources_exact == Some(true)
             } else if &from == to {
                 true
             } else {
@@ -571,7 +539,9 @@ impl MvStorageReadCandidate {
                 let window = source_window_relation(
                     &pin,
                     metadata,
-                    proof.completed.get(&id),
+                    bindings,
+                    io,
+                    relation.choice(),
                     &from,
                     to,
                     &context,
@@ -596,9 +566,7 @@ impl MvStorageReadCandidate {
                     binding: relation.binding(),
                     from,
                     current: to.clone(),
-                    public_alias: nested
-                        .get(&relation.binding())
-                        .map(|view| view.public_identity.clone()),
+                    public_alias: None,
                     same_content,
                 },
             );
@@ -851,27 +819,49 @@ impl MvStorageReadCandidate {
 async fn source_window_relation(
     pin: &ConnectorControlPlanningPin,
     metadata: &ConnectorTableMetadata,
-    completed: Option<&ConnectorTableMetadata>,
+    bindings: &QueryTableBindingStore,
+    io: Option<&MvRefreshPreparationIo>,
+    choice: &novarocks_sql::planning::catalog::SqlMvReadChoice,
     from: &ConnectorExactSemanticRevision,
     to: &ConnectorExactSemanticRevision,
     context: &ConnectorRequestContext,
 ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceEvidence, SqlCompileError> {
+    use super::persistence::mapping::{complete_source, source_observation};
+    let held = source_observation(bindings, metadata).await?;
     let connector = pin.binding().metadata();
-    let observed = connector
-        .mv_source_window_evidence(completed.unwrap_or(metadata), from, to, context)
-        .map_err(connector_error)?;
-    if completed.is_some() || !observed.missing_body {
-        return Ok(observed);
-    }
-    if connector
-        .observed_read_references(metadata, context)
-        .map_err(connector_error)?
-        .1
+    let evaluate = |original: &ConnectorTableMetadata| {
+        connector
+            .mv_selected_source_window_evidence(
+                original,
+                from,
+                to,
+                connector_choice(choice),
+                context,
+            )
+            .map_err(connector_error)
+    };
+    let observed = evaluate(held.current())?;
+    if !observed.missing_body
+        || connector
+            .observed_read_references(held.current(), context)
+            .map_err(connector_error)?
+            .1
     {
         return Ok(observed);
     }
-    let complete = complete_observation(pin, metadata, context).await?;
-    connector
-        .mv_source_window_evidence(&complete, from, to, context)
-        .map_err(connector_error)
+    evaluate(complete_source(&held, bindings, io).await?)
+}
+
+pub(crate) fn connector_choice(
+    choice: &novarocks_sql::planning::catalog::SqlMvReadChoice,
+) -> novarocks_connector_api::connector::ConnectorMvSourceChoice<'_> {
+    use novarocks_connector_api::connector::ConnectorMvSourceChoice as C;
+    use novarocks_sql::planning::catalog::SqlMvReadChoice as Sql;
+    match choice {
+        Sql::Current => C::Current,
+        Sql::Snapshot(id) => C::Snapshot(*id),
+        Sql::TimestampMillis(ms) => C::TimestampMillis(*ms),
+        Sql::Branch(name) => C::Branch(name),
+        Sql::Tag(name) => C::Tag(name),
+    }
 }

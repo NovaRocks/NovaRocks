@@ -42,7 +42,7 @@ pub(crate) struct CapturedRefreshSource {
     pub(crate) table: TableIdentity,
     pub(crate) planning_pin: ConnectorControlPlanningPin,
     pub(crate) observed: ConnectorTableMetadata,
-    pub(crate) completed: std::sync::OnceLock<ConnectorTableMetadata>,
+    pub(crate) held: Option<Arc<novarocks_catalog::query_catalog::relation::HeldTableObservation>>,
     pub(crate) object: ConnectorTableObjectId,
     pub(crate) observation: crate::domain::storage_observation::MvRefreshBaseObservation,
     pub(crate) snapshot: Option<i64>,
@@ -66,7 +66,7 @@ impl CapturedRefreshSource {
             table,
             planning_pin,
             observed,
-            completed: Default::default(),
+            held: None,
             object: observation.object_id().clone(),
             observation,
             snapshot,
@@ -77,18 +77,29 @@ impl CapturedRefreshSource {
     pub(crate) fn connector_choice(
         &self,
     ) -> novarocks_connector_api::connector::ConnectorMvSourceChoice<'_> {
-        use novarocks_connector_api::connector::ConnectorMvSourceChoice as C;
-        use novarocks_sql::planning::catalog::SqlMvReadChoice as Sql;
-        match &self.choice {
-            Sql::Current => C::Current,
-            Sql::Snapshot(id) => C::Snapshot(*id),
-            Sql::TimestampMillis(ms) => C::TimestampMillis(*ms),
-            Sql::Branch(name) => C::Branch(name),
-            Sql::Tag(name) => C::Tag(name),
-        }
+        crate::domain::view_read::connector_choice(&self.choice)
     }
     pub(crate) fn read_observation(&self) -> &ConnectorTableMetadata {
-        self.completed.get().unwrap_or(&self.observed)
+        self.held
+            .as_ref()
+            .map_or(&self.observed, |held| held.current())
+    }
+    pub(crate) async fn complete_history(
+        &self,
+        io: &super::io_gate::MvRefreshPreparationIo,
+    ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
+        let held = self.held.as_ref().ok_or_else(|| {
+            novarocks_sql::compiler::SqlCompileError::Compilation(
+                "MV source has no held observation".into(),
+            )
+        })?;
+        let (_, bindings) = io.captured_sources().definition().ok_or_else(|| {
+            novarocks_sql::compiler::SqlCompileError::Compilation(
+                "MV definition was not retained".into(),
+            )
+        })?;
+        crate::domain::persistence::mapping::complete_source(held, &bindings, Some(io)).await?;
+        Ok(())
     }
     fn binding(&self) -> LocalConnectorBindingKey {
         LocalConnectorBindingKey {

@@ -605,13 +605,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
         io.captured_sources()
             .inherit_policies(&mut captured_catalog.catalog)?;
     }
-    let inherited = captured_catalog
-        .bindings
-        .mv
-        .mv_nested_view_reads()
-        .values()
-        .any(|upstream| upstream.policy_applied);
-    let applied = captured_catalog.catalog.policy_applied() || inherited;
+    let applied = captured_catalog.catalog.policy_applied();
     let previous = saved_binding
         .and_then(|binding| binding.view.as_ref())
         .is_some_and(|view| view.policy_applied);
@@ -622,7 +616,12 @@ pub(crate) async fn capture_visible_refresh_analysis(
             captured_catalog.bindings.clone(),
         );
     }
-    if applied || previous {
+    let nested = analysis
+        .refresh_input
+        .view_dependencies()
+        .iter()
+        .any(|view| view.materialized);
+    if applied || previous || nested {
         let policy = super::definition_access::policy_analysis(
             ports,
             &captured_catalog.catalog,
@@ -631,7 +630,21 @@ pub(crate) async fn capture_visible_refresh_analysis(
             caller,
             connector_context,
         )?;
-        if let Some(public) = public {
+        analysis.access = super::definition_access::definition_data_checks(
+            io,
+            ports,
+            &captured_catalog,
+            &analysis
+                .refresh_input
+                .create_persistence_facts()
+                .map_err(novarocks_sql::compiler::SqlCompileError::from)?,
+            &policy,
+            connector_context,
+        )
+        .await?;
+        if let Some(public) = public
+            && (applied || previous)
+        {
             let (sources, freshness) = crate::domain::persistence::source_bindings::policy_sources(
                 public.identity.catalog_name.as_str(),
                 &policy,
@@ -647,7 +660,6 @@ pub(crate) async fn capture_visible_refresh_analysis(
                 applied,
             });
         }
-        analysis.access = policy.access;
     }
     if public.is_some() {
         io.captured_sources().replace_policies(policies);

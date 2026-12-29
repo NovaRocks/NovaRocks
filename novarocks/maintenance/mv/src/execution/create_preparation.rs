@@ -195,16 +195,33 @@ async fn prepare_create_inner(
         input.ports.constant_policy(),
         control.clone(),
     )?;
-    if captured.declaration.is_some() {
-        analysis.access = super::refresh_preparation::definition_access::policy_analysis(
+    if captured.declaration.is_some()
+        || analysis
+            .refresh_input
+            .view_dependencies()
+            .iter()
+            .any(|view| view.materialized)
+    {
+        let policy = super::refresh_preparation::definition_access::policy_analysis(
             &input.ports,
             &captured.catalog,
             &input.current_database,
             &input.statement.select_query,
             owner.clone(),
             &input.context,
-        )?
-        .access;
+        )?;
+        analysis.access = super::refresh_preparation::definition_access::definition_data_checks(
+            io,
+            &input.ports,
+            &captured,
+            &analysis
+                .refresh_input
+                .create_persistence_facts()
+                .map_err(novarocks_sql::compiler::SqlCompileError::from)?,
+            &policy,
+            &input.context,
+        )
+        .await?;
     }
     io.check_definition_access(&input.ports, &analysis.access, &input.context)
         .await?;
