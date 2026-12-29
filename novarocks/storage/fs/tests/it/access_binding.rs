@@ -161,3 +161,170 @@ fn file_identity_cache_tail_is_stable() {
         512
     );
 }
+
+#[tokio::test]
+async fn short_stream_is_only_observed_by_the_original_role() {
+    use novarocks_connector_api::connector::ConnectorIoBytes;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("short");
+    std::fs::write(&path, b"abcd").unwrap();
+    let resolver = FsAccessResolver::new();
+    let external = ConnectorIoBytes::default();
+    let scan =
+        ConnectorIoBytes::default().child_with_read_sources(Default::default(), external.clone());
+    let file = resolver
+        .clone()
+        .resolve_location(domain(1), path.to_string_lossy(), None)
+        .unwrap()
+        .with_physical_read_bytes(Some(&scan))
+        .bind(0, FileIdentity::new(path.to_string_lossy(), 8, None))
+        .unwrap();
+    let cancellation = FileCancellation::new();
+    let mut target = [0; 8];
+    let error = file
+        .read_into(FileReadRange::WholeFile, &mut target, &cancellation)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("read file range"));
+    assert_eq!(&target[..4], b"abcd");
+    assert_eq!(resolver.failed_read_bytes(), Some(4));
+    assert_eq!(FsAccessResolver::new().failed_read_bytes(), Some(0));
+    assert_eq!(scan.snapshot(), Some(0));
+    assert_eq!(external.snapshot(), Some(0));
+    let unknown = file
+        .access()
+        .bind(0, FileIdentity::new(path.to_string_lossy(), 0, None))
+        .unwrap();
+    assert_eq!(
+        unknown
+            .read(FileReadRange::WholeFile, &cancellation)
+            .await
+            .unwrap(),
+        &b"abcd"[..]
+    );
+    assert_eq!(scan.snapshot(), Some(4));
+    assert_eq!(external.snapshot(), Some(4));
+    assert_eq!(resolver.failed_read_bytes(), Some(4));
+}
+
+#[tokio::test]
+async fn bound_object_conditions_survive_stat_stream_retry_and_reopen() {
+    use novarocks_connector_api::connector::ConnectorIoBytes;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    for versioned in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = ObjectStoreConfig {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            access_key_id: SecretValue::new("fixture-key"),
+            access_key_secret: SecretValue::new("fixture-secret"),
+            session_token: None,
+            enable_path_style_access: Some(true),
+            region: Some("us-east-1".into()),
+            retry_max_times: Some(1),
+            retry_min_delay_ms: Some(1),
+            retry_max_delay_ms: Some(2),
+            timeout_ms: Some(5000),
+            io_timeout_ms: Some(5000),
+        };
+        let pool = ObjectStoreProviderPool::new(ObjectStoreProviderPoolOptions::default()).unwrap();
+        let context = ObjectStoreAccessContext::for_static(
+            config.endpoint_config(),
+            StaticCredentialReference::try_new("fixture", "v1").unwrap(),
+            config.secret_material(),
+            &pool,
+        );
+        let path = "s3://warehouse/data/file";
+        let external = ConnectorIoBytes::default();
+        let scan = ConnectorIoBytes::default()
+            .child_with_read_sources(Default::default(), external.clone());
+        let access = FsAccessResolver::new()
+            .resolve_location(domain(1), path, Some(context))
+            .unwrap()
+            .with_physical_read_bytes(Some(&scan));
+        let read = async {
+            let cancellation = FileCancellation::new();
+            let file = access
+                .bind(0, FileIdentity::new(path, 8, None))
+                .unwrap()
+                .pin_generation([3; 16], 17, &cancellation)
+                .await
+                .unwrap();
+            assert!(file.identity().generation().is_some());
+            assert_eq!(file.stat(&cancellation).await.unwrap(), 8);
+            let first = FileReadRange::bounded(0, 4).unwrap();
+            assert_eq!(file.read(first, &cancellation).await.unwrap(), &b"abcd"[..]);
+            let reopened = access.bind(0, file.identity().clone()).unwrap();
+            let mut target = [0; 4];
+            reopened
+                .read_into(first, &mut target, &cancellation)
+                .await
+                .unwrap();
+            assert_eq!(&target, b"abcd");
+            // The next source segment must fail if the original condition no longer holds.
+            let second = FileReadRange::bounded(4, 4).unwrap();
+            assert!(
+                reopened
+                    .read_into(second, &mut target, &cancellation)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(scan.snapshot(), Some(8));
+            assert_eq!(external.snapshot(), Some(8));
+        };
+        let serve = async {
+            for step in 0..6 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut socket).lines();
+                let request = lines.next_line().await.unwrap().unwrap();
+                assert!(request.starts_with(if step < 2 { "HEAD " } else { "GET " }));
+                let mut matched = false;
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("if-match")
+                    {
+                        assert_eq!(value.trim(), "\"first\"");
+                        matched = true;
+                    }
+                }
+                assert_eq!(matched, !versioned && step != 0);
+                assert_eq!(
+                    request.contains("versionId=original"),
+                    versioned && step != 0
+                );
+                let version = if versioned {
+                    "x-amz-version-id: original\r\n"
+                } else {
+                    ""
+                };
+                let response = match step {
+                    0 | 1 => format!(
+                        "200 OK\r\nConnection: close\r\nContent-Length: 8\r\n{version}ETag: \"first\"\r\n\r\n"
+                    ),
+                    2 => {
+                        "503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                            .to_string()
+                    }
+                    3 | 4 => format!(
+                        "206 Partial Content\r\nConnection: close\r\nContent-Range: bytes 0-3/8\r\nContent-Length: 4\r\n{version}ETag: \"first\"\r\n\r\nabcd"
+                    ),
+                    _ => {
+                        "412 Precondition Failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                            .to_string()
+                    }
+                };
+                socket
+                    .write_all(format!("HTTP/1.1 {response}").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(read, serve);
+        })
+        .await
+        .unwrap();
+    }
+}

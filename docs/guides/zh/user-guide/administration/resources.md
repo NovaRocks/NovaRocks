@@ -270,7 +270,15 @@ coordinator 的 `/metrics`。指标前缀为 `novarocks_coordinator_resource_gro
 }
 ```
 
-每条语句的线程 CPU 汇总后四舍五入到毫秒，扫描只计实际物理输入字节，[文件缓存](#worker-文件缓存)命中不增加扫描量。
+每条语句的线程 CPU 汇总后四舍五入到毫秒，物理扫描量按读者新取得的文件字节计算，包含[文件缓存](#worker-文件缓存)命中。
+同一读者复用已持有的字节不会重复扣减。预读后未交给读者的数据不占用扫描额度。
+
+例如两次独立查询各取得相同的 64 KiB，冷读与热读各消耗 64 KiB 的扫描额度。
+用 `EXPLAIN ANALYZE VERBOSE` 查看扫描节点的 `bytesReadFromCache` 和 `bytesReadExternally`。
+完全命中时，前者可以是 64 KiB，后者为零。回源量包含已完成但未消费的预读，可能超过物理扫描量。
+`unavailable` 表示缺少完整统计。详见 [ADR-0453](../../../../adr/ADR-0453-count-physical-input-at-reader-delivery.md)。
+
+
 每个维度全文件共用一个恢复周期，只写周期不启用限额。周期先四舍五入到毫秒。
 周期为正时，每级用自己的硬限除以周期秒数后舍去小数，每秒最少恢复一个单位。
 若周期舍入为零且硬限为正，每个整秒都会清空该维度的已耗量。例中父组每秒恢复 1,000 ms CPU，

@@ -28,7 +28,7 @@ use bytes::Bytes;
 use hashlink::LinkedHashMap;
 use novarocks_connector_types::StorageAccessDomainId;
 
-use crate::{BoundFile, FileCancellation, FileResult};
+use crate::{BoundFile, FileCancellation, FileGeneration, FileResult};
 
 /// Execute the supplied step synchronously, exactly once, with the worker's
 /// cache service as allocation owner instead of the calling Task.
@@ -58,6 +58,7 @@ struct Entry {
 struct Key<'a> {
     domain: StorageAccessDomainId,
     path: Cow<'a, str>,
+    generation: Cow<'a, FileGeneration>,
     file_size: u64,
     modification_time: Option<i64>,
     offset: u64,
@@ -85,6 +86,7 @@ impl Key<'_> {
         Some(StoredKey {
             key: Key {
                 path: Cow::Owned(path),
+                generation: Cow::Owned(self.generation.as_ref().clone()),
                 domain: self.domain,
                 file_size: self.file_size,
                 modification_time: self.modification_time,
@@ -101,6 +103,7 @@ impl Key<'_> {
         };
         let bytes = size_of::<StoredKey>()
             .checked_add(path_capacity)?
+            .checked_add(self.generation.heap_bytes())?
             .checked_add(payload_capacity)?;
         u64::try_from(bytes).ok()
     }
@@ -135,7 +138,8 @@ impl FileCache {
         }
         Some(Key {
             domain: file.access_domain(),
-            path: Cow::Borrowed(identity.path()),
+            path: Cow::Borrowed(file.location().original()),
+            generation: Cow::Borrowed(identity.generation()?),
             file_size: identity.file_size(),
             modification_time: identity.modification_time(),
             offset,

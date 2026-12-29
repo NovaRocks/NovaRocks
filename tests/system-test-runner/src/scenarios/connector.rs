@@ -111,8 +111,8 @@ use novarocks_observation_markers::{
     TASK_SPLIT_NO_MORE,
 };
 const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
-const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
-const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+pub(super) const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -458,10 +458,16 @@ struct IcebergScanData {
 
 impl IcebergScanData {
     fn control_recipe() -> Recipe {
-        Recipe::statements(vec![Spec::observed(
-            count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
-            &[READER, GRPC],
-        )])
+        Recipe::statements(vec![
+            Spec::observed(
+                count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
+                &[READER, GRPC],
+            ),
+            Spec::observed(
+                sum_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
+                &[READER, GRPC],
+            ),
+        ])
     }
 }
 
@@ -545,10 +551,14 @@ impl Scenario for IcebergScanData {
             }
             // A count alone can be right while the values are not; the sum pins
             // which rows were read, not just how many.
-            let summed: Vec<i64> = control
-                .execute(query)
-                .and_then(connector_bigint_rows)
-                .context("sum values through the connector read")?;
+            let summed: Vec<i64> = connector_control_plan::query(
+                context,
+                &self.controls.take(1)?,
+                &mut control,
+                &query,
+            )
+            .and_then(|rows| connector_bigint_rows(rows).map_err(anyhow::Error::from))
+            .context("sum values through the connector read")?;
             if summed != [45_000_150_000] {
                 bail!("connector read summed {summed:?}, expected [45000150000]");
             }
@@ -598,7 +608,7 @@ enum CacheRead {
 /// nothing cached, so its misses are the cost of loading each file once. Every
 /// later miss loads a file on one more Worker, and the total stops growing when
 /// all of them hold all files.
-fn warm_every_worker(
+pub(super) fn warm_every_worker(
     context: &mut ScenarioContext,
     control: &mut SqlSession,
     query: &str,
@@ -699,7 +709,7 @@ fn check_cache_profile(
     }
 }
 
-fn worker_memory_sample(text: &str, name: &str) -> Result<Option<i64>> {
+pub(super) fn worker_memory_sample(text: &str, name: &str) -> Result<Option<i64>> {
     let mut rows = text.lines().filter_map(|line| {
         let (key, value) = line.split_once(' ')?;
         (key.split('{').next() == Some(name)).then_some(value)
@@ -5601,7 +5611,7 @@ pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
     launch
 }
 
-fn apply_reader_cache(overlay: &mut CrossProcessConfigOverlay) {
+pub(super) fn apply_reader_cache(overlay: &mut CrossProcessConfigOverlay) {
     overlay.set(
         RoleTarget::AllBe,
         RoleFile::Sidecar,

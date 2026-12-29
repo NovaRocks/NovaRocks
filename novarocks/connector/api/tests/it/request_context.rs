@@ -17,7 +17,7 @@
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorOperationControl, ConnectorRequestContext, ExternalMutationEvidence,
+    ConnectorIoBytes, ConnectorOperationControl, ConnectorRequestContext, ExternalMutationEvidence,
 };
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogName, ConnectorErrorKind, ConnectorMutationOperationId,
@@ -42,6 +42,40 @@ fn request_context_preserves_the_operation_deadline_and_stop_signal() {
         context.check_active().unwrap_err().kind(),
         ConnectorErrorKind::Cancelled
     );
+}
+
+#[test]
+fn request_read_sources_do_not_contribute_to_task_physical_input() {
+    let task = ConnectorIoBytes::default();
+    let cache = ConnectorIoBytes::default();
+    let external = ConnectorIoBytes::default();
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_physical_read_bytes(task.child_with_read_sources(cache.clone(), external.clone()));
+    let reader = context.physical_read_bytes().unwrap();
+    let recorder = reader.recorder();
+    recorder.record_external(128);
+    assert_eq!(task.snapshot(), Some(0));
+    assert_eq!(reader.snapshot(), Some(0));
+    recorder.record(64);
+    recorder.record_cache(16);
+    assert_eq!(cache.snapshot(), Some(16));
+    assert_eq!(external.snapshot(), Some(128));
+    assert_eq!(reader.snapshot(), Some(64));
+    assert_eq!(task.snapshot(), Some(64));
+
+    let untracked = task.child().recorder();
+    untracked.record_external(128);
+    untracked.record_cache(16);
+    untracked.record(32);
+    assert_eq!(task.snapshot(), Some(96));
+    assert_eq!(cache.snapshot(), Some(16));
+    assert_eq!(external.snapshot(), Some(128));
 }
 
 #[test]

@@ -322,6 +322,7 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         deletes: vec![].into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(number("data_sequence_number")?),
+        added_snapshot_id: None,
         file_first_row_id: None,
         decryption_data: None,
         split_weight: SplitWeight::STANDARD,

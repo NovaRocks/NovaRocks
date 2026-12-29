@@ -27,6 +27,7 @@ mod iceberg_complex_defaults;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
 mod iceberg_delete_warm;
+mod iceberg_file_generation;
 mod iceberg_large_read;
 mod iceberg_large_schema;
 mod iceberg_manifest_pruning;
@@ -153,6 +154,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(result_delivery_held_late_ack::scenarios());
     scenarios.extend(result_delivery_closing::scenarios());
     scenarios.extend(catalog_planning::scenarios());
+    scenarios.push(Box::new(iceberg_file_generation::Generation::default()));
     scenarios.extend(iceberg_range_reads::scenarios());
     scenarios.extend(scan_readiness::scenarios());
     scenarios.extend(runtime_filter::scenarios());

@@ -445,6 +445,7 @@ fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
         deletes: options.deletes.into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(3),
+        added_snapshot_id: None,
         file_first_row_id: options.first_row_id,
         decryption_data: options.decryption,
         split_weight: SplitWeight::STANDARD,

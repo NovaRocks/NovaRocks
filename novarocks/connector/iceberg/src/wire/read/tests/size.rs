@@ -123,6 +123,7 @@ fn data(deletes: Vec<IcebergDeleteFile>, partition_data_json: String) -> Iceberg
             deletes: deletes.into(),
             file_statistics_domain: TupleDomain::all(),
             data_sequence_number: Some(1),
+            added_snapshot_id: Some(i64::MAX),
             file_first_row_id: None,
             decryption_data: None,
             split_weight: SplitWeight::STANDARD,

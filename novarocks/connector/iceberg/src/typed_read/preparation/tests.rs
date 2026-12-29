@@ -35,13 +35,18 @@ async fn prefetch_respects_remaining_capacity_and_transfers_exact_input() {
     let path = dir.path().join("input.parquet");
     std::fs::write(&path, b"abcdefghijklmnop").expect("write input");
     let location = path.to_string_lossy().to_string();
+    use novarocks_connector_api::connector::ConnectorIoBytes;
+    let external = ConnectorIoBytes::default();
+    let accepted = ConnectorIoBytes::default();
+    let meter = accepted.child_with_read_sources(ConnectorIoBytes::default(), external.clone());
     let access = FsAccessResolver::new()
         .resolve_location(
             StorageAccessDomainId::from_bytes([7; 32]),
             location.clone(),
             None,
         )
-        .expect("resolve input");
+        .expect("resolve input")
+        .with_physical_read_bytes(Some(&meter));
     let file = access
         .bind(0, FileIdentity::new(location, 16, None))
         .expect("bind input");
@@ -74,7 +79,7 @@ async fn prefetch_respects_remaining_capacity_and_transfers_exact_input() {
     });
     let mut candidate = PreparedRangeCandidate::new(context, planner).expect("candidate");
     let control = candidate.control();
-    let input = tokio::time::timeout(Duration::from_secs(10), async {
+    let mut input = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let progress = candidate.advance(4).expect("advance candidate");
             assert!(candidate.control().retained_input_bytes() <= 4);
@@ -104,6 +109,13 @@ async fn prefetch_respects_remaining_capacity_and_transfers_exact_input() {
     })
     .expect("physical prepared input");
     assert_eq!(input.range(), 0..4);
+    assert_eq!(external.snapshot(), Some(4));
+    assert_eq!(accepted.snapshot(), Some(0));
+    let mut alias = input.clone();
+    input.accept();
+    alias.accept();
+    assert_eq!(accepted.snapshot(), Some(4));
+    assert_eq!(external.snapshot(), Some(4));
     assert_eq!(input.retained_backing_capacity(), 4);
     assert_eq!(candidate.control().retained_input_bytes(), 0);
     drop(candidate);
