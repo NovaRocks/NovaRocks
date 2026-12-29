@@ -2142,9 +2142,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
         >,
         ConnectorError,
     >{
-        use novarocks_connector_api::connector::read_stack::{
-            ConnectorReadRelationPreparationKind as K, ConnectorReadRelationPurpose,
-        };
+        use novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparationKind as K;
         self.check_request_active()?;
         let IcebergPreparedRelation {
             request,
@@ -2193,14 +2191,12 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                 } else {
                     table_handle_for_version(name, metadata, *version, reference.as_deref())?
                 };
-                let handle = if request.purpose()
-                    == ConnectorReadRelationPurpose::OrdinaryBaseTableScan
-                    && is_original
+                let handle = if is_original
                     && reference.is_none()
                     && origin.is_none()
                     && handle.aggregate_state_owner().is_none()
                 {
-                    handle.with_static_manifest_pruning()
+                    handle.with_read_purpose(request.purpose())
                 } else {
                     handle
                 };
@@ -4022,6 +4018,7 @@ fn pinned_table_handle_with_schema_and_domain(
             "iceberg table metadata names default partition spec {spec_id} but does not carry it"
         )));
     }
+    crate::schema_capability::check_defaults(&schema)?;
     let table_schema_json = serde_json::to_string(schema.as_ref())
         .map_err(|error| corrupt(format!("iceberg table schema cannot be encoded: {error}")))?;
 

@@ -1990,6 +1990,10 @@ pub(crate) fn manifest_metrics_for_metadata<E>(
         let Some(resolved_type) = value_type else {
             continue;
         };
+        let trusted = crate::manifest::scan_pruning::bounds_describe_read_values(
+            &resolved_type,
+            Some(df.file_format()),
+        );
         fields.push((
             id,
             FieldMetrics {
@@ -1997,8 +2001,8 @@ pub(crate) fn manifest_metrics_for_metadata<E>(
                 value_count: df.value_counts().get(&id).copied(),
                 null_count: df.null_value_counts().get(&id).copied(),
                 nan_count: df.nan_value_counts().get(&id).copied(),
-                lower_bound: df.lower_bounds().get(&id).cloned(),
-                upper_bound: df.upper_bounds().get(&id).cloned(),
+                lower_bound: df.lower_bounds().get(&id).filter(|_| trusted).cloned(),
+                upper_bound: df.upper_bounds().get(&id).filter(|_| trusted).cloned(),
             }
             .bind_bounds(),
         ));

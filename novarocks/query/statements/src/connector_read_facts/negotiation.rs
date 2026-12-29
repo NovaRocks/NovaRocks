@@ -163,7 +163,7 @@ use crate::preparation::ConnectorCreatorMode;
 pub struct CoordinatorConnectorReadFacts {
     apply_operations_bytes: usize,
     creator_mode: ConnectorCreatorMode,
-    ordinary_query_reads: bool,
+    read_purpose: ConnectorReadRelationPurpose,
     control: Arc<dyn PlanningReads>,
     bindings: Arc<dyn ReadBindings>,
     session: ConnectorSession,
@@ -214,7 +214,7 @@ impl CoordinatorConnectorReadFacts {
         Self {
             apply_operations_bytes,
             creator_mode: ConnectorCreatorMode::BindingOnly,
-            ordinary_query_reads: false,
+            read_purpose: ConnectorReadRelationPurpose::FullObservation,
             control,
             bindings,
             session,
@@ -233,8 +233,8 @@ impl CoordinatorConnectorReadFacts {
         self.creator_mode = mode;
         self
     }
-    pub fn with_ordinary_query_reads(mut self, ordinary_query_reads: bool) -> Self {
-        self.ordinary_query_reads = ordinary_query_reads;
+    pub fn with_read_purpose(mut self, read_purpose: ConnectorReadRelationPurpose) -> Self {
+        self.read_purpose = read_purpose;
         self
     }
     /// Explicit unqualified Counted fixture. Production never takes this path.
@@ -431,7 +431,7 @@ impl CoordinatorConnectorReadFacts {
                 self.control.as_ref(),
                 self.bindings.as_ref(),
                 &self.context,
-                self.ordinary_query_reads,
+                self.read_purpose,
             )?);
             let prepared = source.prepared.as_mut().expect("stable opening");
             let session = bound_read_session(
@@ -634,7 +634,7 @@ pub fn prepare_read_opening(
     control: &dyn PlanningReads,
     bindings: &dyn ReadBindings,
     context: &ConnectorRequestContext,
-    ordinary_query_reads: bool,
+    read_purpose: ConnectorReadRelationPurpose,
 ) -> Result<ReadOpening, ConnectorReadError> {
     let relation = need.relation();
     let identity = relation_identity(relation);
@@ -850,8 +850,7 @@ pub fn prepare_read_opening(
                                         source: source.clone(),
                                     },
                                 );
-                                if ordinary_query_reads
-                                    && !context.reuses_original_table_preparation()
+                                if !context.reuses_original_table_preparation()
                                     && let QueryTableBindingAdmission::Exact(pin) =
                                         &binding.admission
                                     && Arc::ptr_eq(
@@ -863,7 +862,7 @@ pub fn prepare_read_opening(
                                     && original.derived_view().is_none()
                                     && is_ordinary_data_selector(relation, materialization.selector)
                                 {
-                                    purpose = ConnectorReadRelationPurpose::OrdinaryBaseTableScan;
+                                    purpose = read_purpose;
                                 }
                             }
                             AdmittedRead::Relation(materialization)
@@ -960,9 +959,9 @@ pub fn begin_one_read(
     control: &dyn PlanningReads,
     bindings: &dyn ReadBindings,
     context: &ConnectorRequestContext,
-    ordinary_query_reads: bool,
+    read_purpose: ConnectorReadRelationPurpose,
 ) -> Result<PreparedConnectorRead, ConnectorReadError> {
-    let opening = prepare_read_opening(&need, control, bindings, context, ordinary_query_reads)?;
+    let opening = prepare_read_opening(&need, control, bindings, context, read_purpose)?;
     Ok(PreparedConnectorRead {
         observation: None,
         opening,
@@ -1171,7 +1170,13 @@ pub async fn probe_delete_filter(
     };
 
     let original_context = context.clone().with_original_table_preparation_reuse();
-    let opening = prepare_read_opening(need, control, bindings, &original_context, false)?;
+    let opening = prepare_read_opening(
+        need,
+        control,
+        bindings,
+        &original_context,
+        ConnectorReadRelationPurpose::FullObservation,
+    )?;
     let Some(source) = original.source_read_facts() else {
         return Ok(Outcome::Refused {
             reason: "DELETE target has no original connector read facts".into(),

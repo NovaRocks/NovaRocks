@@ -28,8 +28,9 @@ use std::sync::Arc;
 
 use crate::wire::dto;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorTableHandle, ConnectorTransactionHandle, ConstraintApplicationResult,
-    LimitApplicationResult, OrderedAssignments, ProjectionApplicationResult, SchemaTableName,
+    ConnectorReadRelationPurpose, ConnectorTableHandle, ConnectorTransactionHandle,
+    ConstraintApplicationResult, LimitApplicationResult, OrderedAssignments,
+    ProjectionApplicationResult, SchemaTableName,
 };
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -279,7 +280,7 @@ pub struct IcebergTableHandle {
     exact_source_slice: Option<Arc<super::exact_source_slice::IcebergExactSourcePartitionSlice>>,
     rewritten_target: Option<crate::commit::conflict_scope::RewrittenTargetBinding>,
     // FE preparation fact. A reconstructed table handle starts without it.
-    static_manifest_pruning: bool,
+    read_purpose: ConnectorReadRelationPurpose,
     prepared_manifest_list: Option<Arc<PreparedReadManifestList>>,
     delete_filter_proof: DeleteFilterProof,
 }
@@ -432,19 +433,35 @@ impl IcebergTableHandle {
             mv_partition_selection: false,
             exact_source_slice: None,
             rewritten_target: None,
-            static_manifest_pruning: false,
+            read_purpose: ConnectorReadRelationPurpose::FullObservation,
             prepared_manifest_list: None,
             delete_filter_proof: DeleteFilterProof::NotRequested,
         })
     }
 
-    pub(crate) fn with_static_manifest_pruning(mut self) -> Self {
-        self.static_manifest_pruning = true;
+    pub(crate) fn with_read_purpose(mut self, purpose: ConnectorReadRelationPurpose) -> Self {
+        self.read_purpose = purpose;
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_static_manifest_pruning(self) -> Self {
+        self.with_read_purpose(ConnectorReadRelationPurpose::OrdinaryBaseTableScan)
+    }
+
     pub(crate) const fn allows_static_manifest_pruning(&self) -> bool {
-        self.static_manifest_pruning
+        matches!(
+            self.read_purpose,
+            ConnectorReadRelationPurpose::OrdinaryBaseTableScan
+        )
+    }
+
+    pub(crate) const fn ordinary_table_query(&self) -> bool {
+        matches!(
+            self.read_purpose,
+            ConnectorReadRelationPurpose::OrdinaryBaseTableScan
+                | ConnectorReadRelationPurpose::OrdinaryFullTableScan
+        )
     }
 
     pub(crate) const fn aggregate_state_owner(&self) -> Option<uuid::Uuid> {

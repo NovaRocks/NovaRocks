@@ -492,7 +492,7 @@ impl CoordinatorQueryCompiler {
                 )
                 .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
                 .with_statement_time(execution.sql_semantics().statement_time())
-                .with_ordinary_query_reads(execution.prepared_parameters().is_none())
+                .with_query_scan(execution.prepared_parameters().is_some())
                 .with_snapshot_planning(
                     sql_compile_control_from_execution(execution),
                     execution.cancellation().clone(),
