@@ -57,7 +57,7 @@ impl ObjectSession {
         let token=match &self.grant{
             Some(grant)=>self.child.authorize(owner,context,grant.clone(),self.actor.clone()).await?,
             None if !self.actor.is_expired(Instant::now())=>self.actor.clone(),
-            None=>return Err(AttemptFailure::local(token_expired())),
+            None=>return owner.authorize_in(headers,context).await,
         };
         super::super::policy::delegation(headers,owner.persistent.vended);
         headers.insert(AUTHORIZATION,token.header);
@@ -96,7 +96,7 @@ impl crate::rest_protocol::endpoints::RestEndpoints {
             Some(("token",value))=>{
                 let mut token=Token::new(SecretValue::new(value.as_str()),ACCESS_TOKEN_TYPE.into(),Instant::now(),None).map_err(|_|denied())?;
                 if token.lifetime.is_none() && let Some(millis)=config.get("token-expires-in-ms") {
-                    token.lifetime=Some(TokenLifetime::from_duration(Instant::now(),Duration::from_millis(millis.parse().map_err(|_|denied())?)).map_err(|_|denied())?);
+                    token.set_direct_lifetime(Instant::now(),millis.parse().map_err(|_|denied())?).map_err(|_|denied())?;
                 }
                 Some(ChildGrant::Direct(token))
             }

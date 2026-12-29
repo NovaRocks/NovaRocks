@@ -1304,7 +1304,6 @@ mod tests {
                             )
                             .unwrap(),
                             false,
-                            None,
                         )
                         .await?;
                         Ok(PreparedPublication::Mutation {

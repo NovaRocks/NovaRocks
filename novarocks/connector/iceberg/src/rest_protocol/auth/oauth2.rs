@@ -41,6 +41,7 @@ const MAX_REFRESH_LEAD: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct RoleOAuth2 {
     users:UserSessions,
+    direct_started:Instant,
     policy: RoleOAuth2Policy,
     token: AttemptCell<Token, AttemptFailure>,
 }
@@ -71,7 +72,7 @@ impl RoleOAuth2 {
             exchange_enabled: deployment.token_exchange_enabled(),
         };
         Ok(Self {
-            users:Default::default(),
+            users:Default::default(),direct_started:Instant::now(),
             policy,
             token: AttemptCell::default(),
         })
@@ -85,8 +86,14 @@ impl RoleOAuth2 {
             policy.exchange_enabled=effective.exchange;
             persistent=config.clone();
         }
+        let direct_limit=if policy.credential.is_none(){
+            owner.effective_policy().and_then(|p|p.expires_in_ms)
+        }else{None};
+        let started=self.direct_started;
+        let initial_header=policy.bearer.as_ref().map(|token|token.header.clone());
         let can_renew=policy.refresh_enabled && (policy.exchange_enabled || policy.credential.is_some());
-        self.token.get_or_attempt_while(|token| token.reusable(Instant::now(),can_renew),|id,previous|{
+        self.token.get_or_attempt_while(|token| token.reusable(Instant::now(),can_renew)
+                && !(direct_limit.is_some() && token.lifetime.is_none() && initial_header.as_ref()==Some(&token.header)),|id,previous|{
             let http=owner.http.clone();
             let activity=owner.activity.clone();
             let context=context.clone();
@@ -95,6 +102,12 @@ impl RoleOAuth2 {
             async move{
                 let _initializer=activity.as_ref().map(|a|a.enter(CatalogActivityPhase::AuthorizationInitializer));
                 let result=async {
+                    if let Some(ms)=direct_limit && let Some(mut direct)=policy.bearer.clone()
+                        && direct.lifetime.is_none() && previous.as_ref().is_none_or(|t| t.header==direct.header && t.lifetime.is_none()){
+                        direct.set_direct_lifetime(started,ms)?;
+                        if direct.is_expired(Instant::now()){return Err(token_expired())}
+                        return Ok(direct)
+                    }
                     match policy.grant(previous.as_ref(),Instant::now())? {
                         Selection::Use(token)=>Ok(token.clone()),
                         Selection::Request(grant)=>{
@@ -133,7 +146,7 @@ impl RoleOAuth2 {
                 version:original.node_version().ok_or_else(missing)?.to_owned(),
             },parent).await;
         }
-        if parent.shareable(Instant::now()){return Ok(parent)}
+        if self.policy.credential.is_none() || parent.shareable(Instant::now()){return Ok(parent)}
         if let Some(token)=&self.policy.bearer{
             if token.is_expired(Instant::now()){
                 // Only the same credential source can renew an expired direct token.
@@ -280,7 +293,7 @@ fn basic_value(credential: &IcebergOAuth2Credential) -> Result<HeaderValue, Bind
 #[derive(Clone)]
 pub(crate) struct Token {
     value: SecretValue,
-    header: HeaderValue,
+    pub(super) header: HeaderValue,
     issued_type: String,
     lifetime: Option<TokenLifetime>,
     reported_expiration:bool,
@@ -324,6 +337,14 @@ impl Token {
         })
     }
 
+    fn set_direct_lifetime(&mut self,started:Instant,millis:i64)->Result<(),BindingStepError>{
+        if self.lifetime.is_none(){
+            let millis=u64::try_from(millis).map_err(|_|BindingFailure::InvalidServerConfig)?;
+            self.lifetime=Some(TokenLifetime::from_duration(started,Duration::from_millis(millis))?);
+            self.reported_expiration=true;
+        }
+        Ok(())
+    }
     fn from_response(response: TokenResponse, started: Instant) -> Result<Self, BindingStepError> {
         if !response.token_type.eq_ignore_ascii_case("Bearer") {
             return Err(BindingFailure::TokenUnavailable.into());

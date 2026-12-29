@@ -37,12 +37,20 @@ use crate::rest_protocol::wire::LoadTableResult;
 /// Values leave only through [`RestDelegation::into_credentials`], which the
 /// one credential adapter consumes.
 pub(crate) struct RestDelegation {
+    file_properties:std::collections::HashMap<String,String>,
     credentials: StorageCredentials,
 }
 
 impl RestDelegation {
     pub(crate) fn new(credentials: StorageCredentials) -> Self {
-        Self { credentials }
+        Self { credentials,file_properties:Default::default() }
+    }
+
+    fn with_file_properties(mut self,mut properties:std::collections::HashMap<String,String>)->Self{
+        properties.retain(|key,_|matches!(key.as_str(),"s3.access-key-id"|"s3.secret-access-key"|"s3.session-token"|
+          "s3.session-token-expires-at-ms"|"client.refresh-credentials-enabled"|"client.refresh-credentials-endpoint"));
+        self.file_properties=properties;
+        self
     }
 
     /// Whether the response carried a `storage-credentials` member at all.
@@ -88,7 +96,7 @@ impl FrozenLoadTable {
         let LoadTableResult {
             metadata_location,
             metadata,
-            config: _,
+            config,
             storage_credentials,
         } = response;
         let credentials = match storage_credentials {
@@ -112,7 +120,7 @@ impl FrozenLoadTable {
                 metadata,
                 runtime,
             },
-            RestDelegation::new(credentials),
+            RestDelegation::new(credentials).with_file_properties(config),
         )
     }
 

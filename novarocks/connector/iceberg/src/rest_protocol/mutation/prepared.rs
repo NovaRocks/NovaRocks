@@ -108,7 +108,6 @@ impl PreparedRestMutation {
         preparation: &ConnectorRequestContext,
         expectation: AttributionExpectation,
         keep_document: bool,
-        delegation: Option<HeaderValue>,
     ) -> PreparationResult<Self> {
         use crate::iceberg::{Error, ErrorKind};
         let stopped = PreparationFailure::from;
@@ -136,7 +135,7 @@ impl PreparedRestMutation {
         if let Some(endpoint) = route.view_endpoint() {
             endpoints.require_view_endpoint(&session, endpoint)?;
         }
-        let mut headers = session.request_headers(delegation);
+        let mut headers = endpoints.request_headers(&session);
         let operation=match &route{
             MutationRoute::CommitTable(table)=>endpoints.object_session(&request_context,table,false),
             MutationRoute::ReplaceView(view)=>endpoints.object_session(&request_context,view,true),
@@ -474,7 +473,6 @@ mod tests {
             &preparation,
             expectation(),
             false,
-            None,
         )
         .await
         .unwrap();
@@ -555,7 +553,6 @@ mod tests {
                 &preparation,
                 expectation(),
                 false,
-                None,
             )
             .await
         };
@@ -624,7 +621,6 @@ mod tests {
                 &preparation,
                 expectation(),
                 false,
-                None,
             )
             .await
             .unwrap();
@@ -673,7 +669,6 @@ mod tests {
             &context(&stop),
             expectation(),
             false,
-            None,
         )
         .await
         .unwrap_err();

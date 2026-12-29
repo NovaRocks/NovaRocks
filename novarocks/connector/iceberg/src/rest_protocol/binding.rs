@@ -446,16 +446,12 @@ impl SessionBinding {
         self.url(&["views", "rename"])
     }
 
-    /// Headers of a NovaRocks request before the auth owner adds
-    /// `Authorization`: the protocol headers, the bound `header.*`, and the
-    /// access delegation header when this call site sends it (L23).
-    pub(crate) fn request_headers(&self, access_delegation: Option<HeaderValue>) -> HeaderMap {
+    /// Protocol and public catalog headers. The REST client adds its
+    /// generation's delegation preference and role-local authorization.
+    pub(crate) fn request_headers(&self) -> HeaderMap {
         let mut headers = protocol_headers();
         for header in &self.headers {
             headers.insert(header.name.clone(), header.value.clone());
-        }
-        if let Some(value) = access_delegation {
-            headers.insert(X_ICEBERG_ACCESS_DELEGATION, value);
         }
         headers
     }
@@ -644,20 +640,19 @@ mod tests {
         assert_eq!(server.count("HEAD", &table_path), 1);
 
         // A NovaRocks request carries the protocol headers, the bound
-        // headers and, per call site, access delegation; the server-sent
+        // headers. The server-sent
         // content type never replaces the protocol one.
-        let headers = binding.request_headers(Some(HeaderValue::from_static("vended-credentials")));
+        let headers = binding.request_headers();
         assert_eq!(headers[CONTENT_TYPE], "application/json");
         assert_eq!(headers[X_CLIENT_VERSION], "0.14.1");
         assert_eq!(headers[USER_AGENT], "iceberg-rs/0.11.0");
         assert_eq!(headers["x-project"], "server-project");
         assert_eq!(headers["x-keep"], "kept");
         assert_eq!(headers["x-tenant"], "server-tenant");
-        assert_eq!(headers[X_ICEBERG_ACCESS_DELEGATION], "vended-credentials");
         assert!(!headers.contains_key("authorization"));
         assert!(
             !binding
-                .request_headers(None)
+                .request_headers()
                 .contains_key(X_ICEBERG_ACCESS_DELEGATION)
         );
     }

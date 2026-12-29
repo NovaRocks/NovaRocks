@@ -395,9 +395,6 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             &preparation,
             expectation,
             request.keep_document,
-            request
-                .stage_create
-                .then_some(crate::rest_protocol::endpoints::VENDED_CREDENTIALS),
         )
         .await?;
         if self.endpoints.owner().has_deployed_oauth()
@@ -587,7 +584,6 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             &preparation,
             expect,
             false,
-            None,
         )
         .await?;
         Ok(super::publication_send::PreparedPublication::Mutation {

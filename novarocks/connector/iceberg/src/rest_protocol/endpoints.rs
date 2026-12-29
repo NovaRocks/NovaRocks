@@ -299,6 +299,12 @@ impl RestEndpoints {
         self.storage_factory.is_none()
     }
 
+    pub(crate) fn request_headers(&self,binding:&SessionBinding)->reqwest::header::HeaderMap{
+        let mut headers=binding.request_headers();
+        if self.is_vended(){headers.insert(super::binding::X_ICEBERG_ACCESS_DELEGATION,VENDED_CREDENTIALS);}
+        headers
+    }
+
     /// A FileIO from the static generation's storage factory, or `None` in
     /// the vended mode.
     pub(crate) fn static_file_io(&self) -> Option<crate::iceberg::io::FileIO> {
@@ -373,7 +379,7 @@ impl RestEndpoints {
         const OPERATION: &str = "list namespaces";
         let binding = self.binding().await?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
-        match self.get(OPERATION, &binding, url, None, &[200]).await? {
+        match self.get(OPERATION, &binding, url, &[200]).await? {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
@@ -397,7 +403,7 @@ impl RestEndpoints {
             url
         };
         match self
-            .get_in(OPERATION, &binding, url, None, &[200], context)
+            .get_in(OPERATION, &binding, url, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
@@ -421,7 +427,7 @@ impl RestEndpoints {
             page_size,
             OPERATION,
         )?;
-        match self.get(OPERATION, &binding, url, None, &[200]).await? {
+        match self.get(OPERATION, &binding, url, &[200]).await? {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
@@ -443,7 +449,7 @@ impl RestEndpoints {
             page_size,
             OPERATION,
         )?;
-        match self.get(OPERATION, &binding, url, None, &[200]).await? {
+        match self.get(OPERATION, &binding, url, &[200]).await? {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
@@ -494,7 +500,7 @@ impl RestEndpoints {
         };
         let url = listing_url(collection, mode, page_size, operation)?;
         match self
-            .get_in(operation, &binding, url, None, &[200], context)
+            .get_in(operation, &binding, url, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => read_document_bytes(operation, body).await,
@@ -559,7 +565,7 @@ impl RestEndpoints {
         };
         let url = listing_url(collection, mode, page_size, operation)?;
         match self
-            .get_in(operation, &binding, url, None, &[200], context)
+            .get_in(operation, &binding, url, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => decode_document(operation, body).await,
@@ -581,7 +587,7 @@ impl RestEndpoints {
         if delegated {
             self.authorize_credential_destination(&url)?;
         }
-        let mut headers = binding.request_headers(delegated.then_some(VENDED_CREDENTIALS));
+        let mut headers = self.request_headers(binding);
         let operation=refresh.then(||self.object_session(context,table,false)).flatten();
         match &operation {
             Some(session)=>session.authorize(&self.owner,context,&mut headers).await,
@@ -718,7 +724,6 @@ impl RestEndpoints {
                 &binding,
                 Method::HEAD,
                 binding.namespace_url(namespace)?,
-                None,
                 &[200, 204],
             )
             .await?
@@ -744,13 +749,12 @@ impl RestEndpoints {
                 &binding,
                 Method::HEAD,
                 url,
-                None,
                 &[200, 204],
                 context,
             )
             .await?
         } else {
-            self.get_in(OPERATION, &binding, url, None, &[200], context)
+            self.get_in(OPERATION, &binding, url, &[200], context)
                 .await?
         };
         match answer {
@@ -781,7 +785,6 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 binding.namespace_url(namespace)?,
-                None,
                 &[200],
                 context,
             )
@@ -815,7 +818,6 @@ impl RestEndpoints {
                 &binding,
                 method,
                 binding.table_url(table)?,
-                None,
                 success,
                 context,
             )
@@ -846,7 +848,7 @@ impl RestEndpoints {
         self.require_view_endpoint(&binding, LOAD_VIEW)?;
         let url = binding.view_url(view)?;
         match self
-            .get_in(OPERATION, &binding, url, None, &[200], context)
+            .get_in(OPERATION, &binding, url, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => {
@@ -882,7 +884,6 @@ impl RestEndpoints {
                 &binding,
                 Method::HEAD,
                 binding.view_url(view)?,
-                None,
                 &[200, 204],
                 context,
             )
@@ -918,7 +919,6 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 endpoint.to_string(),
-                None,
                 &[200],
                 context,
             )
@@ -960,7 +960,6 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 url,
-                Some(VENDED_CREDENTIALS),
                 &[200],
                 context,
             )
@@ -983,14 +982,12 @@ impl RestEndpoints {
         operation: &'static str,
         binding: &SessionBinding,
         url: String,
-        delegation: Option<HeaderValue>,
         success: &[u16],
     ) -> Result<Answer, ConnectorError> {
         self.get_in(
             operation,
             binding,
             url,
-            delegation,
             success,
             &RequestContext::for_read(),
         )
@@ -1002,7 +999,6 @@ impl RestEndpoints {
         operation: &'static str,
         binding: &SessionBinding,
         url: String,
-        delegation: Option<HeaderValue>,
         success: &[u16],
         context: &RequestContext,
     ) -> Result<Answer, ConnectorError> {
@@ -1011,7 +1007,6 @@ impl RestEndpoints {
             binding,
             Method::GET,
             url,
-            delegation,
             success,
             context,
         )
@@ -1026,7 +1021,6 @@ impl RestEndpoints {
         binding: &SessionBinding,
         method: Method,
         url: String,
-        delegation: Option<HeaderValue>,
         success: &[u16],
     ) -> Result<Answer, ConnectorError> {
         self.send_in(
@@ -1034,7 +1028,6 @@ impl RestEndpoints {
             binding,
             method,
             url,
-            delegation,
             success,
             &RequestContext::for_read(),
         )
@@ -1047,11 +1040,10 @@ impl RestEndpoints {
         binding: &SessionBinding,
         method: Method,
         url: String,
-        delegation: Option<HeaderValue>,
         success: &[u16],
         context: &RequestContext,
     ) -> Result<Answer, ConnectorError> {
-        let mut headers = binding.request_headers(delegation);
+        let mut headers = self.request_headers(binding);
         self.owner
             .authorize_in(&mut headers, context)
             .await
@@ -1612,11 +1604,7 @@ mod tests {
             );
             assert_eq!(
                 request.header(DELEGATION),
-                if index < 2 {
-                    None
-                } else {
-                    Some("vended-credentials")
-                }
+                Some("vended-credentials")
             );
         }
     }
@@ -1660,7 +1648,7 @@ mod tests {
         );
         let existence = &requests[2];
         assert_eq!(existence.header("authorization"), Some("Bearer fe-token"));
-        assert_eq!(existence.header(DELEGATION), None);
+        assert_eq!(existence.header(DELEGATION), Some("vended-credentials"));
     }
 
     #[tokio::test]
@@ -1694,7 +1682,7 @@ mod tests {
             let reads = non_session(server.requests());
             assert_eq!(reads.len(), 1, "{advertised}");
             assert_eq!(reads[0].method, if advertised { "HEAD" } else { "GET" });
-            assert_eq!(reads[0].header(DELEGATION), None);
+            assert_eq!(reads[0].header(DELEGATION), Some("vended-credentials"));
             assert_eq!(
                 reads[0].header("authorization"),
                 None,
@@ -1729,7 +1717,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegated_loads_send_the_delegation_header_and_other_reads_do_not() {
+    async fn catalog_delegation_applies_to_initial_load_reloads_and_independent_gets() {
         let server = TestServer::start(
             Script::new()
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
@@ -1788,8 +1776,8 @@ mod tests {
                     "/v1/namespaces/db/tables/t".to_string(),
                     Some("vended-credentials".to_string())
                 ),
-                ("/v1/namespaces/db/tables/t".to_string(), None),
-                ("/credentials".to_string(), None),
+                ("/v1/namespaces/db/tables/t".to_string(), Some("vended-credentials".into())),
+                ("/credentials".to_string(), Some("vended-credentials".into())),
                 (
                     "/v1/namespaces/db/tables/t".to_string(),
                     Some("vended-credentials".to_string())

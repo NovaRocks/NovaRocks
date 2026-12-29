@@ -40,8 +40,6 @@ use crate::iceberg::spec::Schema;
 use crate::iceberg::{NamespaceIdent, TableIdent};
 use crate::rest_protocol::binding::SessionBinding;
 use crate::rest_protocol::endpoints::RestEndpoints;
-#[cfg(test)]
-use crate::rest_protocol::endpoints::VENDED_CREDENTIALS;
 use crate::rest_protocol::evidence::{
     AttributionExpectation, BodyRead, BodyReadFailure, NotWrittenCause, ResponseShape,
     RestEvidence, RestSendStage, classify,
@@ -257,7 +255,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.table_url(&ident),
             Some(&body),
-            None,
             expect,
             keep_document,
         )
@@ -275,7 +272,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.tables_url(namespace),
             Some(&request),
-            None,
             &AttributionExpectation::create_table(),
             true,
         )
@@ -299,7 +295,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.tables_url(namespace),
             Some(&request),
-            Some(VENDED_CREDENTIALS),
             &AttributionExpectation::stage_create(table),
             true,
         )
@@ -320,7 +315,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| Ok(binding.namespaces_url()),
             Some(&request),
-            None,
             &AttributionExpectation::create_namespace(namespace.as_ref().clone()),
             false,
         )
@@ -332,7 +326,6 @@ impl RestEndpoints {
         self.mutate::<()>(
             Method::DELETE,
             |binding| binding.namespace_url(namespace),
-            None,
             None,
             &AttributionExpectation::drop_namespace(),
             false,
@@ -346,7 +339,6 @@ impl RestEndpoints {
         self.mutate::<()>(
             Method::DELETE,
             |binding| binding.table_url(table),
-            None,
             None,
             &AttributionExpectation::drop_table(),
             false,
@@ -366,7 +358,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.views_url(namespace),
             Some(&request),
-            None,
             &AttributionExpectation::create_view(),
             true,
         )
@@ -385,7 +376,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.view_url(replace.ident()),
             Some(&request),
-            None,
             expect,
             true,
         )
@@ -397,7 +387,6 @@ impl RestEndpoints {
         self.mutate::<()>(
             Method::DELETE,
             |binding| binding.view_url(view),
-            None,
             None,
             &AttributionExpectation::drop_view(),
             false,
@@ -411,7 +400,6 @@ impl RestEndpoints {
         method: Method,
         url: impl FnOnce(&SessionBinding) -> Result<String, novarocks_connector_types::ConnectorError>,
         body: Option<&B>,
-        delegation: Option<HeaderValue>,
         expect: &AttributionExpectation,
         keep_document: bool,
     ) -> MutationOutcome {
@@ -421,7 +409,7 @@ impl RestEndpoints {
                 return not_written(NotWrittenCause::Binding(failure.step), expect);
             }
         };
-        let mut headers = binding.request_headers(delegation);
+        let mut headers = self.request_headers(&binding);
         if let Err(failure) = self.owner().authorize(&mut headers).await {
             return not_written(NotWrittenCause::Binding(failure.step), expect);
         }

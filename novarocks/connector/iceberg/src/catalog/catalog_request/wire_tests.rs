@@ -244,7 +244,6 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
             &context,
             expectation,
             frozen.keep_document,
-            None,
         )
         .await
         .unwrap();

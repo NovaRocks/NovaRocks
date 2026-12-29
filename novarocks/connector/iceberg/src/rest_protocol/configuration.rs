@@ -405,7 +405,7 @@ mod tests {
             binding.idempotency_capability(),
             &IdempotencyCapability::Absent
         );
-        let headers = binding.request_headers(None);
+        let headers = binding.request_headers();
         assert!(!headers.contains_key("if-none-match"));
         assert!(!headers.contains_key("idempotency-key"));
         assert_eq!(binding.excluded_protocol_headers().len(), 2);

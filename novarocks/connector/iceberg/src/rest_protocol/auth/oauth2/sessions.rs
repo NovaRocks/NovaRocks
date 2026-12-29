@@ -81,7 +81,7 @@ pub(super) struct ChildSession {
 }
 
 impl ChildSession{
-    fn new(session_id:String)->Self{Self{session_id,token:AttemptCell::default()}}
+    pub(super) fn new(session_id:String)->Self{Self{session_id,token:AttemptCell::default()}}
 
     pub(super) async fn authorize(&self,owner:&RestAuthOwner,context:&RequestContext,grant:ChildGrant,parent:Token)->Result<Token,AttemptFailure>{
         let (policy,config)=owner.effective.get().ok_or_else(||AttemptFailure::local(BindingFailure::InvalidServerConfig.into()))?;
@@ -95,15 +95,19 @@ impl ChildSession{
             async move{
                 let _initializer=activity.as_ref().map(|a|a.enter(CatalogActivityPhase::AuthorizationInitializer));
                 let result=async {
-                    if previous.is_some() && !refresh{return Err(token_expired())}
+                    if let Some(previous)=previous{
+                        if !refresh || previous.is_expired(Instant::now()){return Err(token_expired())}
+                        let mut headers=config.token_request_headers();
+                        let grant=Grant::Exchange{subject:&previous,expired_credential:None};
+                        let form=grant.prepare(&config,&mut headers)?;
+                        let started=Instant::now();
+                        let response=request_token(&http,&config,headers,form,&context).await?;
+                        return Token::from_response(response,started)
+                    }
                     let (subject,kind)=match grant {
                         ChildGrant::Direct(token)=>{
-                            if previous.is_none() {
-                                if token.is_expired(Instant::now()){return Err(token_expired())}
-                                return Ok(token);
-                            }
                             if token.is_expired(Instant::now()){return Err(token_expired())}
-                            (token.value,ACCESS_TOKEN_TYPE)
+                            return Ok(token);
                         }
                         ChildGrant::Typed{subject,kind}=>(subject,kind),
                         ChildGrant::User{session,catalog,version}=>{
