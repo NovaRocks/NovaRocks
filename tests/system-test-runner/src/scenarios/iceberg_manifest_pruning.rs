@@ -21,8 +21,7 @@ mod reference;
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::iceberg_delete_applicability::{
-    delete_launch_with_properties, produce_delete_receipt, source_read_properties, table_name,
-    with_cleanup,
+    delete_catalogs, produce_delete_receipt, source_read_properties, table_name, with_cleanup,
 };
 use super::paimon::scan_statement_actor::ScanActor;
 use super::sql_execution_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
@@ -544,12 +543,18 @@ impl Scenario for IcebergManifestPruning {
             controls,
         });
         let input = fixture.prepared.as_ref().unwrap();
-        delete_launch_with_properties(
+        delete_catalogs(
             root,
             &fixture.rest,
             false,
             input.proxy.endpoint(),
-            source_read_properties(),
+            [
+                (
+                    super::iceberg_delete_applicability::CATALOG,
+                    source_read_properties(),
+                ),
+                (MEMORY_CATALOG, BTreeMap::new()),
+            ],
         )
     }
 
@@ -622,6 +627,7 @@ impl Scenario for IcebergManifestPruning {
             (controls, buckets) => controls.and(buckets)?,
         }
         verify_date_pruning(context, &input.proxy, &input.dates)?;
+        verify_metadata_reuse(context, input)?;
         await_resource_convergence(context, &baseline, "manifest pruning split operations")?;
         context.action("verified split-open object reads, historical and current row bags, profile, and cancelled manifest read exit");
         let image = context
@@ -658,6 +664,65 @@ impl Scenario for IcebergManifestPruning {
         let cleanup = reference.map_or(Ok(()), reference::ReferenceRun::cleanup);
         with_cleanup(cleanup, rest.shutdown())
     }
+}
+
+const MEMORY_CATALOG: &str = "manifest_memory";
+
+/// The control catalog must always reach the origin. A separate catalog
+/// observes the same snapshots with the default coordinator memory policy.
+fn verify_metadata_reuse(context: &mut ScenarioContext, input: &Prepared) -> Result<()> {
+    let mut session = pruning_session(context)?;
+    let mut seen = std::collections::BTreeSet::new();
+    input.proxy.take_event_log()?;
+    for (index, label) in ["historical", "read-all", "read-all"]
+        .into_iter()
+        .enumerate()
+    {
+        let control = input
+            .controls
+            .iter()
+            .find(|control| control.label == label)
+            .context("missing metadata control")?;
+        let sql = control.sql.replacen(
+            super::iceberg_delete_applicability::CATALOG,
+            MEMORY_CATALOG,
+            1,
+        );
+        let mut rows = released_rows(&session.execute(sql)?)?;
+        rows.sort();
+        ensure!(
+            rows == control.expected,
+            "metadata reuse changed the snapshot row bag for {label}"
+        );
+        let events = input.proxy.take_event_log()?;
+        fs::write(
+            context
+                .scenario_root()
+                .join(format!("metadata-{index}.json")),
+            serde_json::to_vec_pretty(&event_rows(&events))?,
+        )?;
+        for object in &control.required {
+            let mut observed = events
+                .iter()
+                .filter(|event| event.object_id.as_ref() == Some(object));
+            if seen.insert(object.clone()) {
+                ensure!(
+                    observed.any(|event| event.kind == DelayedS3EventKind::BodyComplete
+                        && event.method == Method::GET
+                        && event.bytes > 0),
+                    "cold manifest {object} was not loaded"
+                );
+            } else {
+                ensure!(
+                    !observed.any(|event| event.kind == DelayedS3EventKind::Arrived
+                        && (event.method == Method::GET || event.method == Method::HEAD)),
+                    "hot manifest {object} reached the source"
+                );
+            }
+        }
+    }
+    context.action("verified historical and current manifest reuse without repeated HEAD or GET");
+    Ok(())
 }
 
 fn pruning_session(context: &ScenarioContext) -> Result<SqlSession> {

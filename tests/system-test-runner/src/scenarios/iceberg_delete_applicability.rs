@@ -182,6 +182,16 @@ pub(super) fn delete_launch_with_properties(
     s3_endpoint: &str,
     properties: BTreeMap<String, String>,
 ) -> Result<ScenarioLaunchConfig> {
+    delete_catalogs(root, rest, cache, s3_endpoint, [(CATALOG, properties)])
+}
+
+pub(super) fn delete_catalogs(
+    root: &Path,
+    rest: &IsolatedIcebergRestFixture,
+    cache: bool,
+    s3_endpoint: &str,
+    catalogs: impl IntoIterator<Item = (&'static str, BTreeMap<String, String>)>,
+) -> Result<ScenarioLaunchConfig> {
     let mut config_overlay = CrossProcessConfigOverlay::default();
     set_page_cache(&mut config_overlay, cache);
     let identity = rest.static_s3_identity();
@@ -196,15 +206,20 @@ pub(super) fn delete_launch_with_properties(
         ..Default::default()
     };
     let endpoints = rest.endpoints();
-    let catalog = role_local_rest_catalog(
-        CATALOG,
-        &endpoints.rest_uri,
-        &endpoints.rest_warehouse,
-        s3_endpoint,
-        (ACCESS_ENV, SECRET_ENV),
-        properties,
-    );
-    install_role_local_catalogs(root, &mut launch, &[catalog])?;
+    let definitions = catalogs
+        .into_iter()
+        .map(|(name, properties)| {
+            role_local_rest_catalog(
+                name,
+                &endpoints.rest_uri,
+                &endpoints.rest_warehouse,
+                s3_endpoint,
+                (ACCESS_ENV, SECRET_ENV),
+                properties,
+            )
+        })
+        .collect::<Vec<_>>();
+    install_role_local_catalogs(root, &mut launch, &definitions)?;
     Ok(launch)
 }
 

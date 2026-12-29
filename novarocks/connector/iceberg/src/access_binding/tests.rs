@@ -889,6 +889,14 @@ async fn immutable_input_pins_authorized_bytes_between_length_reservation_and_de
     let path = format!("file://{}", file.display());
     std::fs::write(&file, b"manifest").unwrap();
     let io = crate::fs_io::metadata_file_io(&path, binding.clone());
+    let second = directory.path().join("another.avro");
+    std::fs::write(&second, b"distinct").unwrap();
+    let other = format!("file://{}", second.display());
+    for (uri, expected) in [(&path, b"manifest"), (&other, b"distinct")] {
+        let verification = io.new_output(uri).unwrap().to_input_file();
+        assert_eq!(&verification.read().await.unwrap()[..], expected);
+    }
+    assert!(store.snapshot().catalogs.is_empty());
     let cold = io.new_input(&path).unwrap();
     assert_eq!(cold.metadata().await.unwrap().size, 8);
     assert_eq!(store.snapshot().retained_bytes, 0);

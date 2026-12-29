@@ -237,10 +237,9 @@ impl StorageFactory for IcebergFileSystemFactory {
                 "Iceberg filesystem factory has no admitted storage capability",
             )
         })?;
-        let input =
-            (self.immutable_metadata && binding.metadata_store().is_some()).then(Default::default);
         Ok(Arc::new(IcebergFsStorage {
-            input,
+            immutable_metadata: self.immutable_metadata && binding.metadata_store().is_some(),
+            input: None,
             binding: Some(binding),
             admission: self.admission.clone(),
             creation: self.creation.clone(),
@@ -252,6 +251,8 @@ impl StorageFactory for IcebergFileSystemFactory {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct IcebergFsStorage {
+    #[serde(skip, default)]
+    immutable_metadata: bool,
     #[serde(skip, default)]
     input: Option<metadata_input::InputSlot>,
     #[serde(skip, default)]
@@ -269,6 +270,7 @@ pub struct IcebergFsStorage {
 impl IcebergFsStorage {
     pub fn new(binding: IcebergReadBinding) -> Self {
         Self {
+            immutable_metadata: false,
             input: None,
             binding: Some(binding),
             admission: None,
@@ -362,10 +364,6 @@ impl IcebergFsStorage {
                 )
             }
         })
-    }
-
-    fn storage_arc(&self) -> Arc<dyn Storage> {
-        Arc::new(self.clone())
     }
 }
 
@@ -691,12 +689,16 @@ impl Storage for IcebergFsStorage {
         let mut storage = self.clone();
         // The SDK shares a Storage across a table. Only clones of this input
         // may share a pinned metadata read across the caller's reservation.
-        storage.input = self.input.as_ref().map(|_| Default::default());
+        storage.input = self.immutable_metadata.then(Default::default);
         Ok(InputFile::new(Arc::new(storage), path.to_string()))
     }
 
     fn new_output(&self, path: &str) -> Result<OutputFile> {
-        Ok(OutputFile::new(self.storage_arc(), path.to_string()))
+        // OutputFile::to_input_file bypasses new_input. Publication checks
+        // must read the origin and must never inherit another file's slot.
+        let mut storage = self.clone();
+        storage.input = None;
+        Ok(OutputFile::new(Arc::new(storage), path.to_string()))
     }
 }
 
