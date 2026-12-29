@@ -105,6 +105,7 @@ pub(crate) struct DefinitionAccess {
     pub policy_storage: Vec<novarocks_sql::binding::SqlTableBindingId>,
 }
 
+// Design: ADR-0438 (docs/adr/ADR-0438-publish-materialized-view-inputs-by-occurrence.md)
 /// Return only the data checks required by this particular expansion. The
 /// unfiltered report remains the authority for policies and their dependencies.
 pub(crate) async fn definition_data_checks(

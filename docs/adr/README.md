@@ -251,6 +251,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0438](ADR-0438-publish-materialized-view-inputs-by-occurrence.md) — 物化视图按引用位置选择来源，按展开路径授权，按表发布单快照并重开（active）
 - [ADR-0423](ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md) — Iceberg 如何按依赖次序比较两个端点，复核冻结描述并按需切分差异（active，部分替代 ADR-0207、ADR-0271 及 Iceberg 版 ADR-0406 的刷新读取条款）
 - [ADR-0411](ADR-0411-maintain-owned-iceberg-storage-through-the-public-materialized-view.md) — 如何通过公开物化视图授权、确认存储归属并逐表执行 Iceberg 维护（active）
 - [ADR-0421](ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md) — 刷新后如何选择原物理表、按批量过期快照并在原语句中核实与回收（active）
@@ -838,8 +839,9 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### frontend-mv
 
-- [ADR-0430](ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md) — 按当前输入决定全量、追加、状态接续和结果复用，区分点名宽限和透明改写（active）
-- [ADR-0428](ADR-0428-resolve-upstream-materialized-views-from-state-bindings.md) — 如何从状态绑定核验公开视图 UUID 和存储身份（active，部分替代 ADR-0232 第 7 条）
+- [ADR-0438](ADR-0438-publish-materialized-view-inputs-by-occurrence.md) — 物化视图按引用位置选择来源，按展开路径授权，按表发布单快照并重开（active）
+- [ADR-0430](ADR-0430-choose-materialized-view-refreshes-from-current-inputs.md) — 按当前输入决定全量、追加、状态接续和结果复用，区分点名宽限和透明改写（active） 读取选择与发布边界见 ADR-0438。
+- [ADR-0428](ADR-0428-resolve-upstream-materialized-views-from-state-bindings.md) — 如何从状态绑定核验公开视图 UUID 和存储身份（active，部分替代 ADR-0232 第 7 条） 读取选择与发布边界见 ADR-0438。
 - [ADR-0424](ADR-0424-share-cost-evidence-within-one-refresh-comparison.md) — 同一次刷新比较中，如何复用历史准备与统计并保留各候选自己的成本依据（active）
 - [ADR-0423](ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md) — Iceberg 如何按依赖次序比较两个端点，复核冻结描述并按需切分差异（active，部分替代 ADR-0207、ADR-0271 及 Iceberg 版 ADR-0406 的刷新读取条款）
 - [ADR-0410](ADR-0410-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md) — 来源绑定变化后，如何判断物化视图的新鲜度、宽限和聚合状态的复用范围（active，部分替代 ADR-0267、ADR-0346 的刷新错误分类）
@@ -861,18 +863,18 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - [ADR-0290](ADR-0290-aggregate-mv-state-precedes-result-publication.md) — 聚合 MV 的私有状态布局、先 T 后 S 发布和基于实际状态的接续（active，部分由 ADR-0333 替代） ADR-0430 保留状态先提交的顺序，补充暂停与恢复。
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — 按可见元组维护非聚合 MV，冻结精确源窗口并核验实际撤回（active，第 6 条的同句重算由 ADR-0329 替代，跨语句重放等由 ADR-0333 替代）
 - [ADR-0271](ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md) — Iceberg 源窗口怎样冻结增量能力、净零依据、负权重与差集体量，并由自然末批证明完整枚举（active，部分替代 ADR-0207 的准备投影词汇与空 Delta 称呼，非聚合选路见 ADR-0278，分区提示预算见 ADR-0380，配对与切分见 ADR-0423，计数和完整消费要求保留）
-- [ADR-0268](ADR-0268-iceberg-mv-converges-from-the-original-commit.md) — Iceberg MV 如何以每轮 main CAS 发布、以原派发证据结算未知结果并保留精确清理与管理保护（active；部分替代 ADR-0180 第 4 条；非聚合跨进程接续妥协由 ADR-0278 部分替代）
+- [ADR-0268](ADR-0268-iceberg-mv-converges-from-the-original-commit.md) — Iceberg MV 如何以每轮 main CAS 发布、以原派发证据结算未知结果并保留精确清理与管理保护（active；部分替代 ADR-0180 第 4 条；非聚合跨进程接续妥协由 ADR-0278 部分替代） 读取选择与发布边界见 ADR-0438。
 - [ADR-0267](ADR-0267-mv-publishes-bound-source-and-storage-facts.md) — MV 如何沿原语句捕获结构化源事实、用真实存储映射解释发布并在绑定变化时重建（active；新非聚合解释键与分支存储角色由 ADR-0278 部分替代，刷新分析错误见 ADR-0410）
-- [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) — MV 文档建表如何直接暂存于最终位置，全量刷新与重分区如何原子发布 delete、append 与文档（active；第 6 条的全量 delete 阶段证据见 ADR-0268）
+- [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) — MV 文档建表如何直接暂存于最终位置，全量刷新与重分区如何原子发布 delete、append 与文档（active；第 6 条的全量 delete 阶段证据见 ADR-0268） 读取选择与发布边界见 ADR-0438。
 - [ADR-0232](ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md) — 维护与统计为何归原语句执行，取消为何保留原 Source 至真实退出，状态为何分别由统计、MV 系统关系与管理 API 提供（active；部分替代 ADR-0169/0111/0226，GC Accelerator 由 [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) 部分替代，Catalog 准入与三态 publication 保留，上游列读取条件与 NULL 规则见 ADR-0428）
 - [ADR-0226](ADR-0226-engine-metadata-through-typed-system-relations.md) — 引擎元数据为何通过原语句的类型化批快照进入独立系统关系，名称、只读、Provider与真实退出为何各守原所有者（active；旧 SHOW 保留条款由 ADR-0232 部分替代，类型化系统关系与真实退出保留，验证范围独立核对）
 - [ADR-0224](ADR-0224-mv-document-capacity-comes-from-real-boundaries.md) — MV 文档为何不自设容量额度、读方为何覆盖写方、REST 为何按期望值核验并把 413 归为确定拒绝（active；部分替代 ADR-0180 的额度与首条重评条件，以及 REST 会话版 ADR-0175 的属性保留量与拒绝集；原存放、身份、生命周期、认证与路由保留；薄清单条目/名字/token固定界由 ADR-0227 部分替代，其余文档边界保留，旧 P 的 u16 来源数例证由 ADR-0326 替代）
 - [ADR-0223](ADR-0223-result-content-identity-and-deterministic-fingerprints.md) — 内容身份为何逐列显式选择、NaN 规范化与首次接纳代表为何分开、确定指纹为何只作证据并由原 owner 判定适用资格（active；补充 ADR-0205，限当前准入支持面）
 - [ADR-0219](ADR-0219-iceberg-v3-lineage-and-planned-duplicate-match-errors.md) — Iceberg lineage 为何只认格式版本、MV为何观察所选快照范围、重复匹配为何按物理行与子句判重并由规划声明Trino错误（active；部分替代ADR-0055的属性准入历史，Provider策略与SQL谓词所有权保留） ADR-0430 保留写入与重复匹配规则，MV 维护按算法检查行谱系。
 - [ADR-0207](ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md) — 增量刷新为何每 attempt 只准备一次 typed 窗口、允许源越过冻结 To，并在执行期重新观察对象与端点（active。准备投影与空 Delta 词汇由 ADR-0271 部分替代。混合窗口错误顺序与已准备 Delta 的重复发现由 ADR-0423 替代。单次准备、冻结端点及真实执行观察继续有效）
-- [ADR-0110](ADR-0110-lake-publication-crash-only-contract.md) — lake publication 为何采用 crash-only outcome、target OCC 与年龄窗 GC（active；本地期限推导外部效果上界及无条件年龄窗回收由 ADR-0198 部分替代，显式孤儿扫描与自有 ref 回收由 [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) 部分替代，target OCC、autocommit 与无持久接管规则保留；ADD FILES 候选复核由 [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md) 部分替代。CTAS 私有暂存与无表锚扫描、统一发布期限由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 部分替代）
+- [ADR-0110](ADR-0110-lake-publication-crash-only-contract.md) — lake publication 为何采用 crash-only outcome、target OCC 与年龄窗 GC（active；本地期限推导外部效果上界及无条件年龄窗回收由 ADR-0198 部分替代，显式孤儿扫描与自有 ref 回收由 [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) 部分替代，target OCC、autocommit 与无持久接管规则保留；ADD FILES 候选复核由 [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md) 部分替代。CTAS 私有暂存与无表锚扫描、统一发布期限由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 部分替代） 读取选择与发布边界见 ADR-0438。
 - ADR-0086 — MV storage observation 为何以中立 SPI facts 连接 provider 与 Frontend durable contracts（active）
-- [ADR-0305](ADR-0305-iceberg-mv-publication-and-query-freshness.md) — Iceberg MV 的成对发布、快照证据、查询新鲜度及刷新计数（active） ADR-0430 保留发布配对和计数，调整宽限与新鲜度。
+- [ADR-0305](ADR-0305-iceberg-mv-publication-and-query-freshness.md) — Iceberg MV 的成对发布、快照证据、查询新鲜度及刷新计数（active） ADR-0430 保留发布配对和计数，调整宽限与新鲜度。 读取选择与发布边界见 ADR-0438。
 - [ADR-0294](ADR-0294-iceberg-materialized-views-bind-public-definitions-to-private-storage.md) — Iceberg MV 的公开定义、结果与聚合状态、重置代际及精确删除（active，替代 ADR-0154，第 1–3 条的定义摘要与服务资格由 ADR-0305 部分替代） 公开定义和私有对象归属保留，本地投影由 ADR-0338 部分替代。 ADR-0430 保留对象归属和清理，调整状态参与条件。
 - [ADR-0154](ADR-0154-mv-documents-are-the-lake-authority.md) — MV 领域文档与准确发布附着为何是湖上权威（superseded → ADR-0294）
 - [ADR-0180](ADR-0180-inline-keyed-documents-and-snapshot-records.md) — 应用文档为何按完整语义内联寻址、槽变更推进 main，且快照记录与生命周期回收分工（active；部分替代 ADR-0154、ADR-0171；裁决 1 的额度与首条重评条件由 ADR-0224 部分替代，MV 槽变更的确定竞争重试由 ADR-0268 部分替代第 4 条，第 6 条及其余内联规则保留）

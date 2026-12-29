@@ -86,6 +86,7 @@ impl super::staging::Preparer for ReplacementFixture {
 }
 
 /// Rebuild all file effects against the same attempt parent and snapshot ID.
+// Design: ADR-0438 (docs/adr/ADR-0438-publish-materialized-view-inputs-by-occurrence.md)
 pub(super) async fn prepare_replacement(
     view: &super::staging::StagedView<'_>,
     intent: &super::model::OperationIntent,
