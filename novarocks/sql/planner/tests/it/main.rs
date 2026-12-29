@@ -42,6 +42,7 @@ mod implementation_availability;
 mod json_grouping;
 mod json_join;
 mod json_table;
+mod lateral;
 mod mv_aggregate_state_identity;
 mod mv_definition_effects;
 mod numeric_negation;

@@ -999,6 +999,7 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_inner_with_residual_predicate`
 - `sql-case:join/join_interleaving`
 - `sql-case:join/join_large_in_predicate`
+- `sql-case:join/join_lateral`
 - `sql-case:join/join_lazy_materialize`
 - `sql-case:join/join_left_anti_basic`
 - `sql-case:join/join_left_outer_null_fill`
@@ -2332,6 +2333,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/correlated_scalar_subquery_cardinality`
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
+- `sql-case:subquery/lateral`
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
 

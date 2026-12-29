@@ -765,6 +765,7 @@ fn recursive_query_and_relation_owners_keep_original_query_fields_and_move_child
             join_type: JoinKind::Cross,
             condition: Some(marker()),
             using: Vec::new(),
+            lateral: None,
         }));
     }
     let mut copy = tree.clone();

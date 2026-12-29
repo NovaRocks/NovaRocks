@@ -362,6 +362,8 @@ pub(crate) struct JoinRelation {
     pub condition: Option<TypedExpr>,
     /// The merged columns of a USING clause.
     pub using: Vec<UsingColumn>,
+    /// The query of a LATERAL right side, which may read columns of `left`.
+    pub lateral: Option<novarocks_sql_parser::Span>,
 }
 
 /// A column that both join inputs share through USING.
