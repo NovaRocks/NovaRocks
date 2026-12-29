@@ -15,6 +15,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
+-- query 1
 -- The 128 UUID values are shared by both consumers.
 WITH shared AS (
     SELECT CAST(uuid() AS VARCHAR) AS u FROM TABLE(sequence(1, 128))
@@ -25,3 +26,15 @@ FROM (
     UNION ALL
     SELECT u FROM shared
 ) AS copies;
+
+-- query 2
+-- Both consumers read the rows of one sample.
+-- @non_trino=Trino expands each CTE reference and samples twice.
+WITH sampled AS (
+    SELECT sequential_number AS id FROM TABLE(sequence(1, 200)) TABLESAMPLE BERNOULLI (50)
+)
+SELECT count(*) AS unpaired
+FROM (
+    SELECT id FROM (SELECT id FROM sampled UNION ALL SELECT id FROM sampled) AS copies
+    GROUP BY id HAVING count(*) <> 2
+) AS ids;

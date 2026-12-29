@@ -38,6 +38,7 @@ fn prune_limit_is_always_unchanged() {
             requires_order: false,
             limit: Some(10),
             offset: None,
+            with_ties: false,
         }),
         vec![OptExpr::leaf(Operator::LogicalValues(ValuesOp {
             rows: vec![],

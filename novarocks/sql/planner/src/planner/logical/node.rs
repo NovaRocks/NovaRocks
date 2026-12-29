@@ -464,11 +464,13 @@ mod plan_tests {
         let limit = LogicalPlanKind::Limit(PlanLimitNode {
             requires_order: false,
             limit: Some(10),
+            with_ties: false,
             offset: Some(3),
         });
         let topn = PhysicalPlanKind::TopN(PhysicalTopNNode {
             items: vec![],
             limit: Some(10),
+            with_ties: false,
             offset: Some(3),
             phase: TopNPhase::Final,
             is_split: false,

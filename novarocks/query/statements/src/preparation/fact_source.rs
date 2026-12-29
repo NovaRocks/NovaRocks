@@ -33,9 +33,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use novarocks_sql::compiler::{
     AccessRecord, CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadNeed,
-    MaterializedViewFact, MaterializedViewNeed, SqlCompileError, SqlFactBatch, SqlNeedBatch,
-    StatisticsFact, StatisticsNeed, SystemTableSnapshotFact, SystemTableSnapshotNeed,
-    TableSequenceArgumentFact, TableSequenceArgumentNeed,
+    MaterializedViewFact, MaterializedViewNeed, RelationArgumentFact, RelationArgumentNeed,
+    SqlCompileError, SqlFactBatch, SqlNeedBatch, StatisticsFact, StatisticsNeed,
+    SystemTableSnapshotFact, SystemTableSnapshotNeed,
 };
 
 use super::{final_plan::SqlCompletionFactSource, runtime_access::ReadAccessSink};
@@ -106,11 +106,11 @@ pub trait SystemTableSnapshotFactPort: Send + Sync {
 
 /// Evaluates row-free table arguments in the statement's original CPU scope.
 #[async_trait]
-pub trait TableSequenceArgumentFactPort: Send + Sync {
-    async fn resolve_table_sequence(
+pub trait RelationArgumentFactPort: Send + Sync {
+    async fn resolve_relation_arguments(
         &self,
-        needs: &[TableSequenceArgumentNeed],
-    ) -> Result<Vec<TableSequenceArgumentFact>, SqlCompileError>;
+        needs: &[RelationArgumentNeed],
+    ) -> Result<Vec<RelationArgumentFact>, SqlCompileError>;
 }
 
 /// Evaluates and describes a catalog-qualified, data-dependent table relation.
@@ -129,7 +129,7 @@ pub struct QueryCompletionFactSource<A> {
     materialized_views: Arc<dyn MaterializedViewFactPort>,
     connector_reads: Arc<dyn ConnectorReadFactPort<Access = A>>,
     system_tables: Arc<dyn SystemTableSnapshotFactPort>,
-    table_sequence: Option<Arc<dyn TableSequenceArgumentFactPort>>,
+    relation_arguments: Option<Arc<dyn RelationArgumentFactPort>>,
     table_changes: Option<Arc<dyn TableChangesFactPort>>,
 }
 
@@ -147,13 +147,13 @@ impl<A> QueryCompletionFactSource<A> {
             materialized_views,
             connector_reads,
             system_tables,
-            table_sequence: None,
+            relation_arguments: None,
             table_changes: None,
         }
     }
 
-    pub fn with_table_sequence(mut self, owner: Arc<dyn TableSequenceArgumentFactPort>) -> Self {
-        self.table_sequence = Some(owner);
+    pub fn with_relation_arguments(mut self, owner: Arc<dyn RelationArgumentFactPort>) -> Self {
+        self.relation_arguments = Some(owner);
         self
     }
 
@@ -213,15 +213,13 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                 )?;
                 Ok(SqlFactBatch::TableChanges(facts.into_boxed_slice()))
             }
-            SqlNeedBatch::TableSequenceArguments(needs) => {
-                let owner = self.table_sequence.as_ref().ok_or_else(|| {
-                    SqlCompileError::InvalidRequest("Missing table sequence argument owner".into())
+            SqlNeedBatch::RelationArguments(needs) => {
+                let owner = self.relation_arguments.as_ref().ok_or_else(|| {
+                    SqlCompileError::InvalidRequest("Missing relation argument owner".into())
                 })?;
-                let facts = owner.resolve_table_sequence(needs).await?;
-                let facts = expect_one_answer_each("table sequence argument", needs.len(), facts)?;
-                Ok(SqlFactBatch::TableSequenceArguments(
-                    facts.into_boxed_slice(),
-                ))
+                let facts = owner.resolve_relation_arguments(needs).await?;
+                let facts = expect_one_answer_each("relation argument", needs.len(), facts)?;
+                Ok(SqlFactBatch::RelationArguments(facts.into_boxed_slice()))
             }
             SqlNeedBatch::CatalogRelations(needs) => self
                 .catalog

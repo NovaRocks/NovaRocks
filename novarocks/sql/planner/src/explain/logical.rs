@@ -117,6 +117,10 @@ fn visit(
             if verbose && has_scan_label(&node.table.source) {
                 line!("{pad}     source: {}", ScanLabel(&node.table.source));
             }
+            let ScanSource::Sql(source) = &node.table.source;
+            for ratio in source.system_samples() {
+                line!("{pad}     sample: SYSTEM ({}) percent", ratio * 100.0);
+            }
             if !node.predicates.is_empty() {
                 line!(
                     "{pad}     predicates: {}",
@@ -208,6 +212,9 @@ fn visit(
                 DisplayFn(|out: &mut dyn fmt::Write| {
                     if let Some(limit) = node.limit {
                         write!(out, "limit={limit}")?;
+                        if node.with_ties {
+                            out.write_str(" with ties")?;
+                        }
                     }
                     if let Some(offset) = node.offset {
                         if node.limit.is_some() {

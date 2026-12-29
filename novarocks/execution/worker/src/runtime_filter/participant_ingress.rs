@@ -31,7 +31,7 @@ use novarocks_execution::runtime_filter::{
 };
 use sha2::{Digest, Sha256};
 
-use super::artifact_query::WorkerRuntimeFilterArtifactQuery;
+use super::artifact_query::{WorkerMembershipQuery, WorkerOrderedQuery};
 use super::codec::{artifact as artifact_codec, producer as producer_codec};
 use super::domain::{
     BackendChannelIdentity, BackendDeliveryAdmission, BackendDeliveryPreparation,
@@ -42,6 +42,7 @@ use super::domain::{
 };
 use super::observation::RuntimeFilterObservationEmitter;
 use super::participant::RuntimeFilterMemoryDelivery;
+use novarocks_execution::runtime_filter::RuntimeFilterQuery;
 
 const DELIVERY_REJECTION: &str = "runtime filter ingress rejected [artifact-delivery]: delivery violates the installed artifact contract";
 const WORK_PUBLICATION_REJECTION: &str = "runtime filter ingress rejected [work-publication]: the installed sender Work refused retained delivery";
@@ -286,10 +287,12 @@ fn decode_delivery(
             };
             let query = match consumer.contract().contract() {
                 RuntimeFilterExecutionContract::Membership(schema) => {
-                    WorkerRuntimeFilterArtifactQuery::membership_typed(&bundle, schema)
+                    WorkerMembershipQuery::membership_typed(&bundle, schema)
+                        .map(|q| RuntimeFilterQuery::Membership(Arc::new(q)))
                 }
                 RuntimeFilterExecutionContract::Ordered(order) => {
-                    WorkerRuntimeFilterArtifactQuery::ordered(&bundle, order)
+                    WorkerOrderedQuery::ordered(&bundle, order)
+                        .map(|q| RuntimeFilterQuery::Ordered(Arc::new(q)))
                 }
             };
             let Ok(query) = query else {
@@ -301,7 +304,7 @@ fn decode_delivery(
                 binding_id,
                 bundle.version(),
                 contract_digest,
-                Arc::new(query),
+                query,
             )))
         }
         BackendEnvelopeKind::Unavailable => {
@@ -657,3 +660,6 @@ fn execution_placeholder_membership_schema() -> Result<RuntimeFilterMembershipSc
     RuntimeFilterMembershipSchema::new(&DataType::Boolean, RuntimeFilterNullSemantics::NeverMatches)
         .map_err(|_| ())
 }
+
+#[cfg(test)]
+mod tests;

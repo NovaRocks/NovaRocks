@@ -242,19 +242,19 @@ struct LogicalCatalogInput {
     session: SqlSessionContext,
     control: SqlCompileControl,
 }
-pub struct TableSequenceArgumentsInput {
+pub struct RelationArgumentsInput {
     interpreter: Arc<crate::preparation::required_constant_eval::RequiredConstantInterpreter>,
     capacity: crate::admitted_query_context::QueryResultCapacityBinding,
-    needs: Vec<novarocks_sql::compiler::TableSequenceArgumentNeed>,
+    needs: Vec<novarocks_sql::compiler::RelationArgumentNeed>,
 }
 
-impl TableSequenceArgumentsInput {
+impl RelationArgumentsInput {
     pub fn for_write(
         sealed: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: novarocks_functions::ConstantValidation,
         capacity: Option<crate::admitted_query_context::QueryResultCapacityBinding>,
-        needs: Box<[novarocks_sql::compiler::TableSequenceArgumentNeed]>,
-    ) -> Result<Box<[novarocks_sql::compiler::TableSequenceArgumentFact]>, SqlCompileError> {
+        needs: Box<[novarocks_sql::compiler::RelationArgumentNeed]>,
+    ) -> Result<Box<[novarocks_sql::compiler::RelationArgumentFact]>, SqlCompileError> {
         Self {
             interpreter: Arc::new(
                 crate::preparation::required_constant_eval::RequiredConstantInterpreter::new(
@@ -274,8 +274,8 @@ impl TableSequenceArgumentsInput {
 
     fn evaluate(
         self,
-    ) -> Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError> {
-        use novarocks_sql::compiler::{SqlConstantEvaluationError, TableSequenceArgumentFact};
+    ) -> Result<Vec<novarocks_sql::compiler::RelationArgumentFact>, SqlCompileError> {
+        use novarocks_sql::compiler::{RelationArgumentFact, SqlConstantEvaluationError};
         let window = self
             .capacity
             .try_window_alias()
@@ -295,7 +295,7 @@ impl TableSequenceArgumentsInput {
                             SqlCompileError::CompilationSource(source)
                         }
                     })?;
-                TableSequenceArgumentFact::from_evaluated(&need, value)
+                RelationArgumentFact::from_evaluated(&need, value)
             })
             .collect()
     }
@@ -391,7 +391,7 @@ pub fn evaluate_change_selectors(
 type Evaluation = Box<dyn FnOnce() -> Arc<dyn Send + Sync> + Send>;
 enum PlanningCpuInput {
     Evaluate(Evaluation),
-    TableSequenceArguments(Box<TableSequenceArgumentsInput>),
+    RelationArguments(Box<RelationArgumentsInput>),
     TableChangesArguments(Box<TableChangesArgumentsInput>),
     TableChangesPreparation(Box<TableChangesPreparationInput>),
     SystemTableBatch,
@@ -423,9 +423,7 @@ enum PlanningCpuInput {
 
 enum PlanningCpuOutput {
     Evaluated(Arc<dyn Send + Sync>),
-    TableSequenceArguments(
-        Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError>,
-    ),
+    RelationArguments(Result<Vec<novarocks_sql::compiler::RelationArgumentFact>, SqlCompileError>),
     TableChangesArguments(Result<novarocks_sql::compiler::TableChangesSelectors, SqlCompileError>),
     TableChangesPreparation(Box<Result<TableChangesPreparation, SqlCompileError>>),
     SystemTableBatch(Result<(), crate::system_tables::SystemTableError>),
@@ -499,8 +497,8 @@ impl PlanningCpuOriginal {
         let input = body.input.take().expect("original planning input");
         let output = match input {
             PlanningCpuInput::Evaluate(run) => PlanningCpuOutput::Evaluated(run()),
-            PlanningCpuInput::TableSequenceArguments(input) => {
-                PlanningCpuOutput::TableSequenceArguments(input.evaluate())
+            PlanningCpuInput::RelationArguments(input) => {
+                PlanningCpuOutput::RelationArguments(input.evaluate())
             }
             PlanningCpuInput::TableChangesArguments(input) => {
                 PlanningCpuOutput::TableChangesArguments(input.evaluate())
@@ -604,7 +602,7 @@ impl PlanningCpuOriginal {
                     input.policy,
                     input.environment,
                     |needs| {
-                        TableSequenceArgumentsInput {
+                        RelationArgumentsInput {
                             interpreter: input.required_constants,
                             capacity: input.table_argument_capacity,
                             needs: needs.into_vec(),
@@ -1380,25 +1378,25 @@ impl CoordinatorPlanningCpuSource {
         };
         Ok(staging.stage_row(values))
     }
-    pub async fn table_sequence_arguments(
+    pub async fn relation_arguments(
         &self,
         interpreter: Arc<crate::preparation::required_constant_eval::RequiredConstantInterpreter>,
         capacity: crate::admitted_query_context::QueryResultCapacityBinding,
-        needs: Vec<novarocks_sql::compiler::TableSequenceArgumentNeed>,
+        needs: Vec<novarocks_sql::compiler::RelationArgumentNeed>,
     ) -> Result<
-        Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError>,
+        Result<Vec<novarocks_sql::compiler::RelationArgumentFact>, SqlCompileError>,
         StatementBackendHealthFailure,
     > {
-        self.install(PlanningCpuInput::TableSequenceArguments(Box::new(
-            TableSequenceArgumentsInput {
+        self.install(PlanningCpuInput::RelationArguments(Box::new(
+            RelationArgumentsInput {
                 interpreter,
                 capacity,
                 needs,
             },
         )));
         self.receive(|output| match output {
-            PlanningCpuOutput::TableSequenceArguments(result) => result,
-            _ => panic!("table sequence arguments returned another CPU phase"),
+            PlanningCpuOutput::RelationArguments(result) => result,
+            _ => panic!("relation arguments returned another CPU phase"),
         })
         .await
     }

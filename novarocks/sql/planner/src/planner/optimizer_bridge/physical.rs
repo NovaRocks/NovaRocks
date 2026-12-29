@@ -309,11 +309,13 @@ impl BridgeCtx<'_> {
             Operator::PhysicalLimit(op) => Ok(PhysicalPlanKind::Limit(PlanLimitNode {
                 requires_order: op.requires_order,
                 limit: op.limit,
+                with_ties: op.with_ties,
                 offset: op.offset,
             })),
             Operator::PhysicalTopN(op) => Ok(PhysicalPlanKind::TopN(PhysicalTopNNode {
                 items: materialize_sort_keys(self.scalars, &op.items, self.control)?,
                 limit: op.limit,
+                with_ties: op.with_ties,
                 offset: op.offset,
                 phase: map_topn_phase(op.phase),
                 is_split: op.is_split,

@@ -49,6 +49,8 @@ pub(crate) struct ResolvedQuery {
     pub body: QueryBody,
     pub order_by: Vec<QuerySortItem>,
     pub limit: Option<i64>,
+    /// The limit also keeps every row equal to its last row under `order_by`.
+    pub with_ties: bool,
     pub offset: Option<i64>,
     pub output_columns: Vec<AnalyzedOutputField>,
     /// CTE ids declared by this query block's WITH clause, in declaration order.
@@ -201,6 +203,8 @@ pub(crate) enum Relation {
     },
     /// A join between two relations.
     Join(AstBox<JoinRelation>),
+    /// The rows of a relation that TABLESAMPLE keeps, under the same names.
+    Sampled(AstBox<SampledRelation>),
     /// A normalized `TABLE(sequence(...))` range.
     GenerateSeries(GenerateSeriesRelation),
     /// `LATERAL UNNEST(collection[, ...])`.
@@ -339,6 +343,13 @@ pub(crate) struct IcebergDeltaScanRelation {
     /// rest of the plan (SELECT list, WHERE, GROUP BY, etc.) match the scan's
     /// output column ids (same pattern as `Relation::Scan`).
     pub column_ids: Vec<crate::column_id::ColumnId>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SampledRelation {
+    pub input: Relation,
+    /// Decides each input row once.
+    pub filter: TypedExpr,
 }
 
 #[derive(Clone, Debug)]

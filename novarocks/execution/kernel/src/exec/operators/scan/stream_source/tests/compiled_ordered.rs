@@ -41,7 +41,7 @@ use novarocks_connector_api::connector::read_stack::{ConnectorTurn, Cooperate};
 use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_expression_types::ExprKind;
 use novarocks_expression_types::{RootOrdinal, RootScope};
-use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+use novarocks_functions::KernelFailure;
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{NodeId, ValueId};
 use novarocks_scalar_types::EvaluationDemand;
@@ -794,7 +794,7 @@ fn compiled_ordered_source_empty_actual_residual_never_polls_an_invalid_live_sna
         consumer.session.expected.binding_id(),
         rf::LogicalVersion::new(1),
         [0; 32],
-        query.clone(),
+        crate::runtime_filter::RuntimeFilterQuery::Ordered(query.clone()),
     ));
     consumer.script([rf::LivePollOutcome::Updated {
         snapshot: invalid,
@@ -876,7 +876,7 @@ fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_sna
             consumer.session.expected.binding_id(),
             rf::LogicalVersion::new(1),
             [0; 32],
-            query.clone(),
+            crate::runtime_filter::RuntimeFilterQuery::Ordered(query.clone()),
         )),
         terminal: None,
     }]);

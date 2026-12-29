@@ -47,7 +47,7 @@ fn context<'a>(
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         catalog: &NoTables,
         current_database: "default",
         function_catalog: authors,

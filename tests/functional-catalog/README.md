@@ -131,6 +131,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/group_concat_persisted_semantics`
 - `sql-case:aggregate/grouping_sets_original_aggregate_input`
 - `sql-case:aggregate/ordered_aggregate_topn`
+- `sql-case:aggregate/pivot`
 - `sql-case:aggregate/pushdown_topn_to_preagg_result`
 - `sql-case:aggregate/scalar_integer_mutation_domain`
 - `sql-case:aggregate/scalar_integer_persistent_domain`
@@ -505,6 +506,7 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `sql-case:filter/filter_null_or_predicate`
 - `sql-case:filter/filter_nullable_three_valued_logic`
 - `sql-case:filter/filter_region_group_by_threshold`
+- `sql-case:filter/tablesample_bernoulli`
 - `sql-case:filter/test_clone_expr`
 - `sql-case:filter/test_scan_predicate_expr_reuse`
 - `sql-case:filter/wide_predicate_terms`
@@ -874,6 +876,7 @@ Iceberg scan results, lineage, and data decoding
 - `sql-case:iceberg/iceberg_read_semantics_row_lineage_evolution`
 - `sql-case:iceberg/iceberg_rest_cardinality`
 - `sql-case:iceberg/iceberg_v3_row_lineage_uniqueness`
+- `sql-case:iceberg/tablesample_system`
 - `sql-case:iceberg/temporal_predicate_pruning`
 - `sql-case:iceberg/two_part_name_select`
 - `sql-case:iceberg/variant_get`
@@ -1075,6 +1078,7 @@ Ordered Top-N selection belongs to sort; its optimizer rewrites belong to optimi
 **SQL primary**
 
 - `sql-case:limit/fetch_first`
+- `sql-case:limit/fetch_with_ties`
 - `sql-case:limit/limit_global_distributed`
 - `sql-case:limit/limit_offset_basic`
 
@@ -2327,6 +2331,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/correlated_scalar_subquery_cardinality`
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
+- `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
 
 **System secondary**

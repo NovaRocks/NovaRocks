@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The installed controlled-query policy over the original scalar decoder
-//! and row loop. Public work and retained mask stock have separate lifetimes.
+//! Controlled mask custody for membership and ordered queries, plus the
+//! ordered scalar policy. Public work and mask stock have separate lifetimes.
 
 use super::*;
 use crate::exec::arrow_operation_budget::{ArrowOperationBudget, ArrowOperationShape};
@@ -47,10 +47,9 @@ impl ControlledRowOutcome {
         &self,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Option<RuntimeFilterRowEffect>, KernelFailure> {
-        let mut work = EvaluationCheckpoints::new(control);
-        work.flush()?;
-        let effect = self.outcome.effect_observed(|| work.step())?;
-        work.finish()?;
+        control.checkpoint(0)?;
+        let effect = self.outcome.effect();
+        control.checkpoint(u32::from(effect.is_some()))?;
         Ok(effect)
     }
 }
@@ -76,13 +75,13 @@ impl RowQueryPolicy for ControlledQueryPolicy<'_> {
     }
     fn matches_null(
         &mut self,
-        _: &dyn RuntimeFilterArtifactQuery,
+        _: &dyn RuntimeFilterOrderedQuery,
     ) -> ExecutionResult<Result<bool, RuntimeFilterArtifactQueryError>> {
         split_query_verdict(self.query.matches_null_controlled(self.control))
     }
     fn non_null_value_may_match(
         &mut self,
-        _: &dyn RuntimeFilterArtifactQuery,
+        _: &dyn RuntimeFilterOrderedQuery,
         value: RuntimeFilterScalarRef<'_>,
     ) -> ExecutionResult<Result<bool, RuntimeFilterArtifactQueryError>> {
         split_query_verdict(
@@ -95,7 +94,7 @@ impl RowQueryPolicy for ControlledQueryPolicy<'_> {
 pub(crate) fn evaluate_rows_controlled(
     binding_id: RuntimeFilterBindingId,
     logical_version: LogicalVersion,
-    artifact: &dyn RuntimeFilterArtifactQuery,
+    artifact: &dyn RuntimeFilterOrderedQuery,
     input: &ArrayRef,
     host: Arc<dyn AggregateStateAllocator>,
     control: &dyn KernelEvaluationControl,
@@ -111,14 +110,29 @@ pub(crate) fn evaluate_rows_controlled(
             "compiled ordered runtime-filter artifact has no controlled scalar query",
         ))
     })?;
-    let authority = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
-    let _prefix = authority.reserve_operation(source_custody_prefix_facts().requests().bytes())?;
     let mut policy = ControlledQueryPolicy {
         query,
         control,
         work: EvaluationCheckpoints::new(control),
     };
-    policy.work.flush()?;
+
+    with_controlled_mask(host, input, control, || {
+        let result = evaluate_rows_with(&mut policy, binding_id, logical_version, artifact, input)?;
+        policy.work.finish()?;
+        Ok(result)
+    })
+}
+
+/// Both evaluation modes hold the same operation budget and mask charge.
+pub(super) fn with_controlled_mask(
+    host: Arc<dyn AggregateStateAllocator>,
+    input: &ArrayRef,
+    control: &dyn KernelEvaluationControl,
+    evaluate: impl FnOnce() -> ExecutionResult<RuntimeFilterRowOutcome>,
+) -> ExecutionResult<ControlledRowOutcome> {
+    let authority = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
+    let _prefix = authority.reserve_operation(source_custody_prefix_facts().requests().bytes())?;
+    control.checkpoint(0)?;
     let _public_work = ArrowOperationBudget::admit(
         Arc::clone(&host),
         ArrowOperationShape {
@@ -130,7 +144,7 @@ pub(crate) fn evaluate_rows_controlled(
         },
     )?;
     let mut result = ControlledRowOutcome {
-        outcome: evaluate_rows_with(&mut policy, binding_id, logical_version, artifact, input)?,
+        outcome: evaluate()?,
         _mask_stock: None,
     };
     if let RuntimeFilterRowEvaluation::Evaluated { mask, .. } = &result.outcome.evaluation {
@@ -141,10 +155,9 @@ pub(crate) fn evaluate_rows_controlled(
         drop(reservation);
         result._mask_stock = Some(charge);
     }
-    policy.work.finish()?;
+    control.checkpoint(0)?;
     Ok(result)
 }
 
 #[cfg(test)]
-#[path = "controlled_tests.rs"]
 mod tests;

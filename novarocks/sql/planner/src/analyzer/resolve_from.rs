@@ -357,7 +357,7 @@ impl<'a> super::AnalyzerContext<'a> {
     }
 
     #[recursive::recursive]
-    fn analyze_relation_with_alias(
+    pub(super) fn analyze_relation_with_alias(
         &self,
         factor: &ast::Relation,
         outer_scope: Option<&AnalyzerScope>,
@@ -386,12 +386,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.analyze_join_after_left(join, left, scope)
             }
             ast::Relation::Table(node) => self.analyze_table_relation(node, alias),
-            ast::Relation::TableSubquery(node) => {
-                self.analyze_derived_relation(&node.query, alias, node.span)
-            }
-            ast::Relation::Lateral(node) => {
-                self.analyze_derived_relation(&node.query, alias, node.span)
-            }
+            ast::Relation::TableSubquery(node) => self.analyze_derived_relation(&node.query, alias),
+            ast::Relation::Lateral(node) => self.analyze_derived_relation(&node.query, alias),
             ast::Relation::Unnest(node) => self.analyze_unnest(
                 &node.expressions,
                 alias,
@@ -401,13 +397,14 @@ impl<'a> super::AnalyzerContext<'a> {
             ),
             ast::Relation::TableFunction(node) => self.analyze_table_function(node, alias),
             ast::Relation::JsonTable(node) => self.analyze_json_table(node, alias, outer_scope),
-            ast::Relation::PatternRecognition(_)
-            | ast::Relation::Sampled(_)
-            | ast::Relation::Pivot(_)
-            | ast::Relation::Nearest(_) => Err(AnalyzeError::unsupported_expression(
-                "relation profile is not supported",
-                factor.span(),
-            )),
+            ast::Relation::Sampled(node) => self.analyze_sampled_relation(node, alias),
+            ast::Relation::Pivot(node) => self.analyze_pivot(node, alias),
+            ast::Relation::PatternRecognition(_) | ast::Relation::Nearest(_) => {
+                Err(AnalyzeError::unsupported_expression(
+                    "relation profile is not supported",
+                    factor.span(),
+                ))
+            }
         }
     }
 
@@ -1062,16 +1059,20 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         subquery: &ast::Query,
         alias: Option<RelationAlias<'_>>,
-        span: novarocks_sql_parser::Span,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        let alias_name = alias
-            .as_ref()
-            .map(|a| a.name.value.clone())
-            .ok_or_else(|| {
-                AnalyzeError::invalid_query_shape("subquery in FROM requires an alias", span)
-            })?;
-
         let resolved_query = self.analyze_query(subquery)?;
+        self.derived_relation(resolved_query, alias)
+    }
+
+    /// The rows of a query as a relation of the enclosing FROM clause.
+    pub(super) fn derived_relation(
+        &self,
+        resolved_query: ResolvedQuery,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        // Without an alias, the columns answer to their own names only.
+        let alias_name = alias.as_ref().map(|a| a.name.value.clone());
+
         let output_columns = derived_table_output_columns(&resolved_query.output_columns, alias)?;
 
         // Build scope from subquery output columns.
@@ -1080,12 +1081,12 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut scope = self.new_scope();
         for col in &output_columns {
             self.check_control()?;
-            scope.add_field(Some(&alias_name), col);
+            scope.add_field(alias_name.as_deref(), col);
         }
 
         let relation = Relation::Subquery {
             query: novarocks_sql_parser::ast::AstBox::new(resolved_query),
-            alias: alias_name,
+            alias: alias_name.unwrap_or_default(),
             output_columns,
         };
 

@@ -98,6 +98,7 @@ fn mk_topn_group(memo: &mut Memo, child: GroupId) -> GroupId {
             offset: Some(0),
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![child],
     };

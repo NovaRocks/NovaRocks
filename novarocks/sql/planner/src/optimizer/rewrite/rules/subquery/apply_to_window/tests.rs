@@ -1190,6 +1190,7 @@ fn precond_rejects_limit_in_subtree() {
             requires_order: false,
             limit: Some(10),
             offset: None,
+            with_ties: false,
         }),
         vec![left.clone()],
         None,

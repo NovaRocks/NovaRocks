@@ -109,48 +109,37 @@ pub(crate) trait RuntimeFilterKeyProvider {
         array: &ArrayRef,
         snapshot: &execution::RuntimeFilterSnapshot,
     ) -> ExecutionResult<RuntimeFilterApplication> {
-        apply_legacy_runtime_filter_snapshot(input, array, snapshot)
+        apply_membership_snapshot(input, array, snapshot)
     }
 }
 
-fn apply_legacy_runtime_filter_snapshot(
+fn apply_membership_snapshot(
     input: Chunk,
     array: &ArrayRef,
     snapshot: &execution::RuntimeFilterSnapshot,
 ) -> ExecutionResult<RuntimeFilterApplication> {
-    apply_runtime_filter_snapshot_with(input, array, snapshot, |input, mask| {
-        input.filter_rows(mask).map_err(arrow_failure)
-    })
-}
-
-fn apply_runtime_filter_snapshot_with<F>(
-    input: Chunk,
-    array: &ArrayRef,
-    snapshot: &execution::RuntimeFilterSnapshot,
-    mut filter: F,
-) -> ExecutionResult<RuntimeFilterApplication>
-where
-    F: FnMut(&Chunk, &arrow::array::BooleanArray) -> ExecutionResult<Chunk>,
-{
-    let outcome = execution::evaluator::evaluate_rows(
+    let outcome = execution::evaluator::membership::evaluate_membership_rows(
         snapshot.binding_id(),
         snapshot.logical_version(),
-        snapshot.artifact_query().as_ref(),
+        snapshot.membership()?,
         array,
     )
     .map_err(ExecutionFailure::from)?;
-    let execution::RuntimeFilterRowEvaluation::Evaluated { mask, .. } = outcome.evaluation() else {
+    let execution::RuntimeFilterRowEvaluation::Evaluated { mask, selected, .. } =
+        outcome.evaluation()
+    else {
         return Ok(RuntimeFilterApplication::NotEvaluated(input));
     };
     let effect = outcome
         .effect()
         .expect("evaluated runtime-filter row outcome has an effect");
-    let output = if mask.iter().all(|value| value == Some(true)) {
+    // Ordinary consumers retain the original chunk even for an empty batch.
+    let output = if *selected == mask.len() {
         Some(input)
-    } else if mask.iter().all(|value| value != Some(true)) {
+    } else if *selected == 0 {
         None
     } else {
-        Some(filter(&input, mask)?)
+        Some(input.filter_rows(mask).map_err(arrow_failure)?)
     };
     Ok(RuntimeFilterApplication::Evaluated { output, effect })
 }
@@ -905,7 +894,7 @@ mod tests {
     use crate::runtime_filter::{
         self as execution, RuntimeFilterArtifactQueryError, RuntimeFilterBindingId,
         RuntimeFilterChannelId, RuntimeFilterConsumerContract, RuntimeFilterExecutionContract,
-        RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics, RuntimeFilterScalarRef,
+        RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
     };
     use arrow::array::{Array, Int32Array};
     use arrow::datatypes::DataType;
@@ -1260,22 +1249,31 @@ mod tests {
             Ok(true)
         }
 
-        fn non_null_value_may_match(
-            &self,
-            value: RuntimeFilterScalarRef<'_>,
-        ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-            match value {
-                RuntimeFilterScalarRef::Int32(value) => Ok(value == self.accepted),
-                _ => Err(RuntimeFilterArtifactQueryError::ContractViolation),
-            }
-        }
-
         fn non_null_range_may_match(
             &self,
             _: &ConnectorScalarValue,
             _: &ConnectorScalarValue,
         ) -> Result<bool, RuntimeFilterArtifactQueryError> {
             Ok(true)
+        }
+    }
+    impl crate::runtime_filter::MembershipBatchQuery for Int32MembershipQuery {
+        fn probe(
+            &self,
+            values: crate::runtime_filter::MembershipValuesRef<'_>,
+            hits: &mut [u64],
+            _control: Option<&dyn crate::runtime_filter::KernelEvaluationControl>,
+        ) -> Result<(), crate::runtime_filter::RuntimeFilterControlledQueryError> {
+            let crate::runtime_filter::MembershipValuesRef::Int32(keys) = values else {
+                panic!("unexpected membership carrier")
+            };
+
+            for (i, key) in keys.iter().enumerate() {
+                if *key == self.accepted {
+                    hits[i / 64] |= 1 << (i % 64);
+                }
+            }
+            Ok(())
         }
     }
 
@@ -1490,7 +1488,9 @@ mod tests {
             RuntimeFilterBindingId::new(1),
             execution::LogicalVersion::FIRST,
             [0; 32],
-            Arc::new(Int32MembershipQuery { accepted: 2 }),
+            crate::runtime_filter::RuntimeFilterQuery::Membership(Arc::new(Int32MembershipQuery {
+                accepted: 2,
+            })),
         ));
         let session: execution::RuntimeFilterSessionRef = Arc::new(SubscriptionSession {
             calls: Arc::new(AtomicUsize::new(0)),
@@ -1636,7 +1636,9 @@ mod tests {
                 RuntimeFilterBindingId::new(1),
                 execution::LogicalVersion::FIRST,
                 [0; 32],
-                Arc::new(Int32MembershipQuery { accepted: value }),
+                crate::runtime_filter::RuntimeFilterQuery::Membership(Arc::new(
+                    Int32MembershipQuery { accepted: value },
+                )),
             ),
         ))
     }
@@ -1699,6 +1701,28 @@ mod tests {
             error.same_occurrence(&original),
             "the original source occurrence survives the created-key path"
         );
+    }
+
+    pub(super) fn membership_application_fixture(
+        state: &RuntimeState,
+        values: &[i32],
+    ) -> (
+        CompiledRuntimeFilterKeys,
+        Chunk,
+        Arc<execution::RuntimeFilterSnapshot>,
+    ) {
+        let fixture = compiled_consumers(state.error_state());
+        let mut keys = fixture.consumers.driver_keys();
+        keys.bind_construction_factory(actual_evaluation_factory(state));
+        keys.bind_runtime_state(state);
+        let execution::SnapshotAcquireOutcome::Published(snapshot) = accepting(2) else {
+            unreachable!()
+        };
+        (
+            keys,
+            compiled_int_chunk(fixture.input_schema, values),
+            snapshot,
+        )
     }
 
     fn compiled_int_chunk(schema: arrow::datatypes::SchemaRef, values: &[i32]) -> Chunk {

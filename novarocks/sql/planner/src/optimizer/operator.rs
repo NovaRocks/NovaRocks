@@ -462,6 +462,7 @@ pub(crate) struct SortOp {
 pub(crate) struct LimitOp {
     pub requires_order: bool,
     pub limit: Option<i64>,
+    pub with_ties: bool,
     pub offset: Option<i64>,
 }
 
@@ -469,6 +470,8 @@ pub(crate) struct LimitOp {
 pub(crate) struct TopNOp {
     pub items: Vec<SortKey>,
     pub limit: Option<i64>,
+    /// Rows equal to the last kept row under `items` are kept as well.
+    pub with_ties: bool,
     pub offset: Option<i64>,
     pub phase: TopNPhase,
     pub is_split: bool,

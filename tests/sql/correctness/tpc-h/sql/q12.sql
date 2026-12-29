@@ -15,31 +15,31 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
-select
-    l_shipmode,
-    sum(case
-            when o_orderpriority = '1-URGENT'
-                or o_orderpriority = '2-HIGH'
-                then cast (1 as bigint)
-            else cast(0 as bigint)
-        end) as high_line_count,
-    sum(case
-            when o_orderpriority <> '1-URGENT'
-                and o_orderpriority <> '2-HIGH'
-                then cast (1 as bigint)
-            else cast(0 as bigint)
-        end) as low_line_count
-from
-    orders,
-    lineitem
-where
-        o_orderkey = l_orderkey
-  and l_shipmode in ('REG AIR', 'MAIL')
-  and l_commitdate < l_receiptdate
-  and l_shipdate < l_commitdate
-  and l_receiptdate >= date '1997-01-01'
-  and l_receiptdate < date '1998-01-01'
-group by
-    l_shipmode
-order by
-    l_shipmode ;
+SELECT
+  l_shipmode,
+  sum(CASE
+      WHEN o_orderpriority = '1-URGENT'
+           OR o_orderpriority = '2-HIGH'
+        THEN 1
+      ELSE 0
+      END) AS high_line_count,
+  sum(CASE
+      WHEN o_orderpriority <> '1-URGENT'
+           AND o_orderpriority <> '2-HIGH'
+        THEN 1
+      ELSE 0
+      END) AS low_line_count
+FROM
+  orders,
+  lineitem
+WHERE
+  o_orderkey = l_orderkey
+  AND l_shipmode IN ('MAIL', 'SHIP')
+  AND l_commitdate < l_receiptdate
+  AND l_shipdate < l_commitdate
+  AND l_receiptdate >= DATE '1994-01-01'
+  AND l_receiptdate < DATE '1994-01-01' + INTERVAL '1' YEAR
+GROUP BY
+  l_shipmode
+ORDER BY
+  l_shipmode;

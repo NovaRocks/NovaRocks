@@ -170,21 +170,14 @@ impl RuntimeFilterArtifactQuery for LiteralOrderQuery {
     fn data_type(&self) -> &DataType {
         &self.data_type
     }
-    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
-        Some(self)
-    }
+
     fn matches_null(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
         panic!("uncontrolled NULL query")
     }
     fn has_non_null_matches(&self) -> Result<bool, RuntimeFilterArtifactQueryError> {
         panic!("uncontrolled existence query")
     }
-    fn non_null_value_may_match(
-        &self,
-        _: RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        panic!("uncontrolled scalar query")
-    }
+
     fn non_null_range_may_match(
         &self,
         _: &ConnectorScalarValue,
@@ -193,6 +186,18 @@ impl RuntimeFilterArtifactQuery for LiteralOrderQuery {
         panic!("uncontrolled range query")
     }
 }
+impl crate::runtime_filter::RuntimeFilterOrderedQuery for LiteralOrderQuery {
+    fn controlled_scalar_query(&self) -> Option<&dyn RuntimeFilterControlledScalarQuery> {
+        Some(self)
+    }
+    fn non_null_value_may_match(
+        &self,
+        _: RuntimeFilterScalarRef<'_>,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        panic!("uncontrolled scalar query")
+    }
+}
+
 impl RuntimeFilterControlledScalarQuery for LiteralOrderQuery {
     fn matches_null_controlled(
         &self,

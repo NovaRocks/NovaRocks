@@ -26,18 +26,18 @@ use super::{CompileNeedId, PreparedRequiredConstant, SqlCompileControl, SqlCompi
 use crate::analyze_error::AnalyzeError;
 
 #[derive(Clone, Debug)]
-pub struct TableSequenceArgumentNeed {
+pub struct RelationArgumentNeed {
     id: CompileNeedId,
     prepared: Arc<PreparedRequiredConstant>,
 }
 
-impl PartialEq for TableSequenceArgumentNeed {
+impl PartialEq for RelationArgumentNeed {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id && Arc::ptr_eq(&self.prepared, &other.prepared)
     }
 }
 
-impl TableSequenceArgumentNeed {
+impl RelationArgumentNeed {
     pub const fn id(&self) -> CompileNeedId {
         self.id
     }
@@ -48,14 +48,14 @@ impl TableSequenceArgumentNeed {
 }
 
 #[derive(Debug)]
-pub struct TableSequenceArgumentFact {
-    need: TableSequenceArgumentNeed,
-    value: Option<i64>,
+pub struct RelationArgumentFact {
+    need: RelationArgumentNeed,
+    value: ConstantValue,
 }
 
-impl TableSequenceArgumentFact {
+impl RelationArgumentFact {
     pub fn from_evaluated(
-        need: &TableSequenceArgumentNeed,
+        need: &RelationArgumentNeed,
         value: ConstantValue,
     ) -> Result<Self, SqlCompileError> {
         let control = need.prepared().control();
@@ -68,12 +68,12 @@ impl TableSequenceArgumentFact {
             })?
         {
             return Err(SqlCompileError::InvalidRequest(
-                "table sequence argument fact differs from the prepared type".into(),
+                "relation argument fact differs from the prepared type".into(),
             ));
         }
         Ok(Self {
             need: need.clone(),
-            value: value.try_i64()?,
+            value,
         })
     }
 
@@ -81,7 +81,7 @@ impl TableSequenceArgumentFact {
         self.need.id
     }
 
-    pub(super) fn matches(&self, need: &TableSequenceArgumentNeed) -> bool {
+    pub(super) fn matches(&self, need: &RelationArgumentNeed) -> bool {
         self.need == *need
     }
 }
@@ -89,34 +89,36 @@ impl TableSequenceArgumentFact {
 /// Each entry is one visit by the original relation analyzer. The order is
 /// taken from its real CTE/view expansion, so equal spans and identical
 /// expressions in different appearances remain separate computations.
-pub(crate) struct TableSequenceOccurrence {
+pub(crate) struct RelationArgumentOccurrence {
     syntax: Vec<(usize, ast::Expr)>,
     span: Span,
-    arguments: Vec<TableSequenceArgumentNeed>,
+    arguments: Vec<RelationArgumentNeed>,
 }
 
 // Design: ADR-0255 (docs/adr/ADR-0255-collection-calls-and-relational-sequence.md)
-pub(crate) enum TableSequencePass {
+pub(crate) enum RelationArgumentPass {
     SchemaOnly(Arc<PureEngineFunctionCatalog>),
-    Request(RefCell<TableSequenceRequestPass>),
-    Resume(RefCell<std::vec::IntoIter<(TableSequenceOccurrence, [Option<i64>; 3])>>),
+    Request(RefCell<RelationArgumentRequestPass>),
+    Resume(RefCell<std::vec::IntoIter<(RelationArgumentOccurrence, Vec<ConstantValue>)>>),
 }
 
-pub(crate) struct TableSequenceRequestPass {
+pub(crate) struct RelationArgumentRequestPass {
     sealed: Arc<PureEngineFunctionCatalog>,
     next_id: u32,
-    occurrences: Vec<TableSequenceOccurrence>,
+    occurrences: Vec<RelationArgumentOccurrence>,
 }
 
-impl TableSequencePass {
+impl RelationArgumentPass {
     pub(crate) fn request(sealed: Arc<PureEngineFunctionCatalog>, first_id: u32) -> Self {
-        Self::Request(RefCell::new(TableSequenceRequestPass {
+        Self::Request(RefCell::new(RelationArgumentRequestPass {
             sealed,
             next_id: first_id,
             occurrences: Vec::new(),
         }))
     }
 
+    /// The value of each supplied argument, once the statement evaluated them.
+    /// `None` while this pass only finds out which schema the query has.
     pub(crate) fn visit(
         &self,
         supplied: Vec<(usize, &ast::Expr)>,
@@ -125,15 +127,15 @@ impl TableSequencePass {
             &ast::Expr,
             Arc<PureEngineFunctionCatalog>,
         ) -> Result<PreparedRequiredConstant, AnalyzeError>,
-    ) -> Result<[i64; 3], AnalyzeError> {
+    ) -> Result<Option<Vec<ConstantValue>>, AnalyzeError> {
         match self {
             Self::SchemaOnly(sealed) => {
+                // A stored definition keeps its original syntax. Its reading
+                // statement requests and evaluates the actual arguments.
                 for (_, expression) in supplied {
                     prepare(expression, Arc::clone(sealed))?;
                 }
-                // A stored definition keeps its original syntax. Its reading
-                // statement requests and evaluates the actual arguments.
-                Ok([0, 0, 1])
+                Ok(None)
             }
             Self::Request(request) => {
                 let mut request = request.borrow_mut();
@@ -142,14 +144,14 @@ impl TableSequencePass {
                     let prepared = prepare(expression, Arc::clone(&request.sealed))?;
                     let id = CompileNeedId::new(request.next_id);
                     request.next_id = request.next_id.checked_add(1).ok_or_else(|| {
-                        AnalyzeError::internal("table sequence argument identity overflow")
+                        AnalyzeError::internal("relation argument identity overflow")
                     })?;
-                    arguments.push(TableSequenceArgumentNeed {
+                    arguments.push(RelationArgumentNeed {
                         id,
                         prepared: Arc::new(prepared),
                     });
                 }
-                request.occurrences.push(TableSequenceOccurrence {
+                request.occurrences.push(RelationArgumentOccurrence {
                     syntax: supplied
                         .into_iter()
                         .map(|(slot, expr)| (slot, expr.clone()))
@@ -157,13 +159,11 @@ impl TableSequencePass {
                     span,
                     arguments,
                 });
-                // A discovery plan describes the relation's schema only. The
-                // completion driver never sends this range to statistics.
-                Ok([0, 0, 1])
+                Ok(None)
             }
             Self::Resume(resume) => {
                 let (occurrence, values) = resume.borrow_mut().next().ok_or_else(|| {
-                    AnalyzeError::internal("missing requested table sequence occurrence")
+                    AnalyzeError::internal("missing requested relation argument occurrence")
                 })?;
                 if occurrence.span != span
                     || !occurrence
@@ -172,20 +172,11 @@ impl TableSequencePass {
                         .map(|(slot, expr)| (*slot, expr))
                         .eq(supplied.iter().copied())
                 {
-                    return Err(AnalyzeError::internal("changed table sequence occurrence"));
+                    return Err(AnalyzeError::internal(
+                        "changed relation argument occurrence",
+                    ));
                 }
-                for (slot, syntax) in supplied {
-                    if values[slot].is_none() {
-                        return Err(AnalyzeError::invalid_function_argument(
-                            "Table function sequence arguments must not be NULL",
-                            syntax.span(),
-                        ));
-                    }
-                }
-                validate_range(
-                    values.map(|value| value.expect("all bound parameters checked")),
-                    span,
-                )
+                Ok(Some(values))
             }
         }
     }
@@ -194,7 +185,7 @@ impl TableSequencePass {
         matches!(self, Self::Request(request) if !request.borrow().occurrences.is_empty())
     }
 
-    pub(super) fn into_requests(self) -> (Vec<TableSequenceOccurrence>, u32) {
+    pub(super) fn into_requests(self) -> (Vec<RelationArgumentOccurrence>, u32) {
         let Self::Request(state) = self else {
             unreachable!("request pass created by the completion driver")
         };
@@ -202,9 +193,7 @@ impl TableSequencePass {
         (state.occurrences, state.next_id)
     }
 
-    pub(super) fn needs(
-        occurrences: &[TableSequenceOccurrence],
-    ) -> Box<[TableSequenceArgumentNeed]> {
+    pub(super) fn needs(occurrences: &[RelationArgumentOccurrence]) -> Box<[RelationArgumentNeed]> {
         occurrences
             .iter()
             .flat_map(|occurrence| occurrence.arguments.iter().cloned())
@@ -212,8 +201,8 @@ impl TableSequencePass {
     }
 
     pub(super) fn resume(
-        occurrences: Vec<TableSequenceOccurrence>,
-        facts: Box<[TableSequenceArgumentFact]>,
+        occurrences: Vec<RelationArgumentOccurrence>,
+        facts: Box<[RelationArgumentFact]>,
         control: &SqlCompileControl,
     ) -> Result<Self, SqlCompileError> {
         let mut values: std::collections::BTreeMap<_, _> = facts
@@ -223,14 +212,14 @@ impl TableSequencePass {
             .collect();
         let mut resolved = Vec::with_capacity(occurrences.len());
         for occurrence in occurrences {
-            let mut range = [Some(0), None, Some(1)];
-            for ((slot, _), need) in occurrence.syntax.iter().zip(&occurrence.arguments) {
+            let mut supplied = Vec::with_capacity(occurrence.arguments.len());
+            for need in &occurrence.arguments {
                 control.check()?;
-                range[*slot] = values.remove(&need.id()).ok_or_else(|| {
-                    SqlCompileError::InvalidRequest("missing table sequence argument fact".into())
-                })?;
+                supplied.push(values.remove(&need.id()).ok_or_else(|| {
+                    SqlCompileError::InvalidRequest("missing relation argument fact".into())
+                })?);
             }
-            resolved.push((occurrence, range));
+            resolved.push((occurrence, supplied));
         }
         Ok(Self::Resume(RefCell::new(resolved.into_iter())))
     }
@@ -240,7 +229,7 @@ impl TableSequencePass {
             && results.borrow().len() != 0
         {
             return Err(SqlCompileError::InvalidRequest(
-                "unused table sequence occurrence facts".into(),
+                "unused relation argument occurrence facts".into(),
             ));
         }
         Ok(())

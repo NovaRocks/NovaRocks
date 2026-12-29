@@ -68,8 +68,10 @@ mod window_inputs;
 pub(crate) use resolve_expr::{
     unsupported_call_facts, unsupported_control_expression_reason, unsupported_predicate_reason,
 };
+mod pivot;
 mod policy;
 mod resolve_from;
+mod sampling;
 pub(crate) mod table_expansion;
 mod value_conversion;
 mod view;
@@ -98,7 +100,7 @@ use crate::analysis::{
 
 use auto_grouping::is_auto_group_by;
 use grouping_sets::{GroupingKey, GroupingSpec};
-use helpers::{expr_display_name, extract_limit, extract_offset};
+use helpers::{expr_display_name, extract_limit, extract_offset, limit_keeps_ties};
 use scope::AnalyzerScope;
 
 #[cfg(test)]
@@ -226,7 +228,7 @@ pub(crate) fn analyze_mv_policies(
     let sequence = function_catalog
         .execution_seal()
         .cloned()
-        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
+        .map(crate::compiler::relation_arguments::RelationArgumentPass::SchemaOnly);
     let (resolved, registry, mut factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
@@ -291,7 +293,7 @@ pub(crate) fn analyze_mv_definition_with_factory(
     let sequence = function_catalog
         .execution_seal()
         .cloned()
-        .map(crate::compiler::table_sequence::TableSequencePass::SchemaOnly);
+        .map(crate::compiler::relation_arguments::RelationArgumentPass::SchemaOnly);
     let (query, registry, factory) =
         analyze_with_factory_and_function_catalog_and_assignments_inner(
             query,
@@ -414,7 +416,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
     root_session_admitted: bool,
     statement_relation: Option<&crate::compiler::StatementSystemRelationSource>,
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
-    table_sequence: Option<&crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     purpose: QueryAnalysisPurpose,
 ) -> Result<
     (
@@ -439,7 +441,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
         statement_relation,
         prepared_parameters,
         purpose,
-        table_sequence,
+        relation_arguments,
         view::ViewAnalysisStack::default(),
     )
 }
@@ -639,7 +641,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
     statement_relation: Option<&crate::compiler::StatementSystemRelationSource>,
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
     purpose: QueryAnalysisPurpose,
-    table_sequence: Option<&crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     view_stack: view::ViewAnalysisStack,
 ) -> Result<
     (
@@ -704,7 +706,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         materialized_values,
         statement_relation,
         prepared_parameters,
-        table_sequence,
+        relation_arguments,
         control,
         sql_semantics: sql_semantics.clone(),
         factory: factory.clone(),
@@ -768,6 +770,8 @@ struct GroupingAnalysis {
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
+    /// Aggregate inputs that hold a subquery are computed below the aggregation.
+    projects_aggregate_inputs: std::cell::Cell<bool>,
     select_items: std::cell::RefCell<Option<order_by::SelectItems>>,
 }
 
@@ -884,7 +888,7 @@ pub(super) struct AnalyzerContext<'a> {
         &'a crate::compiler::StatementSystemRelationSource,
     )>,
     prepared_parameters: Option<&'a crate::compiler::SqlPreparedParameters>,
-    table_sequence: Option<&'a crate::compiler::table_sequence::TableSequencePass>,
+    relation_arguments: Option<&'a crate::compiler::relation_arguments::RelationArgumentPass>,
     pub(super) catalog: &'a dyn PlannerTableProvider,
     pub(super) current_database: &'a str,
     pub(super) function_catalog: &'a dyn crate::compiler::SqlFunctionCatalog,
@@ -985,6 +989,7 @@ impl<'a> AnalyzerContext<'a> {
                     windows: std::cell::RefCell::default(),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
+                    projects_aggregate_inputs: std::cell::Cell::new(false),
                     select_items: std::cell::RefCell::new(None),
                 }))
             })
@@ -1258,7 +1263,7 @@ impl<'a> AnalyzerContext<'a> {
             materialized_values: self.materialized_values,
             statement_relation: self.statement_relation,
             prepared_parameters: self.prepared_parameters,
-            table_sequence: self.table_sequence,
+            relation_arguments: self.relation_arguments,
             catalog: self.catalog,
             current_database: self.current_database,
             function_catalog: self.function_catalog,
@@ -1368,6 +1373,7 @@ impl<'a> AnalyzerContext<'a> {
 
             // Extract LIMIT / OFFSET
             let limit = extract_limit(modifiers, ctx.prepared_parameters)?;
+            let with_ties = limit_keeps_ties(modifiers)?;
             let offset = extract_offset(modifiers, ctx.prepared_parameters)?;
 
             // Build output columns from the body
@@ -1377,6 +1383,7 @@ impl<'a> AnalyzerContext<'a> {
                 body,
                 order_by,
                 limit,
+                with_ties,
                 offset,
                 output_columns,
                 local_cte_ids,
@@ -1632,6 +1639,7 @@ impl<'a> AnalyzerContext<'a> {
             }),
             order_by: vec![],
             limit: None,
+            with_ties: false,
             offset: None,
             output_columns: output_cols,
             local_cte_ids: vec![],
@@ -1836,13 +1844,39 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         select: &ast::Select,
         from: Option<Relation>,
-        scope: AnalyzerScope,
+        mut scope: AnalyzerScope,
+        grouping: Option<&GroupingSpec<'_>>,
+    ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
+        let (mut resolved_select, mut output_columns) =
+            self.analyze_select_clauses(select, from, &scope, grouping)?;
+
+        // --- Subquery rewriting ---
+        // If the WHERE or HAVING clause contained subqueries (recorded as
+        // SubqueryPlaceholder nodes), rewrite them into JOINs now.
+        let has_subqueries = !self.collected_subqueries.borrow().is_empty();
+        if has_subqueries {
+            self.retain_select_items(&resolved_select.projection);
+            self.rewrite_subqueries(&mut resolved_select, &mut scope)?;
+            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
+            sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
+        }
+        Ok((resolved_select, output_columns))
+    }
+
+    /// Bind the clauses of a SELECT over its FROM relation. The subqueries that
+    /// they contain stay in `collected_subqueries`.
+    #[inline(never)]
+    fn analyze_select_clauses(
+        &self,
+        select: &ast::Select,
+        from: Option<Relation>,
+        scope: &AnalyzerScope,
         grouping: Option<&GroupingSpec<'_>>,
     ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
         // --- WHERE clause ---
         let filter = match &select.selection {
             Some(expr) => Some(self.require_boolean_predicate(
-                self.analyze_expr(expr, &scope)?,
+                self.analyze_expr(expr, scope)?,
                 "WHERE clause",
                 expr.span(),
             )?),
@@ -1865,11 +1899,11 @@ impl<'a> AnalyzerContext<'a> {
                 .collect(),
         };
         let has_aggregation =
-            self.analyze_select_inputs(select, &scope, select.group_by.is_some())?;
+            self.analyze_select_inputs(select, scope, select.group_by.is_some())?;
         // --- SELECT list (before GROUP BY so ordinals and AUTO can reuse its items) ---
-        let (projection, mut output_columns, output_spans) = self
+        let (projection, output_columns, output_spans) = self
             .analyze_spanned_projection(&select.projection, |items| {
-                self.analyze_projection(items, &scope)
+                self.analyze_projection(items, scope)
             })?;
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
@@ -1889,7 +1923,7 @@ impl<'a> AnalyzerContext<'a> {
         } in group_by_keys
         {
             if column_only {
-                let typed = self.analyze_expr(gb_expr, &scope)?;
+                let typed = self.analyze_expr(gb_expr, scope)?;
                 self.check_grouping_column(gb_expr, &typed)?;
                 group_by.push(typed);
                 continue;
@@ -1955,7 +1989,7 @@ impl<'a> AnalyzerContext<'a> {
                 group_by.push(projection[pos - 1].expr.clone());
                 continue;
             }
-            let typed = self.analyze_expr(gb_expr, &scope)?;
+            let typed = self.analyze_expr(gb_expr, scope)?;
             if contains_subquery_placeholder(&typed) {
                 return Err(AnalyzeError::unsupported_query_shape(
                     "subquery is not supported in GROUP BY",
@@ -1998,7 +2032,7 @@ impl<'a> AnalyzerContext<'a> {
         // --- HAVING ---
         let having = match &select.having {
             Some(expr) => Some(self.require_boolean_predicate(
-                self.analyze_expr(expr, &scope)?,
+                self.analyze_expr(expr, scope)?,
                 "HAVING clause",
                 expr.span(),
             )?),
@@ -2035,7 +2069,7 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        let mut resolved_select = ResolvedSelect {
+        let resolved_select = ResolvedSelect {
             from,
             filter,
             group_by,
@@ -2043,25 +2077,10 @@ impl<'a> AnalyzerContext<'a> {
             projection,
             has_aggregation,
             distinct,
-            repeat: None,
+            repeat: grouping_sets.map(grouping_sets::GroupingSets::into_repeat),
             apply_specs: (Vec::new()).into(),
             predicate_apply_specs: (Vec::new()).into(),
         };
-
-        // --- Subquery rewriting ---
-        // If the WHERE or HAVING clause contained subqueries (recorded as
-        // SubqueryPlaceholder nodes), rewrite them into JOINs now.
-        let has_subqueries = !self.collected_subqueries.borrow().is_empty();
-        if has_subqueries {
-            self.retain_select_items(&resolved_select.projection);
-            let mut mutable_scope = scope;
-            self.rewrite_subqueries(&mut resolved_select, &mut mutable_scope)?;
-            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
-            sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
-        }
-        if let Some(sets) = grouping_sets {
-            resolved_select.repeat = Some(sets.into_repeat());
-        }
 
         Ok((resolved_select, output_columns))
     }
@@ -2074,6 +2093,17 @@ impl<'a> AnalyzerContext<'a> {
         spec: &GroupingSpec<'_>,
     ) -> Result<(QueryBody, Vec<OutputColumn>), AnalyzeError> {
         let (mut sel, mut cols) = self.analyze_select_in_semantic_scope(select, Some(spec))?;
+        self.finish_grouping_sets(&mut sel, &mut cols)?;
+        Ok((QueryBody::Select(sel), cols))
+    }
+
+    /// Add the keys that only Repeat computes, and let the written keys be NULL
+    /// where a set leaves them out.
+    fn finish_grouping_sets(
+        &self,
+        sel: &mut ResolvedSelect,
+        cols: &mut [OutputColumn],
+    ) -> Result<(), AnalyzeError> {
         let mut repeat = sel
             .repeat
             .take()
@@ -2162,7 +2192,7 @@ impl<'a> AnalyzerContext<'a> {
                     nulled_outputs.insert(item.output_column_id);
                 }
             }
-            for column in &mut cols {
+            for column in cols {
                 if nulled_outputs.contains(&column.column_id) {
                     column.value_type = column
                         .value_type
@@ -2173,8 +2203,22 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         sel.repeat = Some(repeat);
+        Ok(())
+    }
 
-        Ok((QueryBody::Select(sel), cols))
+    /// The aggregates of the current SELECT read their inputs from a projection
+    /// that `pivot` places below them, where any scalar subquery form works.
+    fn project_aggregate_inputs(&self) {
+        if let Some(state) = self.grouping_scope.borrow().as_ref() {
+            state.projects_aggregate_inputs.set(true);
+        }
+    }
+
+    fn projects_aggregate_inputs(&self) -> bool {
+        self.grouping_scope
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.projects_aggregate_inputs.get())
     }
 
     fn keeps_described_projection_origin(&self, expression: &ast::Expr) -> bool {
@@ -2556,6 +2600,7 @@ impl<'a> AnalyzerContext<'a> {
                 }
                 Ok(())
             }
+            Relation::Sampled(sampled) => self.collect_relation_scope(&sampled.input, scope),
             Relation::Join(join_rel) => {
                 let mut left = self.new_scope();
                 self.collect_relation_scope(&join_rel.left, &mut left)?;
@@ -2817,6 +2862,7 @@ fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQ
         }),
         order_by: vec![],
         limit: None,
+        with_ties: false,
         offset: None,
         output_columns,
         local_cte_ids: vec![],

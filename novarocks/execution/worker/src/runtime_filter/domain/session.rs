@@ -934,13 +934,13 @@ impl WorkerRuntimeFilterSession {
                     ),
                 ) {
                     worker_runtime_filter::materializer::MaterializationOutcome::Published(bundle) => {
-                        match worker_runtime_filter::artifact_query::WorkerRuntimeFilterArtifactQuery::membership_typed(&bundle, schema) {
+                        match worker_runtime_filter::artifact_query::WorkerMembershipQuery::membership_typed(&bundle, schema) {
                             Ok(query) => SnapshotAcquireOutcome::Published(Arc::new(
                                 RuntimeFilterSnapshot::new(
                                     consumer.contract.binding_id(),
                                     logical_version,
                                     schema.digest(),
-                                    Arc::new(query),
+                                    novarocks_execution::runtime_filter::RuntimeFilterQuery::Membership(Arc::new(query)),
                                 ),
                             )),
                             Err(error) => artifact_query_failure(error)?,
@@ -968,7 +968,7 @@ impl WorkerRuntimeFilterSession {
                         self.channel.max_artifact_bytes(),
                     ),
                 ) {
-                    Ok(bundle) => match worker_runtime_filter::artifact_query::WorkerRuntimeFilterArtifactQuery::ordered(
+                    Ok(bundle) => match worker_runtime_filter::artifact_query::WorkerOrderedQuery::ordered(
                         &bundle,
                         order,
                     ) {
@@ -977,7 +977,7 @@ impl WorkerRuntimeFilterSession {
                                 consumer.contract.binding_id(),
                                 logical_version,
                                 order.digest(),
-                                Arc::new(query),
+                                novarocks_execution::runtime_filter::RuntimeFilterQuery::Ordered(Arc::new(query)),
                             ),
                         )),
                         Err(error) => artifact_query_failure(error)?,

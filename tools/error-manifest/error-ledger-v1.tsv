@@ -117,6 +117,7 @@ sql.analyze.invalid_partition_by	Analyze	Active
 sql.analyze.invalid_plan	Analyze	Active
 sql.analyze.invalid_query_shape	Analyze	Active
 sql.analyze.invalid_row_filter	Analyze	Active
+sql.analyze.invalid_table_function_invocation	Analyze	Active
 sql.analyze.invalid_type_argument	Analyze	Active
 sql.analyze.invalid_view	Analyze	Active
 sql.analyze.invalid_window_frame	Analyze	Active
@@ -124,6 +125,7 @@ sql.analyze.invalid_window_reference	Analyze	Active
 sql.analyze.json_path_syntax	Analyze	Active
 sql.analyze.mismatched_column_aliases	Analyze	Active
 sql.analyze.missing_argument	Analyze	Active
+sql.analyze.missing_column_aliases	Analyze	Active
 sql.analyze.missing_column_name	Analyze	Active
 sql.analyze.missing_order_by	Analyze	Active
 sql.analyze.missing_over	Analyze	Active

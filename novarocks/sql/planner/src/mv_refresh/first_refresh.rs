@@ -1106,9 +1106,9 @@ pub fn analyze_mv_first_refresh_connector_write(
     artifact: SqlMvFirstRefreshArtifact,
     context: SqlMvFirstRefreshAnalyzeContext<'_>,
     evaluate: impl FnOnce(
-        Box<[crate::compiler::TableSequenceArgumentNeed]>,
+        Box<[crate::compiler::RelationArgumentNeed]>,
     ) -> Result<
-        Box<[crate::compiler::TableSequenceArgumentFact]>,
+        Box<[crate::compiler::RelationArgumentFact]>,
         crate::compiler::SqlCompileError,
     >,
 ) -> Result<SqlMvFirstRefreshAnalyzed, crate::compiler::SqlCompileError> {

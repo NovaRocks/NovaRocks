@@ -71,6 +71,9 @@ impl Rule for SplitTopN {
             op: Operator::LogicalTopN(TopNOp {
                 items: src.items.clone(),
                 limit: Some(window.limit),
+                // A local rank never exceeds the global rank, so each input
+                // keeps every peer the final node may return.
+                with_ties: src.with_ties,
                 offset: Some(0),
                 phase: TopNPhase::Partial,
                 is_split: false,
@@ -84,6 +87,7 @@ impl Rule for SplitTopN {
             op: Operator::LogicalTopN(TopNOp {
                 items: src.items.clone(),
                 limit: src.limit,
+                with_ties: src.with_ties,
                 offset: src.offset,
                 phase: TopNPhase::Final,
                 is_split: true,

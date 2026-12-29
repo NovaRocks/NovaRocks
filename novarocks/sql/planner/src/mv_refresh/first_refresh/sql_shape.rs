@@ -463,6 +463,8 @@ fn walk_factor(
         ast::Relation::TableSubquery(node) => walk_query(&mut node.query, visible_ctes, state),
         ast::Relation::Lateral(node) => walk_query(&mut node.query, visible_ctes, state),
         ast::Relation::Aliased(node) => walk_factor(&mut node.relation, visible_ctes, state),
+        ast::Relation::Sampled(node) => walk_factor(&mut node.relation, visible_ctes, state),
+        ast::Relation::Pivot(node) => walk_factor(&mut node.input, visible_ctes, state),
         ast::Relation::Join(node) => {
             walk_factor(&mut node.left, visible_ctes, state);
             walk_factor(&mut node.right, visible_ctes, state);

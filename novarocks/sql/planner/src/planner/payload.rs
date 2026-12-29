@@ -236,6 +236,9 @@ pub(crate) struct PlanSortNode {
 pub(crate) struct PlanLimitNode {
     pub requires_order: bool,
     pub limit: Option<i64>,
+    /// The limit also keeps every row equal to its last row. The input is the
+    /// Sort whose keys define that equality.
+    pub with_ties: bool,
     pub offset: Option<i64>,
 }
 

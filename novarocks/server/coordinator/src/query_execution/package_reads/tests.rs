@@ -218,6 +218,7 @@ fn fixture() -> (
             .unwrap(),
         ],
         offered_constraint: ConnectorReadConstraint::of_summary(TupleDomain::all()),
+        split_samples: Box::default(),
         enforced_predicate: TupleDomain::all(),
         unenforced_predicate: TupleDomain::all(),
         remaining_expression: None,

@@ -677,10 +677,9 @@ impl MembershipQueryMode<'_> {
         needle: &str,
     ) -> Result<Ordering, ControlledMembershipProbeError> {
         match self {
-            Self::Legacy => Ok(read_indexed_utf8(encoded, offset)?.cmp(needle)),
+            Self::Legacy => Ok(read_indexed_utf8_bytes(encoded, offset)?.cmp(needle.as_bytes())),
             Self::Controlled(control) => {
                 let bytes = read_indexed_utf8_bytes(encoded, offset)?;
-                validate_utf8_controlled(bytes, *control)?;
                 Ok(contribution::compare_bytes_controlled(
                     bytes,
                     needle.as_bytes(),
@@ -691,41 +690,17 @@ impl MembershipQueryMode<'_> {
     }
 }
 
-pub fn indexed_membership_contains(
-    encoded: &[u8],
-    index: &ResidentMembershipIndex,
+/// The index and the validated bytes must always come from the same artifact.
+pub(in crate::runtime_filter) fn resident_contains(
+    artifact: &PhysicalArtifact,
     probe: MembershipProbe<'_>,
-) -> Result<bool, ArtifactCodecError> {
-    indexed_membership_contains_with(encoded, index, probe, MembershipQueryMode::Legacy).map_err(
-        |error| match error {
-            ControlledMembershipProbeError::Codec(error) => error,
-            ControlledMembershipProbeError::Kernel(_) => {
-                unreachable!("legacy membership has no refusing control")
-            }
-        },
-    )
-}
-
-pub fn indexed_membership_contains_controlled(
-    encoded: &[u8],
-    index: &ResidentMembershipIndex,
-    probe: MembershipProbe<'_>,
-    control: &dyn KernelEvaluationControl,
+    control: Option<&dyn KernelEvaluationControl>,
 ) -> Result<bool, ControlledMembershipProbeError> {
-    indexed_membership_contains_with(
-        encoded,
-        index,
-        probe,
-        MembershipQueryMode::Controlled(control),
-    )
-}
-
-fn indexed_membership_contains_with(
-    encoded: &[u8],
-    index: &ResidentMembershipIndex,
-    probe: MembershipProbe<'_>,
-    mode: MembershipQueryMode<'_>,
-) -> Result<bool, ControlledMembershipProbeError> {
+    let index = artifact
+        .membership_index()
+        .ok_or(ArtifactCodecError::ContractViolation)?;
+    let encoded = artifact.canonical_bytes();
+    let mode = control.map_or(MembershipQueryMode::Legacy, MembershipQueryMode::Controlled);
     mode.checkpoint(0)?;
     match index {
         ResidentMembershipIndex::EmptyDomain => Ok(false),
@@ -863,35 +838,6 @@ fn read_indexed_utf8_bytes(encoded: &[u8], offset: usize) -> Result<&[u8], Artif
 fn read_indexed_utf8(encoded: &[u8], offset: usize) -> Result<&str, ArtifactCodecError> {
     std::str::from_utf8(read_indexed_utf8_bytes(encoded, offset)?)
         .map_err(|_| ArtifactCodecError::NonCanonicalPayload)
-}
-
-// Validate bounded standard-library windows. An incomplete code point at a
-// window boundary is carried into the next window by retaining its <=3-byte
-// suffix. No full-value validation, decoding or temporary String is needed.
-fn validate_utf8_controlled(
-    bytes: &[u8],
-    control: &dyn KernelEvaluationControl,
-) -> Result<(), ControlledMembershipProbeError> {
-    let quantum = novarocks_execution::runtime_filter::MAX_UNOBSERVED_KERNEL_WORK as usize;
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let end = offset.saturating_add(quantum).min(bytes.len());
-        let window = &bytes[offset..end];
-        let validated = std::str::from_utf8(window);
-        control.checkpoint(window.len() as u32)?;
-        match validated {
-            Ok(_) => offset = end,
-            Err(error) if error.error_len().is_none() && end < bytes.len() => {
-                let valid = error.valid_up_to();
-                if valid == 0 {
-                    return Err(ArtifactCodecError::NonCanonicalPayload.into());
-                }
-                offset += valid;
-            }
-            Err(_) => return Err(ArtifactCodecError::NonCanonicalPayload.into()),
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -1171,79 +1117,52 @@ mod tests {
     }
 
     #[test]
-    fn resident_membership_queries_preserve_canonical_numeric_and_utf8_order() {
-        let int_schema = RuntimeFilterMembershipSchema::new(
-            &DataType::Int64,
-            RuntimeFilterNullSemantics::NeverMatches,
-        )
-        .unwrap();
-        let int_bytes = encode_membership_leaf(
-            &ValueDomainDelta::new(MembershipValues::int64([3, 9, 42]), false),
-            &int_schema,
-            LogicalVersion::FIRST,
-        )
-        .unwrap();
-        let int_artifact = decode_leaf(
-            &int_bytes,
-            ArtifactDecodeExpectations {
-                expected_kind: ArtifactKind::ValueSet,
-                schema: &int_schema,
-                expected_logical_version: LogicalVersion::FIRST,
-                expected_hash_contract: None,
-            },
-            4096,
-        )
-        .unwrap();
-        let int_index = int_artifact.membership_index().unwrap();
-        assert!(
-            indexed_membership_contains(&int_bytes, int_index, MembershipProbe::Int64(9)).unwrap()
-        );
-        assert!(
-            !indexed_membership_contains(&int_bytes, int_index, MembershipProbe::Int64(8)).unwrap()
-        );
-        assert!(
-            indexed_membership_range_may_match(
-                &int_bytes,
-                int_index,
-                MembershipProbe::Int64(8),
-                MembershipProbe::Int64(42),
-            )
-            .unwrap()
-        );
 
-        let utf8_schema = RuntimeFilterMembershipSchema::new(
+    fn membership_rejects_invalid_utf8_at_decode_and_truncated_bytes_at_read() {
+        let schema = RuntimeFilterMembershipSchema::new(
             &DataType::Utf8,
             RuntimeFilterNullSemantics::NeverMatches,
         )
         .unwrap();
-        let utf8_bytes = encode_membership_leaf(
-            &ValueDomainDelta::new(MembershipValues::utf8(["b", "z"]), false),
-            &utf8_schema,
-            LogicalVersion::FIRST,
-        )
-        .unwrap();
-        let utf8_artifact = decode_leaf(
-            &utf8_bytes,
-            ArtifactDecodeExpectations {
-                expected_kind: ArtifactKind::ValueSet,
-                schema: &utf8_schema,
-                expected_logical_version: LogicalVersion::FIRST,
-                expected_hash_contract: None,
-            },
-            4096,
-        )
-        .unwrap();
-        assert!(
-            indexed_membership_range_may_match(
-                &utf8_bytes,
-                utf8_artifact.membership_index().unwrap(),
-                MembershipProbe::Utf8("c"),
-                MembershipProbe::Utf8("z"),
-            )
-            .unwrap()
+        for bad in [
+            vec![0xc0, 0xaf],
+            vec![0xed, 0xa0, 0x80],
+            vec![0xf0, 0x9f],
+            vec![0xff],
+        ] {
+            for prefix in [0, 255, 256] {
+                let value = "x".repeat(prefix + bad.len());
+                let mut bytes = encode_membership_leaf(
+                    &ValueDomainDelta::new(MembershipValues::utf8([value.as_str()]), false),
+                    &schema,
+                    LogicalVersion::FIRST,
+                )
+                .unwrap();
+                let start = bytes.len() - bad.len();
+                bytes[start..].copy_from_slice(&bad);
+                assert_eq!(
+                    decode_leaf(
+                        &bytes,
+                        ArtifactDecodeExpectations {
+                            expected_kind: ArtifactKind::ValueSet,
+                            schema: &schema,
+                            expected_logical_version: LogicalVersion::FIRST,
+                            expected_hash_contract: None
+                        },
+                        4096
+                    )
+                    .unwrap_err(),
+                    ArtifactCodecError::NonCanonicalPayload
+                );
+            }
+        }
+        let mut truncated = 2_u64.to_be_bytes().to_vec();
+        truncated.push(b'x');
+        assert_eq!(
+            read_indexed_utf8_bytes(&truncated, 0),
+            Err(ArtifactCodecError::Truncated)
         );
     }
-
     #[test]
     fn bitset_leaf_decodes_only_a_canonical_exact_payload() {
         let schema = RuntimeFilterMembershipSchema::new(
@@ -1363,7 +1282,3 @@ mod tests {
         ));
     }
 }
-
-#[cfg(test)]
-#[path = "leaf_controlled_membership_tests.rs"]
-mod controlled_membership_tests;
