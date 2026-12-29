@@ -86,11 +86,10 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let observer = counters.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
-            let endpoint=config.endpoint().map_err(|_|invalid())?;
-            let read=endpoint.read().await.map_err(remote)?;
+            let (read,offset)=config.open_read().await?;
             let params=query.parameters.into_iter().map(crate::Bind::into_value).collect();
             let rows=read.rows(&sql,params,|header|decode::header::check(&columns,header));
-            let pages=pages(rows,&columns,endpoint.offset,&resources,&turn,&observer);
+            let pages=pages(rows,&columns,offset,&resources,&turn,&observer);
             futures::pin_mut!(pages);
             while let Some(page)=pages.next().await {yield page?;}
         };
