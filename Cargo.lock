@@ -4424,15 +4424,26 @@ dependencies = [
 name = "novarocks-mysql"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "arrow-schema",
  "chrono",
+ "futures",
  "mysql_async",
  "mysql_common",
+ "novarocks-access-control-rules",
+ "novarocks-config-declaration",
+ "novarocks-config-value",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
  "novarocks-relational",
  "novarocks-scalar-types",
  "novarocks-secret",
  "rustls",
+ "serde",
+ "serde_json",
  "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4851,6 +4862,7 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-mv",
+ "novarocks-mysql",
  "novarocks-node-management",
  "novarocks-observation-markers",
  "novarocks-paimon",

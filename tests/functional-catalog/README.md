@@ -1477,6 +1477,9 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/decimal_filter` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/decimal_mapping` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/decimal_rounding` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/metadata_mapping`
+- `sql-case:mysql/metadata_names`
+- `sql-case:mysql/metadata_zero`
 - `sql-case:mysql/orders` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/receipt` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/source_types` (paused: NovaRocks MySQL connector support is pending.)
@@ -1484,6 +1487,11 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/time_projection` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/zero_date` (paused: NovaRocks MySQL connector support is pending.)
 - `sql-case:mysql/zero_filter` (paused: NovaRocks MySQL connector support is pending.)
+
+**System primary**
+
+- `system-scenario:mysql/metadata-8` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
+- `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 
 ### `object-storage`
 

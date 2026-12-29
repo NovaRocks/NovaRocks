@@ -77,6 +77,10 @@ impl ConnectorSession {
         })
     }
 
+    pub fn with_time_zone(mut self, zone: &str) -> Self {
+        self.time_zone_id = Arc::from(zone);
+        self
+    }
     pub fn with_source(mut self, source: impl AsRef<str>) -> Self {
         self.source = Some(Arc::from(source.as_ref()));
         self

@@ -551,7 +551,10 @@ fn create_config(
         }
     }
     for (name, properties) in &mysql.properties {
-        fs::write(dir.join(format!("{name}.properties")), properties)?;
+        fs::write(
+            dir.join(format!("{name}.properties")),
+            novarocks_cluster_harness::preconfigured_catalog::java_properties(properties),
+        )?;
     }
     let jvm = output.join("jvm.config");
     let mut settings = fs::read_to_string(&jvm)?;

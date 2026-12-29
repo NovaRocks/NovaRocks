@@ -1017,7 +1017,7 @@ struct SourceCheckoutIdentity {
     tree_sha256: String,
 }
 
-fn workspace_root() -> Result<&'static Path> {
+pub(crate) fn workspace_root() -> Result<&'static Path> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)

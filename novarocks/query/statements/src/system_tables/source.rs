@@ -240,6 +240,14 @@ pub trait StatementSystemTableSource: Send + Sync {
         schema: &str,
         context: &ConnectorRequestContext,
     ) -> Result<bool, SystemTableError>;
+    async fn prefetch_table_columns(
+        &self,
+        _catalog: &str,
+        _schema: &str,
+        _tables: Vec<String>,
+    ) -> Result<(), SystemTableError> {
+        Ok(())
+    }
     async fn table_names(
         &self,
         catalog: &str,

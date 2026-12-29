@@ -57,6 +57,16 @@ impl MySqlSide {
         (user, PASSWORD)
     }
 
+    pub fn limited_credentials(self) -> (&'static str, &'static str) {
+        (
+            match self {
+                Self::Trino => "trino_limited",
+                Self::NovaRocks => "novarocks_limited",
+            },
+            PASSWORD,
+        )
+    }
+
     fn setup(self) -> String {
         format!("{}_setup", self.credentials(false).0)
     }
@@ -224,6 +234,15 @@ impl MySqlBatch {
             side,
             database: database.map(str::to_owned),
         })
+    }
+
+    /// Only the metadata fixture depends on the orders table.
+    pub fn grant_order_id_only(&self) -> Result<()> {
+        for side in [MySqlSide::Trino, MySqlSide::NovaRocks] {
+            let (user, password) = side.limited_credentials();
+            self.client.execute("root","shop",&format!("CREATE USER '{user}'@'%' IDENTIFIED WITH caching_sha2_password BY '{password}'; GRANT SELECT (order_id) ON shop.orders TO '{user}'@'%';"),Instant::now()+self.client.timeout)?;
+        }
+        Ok(())
     }
 
     pub fn close(mut self) -> Result<()> {

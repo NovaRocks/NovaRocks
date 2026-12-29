@@ -590,6 +590,16 @@ pub trait ConnectorMetadata: Send + Sync {
         false
     }
 
+    /// Stage raw definitions for one authorized listing page. This does not
+    /// replace per-table discovery, result allocation or column filtering.
+    fn prefetch_table_columns(
+        &self,
+        _request: ConnectorListTablesRequest,
+        _tables: Vec<String>,
+    ) -> futures::future::BoxFuture<'_, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Project only requested discovery facts from one original catalog load.
     /// Discovery does not author scan, write or statistics capabilities.
     fn discover_table_async(

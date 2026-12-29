@@ -272,6 +272,7 @@ impl DeclarationRegistry {
                     &[
                         novarocks_iceberg::catalog_config::declarations::DECLARATIONS,
                         novarocks_paimon::role_binding::DECLARATIONS,
+                        novarocks_mysql::config::DECLARATIONS,
                     ],
                 )
             })

@@ -137,6 +137,16 @@ const CONNECTOR_BUILDERS: &[ConnectorBuilderDefinition] = &[
         ),
     },
     ConnectorBuilderDefinition {
+        connector_name: novarocks_mysql::CONNECTOR_NAME,
+        control: Some(build_mysql_control_factory),
+        execution: Some(build_mysql_execution_factory),
+        pure: None,
+        metadata_io_geometry: None,
+        write_io_geometry: None,
+        read_io_geometry: None,
+        staged_create_source_bytes: None,
+    },
+    ConnectorBuilderDefinition {
         connector_name: novarocks_paimon::CONNECTOR_NAME,
         control: Some(build_paimon_control_factory),
         execution: Some(build_paimon_execution_factory),
@@ -338,6 +348,8 @@ impl ConnectorManifest {
                 let factory: Arc<dyn CatalogPropertyDeclarationFactory> =
                     if builder.connector_name.as_str() == "iceberg" {
                         Arc::new(IcebergSessionProperties(builder.connector_name.clone()))
+                    } else if builder.connector_name.as_str() == "mysql" {
+                        Arc::new(MySqlSessionProperties(builder.connector_name.clone()))
                     } else {
                         Arc::new(EmptyCatalogPropertyDeclarationFactory::new(
                             builder.connector_name.clone(),
@@ -550,6 +562,35 @@ fn iceberg_pure_program(
     .with_write_layout(Arc::new(IcebergWriteLayoutRecipeCompiler))
 }
 
+fn mysql_factory(config: &NovaRocksConfig) -> novarocks_mysql::role::Factory {
+    let Some(PreparedCatalogDeployment::Static(catalogs)) = &config.prepared_catalogs else {
+        return Default::default();
+    };
+    novarocks_mysql::role::Factory(Arc::new(
+        catalogs
+            .values()
+            .filter_map(|entry| match entry {
+                PreparedRoleCatalog::MySql {
+                    handle,
+                    configuration,
+                } => Some((handle.clone(), configuration.clone())),
+                _ => None,
+            })
+            .collect(),
+    ))
+}
+fn build_mysql_control_factory(
+    input: &ConnectorFactoryInput<'_>,
+) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
+    Ok(Arc::new(mysql_factory(input.config)))
+}
+fn build_mysql_execution_factory(
+    input: &ConnectorFactoryInput<'_>,
+    _scan_io: &ScanIoServices,
+) -> anyhow::Result<Arc<dyn ConnectorExecutionRoleBindingFactory>> {
+    Ok(Arc::new(mysql_factory(input.config)))
+}
+
 fn build_paimon_control_factory(
     input: &ConnectorFactoryInput<'_>,
 ) -> anyhow::Result<Arc<dyn ConnectorControlRoleBindingFactory>> {
@@ -589,7 +630,7 @@ fn paused_paimon_catalogs(
                     handle,
                     configuration,
                 } => Some((handle.clone(), configuration.clone())),
-                PreparedRoleCatalog::Iceberg(_) => None,
+                PreparedRoleCatalog::Iceberg(_) | PreparedRoleCatalog::MySql { .. } => None,
             })
             .collect(),
     )
@@ -610,7 +651,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sealed_fe_catalog_registry_installs_the_mv_property_only_for_iceberg() {
+    fn sealed_fe_catalog_registry_keeps_mysql_and_iceberg_properties_separate() {
         use novarocks_connector_types::{
             CatalogName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
         };
@@ -690,6 +731,39 @@ mod tests {
             .unwrap();
         assert_eq!(header.value(), &SessionPropertyValue::Boolean(true));
 
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault::Public,
+            ConnectorSessionDefaultValue::{Enum, Integer},
+        };
+        let mysql_defaults = BTreeMap::from([
+            ("decimal_mapping", Public(Enum("MAP_TO_NUMBER"))),
+            ("decimal_default_scale", Public(Integer(0))),
+            ("decimal_rounding_mode", Public(Enum("UNNECESSARY"))),
+            ("unsupported_type_handling", Public(Enum("IGNORE"))),
+        ]);
+        let mysql = registry
+            .bind_catalog_with_defaults("shop", identity("shop", "mysql"), &mysql_defaults)
+            .unwrap();
+        assert_eq!(mysql.declarations().count(), 4);
+        assert!(
+            mysql
+                .prepare_header("shop", "decimal_mapping", "strict")
+                .is_ok()
+        );
+        assert!(
+            mysql
+                .prepare_header("shop", "decimal_mapping", "guess")
+                .is_err()
+        );
+        assert!(
+            mysql
+                .prepare_header("shop", "decimal_default_scale", "39")
+                .is_err()
+        );
+        assert_eq!(
+            mysql.lookup("decimal_mapping").unwrap().default_value(),
+            Some(&SessionPropertyValue::Varchar("MAP_TO_NUMBER".into()))
+        );
         let paimon = registry
             .bind_catalog_with_defaults("other", identity("other", "paimon"), &Default::default())
             .unwrap();
@@ -1035,7 +1109,7 @@ mod tests {
             .map(|factory| factory.connector_name().as_str().to_owned())
             .collect::<Vec<_>>();
 
-        assert_eq!(registered_ids, vec!["iceberg", "paimon"]);
+        assert_eq!(registered_ids, vec!["iceberg", "mysql", "paimon"]);
         assert_eq!(control_ids, registered_ids);
         assert_eq!(execution_ids, registered_ids);
         #[cfg(novarocks_dev_controls)]
@@ -1122,6 +1196,95 @@ mod tests {
 
 // The declaration port belongs to Query Application. The sealed connector
 // supplies the property name and parses its catalog default.
+struct MySqlSessionProperties(novarocks_connector_types::ConnectorName);
+
+impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
+    for MySqlSessionProperties
+{
+    fn connector_name(&self) -> &novarocks_connector_types::ConnectorName {
+        &self.0
+    }
+
+    fn declarations_from_defaults(
+        &self,
+        _identity: &novarocks_query::sql::session::registry::CatalogPropertyIdentity,
+        defaults: &novarocks_connector_api::connector::ConnectorSessionDefaults,
+    ) -> Result<
+        Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
+        novarocks_query::sql::session::registry::SessionPropertyError,
+    > {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault::Public,
+            ConnectorSessionDefaultValue::{Enum, Integer},
+        };
+        use novarocks_mysql::config::{DECIMALS, ROUNDING, UNSUPPORTED, enum_value};
+        use novarocks_query::sql::session::registry::{
+            PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
+            SessionPropertyType as T, SessionPropertyValue as V,
+        };
+        let invalid = || SessionPropertyError::InvalidDeclaration {
+            detail: "Invalid MySQL catalog session defaults",
+        };
+        let mut declarations = Vec::new();
+        for (name, key, choices, description) in [
+            (
+                "decimal_mapping",
+                "decimal-mapping",
+                DECIMALS,
+                "Mapping of oversized DECIMAL columns",
+            ),
+            (
+                "decimal_rounding_mode",
+                "decimal-rounding-mode",
+                ROUNDING,
+                "Rounding mode for oversized DECIMAL columns",
+            ),
+            (
+                "unsupported_type_handling",
+                "unsupported-type-handling",
+                UNSUPPORTED,
+                "Handling of unsupported MySQL columns",
+            ),
+        ] {
+            let Some(Public(Enum(default))) = defaults.get(name) else {
+                return Err(invalid());
+            };
+            declarations.push(
+                PropertyDeclaration::catalog(
+                    name,
+                    T::Varchar,
+                    Some(V::Varchar((*default).into())),
+                    description,
+                    false,
+                    move |value| match value {
+                        V::Varchar(text) if enum_value(choices, text).is_some() => Ok(()),
+                        _ => Err(format!("Expected one of {}", choices.join(", "))),
+                    },
+                )?
+                .with_default_source(Source::Deployment(key)),
+            );
+        }
+        let Some(Public(Integer(scale))) = defaults.get("decimal_default_scale") else {
+            return Err(invalid());
+        };
+        declarations.push(
+            PropertyDeclaration::catalog(
+                "decimal_default_scale",
+                T::Integer,
+                Some(V::Integer(*scale)),
+                "Scale for oversized DECIMAL columns",
+                false,
+                |value| match value {
+                    V::Integer(0..=38) => Ok(()),
+                    _ => Err("Scale must be between 0 and 38".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment("decimal-default-scale")),
+        );
+        Ok(declarations)
+    }
+}
+
 struct IcebergSessionProperties(novarocks_connector_types::ConnectorName);
 
 impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
