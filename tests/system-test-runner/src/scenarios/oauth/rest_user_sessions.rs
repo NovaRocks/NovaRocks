@@ -82,7 +82,7 @@ impl Setup {
             .context("missing Trino 484 image")?;
         ensure!(image.version == "484", "expected Trino 484");
         fs::write(self.private.path().join("image"), image.bound_id()?)?;
-        let run = |phase| self.probe(phase, cx.trino_port(), cx.deadline());
+        let run = |phase: &str| self.probe(phase, cx.trino_port(), cx.deadline());
         let user = &self.catalogs["peruser"];
         let shared = &self.catalogs["shared"];
         shared.omit_refresh_endpoint("vend", true);
@@ -273,7 +273,7 @@ impl Scenario for RestUserSessions {
             registration,
             lake: IsolatedIcebergRestFixture::start_until(root, deadline)?,
         });
-        let lake = &setup.lake;
+        let lake = &mut setup.lake;
         for (ns, table) in [
             ("personal", "orders"),
             ("publicdata", "vend"),
