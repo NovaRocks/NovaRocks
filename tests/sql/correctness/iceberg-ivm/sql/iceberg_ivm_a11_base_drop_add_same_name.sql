@@ -293,8 +293,156 @@ REFRESH MATERIALIZED VIEW passed;
 SELECT count(*) AS n, sum(id) AS total FROM passed;
 
 -- query 45
+-- @skip_result_check=true
+-- Keep one non-null x in the original files. The extra bytes make
+-- reading a one-row delta cheaper than rebuilding both projections.
+CREATE TABLE scores (id INT, x INT, ballast VARBINARY) WITH (format_version = 3);
+INSERT INTO scores SELECT CAST(n AS INTEGER), CASE WHEN n = 1 THEN 10 END,
+sha512(to_utf8(CAST(n AS VARCHAR))) FROM TABLE(sequence(1, 327680)) t(n);
+INSERT INTO scores (id,x) VALUES (327681,20);
+
+-- query 46
+-- @skip_result_check=true
+-- @result_contains=MAIN_VERIFIED
+shell: set -eu
+PYTHONPATH="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures" python3 - '${iceberg_rest_uri}' 'ns_${uuid0}' <<'PYTHON'
+import sys
+from iceberg_table import Table
+
+table = Table(*sys.argv[1:], "scores")
+base = table.metadata()
+head = base["current-snapshot-id"]
+by_id = {s["snapshot-id"]: s for s in base["snapshots"]}
+target = by_id[head]["parent-snapshot-id"]
+table.commit(base, [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": head}],
+             [{"action": "set-snapshot-ref", "ref-name": "main", "type": "branch", "snapshot-id": target}])
+assert table.metadata()["current-snapshot-id"] == target
+print("MAIN_VERIFIED")
+PYTHON
+
+-- query 47
+-- @skip_result_check=true
+ALTER TABLE scores DROP COLUMN x;
+ALTER TABLE scores ADD COLUMN x INT;
+CREATE MATERIALIZED VIEW live_scores AS SELECT id,x FROM scores;
+CREATE MATERIALIZED VIEW ref_scores AS SELECT id,x FROM scores FOR VERSION AS OF 'main';
+CREATE MATERIALIZED VIEW live_count AS SELECT count(x) AS n FROM scores;
+CREATE MATERIALIZED VIEW ref_count AS SELECT count(x) AS n FROM scores FOR VERSION AS OF 'main';
+REFRESH MATERIALIZED VIEW live_scores;
+REFRESH MATERIALIZED VIEW ref_scores;
+REFRESH MATERIALIZED VIEW live_count;
+REFRESH MATERIALIZED VIEW ref_count;
+
+-- query 48
+-- @skip_result_check=true
+-- @result_rows_where=live_n=0
+-- @result_rows_expect=ref_n=1
+-- @result_rows_count=1
+SELECT l.n AS live_n, r.n AS ref_n FROM live_count l CROSS JOIN ref_count r;
+
+-- query 49
+-- @skip_result_check=true
+-- @result_contains=MAIN_VERIFIED
+shell: set -eu
+PYTHONPATH="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures" python3 - '${iceberg_rest_uri}' 'ns_${uuid0}' <<'PYTHON'
+import sys
+from iceberg_table import Table
+
+table = Table(*sys.argv[1:], "scores")
+base = table.metadata()
+head = base["current-snapshot-id"]
+by_id = {s["snapshot-id"]: s for s in base["snapshots"]}
+target, = [s["snapshot-id"] for s in base["snapshots"] if s.get("parent-snapshot-id") == head]
+schema = next(s for s in base["schemas"] if s["schema-id"] == base["current-schema-id"])
+new_x, = [f for f in schema["fields"] if f["name"] == "x"]
+assert new_x["id"] != 2 and new_x["type"] == "int"
+assert by_id[target]["schema-id"] == by_id[head]["schema-id"] != schema["schema-id"]
+table.commit(base, [{"type": "assert-ref-snapshot-id", "ref": "main", "snapshot-id": head}],
+             [{"action": "set-snapshot-ref", "ref-name": "main", "type": "branch", "snapshot-id": target}])
+assert table.metadata()["current-snapshot-id"] == target
+print("MAIN_VERIFIED")
+PYTHON
+
+-- query 50
+-- @skip_result_check=true
+-- @result_contains=MV refresh: AppendOnly
+EXPLAIN REFRESH MATERIALIZED VIEW live_scores;
+
+-- query 51
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.live_scores,publications=2,view=true,full-refreshes=1
+-- @expect_update_count=1
+REFRESH MATERIALIZED VIEW live_scores;
+
+-- query 52
+-- @skip_result_check=true
+-- @result_contains=MV refresh: AppendOnly
+EXPLAIN REFRESH MATERIALIZED VIEW ref_scores;
+
+-- query 53
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.ref_scores,publications=2,view=true,full-refreshes=1
+-- @expect_update_count=1
+REFRESH MATERIALIZED VIEW ref_scores;
+
+-- query 54
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW live_count;
+
+-- query 55
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW ref_count;
+
+-- query 56
+-- @skip_result_check=true
+-- @result_rows_where=live_n=0
+-- @result_rows_expect=ref_n=2
+-- @result_rows_count=1
+SELECT l.n AS live_n, r.n AS ref_n FROM live_count l CROSS JOIN ref_count r;
+
+-- query 57
+-- @skip_result_check=true
+-- @result_rows_where=live_values=0
+-- @result_rows_expect=ref_value=20
+-- @result_rows_expect=pairs=1
+-- @result_rows_count=1
+SELECT count(l.x) AS live_values, max(r.x) AS ref_value, count(*) AS pairs
+FROM live_scores l JOIN ref_scores r ON l.id=r.id WHERE l.id=327681;
+
+-- query 58
+-- @skip_result_check=true
+SET SESSION "ice_rest".incremental_refresh_enabled = false;
+CREATE MATERIALIZED VIEW live_full AS SELECT id,x FROM scores;
+CREATE MATERIALIZED VIEW ref_full AS SELECT id,x FROM scores FOR VERSION AS OF 'main';
+REFRESH MATERIALIZED VIEW live_full;
+REFRESH MATERIALIZED VIEW ref_full;
+RESET SESSION "ice_rest".incremental_refresh_enabled;
+
+-- query 59
+-- @skip_result_check=true
+-- @result_rows_where=discrepancies=0
+-- @result_rows_count=1
+WITH actual AS (
+  SELECT 1 AS source_id,id,x FROM live_scores UNION ALL SELECT 2,id,x FROM ref_scores
+), expected AS (
+  SELECT 1 AS source_id,id,x FROM live_full UNION ALL SELECT 2,id,x FROM ref_full
+)
+SELECT count(*) AS discrepancies FROM (
+  (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+  UNION ALL
+  (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+) AS differences;
+
+-- query 60
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS live_full;
+DROP MATERIALIZED VIEW IF EXISTS ref_full;
+DROP MATERIALIZED VIEW IF EXISTS live_scores;
+DROP MATERIALIZED VIEW IF EXISTS ref_scores;
+DROP MATERIALIZED VIEW IF EXISTS live_count;
+DROP MATERIALIZED VIEW IF EXISTS ref_count;
+DROP TABLE IF EXISTS scores;
 DROP MATERIALIZED VIEW IF EXISTS retained;
 DROP MATERIALIZED VIEW IF EXISTS daily;
 DROP MATERIALIZED VIEW IF EXISTS by_region;
