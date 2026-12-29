@@ -294,7 +294,30 @@
 
 | 键 | 声明角色 | 状态 |
 |---|---|---|
+| [`case-insensitive-name-matching`](connector-keys.md#case-insensitive-name-matching) | coordinator, worker | supported |
+| [`case-insensitive-name-matching.cache-ttl`](connector-keys.md#case-insensitive-name-matchingcache-ttl) | coordinator, worker | supported |
+| [`case-insensitive-name-matching.config-file`](connector-keys.md#case-insensitive-name-matchingconfig-file) | coordinator, worker | supported |
+| [`case-insensitive-name-matching.config-file.refresh-period`](connector-keys.md#case-insensitive-name-matchingconfig-filerefresh-period) | coordinator, worker | supported |
+| [`connection-credential-file`](connector-keys.md#connection-credential-file) | coordinator, worker | supported |
+| [`connection-password`](connector-keys.md#connection-password) | coordinator, worker | supported |
+| [`connection-url`](connector-keys.md#connection-url) | coordinator, worker | required |
+| [`connection-user`](connector-keys.md#connection-user) | coordinator, worker | supported |
+| [`credential-provider.type`](connector-keys.md#credential-providertype) | coordinator, worker | supported |
+| [`decimal-default-scale`](connector-keys.md#decimal-default-scale) | coordinator, worker | supported |
+| [`decimal-mapping`](connector-keys.md#decimal-mapping) | coordinator, worker | supported |
+| [`decimal-rounding-mode`](connector-keys.md#decimal-rounding-mode) | coordinator, worker | supported |
+| [`jdbc-types-mapped-to-varchar`](connector-keys.md#jdbc-types-mapped-to-varchar) | coordinator, worker | supported |
+| [`metadata.cache-maximum-size`](connector-keys.md#metadatacache-maximum-size) | coordinator, worker | supported |
+| [`metadata.cache-missing`](connector-keys.md#metadatacache-missing) | coordinator, worker | supported |
+| [`metadata.cache-ttl`](connector-keys.md#metadatacache-ttl) | coordinator, worker | supported |
+| [`metadata.schemas.cache-ttl`](connector-keys.md#metadataschemascache-ttl) | coordinator, worker | supported |
+| [`metadata.tables.cache-ttl`](connector-keys.md#metadatatablescache-ttl) | coordinator, worker | supported |
+| [`mysql.auto-reconnect`](connector-keys.md#mysqlauto-reconnect) | coordinator, worker | supported |
+| [`mysql.connection-timeout`](connector-keys.md#mysqlconnection-timeout) | coordinator, worker | supported |
+| [`mysql.jdbc.use-information-schema`](connector-keys.md#mysqljdbcuse-information-schema) | coordinator, worker | supported |
 | [`paimon.catalog.type`](connector-keys.md#paimoncatalogtype) | coordinator, worker | required |
+| [`query.comment-format`](connector-keys.md#querycomment-format) | coordinator, worker | supported |
+| [`unsupported-type-handling`](connector-keys.md#unsupported-type-handling) | coordinator, worker | supported |
 | [`warehouse`](connector-keys.md#warehouse) | coordinator, worker | required |
 
 ## `plugin properties`

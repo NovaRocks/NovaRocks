@@ -374,3 +374,145 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 同一 Paimon 目录中的仓库。预检仅能确认配置被识别，不能用它证明表可读。
 
 `novarocks/catalog/*.properties` · FE、BE · 仓库位置文本 · 选用此模式时必填。示例为 `warehouse=s3://example-bucket/paimon`。
+
+## MySQL 目录配置
+
+在 FE 和每台 BE 的 `novarocks/catalog/*.properties` 中配置同一目录。各角色读取本机的凭据。这里的元数据缓存控制 MySQL 目录查找，与 [Iceberg 文件系统缓存](../administration/resources.md#文件系统缓存) 分开设置。
+
+### `connection-url`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+必填。使用单实例地址，例如 `jdbc:mysql://db.example:3306`。端口默认 3306，地址中不带库名或登录信息。
+
+### `credential-provider.type`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `INLINE`，从目录配置取用户名和密码。选用 `FILE` 时改从本角色的凭据文件读取，两组设置互斥。
+
+### `connection-user`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+`INLINE` 模式必填，指定非空的 MySQL 登录名。
+
+### `connection-password`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+`INLINE` 模式必填。提供与登录名对应的密码，避免在公开样例或命令行中放入真实密码。
+
+### `connection-credential-file`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+`FILE` 模式必填。指定本机的 properties 凭据文件，确保每个角色进程可读。
+
+### `mysql.connection-timeout`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+建立连接的超时时间，默认 `10s`。
+
+### `mysql.auto-reconnect`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+固定为 `false`。开启自动重连会使目录准备失败。
+
+### `mysql.jdbc.use-information-schema`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`，通过信息架构读取元数据。当前只接受开启。
+
+### `metadata.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+表定义的缓存时间，默认 `0s`。要单独设置库列表、表列表的缓存时间或最大条目数，须先设置非零的表定义缓存时间。
+
+### `metadata.schemas.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+数据库列表的缓存时间，未设置时沿用 `metadata.cache-ttl`。
+
+### `metadata.tables.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+表列表的缓存时间，未设置时沿用 `metadata.cache-ttl`。
+
+### `metadata.cache-missing`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+是否记住已确认不存在的对象，默认 `false`。开启后，新建的同名对象可能要等缓存过期才可见。
+
+### `metadata.cache-maximum-size`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+元数据缓存的最大条目数，取正整数，默认 `10000`。
+
+### `case-insensitive-name-matching`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+是否忽略名称大小写，默认 `false`。需要配置名称映射时先开启此项。
+
+### `case-insensitive-name-matching.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+用于名称匹配的标识符缓存时间，默认 `1m`。
+
+### `case-insensitive-name-matching.config-file`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选的 JSON 名称映射文件，分别指定库名和表名的映射规则。
+
+### `case-insensitive-name-matching.config-file.refresh-period`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+名称映射文件的刷新周期。仅在指定映射文件时设置，取正时长。默认不定期重读。
+
+### `decimal-mapping`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+超出精度范围的十进制数映射方式。默认 `MAP_TO_NUMBER`，也可选 `STRICT` 或 `ALLOW_OVERFLOW`。
+
+### `decimal-default-scale`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+超出精度范围时使用的默认小数位数，取 0 至 38 的整数，默认 `0`。
+
+### `decimal-rounding-mode`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `UNNECESSARY`，需要舍入时会报错。还可选 `HALF_UP`、`HALF_DOWN`、`HALF_EVEN`、`UP`、`DOWN`、`CEILING` 或 `FLOOR`。
+
+### `unsupported-type-handling`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `IGNORE`，省略不支持的列。设为 `CONVERT_TO_VARCHAR` 时将它们映射到文本。
+
+### `jdbc-types-mapped-to-varchar`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+逗号分隔的类型名列表，默认空。列出的类型按文本读取，匹配时忽略大小写。
+
+### `query.comment-format`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选的远端查询注释模板。可引用 `$QUERY_ID`、`$SOURCE`、`$USER` 和 `$TRACE_TOKEN`。例如 `query.comment-format=id=$QUERY_ID`。
