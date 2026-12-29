@@ -34,7 +34,7 @@ pub struct InsertTargetName {
 pub struct InsertStatementInput {
     pub command: crate::dml::insert::command::InsertCommand,
     pub reference: crate::dml::insert::InsertTargetRef,
-    pub sql: String,
+    pub sql: Arc<str>,
     pub context: novarocks_query::admitted_query_context::RequestContext,
     pub query_options: QueryOptions,
     pub launcher: Arc<dyn novarocks_query::logical_execution::LogicalExecutionLauncher>,

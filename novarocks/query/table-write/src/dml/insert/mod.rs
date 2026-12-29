@@ -24,8 +24,8 @@ use crate::dml::error::DmlError;
 use crate::execution::insert::InsertTargetName;
 use novarocks_query::sql::dml_admission::DmlAdmissionError;
 
-pub(crate) use shaping::column_mapping;
-pub use shaping::{omitted_insert_expr, shape_typed_write_source};
+pub use shaping::shape_typed_write_source;
+pub(crate) use shaping::{column_mapping, omitted_insert_expr_at};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InsertTargetRef {

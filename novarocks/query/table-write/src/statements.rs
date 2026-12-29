@@ -97,7 +97,7 @@ impl WriteStatements for WriteEngines {
                     .prepare_statement_action(InsertStatementInput {
                         command,
                         reference,
-                        sql: source.to_string(),
+                        sql: source,
                         context: input.request,
                         query_options: input.options,
                         launcher,

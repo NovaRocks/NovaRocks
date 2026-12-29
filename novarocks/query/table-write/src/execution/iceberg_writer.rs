@@ -560,7 +560,7 @@ fn wrap_insert_query_with_write_projection(
                     insert_source_expression_span(query, index),
                 ),
             ),
-            None => crate::dml::insert::omitted_insert_expr(column)?,
+            None => crate::dml::insert::omitted_insert_expr_at(column, query.span)?,
         };
         projection.push(build::item(
             expression,

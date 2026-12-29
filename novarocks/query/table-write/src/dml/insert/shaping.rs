@@ -277,7 +277,7 @@ fn shape_row<'a>(
                 Some(index) => cell(*index)
                     .ok_or_else(|| "INSERT source lost its original cell ordinal".to_string())?
                     .clone(),
-                None => omitted_insert_expr(column)?,
+                None => omitted_insert_expr_at(column, span)?,
             };
             if typed_write {
                 return Ok(expr);
@@ -291,19 +291,33 @@ fn shape_row<'a>(
 }
 
 /// Preserve a default's exact coefficient and bytes, including recursive values.
-pub fn omitted_insert_expr(column: &ColumnDef) -> Result<ast::Expr, String> {
+#[cfg(test)]
+fn omitted_insert_expr(column: &ColumnDef) -> Result<ast::Expr, String> {
+    omitted_insert_expr_at(column, novarocks_sql_parser::SYNTHETIC).map_err(|e| e.to_string())
+}
+pub(crate) fn omitted_insert_expr_at(
+    column: &ColumnDef,
+    span: Span,
+) -> Result<ast::Expr, DmlExecutionError> {
     if let Some(default) = &column.write_default {
         validate_column_default(default)
             .map_err(|error| format!("INSERT write-default for `{}`: {error}", column.name))?;
-        return default_to_expr(default, &column.data_type, column.logical_type.as_ref())
-            .map_err(|error| format!("INSERT write-default for `{}`: {error}", column.name));
+        return Ok(
+            default_to_expr(default, &column.data_type, column.logical_type.as_ref())
+                .map_err(|error| format!("INSERT write-default for `{}`: {error}", column.name))?,
+        );
     }
     if column.nullable {
         Ok(null_expr())
     } else {
-        Err(format!(
-            "INSERT omits required column `{}` without a write default",
-            column.name
+        Err(DmlExecutionError::Analyze(
+            novarocks_sql::analyze_error::AnalyzeError::type_mismatch(
+                format!(
+                    "INSERT omits required column `{}` without a write default",
+                    column.name
+                ),
+                span,
+            ),
         ))
     }
 }

@@ -738,7 +738,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
             {
                 ctx.check_described_write_width(&resolved, assignments, query.span)?;
             }
-            ctx.bind_write_source_query(resolved, assignments, query.span)?
+            ctx.bind_write_source_query(resolved, assignments, &query)?
         }
         None => resolved,
     };

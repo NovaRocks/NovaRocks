@@ -44,41 +44,19 @@ impl WriteStatementFamily for InsertFamily {
     async fn prepare(
         input: Arc<PreparationInput>,
     ) -> Result<Arc<PreparedIcebergWrite>, crate::dml::error::DmlExecutionError> {
-        use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
-        use novarocks_connector_types::ConnectorTableIdentity;
         let context = novarocks_query::preparation::request::context_for_planning_pin(
             &input.planning_pin,
             input.context.clone(),
         )?;
-        let table = novarocks_catalog::connector::schema_creation::load_coordinator_table_async(
-            input.planning_pin.binding().metadata().as_ref(),
-            ConnectorTableRequest {
-                table: ConnectorTableIdentity {
-                    catalog_name: input
-                        .planning_pin
-                        .binding()
-                        .descriptor()
-                        .catalog_name
-                        .clone(),
-                    namespace: Arc::from(input.target.namespace.as_str()),
-                    table: Arc::from(input.target.table.as_str()),
-                },
-                resolution: ConnectorTableResolution::StrictBaseTable,
-                context: context.clone(),
-            },
+        let table = load_target(
+            &input.kernel,
+            &input.planning_pin,
+            &input.target,
+            &context,
+            input.command.target_span,
+            &input.source,
         )
-        .await
-        .map_err(|e| e.to_string())?;
-        input
-            .kernel
-            .protection()
-            .check_target_async(
-                &input.planning_pin,
-                &input.target,
-                crate::protection::WriteMutation::Insert,
-                context.clone(),
-            )
-            .await?;
+        .await?;
         let resolved = crate::backend::ResolvedTable {
             columns: crate::execution::insert::insert_columns_from_connector_metadata(&table)?,
         };
@@ -111,40 +89,21 @@ impl WriteStatementFamily for InsertFamily {
     }
 }
 
-/// Validate the ordinary connector write declaration without beginning a write session.
-pub async fn describe(
+async fn load_target(
     kernel: &crate::kernel::DmlExecutionKernel,
-    input: crate::execution::insert::InsertDescriptionInput,
+    pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    target: &novarocks_catalog::resolver::ResolvedTableTarget,
+    context: &ConnectorRequestContext,
+    span: novarocks_sql_parser::Span,
+    source: &str,
 ) -> Result<
-    crate::execution::insert::PreparedInsertDescription,
+    novarocks_connector_api::connector::ConnectorTableMetadata,
     novarocks_query::session_error::QueryServiceError,
 > {
-    use crate::execution::insert::PreparedInsertDescription;
-    use novarocks_connector_api::connector::{
-        ConnectorTableRequest, ConnectorTableResolution, ConnectorWriteInputRequest,
-        ConnectorWriteIntent,
-    };
+    use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
     use novarocks_connector_types::ConnectorTableIdentity;
-    use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
+    use novarocks_query::session_error::QueryServiceError;
     use novarocks_sql::analyze_error::AnalyzeError;
-    use novarocks_sql::compiler::{SqlWriteAssignmentSite, SqlWriteAssignments};
-
-    let session = input.request.session();
-    let InsertTarget {
-        target,
-        pin,
-        bindings,
-    } = resolve_insert_target(
-        kernel,
-        input.command.target.parts.clone(),
-        session.current_catalog(),
-        session.current_database(),
-    )
-    .map_err(novarocks_catalog::resolver::TargetResolutionError::into_service)?;
-    let internal = |message| QueryServiceError::new(QueryServiceErrorKind::Internal, message);
-    let context =
-        novarocks_query::preparation::request::context_for_planning_pin(&pin, input.connector)
-            .map_err(internal)?;
     let table = novarocks_catalog::connector::schema_creation::load_coordinator_table_async(
         pin.binding().metadata().as_ref(),
         ConnectorTableRequest {
@@ -168,9 +127,9 @@ pub async fn describe(
                         "Table '{}.{}.{}' does not exist",
                         target.catalog, target.namespace, target.table
                     ),
-                    input.target_span,
+                    span,
                 )
-                .to_user_error(Some(&input.source)),
+                .to_user_error(Some(source)),
                 original,
             )
         } else {
@@ -180,13 +139,53 @@ pub async fn describe(
     kernel
         .protection()
         .check_target_async(
-            &pin,
-            &target,
+            pin,
+            target,
             crate::protection::WriteMutation::Insert,
             context.clone(),
         )
-        .await
-        .map_err(|cause| internal(cause.to_string()))?;
+        .await?;
+    Ok(table)
+}
+
+/// Validate the ordinary connector write declaration without beginning a write session.
+pub async fn describe(
+    kernel: &crate::kernel::DmlExecutionKernel,
+    input: crate::execution::insert::InsertDescriptionInput,
+) -> Result<
+    crate::execution::insert::PreparedInsertDescription,
+    novarocks_query::session_error::QueryServiceError,
+> {
+    use crate::execution::insert::PreparedInsertDescription;
+    use novarocks_connector_api::connector::{ConnectorWriteInputRequest, ConnectorWriteIntent};
+    use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
+    use novarocks_sql::compiler::{SqlWriteAssignmentSite, SqlWriteAssignments};
+
+    let session = input.request.session();
+    let InsertTarget {
+        target,
+        pin,
+        bindings,
+    } = resolve_insert_target(
+        kernel,
+        input.command.target.parts.clone(),
+        session.current_catalog(),
+        session.current_database(),
+    )
+    .map_err(novarocks_catalog::resolver::TargetResolutionError::into_service)?;
+    let internal = |message| QueryServiceError::new(QueryServiceErrorKind::Internal, message);
+    let context =
+        novarocks_query::preparation::request::context_for_planning_pin(&pin, input.connector)
+            .map_err(internal)?;
+    let table = load_target(
+        kernel,
+        &pin,
+        &target,
+        &context,
+        input.target_span,
+        &input.source,
+    )
+    .await?;
     let resolved = crate::backend::ResolvedTable {
         columns: crate::execution::insert::insert_columns_from_connector_metadata(&table)
             .map_err(internal)?,
@@ -309,6 +308,7 @@ fn resolve_insert_target(
 }
 
 struct PreparationInput {
+    source: Arc<str>,
     bindings: Arc<crate::planning::WriteBindings>,
     kernel: crate::kernel::DmlExecutionKernel,
     command: Arc<crate::dml::insert::command::InsertCommand>,
@@ -404,6 +404,7 @@ pub fn prepare(
         None,
     );
     let original = Arc::new(PreparationInput {
+        source: input.sql.clone(),
         kernel: kernel.clone(),
         command: Arc::new(command),
         target,
@@ -424,7 +425,7 @@ pub fn prepare(
         context,
         session_receiving,
         begin_receiving,
-        sql: input.sql,
+        sql: input.sql.to_string(),
         query_options: input.query_options,
         attempt,
         workers: Arc::clone(input.context.execution().workers()),

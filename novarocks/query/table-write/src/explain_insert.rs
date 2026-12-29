@@ -57,7 +57,7 @@ pub(crate) fn prepare(
     build_scoped_explain(&environment, admission, move |sources| {
         Box::pin(async move {
             let source = explain.source.clone();
-            let result = bind(&kernel, explain, sources, &prefix).await;
+            let result = bind(&kernel, explain, sources, prefix.as_ref()).await;
             prefix.close().await?;
             Ok(result
                 .map(|()| PreparedExplain {
