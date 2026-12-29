@@ -1869,6 +1869,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
+- `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 
@@ -2489,6 +2490,7 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 
 ### `trino.protocol`
 
@@ -2499,6 +2501,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-2/jwt-keys` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g5/proxy` · [definition](../system-test-runner/src/scenarios/auth_g5/proxy.rs)
+- `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
