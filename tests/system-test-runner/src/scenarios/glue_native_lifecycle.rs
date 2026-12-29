@@ -254,10 +254,15 @@ impl Scenario for GlueNativeLifecycle {
             .0;
         marker(&format!("{root}/unreferenced"))?;
         ensure!(state.lock().unwrap().creates == 1);
-        for source in ["lake.information_schema.columns", "system.jdbc.columns"] {
-            let query = format!(
-                "SELECT count(*) FROM {source} WHERE table_schema='orders' AND table_name='items'"
-            );
+        for (source, schema) in [
+            ("lake.information_schema.columns", "table_schema='orders'"),
+            (
+                "system.jdbc.columns",
+                "table_cat='lake' AND table_schem='orders'",
+            ),
+        ] {
+            let query =
+                format!("SELECT count(*) FROM {source} WHERE {schema} AND table_name='items'");
             ensure!(
                 integer_column(
                     &sql.execute(query)
