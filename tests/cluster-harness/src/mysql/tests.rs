@@ -131,7 +131,7 @@ fn native_clients_use_side_specific_accounts_and_fresh_databases() {
     let fake = Arc::new(Fake::default());
     let batch = fake.start(root.path(), SAMPLE).unwrap();
     let workspace = batch.resources.workspace.clone();
-    let init = workspace.join("accounts.sql");
+    let init = workspace.join("clients/accounts.sql");
     let setup = fs::read_to_string(&init).unwrap();
     let shared = batch.bind(MySqlSide::Trino, None).unwrap();
     assert!(shared.prepare("invalid").is_err());

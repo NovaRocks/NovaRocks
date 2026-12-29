@@ -71,4 +71,4 @@ done
 
 权限、舍入、零日期和 TIME 的实测错误均为 `JDBC_ERROR,EXTERNAL`。禁用舍入时的原因是 `Rounding necessary`。核对时在 `run.err` 中按查询 ID 看具体原因，连接失败、超时、解码失败无法证明权限或转换语义。
 
-客户端未声明 NUMBER 能力时，[Trino 484 的 ProtocolUtil](https://github.com/trinodb/trino/blob/484/core/trino-main/src/main/java/io/trino/server/protocol/ProtocolUtil.java#L186-L188) 以不带参数的 `varchar` 签名传递 NUMBER。比较器将它与无界 `varchar` 对齐，显式长度仍须一致。
+客户端未声明 NUMBER 能力时，[Trino 484 的 ProtocolUtil](https://github.com/trinodb/trino/blob/484/core/trino-main/src/main/java/io/trino/server/protocol/ProtocolUtil.java#L186-L188) 以不带参数的 `varchar` 签名传递 NUMBER。只有 Trino 参照端将它与无界 `varchar` 对齐，显式长度和 NovaRocks 协议签名仍须严格一致。

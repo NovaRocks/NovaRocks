@@ -22,6 +22,34 @@ use Reply::{Command, Refused, Rows, Silent};
 use novarocks_test_trino_client::{Column, StatementFailure, StatementResult, TrinoValue};
 use std::collections::HashMap;
 
+#[test]
+fn only_unbounded_reference_varchar_accepts_a_bare_signature() {
+    let bare = novarocks_test_trino_client::TypeSignature::simple("varchar");
+    let bounded = crate::golden::parse_type("varchar(5)").unwrap();
+    let column = |name: &str, type_signature| Column {
+        name: "value".into(),
+        type_name: name.into(),
+        type_signature,
+    };
+    let mut columns = [
+        column("varchar", bare.clone()),
+        column("varchar(5)", bare.clone()),
+        column("varchar", bounded.clone()),
+        column(
+            "varchar",
+            novarocks_test_trino_client::TypeSignature::simple("bigint"),
+        ),
+    ];
+    align_reference_columns(&mut columns);
+    assert_eq!(
+        columns[0].type_signature,
+        crate::golden::parse_type("varchar").unwrap()
+    );
+    assert_eq!(columns[1].type_signature, bare);
+    assert_eq!(columns[2].type_signature, bounded);
+    assert_eq!(columns[3].type_signature.raw_type, "bigint");
+}
+
 #[derive(Clone)]
 enum Reply {
     Rows(Vec<i64>),

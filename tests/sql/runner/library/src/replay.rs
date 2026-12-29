@@ -196,8 +196,28 @@ impl StatementRunner for ReferenceCase {
 
     fn run(&mut self, ordinal: usize, sql: &str, syntax_refusal: bool) -> SqlStatementOutcome {
         let timeout = self.ctx.query_timeout;
-        self.session
-            .execute_statement(ordinal, timeout, sql, syntax_refusal, |_, _, _| Ok(()))
+        let mut outcome =
+            self.session
+                .execute_statement(ordinal, timeout, sql, syntax_refusal, |_, _, _| Ok(()));
+        if let Some(result) = &mut outcome.result {
+            align_reference_columns(&mut result.columns);
+        }
+        outcome
+    }
+}
+
+// Without the NUMBER capability, Trino 484 ProtocolUtil sends NUMBER as
+// varchar with no length argument. Align only this reference spelling with
+// the unbounded type in golden files. The target must keep its full signature.
+fn align_reference_columns(columns: &mut [novarocks_test_trino_client::Column]) {
+    for column in columns {
+        if column.type_name == "varchar"
+            && column.type_signature.raw_type == "varchar"
+            && column.type_signature.arguments.is_empty()
+        {
+            column.type_signature =
+                crate::golden::parse_type("varchar").expect("unbounded varchar");
+        }
     }
 }
 
