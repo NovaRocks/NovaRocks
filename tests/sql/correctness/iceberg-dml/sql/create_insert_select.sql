@@ -39,41 +39,40 @@ ORDER BY id;
 
 -- query 5
 -- @skip_result_check=true
-CREATE SCHEMA ice_rest.dst_${uuid0};
-CREATE TABLE ice_rest.dst_${uuid0}.orders (id BIGINT);
+CREATE TABLE ice_rest.${case_db_2}.orders (id BIGINT);
 CREATE TABLE ice_rest.${case_db}.orders (id BIGINT);
-CREATE TABLE ice_rest.dst_${uuid0}.report (id BIGINT);
+CREATE TABLE ice_rest.${case_db_2}.report (id BIGINT);
 INSERT INTO ice_rest.${case_db}.orders VALUES 101;
-INSERT INTO ice_rest.dst_${uuid0}.orders VALUES 202;
+INSERT INTO ice_rest.${case_db_2}.orders VALUES 202;
 
 -- query 6
 -- @skip_result_check=true
 -- @db=ice_rest.${case_db}
-INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM orders;
+INSERT INTO ice_rest.${case_db_2}.report SELECT id FROM orders;
 
 -- query 7
 -- @skip_result_check=true
-INSERT INTO ice_rest.dst_${uuid0}.report SELECT id + 1000 FROM ice_rest.${case_db}.orders;
+INSERT INTO ice_rest.${case_db_2}.report SELECT id + 1000 FROM ice_rest.${case_db}.orders;
 
 -- query 8
 -- @skip_result_check=true
-INSERT INTO ice_rest.dst_${uuid0}.report SELECT id + 2000 FROM ice_rest.dst_${uuid0}.orders;
+INSERT INTO ice_rest.${case_db_2}.report SELECT id + 2000 FROM ice_rest.${case_db_2}.orders;
 
 -- query 9
-SELECT id FROM ice_rest.dst_${uuid0}.report ORDER BY id;
+SELECT id FROM ice_rest.${case_db_2}.report ORDER BY id;
 
 -- query 10
 -- @skip_result_check=true
 -- @db=ice_rest.${case_db}
-EXECUTE IMMEDIATE 'INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM t_basic ORDER BY id LIMIT ?' USING 1 + 1;
+EXECUTE IMMEDIATE 'INSERT INTO ice_rest.${case_db_2}.report SELECT id FROM t_basic ORDER BY id LIMIT ?' USING 1 + 1;
 
 -- query 11
-SELECT count(*) AS n FROM ice_rest.dst_${uuid0}.report;
+SELECT count(*) AS n FROM ice_rest.${case_db_2}.report;
 
 -- query 12
 -- @skip_result_check=true
 -- @db=ice_rest.${case_db}
-PREPARE copy_orders FROM INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM t_basic ORDER BY id LIMIT ?;
+PREPARE copy_orders FROM INSERT INTO ice_rest.${case_db_2}.report SELECT id FROM t_basic ORDER BY id LIMIT ?;
 
 -- query 13
 -- @db=ice_rest.${case_db}
@@ -81,71 +80,70 @@ EXPLAIN (TYPE VALIDATE) EXECUTE copy_orders USING 1 + 1;
 
 -- query 14
 -- @db=ice_rest.${case_db}
-EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM t_basic ORDER BY id LIMIT ?' USING 1 + 1;
+EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'INSERT INTO ice_rest.${case_db_2}.report SELECT id FROM t_basic ORDER BY id LIMIT ?' USING 1 + 1;
 
 -- query 15
 -- @skip_result_check=true
 DEALLOCATE PREPARE copy_orders;
 
 -- query 16
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report VALUES 1000;
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report VALUES 1000;
 
 -- query 17
 -- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (missing) VALUES 1;
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report (missing) VALUES 1;
 
 -- query 18
 -- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (id, id) VALUES (1,2);
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report (id, id) VALUES (1,2);
 
 -- query 19
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (id) VALUES (1,2);
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report (id) VALUES (1,2);
 
 -- query 20
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report (id) SELECT * FROM ice_rest.${case_db}.t_basic;
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report (id) SELECT * FROM ice_rest.${case_db}.t_basic;
 
 -- query 21
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report SELECT * FROM ice_rest.${case_db}.t_basic;
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report SELECT * FROM ice_rest.${case_db}.t_basic;
 
 -- query 22
 -- @skip_result_check=true
-DROP TABLE ice_rest.dst_${uuid0}.orders;
-CREATE TABLE ice_rest.dst_${uuid0}.orders (id VARCHAR);
-INSERT INTO ice_rest.dst_${uuid0}.orders VALUES 'not a number';
+DROP TABLE ice_rest.${case_db_2}.orders;
+CREATE TABLE ice_rest.${case_db_2}.orders (id VARCHAR);
+INSERT INTO ice_rest.${case_db_2}.orders VALUES 'not a number';
 
 -- query 23
 -- @db=ice_rest.${case_db}
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM orders;
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report SELECT id FROM orders;
 
 -- query 24
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM ice_rest.dst_${uuid0}.orders;
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report SELECT id FROM ice_rest.${case_db_2}.orders;
 
 -- query 25
-SELECT id FROM ice_rest.dst_${uuid0}.report ORDER BY id;
+SELECT id FROM ice_rest.${case_db_2}.report ORDER BY id;
 
 -- query 26
 -- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
-EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.dst_${uuid0}.report ("id ") VALUES 42;
+EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.${case_db_2}.report ("id ") VALUES 42;
 
 -- query 27
 -- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
-INSERT INTO ice_rest.dst_${uuid0}.report ("bad-name") VALUES 42;
+INSERT INTO ice_rest.${case_db_2}.report ("bad-name") VALUES 42;
 
 -- query 28
 -- @skip_result_check=true
 -- @db=ice_rest.${case_db}
-EXECUTE IMMEDIATE 'INSERT INTO ice_rest.dst_${uuid0}.report SELECT id FROM orders OFFSET ? ROWS FETCH FIRST ? ROWS ONLY' USING 0, 1;
+EXECUTE IMMEDIATE 'INSERT INTO ice_rest.${case_db_2}.report SELECT id FROM orders OFFSET ? ROWS FETCH FIRST ? ROWS ONLY' USING 0, 1;
 
 -- query 29
-SELECT id FROM ice_rest.dst_${uuid0}.report ORDER BY id;
+SELECT id FROM ice_rest.${case_db_2}.report ORDER BY id;
 
 -- query 30
 -- @skip_result_check=true
-DROP TABLE ice_rest.dst_${uuid0}.report;
-DROP TABLE ice_rest.dst_${uuid0}.orders;
+DROP TABLE ice_rest.${case_db_2}.report;
+DROP TABLE ice_rest.${case_db_2}.orders;
 DROP TABLE ice_rest.${case_db}.orders;
-DROP SCHEMA ice_rest.dst_${uuid0};
