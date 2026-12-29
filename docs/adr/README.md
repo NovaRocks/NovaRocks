@@ -498,6 +498,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0440](ADR-0440-sample-data-splits-before-assignment.md) — TABLESAMPLE SYSTEM 的一段是什么，为何在分配 Split 之前取舍，哪些关系可以抽样（active）
 - [ADR-0439](ADR-0439-sample-rows-with-a-filter-at-the-relation.md) — TABLESAMPLE BERNOULLI 为何就是关系上的易变过滤，比例怎样求值，CTE 的样本由谁共享（active）
 - [ADR-0438](ADR-0438-keep-boundary-peers-by-rank-in-topn.md) — FETCH FIRST WITH TIES 为何按 rank 保留候选，哪些 TopN 优化可以沿用、哪些必须停用（active）
 - [ADR-0437](ADR-0437-start-empty-groups-in-the-stage-that-reads-rows.md) — 空的分组集合没有输入时由谁产出一行，多个 Task 怎样只留一行（active）

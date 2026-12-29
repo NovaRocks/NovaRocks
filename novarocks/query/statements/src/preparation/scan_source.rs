@@ -24,6 +24,7 @@ use crate::cpu::ExecutorJobFailure;
 use crate::execution_error::QueryFailureReason;
 use crate::filter::{feedback::RuntimeFilterFeedbackState, scan_inquiry::ScanInquiry};
 use crate::preparation::connector_io::ConnectorBlockingIoResponsibility;
+use crate::preparation::split_sampling::SplitSampling;
 use novarocks_connector_api::connector::{
     ConnectorReadWireEncoder,
     read_stack::{
@@ -69,6 +70,7 @@ pub struct OwnedSource {
     /// Which runtime filter constrains which connector column.
     bindings: FilterBindings,
     first_wait: Duration,
+    sampling: SplitSampling,
     /// Only test sources run without admitted work.
     work: Option<ConnectorBlockingIoResponsibility>,
 }
@@ -89,8 +91,14 @@ impl OwnedSource {
             encoder,
             feedback,
             bindings,
+            sampling: SplitSampling::default(),
             work,
         }
+    }
+
+    pub fn with_sampling(mut self, sampling: SplitSampling) -> Self {
+        self.sampling = sampling;
+        self
     }
 
     pub fn work(&self) -> Option<&ConnectorBlockingIoResponsibility> {
@@ -197,7 +205,7 @@ impl OwnedSource {
                             ),
                         }
                     })?;
-                    measure(batch, &*self.encoder, codec)
+                    measure(self.sampling.choose(batch), &*self.encoder, codec)
                 })
         }))
         .unwrap_or_else(|panic| {

@@ -136,6 +136,33 @@ fn references_to_a_cte_share_its_sample_and_draw_their_own() {
     }
 }
 
+#[test]
+fn a_system_sample_needs_the_rows_of_one_base_table() {
+    let compile = |sql: &str| {
+        std::panic::catch_unwind(|| with_plan(sql, |plan| sampled_inputs(plan).len())).ok()
+    };
+    for relation in [
+        "(t a CROSS JOIN t b)",
+        "(SELECT DISTINCT a FROM t)",
+        "(SELECT a FROM t LIMIT 5)",
+        "(SELECT count(*) FROM t)",
+        "(SELECT a FROM t UNION ALL SELECT a FROM t)",
+        // A sample inside the definition works for any number of references.
+        "s",
+    ] {
+        let sql = |percentage| {
+            format!(
+                "WITH s AS (SELECT a FROM t)
+                 SELECT * FROM {relation} TABLESAMPLE SYSTEM ({percentage})"
+            )
+        };
+        assert_eq!(compile(&sql(50)), None, "{relation}");
+        for percentage in [0, 100] {
+            assert_eq!(compile(&sql(percentage)), Some(0), "{relation}");
+        }
+    }
+}
+
 #[track_caller]
 fn rejection(sql: &str) -> AnalyzeError {
     match analyze_query(
@@ -178,6 +205,7 @@ fn a_percentage_is_a_number_from_0_to_100_that_reads_no_input() {
             UnsupportedExpression,
             "(VALUES 7) AS t(x) TABLESAMPLE SYSTEM (50)",
         ),
+        ("t(x) TABLESAMPLE SYSTEM (101)", NumericOutOfRange, "101"),
     ] {
         let sql = format!("SELECT * FROM (VALUES 7) AS {relation}");
         let error = rejection(&sql);

@@ -142,6 +142,9 @@ catalogs = ["ice_rest"]
 [case_conditions.variant_relational_keys]
 catalogs = ["ice_rest"]
 
+[case_conditions.tablesample_system]
+catalogs = ["ice_rest"]
+
 [functional]
 primary = "iceberg.metadata"
 
@@ -215,6 +218,9 @@ primary = "table-maintenance"
 primary = "iceberg.pruning"
 
 [case_functions.temporal_predicate_pruning]
+primary = "iceberg.read"
+
+[case_functions.tablesample_system]
 primary = "iceberg.read"
 
 [case_functions.time_travel_unreferenced_snapshot_schema]

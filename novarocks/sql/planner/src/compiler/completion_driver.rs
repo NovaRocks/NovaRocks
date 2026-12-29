@@ -1252,7 +1252,8 @@ fn collect_connector_needs_with_next(
                     predicates,
                     None,
                 )
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
+                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?
+                .with_split_samples(source.system_samples());
                 needs.push(need);
                 crate::planner::physical::PhysicalPlanKind::Scan(
                     scan.finalize_connector_read_occurrence(occurrence)

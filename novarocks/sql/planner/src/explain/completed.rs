@@ -3676,6 +3676,7 @@ fn annotation_is_internal_display(key: &str) -> bool {
             | "sql.display_name"
             | "sql.relation"
             | "sql.mv_rewritten_from"
+            | "sql.split_samples"
             | "sql.system.required_columns"
             | "sql.system.key_constraint"
     )

@@ -1995,6 +1995,15 @@ fn derive_scan(
         }
     }
     .with_outputs(&scan.columns);
+    let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
+    let kept: f64 = source.system_samples().iter().product();
+    if kept < 1. {
+        stats.output_row_count = (stats.output_row_count * kept).max(1.);
+        stats.row_count_confidence = Confidence::Estimated;
+        if stats.grounded_rows.value().is_some() {
+            stats.grounded_rows = GroundedRows::known(stats.output_row_count);
+        }
+    }
     let rows = stats.output_row_count;
     for stat in stats.column_statistics.values_mut() {
         stat.base_rows = Some(rows);

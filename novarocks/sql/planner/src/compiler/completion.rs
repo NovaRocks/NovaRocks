@@ -714,6 +714,7 @@ pub struct ConnectorReadNeed {
     filter: Constraint<u32>,
     predicates: Box<[ConnectorReadPredicateNeed]>,
     limit: Option<u64>,
+    split_samples: Box<[f64]>,
 }
 
 impl ConnectorReadNeed {
@@ -765,7 +766,18 @@ impl ConnectorReadNeed {
             filter,
             predicates,
             limit,
+            split_samples: Box::default(),
         })
+    }
+
+    pub(super) fn with_split_samples(mut self, ratios: &[f64]) -> Self {
+        self.split_samples = ratios.into();
+        self
+    }
+
+    /// The share of the data splits that each TABLESAMPLE SYSTEM clause keeps.
+    pub const fn split_samples(&self) -> &[f64] {
+        &self.split_samples
     }
 
     pub const fn id(&self) -> CompileNeedId {
