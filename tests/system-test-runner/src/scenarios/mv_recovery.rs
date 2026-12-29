@@ -732,11 +732,11 @@ fn verify_nested_refresh(
         PublicationAction::TableLoad.as_str(),
         PublicationFault::BeforeDispatchForbidden.as_str(),
         "ns",
-        &upstream_storage,
+        "nested_source",
     )?;
     let failure = successor
         .execute(REFRESH)
-        .expect_err("rebuild requires the available publication of its bound upstream");
+        .expect_err("rebuild requires its expanded leaf");
     let _ = mv_public_error(&failure)?;
     ensure!(
         denied
@@ -747,12 +747,12 @@ fn verify_nested_refresh(
             && upstream == load_metadata(context, rest, "ns", &upstream_storage)?
             && target_commits == proxy.mutation_counts("ns", target_storage)
             && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
-        "unavailable upstream must refuse nested rebuild before either MV is changed"
+        "unavailable leaf must refuse nested rebuild before either MV is changed"
     );
     execute(
         context,
         &mut successor,
-        "rebuild only the downstream MV from the exact available upstream publication",
+        "rebuild only the downstream MV from the current leaf",
         REFRESH,
     )?;
     let rebuilt = window_metadata(context, rest, target_storage, "downstream-rebuild")?;
@@ -774,12 +774,12 @@ fn verify_nested_refresh(
             && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
         "the late request changed the rebuilt D or rebuild mutated upstream U"
     );
-    require_window_metadata_watermark(&rebuilt, window_snapshot(&upstream)?)?;
+    require_window_metadata_watermark(&rebuilt, window_snapshot(&root)?)?;
     storage.assert_rows(
         context,
         row_reader,
         &rebuilt,
-        &[(2, 20), (3, 30)],
+        &[(2, 20), (3, 30), (4, 40)],
         ["k1", "v2"],
         "downstream-rebuild",
     )?;
@@ -790,7 +790,7 @@ fn verify_nested_refresh(
         &mut successor,
         "SELECT k1, v2 FROM system_mv_external.ns.nested_downstream ORDER BY k1",
         &[(2, 20), (3, 30), (4, 40)],
-        "expand the rebuilt public view through its stale upstream",
+        "read the rebuilt public view while the upstream stays stale",
     )?;
     require_read_only_catalog_requests(proxy, public_read_offset)?;
     successor.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
