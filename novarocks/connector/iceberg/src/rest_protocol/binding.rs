@@ -686,6 +686,7 @@ mod tests {
     #[test]
     fn resource_paths_preserve_prefix_and_encode_raw_identifiers_once() {
         let binding = SessionBinding {
+            policy: None,
             uri: "http://catalog:8181/api/".to_string(),
             prefix: Some("ws/main".to_string()),
             deployment_uri: false,

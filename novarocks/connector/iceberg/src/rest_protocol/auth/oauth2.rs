@@ -169,13 +169,12 @@ impl RoleOAuth2 {
             return Ok(parent);
         };
         if access.session() == crate::catalog_config::IcebergRestSession::User {
-            let Some(original) = context.connector() else {
-                return Ok(parent);
-            };
-            let Some(identity) = original.access_identity() else {
-                return Ok(parent);
-            };
             let missing = || AttemptFailure::local(BindingFailure::InvalidServerConfig.into());
+            let original = context.connector().ok_or_else(missing)?;
+            let Some(identity) = original.access_identity() else {
+                // Only explicit background operations can use the service identity here.
+                return Ok(parent);
+            };
             let session = original.statement_session().ok_or_else(missing)?;
             let key = UserSession {
                 user: identity.user().clone(),
@@ -205,10 +204,6 @@ impl RoleOAuth2 {
         }
         if let Some(token) = &self.policy.bearer {
             if token.is_expired(Instant::now()) {
-                // Only the same credential source can renew an expired direct token.
-                if self.policy.credential.is_none() {
-                    return Ok(parent);
-                }
                 return Err(AttemptFailure::local(token_expired()));
             }
             return Ok(token.clone());

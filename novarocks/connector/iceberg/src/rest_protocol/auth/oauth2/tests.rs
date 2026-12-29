@@ -32,6 +32,12 @@ fn owner(
     server: &TestServer,
     oauth2: IcebergOAuth2DeploymentInput<'_>,
 ) -> Arc<RestAuthOwner> {
+    session_owner(role,server,oauth2,None)
+}
+
+fn session_owner(
+    role:ClusterRole, server:&TestServer, oauth2:IcebergOAuth2DeploymentInput<'_>, session:Option<&str>
+) -> Arc<RestAuthOwner> {
     let uri = server.url();
     let endpoint = format!("{uri}{PATH}");
     let oauth2 = IcebergOAuth2DeploymentInput {
@@ -52,7 +58,7 @@ fn owner(
         http_headers: None,
         server_routing_headers: None,
         allowed_credential_origins: Default::default(),
-        session: None,
+        session,
         session_timeout: None,
         vended_credentials_enabled: role == ClusterRole::Worker,
         authentication: IcebergRestDeploymentAuthentication::OAuth2(oauth2),
@@ -64,7 +70,7 @@ fn owner(
     )]))
     .unwrap();
     RestAuthOwner::for_deployment(
-        &prepared.access,
+        &prepared.access.with_catalog_name("warehouse"),
         persistent,
         RestHttpClient::with_timeouts(Duration::from_secs(2), Duration::from_secs(5)).unwrap(),
         None,
@@ -400,4 +406,57 @@ async fn discovery_cannot_redirect_an_oauth_credential() {
             .is_err()
     );
     assert!(fe.effective.get().is_none());
+}
+
+
+#[tokio::test]
+async fn user_requests_exchange_the_service_actor_and_keep_definer_authority_separate() {
+    use novarocks_connector_api::connector::{ConnectorRequestContext,read_stack::ConnectorSession};
+    use novarocks_resource_api::stop::StopSource;
+    let server=TestServer::start(Script::new()
+        .on_sequence("POST",PATH,vec![
+            Reply::token("service"), Reply::token("reader"), Reply::token("owner"),
+            Reply::json(403,&serde_json::json!({})),
+        ])
+        .on("GET","/v1/config",Reply::json(200,&serde_json::json!({
+            "defaults":{},"overrides":{"scope":"warehouse:read"}
+        }))));
+    let fe=session_owner(ClusterRole::Coordinator,&server,IcebergOAuth2DeploymentInput{
+        credential:Some("role:secret"),token:Some("bootstrap"),..Default::default()
+    },Some("USER"));
+    crate::rest_protocol::configuration::establish(&fe,&Default::default()).await.unwrap();
+    assert!(fe.authorization().await.is_err());
+    let stop=StopSource::new();
+    let caller=ConnectorRequestContext::try_new(
+        std::time::Instant::now()+Duration::from_secs(10),stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity()
+    ).unwrap().with_statement_session(
+        ConnectorSession::try_new("q-1","test-user","UTC","en",SystemTime::now()).unwrap()
+            .with_source("cli").with_node_version("reported".into()), Arc::new(|_,_|Default::default())
+    );
+    let definer=|user:&str|caller.clone().with_definer(
+        novarocks_connector_types::ConnectorIdentity::new(user,vec![]).unwrap()
+    );
+    let owner=definer("owner");
+    for (input,expected) in [(&caller,"Bearer reader"),(&owner,"Bearer owner"),(&caller,"Bearer reader")] {
+        let ctx=RequestContext::from_connector(input);
+        assert_eq!(fe.authorization_in(&ctx).await.unwrap().unwrap(),expected);
+    }
+    assert!(fe.authorization_in(&RequestContext::from_connector(&definer("denied"))).await.is_err());
+    let requests=server.requests_to("POST",PATH);
+    assert_eq!(requests.len(),4);
+    assert_eq!(requests[0].header("authorization"),Some("Bearer bootstrap"));
+    for (request,user) in requests[1..].iter().zip(["test-user","owner","denied"]) {
+        assert_eq!(request.header("authorization"),Some("Bearer service"));
+        let form=request.form();
+        assert_eq!(field(&form,"actor_token").as_deref(),Some("service"));
+        assert_eq!(field(&form,"scope").as_deref(),Some("warehouse:read"));
+        let jwt=field(&form,"subject_token").unwrap();
+        let payload=URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1).unwrap()).unwrap();
+        let claims:serde_json::Value=serde_json::from_slice(&payload).unwrap();
+        assert_eq!(claims["sub"],user);
+        assert_eq!(claims["source"],"cli");
+        assert_eq!(claims["trinoCatalog"],"warehouse");
+        assert_eq!(claims["trinoVersion"],"reported");
+    }
 }
