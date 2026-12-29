@@ -313,7 +313,7 @@ fn ordered_effects(
         "CREATE TABLE {source} (id BIGINT,op INTEGER) WITH (format_version={version})"
     ))?;
     control.execute(format!(
-        "INSERT INTO {target} VALUES (1,100),(2,200),(3,300)"
+        "INSERT INTO {target} VALUES (1,100),(2,200),(3,300),(4,400)"
     ))?;
     // Match the same three positions from distinct files in opposite order.
     let mut files = ["(1,1),(2,1),(3,3)", "(1,2),(2,3),(3,4)"];
@@ -349,7 +349,7 @@ fn ordered_effects(
     assert_rows(
         control,
         &target,
-        &[(2, 210), (3, 310), (3, 320)],
+        &[(2, 210), (3, 310), (3, 320), (4, 400)],
         "only UPDATE actions produce new values",
     )?;
     let positions = writer_bigint(&control.execute(format!(

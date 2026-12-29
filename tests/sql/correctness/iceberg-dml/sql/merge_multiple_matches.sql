@@ -175,6 +175,10 @@ WHEN MATCHED AND s.op='E' THEN DELETE
 WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.amount,0);
 
 -- query 25
+-- @non_trino=NovaRocks consolidates positions for a partially covered V3 file into one deletion vector.
+SELECT SUM(record_count) AS removed FROM ${case_db}."merge_v3_${uuid0}$files" WHERE content=1;
+
+-- query 26
 -- @skip_result_check=true
 -- @expect_update_count=2
 MERGE INTO ${case_db}.merge_v3_${uuid0} t USING (VALUES (12,'A',650), (12,'B',650)) AS s(id, op, amount)
@@ -182,17 +186,18 @@ ON t.id=s.id
 WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
 WHEN MATCHED THEN UPDATE SET amount=s.amount;
 
--- query 26
+-- query 27
 SELECT id,amount,__nr_new_amount FROM ${case_db}.merge_v3_${uuid0} ORDER BY id,amount;
 
--- query 27
-SELECT SUM(record_count) AS removed FROM ${case_db}."merge_v3_${uuid0}$files" WHERE content=1;
-
 -- query 28
+-- @non_trino=NovaRocks removes the fully covered V3 file and its deletion vector.
+SELECT COUNT(*) AS remaining_delete_files FROM ${case_db}."merge_v3_${uuid0}$files" WHERE content=1;
+
+-- query 29
 -- @skip_result_check=true
 DROP TABLE ${case_db}.merge_v3_${uuid0};
 
--- query 29
+-- query 30
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.merge_other_${uuid0};
 USE ice_rest.${case_db};
@@ -203,28 +208,28 @@ INSERT INTO ice_rest.merge_other_${uuid0}.src VALUES (2);
 CREATE TABLE ice_rest.${case_db}.src (id BIGINT) WITH (format_version=2);
 INSERT INTO ice_rest.${case_db}.src VALUES (1);
 
--- query 30
+-- query 31
 -- @skip_result_check=true
 -- @expect_update_count=1
 MERGE INTO ice_rest.merge_other_${uuid0}.dst USING src ON dst.id=src.id
 WHEN MATCHED THEN UPDATE SET n=11;
 
--- query 31
+-- query 32
 SELECT id, n FROM ice_rest.merge_other_${uuid0}.dst ORDER BY id;
 
--- query 32
+-- query 33
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM ice_rest.merge_other_${uuid0}.dst WHERE id IN (SELECT id FROM src);
 
--- query 33
+-- query 34
 SELECT id, n FROM ice_rest.merge_other_${uuid0}.dst ORDER BY id;
 
--- query 34
+-- query 35
 -- @skip_result_check=true
 -- @cleanup=true
-DROP TABLE ice_rest.merge_other_${uuid0}.dst;
-DROP TABLE ice_rest.merge_other_${uuid0}.src;
-DROP SCHEMA ice_rest.merge_other_${uuid0};
-DROP TABLE ice_rest.${case_db}.src;
+DROP TABLE IF EXISTS ice_rest.merge_other_${uuid0}.dst;
+DROP TABLE IF EXISTS ice_rest.merge_other_${uuid0}.src;
+DROP SCHEMA IF EXISTS ice_rest.merge_other_${uuid0};
+DROP TABLE IF EXISTS ice_rest.${case_db}.src;
 DROP TABLE ${case_db}.merge_duplicates_${uuid0};

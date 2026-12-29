@@ -49,7 +49,12 @@ id	amount
 7	100
 8	200
 
--- query 26
+-- query 25
+-- types	bigint
+removed
+6
+
+-- query 27
 -- types	bigint	integer	integer
 id	amount	__nr_new_amount
 7	100	901
@@ -63,18 +68,18 @@ id	amount	__nr_new_amount
 13	700	0
 13	710	0
 
--- query 27
+-- query 28
 -- types	bigint
-removed
-7
+remaining_delete_files
+0
 
--- query 31
+-- query 32
 -- types	bigint	integer
 id	n
 1	11
 2	20
 
--- query 33
+-- query 34
 -- types	bigint	integer
 id	n
 2	20
