@@ -342,6 +342,10 @@ Coordinator start, drain, shutdown, and in-flight control
 - `system-scenario:coordinator-lifecycle/management-response-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle/management_response_drain.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
+**System secondary**
+
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
+
 ### `cte`
 
 Common table expression binding, sharing, and consumer execution
@@ -1695,6 +1699,7 @@ Query concurrency, capacity, and Work admission
 - `system-scenario:query-concurrency/257-admitted-statements` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/full-queue-management` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 - `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
@@ -1732,6 +1737,7 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
@@ -1760,6 +1766,7 @@ Runtime query memory attribution and retention
 
 - `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:execution-failure/window-retention` · [definition](../system-test-runner/src/scenarios/execution_failure/window.rs)
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
 
 ### `query.recovery`
@@ -1824,6 +1831,7 @@ Query result layout, delivery, replay, and retention
 
 **System secondary**
 
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 
 ### `query.timeout`
@@ -1872,6 +1880,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 
 ### `role.health`
@@ -1888,6 +1897,8 @@ Native role health discovery and endpoint behavior
 **System secondary**
 
 - `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 
 ### `row-type`
 
@@ -2198,6 +2209,7 @@ SQL prepared-statement binding and parameter execution
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 
 ### `sql.session`
 
@@ -2435,6 +2447,7 @@ Native Task creation, progress, retry, and closure
 
 **System secondary**
 
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 - `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
@@ -2527,6 +2540,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+- `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 - `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
