@@ -18,7 +18,7 @@
 //! Request-local IMV table bindings assembled from already captured facts.
 
 use novarocks_sql::column_value_type::ColumnValueType;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
@@ -42,61 +42,6 @@ use novarocks_catalog::query_materializer::connector_query_binding_from_material
 use novarocks_query::preparation::bindings::{
     MvTargetReadAdmission, QueryScanMaterialization, QueryTableBinding, QueryTableBindingKey,
 };
-
-struct SourceGroup {
-    base: TableIdentity,
-    current: Vec<MvRewriteSourceSnapshot>,
-    previous: BTreeMap<novarocks_sql::compiler::SqlMvRelationOccurrenceId, MvRewriteSourceSnapshot>,
-}
-
-fn group_sources_by_locator(
-    rewrite: &IcebergMvRewriteContext,
-) -> Result<BTreeMap<String, SourceGroup>, String> {
-    let definition = rewrite.binding();
-    if definition.occurrences.len() != rewrite.pin.len() {
-        return Err("MV query bindings do not cover every D occurrence".to_string());
-    }
-    let previous = rewrite
-        .previous
-        .iter()
-        .map(|source| (source.occurrence_id, source))
-        .collect::<BTreeMap<_, _>>();
-    let mut matched_previous = BTreeSet::new();
-    let mut groups = BTreeMap::new();
-    for occurrence in &definition.occurrences {
-        let occurrence_id =
-            novarocks_sql::compiler::SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
-        let source = rewrite.pin.get(&occurrence_id).ok_or_else(|| {
-            format!(
-                "MV query binding is missing D occurrence {}",
-                occurrence.occurrence_id
-            )
-        })?;
-        let base = TableIdentity {
-            catalog: occurrence.catalog_at_binding.clone(),
-            namespace: occurrence.namespace_at_binding.clone(),
-            table: occurrence.relation_at_binding.clone(),
-        };
-        let key = base.fqn().to_ascii_lowercase();
-        let group = groups.entry(key).or_insert_with(|| SourceGroup {
-            base: base.clone(),
-            current: Vec::new(),
-            previous: BTreeMap::new(),
-        });
-        if group.base != base {
-            return Err("MV query binding locator normalization is ambiguous".to_string());
-        }
-        group.current.push(source.clone());
-        if let Some(previous) = previous.get(&occurrence_id) {
-            matched_previous.insert(occurrence_id);
-            group.previous.insert(occurrence_id, (*previous).clone());
-        }
-    }
-    if matched_previous.len() != previous.len() {
-        return Err("MV query bindings contain history for an unknown D occurrence".to_string());
-    }
-    Ok(groups)
-}
 
 /// Binding projection is pure over the original exact metadata value.
 pub(crate) fn bind_imv_target_query_table_from_metadata(
@@ -440,28 +385,35 @@ pub(crate) async fn freeze_imv_base_query_local_overlays_from_captured_inputs_or
     crate::execution::refresh_preparation::async_facts::PreparationError,
 > {
     let sources = io.captured_sources();
-    for SourceGroup {
-        base,
-        current,
-        previous,
-    } in group_sources_by_locator(rewrite)?.into_values()
-    {
-        let source = sources.require(&base)?;
+    if rewrite.pin.len() != rewrite.binding().occurrences.len() {
+        return Err("MV query bindings do not cover every D occurrence".into());
+    }
+    let mut previous = rewrite
+        .previous
+        .iter()
+        .map(|old| (old.occurrence_id, old))
+        .collect::<BTreeMap<_, _>>();
+    for occurrence in &rewrite.binding().occurrences {
+        let id = novarocks_sql::compiler::SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
+        let current = rewrite.pin.get(&id).ok_or("Missing pinned MV input")?;
+        let source = sources.occurrence(id.get())?;
         let metadata = source.metadata()?;
         let materialization =
             novarocks_catalog::query_catalog::connector_table_materialization_from_metadata(
                 metadata,
                 source.planning_pin.clone(),
             )?;
-        validate_source_revisions_original(&materialization, current.iter())?;
+        validate_source_revisions_original(&materialization, std::iter::once(current))?;
         // Validate the original revision only when the receipt authorizes a From read.
-        for old in previous.values() {
-            if let Some(receipt) = source.receipt(Some(&old.semantic_revision))
-                && receipt.permits(Projection::From)
-            {
-                validate_source_revisions_original(&materialization, std::iter::once(old))?;
-            }
+        if let Some(old) = previous.remove(&id)
+            && let Some(receipt) = source.receipt(Some(&old.semantic_revision))
+            && receipt.permits(Projection::From)
+        {
+            validate_source_revisions_original(&materialization, std::iter::once(old))?;
         }
+    }
+    if !previous.is_empty() {
+        return Err("MV query bindings contain history for an unknown D occurrence".into());
     }
     freeze_captured_source_overlays(&sources)
 }
@@ -541,6 +493,63 @@ fn target_partition_selection(
         }).transpose()
 }
 
+/// Full computation retains the authorized catalog, including any selected
+/// upstream storage. Only actual base scans switch to their prepared To reads.
+/// The original definition bindings stay immutable for later observations.
+pub(crate) fn bind_definition_reads(
+    sources: &super::refresh_preparation::captured_sources::CapturedRefreshSources,
+    bindings: &QueryTableBindingStore,
+    catalog: &mut novarocks_sql::compiler::SqlCapturedCatalog,
+) -> Result<(), super::refresh_preparation::async_facts::PreparationError> {
+    let mut prepared = BTreeMap::new();
+    for &(original, occurrence) in sources
+        .definition_inputs
+        .get()
+        .ok_or("Missing MV definition inputs")?
+    {
+        if prepared.contains_key(&original) {
+            continue;
+        }
+        let captured = sources.occurrence(occurrence)?;
+        let Some(snapshot) = captured.snapshot else {
+            continue;
+        };
+        let table = &captured.table;
+        let key = QueryTableBindingKey::mv_source(
+            &table.catalog,
+            &table.namespace,
+            &table.table,
+            captured.choice.clone(),
+            snapshot,
+        );
+        let receipt = captured.to_receipt()?;
+        let mut materialization =
+            novarocks_catalog::query_catalog::connector_table_materialization_from_metadata(
+                receipt.to_metadata().clone(),
+                captured.planning_pin.clone(),
+            )?;
+        materialization.read_selector = ConnectorReadSelector::SnapshotId(snapshot);
+        let binding = bindings.resolve_or_insert_with_id(key, |id| {
+            let mut read = connector_query_binding_from_materialization(
+                materialization,
+                &table.catalog,
+                &table.namespace,
+                &table.table,
+                id,
+            )?;
+            read.install_prepared_source_read(
+                receipt,
+                Projection::To,
+                captured.planning_pin.clone(),
+            )?;
+            Ok(read)
+        })?;
+        prepared.insert(original, (binding, snapshot));
+    }
+    catalog.bind_mv_definition_reads(&prepared);
+    Ok(())
+}
+
 /// Used by early schema analysis, first SQL and final activation alike.
 /// The materialization and read recipes come from the same original To author.
 pub(crate) fn freeze_captured_source_overlays(
@@ -570,6 +579,15 @@ pub(crate) fn freeze_captured_source_overlays(
         let namespace = base.namespace.clone();
         let table = base.table.clone();
         let key = match captured.snapshot {
+            Some(id) if captured.choice.selection_key().is_some() => {
+                QueryTableBindingKey::mv_source(
+                    &catalog,
+                    &namespace,
+                    &table,
+                    captured.choice.clone(),
+                    id,
+                )
+            }
             Some(id) => QueryTableBindingKey::snapshot(&catalog, &namespace, &table, id),
             None => QueryTableBindingKey::strict_base(&catalog, &namespace, &table),
         };

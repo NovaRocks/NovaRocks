@@ -213,6 +213,7 @@ impl Work {
                 let mut files = Vec::new();
                 let window_facts = crate::change_planning::analyze_change_window(
                     physical.table.metadata(),
+                    self.schema.as_ref().expect("frozen To schema"),
                     &from.files,
                     &to.files,
                     |file| &file.read_file,
@@ -365,6 +366,13 @@ impl Work {
             }
         }
         let to = selection.to_snapshot_id();
+        if let crate::metadata::TableMetadataProjection::SnapshotTo(selected) = observed.projection
+            && selected != to
+        {
+            return Err(invalid(
+                "historical projection belongs to another upper snapshot",
+            ));
+        }
         check_revision(
             &self.binding.catalog_binding(),
             &object,
@@ -379,7 +387,6 @@ impl Work {
             );
         if self.complete_window_history
             && let ConnectorReadSourceSelection::ChangeWindow(window) = selection
-            && let Some((policy, _)) = self.request.append_scan()
             && metadata.snapshot_by_id(to).is_some()
         {
             // Refs may already contain every required edge. The lower body
@@ -392,18 +399,10 @@ impl Work {
                 &self.context,
             )?;
             self.complete_window_history = proof.missing_body
-                || (!policy
+                || (self.request.append_scan().is_none()
                     && proof.relation
                         == novarocks_connector_api::connector::ConnectorMvSourceWindow::Advanced
-                    && metadata.snapshot_by_id(window.from_snapshot_id()).is_none()
-                    && crate::change_planning::append_scan(
-                        &metadata,
-                        window.from_snapshot_id(),
-                        to,
-                        false,
-                        &self.context,
-                    )?
-                    .is_none());
+                    && metadata.snapshot_by_id(window.from_snapshot_id()).is_none());
         }
         if self.complete_window_history {
             // An implicit window always retains the original Current schema.
@@ -449,7 +448,7 @@ impl Work {
             .expect("original access result")
             .as_ref()
             .map_err(Clone::clone)?;
-        if self.complete_window_history && self.request.uses_current_schema() {
+        if self.complete_window_history {
             let original = self
                 .access
                 .as_ref()
@@ -509,6 +508,7 @@ impl Work {
                 metadata,
                 window.from_snapshot_id(),
                 to,
+                self.schema.as_ref().expect("frozen To schema"),
                 physical_columns,
                 &self.context,
             )?
@@ -540,21 +540,19 @@ impl Work {
         &mut self,
         window: ConnectorReadChangeWindow,
     ) -> Result<(), ConnectorError> {
-        let discovered_files = self.append.take().is_some();
+        self.append = None;
         self.live_files = None;
         self.endpoint = None;
         if let Some((false, false)) = self.request.append_scan() {
-            // A direct parent in refs was enough for the append proof. Only
-            // a missing file proof now makes its lower body necessary.
-            if discovered_files
-                && !self.complete_window_history
-                && self
-                    .access
-                    .as_ref()
-                    .expect("original source access")
-                    .metadata()
-                    .snapshot_by_id(window.from_snapshot_id())
-                    .is_none()
+            // Request the lower body only if the append proof failed and a
+            // signed difference still needs it.
+            let metadata = self
+                .access
+                .as_ref()
+                .expect("original source access")
+                .metadata();
+            if !self.complete_window_history
+                && metadata.snapshot_by_id(window.from_snapshot_id()).is_none()
                 && self
                     .request
                     .observed_source_facts()
@@ -563,6 +561,15 @@ impl Work {
                     )?
                     .snapshots
                     != SnapshotLoading::All
+                && crate::snapshot_history::lineage(
+                    metadata,
+                    Some(window.from_snapshot_id()),
+                    window.to_snapshot_id(),
+                    true,
+                    &self.context,
+                )?
+                .relation
+                    == novarocks_connector_api::connector::ConnectorMvSourceWindow::Advanced
             {
                 self.complete_window_history = true;
                 self.phase = Phase::BindEndpoints;
@@ -579,7 +586,7 @@ impl Work {
 
     fn finish_append(&mut self) -> Result<(), ConnectorError> {
         let ConnectorReadSourceSelection::ChangeWindow(window) = self.request.selection() else {
-            return Err(invalid("append discovery requires a current change window"));
+            return Err(invalid("append discovery requires a change window"));
         };
         let additions = self.endpoint.take().expect("selected append files");
         if additions.missing_additions
@@ -614,6 +621,7 @@ impl Work {
         let mut files = Vec::new();
         let facts = crate::change_planning::analyze_change_window(
             metadata,
+            self.schema.as_ref().expect("frozen To schema"),
             &[],
             &planned,
             |file| &file.read_file,
@@ -716,12 +724,13 @@ impl Work {
             })?;
         let mut relations = if let Some(append) = &self.append {
             let ConnectorReadSourceSelection::ChangeWindow(window) = selection else {
-                return Err(invalid("append source requires a current change window"));
+                return Err(invalid("append source requires a change window"));
             };
             crate::typed_boundary::frozen_append_source_relations(
                 self.request.name(),
                 physical.table.metadata(),
                 window,
+                self.schema.as_ref().expect("frozen To schema").clone(),
                 append.domain.clone(),
                 &domains,
             )?
@@ -1076,7 +1085,15 @@ impl IcebergMetadataCpuOriginal {
                         window.to_snapshot_id(),
                         super::scoped_snapshot::SnapshotReadKind::ChangeWindow {
                             domains,
-                            current_from: body.request.uses_current_schema(),
+                            // Either kind of To projection may omit an old
+                            // equality key needed only for a retraction.
+                            current_from: body.request.uses_current_schema()
+                                || physical
+                                    .table
+                                    .metadata()
+                                    .snapshot_by_id(window.from_snapshot_id())
+                                    .and_then(|snapshot| snapshot.schema_id())
+                                    != Some(schema.schema_id()),
                         },
                     )
                 };
@@ -1357,7 +1374,10 @@ mod tests {
         .add_snapshot(
             Snapshot::builder()
                 .with_snapshot_id(42)
-                .with_sequence_number(1)
+                // Refs lacks the intermediate body, so a request for a
+                // different ancestor cannot stop at a proven lineage root.
+                .with_parent_snapshot_id(Some(41))
+                .with_sequence_number(2)
                 .with_timestamp_ms(1_700_000_000_000)
                 // Neither this nonexistent manifest nor absent From may be
                 // read for the closed lineage and ordinary snapshot cases.

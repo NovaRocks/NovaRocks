@@ -26,7 +26,7 @@ NovaRocks 的受管物化视图以 Iceberg 表保存结果。本文说明当前�
 ## 使用前提
 
 - 使用 Iceberg REST catalog。Hive Metastore 为只读入口，管理操作在外部副作用前拒绝。
-- 定义直接或间接读取的 Iceberg 基表须为 v2 或 v3，使用隐式当前读。持久化视图可以展开。定义不能依赖 FE 本地视图，也不能给普通基表指定快照、时间、分支或标签。仅用于访问策略的表遵循普通查询的读取规则。
+- 定义直接或间接读取的 Iceberg 基表须为 v2 或 v3，每次引用可以隐式读当前表，也可按快照 ID、分支、标签或时间读取。持久化视图可以展开。定义不能依赖 FE 本地视图。仅用于访问策略的表遵循普通查询的读取规则。
 - 结果表和可选的聚合状态表使用 v3。具体维护方式需要的快照范围或行谱系只影响该方式能否使用。
 - 从未提交快照的表按空表参与完整查询。例如 `count(*)` 仍产生一行 0。表产生首个快照后再做一次完整计算。已有快照但没有可见行的表按正常快照判断。
 
@@ -56,7 +56,7 @@ iceberg.rest.view-storage-table.enabled=true
 | 分组与统计 | 输出各个分组键，并给至少一个聚合结果取名。例如 `SELECT region, SUM(amount) AS total, COUNT(*) AS n FROM orders GROUP BY region` | 支持的例子还有 `AVG`、`MIN`、`MAX`、`COUNT(DISTINCT amount)` 和 `approx_distinct(amount)`，需有对应的参数类型。聚合中的 `FILTER`、聚合内排序、`SUM(DISTINCT amount)`、`HAVING`、`ROLLUP`、`CUBE`、`GROUPING SETS` 都不能直接使用 |
 | 两表明细 | 直接读取两张基表，使用 `JOIN … ON a.id = b.id`，多个等值条件用 AND 连接。可在外面选列和过滤 | 左外连接、只用大于号连接、三表明细连接和没有等值条件的明细笛卡尔积都被拒绝。聚合定义另有可用形式，如两张基表直接 CROSS JOIN 后按地区分组求和 |
 | 合并同类数据 | `UNION ALL` 连接结构一致的明细分支，或合并分组键和聚合方式相容的分支。相同行保留多份 | 去重的 UNION、不同类分支混合、分组聚合结果再作连接输入都可能使定义无法创建。不能靠去掉去重要求改变业务口径 |
-| 复用上游视图 | 先物化订单明细，再按地区创建下游汇总。查询 `system.runtime.materialized_view_states.upstream_materialized_views` 检查依赖 | 展开普通视图时还会检查展开后的表达式。刷新下游不会自动触发上游刷新，需按依赖顺序执行并检查[逐层授权](../../security/access.md#刷新经过多层视图时) |
+| 复用上游视图 | 先物化订单明细，再按地区创建下游汇总。查询 `system.runtime.materialized_view_states.upstream_materialized_views` 检查依赖 | 展开普通视图时还会检查展开后的表达式。刷新下游不会自动触发上游刷新，按本次选定的基表输入计算，并检查[逐层授权](../../security/access.md#刷新经过多层视图时) |
 
 **属性和查询分开检查。** 建表式的存储属性写在 `AS` 前。作为定义的查询不接受 CTE（含递归 WITH）、内联函数、ORDER BY、LIMIT、OFFSET、FETCH 或命名 WINDOW。把排序和分页放在使用视图的查询中。也不要以 VALUES、TABLE 查询体、LATERAL、JSON_TABLE、UNNEST 或其他表函数直接定义物化视图。别名或嵌套一层子查询无法解除这些约束。
 
@@ -86,7 +86,26 @@ CREATE 建立公开定义和私有存储。REFRESH 在同一结果提交保存�
 成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。会话设置 `ice_rest.incremental_refresh_enabled = false` 强制从本次查询输入全量覆盖，即使已经新鲜也会执行。
 创建或替换物化视图的用户成为所有者。刷新时先检查执行用户对目标的刷新权，再从该用户开始逐层检查源对象权限。定义直接引用基表时，刷新账号必须能读所用列。权限配置见[所有者和刷新权限](../../security/access.md#物化视图的所有者和刷新权限)。
 
-由外部按依赖顺序显式刷新。刷新下游时，即使基表已有新数据，仍可复用符合上游定义版本的可服务结果，此时权限检查止于上游的输出列。需要展开上游时，继续检查定义。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
+刷新只更新指定的物化视图。上游存储精确新鲜、输出和来源相符且内部没有策略影响时，可以复用，数据权限检查止于该层输出。上游未刷新或已过期时，展开定义计算。即使上游设置了 `WHEN STALE FAIL`，也能单独刷新下游。直接查询上游仍按它自身的过期策略处理。
+
+### 对同一张表选择不同输入
+
+假设 `orders` 已有分支 `dev`，可以同时比较主表和分支的金额。
+
+```sql
+CREATE MATERIALIZED VIEW order_totals AS
+SELECT 'current' AS source_name, sum(amount) AS total FROM orders
+UNION ALL
+SELECT 'development', sum(amount) FROM orders FOR VERSION AS OF 'dev';
+
+EXPLAIN REFRESH MATERIALIZED VIEW order_totals;
+REFRESH MATERIALIZED VIEW order_totals;
+SELECT source_name, total FROM order_totals ORDER BY source_name;
+```
+
+两边起初都是 30。只向主表追加 6 后再刷新，当前读得到 36，分支仍为 30。标签也用带引号的名字。固定快照写成 `FOR VERSION AS OF 101`，请换成实际 ID。时间条件如 `FOR TIMESTAMP AS OF '2026-12-01 10:00:00'`，每次按原时刻重新选择。显式指定 `'main'` 采用快照的历史列定义，隐式当前读采用当前列定义。同名列重新创建后两者可以不同。引用已删除或快照已过期时，先核对来源，不能用当前数据代替。
+
+公开视图定义会保留创建时的默认目录与 Schema。跨 Catalog 经过中间视图、最终只读本 Catalog 的基表，可以判定新鲜。最终基表跨 Catalog 时按完整查询刷新，不能依赖增量或透明改写。公开记录按有序数组表示命名空间，SQL 寻址仍限当前支持的层级。
 重启和升级参见[物化视图刷新、启动与升级](../../administration/mv-management-continuation.md)。
 
 ## 策略如何影响刷新结果
@@ -103,7 +122,7 @@ REFRESH MATERIALIZED VIEW lake.reports.daily_sales;
 RESET SESSION lake.incremental_refresh_enabled;
 ```
 
-用管理员核对源查询与物化结果。全量结果为空时也返回 0，请核对实际发布。受策略影响的发布不参与透明改写。直接消费这类上游发布的下游视图也不参与。未受影响的完整发布仍可用于带过滤条件的查询。直接点名存储表和状态表时须单独配置权限，详见[访问控制](../../security/access.md#行过滤与列掩码)。
+用管理员核对源查询与物化结果。全量结果为空时也返回 0，请核对实际发布。受策略影响的发布不参与透明改写。下游会展开这类上游的定义，按本次实际策略决定是否参与。未受影响的完整发布仍可用于带过滤条件的查询。直接点名存储表和状态表时须单独配置权限，详见[访问控制](../../security/access.md#行过滤与列掩码)。
 
 ## 刷新后的快照保留
 
@@ -120,7 +139,7 @@ REFRESH 成功发布结果或只推进刷新进度时，先检查结果表，再
 
 `maintenance_enabled=false` 通过物化视图设置时只关闭结果表的自动过期。状态表独立读取自己的开关。修改在准备或冲突重试观察到新值时生效，已经准备的请求仍可能提交。有候选但表上 `gc.enabled=false` 时拒绝过期。目录批量为 0 时连维护专用读取都不会发生。
 
-**缩短保留期前，先核对最长查询时间、嵌套视图和外部读者。** 已绑定旧文件的查询可能失败。自动过期不额外保留历史发布路径。若上游历史不足以证明嵌套视图仍然新鲜，`WHEN STALE FAIL` 可返回 `VIEW_IS_STALE`，`INLINE` 可展开计算。下次刷新可能需要完整覆盖或从源重算。
+**缩短保留期前，先核对最长查询时间、嵌套视图和外部读者。** 已绑定旧文件的查询可能失败。自动过期不额外保留历史发布路径。下游按公开版本和基表核对，不要求保留上游历次存储快照。基表历史不足可能使增量窗口不可用。下次刷新可能需要完整覆盖或从源重算。
 
 用查询 ID 查找 `NOVAROCKS_MV_REFRESH_SNAPSHOT_EXPIRY`，按 `storage` 和 `state` 分别核对结论。再按操作 ID 关联 `NOVAROCKS_MV_REFRESH_SNAPSHOT_EXPIRY_PREPARED` 和 `NOVAROCKS_MV_REFRESH_SNAPSHOT_EXPIRY_RECLAMATION`。计划移除量不能证明文件已删，缺失计数表示没有相应证据。参见[物化视图的维护边界](maintenance.md#物化视图的维护边界)。
 
@@ -154,7 +173,7 @@ AS SELECT order_key, amount FROM ice_rest.analytics.orders;
 
 `REFRESH MATERIALIZED VIEW` 直接报告 `TABLE_NOT_FOUND`、`COLUMN_NOT_FOUND` 等原始错误，保留物化视图名和定义中的位置。固定输出不再匹配时，刷新仍返回 `VIEW_IS_STALE`。
 
-`system.metadata.materialized_views.freshness` 显示应用宽限前的状态。定义失效、来源绑定改变或历史断开时显示 `STALE`，无法比较的输入（如跨 Catalog 来源、系统表或 Iceberg 元数据表）使状态为 `UNKNOWN`，有明确变化则优先显示 `STALE`。定义只读常量也能保持新鲜。上游物化视图换存储快照会使下游过时，未换快照也会传递其输入的过时或未知状态。因此，点名读取仍返回上次结果时，系统表也可能显示 `STALE`。透明改写只允许版本相符且仅数据过时的候选使用宽限。
+`system.metadata.materialized_views.freshness` 显示应用宽限前的状态。定义失效、来源绑定改变或历史断开时显示 `STALE`，无法比较的输入（如跨 Catalog 来源、系统表或 Iceberg 元数据表）使状态为 `UNKNOWN`，有明确变化则优先显示 `STALE`。定义只读常量也能保持新鲜。上游只重刷存储不会使下游过时。上游公开版本或选定的基表内容改变会使下游过时。若访问策略实际读取了上游存储，还会核对该存储的快照。因此，点名读取仍返回上次结果时，系统表也可能显示 `STALE`。透明改写只允许版本相符且仅数据过时的候选使用宽限。
 
 `SHOW CREATE MATERIALIZED VIEW` 显示有效策略。替换定义时，省略的策略项恢复各自的默认值。改列注释保留策略。
 

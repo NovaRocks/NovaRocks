@@ -34,7 +34,7 @@ use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuEx
 use novarocks_query_admission::*;
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 
-use crate::actions::mv_read_action::tests::source_projection_tests::SourceFixture;
+use crate::actions::mv_read_action::tests::source_projection::SourceFixture;
 use crate::domain::application::{
     MvApplicationError, MvCreateStatement, MvCreateStorage, MvRefreshRequest, MvRefreshRequestMode,
 };
@@ -784,4 +784,36 @@ async fn refresh_and_explain_check_policy_inputs_before_freshness_and_keep_polic
             statement.close().await;
         }
     }
+}
+
+#[test]
+fn matched_masks_protect_only_the_enclosing_definition_paths() {
+    use novarocks_sql::compiler::{SqlMvAccessOccurrence, SqlMvReadPurpose};
+    let site = |parent_view| SqlMvAccessOccurrence {
+        parent_view,
+        definition_view: None,
+        purpose: SqlMvReadPurpose::Definition,
+        source: None,
+        matched_masks: Names::new(),
+        row_filter: false,
+        column_mask: false,
+    };
+    // The two branches visit the same inner view under different subjects.
+    let mut paths = [
+        site(None),
+        site(Some(0)),
+        site(Some(1)),
+        site(None),
+        site(Some(3)),
+        site(Some(4)),
+    ];
+    paths[2].matched_masks.insert("cost".into());
+    assert_eq!(super::policy_protected_views(&paths), [0, 1].into());
+    paths[2].matched_masks.clear();
+    assert!(super::policy_protected_views(&paths).is_empty());
+    // A policy on the inner view output protects the outer view only.
+    paths[4].column_mask = true;
+    assert_eq!(super::policy_protected_views(&paths), [3].into());
+    paths[2].row_filter = true;
+    assert_eq!(super::policy_protected_views(&paths), [0, 1, 3].into());
 }

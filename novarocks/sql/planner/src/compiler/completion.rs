@@ -1468,6 +1468,31 @@ impl CatalogRelationFact {
         )
     }
 
+    /// Reuse an MV source under its original selected key and projection.
+    pub fn resolved_captured_mv_selection(
+        need: &CatalogRelationNeed,
+        table: ResolvedAnalyzerTable,
+        choice: &crate::planning::catalog::SqlMvReadChoice,
+        snapshot: i64,
+    ) -> Result<Self, CompletionProtocolError> {
+        let key = choice
+            .selection_key()
+            .ok_or(CompletionProtocolError::InvalidFact {
+                id: need.id,
+                reason: "expected an explicit MV selection",
+            })?;
+        Self::resolved_with_selection(
+            need,
+            table,
+            Some((
+                &key,
+                &need.relation.fqn(),
+                snapshot,
+                choice.read_selection(),
+            )),
+        )
+    }
+
     /// An admitted frozen input already proves the existence of its numeric
     /// snapshot. It cannot establish the current meaning of a ref/timestamp.
     pub fn resolved_captured_snapshot(

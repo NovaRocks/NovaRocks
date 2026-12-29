@@ -7,7 +7,7 @@ use super::*;
 use crate::persistence::keyed_documents::{
     MvCurrentDataEligibility, MvKeyedDocumentProjection, build_view_keyed_versions,
     keyed_view_fixture, resolve_current_view_documents,
-    resolve_current_view_documents_with_history, resolve_view_documents_at_snapshot,
+    resolve_current_view_documents_with_history,
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::KeyedDocumentView;
@@ -26,7 +26,6 @@ fn snapshot(
         refresh_state_digest: None,
         records: view.current_records.clone(),
         slot_storage_effect_digest: None,
-        full_refresh_stage_witness: None,
         managed_repartition_effect: None,
     }
 }
@@ -35,6 +34,7 @@ fn snapshot(
 fn foreign_standard_reader_stops_at_the_real_carrier_and_native_reader_requires_p() {
     let mut seen = Vec::new();
     let state = ConnectorMvRefreshState {
+        view_uuid: uuid::Uuid::from_bytes([5; 16]),
         view_version_id: 3,
         refresh_start_timestamp_ms: 12,
         source_states: Vec::new(),
@@ -54,7 +54,6 @@ fn foreign_standard_reader_stops_at_the_real_carrier_and_native_reader_requires_
             refresh_state_digest: None,
             records: Vec::new(),
             slot_storage_effect_digest: None,
-            full_refresh_stage_witness: None,
             managed_repartition_effect: None,
         }))
     };
@@ -114,7 +113,17 @@ fn native_reader_uses_the_scan_head_and_the_carriers_own_binding() {
     let read = |view: &KeyedDocumentView| {
         resolve_current_view_documents_with_history(view.clone(), catalog.clone(), &public, |id| {
             Ok(Some(match id {
-                19 | 18 => snapshot(id, ConnectorSnapshotOperation::Replace, view),
+                19 | 18 => {
+                    let mut copy = snapshot(id, ConnectorSnapshotOperation::Replace, view);
+                    copy.records.clone_from(&carrier.records);
+                    if id == 19 {
+                        copy.refresh_state = Err(ConnectorError::new(
+                            ConnectorErrorKind::CorruptData,
+                            "broken copy",
+                        ));
+                    }
+                    copy
+                }
                 17 => carrier.clone(),
                 _ => panic!("the publication ends the search"),
             }))
@@ -181,7 +190,7 @@ fn a_partial_or_corrupt_pair_never_looks_for_an_older_publication() {
                 );
                 Ok(Some(snapshot(
                     id,
-                    ConnectorSnapshotOperation::Replace,
+                    ConnectorSnapshotOperation::Overwrite,
                     damaged,
                 )))
             },
@@ -288,25 +297,6 @@ fn content_changes_and_expired_history_retain_distinct_absence_and_the_visited_p
 }
 
 #[test]
-fn a_historical_gap_does_not_borrow_the_heads_publication() {
-    let (catalog, view, public) = keyed_view_fixture(Some(19), true);
-    let observed = resolve_view_documents_at_snapshot(view, catalog, &public, 17, |id| {
-        assert_eq!(id, 17);
-        Ok(None)
-    })
-    .unwrap();
-    assert_eq!(observed.scan_snapshot, Some(17));
-    assert_eq!(observed.view.current_snapshot, Some(19));
-    assert!(observed.publication_snapshot_path.is_empty());
-    assert_eq!(
-        observed.publication_unavailable,
-        Some(MvPublicationUnavailable::MissingSnapshot(17))
-    );
-    assert!(observed.servable_publication().is_none());
-    assert!(MvKeyedDocumentProjection::try_from_current(observed).is_err());
-}
-
-#[test]
 fn an_observation_failure_is_not_an_expired_snapshot() {
     let (catalog, view, public) = keyed_view_fixture(Some(19), false);
     for kind in [
@@ -369,11 +359,7 @@ fn reset_is_an_empty_bound_generation_and_stops_the_search() {
     let read = |view: &KeyedDocumentView| {
         resolve_current_view_documents_with_history(view.clone(), catalog.clone(), &public, |id| {
             assert_eq!(id, 19);
-            Ok(Some(snapshot(
-                id,
-                ConnectorSnapshotOperation::Replace,
-                view,
-            )))
+            Ok(Some(snapshot(id, ConnectorSnapshotOperation::Delete, view)))
         })
     };
     assert!(read(&view).is_err(), "reset cannot retain data files");

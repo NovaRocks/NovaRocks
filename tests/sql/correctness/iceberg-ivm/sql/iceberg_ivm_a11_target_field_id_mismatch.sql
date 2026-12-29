@@ -93,7 +93,8 @@ storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" "$rest" "$
 curl --silent --show-error --fail "$rest/v1/namespaces/$namespace/views/$view" > "$evidence/after-view.json"
 curl --silent --show-error --fail "$storage" > "$evidence/after-storage.json"
 curl --silent --show-error --fail "$rest/v1/namespaces/$namespace/tables/$source" > "$evidence/after-source.json"
-python3 - "$evidence" "$namespace" "$source" <<'PYTHON_ORACLE'
+PYTHONPATH="$workspace/tests/sql/correctness/materialized-view" python3 - "$evidence" "$namespace" "$source" <<'PYTHON_ORACLE'
+from mv_public_view_read_receipts import unrestricted_inputs
 import base64
 import json
 from pathlib import Path
@@ -138,23 +139,21 @@ assert before["properties"][root] == dropped["properties"][root] != after["prope
 snapshots = {snapshot["snapshot-id"]: snapshot for snapshot in after["snapshots"]}
 head = snapshots[after["current-snapshot-id"]]
 assert after["refs"]["main"]["snapshot-id"] == head["snapshot-id"]
-delete = snapshots[head["parent-snapshot-id"]]
-reset = snapshots[delete["parent-snapshot-id"]]
+reset = snapshots[head["parent-snapshot-id"]]
 assert reset["parent-snapshot-id"] == parent
-assert reset["summary"]["operation"] == delete["summary"]["operation"] == "delete"
+assert reset["summary"]["operation"] == "delete"
 assert head["summary"]["operation"] == "append"
 assert reset["schema-id"] == after["current-schema-id"]
 assert sum(reset_record in snapshot["summary"] for snapshot in snapshots.values()) == 1
 assert reset["summary"][reset_record].split(".")[:2] == ["2", after["properties"][root]]
-for intermediate in (reset, delete):
-    assert record not in intermediate["summary"] and "refresh-state" not in intermediate["summary"]
+assert record not in reset["summary"] and "refresh-state" not in reset["summary"]
 
 prefix, binding, content = head["summary"][record].split(".")
 assert (prefix, binding) == ("2", after["properties"][root])
 payload = base64.urlsafe_b64decode(content + "=" * (-len(content) % 4))
-assert len(payload) == 27 and payload[0] == 7
+assert payload[0] == 9
 assert int.from_bytes(payload[17:25], "big") == 4
-assert payload[25:] == b"\x18\x00"
+assert payload[25:] == unrestricted_inputs([source["current-snapshot-id"]])
 standard = json.loads(head["summary"]["refresh-state"])
 assert standard["view-version-id"] == after_v["metadata"]["current-version-id"]
 assert standard["source-states"] == [{

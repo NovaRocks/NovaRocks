@@ -6,14 +6,55 @@
 //! Policy dependencies belong to the private publication. They do not
 //! participate in the definition occurrence order or incremental windows.
 
-use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorMvSourceState};
-use prost::Message;
+use super::super::{
+    ReadSelection,
+    binding_codec::{decode_selection, encode_selection},
+};
+use novarocks_connector_api::connector::ConnectorMvSourceName;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PolicySource {
+    View {
+        source: ConnectorMvSourceName,
+        version_id: i32,
+    },
+    Table {
+        source: ConnectorMvSourceName,
+        selection: ReadSelection,
+        snapshot_id: Option<i64>,
+    },
+    Storage {
+        source: ConnectorMvSourceName,
+        snapshot_id: i64,
+    },
+}
+
+pub(super) fn point(id: Option<i64>) -> proto::PublicationEndpoint {
+    use proto::publication_endpoint::Point;
+    proto::PublicationEndpoint {
+        point: Some(match id {
+            Some(id) => Point::SnapshotId(id),
+            None => Point::EmptyMain(true),
+        }),
+    }
+}
+
+pub(super) fn read_point(
+    value: proto::PublicationEndpoint,
+) -> Result<Option<i64>, PersistenceCodecError> {
+    use proto::publication_endpoint::Point;
+    match required(value.point, "publication.endpoint")? {
+        Point::SnapshotId(id) => Ok(Some(id)),
+        Point::EmptyMain(true) => Ok(None),
+        Point::EmptyMain(false) => malformed("invalid empty main endpoint"),
+    }
+}
+
 use uuid::Uuid;
 
-use super::{PersistenceCodecError, malformed, proto, required, wire};
+use super::{PersistenceCodecError, malformed, proto, required};
 
 /// Reasons why the comparable policy endpoints alone cannot establish freshness.
-/// A named selection is unknown even if it resolved to the current main snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PolicyFreshness(u32);
 
@@ -22,7 +63,6 @@ impl PolicyFreshness {
     pub const NON_DETERMINISTIC: Self = Self(1);
     pub const UNVERSIONED: Self = Self(1 << 1);
     pub const CROSS_CATALOG: Self = Self(1 << 2);
-    pub const NAMED_REFERENCE: Self = Self(1 << 3);
     pub const ICEBERG_METADATA: Self = Self(1 << 4);
     pub const SYSTEM: Self = Self(1 << 5);
     pub const TABLE_CHANGES: Self = Self(1 << 6);
@@ -51,7 +91,7 @@ impl std::ops::BitOrAssign for PolicyFreshness {
 }
 
 pub(super) fn encode(
-    sources: &[ConnectorMvSourceState],
+    sources: &[PolicySource],
     freshness: PolicyFreshness,
 ) -> Result<proto::PublicationPolicy, PersistenceCodecError> {
     Ok(proto::PublicationPolicy {
@@ -63,37 +103,33 @@ pub(super) fn encode(
     })
 }
 
-fn encode_source(
-    value: &ConnectorMvSourceState,
-) -> Result<proto::PolicySource, PersistenceCodecError> {
+fn encode_source(value: &PolicySource) -> Result<proto::PolicySource, PersistenceCodecError> {
     use proto::policy_source::Endpoint;
     let (source, endpoint) = match value {
-        ConnectorMvSourceState::Table {
+        PolicySource::Table {
             source,
             snapshot_id,
-            reference,
+            selection,
         } => {
-            if !matches!(
-                (reference.as_deref(), snapshot_id),
-                (Some("main"), _) | (None, Some(_))
-            ) {
-                return malformed("invalid comparable policy table endpoint");
+            if !selection.accepts(*snapshot_id) {
+                return malformed("policy table endpoint contradicts its selection");
             }
             (
                 source,
                 Endpoint::Table(proto::PolicyTable {
-                    snapshot_id: *snapshot_id,
-                    reference: reference.clone(),
+                    endpoint: Some(point(*snapshot_id)),
+                    selection: Some(encode_selection(selection)),
                 }),
             )
         }
-        ConnectorMvSourceState::View { source, version_id } if *version_id > 0 => {
+        PolicySource::Storage {
+            source,
+            snapshot_id,
+        } => (source, Endpoint::Storage(point(Some(*snapshot_id)))),
+        PolicySource::View { source, version_id } if *version_id > 0 => {
             (source, Endpoint::ViewVersionId(*version_id))
         }
-        ConnectorMvSourceState::View { .. } => return malformed("invalid policy view version"),
-        ConnectorMvSourceState::Unrecognized { .. } => {
-            return malformed("unrecognized source in policy dependencies");
-        }
+        PolicySource::View { .. } => return malformed("invalid policy view version"),
     };
     if source.catalog.is_empty() || source.name.is_empty() {
         return malformed("missing policy source name");
@@ -108,16 +144,13 @@ fn encode_source(
 }
 
 pub(super) fn decode(
-    bytes: &[u8],
-) -> Result<(Vec<ConnectorMvSourceState>, PolicyFreshness), PersistenceCodecError> {
-    wire::preflight(bytes, wire::Schema::PublicationPolicy)?;
-    let dto =
-        proto::PublicationPolicy::decode(bytes).map_err(PersistenceCodecError::ProtobufDecode)?;
+    dto: proto::PublicationPolicy,
+) -> Result<(Vec<PolicySource>, PolicyFreshness), PersistenceCodecError> {
     let freshness = PolicyFreshness(required(
         dto.unknown_kinds,
         "publication.policy.unknown_kinds",
     )?);
-    if freshness.0 >= 1 << 7 {
+    if freshness.0 >= 1 << 7 || freshness.0 & (1 << 3) != 0 {
         return malformed("unknown policy dependency kind");
     }
     let sources = dto
@@ -125,15 +158,10 @@ pub(super) fn decode(
         .into_iter()
         .map(decode_source)
         .collect::<Result<Vec<_>, _>>()?;
-    if encode(&sources, freshness)?.encode_to_vec() != bytes {
-        return malformed("non-canonical policy dependencies");
-    }
     Ok((sources, freshness))
 }
 
-fn decode_source(
-    value: proto::PolicySource,
-) -> Result<ConnectorMvSourceState, PersistenceCodecError> {
+fn decode_source(value: proto::PolicySource) -> Result<PolicySource, PersistenceCodecError> {
     use proto::policy_source::Endpoint;
     let source = ConnectorMvSourceName {
         catalog: required(value.catalog, "publication.policy.catalog")?,
@@ -145,14 +173,16 @@ fn decode_source(
     };
     Ok(
         match required(value.endpoint, "publication.policy.endpoint")? {
-            Endpoint::Table(table) => ConnectorMvSourceState::Table {
+            Endpoint::Table(table) => PolicySource::Table {
                 source,
-                snapshot_id: table.snapshot_id,
-                reference: table.reference,
+                snapshot_id: read_point(required(table.endpoint, "policy.endpoint")?)?,
+                selection: decode_selection(required(table.selection, "policy.selection")?)?,
             },
-            Endpoint::ViewVersionId(version_id) => {
-                ConnectorMvSourceState::View { source, version_id }
-            }
+            Endpoint::Storage(endpoint) => PolicySource::Storage {
+                source,
+                snapshot_id: required(read_point(endpoint)?, "policy.storage.snapshot")?,
+            },
+            Endpoint::ViewVersionId(version_id) => PolicySource::View { source, version_id },
         },
     )
 }

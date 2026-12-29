@@ -25,6 +25,7 @@ use crate::{
 fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off() {
     for sql in [
         "SELECT k, avg(value) AS mean FROM ice.db.fact GROUP BY k",
+        "SELECT region, avg(value) AS mean FROM ice.db.fact GROUP BY region",
         "SELECT avg(value) AS mean FROM ice.db.fact",
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);

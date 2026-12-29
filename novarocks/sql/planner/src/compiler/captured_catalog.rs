@@ -473,6 +473,36 @@ pub struct SqlCapturedCatalog {
 }
 
 impl SqlCapturedCatalog {
+    /// Preserve analyzed schemas, selectors and policy sites while switching
+    /// the execution copy to the prepared snapshots of its original bindings.
+    pub fn bind_mv_definition_reads(
+        &mut self,
+        reads: &std::collections::BTreeMap<
+            crate::binding::SqlTableBindingId,
+            (crate::binding::SqlTableBindingId, i64),
+        >,
+    ) {
+        self.catalog.bind_mv_definition_reads(reads);
+    }
+
+    /// Select the exact public projection of an eligible materialization
+    /// in a copy used only to plan the complete query.
+    pub fn use_mv_storage(
+        &mut self,
+        identity: &novarocks_catalog_types::naming::TableIdentity,
+        table: &crate::catalog::ResolvedAnalyzerTable,
+    ) {
+        self.catalog.use_mv_storage(identity, table);
+    }
+
+    /// Analyze a stored subtree against this statement's definition entries.
+    /// Its callers' policies are checked independently of the persisted binding.
+    pub fn for_stored_definition(&self, catalog: &str, database: &str) -> Self {
+        let mut local = self.clone();
+        local.catalog.in_stored_definition(catalog, database);
+        local
+    }
+
     pub fn set_policy_time(
         &mut self,
         time: Option<novarocks_scalar_types::StatementTimeEnvironment>,

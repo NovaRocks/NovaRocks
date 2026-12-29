@@ -548,6 +548,7 @@ mod tests {
 
     fn stored_view() -> SqlViewDefinition {
         SqlViewDefinition {
+            materialized: false,
             execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity: novarocks_catalog_types::naming::TableIdentity::new(
                 "ice",
@@ -671,6 +672,7 @@ mod tests {
         assert!(!mv_read_binding_matches(&published, &absent));
 
         let transferred = SqlViewDefinition {
+            materialized: false,
             execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
                 owner: "dana".into(),
             },
@@ -683,11 +685,13 @@ mod tests {
         assert!(mv_read_binding_matches(&published, &observed));
 
         let changed_declaration = SqlViewDefinition {
+            materialized: false,
             version: "exact-replacement-declaration".into(),
             raw_sql: "SELECT id FROM replacement_orders".into(),
             ..stored.clone()
         };
         let changed_version = SqlViewDefinition {
+            materialized: false,
             origin: SqlViewOrigin::Iceberg {
                 uuid: [7; 16],
                 version_id: 2,
@@ -705,7 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn binding_recovery_qualifies_the_same_index_revision_without_a_write() {
-        use crate::actions::mv_read_action::tests::source_projection_tests::SourceFixture;
+        use crate::actions::mv_read_action::tests::source_projection::SourceFixture;
         use crate::rewrite_index::{Candidate, RewriteIndex};
         use novarocks_catalog_types::naming::TableIdentity;
         use std::{sync::atomic::Ordering, time::Duration};
@@ -744,7 +748,7 @@ mod tests {
             assert_eq!(read.windows.load(Ordering::SeqCst), 2);
             assert_eq!(
                 read.completions.load(Ordering::SeqCst),
-                if partial { 3 } else { 0 }
+                if partial { 2 } else { 0 }
             );
         }
     }

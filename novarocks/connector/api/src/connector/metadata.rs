@@ -427,6 +427,17 @@ pub type ConnectorTableObjectSnapshotFuture<'a> = std::pin::Pin<
     >,
 >;
 
+/// The logical read whose selected upper revision is being compared.
+/// References and time predicates must be resolved on the original observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorMvSourceChoice<'a> {
+    Current,
+    Branch(&'a str),
+    Tag(&'a str),
+    Snapshot(i64),
+    TimestampMillis(i64),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorMvSourceWindow {
     Equivalent,
@@ -743,6 +754,26 @@ pub trait ConnectorMetadata: Send + Sync {
     ) -> Result<ConnectorMvSourceEvidence, ConnectorError> {
         self.mv_source_window_relation(observed, from, to, context)
             .map(ConnectorMvSourceEvidence::new)
+    }
+
+    /// Compare on the selected lineage. Only a main read can borrow the
+    /// main switch log, and a timestamp read restricts that log to its cutoff.
+    fn mv_selected_source_window_evidence(
+        &self,
+        observed: &ConnectorTableMetadata,
+        from: &super::ConnectorExactSemanticRevision,
+        to: &super::ConnectorExactSemanticRevision,
+        choice: ConnectorMvSourceChoice<'_>,
+        context: &ConnectorRequestContext,
+    ) -> Result<ConnectorMvSourceEvidence, ConnectorError> {
+        if choice == ConnectorMvSourceChoice::Current {
+            self.mv_source_window_evidence(observed, from, to, context)
+        } else {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector does not provide evidence for selected source windows",
+            ))
+        }
     }
 
     /// Interpret a connector-issued exact revision against the same frozen

@@ -215,16 +215,9 @@ view = helpers["capture"](rest, namespace, "partitioned_rows_mv")
 read_json = helpers["read_json"]
 table = read_json(rest, "v1", "namespaces", namespace, "tables", view["storage_pointer"]["name"])["metadata"]
 source = read_json(rest, "v1", "namespaces", namespace, "tables", "partitioned_fact")["metadata"]
-prefix = helpers["member"](table["snapshots"], "snapshot-id", view["storage_parent"])
-summary = prefix["summary"]
-assert summary["operation"] == "delete" and view["operation"] == "append"
-assert "refresh-state" not in summary and helpers["PUBLICATION"] not in summary
-assert int(summary["total-records"]) == 5
-witness = json.loads(summary["novarocks.mv.full-refresh-stage.v1"])
-assert witness["table_uuid"] == table["table-uuid"]
-assert witness["asserted_parent"] == prefix["parent-snapshot-id"]
-assert witness["delete_snapshot"] == prefix["snapshot-id"]
-assert witness["append_snapshot"] == view["storage_snapshot"]
+prior = helpers["member"](table["snapshots"], "snapshot-id", view["storage_parent"])
+assert view["operation"] == "overwrite"
+assert helpers["PUBLICATION"] in prior["summary"] and "refresh-state" in prior["summary"]
 assert view["refresh_state"]["view-version-id"] == view["version"]
 assert view["refresh_state"]["source-states"] == [{
     "type": "table", "catalog": "ice_rest", "namespace": [namespace],
@@ -234,7 +227,8 @@ assert view["refresh_state"]["source-states"] == [{
 wire, binding, payload = view["publication_record"].split(".")
 assert wire == "2" and len(bytes.fromhex(binding)) == 32
 raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
-assert len(raw) == 25 and raw[0] == 3 and int.from_bytes(raw[17:], "big") == 7
+assert raw[0] == 9 and int.from_bytes(raw[17:25], "big") == 7
+assert raw[25:] == helpers["unrestricted_inputs"]([source["current-snapshot-id"]])
 assert int(view["file_totals"]["total-records"]) == 7
 print("MV_PARTITION_REPLACE_PAIRED_REST_OK")
 PYTHON
@@ -305,10 +299,8 @@ try {
   val partitionedName = "ice_rest.ns_${uuid0}.__NR_PARTITION_RESULT__"
   val partitioned = Spark3Util.loadIcebergTable(spark, partitionedName)
   val current = partitioned.currentSnapshot()
-  val prefix = partitioned.snapshot(current.parentId().longValue())
-  val withDv = partitioned.snapshot(prefix.parentId().longValue())
-  require(current.operation() == "append" && prefix.operation() == "delete",
-    "Partition replacement must retain its exact parent and full publication stages")
+  val withDv = partitioned.snapshot(current.parentId().longValue())
+  require(current.operation() == "overwrite", "Partition replacement must overwrite its exact parent")
   case class PartitionFile(p: Int, data: DataFile)
   def partitionFiles(snapshot: Snapshot): Map[String, PartitionFile] = {
     val scan = partitioned.newScan().useSnapshot(snapshot.snapshotId()).planFiles()
@@ -346,8 +338,6 @@ try {
     .collect().map(_.getLong(0)).toVector
   require(oldVisible == (4L to 10L).toVector, "Old selected S must contain seven visible rows")
 
-  require(partitionFiles(prefix) == retained,
-    "Replacement delete stage changed an unselected file or retained a selected file")
   val finalFiles = partitionFiles(current)
   val newSelected = finalFiles.filter(_._2.p == 1)
   require(finalFiles.filter(_._2.p != 1) == retained &&

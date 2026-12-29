@@ -96,8 +96,9 @@ if actual == expected or f"expected id {expected} != {actual}" not in message:
     sys.exit(f"frozen main condition was not rejected: expected={expected}, actual={actual}, error={message}")
 if "uea7.frozen-external-main" in metadata["properties"]:
     sys.exit("stale external mutation changed target properties")
-if len(metadata["snapshots"]) != 4:
-    sys.exit("repartition did not add exactly one delete/append pair")
+head = next(s for s in metadata["snapshots"] if s["snapshot-id"] == actual)
+if len(metadata["snapshots"]) != 2 or head["parent-snapshot-id"] != expected or head["summary"]["operation"] != "overwrite":
+    sys.exit("repartition did not overwrite the original main in one snapshot")
 spec_id = metadata["default-spec-id"]
 spec = next((item for item in metadata["partition-specs"] if item["spec-id"] == spec_id), None)
 if spec is None or not any(field["transform"] == "truncate[2]" for field in spec["fields"]):

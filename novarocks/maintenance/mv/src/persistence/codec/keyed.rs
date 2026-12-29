@@ -6,14 +6,14 @@
 //! MV binding and compact publication codecs. Payloads never carry connector I/O.
 
 mod policy;
-pub use policy::PolicyFreshness;
+pub use policy::{PolicyFreshness, PolicySource};
 
 use super::*;
 use crate::persistence::documents::MvDocumentError;
 use crate::persistence::exact_revision::decode_fact;
 use crate::persistence::identity::PublicationIdentity;
 use crate::persistence::publication_facts::MvPublicationInputs;
-use novarocks_connector_api::connector::{ConnectorMvRefreshState, ConnectorMvSourceState};
+use novarocks_connector_api::connector::ConnectorMvRefreshState;
 use novarocks_connector_types::{ConnectorName, ConnectorSemanticFact};
 
 pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 5;
@@ -116,7 +116,7 @@ pub struct KeyedPublicationDocument {
     pub interpretation_revision: DocumentRevision,
     pub inputs: Vec<PublicationInput>,
     /// Actual policy dependencies in evaluation order, outside B's occurrences.
-    pub policy_sources: Vec<ConnectorMvSourceState>,
+    pub policy_sources: Vec<PolicySource>,
     pub policy_freshness: PolicyFreshness,
     pub logical_result_rows: Option<u64>,
     /// The exact T snapshot. Its UUID and layout are pinned by this P's B.
@@ -158,19 +158,19 @@ pub fn decode_view_interpretation(
     Ok(value)
 }
 
-const PUBLICATION: u8 = 7;
-const AGGREGATE_PUBLICATION: u8 = 8;
+const PUBLICATION: u8 = 9;
+const AGGREGATE_PUBLICATION: u8 = 10;
 
 fn payload_bytes(
     binding: &BindingDocument,
-    policy: &proto::PublicationPolicy,
+    facts: &proto::PublicationFacts,
 ) -> Result<usize, PersistenceCodecError> {
     if binding.view.is_none() {
         return malformed("publication requires a public view binding");
     }
-    // Tag, publication identity, optional T snapshot, row count and policy facts.
+    // Tag, publication identity, optional T snapshot, row count, ordered endpoints and policy facts.
     let fixed = 1 + 16 + 8 * usize::from(binding.active_state_layout().is_some()) + 8;
-    fixed.checked_add(policy.encoded_len()).ok_or_else(|| {
+    fixed.checked_add(facts.encoded_len()).ok_or_else(|| {
         PersistenceCodecError::MalformedWire("publication payload length overflow".into())
     })
 }
@@ -184,8 +184,6 @@ pub fn encode_publication_payload(
     {
         return malformed("publication identity or frozen timestamp is invalid");
     }
-    let policy = policy::encode(&value.policy_sources, value.policy_freshness)?;
-    let mut out = Vec::with_capacity(payload_bytes(binding, &policy)?);
     let state = value
         .refresh_state
         .as_ref()
@@ -197,13 +195,19 @@ pub fn encode_publication_payload(
         .ok_or(PersistenceCodecError::MissingField(
             "publication.logical_result_rows",
         ))?;
-    let exact = MvPublicationInputs::from_refresh_state(binding, state)
+    let endpoints = MvPublicationInputs::check_projection(binding, &value.inputs, state)
         .map_err(|cause| PersistenceCodecError::MalformedWire(cause.to_string()))?;
-    if exact.inputs() != value.inputs
-        || state.refresh_start_timestamp_ms != value.publication_prepared_at_ms
-    {
-        return malformed("private and standard MV publication inputs disagree");
+    if state.refresh_start_timestamp_ms != value.publication_prepared_at_ms {
+        return malformed("private and standard MV refresh times disagree");
     }
+    let facts = proto::PublicationFacts {
+        inputs: endpoints.into_iter().map(policy::point).collect(),
+        policy: Some(policy::encode(
+            &value.policy_sources,
+            value.policy_freshness,
+        )?),
+    };
+    let mut out = Vec::with_capacity(payload_bytes(binding, &facts)?);
     match (
         value.state_snapshot,
         binding.active_state_layout().is_some(),
@@ -217,7 +221,7 @@ pub fn encode_publication_payload(
         out.extend_from_slice(&snapshot.to_be_bytes());
     }
     out.extend_from_slice(&rows.to_be_bytes());
-    policy.encode(&mut out).expect("Vec has growable capacity");
+    facts.encode(&mut out).expect("Vec has growable capacity");
     Ok(out)
 }
 
@@ -295,20 +299,37 @@ pub fn decode_publication_payload_with_state(
         .into());
     }
     let logical_result_rows = u64::from_be_bytes(cursor.take(8)?.try_into().expect("fixed length"));
-    let (policy_sources, policy_freshness) = policy::decode(&bytes[cursor.at..])?;
-    let inputs = MvPublicationInputs::from_refresh_state(binding, state)?;
-    Ok(KeyedPublicationDocument {
+    let tail = &bytes[cursor.at..];
+    wire::preflight(tail, wire::Schema::PublicationFacts)?;
+    let facts =
+        proto::PublicationFacts::decode(tail).map_err(PersistenceCodecError::ProtobufDecode)?;
+    let (policy_sources, policy_freshness) =
+        policy::decode(required(facts.policy, "publication.policy")?)?;
+    let endpoints = facts
+        .inputs
+        .into_iter()
+        .map(policy::read_point)
+        .collect::<Result<Vec<_>, _>>()?;
+    let inputs = MvPublicationInputs::restore(binding, &endpoints)?;
+    MvPublicationInputs::check_projection(binding, &inputs, state)?;
+    let value = KeyedPublicationDocument {
         refresh_state: Some(state.clone()),
         publication_prepared_at_ms: state.refresh_start_timestamp_ms,
         publication_id,
         definition_revision,
         interpretation_revision,
-        inputs: inputs.inputs().to_vec(),
+        inputs,
         policy_sources,
         policy_freshness,
         logical_result_rows: Some(logical_result_rows),
         state_snapshot,
-    })
+    };
+    if encode_publication_payload(&value, binding)? != bytes {
+        return Err(
+            PersistenceCodecError::MalformedWire("non-canonical publication facts".into()).into(),
+        );
+    }
+    Ok(value)
 }
 struct Cursor<'a> {
     bytes: &'a [u8],

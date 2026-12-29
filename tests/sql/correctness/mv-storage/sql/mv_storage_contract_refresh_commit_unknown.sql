@@ -5,7 +5,7 @@
 -- to you under the Apache License, Version 2.0.
 --
 -- @sequential=true
--- FULL publishes consecutive delete/append snapshots in one REST commit.
+-- FULL publishes one snapshot on the original main.
 -- Hide the response and readback for the original query. The next refresh
 -- observes the landed publication and returns zero without another commit.
 

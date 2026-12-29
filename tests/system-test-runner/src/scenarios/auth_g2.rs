@@ -139,7 +139,11 @@ const CASES: [(&str, &str, &[&str]); 26] = [
     ("auth-g4/policy-events", "table-function", &["g4-events"]),
     ("auth-g4/policy-refresh", "mv.refresh", &["g4-refresh"]),
     ("auth-g4/policy-append", "mv.storage", &["g4-append"]),
-    ("auth-g4/policy-sources", "mv.refresh", &["g4-sources"]),
+    (
+        "auth-g4/policy-sources",
+        "mv.refresh",
+        &["g4-sources", "g4-resume-sources"],
+    ),
     ("auth-g4/policy-rewrite", "mv.rewrite", &["g4-rewrite"]),
     ("auth-g4/policy-state", "mv.recovery", &["g4-state"]),
     ("auth-g4/policy-nested", "mv.admission", &["g4-nested"]),
