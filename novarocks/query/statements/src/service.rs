@@ -51,6 +51,9 @@ impl QueryFamily {
             TrinoQueryAction::Validate(query) => {
                 Self::Explain(compiler::ExplainInput::validate(Box::new(query)))
             }
+            TrinoQueryAction::DistributedJson { query, logical } => Self::Explain(
+                compiler::ExplainInput::distributed_json(Box::new(query), logical),
+            ),
             TrinoQueryAction::Io(query) => {
                 Self::Explain(compiler::ExplainInput::io(Box::new(query)))
             }

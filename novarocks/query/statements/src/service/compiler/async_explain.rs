@@ -35,6 +35,7 @@ pub struct ExplainPreparationPorts<'a> {
 
 pub enum PreparedAsyncExplain {
     Json(String),
+    LogicalJson(String),
     Valid,
     Lines(Vec<String>),
     Profile(Box<PreparedAsyncProfile>),
@@ -45,6 +46,7 @@ pub use crate::planning_cpu::PreparedAsyncProfile;
 enum ExplainTarget {
     Validate,
     Io,
+    DistributedJson { logical: bool },
     Plan(ExplainLevel),
 }
 
@@ -95,6 +97,9 @@ impl CoordinatorQueryCompiler {
             }
             ExplainInputMode::Validate => ExplainTarget::Validate,
             ExplainInputMode::Io => ExplainTarget::Io,
+            ExplainInputMode::DistributedJson { logical } => {
+                ExplainTarget::DistributedJson { logical }
+            }
             ExplainInputMode::SessionDetail => {
                 let (level, logical_only) = explain_detail_mode(detail);
                 if logical_only {
@@ -154,6 +159,45 @@ impl CoordinatorQueryCompiler {
         let mut pending = Some(authorized);
         let result = plan_within_limit(execution.cancellation(), async {
             let authorized = pending.take().expect("one planning segment per EXPLAIN");
+            if let ExplainTarget::DistributedJson { logical } = target {
+                let candidate = match connector_source
+                    .json_in(
+                        authorized,
+                        workers,
+                        scope,
+                        planning_cpu.as_ref(),
+                        bindings.as_ref(),
+                    )
+                    .await?
+                {
+                    Ok(candidate) => candidate,
+                    Err(error) => {
+                        return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+                    }
+                };
+                let encoding_control = control.clone();
+                return Ok(planning_cpu
+                    .evaluate_with(
+                        move || {
+                            novarocks_sql::compiler::DistributedJson::new(
+                                candidate.plan(),
+                                candidate.display_annotations(),
+                                &encoding_control,
+                            )
+                            .and_then(|json| json.encode())
+                            .map_err(CoordinatorQueryCompilerError::from_compile)
+                        },
+                        CoordinatorQueryCompilerError::Source,
+                    )
+                    .await?
+                    .map(|body| {
+                        if logical {
+                            PreparedAsyncExplain::LogicalJson(body)
+                        } else {
+                            PreparedAsyncExplain::Json(body)
+                        }
+                    }));
+            }
             if matches!(target, ExplainTarget::Io) {
                 let io = match connector_source
                     .io_in(
@@ -451,6 +495,10 @@ impl CoordinatorQueryCompiler {
                 execution.sql_statement_input(query, true),
                 match target {
                     ExplainTarget::Validate | ExplainTarget::Io => SqlCompileIntent::Query,
+                    ExplainTarget::DistributedJson { .. } => SqlCompileIntent::Explain {
+                        level: ExplainLevel::Normal,
+                        analyze: false,
+                    },
                     ExplainTarget::Plan(level) => SqlCompileIntent::Explain {
                         level: *level,
                         analyze: false,

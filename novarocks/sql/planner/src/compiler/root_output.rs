@@ -735,6 +735,7 @@ mod tests {
                 installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
+                None,
             )
             .unwrap();
         let request = crate::compiler::completion::SqlCompileRequest::pending(

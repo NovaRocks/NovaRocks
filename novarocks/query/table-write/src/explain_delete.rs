@@ -355,6 +355,7 @@ async fn make_delete_explain_preparation(
                 Ok(
                     PreparedAsyncExplain::Profile(_)
                     | PreparedAsyncExplain::Valid
+                    | PreparedAsyncExplain::LogicalJson(_)
                     | PreparedAsyncExplain::Json(_),
                 ) => {
                     return Ok(Err(internal_error("EXPLAIN DELETE expected a text plan")));
