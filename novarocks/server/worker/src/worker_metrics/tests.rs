@@ -1158,7 +1158,7 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
             "novarocks_process_physical_memory_bytes{source=\"process_resident\"} 3200\n"
         )
     );
-    assert!(first.contains("novarocks_memory_layout_bytes{component=\"pool\"} 800\n"));
+    assert!(first.contains("novarocks_memory_layout_bytes{component=\"pool\"} 900\n"));
 
     let process = novarocks_cluster_types::testkit::worker_process_id();
     let initial = PressureSample {
@@ -1191,8 +1191,8 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
     let cycle = |purge| {
         decide(
             layout,
-            800,
-            800,
+            900,
+            900,
             None,
             Instant::now(),
             initial.clone(),
