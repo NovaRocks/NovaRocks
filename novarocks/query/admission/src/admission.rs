@@ -45,7 +45,7 @@ use rand::Rng;
 pub use tree::QuotaRefresh;
 pub use tree::statistics::*;
 #[cfg(any(test, novarocks_dev_controls))]
-pub use tree::observation::{QuotaEvent, QuotaEventKind, QuotaSample};
+pub use tree::observation::{MemoryEvent, MemoryEventKind, QuotaEvent, QuotaEventKind, QuotaSample};
 use tree::{GroupId, Placement, Queue, RequestId};
 pub use usage::{MemorySummary, Usage, UsageSource};
 
@@ -242,6 +242,8 @@ struct Request {
     usage: OnceLock<Arc<dyn UsageSource>>,
     #[cfg(any(test, novarocks_dev_controls))]
     quota_observer: tree::observation::Observer,
+    #[cfg(any(test, novarocks_dev_controls))]
+    memory_observer: OnceLock<tree::observation::MemoryObserver>,
     state: Mutex<State>,
 }
 
@@ -322,6 +324,8 @@ impl QueryAdmission {
                 usage: OnceLock::new(),
                 #[cfg(any(test, novarocks_dev_controls))]
                 quota_observer: Arc::default(),
+                #[cfg(any(test, novarocks_dev_controls))]
+                memory_observer: OnceLock::new(),
                 state: Mutex::new(state),
             }),
         })
@@ -377,9 +381,13 @@ impl Request {
         state.record.refresh(at);
         if !queue.open || state.record.outcome != DecisionOutcome::Open {
             queue.withdraw(id);
+            #[cfg(any(test, novarocks_dev_controls))]
+            queue.record_departure(id, MemoryEventKind::Withdrawn, pending);
             self.reject(&mut state, AdmissionError::Closed, at);
         } else {
             self.grant(&mut state, queue, id, None, window, at);
+            #[cfg(any(test, novarocks_dev_controls))]
+            queue.record_position(id, self, MemoryEventKind::Granted, pending);
         }
         pending.wake.extend(state.waiter.take());
     }
@@ -451,7 +459,7 @@ impl StatementPlace {
         self.begin_submission();
         // Release all temporary configuration contexts after both locks.
         let mut parents = Vec::new();
-        self.scheduler.update(|queue, _| {
+        self.scheduler.update(|queue, _pending| {
             let mut state = self.request.state.lock().unwrap();
             if !matches!(state.phase, Phase::Unsubmitted) {
                 return Err(AdmissionError::AlreadySubmitted);
@@ -515,6 +523,8 @@ impl StatementPlace {
                     queue.enqueue(id, target, priority.value as u32, self.request.clone());
                     #[cfg(any(test, novarocks_dev_controls))]
                     queue.record_enqueue(id, target, at, &self.request.observation);
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_position(id, &self.request, MemoryEventKind::Queued, _pending);
                 }
                 Placement::Run(target) => {
                     state.record.refresh(at);
@@ -527,6 +537,8 @@ impl StatementPlace {
                         .expect("one original position");
                     self.request
                         .grant(&mut state, queue, id, Some(target), window, at);
+                    #[cfg(any(test, novarocks_dev_controls))]
+                    queue.record_position(id, &self.request, MemoryEventKind::Granted, _pending);
                 }
             }
             Ok(StatementClaim {
@@ -632,6 +644,8 @@ impl StatementPlace {
                     let at = Instant::now();
                     queue.begin_update(AdvanceSource::Withdrawal);
                     let root = queue.withdraw(original);
+            #[cfg(any(test, novarocks_dev_controls))]
+            queue.record_departure(original, MemoryEventKind::Withdrawn, pending);
                     self.request.reject(&mut state, reason, at);
                     pending.wake.extend(state.waiter.take());
                     root

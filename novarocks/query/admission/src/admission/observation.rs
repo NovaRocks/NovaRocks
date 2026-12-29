@@ -192,3 +192,52 @@ impl StatementPlace {
         }
     }
 }
+
+pub(in crate::admission) type MemoryObserver = Arc<dyn Fn(&MemoryEvent) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryEventKind { Queued, Applied, Granted, Withdrawn, Returned }
+
+#[derive(Debug)]
+pub struct MemoryEvent {
+    pub request_id: u128,
+    pub sequence: u128,
+    pub kind: MemoryEventKind,
+    pub path: crate::AdmissionPath,
+}
+
+impl StatementPlace {
+    /// Bind to the original request before submission, including statements
+    /// which will never have a backend execution.
+    pub fn observe_memory(&self, report: impl Fn(&MemoryEvent) + Send + Sync + 'static) {
+        self.request.memory_observer.get_or_init(|| Arc::new(report));
+    }
+}
+
+impl Queue {
+    pub(in crate::admission) fn record_position(&mut self, id: RequestId, request: &super::Request, kind: MemoryEventKind, pending: &mut crate::admission::Notifications) {
+        let Some(observer) = request.memory_observer.get() else { return };
+        let target = if kind == MemoryEventKind::Queued { self.waiting[&id].target } else { self.running[&id].target };
+        self.observed.insert(id, (target, observer.clone()));
+        self.record_memory(id,kind,pending);
+    }
+
+    pub(in crate::admission) fn record_departure(&mut self, id: RequestId, kind: MemoryEventKind, pending: &mut crate::admission::Notifications) {
+        self.record_memory(id,kind,pending);
+        self.observed.remove(&id);
+    }
+
+    pub(super) fn record_application(&mut self, pending: &mut crate::admission::Notifications) {
+        for id in self.observed.keys().copied().collect::<Vec<_>>() {
+            self.record_memory(id,MemoryEventKind::Applied,pending);
+        }
+    }
+
+    fn record_memory(&mut self, id: RequestId, kind: MemoryEventKind, pending: &mut crate::admission::Notifications) {
+        let Some((target, observer)) = self.observed.get(&id) else { return };
+        self.event_sequence += 1;
+        pending.memory.push((observer.clone(), MemoryEvent {
+            request_id:id.0, sequence:self.event_sequence,kind, path:self.path_stats(*target,None),
+        }));
+    }
+}

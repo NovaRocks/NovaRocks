@@ -22,10 +22,14 @@ pub(super) struct Notifications {
     pub wake: Vec<Waker>,
     #[cfg(any(test, novarocks_dev_controls))]
     pub quotas: Vec<(super::tree::observation::Observer, super::QuotaEvent)>,
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub memory: Vec<(super::tree::observation::MemoryObserver, super::MemoryEvent)>,
 }
 
 impl Notifications {
     pub fn deliver(self, dispatch: &dyn Fn(Waker)) {
+        #[cfg(any(test, novarocks_dev_controls))]
+        for (report, event) in self.memory { report(&event); }
         for waiter in self.wake {
             dispatch(waiter);
         }

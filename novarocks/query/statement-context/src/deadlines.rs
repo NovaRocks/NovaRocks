@@ -427,13 +427,13 @@ impl StatementContext {
     /// Submission and synchronous refusal happen in the caller's turn.
     /// At claim the running position stays here, while the counted window
     /// moves into the result path without a second accounting transition.
-    pub fn submit(
+    pub fn submit<Source: UsageSource + 'static>(
         &self,
         scheduling: StatementScheduling,
         class: Option<ResultWindowClass>,
-        usage: impl UsageSource + 'static,
+        usage: Source,
     ) -> Result<
-        impl Future<Output = Result<Option<ResultWindowGrant>, AdmissionError>> + Send + use<>,
+        impl Future<Output = Result<Option<ResultWindowGrant>, AdmissionError>> + Send + use<Source>,
         AdmissionError,
     > {
         self.place().begin_submission();

@@ -134,6 +134,8 @@ impl QuotaRefresh {
                 }
             }
             queue.update_paths(changed);
+            #[cfg(any(test, novarocks_dev_controls))]
+            if memory.is_some() { queue.record_application(pending); }
             // Use the current waiters, even after an empty sample round.
             queue.advance_waiting_roots(pending);
         });

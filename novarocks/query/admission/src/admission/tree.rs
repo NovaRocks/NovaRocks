@@ -164,6 +164,8 @@ pub(super) struct Queue {
     boundary: refresh::Boundary,
     #[cfg(any(test, novarocks_dev_controls))]
     event_sequence: u128,
+    #[cfg(any(test, novarocks_dev_controls))]
+    observed: BTreeMap<RequestId, (GroupId, observation::MemoryObserver)>,
     peak: usize,
 }
 
@@ -369,6 +371,8 @@ impl Queue {
         let running = self.running.remove(&id).expect("original running position");
         self.replace_memory(running.target, running.bytes, 0);
         let root = self.refresh(running.target, Change::Return);
+        #[cfg(any(test, novarocks_dev_controls))]
+        self.record_departure(id, crate::MemoryEventKind::Returned, _pending);
         let at = Instant::now();
         #[cfg(any(test, novarocks_dev_controls))]
         if let Some(observation) = observation {
