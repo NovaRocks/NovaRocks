@@ -56,7 +56,7 @@ struct Prepared {
     password_mapping: UserMapping,
     passwords: Vec<PreparedPassword>,
     jwt: Option<(JwtAuthenticator, UserMapping)>,
-    oauth2: Option<crate::oauth2::Provider>,
+    oauth2: Option<Arc<crate::oauth2::Provider>>,
     groups: Option<Snapshot<Groups>>,
     // Prepared before the listener starts. Only the running role owns the file service.
     active_files: Mutex<Weak<FileTasks>>,
@@ -124,7 +124,7 @@ impl PreparedAuthentication {
             .map(|mut settings| {
                 let mapping = UserMapping::prepare(std::mem::take(&mut settings.mapping))
                     .map_err(|e| mapping_failure(OAuth2Mapping, e))?;
-                Ok(crate::oauth2::Provider::new(settings, mapping))
+                Ok(Arc::new(crate::oauth2::Provider::new(settings, mapping)))
             })
             .transpose()?;
         let jwt = config
@@ -251,6 +251,12 @@ impl PreparedAuthentication {
         Ok(Arc::new(RoleAuthentication {
             config: self.0.clone(),
             challenges,
+            login: self
+                .0
+                .oauth2
+                .clone()
+                .map(crate::oauth2::BrowserLogin::new)
+                .map(Arc::new),
             policy: self.1.clone(),
             passwords,
             permits,
@@ -329,6 +335,7 @@ enum PasswordAuthenticator {
 pub struct RoleAuthentication {
     config: Arc<Prepared>,
     challenges: Challenges,
+    login: Option<Arc<crate::oauth2::BrowserLogin>>,
     policy: Arc<dyn SystemAccessControl>,
     files: Arc<FileTasks>,
     pool: Option<ComputePool>,
@@ -353,7 +360,20 @@ impl RoleAuthentication {
         jwt.refresh_status().expect("completed remote key refresh")
     }
 
+    pub fn oauth2_routes(&self, access: novarocks_http_access::HttpAccess) -> axum::Router {
+        self.login
+            .as_ref()
+            .map_or_else(axum::Router::new, |login| login.routes(access))
+    }
+    pub fn login_timer(&self) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+        let login = self.login.clone()?;
+        Some(async move { login.run().await })
+    }
+
     pub fn stop(&self) {
+        if let Some(login) = &self.login {
+            login.stop()
+        }
         if let Some(permits) = &self.permits {
             permits.close();
         }

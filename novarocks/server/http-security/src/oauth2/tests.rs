@@ -236,3 +236,5 @@ async fn key_rotation_and_jwt_type_are_scoped_to_the_provider() {
     assert!(p.authenticate(&tokens[0]).await.is_none());
     assert!(p.authenticate(&tokens[1]).await.is_some());
 }
+
+mod browser;

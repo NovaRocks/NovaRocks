@@ -57,8 +57,32 @@ pub(super) async fn fetch(
 
 pub(crate) async fn get(
     url: &Url,
-    mut tls: Option<Arc<ClientConfig>>,
+    tls: Option<Arc<ClientConfig>>,
     bearer: Option<&str>,
+) -> Result<(StatusCode, Vec<u8>), &'static str> {
+    request(url, tls, Operation::Read(bearer)).await
+}
+
+enum Operation<'a> {
+    Read(Option<&'a str>),
+    Token { basic: &'a str, form: &'a str },
+}
+
+pub(crate) async fn exchange_code(
+    url: &Url,
+    basic: &str,
+    form: &str,
+) -> Result<Vec<u8>, &'static str> {
+    match request(url, None, Operation::Token { basic, form }).await? {
+        (StatusCode::OK, body) => Ok(body),
+        _ => Err("OAuth2 token endpoint rejected request"),
+    }
+}
+
+async fn request(
+    url: &Url,
+    mut tls: Option<Arc<ClientConfig>>,
+    operation: Operation<'_>,
 ) -> Result<(StatusCode, Vec<u8>), &'static str> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("unsupported endpoint scheme");
@@ -76,12 +100,18 @@ pub(crate) async fn get(
             // Include partial headers, writes and TLS records in progress.
             let response = tokio::select! {
                 _ = socket.idle(IDLE) => return Err("transport timeout"),
-                result = exchange(&url, stream, bearer) => result?,
+                result = exchange(&url, stream, &operation) => result?,
             };
             match response {
                 Response::Body(body) => return Ok((StatusCode::OK, body)),
                 Response::Status(status) => return Ok((status, Vec::new())),
-                Response::Redirect(next) if bearer.is_some() && next.origin() != url.origin() => {
+                Response::Redirect(_) if matches!(operation, Operation::Token { .. }) => {
+                    return Err("Unexpected OAuth2 token redirect");
+                }
+                Response::Redirect(next)
+                    if matches!(operation, Operation::Read(Some(_)))
+                        && next.origin() != url.origin() =>
+                {
                     return Err("cross-origin UserInfo redirect");
                 }
                 Response::Redirect(next) => url = next,
@@ -124,16 +154,33 @@ async fn connect(
 async fn exchange(
     url: &Url,
     stream: Box<dyn HttpStream>,
-    bearer: Option<&str>,
+    operation: &Operation<'_>,
 ) -> Result<Response, &'static str> {
-    let mut request = Request::get(&url[Position::BeforePath..Position::AfterQuery]).header(
-        header::HOST,
-        &url[Position::BeforeHost..Position::AfterPort],
-    );
-    if let Some(token) = bearer {
-        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let path = &url[Position::BeforePath..Position::AfterQuery];
+    let (request, body) = match operation {
+        Operation::Read(None) => (Request::get(path), Body::empty()),
+        Operation::Read(Some(token)) => (
+            Request::get(path).header(header::AUTHORIZATION, format!("Bearer {token}")),
+            Body::empty(),
+        ),
+        Operation::Token { basic, form } => (
+            Request::post(path)
+                .header(header::AUTHORIZATION, format!("Basic {basic}"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json"),
+            Body::from(form.to_string()),
+        ),
+    };
+    let mut request = request
+        .header(
+            header::HOST,
+            &url[Position::BeforeHost..Position::AfterPort],
+        )
+        .body(body)
+        .map_err(|_| "invalid request")?;
+    if let Some(value) = request.headers_mut().get_mut(header::AUTHORIZATION) {
+        value.set_sensitive(true);
     }
-    let request = request.body(Body::empty()).map_err(|_| "invalid request")?;
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|_| "HTTP transport failure")?;

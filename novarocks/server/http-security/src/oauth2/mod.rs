@@ -16,11 +16,15 @@
 // under the License.
 
 //! Provider lifetime follows the FE role. Discovery publishes all endpoints together.
+mod callback;
+mod exchange;
+mod results;
 use crate::{
     config::OAuth2Settings,
     jwt::{fetch::get, oauth_keys::AccessKeys},
     mapping::UserMapping,
 };
+pub(crate) use callback::BrowserLogin;
 use http::HeaderValue;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -41,13 +45,15 @@ struct Endpoints {
     challenge: HeaderValue,
     verifier: Verifier,
     // Retain the resolved addresses for subsequent authorization and logout consumers.
-    _authorization: Url,
+    authorization: Url,
+    token: Url,
+    keys: AccessKeys,
     _end_session: Option<Url>,
 }
 
 enum Verifier {
     UserInfo(Url),
-    Local { issuer: String, keys: AccessKeys },
+    Local { issuer: String },
 }
 
 #[derive(Default, Deserialize)]
@@ -169,13 +175,14 @@ impl Provider {
                             .clone()
                             .or(metadata.access_token_issuer)
                             .unwrap_or_else(|| s.issuer.clone()),
-                        keys: AccessKeys::new(jwks),
                     },
                 };
                 Ok::<_, String>(Endpoints {
                     challenge: challenge(&token, &s.scopes)?,
                     verifier,
-                    _authorization: authorization,
+                    authorization,
+                    token,
+                    keys: AccessKeys::new(jwks),
                     _end_session: end_session,
                 })
             })
@@ -191,7 +198,8 @@ impl Provider {
         if token.is_empty() {
             return None;
         }
-        match &self.active.get()?.verifier {
+        let endpoints = self.active.get()?;
+        match &endpoints.verifier {
             Verifier::UserInfo(url) => {
                 let (status, body) = get(url, None, Some(token))
                     .await
@@ -210,8 +218,9 @@ impl Provider {
                 }
                 Some(claims)
             }
-            Verifier::Local { issuer, keys } => {
-                let claims = keys
+            Verifier::Local { issuer } => {
+                let claims = endpoints
+                    .keys
                     .claims(token, self.settings.jwt_type.as_deref())
                     .await?;
                 let now = SystemTime::now()

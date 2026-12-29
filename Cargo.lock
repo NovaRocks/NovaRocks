@@ -4063,8 +4063,10 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "tower 0.5.2",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
