@@ -66,6 +66,7 @@ fn approximate_percentile_owner_all_arities_partial_intermediate_final_original_
                         &context,
                         &control,
                     )
+                    .inspect(|out| assert_state(&kernel.contract, out))
                     .unwrap()
             };
             let partial_payload = emit(&partial, &partial_state);

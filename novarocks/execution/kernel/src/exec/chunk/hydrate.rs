@@ -54,13 +54,14 @@ pub(crate) fn contains_dictionary(source: &DataType) -> bool {
     }
 }
 
-/// Borrowed demand probe. Every actual encoded child is queried independently;
-/// no target tree, input-construction scope or heap path storage is created.
-pub fn dictionary_hydration_required_observed<E, K, W>(
+/// The first column whose encoding its receiver does not keep. Every actual
+/// encoded child is queried independently; no target tree, input-construction
+/// scope or heap path storage is created.
+pub fn first_dictionary_hydration_observed<E, K, W>(
     chunk: &Chunk,
     mut keep: K,
     mut work: W,
-) -> Result<bool, E>
+) -> Result<Option<usize>, E>
 where
     E: From<ChunkConstructionFailure>,
     K: FnMut(SlotId, usize, &[ArrayPathStep], &DataType) -> bool,
@@ -71,27 +72,35 @@ where
             ChunkViolation::HydrationBinding,
         )));
     }
-    let mut path = [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
-    for (index, (slot, array)) in chunk
-        .chunk_schema()
-        .slots()
-        .iter()
-        .zip(chunk.columns())
-        .enumerate()
-    {
-        if dictionary_demand(
-            array.data_type(),
-            slot.slot_id(),
-            index,
-            &mut path,
-            0,
-            &mut keep,
-            &mut work,
-        )? {
-            return Ok(true);
+    for index in 0..chunk.columns().len() {
+        if column_demand(chunk, index, &mut keep, &mut work)? {
+            return Ok(Some(index));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+fn column_demand<E, K, W>(
+    chunk: &Chunk,
+    index: usize,
+    keep: &mut K,
+    work: &mut W,
+) -> Result<bool, E>
+where
+    E: From<ChunkConstructionFailure>,
+    K: FnMut(SlotId, usize, &[ArrayPathStep], &DataType) -> bool,
+    W: FnMut(usize, &[ArrayPathStep], &DataType) -> Result<(), E>,
+{
+    let mut path = [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
+    dictionary_demand(
+        chunk.columns()[index].data_type(),
+        chunk.chunk_schema().slots()[index].slot_id(),
+        index,
+        &mut path,
+        0,
+        keep,
+        work,
+    )
 }
 
 fn dictionary_demand<E, K, W>(
@@ -174,6 +183,45 @@ pub fn hydrate_dictionary_columns_owned_observed<E, K, F, R, W>(
     context: &mut novarocks_value_arrays::decode::ValueConversionContext,
     mut keep_encoded: K,
     mut observe: F,
+    request: R,
+    work: W,
+) -> Result<Chunk, E>
+where
+    E: From<ChunkConstructionFailure>,
+    K: FnMut(SlotId, usize, &[ArrayPathStep], &DataType) -> bool,
+    F: for<'a> FnMut(usize, &[ArrayPathStep], ArrayNormalizationStep<'a>) -> Result<(), E>,
+    R: FnMut(std::alloc::Layout) -> Result<(), E>,
+    W: FnMut(usize) -> Result<(), E>,
+{
+    let Some(first) =
+        first_dictionary_hydration_observed(chunk, &mut keep_encoded, |index, path, source| {
+            observe(index, path, ArrayNormalizationStep::InspectType(source))
+        })?
+    else {
+        return Ok(chunk.clone());
+    };
+    hydrate_dictionary_columns_from_observed(
+        chunk,
+        first,
+        storage,
+        context,
+        keep_encoded,
+        observe,
+        request,
+        work,
+    )
+}
+
+/// Hydrate from the first column [`first_dictionary_hydration_observed`] found
+/// under the same receiver. A column the receiver keeps passes through with
+/// its original array and declaration.
+pub(crate) fn hydrate_dictionary_columns_from_observed<E, K, F, R, W>(
+    chunk: &Chunk,
+    first: usize,
+    storage: ValueTypeStorageLifetime,
+    context: &mut novarocks_value_arrays::decode::ValueConversionContext,
+    mut keep_encoded: K,
+    mut observe: F,
     mut request: R,
     mut work: W,
 ) -> Result<Chunk, E>
@@ -192,11 +240,6 @@ where
         ValueFailure::Caller(error) => error,
         ValueFailure::Value(source) => E::from(ChunkConstructionFailure::source(source)),
     };
-    if !dictionary_hydration_required_observed(chunk, &mut keep_encoded, |index, path, source| {
-        observe(index, path, ArrayNormalizationStep::InspectType(source))
-    })? {
-        return Ok(chunk.clone());
-    }
     let storage = chunk
         .source_storage_lifetime_observed(storage, |layout| {
             request(layout).map_err(ChunkObservationFailure::Caller)
@@ -234,6 +277,21 @@ where
         .zip(chunk.chunk_schema().slots())
         .enumerate()
     {
+        let hydrated = index == first
+            || index > first
+                && column_demand(
+                    chunk,
+                    index,
+                    &mut keep_encoded,
+                    &mut |index, path, source| {
+                        observe(index, path, ArrayNormalizationStep::InspectType(source))
+                    },
+                )?;
+        if !hydrated {
+            columns.push(Arc::clone(column));
+            slots.push(slot.clone());
+            continue;
+        }
         let mut keep = |path: &[HydratePathStep], carrier: &DataType| {
             let mut converted =
                 [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH];

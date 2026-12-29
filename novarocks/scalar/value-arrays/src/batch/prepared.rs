@@ -109,15 +109,18 @@ where
     work(0).map_err(ValueFailure::Caller)?;
     let mut control = super::RowWork::new(work);
     let mut count = 0;
-    let mut cursor = rows.cursor();
-    while let Some(row) = cursor.next_observed(&mut |n| control.observe_metadata(n))? {
+    // Callers already matched both domains to the decoded length, so a whole
+    // readable domain contains every selected row.
+    let sparse = Some(decoded.readable_rows()).filter(|readable| !readable.is_whole());
+    let observe = |control: &mut super::RowWork<'_, W>, units| control.observe_metadata(units);
+    rows.visit_observed(&mut control, observe, |control, row| {
         control.row()?;
         #[cfg(test)]
         PREPARATION_CHECKS.with(|checks| {
             let (calls, selected) = checks.get();
             checks.set((calls, selected + 1));
         });
-        if !decoded.readable_rows().contains(row) {
+        if sparse.is_some_and(|readable| !readable.contains(row)) {
             return Err(ValueError::Invariant(ValueViolation::UndefinedRow).into());
         }
         if let Some(bottom) = decoded.mapping().mapped_row(row)? {
@@ -129,7 +132,8 @@ where
             view.value(bottom)?;
         }
         count += 1;
-    }
+        Ok(())
+    })?;
     control.flush()?;
     Ok(count)
 }
@@ -223,13 +227,14 @@ impl OwnedBytesPage {
         let owner = OwnedView::bind_observed(built.array.as_ref(), growth, work)?;
         let view = owner.view();
         let mut control = super::RowWork::new(work);
-        let mut cursor = defined.cursor();
-        while let Some(row) = cursor.next_observed(&mut |n| control.observe_metadata(n))? {
+        let observe = |control: &mut super::RowWork<'_, W>, units| control.observe_metadata(units);
+        defined.visit_observed(&mut control, observe, |control, row| {
             control.row()?;
             // Check the real descriptor extent, rather than trusting a caller's
             // coverage assertion or a pointer to separately retained storage.
             view.value(row)?;
-        }
+            Ok(())
+        })?;
         control.flush()?;
         Ok(Self { owner, defined })
     }

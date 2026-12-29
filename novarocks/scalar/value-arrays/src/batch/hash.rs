@@ -376,35 +376,39 @@ impl<H: ByteHashKernel, W> HashRun<'_, '_, H, W> {
     where
         W: FnMut(usize) -> Result<(), E>,
     {
-        let mut cursor = self.input.selection().cursor();
         let mut ordinal = 0;
-        while let Some(row) = cursor.next_observed(&mut |n| self.control.observe_metadata(n))? {
-            self.control.row()?;
-            let hash = if let Some(bottom) = mapping.index(row) {
-                let cache_slot = match cache.as_deref() {
-                    Some(cache) => Some(cache.slot(bottom, &mut self.control)?),
-                    None => None,
-                };
-                let cached_hash = cache_slot
-                    .and_then(|slot| cache.as_deref().and_then(|cache| cache.cached(slot)));
-                if let Some(hash) = cached_hash {
-                    hash
-                } else {
-                    let hash = match self.input.view().value(bottom)? {
-                        Some(bytes) => self.hash_bytes(self.kernel.init(seed), bytes)?,
-                        None => self.null_hash(seed.into()),
+        let input = self.input;
+        let observe = |run: &mut Self, units| run.control.observe_metadata(units);
+        input
+            .selection()
+            .visit_observed(&mut self, observe, |run, row| {
+                run.control.row()?;
+                let hash = if let Some(bottom) = mapping.index(row) {
+                    let cache_slot = match cache.as_deref() {
+                        Some(cache) => Some(cache.slot(bottom, &mut run.control)?),
+                        None => None,
                     };
-                    if let (Some(cache), Some(slot)) = (cache.as_deref_mut(), cache_slot) {
-                        cache.insert(slot, bottom, hash);
+                    let cached_hash = cache_slot
+                        .and_then(|slot| cache.as_deref().and_then(|cache| cache.cached(slot)));
+                    if let Some(hash) = cached_hash {
+                        hash
+                    } else {
+                        let hash = match run.input.view().value(bottom)? {
+                            Some(bytes) => run.hash_bytes(run.kernel.init(seed), bytes)?,
+                            None => run.null_hash(seed.into()),
+                        };
+                        if let (Some(cache), Some(slot)) = (cache.as_deref_mut(), cache_slot) {
+                            cache.insert(slot, bottom, hash);
+                        }
+                        hash
                     }
-                    hash
-                }
-            } else {
-                self.null_hash(seed.into())
-            };
-            self.output[ordinal] = hash;
-            ordinal += 1;
-        }
+                } else {
+                    run.null_hash(seed.into())
+                };
+                run.output[ordinal] = hash;
+                ordinal += 1;
+                Ok(())
+            })?;
         self.control.flush()
     }
     fn per_row<M: Mapping, E>(
@@ -415,20 +419,24 @@ impl<H: ByteHashKernel, W> HashRun<'_, '_, H, W> {
     where
         W: FnMut(usize) -> Result<(), E>,
     {
-        let mut cursor = self.input.selection().cursor();
         let mut ordinal = 0;
-        while let Some(row) = cursor.next_observed(&mut |n| self.control.observe_metadata(n))? {
-            self.control.row()?;
-            let initial = &states[ordinal];
-            self.output[ordinal] = match mapping.index(row) {
-                Some(bottom) => match self.input.view().value(bottom)? {
-                    Some(bytes) => self.hash_bytes(initial.state.clone(), bytes)?,
-                    None => self.null_hash(initial.preserved_seed),
-                },
-                None => self.null_hash(initial.preserved_seed),
-            };
-            ordinal += 1;
-        }
+        let input = self.input;
+        let observe = |run: &mut Self, units| run.control.observe_metadata(units);
+        input
+            .selection()
+            .visit_observed(&mut self, observe, |run, row| {
+                run.control.row()?;
+                let initial = &states[ordinal];
+                run.output[ordinal] = match mapping.index(row) {
+                    Some(bottom) => match run.input.view().value(bottom)? {
+                        Some(bytes) => run.hash_bytes(initial.state.clone(), bytes)?,
+                        None => run.null_hash(initial.preserved_seed),
+                    },
+                    None => run.null_hash(initial.preserved_seed),
+                };
+                ordinal += 1;
+                Ok(())
+            })?;
         self.control.flush()
     }
 }

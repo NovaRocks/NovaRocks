@@ -62,12 +62,14 @@ pub(super) fn retain_payload(
         work.control.checkpoint(1)?;
         choices.push((0, row));
     }
+    let lengths = [source.len()];
+    let rows = crate::exec::operators::row_gather::check_rows(&choices, &lengths, work.control)?;
     let mut columns = funded_vec(work.owner, schema.slots().len())?;
     for (array, slot) in source.columns().iter().zip(schema.slots()) {
         check(work)?;
         let dense = crate::exec::operators::row_gather::copy_column(
             std::slice::from_ref(array),
-            &choices,
+            rows,
             slot,
             work.owner,
             work.control,
@@ -88,8 +90,8 @@ pub(super) fn retain_payload(
         *column =
             novarocks_functions::retain_source_backing(column.clone(), &creator, work.control)?;
     }
-    let output = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
-        schema,
+    let output = Chunk::try_from_source_rows::<ExecutionFailure, _>(
+        source,
         columns,
         source.len(),
         storage,

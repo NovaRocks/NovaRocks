@@ -1394,9 +1394,10 @@ struct ArrowClientRowEncoder {
     schema: SchemaOwner,
 }
 
-/// Complete input semantics and this renderer's installed layout capability
-/// are checked once. The retained input owner proves each batch schema before
-/// a cursor can reuse the result, independently of per-row encoding checks.
+/// Complete input semantics, this renderer's installed layout capability and
+/// the frozen render declaration are checked once. The retained input owner
+/// proves each batch schema before a cursor can reuse the result,
+/// independently of per-row encoding checks.
 #[derive(Clone)]
 pub struct ValidatedClientInput {
     types: novarocks_scalar_types::ValidatedClientInputTypes,
@@ -1405,6 +1406,27 @@ impl ValidatedClientInput {
     pub fn try_new(
         types: novarocks_scalar_types::ValidatedClientInputTypes,
     ) -> Result<Self, RenderError> {
+        let schema = Self::check_layouts(&types)?;
+        validate_declaration(schema)?;
+        Ok(Self { types })
+    }
+
+    /// Admit another input's types. Its layouts are always checked. The
+    /// declaration is checked again unless it is this proof's own contract.
+    pub fn admit_types(
+        &self,
+        types: novarocks_scalar_types::ValidatedClientInputTypes,
+    ) -> Result<Self, RenderError> {
+        if !Arc::ptr_eq(self.contract(), types.contract()) {
+            return Self::try_new(types);
+        }
+        Self::check_layouts(&types)?;
+        Ok(Self { types })
+    }
+
+    fn check_layouts(
+        types: &novarocks_scalar_types::ValidatedClientInputTypes,
+    ) -> Result<&ClientRenderSchema, RenderError> {
         let FrozenRootOutput::ClientRows(schema) = types.contract().output() else {
             return Err(error(E::SchemaMismatch));
         };
@@ -1417,7 +1439,7 @@ impl ValidatedClientInput {
                 error
             })?;
         }
-        Ok(Self { types })
+        Ok(schema)
     }
 
     pub fn contract(&self) -> &Arc<RootOutputContract> {
@@ -1439,12 +1461,22 @@ impl ValidatedClientInput {
         self.types.rebind_shared(input).map(|types| Self { types })
     }
 }
+
+/// Facts of one frozen render declaration, independent of any input.
+fn validate_declaration(schema: &ClientRenderSchema) -> Result<(), RenderError> {
+    trino_json::validate_schema(schema)?;
+    if schema.columns().is_empty() || schema.columns().len() > V::MAX_COLUMNS {
+        return Err(error(E::SchemaMismatch));
+    }
+    Ok(())
+}
+
 impl ArrowClientRowEncoder {
     pub fn try_new(
         schema: Arc<ClientRenderSchema>,
         batch: RecordBatch,
     ) -> Result<Self, RenderError> {
-        Self::try_new_with_owner(SchemaOwner::Standalone(schema), batch)
+        Self::try_new_untyped(SchemaOwner::Standalone(schema), batch)
     }
     /// Reuse the plan's immutable schema owner without cloning its Vec/String
     /// backings when a BE root starts a new admitted input cursor.
@@ -1455,7 +1487,7 @@ impl ArrowClientRowEncoder {
         if !matches!(contract.output(), FrozenRootOutput::ClientRows(_)) {
             return Err(error(E::SchemaMismatch));
         }
-        Self::try_new_with_owner(SchemaOwner::Root(contract), batch)
+        Self::try_new_untyped(SchemaOwner::Root(contract), batch)
     }
 
     /// Keep the complete input types and their original creator responsibility
@@ -1465,43 +1497,40 @@ impl ArrowClientRowEncoder {
         input: ValidatedClientInput,
         batch: RecordBatch,
     ) -> Result<Self, RenderError> {
-        Self::try_new_with_owner(SchemaOwner::TypedRoot(input), batch)
-    }
-    fn try_new_with_owner(schema: SchemaOwner, batch: RecordBatch) -> Result<Self, RenderError> {
-        trino_json::validate_schema(&schema)?;
-        if schema.columns().is_empty() || schema.columns().len() > V::MAX_COLUMNS {
+        if !input.types.matches_schema(batch.schema_ref()) {
             return Err(error(E::SchemaMismatch));
         }
-        let typed = if let SchemaOwner::TypedRoot(input) = &schema {
-            if !input.types.matches_schema(batch.schema_ref()) {
-                return Err(error(E::SchemaMismatch));
+        Self::open(SchemaOwner::TypedRoot(input), batch)
+    }
+
+    /// No input proof exists here, so the declaration and the batch schema are
+    /// both checked for this cursor.
+    fn try_new_untyped(schema: SchemaOwner, batch: RecordBatch) -> Result<Self, RenderError> {
+        validate_declaration(&schema)?;
+        for (ordinal, column) in schema.columns().iter().enumerate() {
+            let i = column.source_ordinal as usize;
+            let field = batch
+                .schema()
+                .fields()
+                .get(i)
+                .cloned()
+                .ok_or_else(|| error(E::SchemaMismatch))?;
+            if field.is_nullable() != column.field.nullable {
+                return Err(RenderError {
+                    kind: E::SchemaMismatch,
+                    output_ordinal: Some(ordinal as u32),
+                    required: None,
+                });
             }
-            true
-        } else {
-            false
-        };
-        if !typed {
-            for (ordinal, column) in schema.columns().iter().enumerate() {
-                let i = column.source_ordinal as usize;
-                let field = batch
-                    .schema()
-                    .fields()
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| error(E::SchemaMismatch))?;
-                if field.is_nullable() != column.field.nullable {
-                    return Err(RenderError {
-                        kind: E::SchemaMismatch,
-                        output_ordinal: Some(ordinal as u32),
-                        required: None,
-                    });
-                }
-                validate_field(&column.field, field.data_type(), false).map_err(|mut e| {
-                    e.output_ordinal = Some(ordinal as u32);
-                    e
-                })?;
-            }
+            validate_field(&column.field, field.data_type(), false).map_err(|mut e| {
+                e.output_ordinal = Some(ordinal as u32);
+                e
+            })?;
         }
+        Self::open(schema, batch)
+    }
+
+    fn open(schema: SchemaOwner, batch: RecordBatch) -> Result<Self, RenderError> {
         let legacy_keys = LegacyMapKeys::for_schema(&schema)?;
         let mut cursor = CellCursor::new();
         if schema_contains_json(&schema) {

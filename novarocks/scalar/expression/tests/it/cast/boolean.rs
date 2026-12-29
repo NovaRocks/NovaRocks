@@ -550,7 +550,8 @@ fn actual_compiled_bool_cast_compile_and_runtime_failures_keep_every_original_pr
         .unwrap();
     assert!(output.errors().is_empty());
     let trace = recorder.trace();
-    assert!(trace.contains(&256));
+    // The conversion observes every row it reads. No scan of the batch does.
+    assert!(trace.len() >= 320);
     for at in 1..=trace.len() {
         for cause in causes() {
             let mut evaluator = instance(&program);

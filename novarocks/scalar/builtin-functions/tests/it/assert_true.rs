@@ -26,6 +26,7 @@ use novarocks_functions::FunctionBindingError;
 use novarocks_functions::FunctionBindingRequest;
 use novarocks_functions::FunctionKind;
 use novarocks_functions::Selection;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_scalar_types::FunctionValueType;
 
 use std::time::Duration;
@@ -141,7 +142,7 @@ fn failed_assertion_uses_default_or_first_non_null_message_and_tracks_the_failed
             EvaluatedArgument::Column(&message),
         ];
         let output = instance
-            .evaluate(Selection::all(3), &values[..argc], &Control)
+            .evaluate_checked(Selection::all(3), &values[..argc], &Control)
             .unwrap();
         assert_eq!(
             output
@@ -207,7 +208,7 @@ fn failed_assertion_borrows_the_first_selected_view_message_and_keeps_null_failu
         EvaluatedArgument::Column(&message),
     ];
     let output = instance
-        .evaluate(
+        .evaluate_checked(
             Selection::try_sparse(5, &[0, 2, 4]).unwrap(),
             &values,
             &Control,

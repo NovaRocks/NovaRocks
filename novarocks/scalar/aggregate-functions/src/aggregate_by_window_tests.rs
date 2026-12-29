@@ -19,6 +19,7 @@
 use super::*;
 use arrow_array::{Array, Float64Array, Int32Array, NullArray};
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
+use novarocks_functions::testkit::output_contract::assert_window;
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -142,6 +143,7 @@ fn by_window_tracked_actual_last_buffer_loan_keeps_admission_after_finish_and_pa
     );
     let output = partition
         .evaluate_evaluated(Selection::all(2), 2, &control)
+        .inspect(|out| assert_window(prepared.contract(), out))
         .unwrap();
     let (_, array, errors) = output.into_parts();
     assert!(errors.is_empty());
@@ -199,7 +201,10 @@ fn by_window_tracked_actual_null_winner_sparse_slice_empty_and_both_directions()
             begin(Arc::clone(&prepared), input, Arc::clone(&host), &control).unwrap();
         let sparse_rows = [0, 2];
         let selected = Selection::try_sparse(3, &sparse_rows).unwrap();
-        let output = partition.evaluate_evaluated(selected, 2, &control).unwrap();
+        let output = partition
+            .evaluate_evaluated(selected, 2, &control)
+            .inspect(|out| assert_window(prepared.contract(), out))
+            .unwrap();
         let (_, array, errors) = output.into_parts();
         assert!(errors.is_empty());
         let typed = array.as_any().downcast_ref::<Int32Array>().unwrap();
@@ -209,6 +214,7 @@ fn by_window_tracked_actual_null_winner_sparse_slice_empty_and_both_directions()
         drop(
             partition
                 .evaluate_evaluated(Selection::try_sparse(3, &empty_rows).unwrap(), 0, &control)
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap(),
         );
         partition.finish_evaluated(&control).unwrap();
@@ -243,6 +249,7 @@ fn by_window_tracked_nan_is_disfavored_in_both_directions() {
             begin(Arc::clone(&prepared), input, Arc::clone(&host), &control).unwrap();
         let output = partition
             .evaluate_evaluated(Selection::all(2), 2, &control)
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap();
         let (_, array, errors) = output.into_parts();
         assert!(errors.is_empty());
@@ -382,6 +389,7 @@ fn by_window_tracked_actual_missing_capability_refuses_even_empty_complete_input
     .unwrap();
     let output = partition
         .evaluate_evaluated(Selection::all(0), 0, &Control::default())
+        .inspect(|out| assert_window(prepared.contract(), out))
         .unwrap();
     partition.finish_evaluated(&Control::default()).unwrap();
     drop(partition);
@@ -419,6 +427,7 @@ fn by_window_tracked_actual_emission_every_callback_seven_causes_latches_without
     drop(
         partition
             .evaluate_evaluated(selection, 2, &control)
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap(),
     );
     let callbacks = control.trace.lock().unwrap().len();
@@ -594,6 +603,7 @@ fn by_window_tracked_actual_full_generic_scalar_builder_and_nested_metadata() {
             .unwrap();
             let output = partition
                 .evaluate_evaluated(Selection::all(2), 2, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             let (_, output, errors) = output.into_parts();
             assert!(errors.is_empty());
@@ -649,6 +659,7 @@ fn by_window_tracked_actual_empty_struct_preserves_actual_rows_nulls_and_release
                 begin(Arc::clone(&prepared), input, Arc::clone(&host), &control).unwrap();
             let output = partition
                 .evaluate_evaluated(Selection::all(2), 2, &control)
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             let (_, array, errors) = output.into_parts();
             assert!(errors.is_empty());
@@ -667,7 +678,7 @@ fn by_window_tracked_actual_empty_struct_preserves_actual_rows_nulls_and_release
     }
 }
 #[test]
-fn by_window_tracked_actual_complete_carrier_and_nominal_final_validation_ordinals() {
+fn by_window_tracked_actual_complete_carrier_owns_its_grant_until_drop() {
     let prepared = prepared(
         "max_by",
         FunctionValueType::new(DataType::Int32, true),
@@ -698,30 +709,7 @@ fn by_window_tracked_actual_complete_carrier_and_nominal_final_validation_ordina
         host.gate.lock().unwrap().opaque > 0,
         "actual completed output still owns grant"
     );
-    // Projection contract only: the Execution test invokes the ONE actual
-    // validator. This names a real output column separately from a frame.
-    let message =
-        "analytic output length mismatch at column 3: expected_rows=2 actual=1".to_owned();
-    let charge =
-        novarocks_functions::opaque_memory::OpaqueRetainedCharge::try_new(host.clone()).unwrap();
-    let reservation = charge.reserve_operation(message.capacity()).unwrap();
-    let data = carrier.original_output_validation_data(3, message, reservation);
-    assert_eq!(data.phase(), WindowInvocationPhase::OutputValidation);
-    assert_eq!(data.call_ordinal(), 0);
-    assert_eq!(data.output_ordinal(), Some(3));
-    assert_eq!(data.frame_ordinal(), None);
-    assert_eq!(data.input_row(), None);
-    assert_eq!(
-        data.message(),
-        "analytic output length mismatch at column 3: expected_rows=2 actual=1"
-    );
     drop(carrier);
-    assert!(
-        host.gate.lock().unwrap().opaque > 0,
-        "nominal complete Data owns its full string admission"
-    );
-    drop(data);
-    drop(charge);
     host.zero();
 }
 

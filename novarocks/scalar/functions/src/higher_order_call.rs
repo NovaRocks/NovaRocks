@@ -27,7 +27,7 @@ use novarocks_scalar_types::{
 };
 
 use crate::kernel_control::{compile_failure, internal, invalid};
-use crate::kernel_input::{EvaluationCheckpoints, logical_is_null, validate_argument_observed};
+use crate::kernel_input::{EvaluationCheckpoints, validate_argument_carrier_observed};
 use crate::{
     CallEffectInput, EvaluatedArgument, FunctionArgumentType, FunctionBindingSelection,
     FunctionCallContract, FunctionResultType, KernelEvaluationControl, KernelFailure,
@@ -209,7 +209,7 @@ impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
             ));
         }
         for (value, ty) in parameters.iter().zip(contract.parameter_types()) {
-            validate_argument_observed(*value, selection, ty, control)?;
+            validate_argument_carrier_observed(*value, selection, ty, control)?;
         }
         control.checkpoint(0)?;
         Ok(Self {
@@ -414,7 +414,7 @@ impl<'evaluator, 'contract, 'input> LambdaBodyInvocation<'evaluator, 'contract, 
         let output = result?;
         self.validate_metadata()?;
         control.checkpoint(0)?;
-        validate_body_output(input.contract(), input.selection(), &output, control)?;
+        refuse_undeclared_body_errors(input.contract(), &output)?;
         Ok(LambdaBodyOutput {
             contract: Arc::clone(&self.contract),
             row_map: input.row_map(),
@@ -431,26 +431,12 @@ impl<'evaluator, 'contract, 'input> LambdaBodyInvocation<'evaluator, 'contract, 
     }
 }
 
-pub(crate) fn validate_body_output(
+/// These are child errors: the parent's own_row_error does not gate them. An
+/// error that the body declaration excludes must still not pass as a NULL.
+pub(crate) fn refuse_undeclared_body_errors(
     body: &LambdaBodyContract,
-    selection: Selection<'_>,
     output: &SelectedValues<'_>,
-    control: &dyn KernelEvaluationControl,
 ) -> Result<(), KernelFailure> {
-    let mut work = EvaluationCheckpoints::new(control);
-    if !output
-        .selection()
-        .same_rows_observed(selection, || work.step())?
-        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
-            output.values().data_type(),
-            body.result_type().data_type(),
-            || work.step(),
-        )?
-    {
-        return Err(internal(
-            "lambda body returned an unrelated selection or type",
-        ));
-    }
     if !output.errors().is_empty()
         && !body
             .effects()
@@ -462,25 +448,7 @@ pub(crate) fn validate_body_output(
             "never-failing lambda body returned a row data error",
         ));
     }
-    // SelectedValues already checks compact shape and ordered error NULLs.
-    // Errors are child errors: the parent's own_row_error does not gate them.
-    if !body.result_type().nullable() {
-        let mut errors = output.errors().iter().peekable();
-        for ordinal in 0..output.values().len() {
-            if errors
-                .peek()
-                .is_some_and(|error| error.selected_ordinal() == ordinal)
-            {
-                errors.next();
-                work.step()?;
-            } else if logical_is_null(output.values().as_ref(), ordinal, 1, &mut work)? {
-                return Err(internal(
-                    "non-null lambda body returned a successful SQL NULL",
-                ));
-            }
-        }
-    }
-    work.finish()
+    Ok(())
 }
 
 #[cfg(test)]

@@ -16,10 +16,12 @@
 // under the License.
 
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use arrow_array::{
     DictionaryArray, Int32Array, StringArray,
     types::{Int8Type, Int32Type},
 };
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -229,6 +231,7 @@ impl Fixture {
     }
 }
 fn result(array: &ArrayRef) -> Vec<i64> {
+    assert_eq!(array.null_count(), 0);
     array
         .as_any()
         .downcast_ref::<Int64Array>()
@@ -281,7 +284,11 @@ fn apply_typed(
     let mut invocation = handle.prepare_update_batch(&mut states, &mapping, input, control)?;
     invocation.run(control)?;
     drop(invocation);
-    Ok(result(&handle.emit(&states, &[0], 1, control)?)[0])
+    Ok(result(
+        &handle
+            .emit(&states, &[0], 1, control)
+            .inspect(|out| assert_aggregate(handle.contract(), out))?,
+    )[0])
 }
 
 #[test]
@@ -779,6 +786,7 @@ fn aggregate_count_split_update_merge_all_phases_signed_states_and_empty() {
         result(
             &partial
                 .build_intermediate([&a, &b].into_iter(), &ctrl)
+                .inspect(|out| assert_state(partial.contract(), out))
                 .unwrap()
         ),
         vec![1, 2]
@@ -803,11 +811,24 @@ fn aggregate_count_split_update_merge_all_phases_signed_states_and_empty() {
         }
         assert_eq!(state, 1);
         assert_eq!(
-            result(&kernel.build_final([&state].into_iter(), &ctrl).unwrap()),
+            result(
+                &kernel
+                    .build_final([&state].into_iter(), &ctrl)
+                    .inspect(|out| assert_final(kernel.contract(), out))
+                    .unwrap()
+            ),
             vec![1]
         );
         assert_eq!(kernel.retained_bytes(&state), 0);
-        assert!(result(&kernel.build_final(std::iter::empty(), &ctrl).unwrap()).is_empty());
+        assert!(
+            result(
+                &kernel
+                    .build_final(std::iter::empty(), &ctrl)
+                    .inspect(|out| assert_final(kernel.contract(), out))
+                    .unwrap()
+            )
+            .is_empty()
+        );
     }
     let single = fixture.kernel(AggregateKernelPhase::Single);
     assert_eq!(
@@ -866,7 +887,12 @@ fn aggregate_count_actual_erased_handle_sparse_repeated_group_mapping_and_foreig
         assert_eq!(call.rows_processed(), 3);
     }
     assert_eq!(
-        result(&handle.emit(&states, &[1, 0, 0], 3, &ctrl).unwrap()),
+        result(
+            &handle
+                .emit(&states, &[1, 0, 0], 3, &ctrl)
+                .inspect(|out| assert_aggregate(handle.contract(), out))
+                .unwrap()
+        ),
         vec![0, 2, 2]
     );
     let foreign = fixture
@@ -1185,7 +1211,12 @@ fn aggregate_count_all_actual_compile_and_runtime_prefixes_preserve_first_cause(
     let values = [7i64; 320];
     let ctrl = RuntimeControl::default();
     assert_eq!(
-        result(&kernel.build_final(values.iter(), &ctrl).unwrap()),
+        result(
+            &kernel
+                .build_final(values.iter(), &ctrl)
+                .inspect(|out| assert_final(kernel.contract(), out))
+                .unwrap()
+        ),
         vec![7; 320]
     );
     let trace = ctrl.trace.lock().unwrap().clone();
@@ -1525,7 +1556,12 @@ fn installed_dictionary_proof_cannot_cross_rewrapped_or_plain_adapter_at_actual_
         ));
         drop(outcome);
         assert_eq!(
-            result(&foreign.emit(&states, &[0], 1, &control).unwrap()),
+            result(
+                &foreign
+                    .emit(&states, &[0], 1, &control)
+                    .inspect(|out| assert_aggregate(foreign.contract(), out))
+                    .unwrap()
+            ),
             [0]
         );
     }
@@ -1538,7 +1574,12 @@ fn installed_dictionary_proof_cannot_cross_rewrapped_or_plain_adapter_at_actual_
     invocation.run(&control).unwrap();
     drop(invocation);
     assert_eq!(
-        result(&cloned.emit(&states, &[0], 1, &control).unwrap()),
+        result(
+            &cloned
+                .emit(&states, &[0], 1, &control)
+                .inspect(|out| assert_aggregate(cloned.contract(), out))
+                .unwrap()
+        ),
         [1]
     );
     let raw = kernel.argument_encoding(0);

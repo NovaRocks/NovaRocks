@@ -18,6 +18,7 @@
 use super::*;
 use crate::aggregate_fold_tests::prepare;
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+use novarocks_functions::testkit::output_contract::{assert_aggregate, assert_window};
 use std::num::NonZeroUsize;
 
 use arrow_array::MapArray;
@@ -142,7 +143,9 @@ fn run(
                 allocated
             );
         }
-        let output = groups.emit_evaluation(&[0], 1, &control)?;
+        let output = groups
+            .emit_evaluation(&[0], 1, &control)
+            .inspect(|out| assert_aggregate(kernel.contract(), out))?;
         if output.data_type() == &DataType::Binary {
             return Ok(ResultValue::Bytes(
                 read::<BinaryArray>(&output)?.value(0).to_vec(),
@@ -200,6 +203,7 @@ fn window(
         for i in (0..rows).rev() {
             let (_, out, _) = partition
                 .evaluate(Selection::try_sparse(rows, &[i]).unwrap(), 1, &control)
+                .inspect(|out| assert_window(kernel.contract(), out))
                 .unwrap()
                 .into_parts();
             assert_width(&out, types[1].data_type());
@@ -209,6 +213,7 @@ fn window(
     } else {
         let (_, out, _) = partition
             .evaluate(Selection::all(rows), rows, &control)
+            .inspect(|out| assert_window(kernel.contract(), out))
             .unwrap()
             .into_parts();
         assert_width(&out, types[1].data_type());

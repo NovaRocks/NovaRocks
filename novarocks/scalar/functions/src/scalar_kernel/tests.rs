@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use crate::{FunctionOverloadId, KernelDiagnostic, RowDataError};
 use arrow_array::types::{Int8Type, Int16Type};
 use arrow_array::{Array, DictionaryArray, RunArray};
@@ -438,7 +439,7 @@ fn null_inspection_handles_encoded_carriers_without_materializing_logical_bitmap
 }
 
 #[test]
-fn nonnullable_arguments_check_only_selected_logical_values() {
+fn nulls_outside_the_selection_do_not_refuse_a_nonnullable_argument() {
     let frozen = contract_with_argument_nullability(
         ArgumentControl::Eager,
         FunctionIntrinsicRowError::NoRowError,
@@ -465,14 +466,6 @@ fn nonnullable_arguments_check_only_selected_logical_values() {
             &Control::default(),
         )
         .unwrap();
-    assert!(matches!(
-        instance.evaluate(
-            Selection::try_sparse(3, &[1]).unwrap(),
-            &arguments,
-            &Control::default()
-        ),
-        Err(KernelFailure::InvalidProgram(_))
-    ));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(
         instance.retained_bytes().unwrap(),

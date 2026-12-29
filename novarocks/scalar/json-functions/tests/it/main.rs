@@ -22,6 +22,7 @@ mod scalar;
 
 use arrow_array::{Array, ArrayRef, LargeBinaryArray, NullArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
     FunctionBundleContributor, FunctionIntrinsicRowError, FunctionResultType, FunctionValueType,
@@ -167,7 +168,9 @@ fn evaluate(
 ) -> (ArrayRef, Vec<RowDataError>) {
     let mut instance = instantiate(kernel);
     let control = EvaluationRecorder::new(false, None);
-    let result = instance.evaluate(selection, args, &control).unwrap();
+    let result = instance
+        .evaluate_checked(selection, args, &control)
+        .unwrap();
     assert!(control.snapshot().violation.is_none());
     (result.values().clone(), result.errors().to_vec())
 }
@@ -215,7 +218,7 @@ fn check_cancel(kernel: Arc<dyn PreparedScalarKernel>, args: &[EvaluatedArgument
         )
         .unwrap();
         let control = EvaluationRecorder::new(false, injection);
-        let result = instance.evaluate(Selection::all(1), args, &control);
+        let result = instance.evaluate_checked(Selection::all(1), args, &control);
         (
             result.map(|output| output.errors().len()),
             control.snapshot(),

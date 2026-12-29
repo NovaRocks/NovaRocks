@@ -19,7 +19,9 @@
 //! Arrow origins. Every visit after the first can suspend each phase.
 
 use super::*;
-use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+use crate::aggregate_window_adapter::stream::tests::{
+    Segments, controlled_step, frame, start_checked,
+};
 
 mod by;
 
@@ -49,14 +51,14 @@ fn start(
     class: WindowClass,
     host: &Arc<TrackedHost>,
 ) -> Box<dyn WindowRowCursor> {
-    kernel
-        .start_stream(
-            WindowInvocationContext::partition(1, 2),
-            class,
-            host.clone(),
-            &Control::default(),
-        )
-        .unwrap()
+    start_checked(
+        kernel,
+        WindowInvocationContext::partition(1, 2),
+        class,
+        host.clone(),
+        &Control::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -646,15 +648,14 @@ fn by_ties_never_reuse_a_previous_exclusion_or_partition() {
             &[],
             1,
         );
-        let mut cursor = kernel
-            .clone()
-            .start_stream(
-                WindowInvocationContext::partition(0, partition),
-                WindowClass::Partition,
-                host.clone(),
-                &Control::default(),
-            )
-            .unwrap();
+        let mut cursor = start_checked(
+            kernel.clone(),
+            WindowInvocationContext::partition(0, partition),
+            WindowClass::Partition,
+            host.clone(),
+            &Control::default(),
+        )
+        .unwrap();
         for position in 0..2 {
             let row = WindowRow {
                 position,

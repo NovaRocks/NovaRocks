@@ -3339,7 +3339,7 @@ mod conditional_compiled_selection {
         let mut instances = None;
         let control = full_sink.compiled_control.as_ref().unwrap();
         compiled_instances(&mut instances, &program, &[root(&program, 0)], control).unwrap();
-        let error = evaluate_all(
+        let error = crate::exec::operators::compiled_expression::evaluate_all(
             &mut instances.as_mut().unwrap()[0],
             root(&program, 0),
             chunk.record_batch(),
@@ -3353,7 +3353,10 @@ mod conditional_compiled_selection {
         );
         // Applicability and key instances are owned by the real sink path.
         let batch = evaluate(&mut full_sink, &chunk).unwrap();
-        assert_eq!(batch.selected_rows.as_deref(), Some([1].as_slice()));
+        assert_eq!(
+            batch.selected_rows.as_ref().map(SelectedRows::as_slice),
+            Some([1].as_slice())
+        );
         assert_eq!(batch.route, CompiledPartitionRoute::ConditionalKeyV1);
         assert_eq!(batch.arrays.len(), 1);
         let keys = batch.arrays[0]
@@ -3382,7 +3385,10 @@ mod conditional_compiled_selection {
         let source = Arc::clone(&chunk.columns()[3]);
         let mut sink = sink(&fixture, program);
         let batch = evaluate(&mut sink, &chunk).unwrap();
-        assert_eq!(batch.selected_rows.as_deref(), Some([1].as_slice()));
+        assert_eq!(
+            batch.selected_rows.as_ref().map(SelectedRows::as_slice),
+            Some([1].as_slice())
+        );
         let keys = batch.arrays[0]
             .as_any()
             .downcast_ref::<Int64Array>()
@@ -3405,7 +3411,10 @@ mod conditional_compiled_selection {
         );
         let mut sink = sink(&fixture, program);
         let batch = evaluate(&mut sink, &chunk).unwrap();
-        assert_eq!(batch.selected_rows.as_deref(), Some([].as_slice()));
+        assert_eq!(
+            batch.selected_rows.as_ref().map(SelectedRows::as_slice),
+            Some([].as_slice())
+        );
         assert!(batch.arrays.is_empty());
         assert!(batch.types.is_empty());
         let compiled = sink.compiled_partition.as_ref().unwrap();
@@ -3442,11 +3451,19 @@ mod conditional_compiled_selection {
     }
 }
 
+fn kept(batch_rows: usize, rows: &[usize]) -> SelectedRows {
+    novarocks_functions::Selection::all(batch_rows)
+        .retain_observed(Vec::new(), |_, row| {
+            Ok::<_, std::convert::Infallible>(rows.contains(&row))
+        })
+        .unwrap()
+}
+
 fn routing_batch(
     fixture: &Fixture,
     source: &Chunk,
     route: CompiledPartitionRoute,
-    selected_rows: Option<Vec<usize>>,
+    selected_rows: Option<SelectedRows>,
     values: Vec<Option<i64>>,
 ) -> CompiledPartitionBatch {
     let mut sink = make_test_operator(fixture);
@@ -3498,12 +3515,12 @@ fn conditional_network_routes_true_keys_and_round_robins_false_or_null_rows() {
         &fixture,
         &source,
         CompiledPartitionRoute::ConditionalKeyV1,
-        Some(vec![0, 3]),
+        Some(kept(6, &[0, 3])),
         vec![Some(7), Some(7)],
     );
     assert_eq!(
         selected_partition_rows(&mask, 6, batch.owner.as_ref(), &ctx).unwrap(),
-        vec![0, 3]
+        kept(6, &[0, 3])
     );
     let mut cursor = 0;
     let rows = instance_partition_rows(&batch, &source, 6, 3, &mut cursor, &mut ctx).unwrap();
@@ -3515,7 +3532,7 @@ fn conditional_network_routes_true_keys_and_round_robins_false_or_null_rows() {
         &fixture,
         &source,
         CompiledPartitionRoute::ConditionalKeyV1,
-        Some(Vec::new()),
+        Some(kept(2, &[])),
         Vec::new(),
     );
     assert_eq!(
@@ -3533,7 +3550,7 @@ fn all_bypass_needs_no_key_column_or_key_decode_and_wraps_its_cursor() {
         &fixture,
         &source,
         CompiledPartitionRoute::ConditionalKeyV1,
-        Some(Vec::new()),
+        Some(kept(5, &[])),
         Vec::new(),
     );
     let state = fixture.state();
@@ -3558,7 +3575,7 @@ fn selected_network_target_key_cannot_acquire_the_null_identity() {
         &fixture,
         &source,
         CompiledPartitionRoute::ConditionalKeyV1,
-        Some(vec![1]),
+        Some(kept(3, &[1])),
         vec![None],
     );
     let state = fixture.state();

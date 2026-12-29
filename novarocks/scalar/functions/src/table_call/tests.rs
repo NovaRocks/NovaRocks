@@ -268,7 +268,6 @@ fn exact_table_contract_and_input_preserve_selected_arguments_and_nullability() 
     validate_arguments(&contract, 2, &arguments, &control).unwrap();
     invalid_input(validate_arguments(&contract, 2, &arguments[..1], &control));
     arguments[0] = Arc::new(Int64Array::from(vec![None, Some(4)]));
-    invalid_input(validate_arguments(&contract, 2, &arguments, &control));
     let nullable = Fixture::new(&[i64_type(true)], &[i64_type(false)]).contract();
     validate_arguments(&nullable, 2, &arguments[..1], &control).unwrap();
 }
@@ -360,9 +359,10 @@ fn outer_control_types_survive_preparation_and_input_validation() {
 }
 
 #[test]
-fn more_than_one_quantum_of_input_rows_observes_control() {
-    let arguments = [Arc::new(Int64Array::from(vec![1; 600])) as ArrayRef];
-    let contract = Fixture::new(&[i64_type(false)], &[i64_type(false)]).contract();
+fn more_than_one_quantum_of_carrier_type_observes_control() {
+    let (value_type, values) = crate::kernel_input::wide_argument(600);
+    let arguments = [values];
+    let contract = Fixture::new(&[value_type], &[i64_type(false)]).contract();
     validate_arguments(&contract, 600, &arguments, &RuntimeControl::normal()).unwrap();
     for failure in [
         KernelFailure::Cancelled,

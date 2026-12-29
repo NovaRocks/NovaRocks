@@ -24,8 +24,8 @@ use std::{
 
 use novarocks_functions::testkit::scalar::{
     ArgumentKind, CheckContext, CheckFailure, CheckIssue, CheckOperation, Coverage,
-    DifferentialExemption, ExpectedRow, InjectedCause, RowErrorReport, RowLocation, RunShape,
-    ScalarReport, SkippedCheck,
+    DifferentialExemption, ExpectedRow, InjectedCause, NonNullArguments, RowErrorReport,
+    RowLocation, RunShape, ScalarReport, SkippedCheck,
 };
 use novarocks_functions::testkit::{
     ControlEvent, ControlViolation, ControlViolationReason, callback_causes,
@@ -456,6 +456,15 @@ fn assert_full_run(report: &ScalarReport) {
             .iter()
             .any(|run| run.context.source == Some(PurePreparationSource::Frozen))
     );
+    assert_eq!(report.non_null_arguments, NonNullArguments::Checked);
+    assert_eq!(
+        report
+            .runs
+            .iter()
+            .filter(|run| run.coverage == [Coverage::NonNullArguments])
+            .count(),
+        1
+    );
     assert_eq!(
         report
             .runs
@@ -469,8 +478,11 @@ fn assert_full_run(report: &ScalarReport) {
 
 fn assert_exempt(report: &ScalarReport, exempt: DifferentialExemption) {
     assert_eq!(report.skipped, [SkippedCheck::RepeatedResults(exempt)]);
-    assert_eq!(report.runs.len(), 1);
+    // The declaration check runs also when results cannot be compared again.
+    assert_eq!(report.non_null_arguments, NonNullArguments::Checked);
+    assert_eq!(report.runs.len(), 2);
     assert_eq!(report.runs[0].coverage, [Coverage::Author]);
+    assert_eq!(report.runs[1].coverage, [Coverage::NonNullArguments]);
     assert_eq!(
         report.runs[0].context.source,
         Some(PurePreparationSource::Fresh)

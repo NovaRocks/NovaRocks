@@ -34,6 +34,7 @@ use novarocks_functions::RowDataError;
 use novarocks_functions::ScalarEvaluationInstance;
 use novarocks_functions::ScopedExpressionEffects;
 use novarocks_functions::Selection;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionValueType,
@@ -148,7 +149,7 @@ fn invoke_bound(
     )
     .unwrap();
     let (_, values, errors) = instance
-        .evaluate(selection, evaluated, &Control)?
+        .evaluate_checked(selection, evaluated, &Control)?
         .into_parts();
     Ok(Output { values, errors })
 }

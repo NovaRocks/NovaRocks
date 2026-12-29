@@ -631,14 +631,22 @@ impl ValueConversionContext {
         {
             return self.flatten(source, readable, growth, work, observe);
         }
-        let mut required =
-            SelectionSet::try_new_with_control_observed(source.values().len(), growth, work)?;
-        for row in readable.iter() {
-            work(1).map_err(ValueFailure::Caller)?;
-            if let Some(index) = source.mapped_row(row)? {
-                required.insert(index)?;
+        let whole_bottom = readable.is_whole()
+            && matches!(mapping, RowMapping::Identity { .. })
+            && source.len() == source.values().len();
+        let required = if whole_bottom {
+            SelectionSet::whole(source.values().len())
+        } else {
+            let mut required =
+                SelectionSet::try_new_with_control_observed(source.values().len(), growth, work)?;
+            for row in readable.iter() {
+                work(1).map_err(ValueFailure::Caller)?;
+                if let Some(index) = source.mapped_row(row)? {
+                    required.insert(index)?;
+                }
             }
-        }
+            required
+        };
         let Some(identity) = identity else {
             shared_owner::<DecodedBottom, E>(observe)?;
             return Ok(DecodedBytes {
@@ -820,10 +828,14 @@ fn convert_original<E>(
     } else {
         resize_observed(&mut views, source.len(), 0, work)?;
         reserve(&mut regions, required.count(), growth)?;
-        SelectionSet::try_new_with_control_observed(source.len(), growth, work)?
+        if required.is_whole() {
+            SelectionSet::whole(source.len())
+        } else {
+            SelectionSet::try_new_with_control_observed(source.len(), growth, work)?
+        }
     };
     for row in required.iter() {
-        if covered.contains(row) {
+        if previous.is_some_and(|previous| previous.covered.contains(row)) {
             continue;
         }
         work(1).map_err(ValueFailure::Caller)?;

@@ -22,6 +22,7 @@ use arrow_array::{
 use arrow_schema::DataType;
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
 use novarocks_functions::public_hll::{EMPTY_DEFAULT, PublicHll};
+use novarocks_functions::testkit::output_contract::{assert_aggregate, assert_window};
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
@@ -393,7 +394,9 @@ fn run(
         host.typed.load(Ordering::Relaxed) - initial,
         groups.backing_bytes() + groups.retained_heap_bytes()
     );
-    groups.emit_evaluation(&[0, 1], 2, c)
+    groups
+        .emit_evaluation(&[0, 1], 2, c)
+        .inspect(|out| assert_aggregate(groups.handle().contract(), out))
 }
 
 fn count(payload: &[u8]) -> i64 {
@@ -514,6 +517,7 @@ fn windows(
         let selection = Selection::try_sparse(n, indices).unwrap();
         let (_, array, _) = partition
             .evaluate(selection, indices.len(), c)
+            .inspect(|out| assert_window(kernel.contract(), out))
             .unwrap()
             .into_parts();
         for (ordinal, &row) in indices.iter().enumerate() {

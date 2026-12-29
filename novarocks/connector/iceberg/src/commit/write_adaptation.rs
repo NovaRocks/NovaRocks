@@ -93,6 +93,14 @@ pub(super) fn adapt_batch(
     target: &SchemaRef,
 ) -> Result<RecordBatch, WriteAdaptationError> {
     validate_batch_schema(input.schema().as_ref(), target.as_ref())?;
+    adapt_columns(input, target)
+}
+
+/// The caller has matched the input schema to this target.
+fn adapt_columns(
+    input: &RecordBatch,
+    target: &SchemaRef,
+) -> Result<RecordBatch, WriteAdaptationError> {
     let source = input.schema();
     let columns = input
         .columns()
@@ -171,7 +179,7 @@ pub(super) fn adapt_temporal_batch(
 ) -> Result<RecordBatch, WriteAdaptationError> {
     validate_temporal_batch_schema(input.schema().as_ref(), target, temporals)?;
     if temporals.iter().all(TemporalReadProjection::is_identity) {
-        return adapt_batch(input, target);
+        return adapt_columns(input, target);
     }
     let input_schema = input.schema();
     let mut fields = Vec::with_capacity(input.num_columns());
@@ -711,7 +719,10 @@ fn adapt_array(
             }
         }
     };
-    check_required_values(&output, to, path, reachable)?;
+    // The input itself was checked on entry. Only a new array can differ.
+    if !Arc::ptr_eq(&output, array) {
+        check_required_values(&output, to, path, reachable)?;
+    }
     Ok(output)
 }
 
@@ -1543,6 +1554,56 @@ mod tests {
     #[test]
     fn ordinary_same_type_structs_keep_the_original_array_without_child_work() {
         let fields: Fields = vec![Arc::new(Field::new("n", DataType::Int32, true))].into();
+        let input: ArrayRef = Arc::new(
+            StructArray::try_new(
+                fields.clone(),
+                vec![Arc::new(Int32Array::from(vec![Some(1), None]))],
+                Some(NullBuffer::from(vec![true, false])),
+            )
+            .unwrap(),
+        );
+        let output = adapt_one(
+            input.clone(),
+            field("obj", DataType::Struct(fields), true, 1),
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(&input, output.column(0)));
+    }
+
+    #[test]
+    fn shared_arrays_still_reject_a_required_null_at_the_first_field() {
+        for (array, target) in [
+            (
+                Arc::new(Int32Array::from(vec![Some(1), None])) as ArrayRef,
+                DataType::Int32,
+            ),
+            (
+                Arc::new(arrow::array::StringViewArray::from(vec![Some("a"), None])) as ArrayRef,
+                DataType::Utf8,
+            ),
+            (
+                Arc::new(arrow::array::BinaryViewArray::from(vec![
+                    Some(&b"a"[..]),
+                    None,
+                ])) as ArrayRef,
+                DataType::LargeBinary,
+            ),
+        ] {
+            let failure =
+                adapt_one(array.clone(), field("id", target.clone(), false, 1)).unwrap_err();
+            assert!(
+                matches!(failure, WriteAdaptationError::RequiredNull { ref path } if path == "id"),
+                "{failure}"
+            );
+            let output = adapt_one(array.slice(0, 1), field("id", target, false, 1)).unwrap();
+            assert_eq!(output.column(0).data_type(), array.data_type());
+            assert_eq!(output.column(0).null_count(), 0);
+        }
+    }
+
+    #[test]
+    fn shared_struct_keeps_a_required_child_hidden_by_its_null_parent() {
+        let fields: Fields = vec![Arc::new(Field::new("n", DataType::Int32, false))].into();
         let input: ArrayRef = Arc::new(
             StructArray::try_new(
                 fields.clone(),

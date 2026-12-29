@@ -25,6 +25,7 @@ use novarocks_failure_types::{
     FailureClass, FailureProjection, RepresentationBoundary,
     kernel_reason::INVALID_FUNCTION_ARGUMENT,
 };
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgumentType,
     FunctionIntrinsicRowError::{self, MayRaise, NoRowError},
@@ -210,7 +211,7 @@ fn mixed_offsets_bind_both_orders_and_replay_on_the_exact_large_view_ports() {
             )
             .unwrap();
             let output = instance
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(3),
                     &runtime,
                     &EvaluationRecorder::new(false, None),
@@ -237,7 +238,7 @@ fn mixed_offsets_bind_both_orders_and_replay_on_the_exact_large_view_ports() {
                 ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(denied.clone()))
                     .and_then(|mut instance| {
                         instance
-                            .evaluate(
+                            .evaluate_checked(
                                 Selection::all(3),
                                 &runtime,
                                 &EvaluationRecorder::new(false, None),
@@ -344,7 +345,7 @@ fn concat_ws_only_funds_successful_payloads_and_counts_emitted_separators() {
             )
             .unwrap();
             let output = instance
-                .evaluate(
+                .evaluate_checked(
                     Selection::try_sparse(5, rows).unwrap(),
                     &args,
                     &EvaluationRecorder::new(false, None),
@@ -434,7 +435,7 @@ fn collection_functions_concat_preflights_the_shared_utf8_child_layout() {
             ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host.clone()))
                 .unwrap();
         let output = instance
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(1),
                 &args,
                 &EvaluationRecorder::new(false, None),

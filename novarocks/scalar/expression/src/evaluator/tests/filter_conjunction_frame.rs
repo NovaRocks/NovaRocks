@@ -89,10 +89,7 @@ fn filter_preparation_keeps_outer_captures_and_skips_lambda_parameters() {
         array::{ArrayRef, Int32Array, ListArray},
         datatypes::Int32Type,
     };
-    use std::{
-        collections::BTreeSet,
-        sync::{Arc, atomic::AtomicBool},
-    };
+    use std::sync::{Arc, atomic::AtomicBool};
     let items = ListArray::from_iter_primitive::<Int32Type, _, _>([Some([Some(1)])]);
     let columns = [
         ("a", Arc::new(items) as ArrayRef, false),
@@ -109,16 +106,13 @@ fn filter_preparation_keeps_outer_captures_and_skips_lambda_parameters() {
         pending: 0,
         scalar_host: None,
     };
-    let mut inputs = BTreeSet::new();
     let root = CompiledExpressionInstance::prepare(
         program,
         novarocks_expression_types::RootOrdinal::new(0),
-        Some(&mut inputs),
         &mut work,
     )
     .unwrap();
-    assert_eq!(inputs, BTreeSet::from([0, 1]));
-    assert_eq!(root.required_input_columns().count(), 2);
+    assert!(root.required_input_columns().eq([0, 1]));
 }
 
 #[test]
@@ -267,7 +261,7 @@ fn actual_filter_domains_keep_original_columns_through_nested_masks() {
     .unwrap();
     for ordinals in [vec![2], vec![]] {
         let needed = map(ordinals);
-        let frame = FrameInput::new(input).for_filter(&needed);
+        let frame = FrameInput::new(input).with_columns(&needed);
         let root = Arc::new(
             ActualInvocationDomain::root(
                 frame,
@@ -367,7 +361,7 @@ fn project_domains_filter_original_columns_once_and_keep_empty_projection_rows()
             columns,
             ValueTypeStorageLifetime::pure(),
         ));
-        let frame = FrameInput::project(&batch, &needed);
+        let frame = FrameInput::project(&batch).with_columns(&needed);
         let root =
             Arc::new(ActualInvocationDomain::root(frame, Selection::all(7), &Control).unwrap());
         assert!(root.is_original());

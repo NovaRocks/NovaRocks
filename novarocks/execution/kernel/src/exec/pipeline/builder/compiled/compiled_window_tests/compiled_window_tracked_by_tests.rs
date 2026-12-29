@@ -269,40 +269,6 @@ fn by_window_prepare_refusal_precedes_input_and_preserves_original_cause() {
         assert_eq!(tracker.current(), 0);
     }
 }
-#[test]
-fn by_window_compiled_original_output_validator_keeps_full_text_and_check_order() {
-    use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use crate::exec::operators::analytic_shared::validate_analytic_output_columns_typed;
-    use arrow::datatypes::{DataType, Field};
-    use novarocks_local_program::SlotId;
-    let schema = Arc::new(
-        ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-            SlotId::new(7),
-            Field::new("original", DataType::Int64, true),
-            None,
-            None,
-        )])
-        .unwrap(),
-    );
-    let values: Vec<ArrayRef> = vec![Arc::new(arrow::array::Int32Array::from(vec![1, 2]))];
-    let error = validate_analytic_output_columns_typed(&values, &schema, 3).unwrap_err();
-    assert_eq!(error.output_ordinal(), Some(0));
-    assert_eq!(
-        error.to_string(),
-        "analytic output length mismatch at column 0: expected_rows=3 actual=2"
-    );
-    let error = validate_analytic_output_columns_typed(&values, &schema, 2).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "analytic output type mismatch at column 0: descriptor=Int64 actual=Int32"
-    );
-    let error = validate_analytic_output_columns_typed(&[], &schema, 2).unwrap_err();
-    assert_eq!(error.output_ordinal(), None);
-    assert_eq!(
-        error.to_string(),
-        "analytic output column count mismatch: descriptor=1 actual=0"
-    );
-}
 
 mod source_custody_tests;
 

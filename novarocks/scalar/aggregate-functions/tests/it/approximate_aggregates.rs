@@ -17,6 +17,7 @@
 
 use crate::catalogue::builtin_engine_function_catalog;
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType, PureCallLifecycle,
     ResolvedFunctionBinding,
@@ -277,7 +278,9 @@ pub(super) fn evaluate(
     states
         .prepare_update_batch(&mapping, input, &Control)?
         .run(&Control)?;
-    states.emit(&[0], 1, &Control)
+    states
+        .emit(&[0], 1, &Control)
+        .inspect(|out| assert_aggregate(states.handle().contract(), out))
 }
 
 #[test]

@@ -19,6 +19,7 @@ use super::*;
 use arrow_array::{ArrayRef, BinaryArray, BinaryViewArray, LargeBinaryArray};
 use arrow_schema::DataType;
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
+use novarocks_functions::testkit::checked_evaluation::CheckedInvocation;
 use novarocks_functions::{
     EvaluatedArgument, FunctionArgument, FunctionResultType, FunctionValueType,
     InvocationScalarEvaluationInstance, ScopedExpressionEffects, Selection,
@@ -107,8 +108,11 @@ impl KernelEvaluationControl for Control {
     }
 }
 fn instance(name: &str, host: Arc<Host>) -> InvocationScalarEvaluationInstance {
+    instance_for(name, true, host)
+}
+fn instance_for(name: &str, nullable: bool, host: Arc<Host>) -> InvocationScalarEvaluationInstance {
     let owner = owner(name);
-    let args = args(true, ValueLogicalType::Json);
+    let args = args(nullable, ValueLogicalType::Json);
     let control = novarocks_functions::binding_test_control();
     let selected = Arc::new(owner.resolve(request(&args), control).unwrap());
     let context = ExpressionEffectContext {
@@ -206,7 +210,7 @@ fn canonical_selected_sparse_and_last_buffer_alias_keep_original_host() {
     let selection = Selection::try_sparse(4, &rows).unwrap();
     let arguments = [EvaluatedArgument::Column(&source)];
     let out = kernel
-        .evaluate(
+        .evaluate_checked(
             selection,
             &arguments,
             novarocks_functions::ScalarInvocationActivation::Activated,
@@ -232,6 +236,31 @@ fn canonical_selected_sparse_and_last_buffer_alias_keep_original_host() {
 }
 
 #[test]
+fn required_documents_deliver_required_keys_in_both_layouts() {
+    use novarocks_functions::json_canonical::{FUNCTION_NAME, VIEW_FUNCTION_NAME};
+
+    let source: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
+        b"\x02\x20".as_slice(),
+        b"\x02\x4A\x01\x00\x00\x00".as_slice(),
+    ]));
+    let arguments = [EvaluatedArgument::Column(&source)];
+    for name in [FUNCTION_NAME, VIEW_FUNCTION_NAME] {
+        let mut kernel = instance_for(name, false, Arc::new(Host::default()));
+        assert!(!kernel.contract().result_type().nullable());
+        let output = kernel
+            .evaluate_checked(
+                Selection::all(2),
+                &arguments,
+                novarocks_functions::ScalarInvocationActivation::Activated,
+                &Control,
+            )
+            .unwrap();
+        assert!(output.errors().is_empty());
+        assert_eq!(output.values().null_count(), 0);
+    }
+}
+
+#[test]
 fn canonical_view_matches_binary_and_keeps_the_long_key_backing_charged() {
     use novarocks_functions::json_canonical::{FUNCTION_NAME, VIEW_FUNCTION_NAME};
 
@@ -251,7 +280,7 @@ fn canonical_view_matches_binary_and_keeps_the_long_key_backing_charged() {
     let selection = Selection::try_sparse(3, &[1, 2]).unwrap();
     let arguments = [EvaluatedArgument::Column(&source)];
     let binary_out = binary
-        .evaluate(
+        .evaluate_checked(
             selection,
             &arguments,
             novarocks_functions::ScalarInvocationActivation::Activated,
@@ -259,7 +288,7 @@ fn canonical_view_matches_binary_and_keeps_the_long_key_backing_charged() {
         )
         .unwrap();
     let view_out = view
-        .evaluate(
+        .evaluate_checked(
             selection,
             &arguments,
             novarocks_functions::ScalarInvocationActivation::Activated,

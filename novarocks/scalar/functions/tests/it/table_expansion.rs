@@ -16,7 +16,7 @@
 // under the License.
 
 use super::fixtures::RecipeControl;
-use arrow_array::{ArrayRef, Int32Array, Int64Array};
+use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::DataType;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
@@ -111,7 +111,7 @@ fn contract() -> Arc<TableCallContract> {
 #[derive(Debug)]
 struct Kernel {
     contract: Arc<TableCallContract>,
-    result: Result<Box<[ArrayRef]>, KernelFailure>,
+    failure: KernelFailure,
     calls: AtomicUsize,
 }
 
@@ -133,14 +133,15 @@ impl PreparedTableKernel for Kernel {
         _: &dyn KernelEvaluationControl,
     ) -> Result<Box<[ArrayRef]>, KernelFailure> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.result.clone()
+        Err(self.failure.clone())
     }
 }
 
-fn check_failure(result: Result<Box<[ArrayRef]>, KernelFailure>) {
+#[test]
+fn reentry_preserves_the_first_kernel_failure_without_calling_again() {
     let kernel = Arc::new(Kernel {
         contract: contract(),
-        result,
+        failure: KernelFailure::DeadlineExceeded,
         calls: AtomicUsize::default(),
     });
     let mut expansion = TableExpansion::begin(
@@ -155,31 +156,11 @@ fn check_failure(result: Result<Box<[ArrayRef]>, KernelFailure>) {
         start: 0,
         len: 2,
     }];
-    let cause = expansion.expand(&ranges, &RecipeControl).unwrap_err();
-    if let Err(expected) = &kernel.result {
-        assert_eq!(&cause, expected);
-    } else {
-        assert!(matches!(cause, KernelFailure::Internal(_)));
+    for _ in 0..2 {
+        assert_eq!(
+            expansion.expand(&ranges, &RecipeControl).unwrap_err(),
+            KernelFailure::DeadlineExceeded
+        );
     }
-    assert_eq!(
-        expansion.expand(&ranges, &RecipeControl).unwrap_err(),
-        cause
-    );
     assert_eq!(kernel.calls.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn rejects_incorrect_result_column_count_length_and_type() {
-    check_failure(Ok(Box::new([])));
-    check_failure(Ok(Box::new([
-        Arc::new(Int64Array::from(vec![1])) as ArrayRef
-    ])));
-    check_failure(Ok(Box::new([
-        Arc::new(Int32Array::from(vec![1, 2])) as ArrayRef
-    ])));
-}
-
-#[test]
-fn reentry_preserves_the_first_kernel_failure_without_calling_again() {
-    check_failure(Err(KernelFailure::DeadlineExceeded));
 }

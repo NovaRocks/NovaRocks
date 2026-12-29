@@ -189,14 +189,19 @@ impl RootEncoding {
             .and_then(|proof| proof.rebind_shared(types.clone()));
         let proof = match shared {
             Some(proof) => proof,
-            None => ValidatedClientInput::try_new(
-                novarocks_scalar_types::ValidatedClientInputTypes::try_new(
+            None => {
+                let types = novarocks_scalar_types::ValidatedClientInputTypes::try_new(
                     Arc::clone(contract),
                     types,
                 )
-                .map_err(ExecutionFailure::from_domain)?,
-            )
-            .map_err(ExecutionFailure::from_domain)?,
+                .map_err(ExecutionFailure::from_domain)?;
+                match &self.client_types {
+                    // Another type owner under the same frozen contract.
+                    Some(proof) => proof.admit_types(types),
+                    None => ValidatedClientInput::try_new(types),
+                }
+                .map_err(ExecutionFailure::from_domain)?
+            }
         };
         self.client_types = Some(proof.clone());
         Ok(proof)

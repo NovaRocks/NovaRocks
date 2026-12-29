@@ -1090,6 +1090,76 @@ fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input()
     }
 }
 
+/// Compilation builds the graph over its own units and the Root contract takes
+/// its slots there, so the final owner consumes that pair as it is.
+#[test]
+fn a_bound_graph_freezes_its_root_slots_and_becomes_the_final_program() {
+    use novarocks_result_types::{
+        ClientPresentationFamily, ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField,
+        RenderPresentation, RenderType, RootOutputContract, RootProfileId, TrinoJsonFacts,
+    };
+    let contract = |source_ordinal| {
+        RootOutputContract::new(
+            RootProfileId::V1,
+            FrozenRootOutput::ClientRows(
+                ClientRenderSchema::try_new(
+                    ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
+                    vec![RenderColumn {
+                        source_ordinal,
+                        source_slot: None,
+                        name: "v".into(),
+                        field: RenderField {
+                            presentation: RenderPresentation::TrinoValue,
+                            nullable: false,
+                            render_type: RenderType::SignedInteger(64),
+                        },
+                    }],
+                    source_ordinal as usize + 1,
+                )
+                .unwrap(),
+            ),
+        )
+    };
+    let bound = |fixture: &Fixture, contract| {
+        BoundProgramGraph::try_new_for_compile(
+            fixture.graph.nodes().to_vec(),
+            fixture.graph.root(),
+            fixture.units.clone(),
+            fixture.graph.profile(),
+            fixture.graph.requirements().clone(),
+            StaticSinkProgram::RootResult(Arc::new(contract)),
+            vec![],
+            &Control::default(),
+        )
+    };
+    let fixture = checked(false, true);
+    let layout = fixture.graph.nodes()[fixture.graph.root().index()].output_layout();
+    let slot = layout.slots()[0].as_u32();
+    let outside = layout.slots().len() as u32;
+    assert!(matches!(
+        bound(&fixture, contract(outside)),
+        Err(ProgramCompileError::Program(LocalProgramError::ResultSlots))
+    ));
+    let pair = bound(&fixture, contract(0)).unwrap();
+    let program = LocalProgram::try_new_bound(
+        pair,
+        fixture.calls,
+        fixture.channels,
+        operators(false, u32::MAX),
+        &allowed(),
+        CompiledProgramFacts::default(),
+        &Control::default(),
+    )
+    .unwrap();
+    let Some(StaticSinkProgram::RootResult(actual)) = program.graph().sink() else {
+        panic!("root result sink retained");
+    };
+    let FrozenRootOutput::ClientRows(schema) = actual.output() else {
+        panic!("client rows retained");
+    };
+    assert_eq!(schema.columns()[0].source_slot, Some(slot));
+}
+
 #[test]
 fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
     use novarocks_expression_types::ValueId;

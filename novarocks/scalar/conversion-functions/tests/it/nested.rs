@@ -61,7 +61,7 @@ fn common_decimal_double_uses_independent_reference_bits_on_original_selected_ad
     let arguments = [EvaluatedArgument::Column(&values)];
     for mut instance in instances(&prepared) {
         let out = instance
-            .evaluate(selection, &arguments, &EvaluationRecorder::new(false, None))
+            .evaluate_checked(selection, &arguments, &EvaluationRecorder::new(false, None))
             .unwrap();
         assert_eq!(out.selection().iter().collect::<Vec<_>>(), rows);
         assert!(out.errors().is_empty());
@@ -94,7 +94,7 @@ fn common_decimal_double_uses_independent_reference_bits_on_original_selected_ad
     let arguments = [EvaluatedArgument::SelectedColumn(&selected)];
     for mut instance in instances(&prepared) {
         let from_selected = instance
-            .evaluate(selection, &arguments, &EvaluationRecorder::new(false, None))
+            .evaluate_checked(selection, &arguments, &EvaluationRecorder::new(false, None))
             .unwrap();
         assert!(from_selected.errors().is_empty());
         assert_eq!(
@@ -149,7 +149,7 @@ fn common_cv_keeps_the_original_nonzero_pool_ordinal() {
     let rows = [1, 3];
     for mut instance in instances(&prepared) {
         let out = instance
-            .evaluate(
+            .evaluate_checked(
                 Selection::try_sparse(4, &rows).unwrap(),
                 &args,
                 &EvaluationRecorder::new(false, None),
@@ -312,7 +312,7 @@ fn common_recursive_lists_keep_required_roots_parent_null_empty_and_null_child()
         for mut instance in instances(&prepared) {
             let evaluated_arguments = [EvaluatedArgument::Column(&source)];
             let output = instance
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(4),
                     &evaluated_arguments,
                     &EvaluationRecorder::new(false, None),
@@ -427,7 +427,7 @@ fn common_nested_timestamp_precision_widening_keeps_values_and_nulls() {
         for mut instance in instances(&prepared) {
             let evaluated_arguments = [EvaluatedArgument::Column(&source)];
             let output = instance
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(2),
                     &evaluated_arguments,
                     &EvaluationRecorder::new(false, None),
@@ -497,7 +497,7 @@ fn common_recursive_cap38_data_is_owned_and_null_parent_hides_unreachable_child(
     for mut instance in instances(&prepared) {
         let evaluated_arguments = [EvaluatedArgument::Column(&source)];
         let output = instance
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(3),
                 &evaluated_arguments,
                 &EvaluationRecorder::new(false, None),
@@ -540,7 +540,7 @@ fn common_unknown_lift_and_list_unknown_identity_do_not_grant_scalar_unknown_ide
     for mut instance in instances(&prepared) {
         let evaluated_arguments = [EvaluatedArgument::Column(&source)];
         let output = instance
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(3),
                 &evaluated_arguments,
                 &EvaluationRecorder::new(false, None),
@@ -588,7 +588,7 @@ fn common_list_unknown_root_widen_reaches_the_original_identity_port() {
     for mut instance in instances(&prepared) {
         let evaluated_arguments = [EvaluatedArgument::Column(&source)];
         let output = instance
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(2),
                 &evaluated_arguments,
                 &EvaluationRecorder::new(false, None),
@@ -676,7 +676,7 @@ fn nested_temporal_assignment_rounds_once_and_reports_the_original_row() {
     for mut execution in instances(&pair) {
         let arguments = [EvaluatedArgument::Column(&array)];
         let output = execution
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(3),
                 &arguments,
                 &EvaluationRecorder::new(false, None),
@@ -749,7 +749,7 @@ fn check_refusals(pair: &PreparedCallPair, values: &ArrayRef, selection: Selecti
     for prepared in kernels(pair) {
         let baseline = EvaluationRecorder::new(false, None);
         instantiate(Arc::clone(&prepared))
-            .evaluate(selection, &args, &baseline)
+            .evaluate_checked(selection, &args, &baseline)
             .unwrap();
         let trace = baseline.snapshot();
         assert!(trace.violation.is_none());
@@ -1304,7 +1304,7 @@ fn temporal_assignment_converts_all_values_before_checking_rounded_keys() {
         for mut execution in instances(&pair) {
             let runtime = [EvaluatedArgument::Column(&input)];
             let output = execution
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(1),
                     &runtime,
                     &EvaluationRecorder::new(false, None),
@@ -1369,7 +1369,7 @@ fn common_required_items_rebind_nullability_but_convert_integer_width_by_row() {
     for mut execution in instances(&pair) {
         let arguments = [EvaluatedArgument::Column(&input)];
         let output = execution
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(5),
                 &arguments,
                 &EvaluationRecorder::new(false, None),
@@ -1712,7 +1712,7 @@ fn sparse_map_errors_restore_converted_columns_and_keep_their_selected_ordinals(
         let selection = Selection::try_sparse(6, &[1, 2, 4, 5]).unwrap();
         for mut instance in instances(&pair) {
             let result = instance
-                .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
                 .unwrap();
             let [first, third] = result.errors() else {
                 panic!("expected two failed roots")
@@ -1793,7 +1793,7 @@ fn first_error(
     let args = [EvaluatedArgument::Column(&input)];
     for mut instance in instances(&pair) {
         let result = instance
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(1),
                 &args,
                 &EvaluationRecorder::new(false, None),

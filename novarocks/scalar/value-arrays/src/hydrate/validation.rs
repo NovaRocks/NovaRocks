@@ -26,6 +26,7 @@ use crate::{
     control::Work,
 };
 use arrow_array::{Array, ArrayRef};
+use arrow_buffer::NullBuffer;
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
     ArrowTypeDepth, ArrowTypeProfile, BorrowedTypedValueBinding, CarrierNullabilityPolicy,
@@ -40,12 +41,16 @@ pub enum RequiredValueCheck {
     Complete,
 }
 
-/// Ordinary flat carriers have no reachable children or encoded addresses.
-/// A semantic leaf alone does not establish that its actual array is flat.
+/// The declaration decides whether any value can be missing. Only then does the
+/// carrier decide how to look: ordinary flat carriers have no reachable children
+/// or encoded addresses, which a semantic leaf alone does not establish.
 pub fn required_value_check(source: &ArrayRef, binding: &TypedValueBinding) -> RequiredValueCheck {
     use novarocks_scalar_types::ValueKind;
     let ty = source.data_type();
     let value = binding.value_type();
+    if !value.requires_values() {
+        return RequiredValueCheck::None;
+    }
     let flat = ty.is_primitive() || ty.is_string() || ty.is_binary() || *ty == DataType::Boolean;
     if !flat
         || !matches!(
@@ -58,8 +63,6 @@ pub fn required_value_check(source: &ArrayRef, binding: &TypedValueBinding) -> R
         )
     {
         RequiredValueCheck::Complete
-    } else if value.nullable() {
-        RequiredValueCheck::None
     } else {
         RequiredValueCheck::TopLevel
     }
@@ -98,6 +101,9 @@ pub fn required_values_satisfied_observed<E>(
     observe: &mut HydrateObserver<'_, E>,
 ) -> Result<bool, ValueFailure<E>> {
     validate_structure(source, binding, options, work, observe)?;
+    if all_rows_satisfied(source, binding.borrowed(), work)? {
+        return Ok(true);
+    }
     let mut satisfied = true;
     let mut missing = || {
         satisfied = false;
@@ -134,6 +140,11 @@ pub(super) fn validate_assignment<E>(
         return Err(ValueError::Invariant(ValueViolation::Layout).into());
     }
     inspect(source, work, observe, ArrowTypeDepth::ROOT)?;
+    if all_rows_satisfied(source, proof.source(), work)?
+        && all_rows_satisfied(source, proof.input(), work)?
+    {
+        return Ok(());
+    }
     let mut missing = || Err(ValueError::Invariant(ValueViolation::RequiredNull).into());
     for row in 0..source.len() {
         validate_row(
@@ -166,6 +177,9 @@ pub(super) fn validate_with_options<E>(
     observe: &mut HydrateObserver<'_, E>,
 ) -> Result<(), ValueFailure<E>> {
     validate_structure(source, binding, options, work, observe)?;
+    if all_rows_satisfied(source, binding.borrowed(), work)? {
+        return Ok(());
+    }
     let mut missing = || Err(ValueError::Invariant(ValueViolation::RequiredNull).into());
     for row in 0..source.len() {
         validate_row(
@@ -181,47 +195,6 @@ pub(super) fn validate_with_options<E>(
     Ok(())
 }
 
-/// Validate selected physical rows against the original complete value promise.
-/// Only the explicitly selected physical NULL flags may widen; all names,
-/// metadata, scalar parameters and encoding tags remain exact. The original
-/// active-ancestor/offset row author checks logical requiredness without a mask,
-/// wrapper, type projection or value conversion.
-pub fn validate_required_rows_observed<E>(
-    source: &ArrayRef,
-    binding: &TypedValueBinding,
-    nullability: novarocks_scalar_types::CarrierNullabilityPolicy,
-    rows: impl IntoIterator<Item = usize>,
-    work: &mut Work<'_, E>,
-    observe: &mut HydrateObserver<'_, E>,
-) -> Result<(), ValueFailure<E>> {
-    enum MatchError<E> {
-        Caller(E),
-        Contract,
-    }
-    impl<E> From<novarocks_scalar_types::ValueTypeError> for MatchError<E> {
-        fn from(_: novarocks_scalar_types::ValueTypeError) -> Self {
-            Self::Contract
-        }
-    }
-    let matches =
-        novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed(
-            binding.layout().data_type(),
-            source.data_type(),
-            novarocks_scalar_types::ArrowTypeProfile::Value,
-            nullability,
-            || work(1).map_err(MatchError::Caller),
-        )
-        .map_err(|error| match error {
-            MatchError::Caller(error) => ValueFailure::Caller(error),
-            MatchError::Contract => ValueError::Invariant(ValueViolation::Layout).into(),
-        })?;
-    if !matches {
-        return Err(ValueError::Invariant(ValueViolation::Layout).into());
-    }
-    inspect(source, work, observe, ArrowTypeDepth::ROOT)?;
-    validate_required_rows_in_proven_carrier_observed(source, binding, rows, work)
-}
-
 /// Visit required values after the caller checked the exact physical layout,
 /// including any permitted string dictionary, for this same Arrow column.
 pub fn validate_required_rows_in_proven_carrier_observed<E>(
@@ -231,11 +204,17 @@ pub fn validate_required_rows_in_proven_carrier_observed<E>(
     work: &mut Work<'_, E>,
 ) -> Result<(), ValueFailure<E>> {
     let options = HydrateOptions::default();
+    let satisfied = all_rows_satisfied(source, binding.borrowed(), work)?;
     let mut missing = || Err(ValueError::Invariant(ValueViolation::RequiredNull).into());
+    // These rows come from the caller, so their bounds are checked also when
+    // no value can be missing.
     for row in rows {
         work(1).map_err(ValueFailure::Caller)?;
         if row >= source.len() {
             return Err(ValueError::Invariant(ValueViolation::Bounds).into());
+        }
+        if satisfied {
+            continue;
         }
         validate_row(
             source,
@@ -310,31 +289,12 @@ fn inspect<E>(
     work(1).map_err(ValueFailure::Caller)?;
     observe(HydrateEvent::InspectType(source.data_type())).map_err(ValueFailure::Caller)?;
     if matches!(source.data_type(), DataType::Dictionary(..)) {
-        let (keys, values) = arrow_raw::source_dictionary(source)?;
+        // Arrow constructors, decoders and key remappers prove the key domain.
+        arrow_raw::source_dictionary(source)?;
         depth
             .encoding_child()
             .and_then(|depth| depth.check(ArrowTypeProfile::Value))
             .map_err(|_| ValueError::Invariant(ValueViolation::Depth))?;
-        for row_start in (0..keys.len()).step_by(1024) {
-            let row_count = (keys.len() - row_start).min(1024);
-            observe(HydrateEvent::InspectDictionaryRows {
-                source,
-                row_start,
-                row_count,
-            })
-            .map_err(ValueFailure::Caller)?;
-            for row in row_start..row_start + row_count {
-                work(1).map_err(ValueFailure::Caller)?;
-                if keys.is_null(row) {
-                    continue;
-                }
-                let index = usize::try_from(keys.value(row))
-                    .map_err(|_| ValueError::Invariant(ValueViolation::Bounds))?;
-                if index >= values.len() {
-                    return Err(ValueError::Invariant(ValueViolation::Bounds).into());
-                }
-            }
-        }
     }
     match arrow_raw::structural_view(source)? {
         StructuralRef::Leaf => {}
@@ -399,6 +359,180 @@ fn inspect<E>(
     }
     Ok(())
 }
+/// Logical NULL of one row of a carrier other than a dictionary. Null and Union
+/// have no validity bitmap; a union takes the NULL of its active branch.
+fn logical_null(source: &ArrayRef, row: usize) -> Result<bool, ValueError> {
+    Ok(match arrow_raw::structural_view(source)? {
+        StructuralRef::Union { fields, array } => {
+            let id = array.type_id(row);
+            if !fields.iter().any(|(candidate, _)| candidate == id) {
+                return Err(invalid());
+            }
+            let child = array.child(id);
+            let row = array.value_offset(row);
+            if row >= child.len() {
+                return Err(invalid());
+            }
+            match child.data_type() {
+                DataType::Dictionary(..) => {
+                    let (keys, values) = arrow_raw::source_dictionary(child)?;
+                    keys.is_null(row)
+                        || usize::try_from(keys.value(row))
+                            .ok()
+                            .filter(|index| *index < values.len())
+                            .map(|index| values.is_null(index))
+                            .ok_or(ValueError::Invariant(ValueViolation::Bounds))?
+                }
+                _ => logical_null(child, row)?,
+            }
+        }
+        _ => *source.data_type() == DataType::Null || source.is_null(row),
+    })
+}
+
+/// Prove from NULL counts and bitmaps that no required value of this array is
+/// missing. Rows below a NULL ancestor are included, so false only means that
+/// the reachable rows have to be visited in order.
+fn all_rows_satisfied<E>(
+    source: &ArrayRef,
+    binding: BorrowedTypedValueBinding<'_>,
+    work: &mut Work<'_, E>,
+) -> Result<bool, ValueFailure<E>> {
+    range_satisfied(source, binding, 0, source.len(), None, work)
+}
+
+fn range_satisfied<E>(
+    source: &ArrayRef,
+    binding: BorrowedTypedValueBinding<'_>,
+    start: usize,
+    len: usize,
+    parent: Option<&NullBuffer>,
+    work: &mut Work<'_, E>,
+) -> Result<bool, ValueFailure<E>> {
+    let value = binding.value_type();
+    if len == 0 || !value.requires_values() {
+        return Ok(true);
+    }
+    work(1).map_err(ValueFailure::Caller)?;
+    if !value.nullable() && !range_has_no_null(source, start, len, parent)? {
+        return Ok(false);
+    }
+    let mut children =
+        |index: usize, source: &ArrayRef, start: usize, end: usize, parent: Option<&NullBuffer>| {
+            if start > end || end > source.len() {
+                return Err(invalid().into());
+            }
+            range_satisfied(
+                source,
+                child(binding, index)?,
+                start,
+                end - start,
+                parent,
+                work,
+            )
+        };
+    let offset = |value: Option<usize>| value.ok_or_else(invalid);
+    match arrow_raw::structural_view(source)? {
+        StructuralRef::Leaf => {}
+        StructuralRef::Struct {
+            children: values, ..
+        } => {
+            for (index, input) in values.iter().enumerate() {
+                if !children(index, input, start, start + len, source.nulls())? {
+                    return Ok(false);
+                }
+            }
+        }
+        StructuralRef::Union { fields, array } => {
+            for (index, (id, _)) in fields.iter().enumerate() {
+                let input = array.child(id);
+                if !children(index, input, 0, input.len(), None)? {
+                    return Ok(false);
+                }
+            }
+        }
+        StructuralRef::List32 {
+            offsets, values, ..
+        } => {
+            let start_child = offset(offsets[start].try_into().ok())?;
+            let end_child = offset(offsets[start + len].try_into().ok())?;
+            return children(0, values, start_child, end_child, None);
+        }
+        StructuralRef::List64 {
+            offsets, values, ..
+        } => {
+            let start_child = offset(offsets[start].try_into().ok())?;
+            let end_child = offset(offsets[start + len].try_into().ok())?;
+            return children(0, values, start_child, end_child, None);
+        }
+        StructuralRef::FixedSizeList {
+            width,
+            values,
+            child_start,
+            ..
+        } => {
+            let at = |row: usize| {
+                offset(
+                    row.checked_mul(width)
+                        .and_then(|value| value.checked_add(child_start)),
+                )
+            };
+            return children(0, values, at(start)?, at(start + len)?, None);
+        }
+        StructuralRef::Map {
+            offsets,
+            keys,
+            values,
+            ..
+        } => {
+            let start_child = offset(offsets[start].try_into().ok())?;
+            let end_child = offset(offsets[start + len].try_into().ok())?;
+            return Ok(children(0, keys, start_child, end_child, None)?
+                && children(1, values, start_child, end_child, None)?);
+        }
+    }
+    Ok(true)
+}
+
+/// `parent` is the validity of the enclosing struct over the same rows. A child
+/// may be NULL wherever that struct is NULL.
+fn range_has_no_null(
+    source: &ArrayRef,
+    start: usize,
+    len: usize,
+    parent: Option<&NullBuffer>,
+) -> Result<bool, ValueError> {
+    let valid = |nulls: Option<&NullBuffer>| {
+        nulls.is_none_or(|nulls| {
+            nulls.null_count() == 0 || {
+                let nulls = nulls.slice(start, len);
+                nulls.null_count() == 0
+                    || parent.is_some_and(|parent| parent.slice(start, len).contains(&nulls))
+            }
+        })
+    };
+    Ok(match source.data_type() {
+        DataType::Null => len == 0,
+        DataType::Dictionary(..) => {
+            let (keys, values) = arrow_raw::source_dictionary(source)?;
+            valid(keys.nulls()) && values.null_count() == 0
+        }
+        DataType::Union(..) => {
+            let StructuralRef::Union { fields, array } = arrow_raw::structural_view(source)? else {
+                return Err(invalid());
+            };
+            for (id, _) in fields.iter() {
+                let input = array.child(id);
+                if !range_has_no_null(input, 0, input.len(), None)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        _ => valid(source.nulls()),
+    })
+}
+
 fn validate_row<E>(
     source: &ArrayRef,
     binding: BorrowedTypedValueBinding<'_>,
@@ -411,21 +545,26 @@ fn validate_row<E>(
     depth
         .check(ArrowTypeProfile::Value)
         .map_err(|_| ValueError::Invariant(ValueViolation::Depth))?;
+    if !binding.value_type().requires_values() {
+        return Ok(());
+    }
     work(1).map_err(ValueFailure::Caller)?;
-    let is_null = if matches!(source.data_type(), DataType::Dictionary(..)) {
-        let layout = ByteLayout::from_data_type(binding.data_type()).ok_or_else(invalid)?;
-        let bytes = ByteSource::parse(source, layout, options.dictionary_value_layout)?;
-        match bytes.mapped_row(row)? {
-            None => true,
-            Some(index) => bytes.values().is_null(index),
+    let is_null = match source.data_type() {
+        DataType::Dictionary(..) => {
+            let layout = ByteLayout::from_data_type(binding.data_type()).ok_or_else(invalid)?;
+            let bytes = ByteSource::parse(source, layout, options.dictionary_value_layout)?;
+            match bytes.mapped_row(row)? {
+                None => true,
+                Some(index) => bytes.values().is_null(index),
+            }
         }
-    } else {
-        source.is_null(row)
+        _ => logical_null(source, row)?,
     };
-    if is_null {
-        if !binding.value_type().nullable() {
-            return missing();
-        }
+    if is_null && !binding.value_type().nullable() {
+        return missing();
+    }
+    // A NULL union still has an active branch with its own declaration.
+    if is_null && !matches!(source.data_type(), DataType::Union(..)) {
         return Ok(());
     }
     child_rows(source, row, &mut |index, start, end| {

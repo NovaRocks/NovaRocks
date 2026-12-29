@@ -20,6 +20,7 @@ use super::array_invocation_source::retain_output;
 use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, ListArray, StringArray, StructArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::checked_evaluation::CheckedInvocation;
 use novarocks_functions::testkit::invocation::{Control, Host, causes};
 use novarocks_functions::*;
 use novarocks_scalar_types::{
@@ -227,7 +228,7 @@ fn public_array_projection_exact_actual_map_success_selects_only_demand() {
     ];
     let mut owner = instance(&source, &field, &host);
     let output = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(actual, demand),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -293,7 +294,7 @@ fn public_array_projection_checked_constant_ordinal_excludes_poison_pool_rows() 
         ScalarInvocationSource::Constant(&field),
     ];
     let output = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(3), Selection::all(3)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -325,7 +326,7 @@ fn public_array_projection_original_null_struct_parent_offsets_and_slice_child_a
         ScalarInvocationSource::Constant(&field),
     ];
     let output = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(2), Selection::all(2)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -472,7 +473,7 @@ fn public_array_projection_every_control_boundary_preserves_all_seven_causes_and
     let mut owner = instance(&source, &field, &host);
     let control = Control::default();
     let out = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             scope,
             &sources,
             ScalarInvocationActivation::Activated,
@@ -535,7 +536,7 @@ fn public_array_projection_every_actual_host_request_preserves_all_seven_causes(
     let base = host.attempts();
     let opaque = host.opaque_attempts();
     let out = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             scope,
             &sources,
             ScalarInvocationActivation::Activated,
@@ -617,7 +618,7 @@ fn public_array_projection_last_child_buffer_alias_keeps_real_source_owner_alive
         ScalarInvocationSource::Constant(&field),
     ];
     let out = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(2), Selection::all(2)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -694,7 +695,7 @@ fn public_array_projection_activated_empty_is_original_data_validate_only_does_n
     let mut owner = instance(&source, &field, &host);
     let scope = ScalarInvocationScope::new(Selection::all(0), Selection::all(0));
     let output = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             scope,
             &sources,
             ScalarInvocationActivation::ValidateOnly,
@@ -785,7 +786,7 @@ fn public_array_projection_nested_nominal_child_identity_is_preserved() {
         ScalarInvocationSource::Constant(&field),
     ];
     let output = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(2), Selection::all(2)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -833,7 +834,7 @@ fn public_array_projection_nested_physical_children_use_original_take_complete_t
             ScalarInvocationSource::Constant(&field),
         ];
         let output = owner
-            .evaluate_scoped(
+            .evaluate_scoped_checked(
                 ScalarInvocationScope::new(Selection::all(2), Selection::all(2)),
                 &sources,
                 ScalarInvocationActivation::Activated,
@@ -882,7 +883,7 @@ fn public_array_projection_unique_case_insensitive_utf8_keeps_original_values_wi
         ScalarInvocationSource::Constant(&field),
     ];
     let out = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(3), Selection::all(3)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -1136,7 +1137,7 @@ fn public_array_projection_original_sparse_union_null_indices_are_supported() {
         ScalarInvocationSource::Constant(&field),
     ];
     let out = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(4), Selection::all(4)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -1261,7 +1262,7 @@ fn public_array_projection_canonical_result_creator_survives_the_last_output_ali
         ScalarInvocationSource::Constant(&field),
     ];
     let output = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(2), Selection::all(2)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -1454,7 +1455,7 @@ fn public_array_projection_validation_empty_keeps_independent_canonical_creator_
     ];
     let control = Control::default();
     let output = instance
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             scope,
             &sources,
             ScalarInvocationActivation::ValidateOnly,
@@ -1569,7 +1570,7 @@ fn public_array_projection_validation_empty_actual_host_refusals_keep_typed_caus
     let typed = host.attempts();
     let opaque = host.opaque_attempts();
     let output = instance
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             scope,
             &sources,
             ScalarInvocationActivation::ValidateOnly,
@@ -1712,7 +1713,7 @@ fn prepared_unique_ordinal_ignores_spelling_and_copies_no_other_field_values() {
         ScalarInvocationSource::Constant(&field),
     ];
     let out = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(3), Selection::all(3)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -1765,7 +1766,7 @@ fn public_array_projection_dense_union_nulls_use_the_existing_installed_owner() 
         ScalarInvocationSource::Constant(&field),
     ];
     let out = owner
-        .evaluate_scoped(
+        .evaluate_scoped_checked(
             ScalarInvocationScope::new(Selection::all(4), Selection::all(4)),
             &sources,
             ScalarInvocationActivation::Activated,
@@ -1817,7 +1818,7 @@ fn array_source_maps_demand_through_its_own_actual_domain() {
         ];
         let mut owner = instance(source, &field, &host);
         let result = owner
-            .evaluate_scoped(
+            .evaluate_scoped_checked(
                 ScalarInvocationScope::new(domain, demand),
                 &sources,
                 ScalarInvocationActivation::Activated,

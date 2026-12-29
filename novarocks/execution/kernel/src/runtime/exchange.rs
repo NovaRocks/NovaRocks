@@ -752,11 +752,11 @@ impl ExchangeHeaderCreation<'_> {
 /// format/encoding facts only; no domain marker can import execution semantics.
 /// The unchanged Arrow reader's payload/source allocation remains separately
 /// governed; this body covers its newly derived schema and Chunk headers.
-fn materialize_chunk_for_wire_meta(
+/// Each column binds to the declared slot at the same ordinal, so an entry
+/// whose protocol carries slot ids checks them before calling this body.
+fn materialize_positional_chunk(
     expected_chunk_schema: &ChunkSchemaRef,
     batch: RecordBatch,
-    wire_meta: &ExchangeWireMeta,
-    prefer_wire_slot_ids: bool,
     carrier_contract: DecodeCarrierContract,
     creation: &ExchangeHeaderCreation<'_>,
 ) -> Result<Chunk, ExchangeFailure> {
@@ -766,11 +766,6 @@ fn materialize_chunk_for_wire_meta(
         ));
     }
     let count = expected_chunk_schema.slots().len();
-    if count != wire_meta.slot_ids_by_index.len() {
-        return Err(exchange_contract(
-            "exchange frozen declaration differs from wire column count",
-        ));
-    }
     let rows = batch.num_rows();
     // Count-only keeps the existing marker's row count without manufacturing
     // another unowned empty Arrow schema. No logical column is imported.
@@ -792,12 +787,6 @@ fn materialize_chunk_for_wire_meta(
     if count != batch.num_columns() {
         return Err(exchange_contract("exchange decoded column count differs"));
     }
-    let wire_ids_match = carrier_contract == DecodeCarrierContract::Exchange
-        && prefer_wire_slot_ids
-        && wire_meta
-            .slot_ids_by_index
-            .iter()
-            .all(|id| expected_chunk_schema.slot(*id).is_some());
     creation.request(
         std::alloc::Layout::array::<crate::exec::chunk::ChunkSlotSchema>(count).map_err(|_| {
             novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
@@ -811,13 +800,7 @@ fn materialize_chunk_for_wire_meta(
     let source_schema = batch.schema();
     let mut reuses_prepared = true;
     for (ordinal, source) in batch.columns().iter().enumerate() {
-        let expected_slot = if wire_ids_match {
-            expected_chunk_schema
-                .slot(wire_meta.slot_ids_by_index[ordinal])
-                .expect("borrowed membership checked")
-        } else {
-            &expected_chunk_schema.slots()[ordinal]
-        };
+        let expected_slot = &expected_chunk_schema.slots()[ordinal];
         let mut has_dictionary_occurrence = false;
         crate::exec::chunk::validate_chunk_carrier_encoding_observed(
             source.data_type(),
@@ -892,9 +875,6 @@ fn materialize_chunk_for_wire_meta(
             reuses_prepared = false;
             Arc::new(field)
         };
-        if expected_slot.slot_id() != expected_chunk_schema.slots()[ordinal].slot_id() {
-            reuses_prepared = false;
-        }
         slots.push(crate::exec::chunk::ChunkSlotSchema::try_new_typed_observed(
             expected_slot.slot_id(),
             field,
@@ -1317,15 +1297,20 @@ fn decode_root_result_chunks(
     let wire_meta = wire_meta.ok_or_else(|| {
         exchange_contract("typed root result payload missing exchange wire slot metadata")
     })?;
+    // This envelope really carries slot ids. They fix the column count, while
+    // the root declaration binds columns by ordinal.
+    if expected_chunk_schema.slots().len() != wire_meta.slot_ids_by_index.len() {
+        return Err(exchange_contract(
+            "exchange frozen declaration differs from wire column count",
+        ));
+    }
     let batches = decode_arrow_ipc_batches(arrow_payload)?;
     batches
         .into_iter()
         .map(|batch| {
-            materialize_chunk_for_wire_meta(
+            materialize_positional_chunk(
                 expected_chunk_schema,
                 batch,
-                &wire_meta,
-                false,
                 DecodeCarrierContract::RootResult,
                 &ExchangeHeaderCreation::PureInspection,
             )
@@ -1445,14 +1430,9 @@ mod typed_receiver_header_tests {
         tracker.reject_above(baseline + 1);
         let batch = dictionary_batch(1);
         let original_array = batch.column(0).clone();
-        let wire = ExchangeWireMeta {
-            slot_ids_by_index: vec![SlotId::new(33), SlotId::new(34)],
-        };
-        let refusal = materialize_chunk_for_wire_meta(
+        let refusal = materialize_positional_chunk(
             &expected,
             batch,
-            &wire,
-            false,
             DecodeCarrierContract::Exchange,
             &ExchangeHeaderCreation::Runtime(owner.as_ref()),
         )

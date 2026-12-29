@@ -153,35 +153,15 @@ fn receiver_node_id(program: &LocalProgram, id: ProgramNodeId) -> ExecutionResul
 /// The Task's exchange bindings must cover exactly the program's compiled
 /// exchange sources: no source without its receiver, no binding without a
 /// source, and every binding keyed by the receiver it was registered for.
+/// The immutable program already addresses each source by its own receiver.
 fn validate_compiled_exchange_bindings(
     program: &LocalProgram,
     bindings: &ExchangeBindings,
 ) -> ExecutionResult<()> {
-    let sources = program
-        .graph()
-        .nodes()
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| matches!(node.kind(), ProgramNodeKind::ExchangeSource { .. }))
-        .map(|(index, _)| ProgramNodeId::new(index))
-        .collect::<BTreeSet<_>>();
-    if sources != program.exchange_inputs().keys().copied().collect() {
-        return Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            "compiled exchange addresses do not match the program's exchange sources",
-        ));
-    }
     let mut receivers = BTreeSet::new();
-    for id in &sources {
+    for id in program.exchange_inputs().keys() {
         let receiver = receiver_node_id(program, *id)?;
-        if !receivers.insert(receiver) {
-            return Err(program_failure(
-                FragmentBindingErrorKind::InvalidAssignment,
-                format!(
-                    "compiled exchange receiver node {receiver} is addressed by more than one source"
-                ),
-            ));
-        }
+        receivers.insert(receiver);
         let binding = bindings.get(receiver).ok_or_else(|| {
             program_failure(
                 FragmentBindingErrorKind::MissingAssignment,
@@ -225,52 +205,6 @@ fn scan_node_id(program: &LocalProgram, id: ProgramNodeId) -> ExecutionResult<i3
             format!("compiled scan node {} exceeds i32", input.scan_node),
         )
     })
-}
-
-/// The Task's scan bindings must cover exactly the program's compiled scans:
-/// no scan without its bound operation, no binding without a scan, and every
-/// binding keyed by the physical scan node it was bound for.
-fn validate_compiled_scan_bindings(
-    program: &LocalProgram,
-    bindings: &ScanBindings,
-) -> ExecutionResult<()> {
-    let scans = program
-        .graph()
-        .nodes()
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| matches!(node.kind(), ProgramNodeKind::Scan { .. }))
-        .map(|(index, _)| ProgramNodeId::new(index))
-        .collect::<BTreeSet<_>>();
-    if scans != program.scan_inputs().keys().copied().collect() {
-        return Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            "compiled scan addresses do not match the program's scans",
-        ));
-    }
-    let mut scan_nodes = BTreeSet::new();
-    for id in &scans {
-        let scan_node = scan_node_id(program, *id)?;
-        if !scan_nodes.insert(scan_node) {
-            return Err(program_failure(
-                FragmentBindingErrorKind::InvalidAssignment,
-                format!("compiled scan node {scan_node} is addressed by more than one scan"),
-            ));
-        }
-        if bindings.get(scan_node).is_none() {
-            return Err(program_failure(
-                FragmentBindingErrorKind::InvalidAssignment,
-                format!("missing scan binding for compiled scan node {scan_node}"),
-            ));
-        }
-    }
-    if let Some(extra) = bindings.node_ids().find(|id| !scan_nodes.contains(id)) {
-        return Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            format!("scan binding for node {extra} has no compiled scan"),
-        ));
-    }
-    Ok(())
 }
 
 /// The membership consumers of one compiled scan, keyed by its own output
@@ -438,8 +372,6 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
 )> {
     let graph = program.graph();
     validate_compiled_exchange_bindings(program, &exchange_bindings)?;
-    validate_compiled_scan_bindings(program, &scan_bindings)?;
-    writer_bindings.validate(program)?;
     positive_dop(pipeline_dop)?;
     let mut ctx = PipelineBuildContext {
         completed: Vec::new(),

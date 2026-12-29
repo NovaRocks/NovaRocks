@@ -578,7 +578,7 @@ fn sparse_errored_wrong_length_and_wrong_type_inputs_cannot_impersonate_partitio
     ));
 }
 #[test]
-fn null_on_an_unoutput_partition_row_still_violates_nonnullable_input() {
+fn output_selection_is_independent_of_nulls_on_other_partition_rows() {
     let array: ArrayRef = Arc::new(Int64Array::from(vec![Some(1), None, Some(3)]));
     let args = [EvaluatedArgument::Column(&array)];
     let output = Selection::try_sparse(3, &[0, 2]).unwrap();
@@ -587,22 +587,6 @@ fn null_on_an_unoutput_partition_row_still_violates_nonnullable_input() {
         .unwrap()
         .validate_output_selection(output)
         .unwrap();
-    let nonnullable = window(&Fixture::new(&[i64_type(false)], &[], FunctionKind::Window));
-    assert_invalid(FullPartitionWindowInput::try_new(
-        &nonnullable,
-        3,
-        &args,
-        &[],
-        &RuntimeControl::default(),
-    ));
-    let null_scalar: ArrayRef = Arc::new(Int64Array::from(vec![None::<i64>]));
-    assert_invalid(FullPartitionWindowInput::try_new(
-        &nonnullable,
-        3,
-        &[EvaluatedArgument::Scalar(&null_scalar)],
-        &[],
-        &RuntimeControl::default(),
-    ));
 }
 
 #[test]
@@ -719,18 +703,18 @@ fn compile_control_failures_preserve_entry_and_positive_work_classification() {
     }
 }
 #[test]
-fn runtime_control_failures_preserve_entry_and_mid_partition_quantum() {
-    let contract = window(&Fixture::new(&[i64_type(false)], &[], FunctionKind::Window));
-    let array: ArrayRef = Arc::new(Int64Array::from(vec![7; 300]));
+fn runtime_control_failures_preserve_entry_and_mid_carrier_quantum() {
+    let (value_type, array) = crate::kernel_input::wide_argument(300);
+    let contract = window(&Fixture::new(&[value_type], &[], FunctionKind::Window));
     let dense = selected(Selection::all(300), array.clone(), Box::new([]));
     for failure in [
         KernelFailure::Cancelled,
         KernelFailure::DeadlineExceeded,
         KernelFailure::ResourceExhausted,
-        invalid("original output validation refusal"),
-        internal("original output validation refusal"),
+        invalid("original input validation refusal"),
+        internal("original input validation refusal"),
         KernelFailure::Operational(crate::KernelDiagnostic::new(
-            "original output validation refusal",
+            "original input validation refusal",
         )),
         KernelFailure::InstanceFailed,
     ] {
@@ -761,158 +745,6 @@ fn runtime_control_failures_preserve_entry_and_mid_partition_quantum() {
             );
             assert_first_quantum_failure(&control.work.lock().unwrap());
         }
-    }
-}
-
-fn assert_internal<T: std::fmt::Debug>(result: Result<T, KernelFailure>) {
-    assert!(
-        matches!(result.unwrap_err(), ref cause if crate::kernel_control::test_contract::output(cause))
-    );
-}
-#[test]
-fn output_projection_borrows_complete_input_and_checks_sparse_and_empty_results() {
-    let contract = window(&Fixture::new(&[i64_type(false)], &[], FunctionKind::Window));
-    let data: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
-    let args = [EvaluatedArgument::Column(&data)];
-    let input =
-        FullPartitionWindowInput::try_new(&contract, 3, &args, &[], &RuntimeControl::default())
-            .unwrap();
-    for (rows, values) in [(&[0, 2][..], vec![10, 30]), (&[][..], vec![])] {
-        let selection = Selection::try_sparse(3, rows).unwrap();
-        let projection =
-            WindowOutputProjection::try_new(&input, selection, &RuntimeControl::default()).unwrap();
-        assert!(std::ptr::eq(projection.input(), &input));
-        assert_eq!(projection.input().partition_rows(), 3);
-        assert_eq!(projection.selection(), selection);
-        let array: ArrayRef = Arc::new(Int64Array::from(values));
-        let output = selected(selection, array, Box::new([]));
-        projection
-            .validate_result(&output, selection.len(), &RuntimeControl::default())
-            .unwrap();
-    }
-    assert_invalid(WindowOutputProjection::try_new(
-        &input,
-        Selection::all(2),
-        &RuntimeControl::default(),
-    ));
-}
-#[test]
-fn output_producer_mistakes_are_internal_and_host_capacity_is_an_exact_row_grant() {
-    let contract = window(&Fixture::new(&[i64_type(false)], &[], FunctionKind::Window));
-    let data: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
-    let args = [EvaluatedArgument::Column(&data)];
-    let input =
-        FullPartitionWindowInput::try_new(&contract, 3, &args, &[], &RuntimeControl::default())
-            .unwrap();
-    let selection = Selection::try_sparse(3, &[0, 2]).unwrap();
-    let projection =
-        WindowOutputProjection::try_new(&input, selection, &RuntimeControl::default()).unwrap();
-    let valid = selected(
-        selection,
-        Arc::new(Int64Array::from(vec![10, 30])),
-        Box::new([]),
-    );
-    projection
-        .validate_result(&valid, 2, &RuntimeControl::default())
-        .unwrap();
-    assert_internal(projection.validate_result(&valid, 1, &RuntimeControl::default()));
-    let other_selection = selected(
-        Selection::try_sparse(3, &[0, 1]).unwrap(),
-        Arc::new(Int64Array::from(vec![10, 20])),
-        Box::new([]),
-    );
-    let other_partition = selected(
-        Selection::try_sparse(4, &[0, 2]).unwrap(),
-        Arc::new(Int64Array::from(vec![10, 30])),
-        Box::new([]),
-    );
-    let wrong_type = selected(
-        selection,
-        Arc::new(Int32Array::from(vec![10, 30])),
-        Box::new([]),
-    );
-    let null = selected(
-        selection,
-        Arc::new(Int64Array::from(vec![Some(10), None])),
-        Box::new([]),
-    );
-    let error = selected(
-        selection,
-        Arc::new(Int64Array::from(vec![Some(10), None])),
-        Box::from([RowDataError::new(
-            1,
-            "window producer used scalar row errors",
-        )]),
-    );
-    for output in [other_selection, other_partition, wrong_type, null, error] {
-        assert_internal(projection.validate_result(&output, 2, &RuntimeControl::default()));
-    }
-}
-#[test]
-fn output_projection_preserves_entry_and_midwork_outer_control_failures() {
-    let contract = window(&Fixture::new(&[i64_type(false)], &[], FunctionKind::Window));
-    let data: ArrayRef = Arc::new(Int64Array::from(vec![7; 600]));
-    let args = [EvaluatedArgument::Column(&data)];
-    let input =
-        FullPartitionWindowInput::try_new(&contract, 600, &args, &[], &RuntimeControl::default())
-            .unwrap();
-    let rows = (0..600).step_by(2).collect::<Vec<_>>();
-    let independent_rows = rows.clone();
-    let selection = Selection::try_sparse(600, &rows).unwrap();
-    let output_selection = Selection::try_sparse(600, &independent_rows).unwrap();
-    let output = selected(
-        output_selection,
-        Arc::new(Int64Array::from(vec![14; 300])),
-        Box::new([]),
-    );
-    let projection =
-        WindowOutputProjection::try_new(&input, selection, &RuntimeControl::default()).unwrap();
-    projection
-        .validate_result(&output, 300, &RuntimeControl::default())
-        .unwrap();
-    for failure in [
-        KernelFailure::Cancelled,
-        KernelFailure::DeadlineExceeded,
-        KernelFailure::ResourceExhausted,
-        invalid("original output validation refusal"),
-        internal("original output validation refusal"),
-        KernelFailure::Operational(crate::KernelDiagnostic::new(
-            "original output validation refusal",
-        )),
-        KernelFailure::InstanceFailed,
-    ] {
-        let control = RuntimeControl {
-            failure: Some(failure.clone()),
-            ..Default::default()
-        };
-        assert_eq!(
-            WindowOutputProjection::try_new(&input, selection, &control).unwrap_err(),
-            failure
-        );
-        assert_eq!(*control.work.lock().unwrap(), [0]);
-        let control = RuntimeControl {
-            failure: Some(failure.clone()),
-            ..Default::default()
-        };
-        assert_eq!(
-            projection
-                .validate_result(&output, 300, &control)
-                .unwrap_err(),
-            failure
-        );
-        assert_eq!(*control.work.lock().unwrap(), [0]);
-        let control = RuntimeControl {
-            failure: Some(failure.clone()),
-            positive_only: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            projection
-                .validate_result(&output, 300, &control)
-                .unwrap_err(),
-            failure
-        );
-        assert_first_quantum_failure(&control.work.lock().unwrap());
     }
 }
 

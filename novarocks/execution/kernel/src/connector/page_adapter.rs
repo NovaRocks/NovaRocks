@@ -86,8 +86,6 @@ impl PageConversionFailure {
 pub enum PageAdapterErrorKind {
     /// The page carries fewer channels than the output binds.
     ChannelMismatch,
-    /// A materialized channel does not agree with the page's position count.
-    PositionMismatch,
     /// The connector failed while producing, materializing, or closing.
     Connector,
     /// The materialized columns could not form a chunk.
@@ -98,7 +96,6 @@ impl std::fmt::Display for PageAdapterErrorKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::ChannelMismatch => "channel mismatch",
-            Self::PositionMismatch => "position mismatch",
             Self::Connector => "connector failure",
             Self::Chunk => "chunk construction failure",
         })
@@ -110,7 +107,6 @@ impl std::fmt::Display for PageAdapterErrorKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum PageAdapterCause {
     ChannelMismatch,
-    PositionMismatch,
     Chunk,
     Connector(ConnectorError),
 }
@@ -138,7 +134,6 @@ impl PageAdapterError {
     pub const fn kind(&self) -> PageAdapterErrorKind {
         match &self.cause {
             PageAdapterCause::ChannelMismatch => PageAdapterErrorKind::ChannelMismatch,
-            PageAdapterCause::PositionMismatch => PageAdapterErrorKind::PositionMismatch,
             PageAdapterCause::Chunk => PageAdapterErrorKind::Chunk,
             PageAdapterCause::Connector(_) => PageAdapterErrorKind::Connector,
         }
@@ -171,7 +166,6 @@ impl novarocks_failure_types::FailureProjection for PageAdapterError {
         let reason = match &self.cause {
             PageAdapterCause::Connector(error) => return error.failure_fact(),
             PageAdapterCause::ChannelMismatch => ExecutionReason::SourcePageChannels,
-            PageAdapterCause::PositionMismatch => ExecutionReason::SourcePagePositions,
             PageAdapterCause::Chunk => ExecutionReason::SourcePageBinding,
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())
@@ -253,26 +247,8 @@ fn convert_page(
     // Keep custody alive until the actual arrays have left on every refusal.
     let custody = parts.2;
     let columns = parts.1;
+    // The page proved every column against its position count when it was built.
     debug_assert_eq!(positions, parts.0);
-    for (index, column) in columns.iter().enumerate() {
-        if let Some(owner) = owner {
-            owner.observe(
-                index,
-                &[],
-                ArrayNormalizationStep::InspectConstructionWork { units: 1 },
-            )?;
-        }
-        if column.len() != positions {
-            return Err(PageAdapterError::new(
-                PageAdapterCause::PositionMismatch,
-                format!(
-                    "channel {index} produced {} values for a page of {positions} positions",
-                    column.len()
-                ),
-            )
-            .into());
-        }
-    }
 
     let mut visible_bytes = 0_u64;
     for (index, column) in columns.iter().enumerate() {

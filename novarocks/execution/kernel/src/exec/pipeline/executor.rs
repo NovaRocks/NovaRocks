@@ -28,7 +28,6 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use novarocks_local_program::KernelAbiVersion;
 
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -440,6 +439,9 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_sche
     clippy::too_many_arguments,
     reason = "Program, Task capabilities, and schema preparation remain independently owned inputs."
 )]
+/// `scan_bindings` and `writer_bindings` were matched with this `program` by the
+/// Task submission that owns all three. A node still refuses a binding it needs
+/// and does not find. Exchange bindings are first matched here.
 // Design: ADR-0206 (docs/adr/ADR-0206-frozen-write-placement-and-task-completion-assembly.md)
 pub(crate) fn prepare_compiled_program_with_sink_materializer(
     program: Arc<novarocks_local_program::LocalProgram>,
@@ -485,16 +487,6 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         }
     }
     let profile = program.graph().profile();
-    if profile.kernel_abi() != KernelAbiVersion::CURRENT {
-        return Err(crate::exec::fragment::error::program_binding_failure(
-            crate::exec::fragment::error::FragmentBindingErrorKind::ContractVersionMismatch,
-            format!(
-                "compiled program kernel ABI mismatch: frozen {:?}, runtime {:?}",
-                profile.kernel_abi(),
-                KernelAbiVersion::CURRENT,
-            ),
-        ));
-    }
     if usize::try_from(pipeline_dop).ok() != Some(profile.pipeline_dop().get()) {
         return Err(crate::exec::fragment::error::program_binding_failure(
             crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,

@@ -32,7 +32,6 @@ use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::{NoopTaskEventSink, TaskEvent, TaskEventSink};
 use crate::runtime_filter::RuntimeFilterExecutionContract;
 use arrow::array::ArrayRef;
-use arrow::compute::filter_record_batch;
 
 mod compiled;
 mod compiled_ordered;
@@ -120,8 +119,7 @@ fn apply_legacy_runtime_filter_snapshot(
     snapshot: &execution::RuntimeFilterSnapshot,
 ) -> ExecutionResult<RuntimeFilterApplication> {
     apply_runtime_filter_snapshot_with(input, array, snapshot, |input, mask| {
-        let batch = filter_record_batch(input.record_batch(), mask).map_err(arrow_failure)?;
-        Chunk::try_new_like(batch, input).map_err(ExecutionFailure::from)
+        input.filter_rows(mask).map_err(arrow_failure)
     })
 }
 

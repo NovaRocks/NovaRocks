@@ -126,10 +126,8 @@ fn variadic_calls_keep_empty_values_and_observe_long_argument_sequences() {
 }
 
 #[test]
-fn separator_counts_only_between_values_and_cannot_hide_a_broken_required_input() {
-    use novarocks_functions::{
-        KernelFailure, ScalarEvaluationInstance, Selection, testkit::EvaluationRecorder,
-    };
+fn separator_counts_only_between_values() {
+    use novarocks_functions::{ScalarEvaluationInstance, Selection, testkit::EvaluationRecorder};
     let prefix = "x".repeat(1_048_575);
     let inputs = [
         column(StringViewArray::from(vec![Some(","), Some("::"), None])),
@@ -159,40 +157,4 @@ fn separator_counts_only_between_values_and_cannot_hide_a_broken_required_input(
         .unwrap();
     assert_eq!(text.value(0), format!("{prefix},"));
     assert!(text.is_null(1) && text.is_null(2));
-    let long = format!("{prefix}xx");
-    for name in ["concat_ws", "concat"] {
-        let bad = Column(
-            FunctionValueType::new(DataType::Utf8View, false),
-            Arc::new(StringViewArray::from(vec![None::<&str>; 2])),
-        );
-        let inputs = [
-            column(StringViewArray::from(vec![None, Some(",")])),
-            column(StringViewArray::from(vec![long.as_str(); 2])),
-            bad,
-        ];
-        let prepared = prepare(name, &inputs);
-        let args = inputs
-            .iter()
-            .map(|v| EvaluatedArgument::Column(&v.1))
-            .collect::<Vec<_>>();
-        for row in [0, 1] {
-            let mut instance =
-                ScalarEvaluationInstance::instantiate_with_allocator(prepared.clone(), None)
-                    .unwrap();
-            let error = instance
-                .evaluate(
-                    Selection::try_sparse(2, &[row]).unwrap(),
-                    &args,
-                    &EvaluationRecorder::new(false, None),
-                )
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    KernelFailure::Internal(_) | KernelFailure::InvalidProgram(_)
-                ),
-                "{error:?}"
-            );
-        }
-    }
 }

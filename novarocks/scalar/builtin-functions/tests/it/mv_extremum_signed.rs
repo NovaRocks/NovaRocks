@@ -19,6 +19,7 @@ use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, StructArray};
 use arrow_schema::DataType;
 use novarocks_builtin_functions::builtin_engine_function_catalog;
 use novarocks_functions::testkit::CountingAllocator;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_functions::*;
 use novarocks_scalar_types::{CallProofScope, CompilePhase, PureCompileControl};
 use novarocks_scalar_types::{
@@ -206,7 +207,10 @@ fn build(
         .unwrap()
         .run(&Control)
         .unwrap();
-    state.emit_evaluation(&[0], 1, &Control).unwrap()
+    state
+        .emit_evaluation(&[0], 1, &Control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
+        .unwrap()
 }
 
 fn merge(handle: &PreparedAggregateHandle, partial: ArrayRef) -> ArrayRef {
@@ -223,7 +227,10 @@ fn merge(handle: &PreparedAggregateHandle, partial: ArrayRef) -> ArrayRef {
         .unwrap()
         .run(&Control)
         .unwrap();
-    state.emit_evaluation(&[0], 1, &Control).unwrap()
+    state
+        .emit_evaluation(&[0], 1, &Control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
+        .unwrap()
 }
 
 fn apply(
@@ -404,51 +411,59 @@ fn mv_signed_extrema_checks_known_over_retract_before_better_or_empty() {
 fn mv_signed_extrema_append_only_emits_three_lanes_and_fences_both_retractions() {
     use novarocks_failure_types::FailureProjection;
     let catalog = sealed();
-    let delta = selected_delta(
-        &catalog,
-        MvExtremumKernel::MinDelta,
-        AggregateKernelPhase::Single,
-    );
-    let finish = MvExtremumKernel::MinAppendApply;
-    let receipt_type = delta.contract().final_type();
-    let old = [Some(5), Some(1), Some(2), Some(3)];
-    let appended = build(&delta, vec![Some(4), None], vec![2, 1]);
-    let result =
-        apply_with_group_retractions(&catalog, finish, receipt_type, appended, old, 6, Some(0))
-            .unwrap();
-    let result = result.as_any().downcast_ref::<StructArray>().unwrap();
-    assert_eq!(result.num_columns(), 3);
-    for (value, expected) in result.columns().iter().zip([4, 2, 4]) {
-        assert_eq!(
-            value
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .unwrap()
-                .value(0),
-            expected
-        );
-    }
+    for (delta, finish, held) in [
+        (
+            MvExtremumKernel::MinDelta,
+            MvExtremumKernel::MinAppendApply,
+            5,
+        ),
+        (
+            MvExtremumKernel::MaxDelta,
+            MvExtremumKernel::MaxAppendApply,
+            3,
+        ),
+    ] {
+        let delta = selected_delta(&catalog, delta, AggregateKernelPhase::Single);
+        let receipt_type = delta.contract().final_type();
+        let old = [Some(held), Some(1), Some(2), Some(3)];
+        let appended = build(&delta, vec![Some(4), None], vec![2, 1]);
+        let result =
+            apply_with_group_retractions(&catalog, finish, receipt_type, appended, old, 6, Some(0))
+                .unwrap();
+        let result = result.as_any().downcast_ref::<StructArray>().unwrap();
+        assert_eq!(result.num_columns(), 3);
+        for (value, expected) in result.columns().iter().zip([4, 2, 4]) {
+            assert_eq!(
+                value
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .value(0),
+                expected
+            );
+        }
 
-    for (value, rows) in [(Some(5), 0), (None, 1)] {
-        let retraction = build(&delta, vec![value], vec![-1]);
-        let error = apply_with_group_retractions(
-            &catalog,
-            finish,
-            receipt_type,
-            retraction,
-            old,
-            2,
-            Some(rows),
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.failure_fact().reason(),
-            MV_AGGREGATE_STATE_INCONSISTENT
-        );
-        assert!(
-            error
-                .to_string()
-                .contains("append-only extremum received retractions")
-        );
+        for (value, rows) in [(Some(5), 0), (None, 1)] {
+            let retraction = build(&delta, vec![value], vec![-1]);
+            let error = apply_with_group_retractions(
+                &catalog,
+                finish,
+                receipt_type,
+                retraction,
+                old,
+                2,
+                Some(rows),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.failure_fact().reason(),
+                MV_AGGREGATE_STATE_INCONSISTENT
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("append-only extremum received retractions")
+            );
+        }
     }
 }

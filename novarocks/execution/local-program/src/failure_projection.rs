@@ -280,7 +280,7 @@ impl FailureProjection for LocalProgramError {
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramInvalidRequirement as u16,
             ),
-            Self::InvalidSink => fact(
+            Self::InvalidSink | Self::ResultSlots => fact(
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramInvalidSink as u16,
             ),

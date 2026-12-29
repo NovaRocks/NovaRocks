@@ -16,9 +16,11 @@
 // under the License.
 
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use arrow_array::Array as _;
 use arrow_array::{BinaryArray, BinaryViewArray, StringArray, StringViewArray};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
@@ -420,6 +422,7 @@ fn utf8_extrema_independent_bytelex_empty_null_unicode_and_nul_oracles() {
             strings(
                 &kernel
                     .build_final([&state].into_iter(), &RuntimeControl::default())
+                    .inspect(|out| assert_final(kernel.contract(), out))
                     .unwrap()
             ),
             vec![Some(expected)]
@@ -433,6 +436,7 @@ fn utf8_extrema_independent_bytelex_empty_null_unicode_and_nul_oracles() {
             strings(
                 &kernel
                     .build_final([&selected].into_iter(), &RuntimeControl::default())
+                    .inspect(|out| assert_final(kernel.contract(), out))
                     .unwrap()
             ),
             vec![Some(if name == "min" { "a" } else { "a\0z" })]
@@ -456,6 +460,7 @@ fn utf8_extrema_independent_bytelex_empty_null_unicode_and_nul_oracles() {
             strings(
                 &kernel
                     .build_final([&none, &some].into_iter(), &RuntimeControl::default())
+                    .inspect(|out| assert_final(kernel.contract(), out))
                     .unwrap()
             ),
             vec![None, Some("")]
@@ -533,6 +538,7 @@ fn utf8_extrema_selected_slices_compact_scalar_nonzero_cv_never_read_inactive_ro
                 strings(
                     &kernel
                         .build_final([&state].into_iter(), &RuntimeControl::default())
+                        .inspect(|out| assert_final(kernel.contract(), out))
                         .unwrap()
                 ),
                 vec![Some(expected)]
@@ -560,6 +566,7 @@ fn utf8_extrema_partitioned_partial_intermediate_final_matches_independent_oracl
         );
         let intermediates = partial
             .build_intermediate([&a, &b].into_iter(), &RuntimeControl::default())
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         for phase in [
             AggregateKernelPhase::Intermediate,
@@ -580,9 +587,13 @@ fn utf8_extrema_partitioned_partial_intermediate_final_matches_independent_oracl
                 call.merge_next(&mut state, &control).unwrap();
             }
             let out = if phase == AggregateKernelPhase::Intermediate {
-                kernel.build_intermediate([&state].into_iter(), &control)
+                kernel
+                    .build_intermediate([&state].into_iter(), &control)
+                    .inspect(|out| assert_state(kernel.contract(), out))
             } else {
-                kernel.build_final([&state].into_iter(), &control)
+                kernel
+                    .build_final([&state].into_iter(), &control)
+                    .inspect(|out| assert_final(kernel.contract(), out))
             }
             .unwrap();
             assert_eq!(strings(&out), vec![Some(expected)]);
@@ -634,6 +645,7 @@ fn view_extrema_merges_original_offset_state_and_emits_exact_view() {
         );
         let output = partial
             .build_intermediate([&source_state].into_iter(), &control)
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         assert_eq!(output.data_type(), offsets);
         let final_kernel = fixture.kernel(AggregateKernelPhase::Final);
@@ -651,6 +663,7 @@ fn view_extrema_merges_original_offset_state_and_emits_exact_view() {
         }
         let result = final_kernel
             .build_final([&final_state].into_iter(), &control)
+            .inspect(|out| assert_final(final_kernel.contract(), out))
             .unwrap();
         assert_eq!(result.data_type(), view);
         assert_eq!(result.to_data(), expected.to_data());
@@ -695,6 +708,7 @@ fn utf8_extrema_distinct_is_idempotent_order_and_foreign_sources_refuse() {
             strings(
                 &kernel
                     .build_final([&state].into_iter(), &RuntimeControl::default())
+                    .inspect(|out| assert_final(kernel.contract(), out))
                     .unwrap()
             ),
             vec![Some(if name == "min" { "a" } else { "z" })]
@@ -728,23 +742,10 @@ fn utf8_extrema_distinct_is_idempotent_order_and_foreign_sources_refuse() {
             )
             .is_err()
         );
-        let nullable = text(&[None]);
-        let strict = Fixture::new(name, ty(false), DecimalOverflowPolicy::OutputNull)
-            .kernel(AggregateKernelPhase::Single);
-        assert!(
-            SelectedAggregateUpdateInput::try_new(
-                &strict.contract,
-                Selection::all(1),
-                &[EvaluatedArgument::Column(&nullable)],
-                &[],
-                &RuntimeControl::default()
-            )
-            .is_err()
-        );
         let errors = SelectedValues::try_new(
             Selection::all(1),
             &DataType::Utf8,
-            nullable.clone(),
+            text(&[None]),
             vec![RowDataError::new(0, "required child")].into(),
         )
         .unwrap();
@@ -975,7 +976,12 @@ fn utf8_extrema_real_erased_owner_group_mapping_emit_and_failure_latch() {
             call.run(&control).unwrap();
         }
         assert_eq!(
-            strings(&handle.emit(&states, &[1, 0, 0], 3, &control).unwrap()),
+            strings(
+                &handle
+                    .emit(&states, &[1, 0, 0], 3, &control)
+                    .inspect(|out| assert_aggregate(handle.contract(), out))
+                    .unwrap()
+            ),
             vec![
                 None,
                 Some(if name == "min" { "a" } else { "中" }),
@@ -1057,6 +1063,7 @@ fn utf8_extrema_wide_copy_quantum_natural_bound_and_no_one_mib_cap() {
         strings(
             &kernel
                 .build_final([&state].into_iter(), &output_control)
+                .inspect(|out| assert_final(kernel.contract(), out))
                 .unwrap()
         ),
         vec![Some(bytes.as_str())]
@@ -1143,7 +1150,10 @@ fn byte_extrema_keep_the_declared_char_order_across_partial_states_and_window_ca
             let args = [EvaluatedArgument::Column(&source)];
             let state = apply(&single, &args, Selection::all(2));
             let expected = source.slice(winner, 1);
-            let actual = single.build_final([&state].into_iter(), &control).unwrap();
+            let actual = single
+                .build_final([&state].into_iter(), &control)
+                .inspect(|out| assert_final(single.contract(), out))
+                .unwrap();
             assert_eq!(actual.as_ref(), expected.as_ref());
             let partial = fixture.kernel(AggregateKernelPhase::Partial);
             let states =
@@ -1152,6 +1162,7 @@ fn byte_extrema_keep_the_declared_char_order_across_partial_states_and_window_ca
             for indices in [[0, 1], [1, 0]] {
                 let partial_values = partial
                     .build_intermediate(indices.iter().map(|&row| &states[row]), &control)
+                    .inspect(|out| assert_state(partial.contract(), out))
                     .unwrap();
                 let input = SelectedAggregateMergeInput::try_new(
                     &final_kernel.contract,
@@ -1168,6 +1179,7 @@ fn byte_extrema_keep_the_declared_char_order_across_partial_states_and_window_ca
                 }
                 let actual = final_kernel
                     .build_final([&merged].into_iter(), &control)
+                    .inspect(|out| assert_final(final_kernel.contract(), out))
                     .unwrap();
                 assert_eq!(actual.as_ref(), expected.as_ref());
                 let mut work = EvaluationCheckpoints::new(&control);

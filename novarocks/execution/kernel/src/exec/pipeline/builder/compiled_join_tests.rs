@@ -2979,7 +2979,7 @@ fn b3_input_and_finalize_operators_preserve_the_first_prepare_refusal() {
 fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
     use crate::exec::{
         operators::{
-            compiled_expression::{RuntimeKernelControl, evaluate_projected_chunk_all},
+            compiled_expression::{RuntimeKernelControl, evaluate_projected_chunk_rows},
             hashjoin::{
                 JoinPairRow, JoinParticipants, ProjectedJoinGather,
                 compiled_hash_join::{
@@ -3128,12 +3128,13 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
         .unwrap();
     assert_eq!(compact.columns().len(), 2);
     assert_eq!(projection.declared().slots().len(), 4);
-    let mask = evaluate_projected_chunk_all(
+    let mask = evaluate_projected_chunk_rows(
         &mut instance,
         site,
         &compact,
         projection.declared(),
         projection.projection(),
+        novarocks_functions::Selection::all(compact.len()),
         &control,
     )
     .unwrap();

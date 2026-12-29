@@ -18,8 +18,11 @@
 use super::*;
 use crate::aggregate_fold_tests;
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
-use crate::aggregate_window_adapter::stream::tests::{Segments, controlled_step, frame};
+use crate::aggregate_window_adapter::stream::tests::{
+    Segments, controlled_step, frame, start_checked,
+};
 use arrow_array::{ArrayRef, BooleanArray, Int64Array};
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_scalar_types::WindowFrameExclusion;
 
 fn kernel(name: &str, values: &ArrayRef) -> Arc<dyn PreparedWindowKernel> {
@@ -40,14 +43,14 @@ fn series(
     let host = Arc::new(Host::default());
     let control = control(&host, None);
     let view = Segments::new(std::slice::from_ref(values), &[], width);
-    let mut cursor = kernel(name, values)
-        .start_stream(
-            WindowInvocationContext::partition(0, 0),
-            WindowClass::Partition,
-            host.clone(),
-            &control,
-        )
-        .unwrap();
+    let mut cursor = start_checked(
+        kernel(name, values),
+        WindowInvocationContext::partition(0, 0),
+        WindowClass::Partition,
+        host.clone(),
+        &control,
+    )
+    .unwrap();
     let mut results = Vec::new();
     for (i, &(start, end)) in ranges.iter().enumerate() {
         let row = frame(i, start, end, WindowFrameExclusion::NoOthers);
@@ -132,6 +135,7 @@ fn complete_partition_and_segmented_input_have_the_same_empty_and_rebuilt_frames
         .unwrap();
     let (_, out, _) = partition
         .evaluate(Selection::all(6), 6, &control)
+        .inspect(|out| assert_window(prepared.contract(), out))
         .unwrap()
         .into_parts();
     assert_eq!(out.as_ref(), &Int64Array::from(expected.to_vec()));
@@ -145,14 +149,14 @@ fn actual_exclusions_rebuild_from_retained_rows_only() {
     let values: ArrayRef = Arc::new(Int64Array::from(vec![1, 1, 2, 3]));
     let host = Arc::new(Host::default());
     let control = control(&host, None);
-    let mut cursor = kernel("count", &values)
-        .start_stream(
-            WindowInvocationContext::partition(0, 0),
-            WindowClass::Partition,
-            host.clone(),
-            &control,
-        )
-        .unwrap();
+    let mut cursor = start_checked(
+        kernel("count", &values),
+        WindowInvocationContext::partition(0, 0),
+        WindowClass::Partition,
+        host.clone(),
+        &control,
+    )
+    .unwrap();
     let view = Segments::new(&[values], &[], 1);
     for (i, expect) in [3, 3, 2, 2].into_iter().enumerate() {
         let row = frame(i, 0, 4, WindowFrameExclusion::CurrentRow);
@@ -193,14 +197,14 @@ fn dynamic_frames_match_direct_enumeration_across_peer_exclusions() {
     for exclusion in [NoOthers, CurrentRow, Group, Ties] {
         let host = Arc::new(Host::default());
         let checks = control(&host, None);
-        let mut cursor = kernel("count", &values)
-            .start_stream(
-                WindowInvocationContext::partition(0, 0),
-                WindowClass::Partition,
-                host.clone(),
-                &checks,
-            )
-            .unwrap();
+        let mut cursor = start_checked(
+            kernel("count", &values),
+            WindowInvocationContext::partition(0, 0),
+            WindowClass::Partition,
+            host.clone(),
+            &checks,
+        )
+        .unwrap();
         for (position, (start, end)) in ranges.into_iter().enumerate() {
             let peer = WindowRowRange {
                 start: position / 2 * 2,
@@ -243,14 +247,14 @@ fn disjoint_frames_skip_the_gap_and_a_yield_after_removal_does_not_repeat_it() {
     let values: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5, 6]));
     let host = Arc::new(Host::default());
     let control = control(&host, None);
-    let mut cursor = kernel("count", &values)
-        .start_stream(
-            WindowInvocationContext::partition(0, 0),
-            WindowClass::Partition,
-            host.clone(),
-            &control,
-        )
-        .unwrap();
+    let mut cursor = start_checked(
+        kernel("count", &values),
+        WindowInvocationContext::partition(0, 0),
+        WindowClass::Partition,
+        host.clone(),
+        &control,
+    )
+    .unwrap();
     let view = Segments::new(&[values], &[], 2);
     let make = |p, start, end| frame(p, start, end, WindowFrameExclusion::NoOthers);
     assert!(matches!(
@@ -306,14 +310,14 @@ fn prefix_releases_input_and_interrupted_updates_release_allocations() {
         let host = Arc::new(Host::default());
         let checks = control(&host, None);
         let values: ArrayRef = Arc::new(Int64Array::from(vec![1, 1, 2]));
-        let mut cursor = kernel("count", &values)
-            .start_stream(
-                WindowInvocationContext::partition(0, 0),
-                WindowClass::Row { following: 0 },
-                host.clone(),
-                &checks,
-            )
-            .unwrap();
+        let mut cursor = start_checked(
+            kernel("count", &values),
+            WindowInvocationContext::partition(0, 0),
+            WindowClass::Row { following: 0 },
+            host.clone(),
+            &checks,
+        )
+        .unwrap();
         let view = Segments::new(&[values], &[], 1);
         let first = frame(0, 0, 1, WindowFrameExclusion::NoOthers);
         controlled_step(cursor.as_mut(), &view, first, &checks).unwrap();
@@ -385,14 +389,14 @@ fn dictionary_nulls_and_independent_variant_occurrences_leave_by_position() {
         else {
             panic!()
         };
-        let mut cursor = kernel
-            .start_stream(
-                WindowInvocationContext::partition(0, 0),
-                WindowClass::Partition,
-                host.clone(),
-                &checks,
-            )
-            .unwrap();
+        let mut cursor = start_checked(
+            kernel,
+            WindowInvocationContext::partition(0, 0),
+            WindowClass::Partition,
+            host.clone(),
+            &checks,
+        )
+        .unwrap();
         let view = Segments::new(&[values], &[], 2);
         for (i, expected) in expected.into_iter().enumerate() {
             let row = frame(

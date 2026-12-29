@@ -32,7 +32,8 @@ use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramRootRef};
 use super::{RuntimeFilterApplication, RuntimeFilterConsumerState, RuntimeFilterKeyProvider};
 use crate::exec::chunk::Chunk;
 use crate::exec::operators::compiled_expression::{
-    RuntimeKernelControl, evaluate_all, evaluate_chunk_all, instances, root_value_type,
+    RuntimeKernelControl, chunk_evaluation_batch, evaluate_rows, instances,
+    record_evaluation_batch, root_value_type,
 };
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
@@ -218,10 +219,17 @@ impl RuntimeFilterKeyProvider for CompiledRuntimeFilterKeys {
             .ok_or_else(|| {
                 super::contract_failure("compiled runtime-filter key instance is missing")
             })?;
-        if self.controlled_host.is_some() {
-            evaluate_chunk_all(instance, site, input, &self.control)
+        let batch = if self.controlled_host.is_some() {
+            chunk_evaluation_batch(input, &self.control)
         } else {
-            evaluate_all(instance, site, input.record_batch(), &self.control)
-        }
+            record_evaluation_batch(input.record_batch())
+        };
+        evaluate_rows(
+            instance,
+            site,
+            &batch,
+            novarocks_functions::Selection::all(input.len()),
+            &self.control,
+        )
     }
 }

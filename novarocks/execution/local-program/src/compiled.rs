@@ -21,9 +21,10 @@
 
 use crate::SlotId;
 use crate::{
-    BindingRequirement, CompiledOriginsError, ConnectorLinkError, DiagnosticSourceNodeId,
-    LocalOperatorProvenance, LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
-    ProgramProvenance, ProgramResolvedCalls, ProgramStateTemplate, ProgramTypedChannels,
+    BindingRequirement, BoundProgramGraph, CompiledOriginsError, ConnectorLinkError,
+    DiagnosticSourceNodeId, LocalOperatorProvenance, LocalProgramGraph, ProgramCallSite,
+    ProgramNodeId, ProgramNodeKind, ProgramProvenance, ProgramResolvedCalls, ProgramStateTemplate,
+    ProgramTypedChannels,
 };
 use novarocks_connector_api::ConnectorWriteRecipe;
 use novarocks_scalar_types::{
@@ -279,7 +280,8 @@ impl<H> From<LocalProgramCompileError>
 }
 impl LocalProgram {
     /// Build the final product from one graph and its actual compiled units.
-    /// Relation and channel authors borrow those exact inputs before publication.
+    /// The two are independent inputs here, so every root is bound again to the
+    /// unit table this program will own.
     pub fn try_new(
         graph: LocalProgramGraph,
         units: Vec<std::sync::Arc<novarocks_expression::CompiledExprSet>>,
@@ -293,9 +295,36 @@ impl LocalProgram {
         facts: CompiledProgramFacts,
         control: &dyn PureCompileControl,
     ) -> Result<Self, LocalProgramCompileError> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+        let program = BoundProgramGraph::try_pair(graph, units, &mut work)?;
+        work.flush()?;
+        Self::try_new_bound(
+            program,
+            calls,
+            channels,
+            operators,
+            allowed_sources,
+            facts,
+            control,
+        )
+    }
+    /// Build the final product from a graph that was bound to these units when
+    /// both were constructed. Relation and channel authors borrow those exact
+    /// inputs before publication.
+    pub fn try_new_bound(
+        program: BoundProgramGraph,
+        calls: Vec<(ProgramCallSite, novarocks_functions::PureCallSpecialization)>,
+        channels: Vec<(
+            crate::ProgramChannelSite,
+            novarocks_scalar_types::FunctionValueType,
+        )>,
+        operators: Vec<LocalOperatorProvenance>,
+        allowed_sources: &BTreeSet<DiagnosticSourceNodeId>,
+        facts: CompiledProgramFacts,
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, LocalProgramCompileError> {
         Self::try_new_core::<std::convert::Infallible, crate::creation::NoFactory>(
-            graph,
-            units,
+            program,
             calls,
             channels,
             operators,
@@ -318,8 +347,7 @@ impl LocalProgram {
         })
     }
     pub fn try_new_with_creator_in<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
-        graph: LocalProgramGraph,
-        units: Vec<std::sync::Arc<novarocks_expression::CompiledExprSet>>,
+        program: BoundProgramGraph,
         calls: Vec<(ProgramCallSite, novarocks_functions::PureCallSpecialization)>,
         channels: Vec<(
             crate::ProgramChannelSite,
@@ -333,8 +361,7 @@ impl LocalProgram {
         control: &dyn PureCompileControl,
     ) -> Result<Self, crate::ProgramCreationFailure<LocalProgramCompileError, H>> {
         Self::try_new_core(
-            graph,
-            units,
+            program,
             calls,
             channels,
             operators,
@@ -346,8 +373,7 @@ impl LocalProgram {
         )
     }
     fn try_new_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
-        graph: LocalProgramGraph,
-        units: Vec<std::sync::Arc<novarocks_expression::CompiledExprSet>>,
+        program: BoundProgramGraph,
         calls: Vec<(ProgramCallSite, novarocks_functions::PureCallSpecialization)>,
         channels: Vec<(
             crate::ProgramChannelSite,
@@ -370,42 +396,15 @@ impl LocalProgram {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
         work.step()?;
         work.flush()?;
-        if graph.sink().is_none() {
-            return Err(LocalProgramCompileError::MissingSink.into());
-        }
-        for node in graph.nodes() {
-            node.kind().try_for_each_expression(|reference, demand| {
-                work.step()?;
-                if reference.is_some_and(|r| {
-                    crate::unit_refs::root_type(&units, r).is_none()
-                        || units[r.unit.index()]
-                            .root(r.root)
-                            .is_none_or(|root| root.demand != demand)
-                }) {
-                    return Err(LocalProgramCompileError::InvalidExpression);
-                }
-                Ok(())
-            })?;
-        }
-        let sink = graph
-            .sink()
-            .expect("the actual graph sink was required above");
-        sink.validate_core::<LocalProgramCompileError>(&units, &mut || {
-            work.step().map_err(LocalProgramCompileError::Control)
-        })?;
+        let (graph, units) = program.into_parts();
         // The previous checked root author never admitted executable split
         // predicates. Table migration does not expand this compiled capability.
-        if !sink.split_exprs().is_empty() {
+        if graph
+            .sink()
+            .is_none_or(|sink| !sink.split_exprs().is_empty())
+        {
             return Err(LocalProgramCompileError::InvalidExpression.into());
         }
-        crate::unit_inputs::validate(
-            graph.nodes(),
-            graph.root(),
-            graph.sink(),
-            &units,
-            || work.step().map_err(LocalProgramCompileError::Control),
-            || LocalProgramCompileError::InvalidExpression,
-        )?;
         work.flush()?;
         let (calls, channels, units, unit_storage) = match retained_factory {
             Some(factory) => {

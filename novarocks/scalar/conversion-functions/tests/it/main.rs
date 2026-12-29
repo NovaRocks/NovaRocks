@@ -26,6 +26,7 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_conversion_functions::ConversionFunctions;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
     FunctionArgumentType, FunctionBindingRequest, FunctionBundleContributor,
@@ -230,7 +231,9 @@ fn run(
     let [fresh, frozen] = instances(pair).map(|mut execution| {
         let args = [argument];
         let control = EvaluationRecorder::new(false, None);
-        let output = execution.evaluate(selection, &args, &control).unwrap();
+        let output = execution
+            .evaluate_checked(selection, &args, &control)
+            .unwrap();
         assert!(output.errors().is_empty(), "{:?}", output.errors());
         assert!(control.snapshot().violation.is_none());
         Arc::clone(output.values())
@@ -275,7 +278,7 @@ fn check_parse_control(pair: &PreparedCallPair, short: &str, long: &str) {
     let evaluate = |text: &str, recorder: &EvaluationRecorder| {
         let input: ArrayRef = Arc::new(StringViewArray::from(vec![text]));
         instance(pair)
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(1),
                 &[EvaluatedArgument::Column(&input)],
                 recorder,

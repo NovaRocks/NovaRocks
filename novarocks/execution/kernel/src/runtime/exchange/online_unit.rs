@@ -680,24 +680,14 @@ fn decode_chunk(
         &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
     )
     .map_err(|source| failure::arrow(failure::ArrowOperation::Construct, source))?;
-    output.request(
-        Layout::array::<SlotId>(expected.slots().len()).map_err(|_| {
-            novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
-        })?,
-    )?;
-    let wire = ExchangeWireMeta {
-        slot_ids_by_index: expected.slots().iter().map(|slot| slot.slot_id()).collect(),
-    };
     let source = schema
         .storage_lifetime()
         .retaining_observed(&recipe.storage, |layout| schema.request(layout))?;
     let source =
         source.retaining_observed(&output.storage_lifetime(), |layout| schema.request(layout))?;
-    let chunk = materialize_chunk_for_wire_meta(
+    let chunk = materialize_positional_chunk(
         expected,
         batch,
-        &wire,
-        false,
         DecodeCarrierContract::Exchange,
         &ExchangeHeaderCreation::RuntimeWithSource {
             owner: &output,

@@ -715,6 +715,14 @@ fn nested_change_program(
 // The existing whole-pipeline fixture projects failures to String. Drive the
 // real compiled processor here to keep the original Data fact inspectable.
 fn run_nested_change(program: Arc<LocalProgram>) -> crate::runtime::task::ExecutionResult<Chunk> {
+    run_nested_change_after(program, |_| {})
+}
+
+/// `installed` runs after the operator holds its input, before the event.
+fn run_nested_change_after(
+    program: Arc<LocalProgram>,
+    installed: impl FnOnce(&RuntimeErrorState),
+) -> crate::runtime::task::ExecutionResult<Chunk> {
     use crate::exec::pipeline::{
         driver_step::{DriverStep, DriverTurn},
         input::RawInput,
@@ -744,8 +752,9 @@ fn run_nested_change(program: Arc<LocalProgram>) -> crate::runtime::task::Execut
         step.try_push(&mut ctx, RawInput::for_test(input)),
         InputResult::Accepted(Ok(_))
     ));
-    let installed = step.drive(&mut ctx)?;
-    assert!(installed.output.is_none());
+    let first = step.drive(&mut ctx)?;
+    assert!(first.output.is_none());
+    installed(&control);
     step.finish(&mut ctx)?;
     let output = step.drive(&mut ctx)?.output.expect("one selected event");
     assert!(matches!(step.drive(&mut ctx)?.next, NextStep::Finished));
@@ -1021,6 +1030,18 @@ fn licensed_change_strict_assignment_root_is_independent_of_nullable_global_outp
     assert_eq!(error.failure_fact().class(), FailureClass::Data);
     assert_eq!(error.failure_fact().reason().code(), 498);
     assert!(error.detail().contains("row=Some(1)"), "{error}");
+}
+
+#[test]
+fn licensed_change_cancelled_before_its_event_keeps_the_cancellation() {
+    use crate::runtime::task::ExecutionFailure;
+    let program = licensed_change_program(vec![None], vec![true], vec![true], false);
+    let cancelled = ExecutionFailure::from(novarocks_functions::KernelFailure::Cancelled);
+    let error = run_nested_change_after(program, |control| {
+        control.set_error(cancelled.clone());
+    })
+    .expect_err("the stopped event publishes nothing");
+    assert!(error.same_occurrence(&cancelled), "{error}");
 }
 
 #[test]

@@ -528,7 +528,9 @@ fn legacy_json_extract_work_tracks_target_not_unread_suffix() {
         .unwrap();
         let control = EvaluationRecorder::new(false, None);
         let bytes = {
-            let output = call.evaluate(Selection::all(1), &args, &control).unwrap();
+            let output = call
+                .evaluate_checked(Selection::all(1), &args, &control)
+                .unwrap();
             assert!(output.errors().is_empty());
             output
                 .values()

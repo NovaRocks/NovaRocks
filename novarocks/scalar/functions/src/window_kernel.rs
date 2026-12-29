@@ -712,7 +712,6 @@ impl WindowEvaluationPartition<'static> {
             contract,
             status: PartitionStatus::Open,
         };
-        partition.validate_metadata()?;
         control.checkpoint(0)?;
         Ok(partition)
     }
@@ -751,7 +750,6 @@ impl<'input> WindowEvaluationPartition<'input> {
             status: PartitionStatus::Open,
         };
         partition.validate_retained()?;
-        partition.validate_metadata()?;
         control.checkpoint(0)?;
         Ok(partition)
     }
@@ -806,7 +804,6 @@ impl<'input> WindowEvaluationPartition<'input> {
             status: PartitionStatus::Open,
         };
         partition.validate_retained()?;
-        partition.validate_metadata()?;
         control.checkpoint(0)?;
         Ok(partition)
     }
@@ -866,28 +863,6 @@ impl<'input> WindowEvaluationPartition<'input> {
             Ok(())
         }
     }
-    fn validate_metadata(&self) -> Result<(), KernelFailure> {
-        let immutable_retention = match self.retention {
-            WindowPartitionRetention::RowBounded { .. } => {
-                self.prepared.partition_retained_upper_bound(self.rows)?
-                    == self.retained_upper_bound
-            }
-            WindowPartitionRetention::InputBackedFrozen
-            | WindowPartitionRetention::AllocationTracked => {
-                self.prepared.partition_retention(self.rows)? == self.retention
-            }
-        };
-        if !Arc::ptr_eq(self.prepared.contract(), &self.contract)
-            || !immutable_retention
-            || self.prepared.has_complete_carrier_handoff() != self.complete_carrier_handoff
-        {
-            Err(internal(
-                "window implementation changed its immutable metadata",
-            ))
-        } else {
-            Ok(())
-        }
-    }
     pub fn evaluate<'selection>(
         &mut self,
         selection: Selection<'selection>,
@@ -899,7 +874,6 @@ impl<'input> WindowEvaluationPartition<'input> {
         }
         let result = (|| {
             control.checkpoint(0)?;
-            self.validate_metadata()?;
             self.validate_retained()?;
             self.validate_selection(selection)?;
             if selection.len() > row_capacity {
@@ -918,13 +892,7 @@ impl<'input> WindowEvaluationPartition<'input> {
             } else {
                 self.instance.evaluate(selection, row_capacity, control)?
             };
-            crate::window_call::validate_window_result(
-                &self.contract,
-                selection,
-                &output,
-                row_capacity,
-                control,
-            )?;
+            crate::window_call::refuse_unusable_window_output(&output, row_capacity)?;
             control.checkpoint(0)?;
             Ok(output)
         })();
@@ -932,7 +900,6 @@ impl<'input> WindowEvaluationPartition<'input> {
         // partition still owns its real finish operation and eventual Drop.
         let result = result.and_then(|value| {
             self.validate_retained()?;
-            self.validate_metadata()?;
             Ok(value)
         });
         if result.is_err() {
@@ -947,7 +914,6 @@ impl<'input> WindowEvaluationPartition<'input> {
         self.status = PartitionStatus::Finished;
         let result = (|| {
             control.checkpoint(0)?;
-            self.validate_metadata()?;
             self.validate_retained()?;
             self.instance.finish(control)?;
             control.checkpoint(0)
@@ -956,7 +922,6 @@ impl<'input> WindowEvaluationPartition<'input> {
         // partition still owns its real finish operation and eventual Drop.
         let result = result.and_then(|value| {
             self.validate_retained()?;
-            self.validate_metadata()?;
             Ok(value)
         });
         if result.is_err() {
@@ -985,7 +950,6 @@ impl<'input> WindowEvaluationPartition<'input> {
         }
         let result = (|| {
             control.checkpoint(0)?;
-            self.validate_metadata()?;
             self.validate_retained()?;
             self.validate_selection(selection)?;
             if selection.len() > row_capacity {
@@ -996,18 +960,11 @@ impl<'input> WindowEvaluationPartition<'input> {
             let output = self
                 .instance
                 .evaluate_evaluated(selection, row_capacity, control)?;
-            crate::window_call::validate_window_result(
-                &self.contract,
-                selection,
-                &output,
-                row_capacity,
-                control,
-            )?;
+            crate::window_call::refuse_unusable_window_output(&output, row_capacity)?;
             control.checkpoint(0)?;
             Ok(output)
         })();
         let result = finish_window_lifecycle(result, || self.validate_retained());
-        let result = finish_window_lifecycle(result, || self.validate_metadata());
         if let Err(cause) = &result {
             self.status = PartitionStatus::Failed;
             self.first_evaluated_failure = Some(cause.clone());
@@ -1031,14 +988,12 @@ impl<'input> WindowEvaluationPartition<'input> {
         self.status = PartitionStatus::Finished;
         let result = (|| {
             control.checkpoint(0)?;
-            self.validate_metadata()?;
             self.validate_retained()?;
             self.instance.finish_evaluated(control)?;
             control.checkpoint(0)?;
             Ok(())
         })();
         let result = finish_window_lifecycle(result, || self.validate_retained());
-        let result = finish_window_lifecycle(result, || self.validate_metadata());
         if let Err(cause) = &result {
             self.status = PartitionStatus::Failed;
             self.first_evaluated_failure = Some(cause.clone());
@@ -1064,7 +1019,6 @@ impl<'input> WindowEvaluationPartition<'input> {
         }
         let result = (|| {
             control.checkpoint(0)?;
-            self.validate_metadata()?;
             self.validate_retained()?;
             let carrier = self.instance.complete_carrier_evaluated(control)?;
             let carrier = carrier
@@ -1074,7 +1028,6 @@ impl<'input> WindowEvaluationPartition<'input> {
             Ok(Some(carrier))
         })();
         let result = finish_window_lifecycle(result, || self.validate_retained());
-        let result = finish_window_lifecycle(result, || self.validate_metadata());
         if let Err(cause) = &result {
             self.status = PartitionStatus::Failed;
             self.first_evaluated_failure = Some(cause.clone());

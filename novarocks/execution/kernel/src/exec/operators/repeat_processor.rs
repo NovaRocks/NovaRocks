@@ -422,6 +422,19 @@ impl OperatorFactory for RepeatFixtureFactory {
 }
 
 #[cfg(test)]
+fn validate_fixture_schema(chunk: &Chunk, schema: &Schema) -> ExecutionResult<()> {
+    if chunk.record_batch().schema().as_ref() != schema {
+        return Err(
+            crate::exec::pipeline::operator::ConstructionFailure::InvalidSource(
+                "Repeat input differs from its complete frozen port".into(),
+            )
+            .into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 struct RepeatFixtureKernel {
     name: String,
     null_slot_ids: Vec<Vec<SlotId>>,
@@ -539,9 +552,9 @@ impl TransformKernel for RepeatFixtureKernel {
                 .as_ref()
                 .ok_or(ConstructionFailure::MissingOwner)?;
             if let Some(input) = &self.input_layout {
+                validate_fixture_schema(&chunk, input.schema().as_ref())?;
                 validate_repeat_input(
                     &chunk,
-                    input.schema().as_ref(),
                     input.slots(),
                     |ordinal| input.value_binding_at(ordinal),
                     factory.as_ref(),
@@ -549,9 +562,9 @@ impl TransformKernel for RepeatFixtureKernel {
             } else {
                 let input = self.declared_input.as_ref().expect("validated declaration");
                 let arrow = input.arrow_schema_ref();
+                validate_fixture_schema(&chunk, arrow.as_ref())?;
                 validate_repeat_input(
                     &chunk,
-                    arrow.as_ref(),
                     input.slot_ids(),
                     |ordinal| input.slots().get(ordinal).map(|slot| slot.typed_binding()),
                     factory.as_ref(),
@@ -1366,19 +1379,17 @@ fn validate_repeat_layouts(
     Ok(())
 }
 
+/// The caller has already matched the batch's Arrow schema with its frozen
+/// input port. This checks the slots and complete value bindings beside it.
 pub(crate) fn validate_repeat_input<'a>(
     chunk: &Chunk,
-    schema: &arrow::datatypes::Schema,
     slots: &[SlotId],
     binding_at: impl Fn(usize) -> Option<&'a novarocks_scalar_types::TypedValueBinding>,
     factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
 ) -> ExecutionResult<()> {
     use crate::exec::pipeline::operator::ConstructionFailure;
     factory.observe_input_work(0)?;
-    if !chunk.chunk_schema().is_typed()
-        || chunk.chunk_schema().slot_ids() != slots
-        || chunk.record_batch().schema().as_ref() != schema
-    {
+    if !chunk.chunk_schema().is_typed() || chunk.chunk_schema().slot_ids() != slots {
         return Err(ConstructionFailure::InvalidSource(
             "Repeat input differs from its complete frozen port".into(),
         )

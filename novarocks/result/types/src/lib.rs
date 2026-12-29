@@ -22,8 +22,8 @@
 
 mod client_rows;
 pub use client_rows::{
-    BorrowedPayloadSpan, ClientBodyError, ClientRowProfile, ClientRowStreamCursor,
-    ValidatedClientBody,
+    BorrowedPayloadSpan, CheckedClientBody, ClientBodyError, ClientBodyHolder, ClientRowProfile,
+    ClientRowStreamCursor, ValidatedClientBody,
 };
 
 mod root;

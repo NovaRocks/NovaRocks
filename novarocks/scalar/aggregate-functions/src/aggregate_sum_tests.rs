@@ -23,6 +23,7 @@
 use super::*;
 use arrow_array::{Decimal128Array, Decimal256Array, FixedSizeBinaryArray, Float64Array};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
@@ -287,7 +288,9 @@ impl Group {
             .run(&RuntimeControl)
     }
     fn emit(&self) -> Result<ArrayRef, KernelFailure> {
-        self.column.emit(&[0], 1, &RuntimeControl)
+        self.column
+            .emit(&[0], 1, &RuntimeControl)
+            .inspect(|out| assert_aggregate(self.handle.contract(), out))
     }
 }
 

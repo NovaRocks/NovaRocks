@@ -130,6 +130,87 @@ impl<'a> Selection<'a> {
     }
 }
 
+/// Rows kept from one checked selection. Only a walk over that selection fills
+/// the storage, so the rows are in range and in order without another check.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectedRows {
+    batch_rows: usize,
+    rows: Vec<usize>,
+}
+
+impl SelectedRows {
+    pub fn selection(&self) -> Selection<'_> {
+        if self.rows.len() == self.batch_rows {
+            return Selection::all(self.batch_rows);
+        }
+        Selection {
+            batch_rows: self.batch_rows,
+            rows: Some(&self.rows),
+        }
+    }
+
+    pub fn as_slice(&self) -> &[usize] {
+        &self.rows
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+impl Selection<'_> {
+    /// Keep the rows that `keep` accepts. It sees each selected ordinal and its
+    /// batch row once, in order. The caller supplies the output allocation.
+    pub fn retain_observed<E>(
+        self,
+        mut storage: Vec<usize>,
+        mut keep: impl FnMut(usize, usize) -> Result<bool, E>,
+    ) -> Result<SelectedRows, E> {
+        storage.clear();
+        for (ordinal, row) in self.iter().enumerate() {
+            if keep(ordinal, row)? {
+                storage.push(row);
+            }
+        }
+        Ok(SelectedRows {
+            batch_rows: self.batch_rows,
+            rows: storage,
+        })
+    }
+
+    /// Keep the selected ordinals whose bit is set, lowest bit first. Bits past
+    /// the selection are ignored. `kept` receives each ordinal in order.
+    pub fn retain_bits_observed<E>(
+        self,
+        words: impl IntoIterator<Item = u64>,
+        mut storage: Vec<usize>,
+        mut observe_word: impl FnMut() -> Result<(), E>,
+        mut kept: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<SelectedRows, E> {
+        storage.clear();
+        for (index, mut live) in (0..self.len().div_ceil(64)).zip(words) {
+            observe_word()?;
+            while live != 0 {
+                let ordinal = index * 64 + live.trailing_zeros() as usize;
+                let Some(row) = self.row(ordinal) else {
+                    break;
+                };
+                storage.push(row);
+                kept(ordinal)?;
+                live &= live - 1;
+            }
+        }
+        Ok(SelectedRows {
+            batch_rows: self.batch_rows,
+            rows: storage,
+        })
+    }
+}
+
 /// Borrowed execution representation of ONE original checked constant.
 ///
 /// The actual producer owns the canonical same-shape array and retains the SAME

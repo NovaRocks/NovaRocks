@@ -39,23 +39,26 @@ where
     let view = input.view();
     let mut control = RowWork::new(work);
     with_mapping!(input, |mapping| {
-        let mut cursor = input.selection().cursor();
         let mut ordinal = 0;
-        while let Some(row) = cursor.next_observed(&mut |n| control.observe_metadata(n))? {
-            control.row()?;
-            let value = mapping
-                .index(row)
-                .map(|bottom| view.value(bottom))
-                .transpose()?
-                .flatten();
-            if let Some(bytes) = value {
-                for chunk in bytes.chunks(BYTE_BLOCK) {
-                    control.bytes(chunk.len())?;
+        let observe = |control: &mut RowWork<'_, W>, units| control.observe_metadata(units);
+        input
+            .selection()
+            .visit_observed(&mut control, observe, |control, row| {
+                control.row()?;
+                let value = mapping
+                    .index(row)
+                    .map(|bottom| view.value(bottom))
+                    .transpose()?
+                    .flatten();
+                if let Some(bytes) = value {
+                    for chunk in bytes.chunks(BYTE_BLOCK) {
+                        control.bytes(chunk.len())?;
+                    }
                 }
-            }
-            visitor(ordinal, row, value).map_err(ValueFailure::Caller)?;
-            ordinal += 1;
-        }
+                visitor(ordinal, row, value).map_err(ValueFailure::Caller)?;
+                ordinal += 1;
+                Ok(())
+            })?;
         control.flush()
     })
 }

@@ -22,6 +22,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, FunctionArgumentType,
     FunctionBindingError, FunctionId, FunctionIntrinsicRowError, FunctionValueType,
@@ -461,7 +462,9 @@ fn sliced_zip_funds_the_last_child_alias_and_refunds_failed_calls() {
             Some(host.clone()),
         )
         .unwrap();
-        let output = instance.evaluate(selected, &args, &control).unwrap();
+        let output = instance
+            .evaluate_checked(selected, &args, &control)
+            .unwrap();
         assert!(output.errors().is_empty());
         let lists = output
             .values()
@@ -488,7 +491,11 @@ fn sliced_zip_funds_the_last_child_alias_and_refunds_failed_calls() {
         let denied = Arc::new(CountingAllocator::new(0));
         let error =
             ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(denied.clone()))
-                .and_then(|mut instance| instance.evaluate(selected, &args, &control).map(drop));
+                .and_then(|mut instance| {
+                    instance
+                        .evaluate_checked(selected, &args, &control)
+                        .map(drop)
+                });
         assert!(matches!(
             error,
             Err(novarocks_functions::KernelFailure::ResourceExhausted)
@@ -618,7 +625,7 @@ fn shuffle_runs_each_selected_row_in_both_instances_and_releases_storage() {
         for selected in [&[][..], &[0, 2, 4], &[1, 3, 4], &[0, 1, 2, 3, 4]] {
             let selection = Selection::try_sparse(5, selected).unwrap();
             let output = instance
-                .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
                 .unwrap();
             assert!(output.errors().is_empty());
             let rows = output
@@ -648,5 +655,31 @@ fn shuffle_runs_each_selected_row_in_both_instances_and_releases_storage() {
         }
         drop(instance);
         assert_eq!(host.outstanding(), 0);
+    }
+
+    // The result is always nullable, but it keeps the required items.
+    let required: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new("item", DataType::Int32, false)),
+        OffsetBuffer::from_lengths([3, 0]),
+        Arc::new(Int32Array::from(vec![1, 2, 3])),
+        None,
+    ));
+    let source = FunctionValueType::new(required.data_type().clone(), false);
+    for kernel in kernels(&prepare("shuffle", &[source])) {
+        let result = kernel.contract().result_type();
+        assert!(result.nullable());
+        assert_eq!(result.data_type(), required.data_type());
+        let host = Arc::new(CountingAllocator::new(usize::MAX));
+        let output = ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host))
+            .unwrap()
+            .evaluate_checked(
+                Selection::all(2),
+                &[EvaluatedArgument::Column(&required)],
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap()
+            .values()
+            .clone();
+        assert_eq!(output.null_count(), 0);
     }
 }

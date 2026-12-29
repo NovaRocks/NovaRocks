@@ -21,7 +21,7 @@
 //! the same node keys the Task's split queue, its range assignment and the
 //! bound operation the compiled pipeline polls.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::exec::fragment::error::{
@@ -33,103 +33,81 @@ use crate::exec::pipeline::binding::ScanBindings;
 use crate::runtime::task::error::{
     LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
 };
-use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
+use novarocks_local_program::{LocalProgram, ProgramNodeId};
 
 /// The Task-owned scan sources of one compiled program: exactly one per
 /// compiled Scan node. Each creates an independent operation at launch.
 pub type CompiledScanSources = BTreeMap<ProgramNodeId, Arc<dyn ScanSource>>;
 
 /// Every compiled Scan's physical scan node, keyed by its local node. The
-/// program's scan addresses must name exactly its Scan nodes, once each.
+/// immutable program already addresses exactly its Scan nodes, once each; only
+/// the runtime representation of each address is decided here.
 pub fn compiled_scan_nodes(
     program: &LocalProgram,
 ) -> Result<BTreeMap<ProgramNodeId, FragmentNodeId>, FragmentBindingError> {
-    let scans = program
-        .graph()
-        .nodes()
+    program
+        .scan_inputs()
         .iter()
-        .enumerate()
-        .filter(|(_, node)| matches!(node.kind(), ProgramNodeKind::Scan { .. }))
-        .map(|(index, _)| ProgramNodeId::new(index))
-        .collect::<BTreeSet<_>>();
-    if scans != program.scan_inputs().keys().copied().collect() {
-        return Err(FragmentBindingError::new(
-            FragmentBindingTarget::Program,
-            FragmentBindingErrorKind::InvalidAssignment,
-            "compiled scan addresses do not match the program's scans",
-        ));
-    }
-    let mut nodes = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    for (id, input) in program.scan_inputs() {
-        let scan_node = i32::try_from(input.scan_node).map_err(|_| {
-            FragmentBindingError::new(
-                FragmentBindingTarget::Program,
-                FragmentBindingErrorKind::InvalidAssignment,
-                format!("compiled scan node {} exceeds i32", input.scan_node),
-            )
-        })?;
-        if !seen.insert(scan_node) {
+        .map(|(id, input)| {
+            let scan_node = i32::try_from(input.scan_node).map_err(|_| {
+                FragmentBindingError::new(
+                    FragmentBindingTarget::Program,
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    format!("compiled scan node {} exceeds i32", input.scan_node),
+                )
+            })?;
+            Ok((*id, FragmentNodeId::new(scan_node)))
+        })
+        .collect()
+}
+
+/// One Task's sources matched with exactly its program's compiled Scans, each
+/// kept with the physical scan node its bound operation is keyed by.
+pub(crate) struct MatchedScanSources(Vec<(FragmentNodeId, Arc<dyn ScanSource>)>);
+
+impl MatchedScanSources {
+    /// Match every Task-owned source with its compiled Scan.
+    pub(crate) fn try_new(
+        program: &LocalProgram,
+        mut sources: CompiledScanSources,
+    ) -> Result<Self, FragmentBindingError> {
+        let nodes = compiled_scan_nodes(program)?;
+        let mut matched = Vec::with_capacity(nodes.len());
+        for (id, node) in nodes {
+            let source = sources.remove(&id).ok_or_else(|| {
+                FragmentBindingError::new(
+                    FragmentBindingTarget::ScanNode(node.get()),
+                    FragmentBindingErrorKind::MissingAssignment,
+                    "compiled scan has no Task scan source",
+                )
+            })?;
+            matched.push((node, source));
+        }
+        if let Some(id) = sources.keys().next() {
             return Err(FragmentBindingError::new(
-                FragmentBindingTarget::ScanNode(scan_node),
-                FragmentBindingErrorKind::InvalidAssignment,
-                "compiled scan node is addressed by more than one scan",
+                FragmentBindingTarget::Program,
+                FragmentBindingErrorKind::ExtraAssignment,
+                format!(
+                    "Task scan source targets local node {}, which is not a compiled scan",
+                    id.index()
+                ),
             ));
         }
-        nodes.insert(*id, FragmentNodeId::new(scan_node));
+        Ok(Self(matched))
     }
-    Ok(nodes)
-}
 
-/// Match every Task-owned source with its compiled Scan.
-pub(crate) fn validate_compiled_scan_sources(
-    program: &LocalProgram,
-    sources: &CompiledScanSources,
-) -> Result<(), FragmentBindingError> {
-    let nodes = compiled_scan_nodes(program)?;
-    if let Some(id) = nodes.keys().find(|id| !sources.contains_key(id)) {
-        return Err(FragmentBindingError::new(
-            FragmentBindingTarget::ScanNode(nodes[id].get()),
-            FragmentBindingErrorKind::MissingAssignment,
-            "compiled scan has no Task scan source",
-        ));
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
     }
-    if let Some(id) = sources.keys().find(|id| !nodes.contains_key(id)) {
-        return Err(FragmentBindingError::new(
-            FragmentBindingTarget::Program,
-            FragmentBindingErrorKind::ExtraAssignment,
-            format!(
-                "Task scan source targets local node {}, which is not a compiled scan",
-                id.index()
-            ),
-        ));
-    }
-    Ok(())
-}
 
-pub(crate) fn materialize_compiled_scan_bindings(
-    program: &LocalProgram,
-    sources: &CompiledScanSources,
-) -> Result<ScanBindings, LocalTaskLaunchError> {
-    validate_compiled_scan_sources(program, sources).map_err(|error| {
-        LocalTaskLaunchError::from_failure(
-            LocalTaskLaunchStage::Materialize,
-            LocalTaskLaunchErrorKind::Materialization,
-            error.into(),
-        )
-    })?;
-    let nodes = compiled_scan_nodes(program).map_err(|error| {
-        LocalTaskLaunchError::from_failure(
-            LocalTaskLaunchStage::Materialize,
-            LocalTaskLaunchErrorKind::Materialization,
-            error.into(),
-        )
-    })?;
-    let mut bindings = ScanBindings::default();
-    for (id, source) in sources {
-        bind_scan(source, nodes[id].get(), &mut bindings)?;
+    /// Create this instance's independent operation for every matched scan.
+    pub(crate) fn materialize(&self) -> Result<ScanBindings, LocalTaskLaunchError> {
+        let mut bindings = ScanBindings::default();
+        for (node, source) in &self.0 {
+            bind_scan(source, node.get(), &mut bindings)?;
+        }
+        Ok(bindings)
     }
-    Ok(bindings)
 }
 
 fn bind_scan(
@@ -184,8 +162,10 @@ mod tests {
         assert_eq!(program.scan_inputs().len(), 1);
         let nodes_before = program.graph().nodes().len();
         let sources = BTreeMap::from([(scan, Arc::new(CountingSource) as Arc<dyn ScanSource>)]);
+        let matched = MatchedScanSources::try_new(&program, sources).unwrap();
         let bind = || {
-            materialize_compiled_scan_bindings(&program, &sources)
+            matched
+                .materialize()
                 .unwrap()
                 .get(compiled_fixture::SCAN_NODE)
                 .unwrap()

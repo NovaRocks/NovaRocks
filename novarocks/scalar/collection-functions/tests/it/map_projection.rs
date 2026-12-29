@@ -22,6 +22,7 @@ use arrow_array::{
     StringViewArray, UInt32Array,
 };
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     ConstantPolicy, ConstantPool, DataFailureReason, EvaluatedArgument, FunctionArgument,
     FunctionArgumentType, FunctionIntrinsicRowError, FunctionValueType, KernelFailure,
@@ -172,7 +173,7 @@ fn large_text_keys_are_coerced_only_for_key_projection() {
                 Selection::all(3),
             ] {
                 let rows = run
-                    .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                    .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
                     .unwrap();
                 let output = rows.values().as_any().downcast_ref::<ListArray>().unwrap();
                 assert!(output.is_valid(0) && output.is_valid(1));
@@ -256,7 +257,7 @@ fn unsupported_uint32_order_is_demanded_only_for_selected_multi_key_rows() {
                 (Selection::try_sparse(6, &[]).unwrap(), vec![]),
             ] {
                 let rows = run
-                    .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                    .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
                     .unwrap();
                 assert_eq!(
                     rows.errors()
@@ -314,7 +315,7 @@ fn constant_ordinal_selects_the_real_map_before_order_is_demanded() {
                 let value = pool.value(ordinal).unwrap();
                 let args = [EvaluatedArgument::Constant(&value)];
                 let rows = run
-                    .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                    .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
                     .unwrap();
                 assert_eq!(rows.errors().len(), if ordinal == 0 { 3 } else { 0 });
                 for (i, error) in rows.errors().iter().enumerate() {
@@ -395,7 +396,7 @@ fn long_reverse_order_is_cancellable_and_allocator_refusal_stays_outer() {
             )
             .unwrap();
             let control = EvaluationRecorder::new(false, injection);
-            let result = instance.evaluate(Selection::all(1), &args, &control);
+            let result = instance.evaluate_checked(Selection::all(1), &args, &control);
             if result.is_err() {
                 assert!(matches!(
                     instance.evaluate(Selection::all(1), &args, &control),

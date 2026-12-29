@@ -25,8 +25,6 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use arrow::array::DictionaryArray;
 #[cfg(test)]
-use arrow::array::Int32Array;
-#[cfg(test)]
 use arrow::array::ListArray;
 #[cfg(test)]
 use arrow::array::StructArray;
@@ -347,6 +345,33 @@ impl Chunk {
         columns: Vec<ArrayRef>,
         row_count: usize,
         storage: ValueTypeStorageLifetime,
+        observe: F,
+    ) -> Result<Self, E>
+    where
+        E: From<ChunkConstructionFailure>,
+        F: for<'a> FnMut(ArrayNormalizationStep<'a>) -> Result<(), E>,
+    {
+        Self::try_new_typed_with_transferred_columns_observed(
+            chunk_schema,
+            columns,
+            row_count,
+            storage,
+            |_| None,
+            observe,
+        )
+    }
+
+    /// The same construction for an output that mixes new columns with rows
+    /// handed on from an already admitted typed chunk. `transferred` names the
+    /// source slot of each such column. A transferred column whose carrier and
+    /// complete binding are unchanged keeps the values its source admitted.
+    /// Every other column is checked as a new one.
+    pub(crate) fn try_new_typed_with_transferred_columns_observed<'s, E, F>(
+        chunk_schema: ChunkSchemaRef,
+        columns: Vec<ArrayRef>,
+        row_count: usize,
+        storage: ValueTypeStorageLifetime,
+        transferred: impl Fn(usize) -> Option<&'s super::ChunkSlotSchema>,
         mut observe: F,
     ) -> Result<Self, E>
     where
@@ -374,6 +399,17 @@ impl Chunk {
                     },
                 )));
             }
+            if let Some(source) = transferred(index)
+                && column.data_type() == slot.data_type()
+                && source
+                    .typed_binding()
+                    .borrowed()
+                    .exactly_equals_observed(slot.typed_binding().borrowed(), || {
+                        observe(ArrayNormalizationStep::InspectConstructionWork { units: 1 })
+                    })?
+            {
+                continue;
+            }
             validate_chunk_carrier_encoding_observed(column.data_type(), &mut |source| {
                 observe(ArrayNormalizationStep::InspectType(source))
             })?;
@@ -390,13 +426,9 @@ impl Chunk {
                 observe(step).map_err(ChunkObservationFailure::Caller)
             })
             .map_err(ChunkObservationFailure::into_caller)?;
-            if normalized.data_type() != slot.data_type()
-                || !execution_carrier_matches_layout_observed(
-                    slot.typed_binding().layout(),
-                    normalized.data_type(),
-                    &mut |units| observe(ArrayNormalizationStep::InspectConstructionWork { units }),
-                )?
-            {
+            // The slot's own type was matched against this layout when the
+            // schema was bound.
+            if normalized.data_type() != slot.data_type() {
                 return Err(E::from(ChunkConstructionFailure::source(
                     ChunkViolation::ColumnBinding { column: index },
                 )));
@@ -545,23 +577,6 @@ impl Chunk {
         })
     }
 
-    pub fn try_new_like(
-        batch: RecordBatch,
-        source: &Chunk,
-    ) -> Result<Self, ChunkConstructionFailure> {
-        let mut result = Self::try_new_with_chunk_schema(batch, source.chunk_schema_ref())?;
-        result.array_type_storage = source.array_type_storage.clone();
-        result.output_column_metadata = source.output_column_metadata.clone();
-        Ok(result)
-    }
-
-    pub fn new_like(batch: RecordBatch, source: &Chunk) -> Self {
-        match Self::try_new_like(batch, source) {
-            Ok(v) => v,
-            Err(e) => panic!("{e}"),
-        }
-    }
-
     pub fn try_new_with_chunk_schema(
         batch: RecordBatch,
         chunk_schema: ChunkSchemaRef,
@@ -621,6 +636,60 @@ impl Chunk {
             position_shard_source: None,
             output_column_metadata: None,
         })
+    }
+
+    /// Publish rows of `source`'s own columns, in channel order: a subset, a
+    /// reorder, a repeat, or a concatenation with chunks of the same schema.
+    /// Such rows keep every type, encoding key and NULL fact of the admitted
+    /// source, so only Arrow's batch construction checks them. Replaced or
+    /// computed columns must use the typed constructors.
+    pub(crate) fn try_from_source_rows<E, F>(
+        source: &Chunk,
+        columns: Vec<ArrayRef>,
+        row_count: usize,
+        storage: ValueTypeStorageLifetime,
+        mut observe: F,
+    ) -> Result<Self, E>
+    where
+        E: From<ChunkConstructionFailure>,
+        F: for<'a> FnMut(ArrayNormalizationStep<'a>) -> Result<(), E>,
+    {
+        let batch = build_record_batch(source.chunk_schema.arrow_schema_ref(), columns, row_count)
+            .map_err(E::from)?;
+        observe(ArrayNormalizationStep::CreateRecordBatchWrapper)?;
+        Ok(Self {
+            batch: Arc::new(batch),
+            chunk_schema: source.chunk_schema_ref(),
+            accounting: None,
+            connector_output_memory: None,
+            connector_source_holds: None,
+            array_type_storage: storage.clone(),
+            construction_storage: storage,
+            position_shard_source: None,
+            output_column_metadata: None,
+        })
+    }
+
+    /// Keep the rows whose mask value is TRUE.
+    pub(crate) fn filter_rows(
+        &self,
+        mask: &arrow::array::BooleanArray,
+    ) -> Result<Self, arrow::error::ArrowError> {
+        Ok(Self {
+            batch: Arc::new(arrow::compute::filter_record_batch(&self.batch, mask)?),
+            chunk_schema: self.chunk_schema_ref(),
+            accounting: None,
+            connector_output_memory: None,
+            connector_source_holds: None,
+            array_type_storage: self.array_type_storage.clone(),
+            construction_storage: ValueTypeStorageLifetime::pure(),
+            position_shard_source: None,
+            output_column_metadata: self.output_column_metadata.clone(),
+        })
+    }
+
+    pub(super) fn set_output_column_metadata(&mut self, metadata: super::OutputColumnMetadata) {
+        self.output_column_metadata = Some(metadata);
     }
 
     /// Preserve the already paid original column Vec while the actual runtime
@@ -1010,8 +1079,6 @@ impl Chunk {
     }
 }
 
-#[cfg(test)]
-use novarocks_functions::array_projection::validate_dictionary_rows_observed;
 fn retag_columns_to_chunk_schema(
     columns: &[ArrayRef],
     chunk_schema: &ChunkSchema,
@@ -1128,76 +1195,6 @@ mod tests {
                 &dict_type
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod dictionary_validation_tests {
-    use super::*;
-    use arrow::array::StringArray;
-    use novarocks_functions::array_projection::validate_encoded_keys_and_root_nulls_observed;
-
-    #[test]
-    fn nullable_key_row_validation_rejects_negative_and_out_of_bounds_without_unsafe_array() {
-        let values: ArrayRef = Arc::new(StringArray::from(vec![None, Some("good")]));
-        let source: ArrayRef = Arc::new(
-            DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![1, 1]), values.clone())
-                .unwrap(),
-        );
-        // Legal primitive key fixtures exercise the row validator directly.
-        // No invalid DictionaryArray is created or published through unsafe.
-        for keys in [vec![-1, 1], vec![2, 1], vec![0, -1], vec![0, 2]] {
-            let keys = Int32Array::from(keys);
-            let error = validate_dictionary_rows_observed::<
-                crate::runtime::task::ExecutionFailure,
-                _,
-            >(&source, &keys, &values, &mut |_| Ok(()))
-            .unwrap_err();
-            assert!(error.to_string().contains("key is outside its value array"));
-        }
-    }
-
-    #[test]
-    fn nullable_and_nested_dictionary_ingress_still_observes_keys() {
-        let values: ArrayRef = Arc::new(StringArray::from(vec![None, Some("good")]));
-        let dictionary: ArrayRef = Arc::new(
-            DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0, 1]), values).unwrap(),
-        );
-        let fields = vec![Arc::new(arrow::datatypes::Field::new(
-            "nullable",
-            dictionary.data_type().clone(),
-            true,
-        ))];
-        let parent: ArrayRef =
-            Arc::new(StructArray::try_new(fields.into(), vec![dictionary.clone()], None).unwrap());
-        let mut visited = Vec::new();
-        let nulls = validate_encoded_keys_and_root_nulls_observed::<
-            crate::runtime::task::ExecutionFailure,
-            _,
-        >(
-            &parent,
-            &mut |step| {
-                if let ArrayNormalizationStep::InspectDictionaryRows {
-                    source, row_count, ..
-                } = step
-                {
-                    assert!(Arc::ptr_eq(source, &dictionary));
-                    visited.push(row_count);
-                }
-                Ok(())
-            },
-            1,
-            &mut 0,
-        )
-        .unwrap();
-        assert!(!nulls);
-        assert_eq!(visited, vec![2]);
-        let nulls = validate_encoded_keys_and_root_nulls_observed::<
-            crate::runtime::task::ExecutionFailure,
-            _,
-        >(&dictionary, &mut |_| Ok(()), 1, &mut 0)
-        .unwrap();
-        assert!(nulls);
     }
 }
 

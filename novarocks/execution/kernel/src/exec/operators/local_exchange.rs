@@ -708,7 +708,16 @@ impl LocalExchange {
                 .collect::<Result<Vec<_>, _>>()?;
             let rows = ReachableRows::indices(chunk.len(), &selected);
             if applies.is_some() {
-                require_non_null_keys(&arrays, &types, &rows, &checkpoint)?;
+                // A selected row needs every key. Only a key declared nullable
+                // can still lack one.
+                for (array, ty) in arrays.iter().zip(&types).filter(|(_, ty)| ty.nullable()) {
+                    require_non_null_keys(
+                        std::slice::from_ref(array),
+                        std::slice::from_ref(ty),
+                        &rows,
+                        &checkpoint,
+                    )?;
+                }
             }
             let hash_row = if canonical_map {
                 exchange_v2_hashes_observed

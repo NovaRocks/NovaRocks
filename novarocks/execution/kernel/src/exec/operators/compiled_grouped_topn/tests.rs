@@ -773,9 +773,9 @@ fn partial_chunks(f: &Fixture, offset: usize, len: usize) -> Vec<Chunk> {
     let state = RuntimeState::default();
     let mut processor = TestDriver::new(operator.as_mut(), &state);
     processor
-        .input_without_output(Chunk::new_like(
+        .input_without_output(Chunk::new_with_chunk_schema(
             f.input.record_batch().slice(offset, len),
-            &f.input,
+            f.input.chunk_schema_ref(),
         ))
         .unwrap();
     processor.signal_eos().unwrap();

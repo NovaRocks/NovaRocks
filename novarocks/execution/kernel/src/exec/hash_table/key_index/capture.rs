@@ -358,31 +358,57 @@ impl CaptureBuilder {
     ) -> ExecutionResult<CapturedPageId> {
         let result = (|| {
             self.check()?;
-            self.push(page, conversions, work)
+            let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
+            checkpoint()?;
+            let input = KeyInput::new_for_spec(
+                self.domain.spec(),
+                page.arrays,
+                page.bindings,
+                page.readable,
+                page.occurrences,
+                conversions,
+                work.owner,
+                &checkpoint,
+            )?;
+            self.push(input, work)
         })();
         if let Err(cause) = &result {
             self.latch(cause.clone());
         }
         result
     }
-    fn push(
+    /// Capture a page whose `rows` are all readable and offered once each, in
+    /// physical order. No bitmap or row-number vector is built.
+    pub(crate) fn push_whole(
         &mut self,
-        page: EvaluatedPage<'_>,
+        arrays: &[ArrayRef],
+        bindings: &[FunctionValueType],
+        rows: usize,
         conversions: &mut ValueConversionContext,
         work: &CaptureWork<'_>,
     ) -> ExecutionResult<CapturedPageId> {
+        let result = (|| {
+            self.check()?;
+            let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
+            checkpoint()?;
+            let input = KeyInput::whole_for_spec(
+                self.domain.spec(),
+                arrays,
+                bindings,
+                rows,
+                conversions,
+                work.owner,
+                &checkpoint,
+            )?;
+            self.push(input, work)
+        })();
+        if let Err(cause) = &result {
+            self.latch(cause.clone());
+        }
+        result
+    }
+    fn push(&mut self, input: KeyInput, work: &CaptureWork<'_>) -> ExecutionResult<CapturedPageId> {
         let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
-        checkpoint()?;
-        let input = KeyInput::new_for_spec(
-            self.domain.spec(),
-            page.arrays,
-            page.bindings,
-            page.readable,
-            page.occurrences,
-            conversions,
-            work.owner,
-            &checkpoint,
-        )?;
         // Scope this original scratch to this actual creator. Cross-page
         // capacity reuse would need its own real last-allocation custody facts.
         let (hashes, counts) = {

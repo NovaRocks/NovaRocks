@@ -776,15 +776,7 @@ fn publish_concat(
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<Chunk> {
     let (_, columns, rows) = batch.into_parts();
-    wrap_schema_output(
-        source.chunk_schema_ref(),
-        source.position_shard_source().cloned(),
-        columns,
-        rows,
-        retained,
-        storage,
-        control,
-    )
+    wrap_source_rows(source, columns, rows, retained, storage, control)
 }
 
 fn assemble_part(
@@ -824,15 +816,38 @@ fn wrap_output(
     owner: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<Chunk> {
-    wrap_schema_output(
-        source.chunk_schema_ref(),
-        source.position_shard_source().cloned(),
+    wrap_source_rows(
+        source,
         columns,
         rows,
         owner,
         owner.storage_lifetime(),
         control,
     )
+}
+
+fn wrap_source_rows(
+    source: &Chunk,
+    columns: Vec<ArrayRef>,
+    rows: usize,
+    owner: &dyn InputConstructionOwner,
+    storage: ValueTypeStorageLifetime,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<Chunk> {
+    let mut output = Chunk::try_from_source_rows::<ExecutionFailure, _>(
+        source,
+        columns,
+        rows,
+        storage,
+        |step| {
+            control.checkpoint(0)?;
+            Ok(owner.observe(0, &[], step)?)
+        },
+    )?;
+    if let Some(position) = source.position_shard_source() {
+        output.set_position_shard_source(position.clone());
+    }
+    Ok(output)
 }
 
 fn wrap_schema_output(

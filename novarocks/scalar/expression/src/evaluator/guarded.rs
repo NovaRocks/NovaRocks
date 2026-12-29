@@ -1593,12 +1593,7 @@ pub(super) fn evaluate_tree<'a, R>(
             return Err(invalid("aggregate callback is not a lambda").into());
         };
         let allocator = allocator.ok_or_else(|| invalid("missing aggregate callback allocator"))?;
-        batch.validate_parameters(parameter_types, selection, work.control)?;
-        let mapped = novarocks_functions::LambdaElementRowMap::try_new(
-            selection,
-            batch.parent_ordinals(),
-            work.control,
-        )?;
+        let mapped = batch.validate_parameters(parameter_types, selection, work.control)?;
         let domain = Arc::new(input_source::ActualInvocationDomain::elements(
             &rows,
             1,

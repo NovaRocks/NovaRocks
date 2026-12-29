@@ -92,8 +92,11 @@ fn pages(
         .unwrap();
         if slot == 0 {
             for (start, len) in [(0, 2), (2, 0), (2, 1)] {
-                let page =
-                    Chunk::try_new_like(source.record_batch().slice(start, len), source).unwrap();
+                let page = Chunk::try_new_with_chunk_schema(
+                    source.record_batch().slice(start, len),
+                    source.chunk_schema_ref(),
+                )
+                .unwrap();
                 writer.push_payload(&page, work).unwrap();
             }
         }

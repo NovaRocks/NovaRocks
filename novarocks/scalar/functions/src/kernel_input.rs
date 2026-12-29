@@ -28,6 +28,20 @@ use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{CompileCheckpoints, FunctionValueType};
 
+/// A carrier whose type alone needs more than one work quantum to compare.
+#[cfg(test)]
+pub(crate) fn wide_argument(rows: usize) -> (FunctionValueType, arrow_array::ArrayRef) {
+    let fields = (0..300)
+        .map(|ordinal| arrow_schema::Field::new(format!("field_{ordinal}"), DataType::Int64, true))
+        .collect::<Vec<_>>();
+    let data_type = DataType::Struct(fields.into());
+    let values = arrow_array::new_null_array(&data_type, rows);
+    (
+        FunctionValueType::from_legacy_declared_projection(data_type, true),
+        values,
+    )
+}
+
 #[cfg(test)]
 mod constant_tests;
 #[cfg(test)]
@@ -157,8 +171,69 @@ impl<'a> EvaluationCheckpoints<'a> {
     }
 }
 
-/// Shared selected-carrier validation; logical identity belongs to the checked
-/// call, while encoded SQL NULLs are inspected without materializing a bitmap.
+/// The one argument check of a call entry: addressing, the logical type of a
+/// constant and the exact carrier. Values that the evaluator bound already hold
+/// their declared promises, so the work depends on the type and not on rows.
+pub(crate) fn validate_argument_carrier_observed(
+    argument: EvaluatedArgument<'_>,
+    selection: Selection<'_>,
+    value_type: &FunctionValueType,
+    control: &dyn KernelEvaluationControl,
+) -> Result<(), KernelFailure> {
+    control.checkpoint(0)?;
+    let mut work = EvaluationCheckpoints::new(control);
+    let result = check_carrier(argument, selection, value_type, &mut work);
+    work.finish_result(result)
+}
+
+fn check_carrier(
+    argument: EvaluatedArgument<'_>,
+    selection: Selection<'_>,
+    value_type: &FunctionValueType,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    argument.validate_shape_observed::<KernelFailure>(selection, || work.step())?;
+    if let Some(value) = argument.constant_value() {
+        work.step()?;
+        if !value
+            .value_type()
+            .fits_value_type_observed(value_type, || work.step())?
+        {
+            return Err(invalid(
+                "constant argument differs from its exact logical type or nullability",
+            ));
+        }
+    }
+    let carrier_matches = if argument.constant_value().is_some() {
+        // The existing ConstantPool source/representation policy is retained.
+        novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<KernelFailure>(
+            argument.array().data_type(),
+            value_type.data_type(),
+            novarocks_scalar_types::ArrowTypeProfile::Physical,
+            || work.step(),
+        )?
+    } else {
+        novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed::<
+            KernelFailure,
+        >(
+            value_type.data_type(),
+            argument.array().data_type(),
+            novarocks_scalar_types::ArrowTypeProfile::Value,
+            novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
+            || work.step(),
+        )?
+    };
+    if !carrier_matches {
+        return Err(invalid(
+            "evaluated argument differs from its exact selected type",
+        ));
+    }
+    work.step()
+}
+
+/// Check a carrier and its demanded values where no earlier owner did. Logical
+/// identity belongs to the checked call, while encoded SQL NULLs are inspected
+/// without materializing a bitmap.
 pub fn validate_argument_observed(
     argument: EvaluatedArgument<'_>,
     selection: Selection<'_>,
@@ -168,43 +243,7 @@ pub fn validate_argument_observed(
     control.checkpoint(0)?;
     let mut work = EvaluationCheckpoints::new(control);
     let result = (|| {
-        argument.validate_shape_observed::<KernelFailure>(selection, || work.step())?;
-        if let Some(value) = argument.constant_value() {
-            work.step()?;
-            if !value
-                .value_type()
-                .fits_value_type_observed(value_type, || work.step())?
-            {
-                return Err(invalid(
-                    "constant argument differs from its exact logical type or nullability",
-                ));
-            }
-        }
-        let carrier_matches = if argument.constant_value().is_some() {
-            // The existing ConstantPool source/representation policy is retained.
-            novarocks_scalar_types::arrow_data_types_exact_with_profile_observed::<KernelFailure>(
-                argument.array().data_type(),
-                value_type.data_type(),
-                novarocks_scalar_types::ArrowTypeProfile::Physical,
-                || work.step(),
-            )?
-        } else {
-            novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed::<
-                KernelFailure,
-            >(
-                value_type.data_type(),
-                argument.array().data_type(),
-                novarocks_scalar_types::ArrowTypeProfile::Value,
-                novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
-                || work.step(),
-            )?
-        };
-        if !carrier_matches {
-            return Err(invalid(
-                "evaluated argument differs from its exact selected type",
-            ));
-        }
-        work.step()?;
+        check_carrier(argument, selection, value_type, &mut work)?;
         // Shape validation established the Scalar's one physical row. Its
         // immutable value promise is checked once for nonempty demand, not
         // once per logical broadcast result. Other addressing domains retain
@@ -214,7 +253,7 @@ pub fn validate_argument_observed(
         } else {
             selection.len()
         };
-        if !value_type.nullable() {
+        if !value_type.nullable() && may_have_null(argument.array()) {
             for (ordinal, row) in selection.iter().take(rows_to_validate).enumerate() {
                 if logical_is_null(
                     argument.array().as_ref(),
@@ -226,8 +265,12 @@ pub fn validate_argument_observed(
                 }
             }
         }
-        if argument.constant_value().is_none() {
-            let shared = std::cell::RefCell::new(&mut work);
+        // The root was decided above. Rows are visited again only for values
+        // that the declaration requires below the root.
+        if argument.constant_value().is_none()
+            && required_value_check(argument.array(), value_type.typed_binding())
+                == RequiredValueCheck::Complete
+        {
             // Scalar demand broadcasts one immutable physical row. Validate
             // that row once while preserving the kernel's full output demand.
             let rows = selection
@@ -235,18 +278,16 @@ pub fn validate_argument_observed(
                 .take(rows_to_validate)
                 .enumerate()
                 .map(|(ordinal, row)| argument.value_row(ordinal, row));
-            novarocks_value_arrays::hydrate::validate_required_rows_observed(
+            novarocks_value_arrays::hydrate::validate_required_rows_in_proven_carrier_observed(
                 argument.array(),
                 value_type.typed_binding(),
-                novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
                 rows,
                 &mut |units| {
                     for _ in 0..units {
-                        shared.borrow_mut().step()?;
+                        work.step()?;
                     }
                     Ok(())
                 },
-                &mut |_| shared.borrow_mut().step(),
             )
             .map_err(|error| match error {
                 novarocks_value_arrays::ValueFailure::Caller(error) => error,
@@ -266,11 +307,26 @@ pub fn required_input_null() -> KernelFailure {
     invalid("non-null argument contains a selected SQL NULL")
 }
 
+/// Encoded, union and Null carriers hold logical NULLs that their own validity
+/// bitmap does not show. Every other carrier answers from its NULL count.
+fn may_have_null(array: &ArrayRef) -> bool {
+    matches!(
+        array.data_type(),
+        DataType::Null
+            | DataType::Union(..)
+            | DataType::RunEndEncoded(..)
+            | DataType::Dictionary(..)
+    ) || array.null_count() != 0
+}
+
 fn check_top_level(
     array: &ArrayRef,
     selection: Selection<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
+    if !may_have_null(array) {
+        return Ok(());
+    }
     for row in selection.iter() {
         if logical_is_null(array.as_ref(), row, 1, work)? {
             return Err(required_input_null());
@@ -304,6 +360,9 @@ pub fn validate_required_input_rows_observed(
     let result = (|| {
         if !ty.nullable() {
             check_top_level(array, selection, &mut work)?;
+        }
+        if required_value_check(array, ty.typed_binding()) != RequiredValueCheck::Complete {
+            return Ok(());
         }
         novarocks_value_arrays::hydrate::validate_required_rows_in_proven_carrier_observed(
             array,

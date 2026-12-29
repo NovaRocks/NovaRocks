@@ -28,13 +28,11 @@ use std::sync::Arc;
 use arrow::datatypes::DataType;
 use novarocks_execution_types::ResultPacketSequence;
 use novarocks_execution_types::{QueryExecutionId, QueryId};
-use novarocks_result_types::{
-    ClientRowProfile, ClientRowStreamCursor, RootOutputKind, ValidatedClientBody,
-};
+use novarocks_result_types::{ClientRowProfile, RootOutputKind, ValidatedClientBody};
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::root_delivery::{RetainedRootReply, RootReplyView};
+use super::root_delivery::{RetainedRootReply, RootSegment};
 use novarocks_coordination_types::{QueryExecutionError, QueryExecutionErrorKind};
 
 /// One client-visible name and its complete execution value binding.
@@ -308,9 +306,7 @@ impl EndDelivery {
 pub struct RootSegmentDelivery {
     execution_id: QueryExecutionId,
     sequence: ResultPacketSequence,
-    reply: Option<Arc<RetainedRootReply>>,
-    client_rows: Option<(ClientRowProfile, ClientRowStreamCursor)>,
-    rows: u64,
+    segment: Option<RootSegment>,
     resident_window: Option<super::RootRelayResidentWindow>,
     signal: DeliverySignal,
 }
@@ -324,61 +320,33 @@ impl RootSegmentDelivery {
         Option<super::RootRelayResidentWindow>,
     ) {
         let reply = self
-            .reply
+            .segment
             .take()
-            .expect("an internal segment owns its original reply");
+            .expect("an internal segment owns its original reply")
+            .into_holder();
         let signal = DeliverySignal {
             sender: self.signal.sender.take(),
         };
         (reply, signal, self.resident_window.take())
     }
 
-    /// `reply` must hold Data. ClientRows carries its frozen profile and the
-    /// row cursor before this body, against which the body already validated.
-    pub(crate) fn try_new(
+    /// The segment was checked when the relay accepted its response.
+    pub(crate) fn new(
         execution_id: QueryExecutionId,
         sequence: ResultPacketSequence,
-        reply: impl Into<Arc<RetainedRootReply>>,
-        client_rows: Option<(ClientRowProfile, ClientRowStreamCursor)>,
-        rows: u64,
-    ) -> Result<(Self, ResultDeliveryReceipt), QueryExecutionError> {
-        let reply = reply.into();
-        let body = match reply.outcome() {
-            RootReplyView::Data { body, .. } => body,
-            _ => {
-                return Err(result_protocol_error(
-                    "a root segment delivery requires a data item",
-                ));
-            }
-        };
-        if client_rows.is_some() != (reply.kind() == RootOutputKind::ClientRows) {
-            return Err(result_protocol_error(
-                "a root segment's row profile must match its output kind",
-            ));
-        }
-        if let Some((profile, before)) = client_rows {
-            let validated = before
-                .validate_body(profile, body)
-                .map_err(client_body_error)?;
-            if validated.after().completed_rows() - before.completed_rows() != rows {
-                return Err(result_protocol_error(
-                    "a root segment's row count differs from its body",
-                ));
-            }
-        }
+        segment: RootSegment,
+    ) -> (Self, ResultDeliveryReceipt) {
         let (signal, receipt) = DeliverySignal::channel();
-        Ok((
+        (
             Self {
                 execution_id,
                 sequence,
-                reply: Some(reply),
-                client_rows,
-                rows,
+                segment: Some(segment),
                 resident_window: None,
                 signal,
             },
             receipt,
-        ))
+        )
     }
 
     pub(crate) fn with_resident_window(mut self, window: super::RootRelayResidentWindow) -> Self {
@@ -399,41 +367,33 @@ impl RootSegmentDelivery {
     }
     /// Completed client rows follow validated payload boundaries.
     /// Internal domains validate their own counts and report zero here.
-    pub const fn rows(&self) -> u64 {
-        self.rows
+    pub fn rows(&self) -> u64 {
+        self.segment().rows()
     }
     pub fn kind(&self) -> RootOutputKind {
-        self.reply().kind()
+        self.segment().kind()
     }
-    fn reply(&self) -> &RetainedRootReply {
-        self.reply
+    fn segment(&self) -> &RootSegment {
+        self.segment
             .as_ref()
             .expect("root segment delivery owns its reply before completion")
     }
     /// The item's exact body bytes.
     pub fn body(&self) -> &[u8] {
-        match self.reply().outcome() {
-            RootReplyView::Data { body, .. } => body,
-            _ => unreachable!("a root segment delivery holds a data item"),
-        }
+        self.segment().body()
     }
     /// ClientRows payload spans, from the row cursor before this body.
     pub fn client_rows(&self) -> Option<ValidatedClientBody<'_>> {
-        let (profile, before) = self.client_rows?;
-        Some(
-            before
-                .validate_body(profile, self.body())
-                .expect("a root segment validated at construction"),
-        )
+        self.segment().client_rows()
     }
     /// Complete protocol consumption. The relay then retires its shared owner
     /// before acknowledging this receipt to the Backend.
     pub fn complete(mut self) {
-        drop(self.reply.take());
+        drop(self.segment.take());
         self.signal.finish(ResultDeliveryDisposition::Completed);
     }
     pub fn fail(mut self, error: QueryExecutionError) {
-        drop(self.reply.take());
+        drop(self.segment.take());
         self.signal
             .finish(ResultDeliveryDisposition::Failed(Box::new(error)));
     }
@@ -441,7 +401,7 @@ impl RootSegmentDelivery {
 
 impl Drop for RootSegmentDelivery {
     fn drop(&mut self) {
-        drop(self.reply.take());
+        drop(self.segment.take());
         self.signal.finish(ResultDeliveryDisposition::Dropped);
     }
 }
@@ -666,16 +626,6 @@ fn result_protocol_error(message: &'static str) -> QueryExecutionError {
     ))
 }
 
-fn client_body_error(error: novarocks_result_types::ClientBodyError) -> QueryExecutionError {
-    use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
-    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    QueryExecutionError::from_execution(ExecutionFailureInput::new(
-        error.failure_fact(),
-        SafeDetail::truncating(error.safe_detail()),
-        ExecutionFailureSite::Coordinator,
-    ))
-}
-
 /// These local channel observations grant no Task, Backend or physical-exit proof.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ResultOwnerObservation {
@@ -720,6 +670,31 @@ mod tests;
 #[cfg(any(test, feature = "test-support", novarocks_dev_controls))]
 pub mod testing {
     use super::*;
+    use novarocks_result_types::ClientRowStreamCursor;
+
+    /// Fixtures state the row count they expect the admitted body to complete.
+    fn admit(
+        reply: Arc<RetainedRootReply>,
+        client_rows: Option<(ClientRowProfile, ClientRowStreamCursor)>,
+        rows: u64,
+    ) -> Result<RootSegment, QueryExecutionError> {
+        use novarocks_coordination_types::{ExecutionFailureInput, ExecutionFailureSite};
+        use novarocks_execution_types::failure::FailureProjection;
+        let segment = RootSegment::admit(reply, client_rows).map_err(|error| {
+            QueryExecutionError::from_execution(ExecutionFailureInput::new(
+                error.failure_fact(),
+                error.safe_detail(),
+                ExecutionFailureSite::Coordinator,
+            ))
+        })?;
+        if segment.rows() != rows {
+            return Err(result_protocol_error(
+                "a root segment's row count differs from its body",
+            ));
+        }
+        Ok(segment)
+    }
+
     pub fn publish(
         resident: &crate::delivery::RootRelayResidentWindow,
         sequence: std::num::NonZeroU64,
@@ -728,12 +703,9 @@ pub mod testing {
         rows: u64,
         delivering: bool,
     ) -> bool {
-        resident.publish(crate::delivery::ResidentRootSegment {
-            sequence,
-            reply,
-            client_rows: Some(client_rows),
-            rows,
-        }) && (!delivering || resident.take().is_some())
+        admit(reply, Some(client_rows), rows)
+            .is_ok_and(|segment| segment.sequence() == sequence && resident.publish(segment))
+            && (!delivering || resident.take().is_some())
     }
     pub fn with_window(
         delivery: RootSegmentDelivery,
@@ -756,7 +728,8 @@ pub mod testing {
         client_rows: Option<(ClientRowProfile, ClientRowStreamCursor)>,
         rows: u64,
     ) -> Result<(RootSegmentDelivery, ResultDeliveryReceipt), QueryExecutionError> {
-        RootSegmentDelivery::try_new(execution_id, sequence, reply, client_rows, rows)
+        let segment = admit(reply.into(), client_rows, rows)?;
+        Ok(RootSegmentDelivery::new(execution_id, sequence, segment))
     }
     pub fn end(
         execution_id: QueryExecutionId,

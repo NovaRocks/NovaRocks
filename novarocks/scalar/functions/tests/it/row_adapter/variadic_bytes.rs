@@ -184,19 +184,8 @@ fn prefix_and_tail_keep_their_own_sparse_compact_scalar_and_pool_coordinates() {
 }
 
 #[test]
-fn null_prefix_cannot_hide_a_required_null_tail_and_wrong_domains_do_not_prepare() {
+fn wrong_domains_do_not_prepare() {
     let catalogue = prefix_catalogue();
-    let types = [
-        FunctionValueType::new(DataType::Utf8, true),
-        FunctionValueType::new(DataType::Utf8, false),
-    ];
-    let mut instance = instantiate(&catalogue, &types, None);
-    let nulls: ArrayRef = Arc::new(StringArray::from(vec![None::<&str>]));
-    let args = [EvaluatedArgument::Scalar(&nulls); 2];
-    assert!(matches!(
-        instance.evaluate(Selection::all(1), &args, &Control),
-        Err(KernelFailure::InvalidProgram(_))
-    ));
     let arguments = [DataType::Utf8, DataType::Binary].map(|ty| FunctionArgument::Value {
         value_type: FunctionValueType::new(ty, true),
         constant: None,

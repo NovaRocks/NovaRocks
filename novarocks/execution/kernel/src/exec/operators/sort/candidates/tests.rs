@@ -510,7 +510,7 @@ fn singleton(source: &Chunk, id: i32) -> Arc<Chunk> {
         ],
     )
     .unwrap();
-    Arc::new(Chunk::try_new_like(batch, source).unwrap())
+    Arc::new(Chunk::try_new_with_chunk_schema(batch, source.chunk_schema_ref()).unwrap())
 }
 
 #[test]

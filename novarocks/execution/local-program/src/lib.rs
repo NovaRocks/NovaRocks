@@ -71,19 +71,20 @@ pub use frozen_aggregate::{FrozenAggregateSelection, FrozenAggregateSelectionErr
 
 pub use connector_column_links::ConnectorLinkError;
 pub use program::{
-    AggregateTopNFilter, AnalyticOutputColumn, AssertRowsMode, ChangeEventOutputExpr,
-    ChangeEventSpec, FilterConsumerAtExpr, FilterConsumerAtJoinKey, FilterProducerAtExpr,
-    JoinDistributionMode, JoinOutputSource, JoinType, LimitScope, LocalExchangeAction,
-    LocalProgramError, LocalProgramGraph, LocalRowNumber, LocalSortMode, NestedLoopJoinType,
-    PartitionRank, ProgramAssertionApplicability, ProgramCompileError, ProgramContentApply,
-    ProgramContentApplyTarget, ProgramJoinCondition, ProgramJoinKey, ProgramNode, ProgramNodeKind,
-    ProgramPositionShardInput, ProgramScanSource, ProgramStream, ProgramWriteLayoutEffects,
-    ProjectExpressionSlot, ProjectExpressionSlots, RowAssertion, SetOpKind, SortExpression,
-    StaticAggregateCall, StaticAggregateOrder, StaticAggregateTypeSignature, StaticWindowFunction,
-    StaticWriterProjection, StreamOrderingKey, StreamingPreaggregationMode,
-    TableFunctionOutputSlot, WindowBoundary, WindowFrame, WindowFunctionKind, WindowOffset,
-    WindowType, WriterFinalAggregateCall, WriterFinalAggregatePlan, WriterPartialAggregateCall,
-    WriterStatisticsPlan, WriterStatisticsTarget,
+    AggregateTopNFilter, AnalyticOutputColumn, AssertRowsMode, BoundProgramGraph,
+    ChangeEventOutputExpr, ChangeEventSpec, FilterConsumerAtExpr, FilterConsumerAtJoinKey,
+    FilterProducerAtExpr, JoinDistributionMode, JoinOutputSource, JoinType, LimitScope,
+    LocalExchangeAction, LocalProgramError, LocalProgramGraph, LocalRowNumber, LocalSortMode,
+    NestedLoopJoinType, PartitionRank, ProgramAssertionApplicability, ProgramCompileError,
+    ProgramContentApply, ProgramContentApplyTarget, ProgramJoinCondition, ProgramJoinKey,
+    ProgramNode, ProgramNodeKind, ProgramPositionShardInput, ProgramScanSource, ProgramStream,
+    ProgramWriteLayoutEffects, ProjectExpressionSlot, ProjectExpressionSlots, RowAssertion,
+    SetOpKind, SortExpression, StaticAggregateCall, StaticAggregateOrder,
+    StaticAggregateTypeSignature, StaticWindowFunction, StaticWriterProjection, StreamOrderingKey,
+    StreamingPreaggregationMode, TableFunctionOutputSlot, WindowBoundary, WindowFrame,
+    WindowFunctionKind, WindowOffset, WindowType, WriterFinalAggregateCall,
+    WriterFinalAggregatePlan, WriterPartialAggregateCall, WriterStatisticsPlan,
+    WriterStatisticsTarget,
 };
 pub use provenance::*;
 pub use requirements::{

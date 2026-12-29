@@ -19,7 +19,7 @@
 //! State placement, group mapping and lineage remain execution/program owners.
 
 use crate::kernel_control::{compile_failure, invalid};
-use crate::kernel_input::{validate_argument_observed, validate_type_observed};
+use crate::kernel_input::{validate_argument_carrier_observed, validate_type_observed};
 use crate::{
     AggregateOrderKey, AggregateStateFormatIdentity, EvaluatedArgument, FunctionArgumentType,
     FunctionCallContract, FunctionResultType, KernelEvaluationControl, KernelFailure, Selection,
@@ -466,7 +466,7 @@ impl<'call, 'a> SelectedAggregateUpdateInput<'call, 'a> {
             .zip(contract.logical_argument_types())
             .chain(order_arguments.iter().zip(contract.order_argument_types()))
         {
-            validate_argument_observed(*argument, selection, value_type, control)?;
+            validate_argument_carrier_observed(*argument, selection, value_type, control)?;
         }
         Ok(Self {
             contract,
@@ -632,7 +632,7 @@ impl<'call, 'a> SelectedAggregateMergeInput<'call, 'a> {
             .state_input_type
             .as_ref()
             .expect("checked merge layout");
-        validate_argument_observed(state, selection, value_type, control)?;
+        validate_argument_carrier_observed(state, selection, value_type, control)?;
         Ok(Self {
             contract,
             selection,

@@ -20,6 +20,7 @@
 //! inputs, task capabilities, historical reports or cluster lifecycle are used.
 use crate::catalogue::builtin_engine_function_catalog;
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -292,7 +293,10 @@ fn public_n_state_column_runs_selected_single_and_partial_final_with_last_alias_
                     batch.run(&ctl).unwrap();
                     assert_eq!(batch.rows_processed(), 2);
                 }
-                let output = states.emit_evaluation(&[0, 1], 2, &ctl).unwrap();
+                let output = states
+                    .emit_evaluation(&[0, 1], 2, &ctl)
+                    .inspect(|out| assert_aggregate(states.handle().contract(), out))
+                    .unwrap();
                 let output = if partial {
                     let final_prepared =
                         prepare(name, value_type, limit_type, AggregateKernelPhase::Final).unwrap();
@@ -322,7 +326,10 @@ fn public_n_state_column_runs_selected_single_and_partial_final_with_last_alias_
                         batch.run(&ctl).unwrap();
                         assert_eq!(batch.rows_processed(), 2);
                     }
-                    final_states.emit_evaluation(&[0, 1], 2, &ctl).unwrap()
+                    final_states
+                        .emit_evaluation(&[0, 1], 2, &ctl)
+                        .inspect(|out| assert_aggregate(final_states.handle().contract(), out))
+                        .unwrap()
                 } else {
                     output
                 };

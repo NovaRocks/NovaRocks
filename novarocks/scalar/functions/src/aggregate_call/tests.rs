@@ -681,7 +681,7 @@ fn phase_contract_rejects_repeated_distinct_order_and_wrong_state_channels() {
 }
 
 #[test]
-fn row_errors_wrong_selection_types_lengths_and_nonnull_state_are_rejected() {
+fn row_errors_wrong_selection_types_and_lengths_are_rejected() {
     let fixture = Fixture::new(&[i64_type(true)], &[], i64_type(false));
     let call = fixture.call();
     let rows = [1, 4];
@@ -748,12 +748,6 @@ fn row_errors_wrong_selection_types_lengths_and_nonnull_state_are_rejected() {
                 &EvaluationControl(None),
             ));
         }
-        invalid_program(SelectedAggregateMergeInput::try_new(
-            &contract,
-            selection,
-            EvaluatedArgument::Column(&nulls),
-            &EvaluationControl(None),
-        ));
         let widened = AggregateCallContract::try_new(
             call.clone(),
             phase,
@@ -914,13 +908,13 @@ fn independent_equal_sparse_selection_comparison_is_interruptible_mid_work() {
 }
 
 #[test]
-fn nonnullable_selected_update_and_merge_rows_are_interruptible_mid_work() {
+fn wide_update_and_merge_carriers_are_interruptible_mid_work() {
     let rows = (0..300).map(|row| row * 2).collect::<Vec<_>>();
     let selection = Selection::try_sparse(600, &rows).unwrap();
-    let array: ArrayRef = Arc::new(Int64Array::from(vec![1; 600]));
+    let (value_type, array) = crate::kernel_input::wide_argument(600);
     let argument = EvaluatedArgument::Column(&array);
     let args = [argument];
-    let call = Fixture::new(&[i64_type(false)], &[], i64_type(false)).call();
+    let call = Fixture::new(std::slice::from_ref(&value_type), &[], value_type.clone()).call();
     let update = aggregate(call.clone(), AggregateKernelPhase::Single);
     let merge = aggregate(call, AggregateKernelPhase::Intermediate);
     SelectedAggregateUpdateInput::try_new(&update, selection, &args, &[], &EvaluationControl(None))

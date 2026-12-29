@@ -459,7 +459,7 @@ impl RelayExecutor {
             if delivering.is_none()
                 && let Some(segment) = resident.take()
             {
-                let sequence = segment.sequence;
+                let sequence = segment.sequence();
                 let resident_for_delivery = resident.clone();
                 // The real queue position is obtained before asking for the
                 // first visibility grant. The original bytes remain retained.
@@ -481,14 +481,11 @@ impl RelayExecutor {
                     }
                     visible = true;
                 }
-                let (delivery, receipt) = RootSegmentDelivery::try_new(
+                let (delivery, receipt) = RootSegmentDelivery::new(
                     activation.execution(),
                     ResultPacketSequence::new(sequence.get() - 1),
-                    segment.reply,
-                    segment.client_rows,
-                    segment.rows,
-                )
-                .map_err(report)?;
+                    segment,
+                );
                 let delivery = delivery.with_resident_window(resident_for_delivery);
                 let receipt_wait = {
                     let state = lock_state(state);
@@ -604,7 +601,7 @@ impl RelayExecutor {
                 Event::Read(result) => {
                     let sent = reading.take().expect("reply from the original read");
                     let reply = match *result {
-                        Ok(reply) => reply,
+                        Ok(reply) => Arc::new(reply),
                         Err(failure) => {
                             // Only the backoff ends this wait. A delivery
                             // receipt says nothing about the connection.
@@ -615,12 +612,7 @@ impl RelayExecutor {
                             continue;
                         }
                     };
-                    let client_rows = frontier.client_rows();
-                    let body = match reply.outcome() {
-                        RootReplyView::Data { body, .. } => Some(body),
-                        _ => None,
-                    };
-                    let step = frontier.accept(reply.response(), body).map_err(|error| {
+                    let step = frontier.accept(&reply).map_err(|error| {
                         report(QueryExecutionError::from_execution(
                             novarocks_coordination_types::ExecutionFailureInput::new(
                                 error.failure_fact(),
@@ -635,17 +627,12 @@ impl RelayExecutor {
                     // that carries no data yet.
                     errors.recovered(sent.wanted);
                     match step {
-                        RootRelayStep::Deliver { sequence, rows, .. } => {
+                        RootRelayStep::Deliver(segment) => {
                             summary.accepted_packets =
                                 summary.accepted_packets.checked_add(1).ok_or_else(|| {
                                     report(protocol("actual accepted packet count overflowed"))
                                 })?;
-                            if !resident.publish(ResidentRootSegment {
-                                sequence,
-                                reply: Arc::new(reply),
-                                client_rows,
-                                rows,
-                            }) {
+                            if !resident.publish(segment) {
                                 return Err(report(protocol(
                                     "original resident window rejected its next segment",
                                 )));

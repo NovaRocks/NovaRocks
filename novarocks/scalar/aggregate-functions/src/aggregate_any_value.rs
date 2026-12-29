@@ -395,6 +395,7 @@ pub(super) fn validate_contract(
 #[cfg(test)]
 mod failure_tests {
     use super::*;
+    use crate::aggregate_fold_tests::assert_final;
     use arrow_schema::{Field, Fields};
     use novarocks_functions::aggregate_scalar::AggScalarValue as V;
     use novarocks_scalar_types::{
@@ -863,6 +864,7 @@ mod failure_tests {
         let control = Control::default();
         let output = kernel
             .build_final(std::iter::once(&state), &control)
+            .inspect(|out| assert_final(kernel.contract(), out))
             .unwrap();
         assert_eq!(output.len(), 1);
         let steps = control.trace.lock().unwrap().len();

@@ -138,6 +138,35 @@ fn object_keeps_original_order_and_checks_unique_keys_at_all_depths() {
 }
 
 #[test]
+fn distinct_required_keys_satisfy_the_unique_constructors() {
+    let keys: [ArrayRef; 2] = ["a", "b"].map(|key| Arc::new(StringArray::from(vec![key])) as _);
+    let values = parse(vec![Some("1"), Some("null")]);
+    let args = [
+        EvaluatedArgument::Scalar(&keys[0]),
+        EvaluatedArgument::Scalar(&keys[1]),
+        EvaluatedArgument::Column(&values),
+        EvaluatedArgument::Column(&values),
+    ];
+    let key = FunctionValueType::new(DataType::Utf8, false);
+    let types = [key.clone(), key, json(false), json(false)];
+    for null_on_null in [false, true] {
+        let op = JsonFunction::Object {
+            null_on_null,
+            unique: true,
+        };
+        let (output, errors) = evaluate(prepared(op, &types, None), Selection::all(2), &args);
+        assert!(errors.is_empty());
+        assert_eq!(
+            texts(&output),
+            [
+                Some(r#"{"a":1,"b":1}"#.into()),
+                Some(r#"{"a":null,"b":null}"#.into())
+            ]
+        );
+    }
+}
+
+#[test]
 fn late_null_key_precedes_depth_error_and_next_row_succeeds() {
     let deep = format!("{}0{}", "[".repeat(1024), "]".repeat(1024));
     let left = parse(vec![None, Some(&deep), None, Some(&deep), Some("1")]);

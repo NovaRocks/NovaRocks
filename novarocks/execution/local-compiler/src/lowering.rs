@@ -447,8 +447,8 @@ fn lower_with_creation<
     // node has one execution owner; shared subgraphs remain unsupported.
     let mut order = Vec::new();
     let mut visited = BTreeSet::new();
-    let mut scans = BTreeSet::new();
-    let mut writers = BTreeSet::new();
+    let mut scans = 0usize;
+    let mut writers = 0usize;
     let mut stack = Vec::new();
     let mut expanded_nodes = physical.nodes().len();
     let mut channel_count = 0usize;
@@ -662,7 +662,7 @@ fn lower_with_creation<
         }
         if matches!(node.kind, NodeKind::Scan { .. }) {
             admit_scan(node, reads.get(&id), work)?;
-            scans.insert(id);
+            scans += 1;
         }
         if matches!(
             node.kind,
@@ -676,7 +676,7 @@ fn lower_with_creation<
                 work,
             )?;
             if matches!(node.kind, NodeKind::TableWriter { .. }) {
-                writers.insert(id);
+                writers += 1;
             }
         }
         let join = matches!(
@@ -698,16 +698,17 @@ fn lower_with_creation<
     if order.len() != physical.nodes().len() {
         return Err((FragmentCompileError::Invalid("unrepresented physical nodes")).into());
     }
-    // Each admitted scan found its recipe; a recipe for any other node is
-    // never silently left behind.
+    // Each admitted scan and writer found its recipe above, so equal counts
+    // prove exact coverage; a recipe for any other node is never silently left
+    // behind. Lowering then moves every recipe into its one owner.
     work.step()?;
-    if reads.len() != scans.len() {
+    if reads.len() != scans {
         return Err((FragmentCompileError::Invalid(
             "connector read recipe names no admitted scan node",
         ))
         .into());
     }
-    if writes.len() != writers.len() || writes.keys().any(|node| !writers.contains(node)) {
+    if writes.len() != writers {
         return Err((FragmentCompileError::Invalid(
             "connector write recipe names no admitted table writer",
         ))
@@ -2037,22 +2038,10 @@ fn lower_with_creation<
         }
         nodes.push(ProgramNode::new_local(id, vec![source_id], kind, layout).with_stream(stream));
     }
-    // Each inbound cut is consumed by exactly one lowered receiver, and each
-    // connector recipe by exactly one lowered scan.
+    // Each inbound cut is consumed by exactly one lowered receiver.
     if exchange_inputs.len() != package.cuts().inbound.len() {
         return Err((FragmentCompileError::Invalid(
             "inbound exchange cut has no lowered receiver",
-        ))
-        .into());
-    }
-    if !reads.is_empty() {
-        return Err(
-            (FragmentCompileError::Invalid("connector read recipe has no lowered scan")).into(),
-        );
-    }
-    if !writes.is_empty() {
-        return Err((FragmentCompileError::Invalid(
-            "connector write recipe has no lowered table writer",
         ))
         .into());
     }
@@ -2271,19 +2260,8 @@ fn lower_with_creation<
             });
             let sink = match physical.sink() {
                 FragmentSink::RootResult(contract) => {
-                    let mut slots = Vec::with_capacity(root_layout.slots().len());
-                    for slot in root_layout.slots() {
-                        slots.push(slot.as_u32());
-                        work.step()?;
-                    }
-                    work.flush()?;
-                    let bound = contract.as_ref().clone().bind_slots(&slots).map_err(|_| {
-                        FragmentCompileError::Invalid(
-                            "root result slots differ from its actual local output",
-                        )
-                    })?;
-                    work.flush()?;
-                    StaticSinkProgram::RootResult(Arc::new(bound))
+                    // The graph binds this contract to its actual root layout.
+                    StaticSinkProgram::RootResult(Arc::new(contract.as_ref().clone()))
                 }
                 FragmentSink::Result => StaticSinkProgram::Result,
                 _ => {
@@ -2320,16 +2298,22 @@ fn lower_with_creation<
         crate::creation::borrow_scope(&mut temporary),
     )?;
     let units = expressions.finish(crate::creation::borrow_scope(&mut temporary), work)?;
-    let graph = LocalProgramGraph::try_new_with_outputs_for_compile(
+    let program = BoundProgramGraph::try_new_for_compile(
         nodes,
         root,
-        &units,
+        units,
         profile,
         requirements,
-        Some(sink),
+        sink,
         summaries,
         work.control(),
-    )?;
+    )
+    .map_err(|error| match error {
+        ProgramCompileError::Program(LocalProgramError::ResultSlots) => {
+            FragmentCompileError::Invalid("root result slots differ from its actual local output")
+        }
+        error => error.into(),
+    })?;
     let facts = CompiledProgramFacts {
         input_completion: match physical.input_completion() {
             novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit => {
@@ -2346,8 +2330,7 @@ fn lower_with_creation<
     };
     match factory {
         Some(factory) => LocalProgram::try_new_with_creator_in(
-            graph,
-            units,
+            program,
             tokens,
             channels,
             operators,
@@ -2359,9 +2342,8 @@ fn lower_with_creation<
             work.control(),
         )
         .map_err(Into::into),
-        None => LocalProgram::try_new(
-            graph,
-            units,
+        None => LocalProgram::try_new_bound(
+            program,
             tokens,
             channels,
             operators,

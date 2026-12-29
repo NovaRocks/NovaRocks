@@ -495,21 +495,6 @@ struct TypedOps<K: PreparedAggregateKernel> {
     helper_memory: bool,
 }
 impl<K: PreparedAggregateKernel> TypedOps<K> {
-    fn validate_metadata(&self) -> Result<(), KernelFailure> {
-        if self.kernel.has_invocation_data() != self.invocation_data
-            || self.kernel.requires_emission_context() != self.emission_context
-            || self.kernel.requires_helper_memory() != self.helper_memory
-            || self.kernel.supports_local_stages() != self.local_stages_supported
-            || self.kernel.memory_policy() != self.policy
-            || !Arc::ptr_eq(self.kernel.contract(), &self.contract)
-        {
-            Err(internal(
-                "aggregate implementation changed its immutable metadata",
-            ))
-        } else {
-            Ok(())
-        }
-    }
     fn validate_slot(&self, slot: &AggregateStateSlot<'_>) -> Result<(), KernelFailure> {
         if !std::ptr::addr_eq(slot.owner.as_ref(), self as &dyn ErasedAggregateOps) {
             Err(invalid("aggregate slot differs from exact typed adapter"))
@@ -543,7 +528,6 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<PreparedAggregateHandle, KernelFailure> {
-        self.validate_metadata()?;
         if self.contract.phase() != crate::AggregateKernelPhase::Single
             || !Arc::ptr_eq(self.contract.call(), contract.call())
             || !matches!(
@@ -577,7 +561,6 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         &self,
         ordinal: usize,
     ) -> Result<crate::AggregateArgumentEncoding<'_>, KernelFailure> {
-        self.validate_metadata()?;
         let fact = self.kernel.argument_encoding(ordinal);
         fact.validate_scope(self.contract.as_ref(), ordinal)?;
         Ok(fact.bind_installed(self))
@@ -597,11 +580,9 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
-        self.validate_metadata()?;
         let state =
             create_aggregate_state_with_allocator(self.kernel.as_ref(), allocator, control)?;
         self.validate_retained(&state)?;
-        self.validate_metadata()?;
         // SAFETY: the private caller checked the layout of this exact K::State
         // and exclusively borrowed storage. State is moved exactly once.
         unsafe {
@@ -636,7 +617,6 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         } else {
             None
         };
-        self.validate_metadata()?;
         let invocation = AggregateUpdateInvocation::try_new_evaluation_for_installed(
             self,
             self.kernel.as_ref(),
@@ -673,7 +653,6 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         } else {
             None
         };
-        self.validate_metadata()?;
         let invocation = AggregateMergeInvocation::try_new_evaluation(
             self.kernel.as_ref(),
             input,
@@ -701,7 +680,6 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         allocator: Option<&Arc<dyn crate::AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<ArrayRef, EvaluationFailure> {
-        self.validate_metadata()?;
         // The lease outlives the observer's temporary diagnostics. Returned
         // causes keep their original responsibility after this scope exits.
         let _helper_lease = if self.helper_memory {
@@ -733,7 +711,6 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         finish_observation(
             &observed,
             finish_evaluation_lifecycle(result, || {
-                self.validate_metadata()?;
                 let mut work = EvaluationCheckpoints::new(control);
                 for state in typed {
                     self.validate_retained(state)?;
@@ -775,24 +752,20 @@ impl<K: PreparedAggregateKernel> BatchExecution for UpdateFrame<'_, '_, K> {
         }
         // Consumed on both success and failure: the exact batch is never replayed.
         self.finished = true;
-        let result = (|| {
-            control.checkpoint(0)?;
-            self.adapter.validate_metadata()?;
-            while let Some(ordinal) = self.invocation.next_selected_ordinal() {
-                let slot = &mut self.states[self.mapping[ordinal]];
-                self.adapter.validate_slot(slot)?;
-                // SAFETY: the slot is initialized by the same private adapter. Each
-                // iteration borrows just one State and expires it before the next,
-                // so repeated group mappings create no aliased mutable references.
-                let state = unsafe { slot.pointer.cast::<K::State>().as_mut() };
-                self.adapter.validate_retained(state)?;
-                let result = self.invocation.update_next_evaluation(state, control);
-                finish_evaluation_lifecycle(result, || self.adapter.validate_retained(state))?;
-                self.processed += 1;
-            }
-            control.checkpoint(0).map_err(Into::into)
-        })();
-        finish_evaluation_lifecycle(result, || self.adapter.validate_metadata())
+        control.checkpoint(0)?;
+        while let Some(ordinal) = self.invocation.next_selected_ordinal() {
+            let slot = &mut self.states[self.mapping[ordinal]];
+            self.adapter.validate_slot(slot)?;
+            // SAFETY: the slot is initialized by the same private adapter. Each
+            // iteration borrows just one State and expires it before the next,
+            // so repeated group mappings create no aliased mutable references.
+            let state = unsafe { slot.pointer.cast::<K::State>().as_mut() };
+            self.adapter.validate_retained(state)?;
+            let result = self.invocation.update_next_evaluation(state, control);
+            finish_evaluation_lifecycle(result, || self.adapter.validate_retained(state))?;
+            self.processed += 1;
+        }
+        control.checkpoint(0).map_err(Into::into)
     }
     fn retained_preparation_bytes(&self) -> usize {
         self.invocation.retained_preparation_bytes()
@@ -815,23 +788,19 @@ impl<K: PreparedAggregateKernel> BatchExecution for MergeFrame<'_, '_, K> {
             return Err(KernelFailure::InstanceFailed.into());
         }
         self.finished = true;
-        let result = (|| {
-            control.checkpoint(0)?;
-            self.adapter.validate_metadata()?;
-            while let Some(ordinal) = self.invocation.next_selected_ordinal() {
-                let slot = &mut self.states[self.mapping[ordinal]];
-                self.adapter.validate_slot(slot)?;
-                // SAFETY: exact generic adapter identity and unique per-iteration
-                // borrow prove State type, alignment, initialization and exclusivity.
-                let state = unsafe { slot.pointer.cast::<K::State>().as_mut() };
-                self.adapter.validate_retained(state)?;
-                let result = self.invocation.merge_next_evaluation(state, control);
-                finish_evaluation_lifecycle(result, || self.adapter.validate_retained(state))?;
-                self.processed += 1;
-            }
-            control.checkpoint(0).map_err(Into::into)
-        })();
-        finish_evaluation_lifecycle(result, || self.adapter.validate_metadata())
+        control.checkpoint(0)?;
+        while let Some(ordinal) = self.invocation.next_selected_ordinal() {
+            let slot = &mut self.states[self.mapping[ordinal]];
+            self.adapter.validate_slot(slot)?;
+            // SAFETY: exact generic adapter identity and unique per-iteration
+            // borrow prove State type, alignment, initialization and exclusivity.
+            let state = unsafe { slot.pointer.cast::<K::State>().as_mut() };
+            self.adapter.validate_retained(state)?;
+            let result = self.invocation.merge_next_evaluation(state, control);
+            finish_evaluation_lifecycle(result, || self.adapter.validate_retained(state))?;
+            self.processed += 1;
+        }
+        control.checkpoint(0).map_err(Into::into)
     }
     fn retained_preparation_bytes(&self) -> usize {
         self.invocation.retained_preparation_bytes()

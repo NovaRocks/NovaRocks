@@ -28,6 +28,7 @@ use arrow_array::{
     Float64Array, Int32Array, Int64Array, StringArray,
 };
 use arrow_schema::DataType;
+use novarocks_functions::testkit::output_contract::{assert_aggregate, assert_window};
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionUseId,
@@ -283,7 +284,9 @@ fn run_window(
         partition.retained_bytes().unwrap(),
         partition.retained_upper_bound()
     );
-    let output = partition.evaluate(Selection::all(rows), rows, &control)?;
+    let output = partition
+        .evaluate(Selection::all(rows), rows, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))?;
     partition.finish(&control)?;
     let (_, values, errors) = output.into_parts();
     assert!(errors.is_empty());
@@ -319,7 +322,9 @@ fn oracle(
             .prepare_update_batch(&mapping, input, &control)?
             .run(&control)?;
     }
-    column.emit(&[0], 1, &control)
+    column
+        .emit(&[0], 1, &control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
 }
 
 /// The window against the per-frame oracle. A partition fails exactly when
@@ -882,6 +887,7 @@ fn sparse_output_emits_selected_rows_after_complete_partition_work() {
     let rows = [1, 3];
     let output = partition
         .evaluate(Selection::try_sparse(4, &rows).unwrap(), 2, &control)
+        .inspect(|out| assert_window(window.contract(), out))
         .unwrap();
     assert_eq!(
         output
@@ -1071,7 +1077,10 @@ fn every_window_lifecycle_callback_keeps_the_original_cause_and_poisons_the_part
                 begin(&window, &arguments, &peers, &frames, &Control::default()).unwrap();
             match stage {
                 1 => {
-                    partition.evaluate(selected, 2, &baseline).unwrap();
+                    partition
+                        .evaluate(selected, 2, &baseline)
+                        .inspect(|out| assert_window(window.contract(), out))
+                        .unwrap();
                 }
                 2 => {
                     assert_eq!(
@@ -1443,9 +1452,13 @@ fn approx_set_rebuilds_prefix_when_the_excluded_row_changes() {
         )
         .unwrap();
     let host = Arc::new(TrackedHost::default());
-    let mut partition = begin_tracked(kernel, &logical, &[], &frames, host.clone()).unwrap();
+    let mut partition =
+        begin_tracked(kernel.clone(), &logical, &[], &frames, host.clone()).unwrap();
     let control = Control::default();
-    let output = partition.evaluate(Selection::all(5), 5, &control).unwrap();
+    let output = partition
+        .evaluate(Selection::all(5), 5, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
+        .unwrap();
     let sketches = output
         .values()
         .as_any()
@@ -1486,9 +1499,13 @@ fn bitwise_fold_rebuilds_distinct_keys_after_exclusion_and_recovery() {
         )
         .unwrap();
     let host = Arc::new(TrackedHost::default());
-    let mut partition = begin_tracked(kernel, &logical, &[], &frames, host.clone()).unwrap();
+    let mut partition =
+        begin_tracked(kernel.clone(), &logical, &[], &frames, host.clone()).unwrap();
     let control = Control::default();
-    let output = partition.evaluate(Selection::all(5), 5, &control).unwrap();
+    let output = partition
+        .evaluate(Selection::all(5), 5, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
+        .unwrap();
     assert_eq!(
         output
             .values()
@@ -1525,6 +1542,7 @@ fn array_agg_retains_frame_encounter_order_when_bounds_change() {
             begin_tracked(kernel.clone(), &logical, &[], &frames, host.clone()).unwrap();
         let output = partition
             .evaluate(Selection::all(ROWS), ROWS, &control)
+            .inspect(|out| assert_window(kernel.contract(), out))
             .unwrap();
         for (row, frame) in frames.into_iter().enumerate() {
             assert_eq!(
@@ -1555,7 +1573,8 @@ fn tracked_array_distinct_orders_retained_rows_and_replays_sparse_selection() {
         )),
     );
     let host = Arc::new(TrackedHost::default());
-    let mut partition = begin_tracked(kernel, &logical, &logical, &frames, host.clone()).unwrap();
+    let mut partition =
+        begin_tracked(kernel.clone(), &logical, &logical, &frames, host.clone()).unwrap();
     let control = Control::default();
     let expected: [&[i64]; 6] = [
         &[],
@@ -1572,6 +1591,7 @@ fn tracked_array_distinct_orders_retained_rows_and_replays_sparse_selection() {
                 selected.len(),
                 &control,
             )
+            .inspect(|out| assert_window(kernel.contract(), out))
             .unwrap();
         let arrays = output
             .values()
@@ -1613,13 +1633,16 @@ fn tracked_array_distinct_keeps_original_float_representatives_across_frames() {
     let frames = ranges(&[(0, 2), (0, 4), (0, 4), (1, 4)]);
     let kernel = tracked_window("array_agg", &logical, &[], true);
     let host = Arc::new(TrackedHost::default());
-    let mut partition = begin_tracked(kernel, &logical, &[], &frames, Arc::clone(&host)).unwrap();
+    let mut partition =
+        begin_tracked(kernel.clone(), &logical, &[], &frames, Arc::clone(&host)).unwrap();
     let control = Control::default();
     let first = partition
         .evaluate(Selection::try_sparse(4, &[0, 1]).unwrap(), 2, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
         .unwrap();
     let next = partition
         .evaluate(Selection::try_sparse(4, &[2, 3]).unwrap(), 2, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
         .unwrap();
     let bits = |values: &ArrayRef, row| {
         let array = values.as_any().downcast_ref::<ListArray>().unwrap();
@@ -1712,9 +1735,13 @@ fn tracked_array_distinct_retains_map_entry_order_until_first_representation_lea
     let frames = ranges(&[(0, 0), (0, 2), (1, 3)]);
     let kernel = tracked_window("array_agg", &logical, &[], true);
     let host = Arc::new(TrackedHost::default());
-    let mut partition = begin_tracked(kernel, &logical, &[], &frames, Arc::clone(&host)).unwrap();
+    let mut partition =
+        begin_tracked(kernel.clone(), &logical, &[], &frames, Arc::clone(&host)).unwrap();
     let control = Control::default();
-    let array = partition.evaluate(Selection::all(3), 3, &control).unwrap();
+    let array = partition
+        .evaluate(Selection::all(3), 3, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
+        .unwrap();
     let result = array.values().as_any().downcast_ref::<ListArray>().unwrap();
     assert!(result.is_null(0));
     for (row, expected) in [(1, ["a", "b"]), (2, ["b", "a"])] {
@@ -1774,9 +1801,13 @@ fn tracked_array_distinct_json_keeps_the_first_actual_value_in_each_frame() {
     let frames = ranges(&[(0, 1), (0, 2), (1, 3), (2, 4), (3, 5), (4, 5)]);
     let kernel = tracked_window_with_options("array_agg", &logical, &[], true, Some(&json), None);
     let host = Arc::new(TrackedHost::default());
-    let mut partition = begin_tracked(kernel, &logical, &[], &frames, Arc::clone(&host)).unwrap();
+    let mut partition =
+        begin_tracked(kernel.clone(), &logical, &[], &frames, Arc::clone(&host)).unwrap();
     let control = Control::default();
-    let array = partition.evaluate(Selection::all(6), 6, &control).unwrap();
+    let array = partition
+        .evaluate(Selection::all(6), 6, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
+        .unwrap();
     let result = array.values().as_any().downcast_ref::<ListArray>().unwrap();
     for (row, expected) in [
         vec![Some(one.as_slice())],
@@ -1811,9 +1842,12 @@ fn tracked_array_real_keeps_original_quiet_nan_bits() {
     let frames = ranges(&[(0, 2), (1, 2)]);
     let kernel = tracked_window("array_agg", &logical, &[], true);
     let host = Arc::new(TrackedHost::default());
-    let mut partition = begin_tracked(kernel, &logical, &[], &frames, host).unwrap();
+    let mut partition = begin_tracked(kernel.clone(), &logical, &[], &frames, host).unwrap();
     let control = Control::default();
-    let output = partition.evaluate(Selection::all(2), 2, &control).unwrap();
+    let output = partition
+        .evaluate(Selection::all(2), 2, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
+        .unwrap();
     let result = output
         .values()
         .as_any()
@@ -1852,9 +1886,12 @@ fn tracked_listagg_uses_original_order_and_measures_utf8_truncation() {
     let kernel = tracked_window("listagg", &logical, &order, false);
     let host = Arc::new(TrackedHost::default());
     let mut partition =
-        begin_tracked(kernel, &logical, &order, &frames, Arc::clone(&host)).unwrap();
+        begin_tracked(kernel.clone(), &logical, &order, &frames, Arc::clone(&host)).unwrap();
     let control = Control::default();
-    let output = partition.evaluate(Selection::all(3), 3, &control).unwrap();
+    let output = partition
+        .evaluate(Selection::all(3), 3, &control)
+        .inspect(|out| assert_window(kernel.contract(), out))
+        .unwrap();
     let result = output
         .values()
         .as_any()

@@ -19,6 +19,7 @@
 use super::*;
 use arrow_array::{Int32Array, StringArray};
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
@@ -333,6 +334,7 @@ fn approx_top_k_owner_same_original_core_final_and_binary_roundtrip_real_custody
         .unwrap();
         let out = c
             .emit_evaluation(&[2, 0, 1], 3, &Control::default())
+            .inspect(|out| assert_aggregate(c.handle().contract(), out))
             .unwrap();
         assert_eq!(out.len(), 3);
         assert_eq!(out.null_count(), 0);
@@ -545,7 +547,10 @@ fn approx_top_k_owner_intermediate_final_codec_and_full_merge_data_domain() {
         &Control::default(),
     )
     .unwrap();
-    let encoded = p.emit_evaluation(&[1, 0], 2, &Control::default()).unwrap();
+    let encoded = p
+        .emit_evaluation(&[1, 0], 2, &Control::default())
+        .inspect(|out| assert_aggregate(p.handle().contract(), out))
+        .unwrap();
     assert_eq!(encoded.data_type(), &DataType::Binary);
     assert_eq!(encoded.null_count(), 0);
     let mut f = column(
@@ -562,7 +567,10 @@ fn approx_top_k_owner_intermediate_final_codec_and_full_merge_data_domain() {
         .unwrap()
         .run(&Control::default())
         .unwrap();
-    let out = f.emit_evaluation(&[0, 1], 2, &Control::default()).unwrap();
+    let out = f
+        .emit_evaluation(&[0, 1], 2, &Control::default())
+        .inspect(|out| assert_aggregate(f.handle().contract(), out))
+        .unwrap();
     let list = out
         .as_any()
         .downcast_ref::<arrow_array::ListArray>()

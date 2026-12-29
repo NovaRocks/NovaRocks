@@ -17,6 +17,7 @@
 
 //! Actual selected N refusal behavior; register as a cfg(test) aggregate_n child.
 use super::*;
+use crate::aggregate_fold_tests::{assert_final, assert_state};
 use arrow_array::{Int64Array, StringArray};
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -401,6 +402,7 @@ fn n_every_decode_and_serialization_allocation_refusal_keeps_typed_journal_and_r
         let retained = partial.retained_bytes(&state);
         let wire = partial
             .build_intermediate(std::iter::once(&state), &Control::default())
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         let serial_allocations = host.ledger.lock().unwrap().attempts - initial;
         assert!(serial_allocations > 0);
@@ -474,11 +476,13 @@ fn n_every_update_merge_serialize_final_checkpoint_is_bounded_and_preserves_caus
         let control = Control::default();
         let wire = partial
             .build_intermediate(std::iter::once(&state), &control)
+            .inspect(|out| assert_state(partial.contract(), out))
             .unwrap();
         let serial_steps = control.trace.lock().unwrap().len();
         let control = Control::default();
         partial
             .build_final(std::iter::once(&state), &control)
+            .inspect(|out| assert_final(partial.contract(), out))
             .unwrap();
         let final_steps = control.trace.lock().unwrap().len();
         let mut merged = new_state(&final_kernel, host.clone());

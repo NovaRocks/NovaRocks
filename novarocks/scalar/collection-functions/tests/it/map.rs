@@ -24,10 +24,11 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, FunctionArgumentType,
-    FunctionBindingError, FunctionIntrinsicRowError, FunctionValueType, KernelFailure,
-    PreparedScalarKernel, ScalarEvaluationInstance, Selection,
+    FunctionBindingError, FunctionIntrinsicRowError, FunctionValueType, PreparedScalarKernel,
+    ScalarEvaluationInstance, Selection,
     authoring::{
         ArgumentControl, FunctionNullBehavior, row::kernel_reason::INVALID_FUNCTION_ARGUMENT,
     },
@@ -201,7 +202,7 @@ fn composite_keys_report_the_first_problem_in_selected_order() {
     for kernel in kernels(&prepare("map", &types)) {
         assert!(!kernel.contract().result_type().nullable());
         let rows = instance(kernel)
-            .evaluate(
+            .evaluate_checked(
                 Selection::try_sparse(4, &[1, 2, 3]).unwrap(),
                 &args,
                 &EvaluationRecorder::new(false, None),
@@ -279,7 +280,7 @@ fn map_concat_replaces_the_pair_at_its_first_position_and_resets_each_row() {
 }
 
 #[test]
-fn map_concat_direct_nullable_roots_in_both_positions_still_validate_all_arguments() {
+fn map_concat_direct_nullable_roots_return_null_and_keep_each_declaration() {
     let input: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>([Some(
         vec![Some(1)],
     )]));
@@ -287,7 +288,7 @@ fn map_concat_direct_nullable_roots_in_both_positions_still_validate_all_argumen
     let args = [EvaluatedArgument::Column(&input); 2];
     for constructor in kernels(&prepare("map", &[ty.clone(), ty])) {
         let rows = instance(constructor)
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(1),
                 &args,
                 &EvaluationRecorder::new(false, None),
@@ -305,7 +306,7 @@ fn map_concat_direct_nullable_roots_in_both_positions_still_validate_all_argumen
                 &[nullable.clone(), nullable.clone()],
             )) {
                 let output = instance(kernel)
-                    .evaluate(
+                    .evaluate_checked(
                         Selection::all(1),
                         &args,
                         &EvaluationRecorder::new(false, None),
@@ -320,17 +321,6 @@ fn map_concat_direct_nullable_roots_in_both_positions_still_validate_all_argumen
                 pair.bound().selected.argument_types.as_ref(),
                 &types.map(FunctionArgumentType::Value)
             );
-            let args = [EvaluatedArgument::Column(&missing); 2];
-            for kernel in kernels(&pair) {
-                assert!(matches!(
-                    instance(kernel).evaluate(
-                        Selection::all(1),
-                        &args,
-                        &EvaluationRecorder::new(false, None)
-                    ),
-                    Err(KernelFailure::InvalidProgram(_))
-                ));
-            }
         }
     }
 }

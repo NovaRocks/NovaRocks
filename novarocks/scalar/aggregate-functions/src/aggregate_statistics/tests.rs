@@ -18,6 +18,7 @@
 use super::*;
 use crate::aggregate_fold_tests::{prepare, run_columns};
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+use novarocks_functions::testkit::output_contract::assert_window;
 
 fn types(ty: DataType, arity: usize) -> Vec<FunctionValueType> {
     vec![FunctionValueType::new(ty, true); arity]
@@ -201,6 +202,7 @@ fn regression_distinct_uses_pairs_and_rebuilds_each_moving_frame() {
         .unwrap();
     let (_, out, _) = partition
         .evaluate(Selection::all(6), 6, &control)
+        .inspect(|out| assert_window(window.contract(), out))
         .unwrap()
         .into_parts();
     assert_eq!(

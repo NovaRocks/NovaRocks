@@ -777,6 +777,8 @@ struct PreparingExecution {
         Arc<dyn novarocks_execution::exec::node::table_writer::WriterResourceView>,
     >,
     live: Arc<()>,
+    replacement:
+        std::sync::OnceLock<novarocks_connector_api::connector::write_stack::ConnectorWriterHandle>,
 }
 
 #[async_trait::async_trait]
@@ -794,6 +796,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteExecution
     ) -> Result<ConnectorPreparedWriter, ConnectorError> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let handle = self.replacement.get().cloned().unwrap_or(handle);
         let value = ConnectorPreparedWriter::new(handle, self.live.clone());
         if let Some(view) = self.budget.get() {
             view.allocate_required(std::alloc::Layout::new::<[u8; 16384]>(), &mut || {
@@ -849,6 +852,47 @@ fn preparation_reuses_only_the_same_target_definition_and_complete_input() {
     drop((cache, first));
     assert_eq!(Arc::strong_count(&provider.live), 2);
     drop(second);
+    assert_eq!(Arc::strong_count(&provider.live), 1);
+}
+
+/// The connector authors the prepared handle, so one naming another write
+/// binding is refused while this writer binds, before any root output opens.
+#[test]
+fn a_prepared_handle_for_another_binding_is_refused_at_binding() {
+    use novarocks_connector_api::connector::write_stack::{
+        TypedConnectorWriteRuntime, WriteRuntimeAdapter,
+    };
+    struct ForeignRuntime(ConnectorWriteBinding);
+    impl TypedConnectorWriteRuntime for ForeignRuntime {
+        type CommitSession = ();
+        type WriterHandle = String;
+        type CommitFragment = String;
+
+        fn binding(&self) -> &ConnectorWriteBinding {
+            &self.0
+        }
+    }
+
+    let provider = Arc::new(PreparingExecution::default());
+    let foreign = WriteRuntimeAdapter::new(Arc::new(ForeignRuntime(binding("other_catalog"))));
+    assert!(
+        provider
+            .replacement
+            .set(foreign.wrap_writer_handle("target-0".to_owned()))
+            .is_ok()
+    );
+    let runtime = test_write_scan_runtime(execution_id(), FINST, provider.clone());
+    let error = bind(&runtime, &recipe(binding(TEST_WRITE_CATALOG), b"target-0"))
+        .err()
+        .expect("a foreign prepared handle must be refused");
+    assert_eq!(error.node(), Some(1));
+    assert!(
+        error
+            .detail()
+            .contains("does not name the recipe's write binding"),
+        "{error}"
+    );
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(Arc::strong_count(&provider.live), 1);
 }
 

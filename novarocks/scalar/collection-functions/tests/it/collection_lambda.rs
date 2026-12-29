@@ -29,7 +29,10 @@ use arrow_array::{
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{Field, Fields};
 use novarocks_functions::PureKernelAbi;
-use novarocks_scalar_types::{CallProofScope, ObservableEffects};
+use novarocks_functions::testkit::output_contract::{
+    DeliveredOutput, assert_higher_order, check_output,
+};
+use novarocks_scalar_types::{CallProofScope, FunctionIntrinsicRowError, ObservableEffects};
 use novarocks_scalar_types::{
     CompileControlError, DecimalOverflowPolicy, EvaluationRegionId, ExpressionEffectContext,
     ExpressionEffects, ExpressionUseId, SemanticParameters,
@@ -295,6 +298,7 @@ fn run_inputs(
     mut evaluate: impl FnMut(&LambdaBodyBatch) -> Result<(ArrayRef, Vec<RowDataError>), KernelFailure>,
 ) -> Result<Trial, KernelFailure> {
     let bodies = Arc::clone(kernel.body_contracts());
+    let contract = Arc::clone(kernel.contract());
     let mut instance = HigherOrderEvaluationInstance::instantiate(kernel, control)?;
     let host: Arc<dyn AggregateStateAllocator> = ledger.clone();
     let mut execution = instance.begin(selection, arguments, &host, control)?;
@@ -302,7 +306,7 @@ fn run_inputs(
     loop {
         match execution.advance(control)? {
             HigherOrderEvaluationStep::Request(obligation) => {
-                obligation.run_with(control, |demand| {
+                obligation.run_with::<KernelFailure>(control, |demand| {
                     let body = Arc::clone(demand.contract());
                     assert!(bodies.iter().any(|original| Arc::ptr_eq(original, &body)));
                     let batch = demand.batch();
@@ -327,10 +331,23 @@ fn run_inputs(
                         errors.into_boxed_slice(),
                     )
                     .map_err(KernelFailure::from)?;
-                    demand.complete(&body, selected)
+                    let checked = check_output(
+                        DeliveredOutput {
+                            values: selected.values(),
+                            errors: selected.errors(),
+                            original_rows: None,
+                        },
+                        body.result_type(),
+                        FunctionIntrinsicRowError::MayRaise,
+                    );
+                    let completed = demand.complete(&body, selected)?;
+                    // The kernel accepted this body result.
+                    checked.unwrap();
+                    Ok(completed)
                 })?
             }
             HigherOrderEvaluationStep::Complete(output) => {
+                assert_higher_order(&contract, &output);
                 let (_, output, errors) = output.into_parts();
                 return Ok(Trial {
                     output,
@@ -358,6 +375,112 @@ fn value(batch: &LambdaBodyBatch, parameter: usize, row: usize) -> Option<i64> {
         .unwrap();
     let physical = batch.parameter_position(parameter, row).unwrap();
     (!values.is_null(physical)).then(|| values.value(physical))
+}
+
+/// Whether a container declares a value at every position inside it.
+fn required_children(ty: &DataType) -> bool {
+    match ty {
+        DataType::List(item) => !item.is_nullable(),
+        DataType::Map(entries, _) => match entries.data_type() {
+            DataType::Struct(fields) => fields.iter().all(|field| !field.is_nullable()),
+            _ => false,
+        },
+        _ => true,
+    }
+}
+
+#[test]
+fn required_inputs_and_bodies_deliver_required_results_at_every_level() {
+    let lists = |lengths: [usize; 3]| -> ArrayRef {
+        let count = lengths.iter().sum::<usize>() as i64;
+        Arc::new(ListArray::new(
+            Arc::new(Field::new("item", DataType::Int64, false)),
+            OffsetBuffer::from_lengths(lengths),
+            Arc::new(Int64Array::from_iter_values(1..=count)),
+            None,
+        ))
+    };
+    let (items, other) = (lists([2, 0, 3]), lists([1, 2, 3]));
+    let seeds: ArrayRef = Arc::new(Int64Array::from(vec![7, 8, 9]));
+    let fields = Fields::from(vec![
+        Field::new("key", DataType::Int64, false),
+        Field::new("value", DataType::Int64, false),
+    ]);
+    let map: ArrayRef = Arc::new(MapArray::new(
+        Arc::new(Field::new(
+            "entries",
+            DataType::Struct(fields.clone()),
+            false,
+        )),
+        OffsetBuffer::from_lengths([2, 0, 1]),
+        StructArray::new(
+            fields,
+            vec![
+                Arc::new(Int64Array::from(vec![1, 2, 3])),
+                Arc::new(Int64Array::from(vec![10, 20, 30])),
+            ],
+            None,
+        ),
+        None,
+        false,
+    ));
+    for (name, inputs, body) in [
+        ("any_match", vec![&items], DataType::Boolean),
+        ("all_match", vec![&items], DataType::Boolean),
+        ("none_match", vec![&items], DataType::Boolean),
+        ("filter", vec![&items], DataType::Boolean),
+        ("transform", vec![&items], DataType::Int64),
+        ("zip_with", vec![&items, &other], DataType::Int64),
+        ("reduce", vec![&items, &seeds], DataType::Int64),
+        ("map_filter", vec![&map], DataType::Boolean),
+        ("transform_keys", vec![&map], DataType::Int64),
+        ("transform_values", vec![&map], DataType::Int64),
+        ("map_zip_with", vec![&map, &map], DataType::Int64),
+    ] {
+        let types = inputs
+            .iter()
+            .map(|array| FunctionValueType::new(array.data_type().clone(), false))
+            .collect::<Vec<_>>();
+        let kernel = prepared_types(
+            name,
+            &types,
+            FunctionValueType::new(body.clone(), false),
+            ExpressionEffects::PURE_VALUE,
+        );
+        let result = kernel.contract().result_type();
+        assert!(!result.nullable(), "{name}");
+        assert!(required_children(result.data_type()), "{name}: {result:?}");
+        let arguments = inputs
+            .iter()
+            .map(|array| EvaluatedArgument::Column(array))
+            .collect::<Vec<_>>();
+        let trial = run_inputs(
+            kernel,
+            &arguments,
+            Selection::all(3),
+            Arc::new(Ledger::default()),
+            &Control,
+            |batch| {
+                // Padding reaches the bodies of the zip functions as NULL.
+                let sums = (0..batch.parent_ordinals().len()).map(|row| {
+                    (0..batch.parameter_sources().len())
+                        .filter_map(|parameter| value(batch, parameter, row))
+                        .sum::<i64>()
+                });
+                let output: ArrayRef = if body == DataType::Boolean {
+                    Arc::new(sums.map(|sum| Some(sum % 2 == 0)).collect::<BooleanArray>())
+                } else {
+                    Arc::new(Int64Array::from_iter_values(sums))
+                };
+                Ok((output, vec![]))
+            },
+        )
+        .unwrap();
+        assert!(!trial.batches.is_empty(), "{name}");
+        assert!(trial.errors.is_empty(), "{name}");
+        assert_eq!(trial.output.len(), 3, "{name}");
+        assert_eq!(trial.output.null_count(), 0, "{name}");
+    }
 }
 
 #[test]

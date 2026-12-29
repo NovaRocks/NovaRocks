@@ -28,7 +28,7 @@ use novarocks_scalar_types::{
 
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::{internal, invalid};
-use crate::kernel_input::{EvaluationCheckpoints, logical_is_null, validate_argument_observed};
+use crate::kernel_input::{EvaluationCheckpoints, validate_argument_carrier_observed};
 use crate::{
     AggregateStateAllocator, CallEffectInput, EvaluatedArgument, FunctionArgumentType,
     FunctionBindingError, FunctionBindingResolver, FunctionBindingSelection, FunctionEffectOwner,
@@ -440,7 +440,6 @@ impl<'outer> LambdaBodyExecutor<'_, 'outer> {
 /// own lifetime owners, not inside this function state's retained bound.
 pub struct HigherOrderEvaluationInstance {
     instance: Box<dyn HigherOrderKernelInstance>,
-    prepared: Arc<dyn PreparedHigherOrderKernel>,
     contract: Arc<HigherOrderCallContract>,
     body: LambdaBodyContracts,
     retained_bound: usize,
@@ -470,13 +469,11 @@ impl HigherOrderEvaluationInstance {
         }
         let result = Self {
             instance,
-            prepared,
             contract,
             body,
             retained_bound,
             failed: false,
         };
-        result.validate_metadata()?;
         control.checkpoint(0)?;
         Ok(result)
     }
@@ -524,7 +521,6 @@ impl HigherOrderEvaluationInstance {
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'input>, KernelFailure> {
         control.checkpoint(0)?;
-        self.validate_metadata()?;
         self.retained_bytes()?;
         if self.body.len() != 1 || !Arc::ptr_eq(body.contract(), &self.body[0]) {
             return Err(invalid(
@@ -561,10 +557,9 @@ impl HigherOrderEvaluationInstance {
                 "bound lambda evaluator changed its immutable contract",
             ));
         }
-        self.validate_metadata()?;
         self.retained_bytes()?;
         control.checkpoint(0)?;
-        validate_output(
+        validate_row_errors(
             &self.contract,
             &self.body,
             selection,
@@ -573,14 +568,6 @@ impl HigherOrderEvaluationInstance {
             control,
         )?;
         Ok(output.values)
-    }
-    fn validate_metadata(&self) -> Result<(), KernelFailure> {
-        validate_prepared_metadata(
-            &self.prepared,
-            &self.contract,
-            &self.body,
-            self.retained_bound,
-        )
     }
 }
 
@@ -606,7 +593,7 @@ fn validate_ordinary_inputs(
             }
         });
     for (argument, ty) in arguments.iter().zip(expected) {
-        validate_argument_observed(*argument, selection, ty, control)?;
+        validate_argument_carrier_observed(*argument, selection, ty, control)?;
     }
     Ok(())
 }
@@ -628,7 +615,7 @@ fn validate_prepared_metadata(
     Ok(())
 }
 
-fn validate_output(
+fn validate_row_errors(
     contract: &HigherOrderCallContract,
     body: &LambdaBodyContracts,
     selection: Selection<'_>,
@@ -638,19 +625,6 @@ fn validate_output(
 ) -> Result<(), KernelFailure> {
     let values = output.values();
     let mut work = EvaluationCheckpoints::new(control);
-    if !values
-        .selection()
-        .same_rows_observed(selection, || work.step())?
-        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
-            values.values().data_type(),
-            contract.result_type().data_type(),
-            || work.step(),
-        )?
-    {
-        return Err(internal(
-            "higher-order output has an unrelated selection or type",
-        ));
-    }
     if output.required_body_errors.len() > values.errors().len() {
         return Err(internal(
             "required lambda evidence exceeds returned row errors",
@@ -705,22 +679,6 @@ fn validate_output(
         return Err(internal(
             "required lambda evidence has no matching parent row error",
         ));
-    }
-    if !contract.result_type().nullable() {
-        let mut errors = values.errors().iter().peekable();
-        for ordinal in 0..values.values().len() {
-            if errors
-                .peek()
-                .is_some_and(|error| error.selected_ordinal() == ordinal)
-            {
-                errors.next();
-                work.step()?;
-            } else if logical_is_null(values.values().as_ref(), ordinal, 1, &mut work)? {
-                return Err(internal(
-                    "non-null higher-order owner returned a successful SQL NULL",
-                ));
-            }
-        }
     }
     work.finish()
 }

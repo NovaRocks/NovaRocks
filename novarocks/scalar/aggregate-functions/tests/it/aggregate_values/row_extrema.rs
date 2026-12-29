@@ -25,6 +25,7 @@ use arrow_array::{
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::output_contract::{Stage, assert_values, assert_window};
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     CallProofScope, DecimalOverflowPolicy, ExpressionUseId, Number, NumberError, RelationCallId,
@@ -253,7 +254,17 @@ fn check_typed(
                 WindowProgress::Complete(WindowRowResult::Source {
                     channel: WindowArgument::Logical(0),
                     position,
-                }) => break Some(position),
+                }) => {
+                    // The declared value is read here, not through the
+                    // counted view.
+                    assert_values(
+                        Stage::Window,
+                        kernel.contract().call().function_id(),
+                        &input.slice(position, 1),
+                        kernel.contract().result_type(),
+                    );
+                    break Some(position);
+                }
                 _ => panic!("expected the original row or NULL"),
             }
         };
@@ -283,6 +294,7 @@ fn check_typed(
     let mut part = kernel.clone().begin_partition(partition, &Control).unwrap();
     let output = part
         .evaluate(Selection::all(input.len()), input.len(), &Control)
+        .inspect(|out| assert_window(kernel.contract(), out))
         .unwrap();
     assert_eq!(output.values().data_type(), input.data_type());
     for (row, (_, expected)) in frames.iter().enumerate() {

@@ -46,7 +46,8 @@ pub use compiled_layout_metadata_request::{
     CompiledSchemaRequestFailure, original_compiled_schema_metadata_request,
 };
 pub(crate) use filtered_output::normalize_filter_mask_observed;
-pub use hydrate::dictionary_hydration_required_observed;
+pub use hydrate::first_dictionary_hydration_observed;
+pub(crate) use hydrate::hydrate_dictionary_columns_from_observed;
 pub use hydrate::hydrate_dictionary_columns_owned_observed;
 pub use memory::record_batch_bytes;
 pub(crate) use memory::{

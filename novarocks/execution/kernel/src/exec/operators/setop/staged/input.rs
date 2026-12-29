@@ -22,7 +22,7 @@ use super::{
 use crate::{
     exec::{
         hash_table::{
-            key_index::{BulkMatch, CaptureBuilder, EvaluatedPage, KeyInput, PreparedKeyBatch},
+            key_index::{BulkMatch, CaptureBuilder, KeyInput, PreparedKeyBatch},
             partition_keys::source_key_owner,
         },
         operators::retained_views::{compact_growing_chunk_with_owners, contains_retained_bytes},
@@ -37,7 +37,7 @@ use crate::{
             shape::{ControlStep, SinkKernel, SinkStep, Transform},
             step::{AdmissionNext, NextStep},
         },
-        shared_stage::{funded_vec, stage_completion::RemainingDemand},
+        shared_stage::stage_completion::RemainingDemand,
     },
     runtime::{
         observable::Observable,
@@ -48,9 +48,7 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK;
-use novarocks_value_arrays::{
-    ByteLayout, ValueFailure, decode::ValueConversionContext, reachability::ReachableRows,
-};
+use novarocks_value_arrays::{ByteLayout, decode::ValueConversionContext};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -338,22 +336,6 @@ impl SinkKernel for SetOpInputOperator {
             let source = source_key_owner(&chunk, owner.as_ref())?;
             let work = self.ports.work(source.as_ref())?;
             let checkpoint = || work.control.checkpoint(0).map_err(ExecutionFailure::from);
-            let readable = ReachableRows::all(rows)
-                .materialize_observed(
-                    &mut |layout| work.owner.request(layout).map_err(ExecutionFailure::from),
-                    &mut |_| checkpoint(),
-                )
-                .map_err(|cause| match cause {
-                    ValueFailure::Value(cause) => ExecutionFailure::from_domain(cause),
-                    ValueFailure::Caller(cause) => cause,
-                })?;
-            let mut occurrences = funded_vec(work.owner, rows)?;
-            for row in 0..rows {
-                if row.is_multiple_of(MAX_UNOBSERVED_COMPILE_WORK as usize) {
-                    checkpoint()?;
-                }
-                occurrences.push(row);
-            }
             let spec = prep.frame.domain.spec();
             let mut conversions = ValueConversionContext::default();
             match self.role {
@@ -361,13 +343,10 @@ impl SinkKernel for SetOpInputOperator {
                     self.capture
                         .as_mut()
                         .ok_or_else(|| contract("set operation build has no original capture"))?
-                        .push_evaluated(
-                            EvaluatedPage {
-                                arrays: chunk.columns(),
-                                bindings: spec.types(),
-                                readable: &readable,
-                                occurrences: &occurrences,
-                            },
+                        .push_whole(
+                            chunk.columns(),
+                            spec.types(),
+                            rows,
                             &mut conversions,
                             &capture_work(&work),
                         )?;
@@ -376,12 +355,11 @@ impl SinkKernel for SetOpInputOperator {
                     let published = prep.frame.completion.published()?.ok_or_else(|| {
                         contract("set operation probe accepted rows before publication")
                     })?;
-                    let input = KeyInput::new_for_spec(
+                    let input = KeyInput::whole_for_spec(
                         spec,
                         chunk.columns(),
                         spec.types(),
-                        &readable,
-                        &occurrences,
+                        rows,
                         &mut conversions,
                         work.owner,
                         &checkpoint,

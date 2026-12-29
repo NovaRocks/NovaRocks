@@ -18,11 +18,13 @@
 //! Development fixtures for installed function calls.
 
 mod call;
+pub mod checked_evaluation;
 pub mod constants;
 mod control;
 mod counting_allocator;
 pub mod custody;
 pub mod invocation;
+pub mod output_contract;
 pub mod preimage;
 pub mod scalar;
 pub mod selected_copy;

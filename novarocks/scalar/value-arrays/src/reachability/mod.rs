@@ -301,6 +301,16 @@ impl<'a> ReachableRows<'a> {
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
     ) -> Result<SelectionSet, ValueFailure<E>> {
+        // The whole domain is decided once for the batch and needs no bitmap.
+        let whole = match self {
+            Self::All { .. } => true,
+            Self::Selection(set) => set.is_whole(),
+            _ => false,
+        };
+        if whole {
+            work(0).map_err(ValueFailure::Caller)?;
+            return Ok(SelectionSet::whole(self.len()));
+        }
         let mut set = SelectionSet::try_new_with_control_observed(self.len(), growth, work)?;
         self.visit(0, &mut |row| {
             work(1).map_err(ValueFailure::Caller)?;
@@ -311,12 +321,60 @@ impl<'a> ReachableRows<'a> {
 }
 /// A membership set in an explicitly sized coordinate domain. It does not
 /// encode order or repeated occurrences, and NULL is independent of membership.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The complete domain is held by its length alone. Equality compares members,
+/// so a bitmap that lists every row equals the complete domain.
+#[derive(Clone, Debug)]
 pub struct SelectionSet {
     len: usize,
-    words: Vec<u64>,
+    members: Members,
 }
+#[derive(Clone, Debug)]
+enum Members {
+    All,
+    Words(Vec<u64>),
+}
+impl PartialEq for SelectionSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && match (&self.members, &other.members) {
+                (Members::All, Members::All) => true,
+                (Members::Words(a), Members::Words(b)) => a == b,
+                _ => (0..self.word_count()).all(|index| self.word(index) == other.word(index)),
+            }
+    }
+}
+impl Eq for SelectionSet {}
 impl SelectionSet {
+    /// Every row of the domain, without a bitmap or an allocation.
+    pub const fn whole(len: usize) -> Self {
+        Self {
+            len,
+            members: Members::All,
+        }
+    }
+    /// Whether this set is held as the complete domain. Callers choose their
+    /// row loop with this once per batch. A bitmap that happens to list every
+    /// row reports false and keeps taking the explicit path.
+    pub const fn is_whole(&self) -> bool {
+        matches!(self.members, Members::All)
+    }
+    fn word_count(&self) -> usize {
+        self.len.div_ceil(64)
+    }
+    fn word(&self, index: usize) -> u64 {
+        match &self.members {
+            Members::Words(words) => words[index],
+            Members::All => {
+                let rows = self.len - index * 64;
+                if rows >= 64 {
+                    u64::MAX
+                } else {
+                    (1 << rows) - 1
+                }
+            }
+        }
+    }
     pub fn try_new(len: usize) -> Result<Self, ValueError> {
         Self::try_new_observed(len, &mut |_| Ok::<_, std::convert::Infallible>(()))
             .map_err(ValueFailure::into_error)
@@ -369,62 +427,104 @@ impl SelectionSet {
             work(chunk * std::mem::size_of::<u64>()).map_err(ValueFailure::Caller)?;
             words.resize(words.len() + chunk, 0);
         }
-        Ok(Self { len, words })
+        Ok(Self {
+            len,
+            members: Members::Words(words),
+        })
     }
     pub const fn len(&self) -> usize {
         self.len
     }
     pub fn is_empty(&self) -> bool {
-        self.words.iter().all(|v| *v == 0)
+        match &self.members {
+            Members::All => self.len == 0,
+            Members::Words(words) => words.iter().all(|v| *v == 0),
+        }
     }
     pub fn contains(&self, row: usize) -> bool {
-        row < self.len && self.words[row / 64] & (1 << (row % 64)) != 0
+        row < self.len
+            && match &self.members {
+                Members::All => true,
+                Members::Words(words) => words[row / 64] & (1 << (row % 64)) != 0,
+            }
     }
     pub fn insert(&mut self, row: usize) -> Result<(), ValueError> {
         if row >= self.len {
             return Err(bounds());
         }
-        self.words[row / 64] |= 1 << (row % 64);
+        if let Members::Words(words) = &mut self.members {
+            words[row / 64] |= 1 << (row % 64);
+        }
         Ok(())
     }
     pub fn count(&self) -> usize {
-        self.words.iter().map(|v| v.count_ones() as usize).sum()
+        match &self.members {
+            Members::All => self.len,
+            Members::Words(words) => words.iter().map(|v| v.count_ones() as usize).sum(),
+        }
     }
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.words
-            .iter()
-            .enumerate()
-            .flat_map(|(word_index, &word)| {
-                let mut pending = word;
-                std::iter::from_fn(move || {
-                    if pending == 0 {
-                        return None;
-                    }
-                    let bit = pending.trailing_zeros() as usize;
-                    pending &= pending - 1;
-                    Some(word_index * 64 + bit)
-                })
+        (0..self.word_count()).flat_map(|word_index| {
+            let mut pending = self.word(word_index);
+            std::iter::from_fn(move || {
+                if pending == 0 {
+                    return None;
+                }
+                let bit = pending.trailing_zeros() as usize;
+                pending &= pending - 1;
+                Some(word_index * 64 + bit)
             })
+        })
+    }
+    /// Visit members in ascending order. The complete domain runs its own
+    /// range loop. A bitmap reports its bounded metadata blocks to `observe`.
+    pub(crate) fn visit_observed<C: ?Sized, E>(
+        &self,
+        context: &mut C,
+        mut observe: impl FnMut(&mut C, usize) -> Result<(), E>,
+        mut visit: impl FnMut(&mut C, usize) -> Result<(), ValueFailure<E>>,
+    ) -> Result<(), ValueFailure<E>> {
+        if self.is_whole() {
+            for row in 0..self.len {
+                visit(context, row)?;
+            }
+            return Ok(());
+        }
+        let mut cursor = self.cursor();
+        while let Some(row) = cursor.next_observed(&mut |units| observe(context, units))? {
+            visit(context, row)?;
+        }
+        Ok(())
     }
     /// Bounded metadata traversal, including empty bitmap blocks. The callback
     /// is generic so hot consumers can aggregate it into their own work budget.
     pub(crate) fn cursor(&self) -> SelectionCursor<'_> {
         SelectionCursor {
-            words: &self.words,
+            set: self,
+            words: self.word_count(),
             next_word: 0,
             pending: 0,
             current_word: 0,
         }
     }
     pub fn descriptor_bytes(&self) -> usize {
-        self.words.capacity() * std::mem::size_of::<u64>()
+        match &self.members {
+            Members::All => 0,
+            Members::Words(words) => words.capacity() * std::mem::size_of::<u64>(),
+        }
     }
     pub fn union_with(&mut self, other: &Self) -> Result<(), ValueError> {
         if self.len != other.len {
             return Err(bounds());
         }
-        for (a, b) in self.words.iter_mut().zip(&other.words) {
-            *a |= *b;
+        match (&mut self.members, &other.members) {
+            (Members::All, _) => {}
+            (members, Members::All) => *members = Members::All,
+            (Members::Words(words), Members::Words(other)) => {
+                for (a, b) in words.iter_mut().zip(other) {
+                    *a |= *b;
+                }
+            }
         }
         Ok(())
     }
@@ -439,7 +539,11 @@ impl SelectionSet {
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
     ) -> Result<Self, ValueFailure<E>> {
-        let count = self.words.len();
+        let Members::Words(source) = &self.members else {
+            work(0).map_err(ValueFailure::Caller)?;
+            return Ok(Self::whole(self.len));
+        };
+        let count = source.len();
         let layout = Layout::array::<u64>(count)
             .map_err(|_| ValueError::Invariant(ValueViolation::Bounds))?;
         if count != 0 {
@@ -452,22 +556,19 @@ impl SelectionSet {
                 requested: layout.size(),
                 source,
             })?;
-        for chunk in self.words.chunks(8192) {
+        for chunk in source.chunks(8192) {
             work(std::mem::size_of_val(chunk)).map_err(ValueFailure::Caller)?;
             words.extend_from_slice(chunk);
         }
         Ok(Self {
             len: self.len,
-            words,
+            members: Members::Words(words),
         })
     }
     pub fn is_subset(&self, other: &Self) -> bool {
         self.len == other.len
-            && self
-                .words
-                .iter()
-                .zip(&other.words)
-                .all(|(a, b)| a & !b == 0)
+            && (other.is_whole()
+                || (0..self.word_count()).all(|index| self.word(index) & !other.word(index) == 0))
     }
     pub fn difference_observed<E>(
         &self,
@@ -478,9 +579,7 @@ impl SelectionSet {
             return Err(bounds().into());
         }
         let mut out = Self::try_new_observed(self.len, growth)?;
-        for ((o, a), b) in out.words.iter_mut().zip(&self.words).zip(&other.words) {
-            *o = a & !b;
-        }
+        out.combine(self, other, |a, b| a & !b);
         Ok(out)
     }
     pub fn difference(&self, other: &Self) -> Result<Self, ValueError> {
@@ -494,10 +593,15 @@ impl SelectionSet {
             return Err(bounds());
         }
         let mut out = Self::try_new(self.len)?;
-        for ((out, a), b) in out.words.iter_mut().zip(&self.words).zip(&other.words) {
-            *out = op(*a, *b);
-        }
+        out.combine(self, other, op);
         Ok(out)
+    }
+    fn combine(&mut self, left: &Self, right: &Self, op: impl Fn(u64, u64) -> u64) {
+        if let Members::Words(words) = &mut self.members {
+            for (index, word) in words.iter_mut().enumerate() {
+                *word = op(left.word(index), right.word(index));
+            }
+        }
     }
     pub fn intervals(&self) -> Vec<Range<usize>> {
         let mut out: Vec<Range<usize>> = Vec::new();
@@ -517,7 +621,8 @@ impl SelectionSet {
 /// A cursor over set members that also observes the work of skipping zero
 /// bitmap words. Logical-row order and original coordinates are unchanged.
 pub(crate) struct SelectionCursor<'a> {
-    words: &'a [u64],
+    set: &'a SelectionSet,
+    words: usize,
     next_word: usize,
     pending: u64,
     current_word: usize,
@@ -536,18 +641,18 @@ impl SelectionCursor<'_> {
                 self.pending &= self.pending - 1;
                 return Ok(Some(self.current_word * 64 + bit));
             }
-            if self.next_word == self.words.len() {
+            if self.next_word == self.words {
                 return Ok(None);
             }
             // Check before each bounded metadata block, even if no logical
             // rows in the block are selected. Never hide an unbounded scan
             // behind a single Iterator::next().
             if self.next_word.is_multiple_of(1024) {
-                let words = (self.words.len() - self.next_word).min(1024);
+                let words = (self.words - self.next_word).min(1024);
                 work(words * std::mem::size_of::<u64>()).map_err(ValueFailure::Caller)?;
             }
             self.current_word = self.next_word;
-            self.pending = self.words[self.next_word];
+            self.pending = self.set.word(self.next_word);
             self.next_word += 1;
         }
     }
@@ -684,5 +789,92 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, vec![0, 64, 129]);
+    }
+    #[test]
+    fn whole_domain_matches_the_bitmap_that_lists_every_row() {
+        for len in [0, 1, 63, 64, 65, 130] {
+            let whole = SelectionSet::whole(len);
+            let mut listed = SelectionSet::try_new(len).unwrap();
+            for row in 0..len {
+                listed.insert(row).unwrap();
+            }
+            assert!(whole.is_whole() && !listed.is_whole());
+            assert_eq!(whole, listed);
+            assert_eq!(listed, whole);
+            assert_eq!(whole.len(), listed.len());
+            assert_eq!(whole.count(), listed.count());
+            assert_eq!(whole.is_empty(), listed.is_empty());
+            assert_eq!(whole.intervals(), listed.intervals());
+            assert!(whole.iter().eq(listed.iter()));
+            for row in 0..len + 2 {
+                assert_eq!(whole.contains(row), listed.contains(row));
+            }
+            assert!(whole.is_subset(&listed) && listed.is_subset(&whole));
+            assert!(!whole.is_subset(&SelectionSet::whole(len + 1)));
+            assert!(whole.difference(&listed).unwrap().is_empty());
+            assert_eq!(whole.intersection(&listed).unwrap(), listed);
+            assert_eq!(whole.descriptor_bytes(), 0);
+            let visit = |set: &SelectionSet| {
+                let mut rows = Vec::new();
+                set.visit_observed(
+                    &mut rows,
+                    |_, _| Ok::<_, std::convert::Infallible>(()),
+                    |rows, row| {
+                        rows.push(row);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                rows
+            };
+            assert_eq!(visit(&whole), visit(&listed));
+        }
+    }
+    #[test]
+    fn whole_domain_combines_with_sparse_members_and_keeps_its_bounds() {
+        let mut sparse = SelectionSet::try_new(70).unwrap();
+        sparse.insert(3).unwrap();
+        sparse.insert(69).unwrap();
+        let mut whole = SelectionSet::whole(70);
+        assert_ne!(whole, sparse);
+        assert!(sparse.is_subset(&whole) && !whole.is_subset(&sparse));
+        assert_eq!(whole.intersection(&sparse).unwrap(), sparse);
+        assert!(sparse.difference(&whole).unwrap().is_empty());
+        let rest = whole.difference(&sparse).unwrap();
+        assert_eq!(rest.count(), 68);
+        assert!(!rest.contains(3) && !rest.contains(69));
+        whole.insert(69).unwrap();
+        assert!(whole.insert(70).is_err());
+        whole.union_with(&sparse).unwrap();
+        assert_eq!(whole, SelectionSet::whole(70));
+        sparse.union_with(&whole).unwrap();
+        assert_eq!(sparse, whole);
+        assert!(sparse.union_with(&SelectionSet::whole(71)).is_err());
+    }
+    #[test]
+    fn whole_domain_materializes_without_growth_and_partial_domains_keep_a_bitmap() {
+        let requested = std::cell::Cell::new(0);
+        let mut growth = |layout: Layout| {
+            requested.set(requested.get() + layout.size());
+            Ok::<_, std::convert::Infallible>(())
+        };
+        let whole = ReachableRows::all(130).materialize(&mut growth).unwrap();
+        assert!(whole.is_whole());
+        let again = ReachableRows::Selection(&whole)
+            .materialize(&mut growth)
+            .unwrap();
+        assert!(again.is_whole());
+        assert!(whole.try_clone_observed(&mut growth).unwrap().is_whole());
+        assert_eq!(requested.get(), 0);
+        let partial = ReachableRows::range(130, 0..129)
+            .unwrap()
+            .materialize(&mut growth)
+            .unwrap();
+        assert!(!partial.is_whole() && !partial.contains(129));
+        assert_eq!(requested.get(), 24);
+        let stopped = ReachableRows::all(130)
+            .materialize_observed(&mut |_| Ok(()), &mut |_| Err("stop"))
+            .unwrap_err();
+        assert!(matches!(stopped, ValueFailure::Caller("stop")));
     }
 }

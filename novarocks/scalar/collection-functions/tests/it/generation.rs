@@ -23,6 +23,7 @@ use arrow_array::{
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field};
 use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     ConstantPolicy, ConstantPool, DataFailureReason, EvaluatedArgument, FunctionArgument,
     FunctionArgumentType, FunctionBindingError, FunctionResultType, FunctionValueType as Ty,
@@ -231,7 +232,7 @@ fn assert_null_step(pair: &PreparedCallPair) {
         )
         .unwrap();
         let result = engine
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(1),
                 &args,
                 &EvaluationRecorder::new(false, None),
@@ -368,7 +369,7 @@ fn mixed_date_endpoints_convert_before_the_month_step_in_both_orders() {
             )
             .unwrap();
             let rows = engine
-                .evaluate(
+                .evaluate_checked(
                     Selection::all(1),
                     &args,
                     &EvaluationRecorder::new(false, None),
@@ -753,7 +754,7 @@ fn repeat_sparse_errors_and_aggregate_extent_precede_expansion() {
                 EvaluatedArgument::Column(&counts),
             ];
             let result = engine
-                .evaluate(
+                .evaluate_checked(
                     Selection::try_sparse(4, &[1, 2, 3]).unwrap(),
                     &args,
                     &control,
@@ -783,7 +784,9 @@ fn repeat_sparse_errors_and_aggregate_extent_precede_expansion() {
                 EvaluatedArgument::Scalar(&value),
                 EvaluatedArgument::Scalar(&count),
             ];
-            let result = engine.evaluate(Selection::all(1), &args, &control).unwrap();
+            let result = engine
+                .evaluate_checked(Selection::all(1), &args, &control)
+                .unwrap();
             let lists = result
                 .values()
                 .as_any()
@@ -843,7 +846,7 @@ fn sequence_uses_the_nonzero_constant_ordinal_at_the_inclusive_limit() {
         )
         .unwrap();
         let rows = engine
-            .evaluate(
+            .evaluate_checked(
                 Selection::all(1),
                 &args,
                 &EvaluationRecorder::new(false, None),
@@ -888,7 +891,7 @@ fn whole_second_endpoints_widen_for_a_picosecond_step_and_propagate_host_refusal
                     Some(host.clone()),
                 )
                 .unwrap();
-                let result = engine.evaluate(
+                let result = engine.evaluate_checked(
                     Selection::all(1),
                     &args,
                     &EvaluationRecorder::new(false, None),

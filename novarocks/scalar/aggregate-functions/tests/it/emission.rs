@@ -18,10 +18,18 @@
 //! Actual column emission and invocation lifecycle under a fallible host.
 use crate::approximate_aggregates::{prepare_bound_handle, prepare_handle};
 use crate::catalogue::builtin_engine_function_catalog;
-use arrow_array::{ArrayRef, BinaryArray, Float64Array, Int64Array};
-use arrow_schema::DataType;
+use arrow_array::{
+    ArrayRef, BinaryArray, BooleanArray, Float64Array, Int64Array, StringArray, StructArray,
+};
+use arrow_schema::{DataType, Field};
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_functions::{aggregate_host_allocator::HostAggregateAllocator, *};
-use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use novarocks_scalar_types::{
+    AggregateStateInterpretation, AggregateStateOrderKeys, CallProofScope, CompileControlError,
+    CompilePhase, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
+    ExpressionEffectContext, ExpressionUseId, PureCompileControl, RelationCallId,
+    RelationEffectContext, SemanticParameters,
+};
 use std::num::NonZeroUsize;
 use std::sync::{
     Arc,
@@ -381,8 +389,14 @@ fn emission_requires_host_context_only_for_declared_kernels() {
     column.push(&Control::default()).unwrap();
     let original = Control::default();
     let contextual = Control::default();
-    let out = column.emit(&[0], 1, &original).unwrap();
-    let other = column.emit_evaluation(&[0], 1, &contextual).unwrap();
+    let out = column
+        .emit(&[0], 1, &original)
+        .inspect(|out| assert_aggregate(column.handle().contract(), out))
+        .unwrap();
+    let other = column
+        .emit_evaluation(&[0], 1, &contextual)
+        .inspect(|out| assert_aggregate(column.handle().contract(), out))
+        .unwrap();
     assert_eq!(out.to_data(), other.to_data());
     assert_eq!(
         *original.trace.lock().unwrap(),
@@ -527,7 +541,10 @@ fn kernel_only_update_refuses_before_mutation_and_full_protocol_counts_once() {
         frame.run(&control).unwrap();
         assert_eq!(frame.rows_processed(), 1);
     }
-    let out = states.emit_evaluation(&[0], 1, &control).unwrap();
+    let out = states
+        .emit_evaluation(&[0], 1, &control)
+        .inspect(|out| assert_aggregate(states.handle().contract(), out))
+        .unwrap();
     let bytes = out.as_any().downcast_ref::<BinaryArray>().unwrap().value(0);
     assert_eq!(
         approx_percentile_core::decode_state(bytes)
@@ -630,7 +647,9 @@ fn local_distinct(
     partial
         .prepare_update_batch_evaluation(&[0, 0, 0], input, control)?
         .run(control)?;
-    let bytes = partial.emit_evaluation(&[0], 1, control)?;
+    let bytes = partial
+        .emit_evaluation(&[0], 1, control)
+        .inspect(|out| assert_aggregate(partial.handle().contract(), out))?;
     drop(partial);
     let mut states = column(stages.final_stage(), host);
     let input = SelectedAggregateMergeInput::try_new(
@@ -642,7 +661,9 @@ fn local_distinct(
     states
         .prepare_merge_batch_evaluation(&[0], input, control)?
         .run(control)?;
-    let out = states.emit_evaluation(&[0], 1, control)?;
+    let out = states
+        .emit_evaluation(&[0], 1, control)
+        .inspect(|out| assert_aggregate(states.handle().contract(), out))?;
     Ok(out.as_any().downcast_ref::<Int64Array>().unwrap().value(0))
 }
 
@@ -893,4 +914,362 @@ fn variant_distinct_counts_only_new_canonical_keys() {
     let first = update(1);
     assert_eq!(first, update(1));
     assert!(update(2) > first);
+}
+
+/// One call over required arguments, evaluated on one non-empty group.
+struct RequiredCall {
+    name: &'static str,
+    types: Vec<FunctionValueType>,
+    columns: Vec<ArrayRef>,
+}
+
+fn required(name: &'static str, columns: &[&ArrayRef]) -> RequiredCall {
+    RequiredCall {
+        name,
+        types: columns
+            .iter()
+            .map(|column| {
+                FunctionValueType::from_legacy_declared_projection(
+                    column.data_type().clone(),
+                    false,
+                )
+            })
+            .collect(),
+        columns: columns
+            .iter()
+            .map(|column| ArrayRef::clone(column))
+            .collect(),
+    }
+}
+
+impl RequiredCall {
+    fn prepare(&self, phase: AggregateKernelPhase) -> PreparedAggregateHandle {
+        self.try_prepare(phase)
+            .unwrap_or_else(|error| panic!("{} {phase:?}: {error:?}", self.name))
+    }
+
+    fn try_prepare(
+        &self,
+        phase: AggregateKernelPhase,
+    ) -> Result<PreparedAggregateHandle, FunctionSpecializationFailure> {
+        let arguments = self
+            .types
+            .iter()
+            .map(|value_type| FunctionArgument::Value {
+                value_type: value_type.clone(),
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: arguments.len(),
+            expected_result_type: None,
+        };
+        let catalog = builtin_engine_function_catalog();
+        let bound = catalog
+            .resolve_bound_trusted(self.name, FunctionKind::Aggregate, request, &Compile)
+            .unwrap_or_else(|error| panic!("{} binding: {error:?}", self.name));
+        let selected = Arc::new(bound.selected);
+        let context = RelationEffectContext::call(RelationCallId::new(17));
+        let uses = (0..arguments.len())
+            .map(|ordinal| Some(ExpressionUseId::new(ordinal as u32 + 1)))
+            .collect::<Vec<_>>();
+        let state_input_type = (!phase.consumes_logical_arguments()).then(|| {
+            selected
+                .aggregate
+                .as_ref()
+                .unwrap()
+                .intermediate_type
+                .clone()
+        });
+        let argument_uses = match &state_input_type {
+            Some(state_input_type) => CallArgumentUses::AggregateMerge {
+                phase,
+                state_context: ExpressionEffectContext {
+                    use_id: ExpressionUseId::new(111),
+                    region: EvaluationRegionId::new(0),
+                    demand: EvaluationDemand::Value,
+                }
+                .into(),
+                state_input_type,
+            },
+            None => CallArgumentUses::SelectedChannels(&uses),
+        };
+        // ARRAY states are read only with their producer's facts.
+        let state_interpretation = self.name.starts_with("array_agg").then(|| {
+            Arc::new(AggregateStateInterpretation {
+                distinct: false,
+                order_keys: AggregateStateOrderKeys::from_pure_boxed(Box::new([])),
+            })
+        });
+        let prepared = catalog.prepare_fresh_selected(
+            CallEffectInput {
+                function_id: &bound.function_id,
+                kind: FunctionKind::Aggregate,
+                selected: &selected,
+                request,
+                argument_uses,
+                context: context.into(),
+                parameters: &SemanticParameters::try_new([]).unwrap(),
+                environment: &[],
+                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+                proof_scope: CallProofScope::Relation(context.identity),
+            },
+            selected.clone(),
+            PureCallPreparation::Aggregate {
+                arguments: ScopedRelationalEffects::pure_value(context),
+                options: AggregatePreparationOptions {
+                    state_interpretation,
+                    phase,
+                    distinct: false,
+                    order_keys: Arc::from([]),
+                    state_input_type: state_input_type.clone(),
+                },
+            },
+            &Compile,
+        )?;
+        let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
+            panic!("selected aggregate");
+        };
+        Ok(handle.clone())
+    }
+
+    /// Run the phase over all rows of `columns` and check its declared output.
+    fn run(&self, phase: AggregateKernelPhase, columns: &[ArrayRef]) -> ArrayRef {
+        let handle = self.prepare(phase);
+        let control = Control::default();
+        // Digest families also reserve their opaque heap with the host.
+        let host = Arc::new(testkit::CountingAllocator::new(usize::MAX));
+        let mut states =
+            AggregateStateColumn::try_new(handle.clone(), host, NonZeroUsize::MIN).unwrap();
+        states.push(&control).unwrap();
+        let rows = columns[0].len();
+        let groups = vec![0; rows];
+        if phase.consumes_logical_arguments() {
+            let arguments = columns
+                .iter()
+                .map(EvaluatedArgument::Column)
+                .collect::<Vec<_>>();
+            let input = SelectedAggregateUpdateInput::try_new(
+                handle.contract(),
+                Selection::all(rows),
+                &arguments,
+                &[],
+                &control,
+            )
+            .unwrap();
+            states
+                .prepare_update_batch_evaluation(&groups, input, &control)
+                .unwrap()
+                .run(&control)
+                .unwrap_or_else(|error| panic!("{} {phase:?}: {error:?}", self.name));
+        } else {
+            let input = SelectedAggregateMergeInput::try_new(
+                handle.contract(),
+                Selection::all(rows),
+                EvaluatedArgument::Column(&columns[0]),
+                &control,
+            )
+            .unwrap();
+            states
+                .prepare_merge_batch_evaluation(&groups, input, &control)
+                .unwrap()
+                .run(&control)
+                .unwrap_or_else(|error| panic!("{} {phase:?}: {error:?}", self.name));
+        }
+        states
+            .emit_evaluation(&[0], 1, &control)
+            .inspect(|out| assert_aggregate(handle.contract(), out))
+            .unwrap_or_else(|error| panic!("{} {phase:?}: {error:?}", self.name))
+    }
+}
+
+#[test]
+fn every_family_keeps_its_declared_nullability_over_required_arguments() {
+    const NULLABLE: bool = true;
+    const REQUIRED: bool = false;
+    // These calls run only as one stage and never deliver a state.
+    const SINGLE_ONLY: [&str; 4] = [
+        "approx_percentile",
+        "approx_most_frequent",
+        "merge_set_digest",
+        "listagg",
+    ];
+    let int: ArrayRef = Arc::new(Int64Array::from(vec![7, 3, 3, 9]));
+    let double: ArrayRef = Arc::new(Float64Array::from(vec![1.5, 2.5, 4.0, 8.0]));
+    let other: ArrayRef = Arc::new(Float64Array::from(vec![2.0, 1.0, 5.0, 3.0]));
+    let boolean: ArrayRef = Arc::new(BooleanArray::from(vec![true, false, true, true]));
+    let text: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "b", "c"]));
+    let comma: ArrayRef = Arc::new(StringArray::from(vec![","; 4]));
+    let two: ArrayRef = Arc::new(Int64Array::from(vec![2; 4]));
+    let ten: ArrayRef = Arc::new(Int64Array::from(vec![10; 4]));
+    let half: ArrayRef = Arc::new(Float64Array::from(vec![0.5; 4]));
+    let yes: ArrayRef = Arc::new(BooleanArray::from(vec![true; 4]));
+    // A required child must stay non-NULL even where the root may be NULL.
+    let row: ArrayRef = Arc::new(StructArray::new(
+        vec![Field::new("id", DataType::Int64, false)].into(),
+        vec![int.clone()],
+        None,
+    ));
+    let build = |name: &'static str, input: &ArrayRef, merge: &'static str| {
+        let call = required(name, &[input]);
+        let handle = call.prepare(AggregateKernelPhase::Single);
+        RequiredCall {
+            name: merge,
+            types: vec![handle.contract().final_type().with_nullable(false).unwrap()],
+            columns: vec![call.run(AggregateKernelPhase::Single, &call.columns)],
+        }
+    };
+
+    let mut calls = vec![
+        // (call, intermediate state, final value)
+        (required("count", &[&int]), REQUIRED, REQUIRED),
+        (required("count_if", &[&boolean]), REQUIRED, REQUIRED),
+        (
+            required("multi_distinct_count", &[&int]),
+            REQUIRED,
+            REQUIRED,
+        ),
+        (
+            required("multi_distinct_count", &[&int, &text]),
+            REQUIRED,
+            REQUIRED,
+        ),
+        (required("approx_distinct", &[&int]), REQUIRED, REQUIRED),
+        (
+            required("__json_group_representative", &[&row]),
+            NULLABLE,
+            REQUIRED,
+        ),
+        (
+            required("approx_percentile", &[&int, &half]),
+            REQUIRED,
+            NULLABLE,
+        ),
+        (
+            required("approx_most_frequent", &[&two, &int, &ten]),
+            REQUIRED,
+            NULLABLE,
+        ),
+        (
+            required("numeric_histogram", &[&two, &double]),
+            REQUIRED,
+            NULLABLE,
+        ),
+        (required("approx_set", &[&int]), REQUIRED, NULLABLE),
+        (required("make_set_digest", &[&int]), REQUIRED, NULLABLE),
+        (required("tdigest_agg", &[&double]), REQUIRED, NULLABLE),
+        (required("qdigest_agg", &[&int]), REQUIRED, NULLABLE),
+        (build("approx_set", &int, "merge"), REQUIRED, NULLABLE),
+        (build("tdigest_agg", &double, "merge"), REQUIRED, NULLABLE),
+        (build("qdigest_agg", &int, "merge"), REQUIRED, NULLABLE),
+        (
+            build("make_set_digest", &int, "merge_set_digest"),
+            REQUIRED,
+            NULLABLE,
+        ),
+        (
+            required("percentile_approx", &[&double, &half]),
+            NULLABLE,
+            NULLABLE,
+        ),
+        (
+            required("percentile_approx_weighted", &[&double, &int, &half]),
+            NULLABLE,
+            NULLABLE,
+        ),
+        (
+            required("approx_top_k", &[&int, &two, &ten]),
+            NULLABLE,
+            NULLABLE,
+        ),
+        (
+            required("listagg", &[&text, &comma, &yes, &comma, &yes]),
+            NULLABLE,
+            NULLABLE,
+        ),
+        (required("map_agg", &[&int, &row]), NULLABLE, NULLABLE),
+    ];
+    for name in ["any_value", "array_agg", "array_agg_distinct"] {
+        calls.push((required(name, &[&int]), NULLABLE, NULLABLE));
+        calls.push((required(name, &[&row]), NULLABLE, NULLABLE));
+    }
+    for name in ["min_by", "max_by"] {
+        calls.push((required(name, &[&int, &double]), NULLABLE, NULLABLE));
+        calls.push((required(name, &[&row, &double]), NULLABLE, NULLABLE));
+    }
+    for name in ["min", "max"] {
+        calls.push((required(name, &[&int]), NULLABLE, NULLABLE));
+        calls.push((required(name, &[&int, &two]), NULLABLE, NULLABLE));
+    }
+    for name in ["min_n", "max_n"] {
+        calls.push((required(name, &[&int, &two]), NULLABLE, NULLABLE));
+    }
+    for name in [
+        "bitwise_and_agg",
+        "bitwise_or_agg",
+        "bitwise_xor_agg",
+        "checksum",
+        "histogram",
+    ] {
+        calls.push((required(name, &[&int]), NULLABLE, NULLABLE));
+    }
+    for name in ["bool_and", "bool_or", "booland_agg", "boolor_agg"] {
+        calls.push((required(name, &[&boolean]), NULLABLE, NULLABLE));
+    }
+    for name in [
+        "sum",
+        "avg",
+        "multi_distinct_sum",
+        "multi_distinct_avg",
+        "geometric_mean",
+        "kurtosis",
+        "skewness",
+        "std",
+        "stddev",
+        "stddev_pop",
+        "stddev_samp",
+        "var_pop",
+        "var_samp",
+        "variance",
+        "variance_pop",
+        "variance_samp",
+    ] {
+        calls.push((required(name, &[&double]), NULLABLE, NULLABLE));
+    }
+    for name in [
+        "corr",
+        "covar_pop",
+        "covar_samp",
+        "regr_intercept",
+        "regr_slope",
+    ] {
+        calls.push((required(name, &[&double, &other]), NULLABLE, NULLABLE));
+    }
+
+    for (call, state_nullable, final_nullable) in &calls {
+        let single = call.prepare(AggregateKernelPhase::Single);
+        let contract = single.contract();
+        assert_eq!(
+            (
+                contract.intermediate_type().nullable(),
+                contract.final_type().nullable()
+            ),
+            (*state_nullable, *final_nullable),
+            "{} declared nullability",
+            call.name
+        );
+        call.run(AggregateKernelPhase::Single, &call.columns);
+        if SINGLE_ONLY.contains(&call.name) {
+            assert!(
+                call.try_prepare(AggregateKernelPhase::Partial).is_err(),
+                "{} now delivers a state that must be checked",
+                call.name
+            );
+            continue;
+        }
+        let partial = call.run(AggregateKernelPhase::Partial, &call.columns);
+        let merged = call.run(AggregateKernelPhase::Intermediate, &[partial]);
+        call.run(AggregateKernelPhase::Final, &[merged]);
+    }
 }

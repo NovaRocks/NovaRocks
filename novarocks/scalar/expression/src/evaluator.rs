@@ -58,9 +58,14 @@ pub struct CompiledExpressionInstance {
     /// The actual scope retained by this compiled unit. No graph or channel
     /// role is consulted by the evaluator, including for an empty scope.
     input: RootScope,
+    /// The original ordinals this root reads, each once and in order.
+    columns: Arc<InputColumnProjection>,
+    /// The ordinal of a root that returns one stored column unchanged.
+    direct: Option<usize>,
     instances: BTreeMap<ExpressionUseId, scalar_invocation::CallInstance>,
     json_constants: novarocks_functions::inlist::JsonConstantKeyCache,
     has_invocation_data: bool,
+    #[cfg(test)]
     effects: BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
     failed: bool,
     #[cfg(test)]
@@ -394,10 +399,9 @@ fn materialized_source_values<'a>(
     SelectedValues::try_new_observed(selection, &actual, array, errors, || work.step())
 }
 
-/// Per-driver state and original column coordinates of one Project root.
+/// Per-driver state of one Project root.
 pub struct ProjectRoot {
     instance: CompiledExpressionInstance,
-    columns: Arc<InputColumnProjection>,
 }
 
 impl ProjectRoot {
@@ -419,24 +423,9 @@ impl ProjectRoot {
             scalar_host: None,
         };
         let result = (|| {
-            let mut referenced = BTreeSet::new();
-            let mut instance = CompiledExpressionInstance::prepare(
-                program,
-                root,
-                Some(&mut referenced),
-                &mut work,
-            )?;
+            let mut instance = CompiledExpressionInstance::prepare(program, root, &mut work)?;
             instance.allocator = allocator;
-            let mut ordinals = Vec::with_capacity(referenced.len());
-            for ordinal in referenced {
-                work.step()?;
-                ordinals.push(ordinal);
-            }
-            let columns = Arc::new(InputColumnProjection::from_owned(
-                ordinals,
-                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            ));
-            Ok(Self { instance, columns })
+            Ok(Self { instance })
         })();
         work.finish(result)
     }
@@ -456,7 +445,7 @@ impl ProjectRoot {
             ScalarInvocationActivation::Activated
         };
         self.instance.evaluate_input_controlled(
-            FrameInput::project(batch, &self.columns),
+            FrameInput::project(batch),
             rows,
             rows,
             activation,
@@ -486,7 +475,7 @@ impl CompiledExpressionInstance {
             pending: 0,
             scalar_host: None,
         };
-        let result = Self::prepare(program, root, None, &mut work);
+        let result = Self::prepare(program, root, &mut work);
         work.finish(result)
     }
     pub fn try_new_with_allocator(
@@ -502,7 +491,6 @@ impl CompiledExpressionInstance {
     fn prepare(
         program: Arc<CompiledExprSet>,
         root: RootOrdinal,
-        mut columns: Option<&mut BTreeSet<usize>>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Self, KernelFailure> {
         let compiled_root = program
@@ -519,6 +507,7 @@ impl CompiledExpressionInstance {
         let definitions = program.definitions();
         let mut stack = vec![(root_use, false)];
         let mut seen = BTreeSet::new();
+        let mut columns = BTreeSet::new();
         let mut effects = BTreeMap::<ExpressionUseId, ScopedExpressionEffects>::new();
         let mut has_invocation_data = false;
         while let Some((use_id, exiting)) = stack.pop() {
@@ -611,9 +600,7 @@ impl CompiledExpressionInstance {
             if !seen.insert(use_id) {
                 return Err(invalid("expression occurrence is shared or cyclic"));
             }
-            if let Some(columns) = &mut columns
-                && let Some(ordinal) = input_ordinal(&program, input, occurrence)
-            {
+            if let Some(ordinal) = input_ordinal(&program, input, occurrence) {
                 columns.insert(ordinal);
             }
             let node = definitions
@@ -669,13 +656,25 @@ impl CompiledExpressionInstance {
                 work.step()?;
             }
         }
+        let direct = input_ordinal(&program, input, root_use);
+        let mut ordinals = Vec::with_capacity(columns.len());
+        for ordinal in columns {
+            work.step()?;
+            ordinals.push(ordinal);
+        }
         Ok(Self {
             program,
             root,
             input,
+            columns: Arc::new(InputColumnProjection::from_owned(
+                ordinals,
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            )),
+            direct,
             instances: BTreeMap::new(),
             json_constants: Default::default(),
             has_invocation_data,
+            #[cfg(test)]
             effects,
             failed: false,
             #[cfg(test)]
@@ -831,6 +830,8 @@ impl CompiledExpressionInstance {
             self.clear_dictionary_cache();
             return Err(invalid("nonempty root demand cannot be validation-only").into());
         }
+        let columns = Arc::clone(&self.columns);
+        let input = input.with_columns(&columns);
         #[cfg(test)]
         let source_observer = self.slot_source_observer.clone();
         #[cfg(test)]
@@ -917,16 +918,17 @@ impl CompiledExpressionInstance {
             );
         }
         check_structure(input, layout, work)?;
-        if let Some((_, columns)) = input.project {
-            for &ordinal in columns.ordinals() {
+        if input.project.is_some() {
+            // The bound child already checked these values under this port.
+            for ordinal in self.required_input_columns() {
                 work.step()?;
                 if !input.has_materialized_column(ordinal) {
                     return Err(invalid("slot source ordinal is absent").into());
                 }
             }
-        } else if let Some(columns) = input.filter_columns {
-            check_columns(input, columns.ordinals().iter().copied(), work)?;
-            for &ordinal in columns.ordinals() {
+        } else {
+            check_columns(input, self.required_input_columns(), work)?;
+            for ordinal in self.required_input_columns() {
                 let array = input
                     .original_column(ordinal)
                     .ok_or_else(|| invalid("slot source ordinal is absent"))?;
@@ -942,46 +944,50 @@ impl CompiledExpressionInstance {
                     RequiredValueCheck::Complete => validate_column(ty, array, selection, work)?,
                 }
             }
-        } else {
-            // Standalone roots keep the complete materialized input contract.
-            check_columns(input, self.required_input_columns(), work)?;
-            for (ordinal, array) in input.columns_with_ordinals() {
-                let ty = layout
-                    .ordinal_type(ordinal)
-                    .ok_or_else(|| invalid("missing exact incoming scope type"))?;
-                validate_column(ty, array, selection, work)?;
-            }
         }
-        if allow_dictionary
+        if let Some(ordinal) = self.direct
             && activation == novarocks_functions::ScalarInvocationActivation::Activated
             && !selection.is_empty()
             && selection.is_all()
             && actual_domain.is_all()
             && selection.batch_rows() == actual_domain.batch_rows()
-            && let Some(root) = self.program.root(self.root)
-            && matches!(
-                self.program
-                    .definitions()
-                    .node(root.definition)
-                    .map(|node| node.kind()),
-                Some(StaticExprKind::Input)
-            )
-            && let Some(source) = self.program.input(root.use_id)
-            && source.scope == self.input
         {
-            let ordinal = source.ordinal as usize;
             let ty = layout
                 .ordinal_type(ordinal)
                 .ok_or_else(|| invalid("missing exact incoming scope type"))?;
-            let column = input
-                .checked_column(ordinal)
-                .ok_or_else(|| invalid("slot source ordinal is absent"))?;
-            let (array, _) = column.into_parts();
-            if self::input::is_direct_string_dictionary(ty.data_type(), array.data_type()) {
-                return Ok(EvaluatedProjection::ForwardedDictionary {
-                    ordinal,
-                    array: array.clone(),
-                });
+            let carrier = input
+                .original_column(ordinal)
+                .ok_or_else(|| invalid("slot source ordinal is absent"))?
+                .data_type();
+            let forwarded = allow_dictionary
+                && self::input::is_direct_string_dictionary(ty.data_type(), carrier);
+            // Every other dictionary is decoded by the general evaluation.
+            if forwarded || !input_container::contains_dictionary(carrier, work)? {
+                let (array, _) = input
+                    .checked_column(ordinal)
+                    .ok_or_else(|| invalid("slot source ordinal is absent"))?
+                    .into_parts();
+                if forwarded {
+                    return Ok(EvaluatedProjection::ForwardedDictionary {
+                        ordinal,
+                        array: array.clone(),
+                    });
+                }
+                self.dictionary_cache.release_inactive();
+                work.flush()?;
+                let array = match input.capture_source(self.allocator.as_ref(), work.control)? {
+                    Some(source) => source.retain(array.clone(), work.control)?,
+                    None => array.clone(),
+                };
+                return finish_root_value(
+                    Value::Column(array),
+                    ty,
+                    selection,
+                    self.allocator.as_ref(),
+                    work,
+                )
+                .map(EvaluatedProjection::Ordinary)
+                .map_err(Into::into);
             }
         }
         self.evaluate_root::<R>(
@@ -993,13 +999,9 @@ impl CompiledExpressionInstance {
             work,
         )
     }
-    /// Original checked lexical Slot facts for this actual root. Repeated
-    /// occurrences may name one ordinal; consumers deduplicate coordinates.
-    /// This exposes no evaluator, value algorithm or resource authority.
+    /// The original ordinals this root reads, each once and in order.
     pub fn required_input_columns(&self) -> impl Iterator<Item = usize> + '_ {
-        self.effects
-            .keys()
-            .filter_map(|&id| input_ordinal(&self.program, self.input, id))
+        self.columns.ordinals().iter().copied()
     }
     fn evaluate_root<'a, R>(
         &mut self,
@@ -1013,41 +1015,15 @@ impl CompiledExpressionInstance {
         self.dictionary_cache.release_inactive();
         let mut dictionary_batch = None;
         if let Some(batch) = input.shared_structure().filter(|_| !selection.is_empty()) {
-            if let Some(columns) = input.filter_columns {
-                for &ordinal in columns.ordinals() {
-                    work.step()?;
-                    let array = input
-                        .original_column(ordinal)
-                        .ok_or_else(|| invalid("slot source ordinal is absent"))?;
-                    if matches!(array.data_type(), DataType::Dictionary(..)) {
-                        dictionary_batch = Some(batch);
-                        break;
-                    }
-                }
-            } else if let Some((project, _)) = input.project {
-                let present = if let Some(present) = project.has_dictionary.get() {
-                    present
-                } else {
-                    let mut present = false;
-                    for array in input.batch().columns() {
-                        work.step()?;
-                        if matches!(array.data_type(), DataType::Dictionary(..)) {
-                            present = true;
-                            break;
-                        }
-                    }
-                    work.flush()?;
-                    project.has_dictionary.set(Some(present));
-                    present
-                };
-                if present {
+            for ordinal in self.required_input_columns() {
+                work.step()?;
+                let array = input
+                    .original_column(ordinal)
+                    .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+                if matches!(array.data_type(), DataType::Dictionary(..)) {
                     dictionary_batch = Some(batch);
+                    break;
                 }
-            } else if input
-                .columns_with_ordinals()
-                .any(|(_, array)| matches!(array.data_type(), DataType::Dictionary(..)))
-            {
-                dictionary_batch = Some(batch);
             }
         }
         if dictionary_batch.is_some() && !self.dictionary_cache.has_allocator() {
@@ -1165,7 +1141,7 @@ fn check_structure(
         }
         // LocalProgram already bound each root to the same direct child.
         // Compare its actual bindings once, including duplicate positions.
-        if let Some((batch, _)) = input.project
+        if let Some(batch) = input.project
             && !batch.bindings_checked.get()
         {
             for (ordinal, ty) in layout.ordinal_types().iter().enumerate() {
@@ -1241,30 +1217,8 @@ fn finish_root_value<'a>(
     let result = result.materialize(selection, ty.data_type(), work)?;
     let (_, array, errors) = result.into_parts();
     let array = input_source::retain_result_type(array, ty, allocator, work.control)?;
-    let result = materialized_source_values(selection, ty.data_type(), array, errors, work)?;
-    if !ty.nullable() {
-        let mut errors = result.errors().iter().peekable();
-        work.flush()?;
-        visit_selected_nulls(
-            EvaluatedArgument::SelectedColumn(&result),
-            selection,
-            work.control,
-            |ordinal, _, is_null| {
-                if errors
-                    .peek()
-                    .is_some_and(|error| error.selected_ordinal() == ordinal)
-                {
-                    errors.next();
-                } else if is_null {
-                    return Err(internal(
-                        "non-null compiled root returned a successful SQL NULL",
-                    ));
-                }
-                Ok(())
-            },
-        )?;
-    }
-    Ok(result)
+    let actual = array.data_type().clone();
+    SelectedValues::try_new_observed(selection, &actual, array, errors, || work.step())
 }
 
 fn evaluate_scalar<'a, R, K: Ord + Clone>(

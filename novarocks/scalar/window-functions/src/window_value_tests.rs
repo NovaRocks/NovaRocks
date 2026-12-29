@@ -24,6 +24,7 @@ use arrow_schema::{DataType, Field};
 use novarocks_failure_types::FailureProjection;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::testkit::output_contract::assert_window;
 use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
@@ -357,6 +358,7 @@ fn nth_value_uses_current_row_offset_and_both_frame_bounds_across_batches() {
             let selection = Selection::try_sparse(cases.len(), rows).unwrap();
             let output = part
                 .evaluate(selection, rows.len(), &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap();
             assert_eq!(
                 ints(&output),
@@ -467,6 +469,7 @@ fn value_windows_follow_retained_segments_and_cross_null_only_segments() {
         .unwrap();
         let output = part
             .evaluate(Selection::all(7), 7, &Control::default())
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap();
         assert_eq!(
             ints(&output),
@@ -520,6 +523,7 @@ fn nth_value_distinguishes_empty_original_frames_from_frames_emptied_by_exclusio
                 let mut part = result.unwrap();
                 let output = part
                     .evaluate(Selection::all(3), 3, &Control::default())
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap();
                 assert_eq!(ints(&output), [None; 3]);
                 part.finish(&Control::default()).unwrap();
@@ -613,6 +617,7 @@ fn installed_first_last_preserve_hand_authored_frames_null_treatment_policies_an
                     ints(
                         &part
                             .evaluate(Selection::all(6), 6, &Control::default())
+                            .inspect(|out| assert_window(prepared.contract(), out))
                             .unwrap()
                     ),
                     expected(name, ignore)
@@ -625,7 +630,12 @@ fn installed_first_last_preserve_hand_authored_frames_null_treatment_policies_an
                     .collect();
                 for _ in 0..2 {
                     assert_eq!(
-                        ints(&part.evaluate(selected, 3, &Control::default()).unwrap()),
+                        ints(
+                            &part
+                                .evaluate(selected, 3, &Control::default())
+                                .inspect(|out| assert_window(prepared.contract(), out))
+                                .unwrap()
+                        ),
                         hand
                     );
                 }
@@ -635,6 +645,7 @@ fn installed_first_last_preserve_hand_authored_frames_null_treatment_policies_an
                         0,
                         &Control::default()
                     )
+                    .inspect(|out| assert_window(prepared.contract(), out))
                     .unwrap()
                     .values()
                     .is_empty()
@@ -704,7 +715,12 @@ fn sliced_scalar_nonzero_constant_and_dense_compact_arguments_keep_original_addr
                 .unwrap();
             let selection = Selection::try_sparse(3, &selected_rows).unwrap();
             assert_eq!(
-                ints(&part.evaluate(selection, 2, &Control::default()).unwrap()),
+                ints(
+                    &part
+                        .evaluate(selection, 2, &Control::default())
+                        .inspect(|out| assert_window(prepared.contract(), out))
+                        .unwrap()
+                ),
                 [Some(hand), Some(hand)]
             );
         }
@@ -739,6 +755,7 @@ fn ignore_nulls_follows_dictionary_selected_values_after_explicit_plain_ingress(
         .unwrap();
         let output = part
             .evaluate(Selection::all(3), 3, &Control::default())
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap();
         let output = output
             .values()
@@ -852,6 +869,7 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
             .unwrap();
         let output = part
             .evaluate(Selection::all(3), 3, &Control::default())
+            .inspect(|out| assert_window(frozen.contract(), out))
             .unwrap();
         let actual = output
             .values()
@@ -1003,7 +1021,9 @@ fn every_runtime_callback_preserves_seven_causes_required_setup_ordinary_tail_an
                     .unwrap();
                 match stage {
                     1 => {
-                        part.evaluate(selection, 3, &baseline).unwrap();
+                        part.evaluate(selection, 3, &baseline)
+                            .inspect(|out| assert_window(prepared.contract(), out))
+                            .unwrap();
                     }
                     2 => {
                         assert!(matches!(
@@ -1089,7 +1109,10 @@ fn wide_original_null_scan_addresses_and_take_cross_real_quantum_with_sampled_fi
                     .clone()
                     .begin_partition(input, &Control::default())
                     .unwrap();
-                let output = part.evaluate(Selection::all(320), 320, &baseline).unwrap();
+                let output = part
+                    .evaluate(Selection::all(320), 320, &baseline)
+                    .inspect(|out| assert_window(prepared.contract(), out))
+                    .unwrap();
                 assert_eq!(
                     ints(&output),
                     vec![Some(if name == "first_value" { 1 } else { 319 }); 320]
@@ -1173,6 +1196,7 @@ fn required_original_contract_complete_child_and_host_capacity_refuse_without_ne
         ints(
             &part
                 .evaluate(Selection::all(2), 2, &Control::default())
+                .inspect(|out| assert_window(a.contract(), out))
                 .unwrap()
         ),
         [Some(1), Some(1)]
@@ -1305,6 +1329,7 @@ fn nonnull_float_bits_and_empty_partition_keep_original_options_and_nullable_res
         .unwrap();
         let output = part
             .evaluate(Selection::all(4), 4, &Control::default())
+            .inspect(|out| assert_window(prepared.contract(), out))
             .unwrap();
         let array = output
             .values()
@@ -1332,6 +1357,7 @@ fn nonnull_float_bits_and_empty_partition_keep_original_options_and_nullable_res
         .unwrap();
         assert!(
             part.evaluate(Selection::all(0), 0, &Control::default())
+                .inspect(|out| assert_window(prepared.contract(), out))
                 .unwrap()
                 .values()
                 .is_empty()

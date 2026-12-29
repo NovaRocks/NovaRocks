@@ -140,7 +140,7 @@ fn a_compiled_scan_runs_its_residual_and_projection_against_the_oracle() {
 }
 
 #[test]
-fn compiled_scan_bindings_cover_exactly_the_compiled_scans() {
+fn a_compiled_scan_refuses_to_build_without_its_own_binding() {
     let program = scan_program(1, true);
     let op = FixtureScanOp::new(Vec::new(), false);
     let missing = refusal(&program, ScanBindings::default());
@@ -157,13 +157,6 @@ fn compiled_scan_bindings_cover_exactly_the_compiled_scans() {
         "{misplaced}"
     );
 
-    let mut extra = bound(&op);
-    extra.insert(99, Arc::clone(&op) as Arc<dyn ScanOp>);
-    let extra = refusal(&program, extra);
-    assert!(
-        extra.contains("scan binding for node 99 has no compiled scan"),
-        "{extra}"
-    );
     assert_eq!(op.claims(), 0, "a refused preparation claims no stream");
 }
 

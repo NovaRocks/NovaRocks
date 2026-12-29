@@ -15,11 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Narrow full-partition carrier handoff to the original output-layout owner.
-//! Actual legacy carriers may reveal a final layout Data error; that is not a
-//! license to weaken SelectedValues or FixedZero scalar/window validation.
-use crate::opaque_memory::OpaqueReservation;
-use crate::window_invocation_data::{WindowDataSlot, WindowInvocationData, WindowInvocationPhase};
+//! Narrow full-partition carrier handoff.
+use crate::window_invocation_data::WindowDataSlot;
 use crate::{KernelFailure, WindowCallContract};
 use arrow_array::ArrayRef;
 use std::sync::Arc;
@@ -74,28 +71,7 @@ impl WindowResultCarrier {
     pub fn original_carrier_stock(&self) -> usize {
         self.original_carrier_stock
     }
-    /// The host already ran the ONE original output validator. This projection
-    /// preserves its full text and the actual output ordinal, without reading
-    /// or parsing text to infer an error category or source.
-    pub fn original_output_validation_data(
-        &self,
-        output_ordinal: usize,
-        message: String,
-        reservation: OpaqueReservation,
-    ) -> WindowInvocationData {
-        self.source.publish_at_output(
-            WindowInvocationPhase::OutputValidation,
-            None,
-            None,
-            Some(output_ordinal),
-            message,
-            reservation,
-        )
-    }
-    /// Check the immutable author receipt and invocation domain. Actual Arrow
-    /// carrier validation belongs to the ONE original analytic output author;
-    /// rejecting its returned carrier here would turn original layout Data
-    /// into an InvalidProgram before that original author can run.
+    /// Check the immutable author receipt and invocation domain.
     pub fn validate_call_metadata(
         &self,
         contract: &Arc<WindowCallContract>,

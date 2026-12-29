@@ -400,11 +400,16 @@ impl WindowBatchCursor {
                 owner,
             )?
         } else {
-            Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+            let inputs = self.source.chunk_schema().slots();
+            Chunk::try_new_typed_with_transferred_columns_observed::<ConstructionFailure, _>(
                 schema.clone(),
                 columns,
                 rows,
                 output_storage,
+                |index| match plan.columns[index] {
+                    OutputSource::Input(i) => inputs.get(i),
+                    OutputSource::Call(_) => None,
+                },
                 |step| owner.observe(0, &[], step),
             )?
         };

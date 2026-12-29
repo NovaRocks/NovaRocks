@@ -19,6 +19,7 @@
 //! the nesting needs.
 
 use crate::catalogue::{Collection, Json, Numeric, Text, Value, installed};
+use crate::root_output::{assert_root, root_type};
 use arrow::{
     array::{
         Array, ArrayRef, Int32Array, Int64Array, ListArray, StringViewArray, types::Int32Type,
@@ -147,6 +148,7 @@ fn check(unit: Arc<CompiledExprSet>, columns: Columns, expected: Vec<Outcome>) {
         })
         .collect();
     let batch = RecordBatch::try_new(schema, arrays).unwrap();
+    let declared = root_type(&unit, RootOrdinal::new(0));
     on_small_stack(move || {
         let selection = Selection::all(batch.num_rows());
         let host = Arc::new(CountingAllocator::new(usize::MAX));
@@ -172,6 +174,7 @@ fn check(unit: Arc<CompiledExprSet>, columns: Columns, expected: Vec<Outcome>) {
                     &mut PassThroughCallHost,
                 )
                 .map(|output| {
+                    assert_root(&declared, &output);
                     let values = arrow::compute::cast(output.values(), &DataType::Int64).unwrap();
                     let values = values.as_any().downcast_ref::<Int64Array>().unwrap();
                     let mut rows = values.iter().map(Ok).collect::<Vec<Outcome>>();

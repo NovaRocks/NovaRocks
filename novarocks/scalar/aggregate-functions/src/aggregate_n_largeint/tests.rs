@@ -22,6 +22,7 @@ use super::*;
 use crate::aggregate_n_largeint_resources::tests::{Host, causes, clean, control};
 use crate::catalogue::builtin_engine_function_catalog;
 use arrow_array::{Int64Array, ListArray};
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, SemanticParameters,
@@ -288,6 +289,7 @@ fn emit(
             &control,
         )
     }
+    .inspect(|out| assert_aggregate(&kernel.contract, out))
 }
 fn state(kernel: &NLargeIntKernel, host: &Arc<Host>) -> NLargeIntState {
     kernel
@@ -574,6 +576,7 @@ fn zero_rows_final_and_intermediate_are_real_outputs_with_prior_transfer_funding
                 )
             };
             let output = result.unwrap();
+            assert_aggregate(&kernel.contract, &output);
             assert_eq!(output.len(), 0);
             assert_eq!(
                 output.data_type(),

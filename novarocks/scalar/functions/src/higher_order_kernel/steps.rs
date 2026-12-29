@@ -19,17 +19,14 @@
 //! Invocation state alone observes body completions and selects required errors.
 
 // Design: ADR-0272 (docs/adr/ADR-0272-collection-lambdas-use-bound-body-requests.md)
-use std::{cell::RefCell, sync::Arc};
+use std::sync::Arc;
 
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{ArrayRef, new_empty_array};
 
-use super::{
-    HigherOrderEvaluationInstance, HigherOrderOutput, PreparedHigherOrderKernel,
-    validate_prepared_metadata,
-};
+use super::{HigherOrderEvaluationInstance, HigherOrderOutput};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::higher_order_call::validate_body_output;
+use crate::higher_order_call::refuse_undeclared_body_errors;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
@@ -64,46 +61,41 @@ impl LambdaBodyBatch {
         Some(self.positions[row * self.parameters.len() + parameter])
     }
 
-    pub fn validate_parameters(
-        &self,
+    /// Bind the elements to their parents and each parameter source to its
+    /// declared carrier. The element values keep the promise of the bound
+    /// collection that they were read from.
+    pub fn validate_parameters<'a>(
+        &'a self,
         parameters: &[crate::FunctionValueType],
-        outer: Selection<'_>,
+        outer: Selection<'a>,
         control: &dyn KernelEvaluationControl,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<LambdaElementRowMap<'a>, KernelFailure> {
         if self.parents.is_empty() || self.parameters.len() != parameters.len() {
             return Err(invalid(
                 "lambda batch does not have its required element domain",
             ));
         }
-        LambdaElementRowMap::try_new(outer, &self.parents, control)?;
+        let rows = LambdaElementRowMap::try_new(outer, &self.parents, control)?;
         let mut work = EvaluationCheckpoints::new(control);
-        for (position, (source, ty)) in self.parameters.iter().zip(parameters).enumerate() {
-            let rows = self
-                .positions
-                .chunks_exact(self.parameters.len())
-                .map(|row| row[position]);
-            let work = RefCell::new(&mut work);
-            novarocks_value_arrays::hydrate::validate_required_rows_observed(
-                source,
-                ty.typed_binding(),
+        for (source, ty) in self.parameters.iter().zip(parameters) {
+            if !novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed::<
+                KernelFailure,
+            >(
+                ty.data_type(),
+                source.data_type(),
+                novarocks_scalar_types::ArrowTypeProfile::Value,
                 novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
-                rows,
-                &mut |units| {
-                    for _ in 0..units {
-                        work.borrow_mut().step()?;
-                    }
-                    Ok(())
-                },
-                &mut |_| work.borrow_mut().step(),
-            )
-            .map_err(|error| match error {
-                novarocks_value_arrays::ValueFailure::Caller(error) => error,
-                novarocks_value_arrays::ValueFailure::Value(error) => {
-                    KernelFailure::from_domain(error)
-                }
-            })?;
+                || work.step(),
+            )? {
+                return Err(KernelFailure::from_domain(
+                    novarocks_value_arrays::ValueError::invariant(
+                        novarocks_value_arrays::ValueViolation::Layout,
+                    ),
+                ));
+            }
         }
-        work.finish()
+        work.finish()?;
+        Ok(rows)
     }
 }
 
@@ -320,7 +312,7 @@ impl LambdaBodyRequestObligation<'_, '_> {
             row_map,
         })?;
         validate_completion_batch(&self.batch, &result)?;
-        validate_body_output(self.body, row_map.all_elements(), &result.output, control)?;
+        refuse_undeclared_body_errors(self.body, &result.output)?;
         control.checkpoint(0)?;
         let (_, values, errors) = result.output.into_parts();
         *self.continuation = Continuation::Body(LambdaBodyBatchOutput {
@@ -366,7 +358,6 @@ pub struct HigherOrderInvocation<'call, 'input> {
     selection: Selection<'input>,
     contract: &'call Arc<HigherOrderCallContract>,
     body: &'call super::LambdaBodyContracts,
-    prepared: &'call Arc<dyn PreparedHigherOrderKernel>,
     retained_bound: usize,
     origin: Option<HostAggregateAllocator>,
     failed: &'call mut bool,
@@ -397,7 +388,6 @@ impl<'input> HigherOrderInvocation<'_, 'input> {
         };
         let observed = crate::KernelControlObservation::new(control);
         let step = observed.finish(call.advance(completed, &observed))?;
-        validate_prepared_metadata(self.prepared, self.contract, self.body, self.retained_bound)?;
         if call.instance_retained_bytes() > self.retained_bound {
             return Err(internal(
                 "higher-order instance exceeded its lifetime retained bound",
@@ -426,7 +416,7 @@ impl<'input> HigherOrderInvocation<'_, 'input> {
                 ))
             }
             HigherOrderStep::Complete(output) => {
-                super::validate_output(
+                super::validate_row_errors(
                     self.contract,
                     self.body,
                     self.selection,
@@ -456,7 +446,6 @@ impl HigherOrderEvaluationInstance {
         // Only a validated final step makes this instance reusable.
         self.failed = true;
         control.checkpoint(0)?;
-        self.validate_metadata()?;
         self.retained_bytes()?;
         super::validate_ordinary_inputs(&self.contract, selection, arguments, control)?;
         let (call, origin) = if selection.is_empty() {
@@ -470,12 +459,6 @@ impl HigherOrderEvaluationInstance {
             };
             let observed = crate::KernelControlObservation::new(control);
             let call = observed.finish(self.instance.begin(input, allocator, &observed))?;
-            validate_prepared_metadata(
-                &self.prepared,
-                &self.contract,
-                &self.body,
-                self.retained_bound,
-            )?;
             if call.instance_retained_bytes() > self.retained_bound {
                 return Err(internal(
                     "higher-order instance exceeded its lifetime retained bound",
@@ -490,7 +473,6 @@ impl HigherOrderEvaluationInstance {
             selection,
             contract: &self.contract,
             body: &self.body,
-            prepared: &self.prepared,
             retained_bound: self.retained_bound,
             origin,
             failed: &mut self.failed,

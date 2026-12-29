@@ -17,7 +17,6 @@
 
 use super::*;
 use arrow_buffer::NullBuffer;
-use novarocks_failure_types::FailureProjection;
 use novarocks_functions::{
     FunctionBindingError, KernelFailure, ScalarEvaluationInstance,
     testkit::{
@@ -89,23 +88,10 @@ fn replay(name: &str, values: &ArrayRef, selection: Selection<'_>, foreign: bool
     let args = [EvaluatedArgument::Column(values)];
     let [kernel, _] = kernels(&prepare(name, &[ty(values)]));
     let baseline = EvaluationRecorder::new(false, None);
-    let outcome = instance(kernel.clone()).evaluate(selection, &args, &baseline);
+    let outcome = instance(kernel.clone()).evaluate_checked(selection, &args, &baseline);
     if foreign {
-        let failure = outcome.unwrap_err();
-        let KernelFailure::Source(source) = &failure else {
-            panic!("foreign collection must retain the original carrier source");
-        };
-        let original = std::error::Error::source(source)
-            .unwrap()
-            .downcast_ref::<novarocks_value_arrays::ValueError>()
-            .unwrap();
-        assert!(matches!(
-            original,
-            novarocks_value_arrays::ValueError::Invariant(
-                novarocks_value_arrays::ValueViolation::Carrier
-            )
-        ));
-        assert_eq!(failure.failure_fact(), original.failure_fact());
+        // The typed reader refuses the foreign array class itself.
+        assert!(matches!(outcome.unwrap_err(), KernelFailure::Internal(_)));
     } else {
         outcome.unwrap();
     }

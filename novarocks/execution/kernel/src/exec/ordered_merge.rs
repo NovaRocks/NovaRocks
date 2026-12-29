@@ -224,8 +224,16 @@ impl OrderedMerge {
     }
 
     /// Each declaration describes the full partition and order tuples,
-    /// including logical types, directions and null placement. Locally all
-    /// runs share one binding. The enumeration order fixes the tie break.
+    /// including logical types, directions and null placement. Sources with
+    /// separately authored declarations must agree before any head is read.
+    /// The enumeration order fixes the tie break.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Local runs share one binding. Streaming sources declare their own keys."
+        )
+    )]
     pub(crate) fn new<D: Eq>(
         mut declarations: impl ExactSizeIterator<Item = D>,
         remaining: Option<usize>,
@@ -244,6 +252,12 @@ impl OrderedMerge {
                 }
             }
         }
+        Self::shared(count, remaining)
+    }
+
+    /// Every source was encoded with the one binding the caller holds, so
+    /// there is no second declaration to compare.
+    pub(crate) fn shared(count: usize, remaining: Option<usize>) -> ExecutionResult<Self> {
         let mut heap = Vec::new();
         heap.try_reserve_exact(count.saturating_sub(1))
             .map_err(|_| KernelFailure::ResourceExhausted)?;

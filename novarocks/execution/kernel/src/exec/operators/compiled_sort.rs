@@ -236,8 +236,6 @@ struct SortRange {
 impl SortRange {
     fn seal(
         &mut self,
-        suffix: &[OrderKey],
-        remaining_partition_keys: usize,
         offset: usize,
         work: &mut StepWork,
         limit: usize,
@@ -246,9 +244,7 @@ impl SortRange {
     ) -> ExecutionResult<bool> {
         let cursor = match self.builder.take().expect("open range") {
             Builder::Runs(mut runs) => {
-                let Some(cursor) =
-                    runs.finish(suffix, remaining_partition_keys, work, limit, gate, memory)?
-                else {
+                let Some(cursor) = runs.finish(work, limit, gate, memory)? else {
                     self.builder = Some(Builder::Runs(runs));
                     return Ok(false);
                 };
@@ -432,15 +428,7 @@ impl SortOperator {
                 break (NextStep::Finished, true);
             }
             if self.eof || range.prefix.at_boundary() {
-                if !range.seal(
-                    &self.keys[self.known_prefix..],
-                    self.partition_keys.saturating_sub(self.known_prefix),
-                    self.offset,
-                    work,
-                    limit,
-                    gate,
-                    self.memory.clone(),
-                )? {
+                if !range.seal(self.offset, work, limit, gate, self.memory.clone())? {
                     break yielded;
                 }
                 continue;

@@ -84,8 +84,6 @@ fn complete(mut runs: Runs, memory: Option<MemoryTrackingContext>) -> SortedCurs
     loop {
         if let Some(cursor) = runs
             .finish(
-                &[],
-                0,
                 &mut StepWork::default(),
                 1,
                 &mut GrowthGate::default(),

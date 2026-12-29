@@ -33,10 +33,7 @@ use crate::{
     exec::{
         chunk::Chunk,
         hash_table::{
-            key_index::{
-                BulkDomain, BulkWork, CaptureBuilder, CaptureWork, EvaluatedPage, KeyInput,
-                NullPolicy,
-            },
+            key_index::{BulkDomain, BulkWork, CaptureBuilder, CaptureWork, KeyInput, NullPolicy},
             partition_keys::source_key_owner,
         },
         pipeline::operator::InputConstructionOwner,
@@ -46,7 +43,7 @@ use crate::{
 };
 use arrow::array::ArrayRef;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeError, ValueTypeStorageLifetime};
-use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
+use novarocks_value_arrays::decode::ValueConversionContext;
 use std::{ops::Range, sync::Arc};
 
 pub(crate) struct EvaluatedKeyProjection<'a> {
@@ -225,17 +222,6 @@ impl InputRunWriter {
     ) -> ExecutionResult<BuildPageProjection> {
         self.check(work)?;
         let rows = source.len();
-        let mut occurrences = funded_vec(work.owner, rows)?;
-        for row in 0..rows {
-            checkpoint(row, work)?;
-            occurrences.push(row);
-        }
-        let readable = ReachableRows::all(rows)
-            .materialize_observed(
-                &mut |layout| work.owner.request(layout).map_err(ExecutionFailure::from),
-                &mut |_| check(work),
-            )
-            .map_err(original_value_failure)?;
         let source_owner = source_key_owner(source, work.owner)?;
         let ports = CaptureWork {
             owner: source_owner.as_ref(),
@@ -246,22 +232,8 @@ impl InputRunWriter {
         let (ids, values, nulls) = match (self.captures.as_mut(), page) {
             (Some(OpenCaptures::Ordinary { writer }), EvaluatedJoinKeyPage::Ordinary(page)) => {
                 validate_page(&page, rows, work)?;
-                let id = writer.push_evaluated(
-                    EvaluatedPage {
-                        arrays: page.arrays,
-                        bindings: page.bindings,
-                        readable: &readable,
-                        occurrences: &occurrences,
-                    },
-                    conversions,
-                    &ports,
-                )?;
-                let (input, hashes) = writer.captured_page(id)?;
-                if input.len() != rows || hashes.len() != rows {
-                    return Err(build_contract(
-                        "join page rows differ from original key receipt",
-                    ));
-                }
+                let id =
+                    writer.push_whole(page.arrays, page.bindings, rows, conversions, &ports)?;
                 (PageProjectionIds::Ordinary(id), None, None)
             }
             (
@@ -305,38 +277,18 @@ impl InputRunWriter {
                         group_arrays.push(Arc::clone(&arrays[column]));
                         group_bindings.push(bindings[column].clone_observed(&|| check(work))?);
                     }
-                    let id = group.push_evaluated(
-                        EvaluatedPage {
-                            arrays: &group_arrays,
-                            bindings: &group_bindings,
-                            readable: &readable,
-                            occurrences: &occurrences,
-                        },
+                    Some(group.push_whole(
+                        &group_arrays,
+                        &group_bindings,
+                        rows,
                         conversions,
                         &ports,
-                    )?;
-                    let (input, hashes) = group.captured_page(id)?;
-                    if input.len() != rows || hashes.len() != rows {
-                        return Err(build_contract("join group rows differ from physical page"));
-                    }
-                    Some(id)
+                    )?)
                 } else {
                     None
                 };
-                let full_id = full.push_evaluated(
-                    EvaluatedPage {
-                        arrays: &arrays,
-                        bindings: &bindings,
-                        readable: &readable,
-                        occurrences: &occurrences,
-                    },
-                    conversions,
-                    &ports,
-                )?;
-                let (input, hashes) = full.captured_page(full_id)?;
-                if input.len() != rows || hashes.len() != rows {
-                    return Err(build_contract("join full rows differ from physical page"));
-                }
+                let full_id = full.push_whole(&arrays, &bindings, rows, conversions, &ports)?;
+                let (input, _) = full.captured_page(full_id)?;
                 let nulls = value_nulls(input, full_domain, value_components.clone(), rows, work)?;
                 let retained = RetainedNaaValues {
                     input: input.clone(),
@@ -699,14 +651,6 @@ fn exact_signature(
         SignatureFailure::Type(cause) => ExecutionFailure::from_domain(cause),
         SignatureFailure::Caller(cause) => cause,
     })
-}
-fn original_value_failure(
-    cause: novarocks_value_arrays::ValueFailure<ExecutionFailure>,
-) -> ExecutionFailure {
-    match cause {
-        novarocks_value_arrays::ValueFailure::Value(cause) => ExecutionFailure::from_domain(cause),
-        novarocks_value_arrays::ValueFailure::Caller(cause) => cause,
-    }
 }
 
 #[cfg(test)]

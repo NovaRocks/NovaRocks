@@ -21,7 +21,8 @@
 //! The fixed-byte branch has its own paired, controlled flat writer.
 use super::{
     CopyConstructionError, CopyError, CopyMode, CopyObservation, CopyOperationFacts,
-    ScratchCoverage, add, mul, mutable_constructor_geometry, take_host, validate_interleave_plan,
+    InterleaveRows, ScratchCoverage, add, mul, mutable_constructor_geometry, take_host,
+    validate_interleave_plan,
 };
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{KernelControlObservation, KernelEvaluationControl};
@@ -45,6 +46,7 @@ pub fn preflight_interleave_construction<H>(
         ArrowTypeProfile::Physical,
         sources,
         choices,
+        None,
         creation,
         control,
     )
@@ -66,6 +68,28 @@ pub fn preflight_interleave_for_layout_construction<H>(
         ArrowTypeProfile::Value,
         sources,
         choices,
+        None,
+        creation,
+        control,
+    )
+}
+
+/// The same interleave for one column of a gather whose addresses were already
+/// proved for every column.
+pub fn preflight_interleave_rows_for_layout_construction<H>(
+    _layout: &ValueLayout,
+    ty: &DataType,
+    sources: &[ArrayRef],
+    rows: InterleaveRows<'_>,
+    creation: &mut ValueSchemaCreation<'_, H>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
+    preflight_interleave_with_profile(
+        ty,
+        ArrowTypeProfile::Value,
+        sources,
+        rows.choices(),
+        Some(rows),
         creation,
         control,
     )
@@ -76,6 +100,7 @@ fn preflight_interleave_with_profile<H>(
     profile: ArrowTypeProfile,
     sources: &[ArrayRef],
     choices: &[(usize, usize)],
+    checked: Option<InterleaveRows<'_>>,
     creation: &mut ValueSchemaCreation<'_, H>,
     control: &dyn KernelEvaluationControl,
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
@@ -122,7 +147,13 @@ fn preflight_interleave_with_profile<H>(
             Some(&mut request),
         );
         super::guarded_interleave_extent(ty, choices.len())?;
-        validate_interleave_plan(ty, sources, choices, &mut work)?;
+        match checked {
+            Some(rows) => {
+                super::validate_interleave_sources(ty, sources, &mut work)?;
+                rows.check_sources(sources)?;
+            }
+            None => validate_interleave_plan(ty, sources, choices, &mut work)?,
+        }
         if choices.is_empty() {
             // The caller uses the separate empty-constructor invoice. This
             // entry describes only nonempty original interleave selections.

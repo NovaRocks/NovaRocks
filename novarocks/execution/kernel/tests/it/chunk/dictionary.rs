@@ -23,7 +23,9 @@ use arrow::{
     datatypes::{DataType, Field, Int32Type},
 };
 use novarocks_execution::{
-    exec::chunk::{ArrayNormalizationStep, Chunk, ChunkSchema},
+    exec::chunk::{
+        ArrayNormalizationStep, Chunk, ChunkSchema, hydrate_dictionary_columns_owned_observed,
+    },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::KernelFailure;
@@ -142,12 +144,20 @@ fn typed_nested_required_dictionary_respects_struct_parent_null_mask() {
 }
 
 #[test]
-fn typed_required_dictionary_observes_bounded_rows_and_stops_on_refusal() {
+fn typed_required_dictionary_visits_rows_only_when_a_null_is_possible_and_stops_on_refusal() {
     let storage = ValueTypeStorageLifetime::pure();
-    let values: ArrayRef = Arc::new(StringArray::from(vec![None, Some("good")]));
-    let array: ArrayRef = Arc::new(
-        DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![1; 2050]), values).unwrap(),
-    );
+    let column = |values: Vec<Option<&str>>| -> ArrayRef {
+        Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![1; 2050]),
+                Arc::new(StringArray::from(values)),
+            )
+            .unwrap(),
+        )
+    };
+    // Key 0 is never referenced, so only its NULL makes the rows worth visiting.
+    let array = column(vec![None, Some("good")]);
+    let complete = column(vec![Some("unused"), Some("good")]);
     let value = ValueTypeRef::try_new(ValueKind::String, false, storage.clone()).unwrap();
     let slot = typed_slot(
         Field::new("required", array.data_type().clone(), false),
@@ -155,28 +165,112 @@ fn typed_required_dictionary_observes_bounded_rows_and_stops_on_refusal() {
         storage.clone(),
     );
     let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], storage.clone()).unwrap());
-    let mut rows = Vec::new();
-    let refused = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
-        schema,
-        vec![array],
-        2050,
-        storage,
-        |step| {
-            if let ArrayNormalizationStep::InspectDictionaryRows {
-                row_start,
-                row_count,
-                ..
-            } = step
-            {
-                rows.push((row_start, row_count));
-                if row_start == 1024 {
-                    return Err(KernelFailure::Cancelled.into());
+    let admit = |array: &ArrayRef, limit: usize| {
+        let mut work = 0;
+        let result = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
+            Arc::clone(&schema),
+            vec![Arc::clone(array)],
+            2050,
+            storage.clone(),
+            |step| {
+                if let ArrayNormalizationStep::ValueWork { units } = step {
+                    work += units;
+                    if work > limit {
+                        return Err(KernelFailure::Cancelled.into());
+                    }
                 }
+                Ok(())
+            },
+        );
+        (result.map(|chunk| chunk.len()), work)
+    };
+    let (rows, work) = admit(&array, usize::MAX);
+    assert_eq!(rows.unwrap(), 2050);
+    assert!(work >= 2050);
+    let (refused, work) = admit(&array, 1024);
+    assert_eq!(
+        refused.unwrap_err(),
+        ExecutionFailure::from(KernelFailure::Cancelled)
+    );
+    assert_eq!(work, 1025);
+    let (rows, work) = admit(&complete, 1024);
+    assert_eq!(rows.unwrap(), 2050);
+    assert!(work < 1024);
+}
+
+#[test]
+fn hydration_decodes_only_the_columns_the_receiver_rejects() {
+    let storage = ValueTypeStorageLifetime::pure();
+    let encoded = |values: Vec<Option<&str>>| -> ArrayRef {
+        Arc::new(values.into_iter().collect::<DictionaryArray<Int32Type>>())
+    };
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int32Array::from(vec![Some(4), None, Some(6)])),
+        encoded(vec![Some("kept"), None, Some("kept")]),
+        encoded(vec![Some("a"), Some("b"), Some("a")]),
+        Arc::new(Int32Array::from(vec![7, 8, 9])),
+    ];
+    let slots = columns
+        .iter()
+        .enumerate()
+        .map(|(index, array)| {
+            let kind = match array.data_type() {
+                DataType::Int32 => ValueKind::Scalar(DataType::Int32),
+                _ => ValueKind::String,
+            };
+            let value = ValueTypeRef::try_new(kind, true, storage.clone()).unwrap();
+            super::typed_slot_at(
+                index as u32,
+                Field::new(format!("c{index}"), array.data_type().clone(), true),
+                value,
+                storage.clone(),
+            )
+        })
+        .collect();
+    let source = Chunk::try_new_typed_with_columns_owned_observed::<ExecutionFailure, _>(
+        Arc::new(ChunkSchema::try_new_typed(slots, storage.clone()).unwrap()),
+        columns,
+        3,
+        storage.clone(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let mut rebuilt = std::collections::BTreeSet::new();
+    let output = hydrate_dictionary_columns_owned_observed::<ExecutionFailure, _, _, _, _>(
+        &source,
+        storage,
+        &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
+        |_, column, _, _| column == 1,
+        |column, _, step| {
+            // Only a rebuilt column gets a new field. Others are just asked for
+            // their encoding.
+            if matches!(step, ArrayNormalizationStep::RebuildField { .. }) {
+                rebuilt.insert(column);
             }
             Ok(())
         },
+        |_| Ok(()),
+        |_| Ok(()),
     )
-    .unwrap_err();
-    assert_eq!(refused, ExecutionFailure::from(KernelFailure::Cancelled));
-    assert_eq!(rows, vec![(0, 1024), (1024, 1024)]);
+    .unwrap();
+    for kept in [0, 1, 3] {
+        assert!(Arc::ptr_eq(
+            &output.columns()[kept],
+            &source.columns()[kept]
+        ));
+        assert_eq!(
+            output.chunk_schema().slots()[kept],
+            source.chunk_schema().slots()[kept]
+        );
+    }
+    assert_eq!(rebuilt, std::collections::BTreeSet::from([2]));
+    let decoded = arrow::compute::cast(&output.columns()[2], &DataType::Utf8).unwrap();
+    assert_eq!(
+        decoded.as_any().downcast_ref::<StringArray>().unwrap(),
+        &StringArray::from(vec!["a", "b", "a"])
+    );
+    assert!(!matches!(
+        output.columns()[2].data_type(),
+        DataType::Dictionary(..)
+    ));
 }

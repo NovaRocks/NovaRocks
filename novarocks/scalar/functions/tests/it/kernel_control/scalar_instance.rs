@@ -23,6 +23,7 @@ use std::sync::{
 use super::{Control, RecordingControl};
 use arrow_array::{Array, ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
 use novarocks_functions::{
     AggregateStateAllocator, EvaluatedArgument, FunctionArgument, FunctionVisibility,
     KernelDiagnostic, KernelEvaluationControl, KernelFailure, PreparedPureKernel,
@@ -47,9 +48,6 @@ const BODY_WORK: u32 = 37;
 enum Mode {
     Success,
     RowError,
-    UnexpectedNull,
-    WrongSelection,
-    WrongCarrier,
     BodyFailure,
 }
 
@@ -80,14 +78,8 @@ impl BatchAlgorithm for Body {
 
         let rows = input.selection().len();
         let array: ArrayRef = match self.mode {
-            Mode::RowError | Mode::UnexpectedNull => Arc::new(Int64Array::from(vec![None; rows])),
-            Mode::WrongCarrier => Arc::new(Int32Array::from(vec![17; rows])),
+            Mode::RowError => Arc::new(Int64Array::from(vec![None; rows])),
             _ => Arc::new(Int64Array::from(vec![17; rows])),
-        };
-        let selection = if matches!(self.mode, Mode::WrongSelection) {
-            Selection::all(rows)
-        } else {
-            input.selection()
         };
         let errors = if matches!(self.mode, Mode::RowError) {
             (0..rows)
@@ -97,7 +89,7 @@ impl BatchAlgorithm for Body {
             Box::default()
         };
         let carrier = array.data_type().clone();
-        Ok(SelectedValues::try_new(selection, &carrier, array, errors).unwrap())
+        Ok(SelectedValues::try_new(input.selection(), &carrier, array, errors).unwrap())
     }
 }
 
@@ -192,13 +184,14 @@ fn scalar_instance_observes_each_outer_stage_and_latches_at_each_refusal() {
     let selection = Selection::try_sparse(10, &[1, 4, 9]).unwrap();
     let input: ArrayRef = Arc::new(Int64Array::from(vec![1; 10]));
     let arguments = [EvaluatedArgument::Column(&input)];
-    // Entry, argument validation entry and work, body, output carrier and
-    // required values, then publication. The primitive argument has five
-    // carrier work units and two visits per selected row.
-    let expected = [0, 0, 11, BODY_WORK, 1, 3, 0];
+    // Entry, argument check entry and work, body, then publication. The
+    // primitive argument has two carrier work units and no work per row.
+    let expected = [0, 0, 2, BODY_WORK, 0];
     let mut instance = instantiate(prepared.clone()).unwrap();
     let control = RecordingControl::default();
-    let output = instance.evaluate(selection, &arguments, &control).unwrap();
+    let output = instance
+        .evaluate_checked(selection, &arguments, &control)
+        .unwrap();
     assert_eq!(
         output
             .values()
@@ -247,12 +240,14 @@ fn empty_selection_validates_arguments_before_returning_typed_empty_output() {
     let input: ArrayRef = Arc::new(Int64Array::from(vec![1; 10]));
     let arguments = [EvaluatedArgument::Column(&input)];
     let control = RecordingControl::default();
-    let output = instance.evaluate(selection, &arguments, &control).unwrap();
+    let output = instance
+        .evaluate_checked(selection, &arguments, &control)
+        .unwrap();
     assert_eq!(output.selection(), selection);
     assert_eq!(output.values().data_type(), &DataType::Int64);
     assert!(output.values().is_empty());
     assert!(output.errors().is_empty());
-    assert_eq!(control.trace(), [0, 0, 5]);
+    assert_eq!(control.trace(), [0, 0, 2]);
 
     let wrong_type: ArrayRef = Arc::new(Int32Array::from(vec![1; 10]));
     let arguments = [EvaluatedArgument::Column(&wrong_type)];
@@ -272,9 +267,6 @@ fn empty_selection_validates_arguments_before_returning_typed_empty_output() {
 
 #[test]
 fn outer_failures_and_owner_contract_violations_latch_without_replaying_effects() {
-    let unrelated = KernelFailure::Internal(KernelDiagnostic::new(
-        "scalar implementation returned an unrelated selection or type",
-    ));
     let operational = KernelFailure::Operational(KernelDiagnostic::new("fixture exit"));
     let selection = Selection::try_sparse(10, &[1, 4, 9]).unwrap();
     let input: ArrayRef = Arc::new(Int64Array::from(vec![1; 10]));
@@ -286,14 +278,6 @@ fn outer_failures_and_owner_contract_violations_latch_without_replaying_effects(
                 "never-failing scalar implementation returned a row data error",
             )),
         ),
-        (
-            Mode::UnexpectedNull,
-            KernelFailure::Internal(KernelDiagnostic::new(
-                "non-null scalar implementation returned a successful SQL NULL",
-            )),
-        ),
-        (Mode::WrongSelection, unrelated.clone()),
-        (Mode::WrongCarrier, unrelated),
         (Mode::BodyFailure, operational),
     ] {
         let (prepared, calls) = prepare(mode, FunctionIntrinsicRowError::NoRowError);
@@ -321,7 +305,7 @@ fn declared_row_errors_preserve_non_null_success_contract_and_allow_reuse() {
     let arguments = [EvaluatedArgument::Column(&input)];
     for _ in 0..2 {
         let output = instance
-            .evaluate(selection, &arguments, &RecordingControl::default())
+            .evaluate_checked(selection, &arguments, &RecordingControl::default())
             .unwrap();
         assert_eq!(output.selection(), selection);
         assert_eq!(output.values().null_count(), 3);

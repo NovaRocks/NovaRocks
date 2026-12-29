@@ -354,25 +354,34 @@ impl<'a> SortCreation<'a> {
         self.verify_chunks(chunks)?;
         let first = &chunks[0];
         let temporary = self.begin(first)?;
-        let schema = self.concat_schema(chunks, retained)?;
+        let (schema, unchanged) = self.concat_schema(chunks, retained)?;
         use std::borrow::Cow;
-        let mut needs_projection = false;
-        for chunk in chunks {
-            needs_projection |= !self.batch_matches_schema(chunk.record_batch(), &schema)?;
+        // An unchanged declaration already matched every chunk's carriers.
+        let mut first_changed = None;
+        if !unchanged {
+            for (index, chunk) in chunks.iter().enumerate() {
+                if !self.batch_matches_schema(chunk.record_batch(), &schema)? {
+                    first_changed = Some(index);
+                    break;
+                }
+            }
         }
-        if !needs_projection {
+        let Some(first_changed) = first_changed else {
             return self.concat_batch_sequence(
                 &schema,
                 chunks.iter().map(Chunk::record_batch),
                 retained,
                 temporary.as_ref(),
             );
-        }
+        };
         // Only a batch whose actual carrier changes creates new wrappers.
         // Payload buffers and complete signed bindings are unchanged.
         let mut batches = self.vector::<Cow<'_, RecordBatch>>(chunks.len(), temporary.as_ref())?;
-        for chunk in chunks {
-            if self.batch_matches_schema(chunk.record_batch(), &schema)? {
+        for (index, chunk) in chunks.iter().enumerate() {
+            if index < first_changed
+                || (index > first_changed
+                    && self.batch_matches_schema(chunk.record_batch(), &schema)?)
+            {
                 batches.push(Cow::Borrowed(chunk.record_batch()));
                 continue;
             }
@@ -488,11 +497,13 @@ impl<'a> SortCreation<'a> {
         Ok(matches)
     }
 
+    /// The shared carrier schema, and whether every chunk already has exactly
+    /// the declared carriers.
     fn concat_schema(
         &self,
         chunks: &[Chunk],
         owner: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<arrow::datatypes::SchemaRef> {
+    ) -> ExecutionResult<(arrow::datatypes::SchemaRef, bool)> {
         use crate::exec::chunk::ChunkSlotSchema;
         use crate::exec::operators::project_processor::{
             project_field_owned, project_reserve, project_schema_owned,
@@ -523,7 +534,7 @@ impl<'a> SortCreation<'a> {
             }
         }
         if unchanged {
-            return Ok(self.output.arrow_schema_ref());
+            return Ok((self.output.arrow_schema_ref(), true));
         }
         let first = &chunks[0];
         let mut slots = project_reserve(self.output.slots().len(), owner)?;
@@ -565,7 +576,8 @@ impl<'a> SortCreation<'a> {
                 |step| owner.observe(ordinal, &[], step),
             )?);
         }
-        Ok(project_schema_owned(slots, owner.storage_lifetime(), owner)?.arrow_schema_ref())
+        let schema = project_schema_owned(slots, owner.storage_lifetime(), owner)?;
+        Ok((schema.arrow_schema_ref(), false))
     }
 
     pub(crate) fn begin(&self, source: &Chunk) -> ExecutionResult<Box<dyn InputConstructionOwner>> {

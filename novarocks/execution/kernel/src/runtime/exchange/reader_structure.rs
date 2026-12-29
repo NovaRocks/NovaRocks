@@ -130,13 +130,9 @@ mod tests {
     ) -> (Arc<online_unit::ExchangeRecipe>, Vec<u8>) {
         let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![array]).unwrap();
         let owner = factory.begin_typed_construction(expected).unwrap();
-        let chunk = materialize_chunk_for_wire_meta(
+        let chunk = materialize_positional_chunk(
             expected,
             batch,
-            &ExchangeWireMeta {
-                slot_ids_by_index: vec![SlotId::new(9)],
-            },
-            false,
             DecodeCarrierContract::Exchange,
             &ExchangeHeaderCreation::Runtime(owner.as_ref()),
         )

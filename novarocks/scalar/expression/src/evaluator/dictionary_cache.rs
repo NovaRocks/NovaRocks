@@ -441,8 +441,7 @@ impl DictionaryCache {
         if allow_dictionary
             && let Some(values) = &state.frozen
             && errors.is_empty()
-            && let Some(array) =
-                probe.try_publish(values, &computed, result_type.nullable(), allocator, work)?
+            && let Some(array) = probe.try_publish(values, &computed, allocator, work)?
         {
             return Ok(Completed::Dictionary(array));
         }
@@ -745,7 +744,6 @@ impl Probe {
         &self,
         values: &ArrayRef,
         computed: &ScalarValues<'_>,
-        nullable: bool,
         allocator: &Arc<dyn ScalarRetentionAllocator>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Option<ArrayRef>, KernelFailure> {
@@ -759,11 +757,6 @@ impl Probe {
             {
                 return Ok(None);
             }
-            if !nullable && key.is_none_or(|key| values.is_null(key)) {
-                return Err(internal(
-                    "non-null compiled root returned a successful SQL NULL",
-                ));
-            }
             nulls += usize::from(key.is_none());
             work.step()?;
         }
@@ -775,8 +768,10 @@ impl Probe {
         } else {
             return Ok(None);
         };
-        // SAFETY: these are the validated original Int32 keys, possibly
-        // selected or reordered, into a bottom that covers the same domain.
+        // SAFETY: the keys come from the source dictionary, whose checked
+        // constructor bound them to the domain of its values. Selection and
+        // reordering keep each key, and `values` has one result for every
+        // position of that domain. A NULL slot is never followed.
         let result = unsafe { DictionaryArray::new_unchecked(keys, values.clone()) };
         Ok(Some(Arc::new(result)))
     }

@@ -20,6 +20,7 @@ use arrow_array::{
     BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array,
     Int32Array, Int64Array, TimestampMicrosecondArray, builder::FixedSizeBinaryBuilder,
 };
+use novarocks_functions::{FunctionBindingError, FunctionBindingRequest, FunctionKind};
 use novarocks_scalar_types::{
     CharacterKind, CharacterType, Number, TemporalCarrier, TemporalMicros, TemporalPrecision,
     TemporalType, TemporalValue, TimeZoneKey, ValueKind, ValueLayout, ValueTypeRef,
@@ -310,7 +311,7 @@ fn parse_preserves_sparse_compact_errors_and_original_host_custody() {
         .unwrap();
         let args = [arg];
         let out = call
-            .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+            .evaluate_checked(selection, &args, &EvaluationRecorder::new(false, None))
             .unwrap();
         assert_eq!(
             texts(out.values()),
@@ -368,7 +369,7 @@ fn tolerant_read_preserves_original_refusals_at_each_observation() {
         .unwrap();
         let recorder = EvaluationRecorder::new(false, injection);
         let result = call
-            .evaluate(Selection::all(3), &args, &recorder)
+            .evaluate_checked(Selection::all(3), &args, &recorder)
             .map(|values| values.values().null_count());
         if result.is_err() {
             assert_eq!(
@@ -395,5 +396,41 @@ fn tolerant_read_preserves_original_refusals_at_each_observation() {
             assert!(stopped.violation.is_none());
             assert!(stopped.matches_prefix(trace.prefix_at(position).unwrap()));
         }
+    }
+}
+
+#[test]
+fn json_path_results_cannot_be_declared_non_null() {
+    let arguments = arguments(&[json(false), ty(DataType::Utf8)]);
+    for (name, result) in [
+        ("__json_path_exists", DataType::Boolean),
+        ("__json_path_query", DataType::Utf8View),
+        ("__json_path_value", DataType::Int64),
+    ] {
+        let bind = |nullable| {
+            let returning = FunctionValueType::new(result.clone(), nullable);
+            catalog()
+                .metadata()
+                .resolve_bound_trusted(
+                    name,
+                    FunctionKind::Scalar,
+                    FunctionBindingRequest {
+                        arguments: &arguments,
+                        logical_argument_count: arguments.len(),
+                        expected_result_type: Some(&returning),
+                    },
+                    &CompileRecorder::new(None),
+                )
+                .map(|bound| bound.selected.result_type)
+        };
+        assert_eq!(
+            bind(true).unwrap(),
+            FunctionResultType::Scalar(ty(result.clone())),
+            "{name}"
+        );
+        assert!(
+            matches!(bind(false), Err(FunctionBindingError::InvalidBinding(_))),
+            "{name}"
+        );
     }
 }

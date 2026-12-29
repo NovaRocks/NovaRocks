@@ -235,20 +235,22 @@ pub(crate) fn hydrate_for_downstream_with_factory(
                     carrier,
                 })
             };
-        if !crate::exec::chunk::dictionary_hydration_required_observed::<ConstructionFailure, _, _>(
-            chunk,
-            &mut accepts,
-            |_, path, _| match factory {
-                Some(factory) => factory.observe_input_work(1 + path.len()),
-                None => Ok(()),
-            },
-        )? {
+        let Some(first) = crate::exec::chunk::first_dictionary_hydration_observed::<
+            ConstructionFailure,
+            _,
+            _,
+        >(chunk, &mut accepts, |_, path, _| match factory {
+            Some(factory) => factory.observe_input_work(1 + path.len()),
+            None => Ok(()),
+        })?
+        else {
             return Ok(chunk.clone());
-        }
+        };
         let factory = factory.ok_or(ConstructionFailure::MissingOwner)?;
         let owner = factory.begin_input_construction(chunk)?;
-        return crate::exec::chunk::hydrate_dictionary_columns_owned_observed(
+        return crate::exec::chunk::hydrate_dictionary_columns_from_observed(
             chunk,
+            first,
             owner.storage_lifetime(),
             conversions,
             accepts,

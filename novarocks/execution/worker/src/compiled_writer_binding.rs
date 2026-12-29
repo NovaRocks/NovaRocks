@@ -77,13 +77,13 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
 /// Why a compiled writer or finish could not be bound to its Task.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompiledWriterBindingError {
-    node: Option<usize>,
+    node: usize,
     source: ExecutionFailure,
 }
 impl CompiledWriterBindingError {
     fn at_failure(node: ProgramNodeId, source: ExecutionFailure) -> Self {
         Self {
-            node: Some(node.index()),
+            node: node.index(),
             source,
         }
     }
@@ -97,11 +97,8 @@ impl CompiledWriterBindingError {
     {
         Self::at_failure(node, ExecutionFailure::from_domain(source))
     }
-    fn program_failure(source: ExecutionFailure) -> Self {
-        Self { node: None, source }
-    }
     pub const fn node(&self) -> Option<usize> {
-        self.node
+        Some(self.node)
     }
     pub fn detail(&self) -> &str {
         self.source.detail()
@@ -109,10 +106,11 @@ impl CompiledWriterBindingError {
 }
 impl fmt::Display for CompiledWriterBindingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.node {
-            Some(node) => write!(f, "compiled writer at local node {node}: {}", self.source),
-            None => self.source.fmt(f),
-        }
+        write!(
+            f,
+            "compiled writer at local node {}: {}",
+            self.node, self.source
+        )
     }
 }
 impl std::error::Error for CompiledWriterBindingError {
@@ -153,9 +151,9 @@ impl fmt::Display for WriterBindingContractFailure {
             Self::DisplayRange { index, .. } => {
                 write!(f, "local node index {index} exceeds the display identity")
             }
-            Self::WrongBinding => {
-                f.write_str("the decoded writer handle does not name the recipe's write binding")
-            }
+            Self::WrongBinding => f.write_str(
+                "the connector's writer handle does not name the recipe's write binding",
+            ),
             Self::Observation(detail) => write!(f, "compiled writer observation refused: {detail}"),
         }
     }
@@ -328,14 +326,6 @@ pub(crate) fn bind_compiled_writers(
                         .get(*ordinal as usize)
                         .and_then(|input| program.exchange_inputs().get(input))
                         .ok_or_else(|| invalid("the logical role has no compiled receiver"))?;
-                    if receiver.role != novarocks_local_program::ProgramOutputRole::Summary(kind)
-                        || receiver.delivery
-                            != novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
-                    {
-                        return Err(invalid(
-                            "the compiled input is not a strict logical summary",
-                        ));
-                    }
                     let receiver_node = i32::try_from(receiver.receiver_node)
                         .map_err(|_| invalid("summary receiver node exceeds the identity range"))?;
                     let inbound = topology
@@ -365,11 +355,8 @@ pub(crate) fn bind_compiled_writers(
             _ => {}
         }
     }
-    // The program's own law, checked again before the Task registers
-    // anything: exactly one capability per writer-family node.
-    bindings
-        .validate(program)
-        .map_err(CompiledWriterBindingError::program_failure)?;
+    // This walk bound each writer-family node once. The submission matches the
+    // set with its program before the Task registers anything.
     Ok(bindings)
 }
 
@@ -452,10 +439,19 @@ fn bind_compiled_writer<'a>(
             .map(|field| field.field().clone())
             .collect::<Vec<_>>();
         let schema = Arc::new(arrow::datatypes::Schema::new(fields));
-        binding
+        let prepared = binding
             .execution()
             .prepare_writer(handle, target, &schema)
-            .map_err(|source| CompiledWriterBindingError::at_domain(id, source))
+            .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
+        // The connector returns its own handle, which must still name the
+        // binding this recipe was admitted for.
+        if prepared.handle().binding() != draft.binding() {
+            return Err(CompiledWriterBindingError::at_domain(
+                id,
+                WriterBindingContractFailure::WrongBinding,
+            ));
+        }
+        Ok(prepared)
     })?;
 
     // The query and attempt are the identity this Task was admitted under,

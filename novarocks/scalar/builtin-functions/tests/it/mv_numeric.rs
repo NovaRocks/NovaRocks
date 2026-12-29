@@ -21,6 +21,8 @@ use arrow_array::{
 use arrow_schema::{DataType, Field};
 use novarocks_builtin_functions::builtin_engine_function_catalog;
 use novarocks_functions::testkit::CountingAllocator;
+use novarocks_functions::testkit::checked_evaluation::CheckedScalar;
+use novarocks_functions::testkit::output_contract::assert_aggregate;
 use novarocks_functions::*;
 use novarocks_scalar_types::{CallProofScope, CompilePhase, PureCompileControl};
 use novarocks_scalar_types::{
@@ -204,6 +206,7 @@ fn prepare_aggregate(
 fn run_build(handle: &PreparedAggregateHandle, values: &[ArrayRef], rows: usize) -> ArrayRef {
     build_state(handle, values, rows)
         .emit_evaluation(&[0], 1, &Control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
         .unwrap()
 }
 
@@ -266,7 +269,9 @@ fn try_run_merge(
         .unwrap()
         .run(&Control)
         .unwrap();
-    states.emit_evaluation(&[0], 1, &Control)
+    states
+        .emit_evaluation(&[0], 1, &Control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
 }
 
 #[test]
@@ -316,6 +321,12 @@ fn mv_numeric_hidden_checked_bindings_keep_count_rows_and_count_values() {
             expected
         );
     }
+
+    let required = [value(DataType::Int64, false)];
+    let stage = |phase| build_aggregate(&catalog, MvNumericKernel::CountState, &required, phase);
+    let input = Arc::new(Int64Array::from(vec![8, 2])) as ArrayRef;
+    let state = run_build(&stage(AggregateKernelPhase::Partial), &[input], 2);
+    run_merge(&stage(AggregateKernelPhase::Final), &state);
 }
 
 #[test]
@@ -492,7 +503,7 @@ pub(super) fn evaluate_maintenance_scalar(
             .unwrap();
             assert!(instance.retained_bytes().unwrap() <= instance.retained_upper_bound());
             let result = instance
-                .evaluate(Selection::all(1), &values, control)
+                .evaluate_checked(Selection::all(1), &values, control)
                 .map(|output| output.values().clone());
             assert!(instance.retained_bytes().unwrap() <= instance.retained_upper_bound());
             drop(instance);
@@ -1124,6 +1135,17 @@ fn mv_extrema_complete_builder_keeps_ordinary_fixed_witness_counts_across_partia
         );
     }
 
+    let required = [value(DataType::Int64, false)];
+    for owner in [MvExtremumKernel::MinState, MvExtremumKernel::MaxState] {
+        let bound = owner
+            .bind(catalog.metadata(), request(&required), &Control)
+            .unwrap();
+        let stage = |phase| prepare_aggregate(&catalog, bound.clone(), &required, phase);
+        let input = Arc::new(Int64Array::from(vec![5, 9])) as ArrayRef;
+        let state = run_build(&stage(AggregateKernelPhase::Partial), &[input], 2);
+        run_merge(&stage(AggregateKernelPhase::Final), &state);
+    }
+
     let conditional = [value(DataType::Float32, true)];
     assert_eq!(
         owner.bind(catalog.metadata(), request(&conditional), &Control),
@@ -1151,7 +1173,10 @@ fn mv_extrema_complete_builder_keeps_byte_view_witness_and_empty_shape() {
     assert!(
         states.group_state_bytes(0).unwrap() >= (handle.state_layout().size() + high.len()) as u128
     );
-    let output = states.emit_evaluation(&[0], 1, &Control).unwrap();
+    let output = states
+        .emit_evaluation(&[0], 1, &Control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
+        .unwrap();
     let row = output.as_any().downcast_ref::<StructArray>().unwrap();
     assert_eq!(
         row.column(0)
@@ -1248,6 +1273,12 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
         &read_args,
         AggregateKernelPhase::Single,
     );
+    let union_partial = prepare_aggregate(
+        &catalog,
+        select(MvSketchKernel::TrinoUnion, &read_args),
+        &read_args,
+        AggregateKernelPhase::Partial,
+    );
     let input = Arc::new(Int64Array::from_iter(
         [None].into_iter().chain((1..=8192).map(Some)),
     )) as ArrayRef;
@@ -1274,6 +1305,11 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
                 .value(0),
         ])) as ArrayRef;
         let distributed = run_merge(&final_stage, &pair);
+        run_build(
+            &union_partial,
+            &[pair.clone(), new_null_array(&DataType::Int64, 2)],
+            2,
+        );
         let united = run_build(&union, &[pair, new_null_array(&DataType::Int64, 2)], 2);
         let payload_of = |array: &ArrayRef| {
             array
@@ -2176,7 +2212,7 @@ fn mv_sum_finish_declares_invocation_data_and_does_not_publish_a_prefix() {
                     Some(host.clone()),
                 )
                 .unwrap();
-                let output = instance.evaluate(selection, &inputs, &Control);
+                let output = instance.evaluate_checked(selection, &inputs, &Control);
                 if selection.len() == 2 && policy == DecimalOverflowPolicy::ReportError {
                     assert_eq!(
                         output.unwrap_err().failure_fact(),

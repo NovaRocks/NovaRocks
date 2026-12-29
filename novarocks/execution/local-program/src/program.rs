@@ -1225,6 +1225,8 @@ pub enum LocalProgramError {
     LayoutMismatch,
     InvalidRequirement,
     InvalidSink,
+    /// A Root result contract cannot take its slots from the root layout.
+    ResultSlots,
     UnsupportedKernelAbi,
     Layout(crate::LayoutError),
     Sink(crate::StaticSinkError),
@@ -1284,6 +1286,93 @@ impl std::error::Error for ProgramCompileError {
         }
     }
 }
+/// How the graph obtains its Root result slots.
+#[derive(Clone, Copy)]
+enum ResultSlots {
+    /// The caller composed a sink whose contract already names its slots.
+    Verify,
+    /// The contract is bound here, from the actual root layout.
+    Bind,
+}
+
+/// One graph and the exact expression units its roots, sink and inputs were
+/// bound against. Neither half can be replaced, so the final program consumes
+/// this pair without binding it again.
+#[derive(Debug)]
+pub struct BoundProgramGraph {
+    graph: LocalProgramGraph,
+    units: Vec<Arc<novarocks_expression::CompiledExprSet>>,
+}
+
+impl BoundProgramGraph {
+    /// Construct the graph over `units` and keep both together. A Root result
+    /// contract takes its slots from the actual root layout here.
+    pub fn try_new_for_compile(
+        nodes: Vec<ProgramNode>,
+        root: ProgramNodeId,
+        units: Vec<Arc<novarocks_expression::CompiledExprSet>>,
+        profile: CompileProfile,
+        requirements: BindingRequirements,
+        sink: StaticSinkProgram,
+        summaries: Vec<crate::StaticSummaryBranch>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, ProgramCompileError> {
+        let graph = LocalProgramGraph::try_new_observed(
+            nodes,
+            root,
+            &units,
+            profile,
+            requirements,
+            Some(sink),
+            summaries,
+            ResultSlots::Bind,
+            control,
+        )?;
+        Ok(Self { graph, units })
+    }
+
+    /// Bind an independently supplied graph and unit table to each other.
+    pub(crate) fn try_pair(
+        graph: LocalProgramGraph,
+        units: Vec<Arc<novarocks_expression::CompiledExprSet>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, crate::LocalProgramCompileError> {
+        use crate::LocalProgramCompileError as Error;
+        let sink = graph.sink().ok_or(Error::MissingSink)?;
+        for node in graph.nodes() {
+            node.kind().try_for_each_expression(|reference, demand| {
+                work.step()?;
+                if reference.is_some_and(|r| {
+                    crate::unit_refs::root_type(&units, r).is_none()
+                        || !crate::unit_refs::root_has_demand(&units, r, demand)
+                }) {
+                    return Err(Error::InvalidExpression);
+                }
+                Ok(())
+            })?;
+        }
+        sink.validate_core::<Error>(&units, &mut || work.step().map_err(Error::Control))?;
+        crate::unit_inputs::validate(
+            graph.nodes(),
+            graph.root(),
+            graph.sink(),
+            &units,
+            || work.step().map_err(Error::Control),
+            || Error::InvalidExpression,
+        )?;
+        Ok(Self { graph, units })
+    }
+
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        LocalProgramGraph,
+        Vec<Arc<novarocks_expression::CompiledExprSet>>,
+    ) {
+        (self.graph, self.units)
+    }
+}
+
 struct ProgramWork<'a>(Option<CompileCheckpoints<'a>>);
 impl ProgramWork<'_> {
     fn step(&mut self) -> Result<(), ProgramCompileError> {
@@ -1419,6 +1508,7 @@ impl LocalProgramGraph {
             requirements,
             sink,
             summaries,
+            ResultSlots::Verify,
             &mut ProgramWork(None),
         ) {
             Ok(program) => Ok(program),
@@ -1478,6 +1568,29 @@ impl LocalProgramGraph {
         summaries: Vec<crate::StaticSummaryBranch>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, ProgramCompileError> {
+        Self::try_new_observed(
+            nodes,
+            root,
+            units,
+            profile,
+            requirements,
+            sink,
+            summaries,
+            ResultSlots::Verify,
+            control,
+        )
+    }
+    fn try_new_observed(
+        nodes: Vec<ProgramNode>,
+        root: ProgramNodeId,
+        units: &[Arc<novarocks_expression::CompiledExprSet>],
+        profile: CompileProfile,
+        requirements: BindingRequirements,
+        sink: Option<StaticSinkProgram>,
+        summaries: Vec<crate::StaticSummaryBranch>,
+        result_slots: ResultSlots,
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, ProgramCompileError> {
         let mut work = ProgramWork(Some(CompileCheckpoints::try_new(
             control,
             CompilePhase::LowerProgram,
@@ -1490,6 +1603,7 @@ impl LocalProgramGraph {
             requirements,
             sink,
             summaries,
+            result_slots,
             &mut work,
         );
         if matches!(&result, Err(ProgramCompileError::Control(_))) {
@@ -1506,6 +1620,7 @@ impl LocalProgramGraph {
         requirements: BindingRequirements,
         sink: Option<StaticSinkProgram>,
         summaries: Vec<crate::StaticSummaryBranch>,
+        result_slots: ResultSlots,
         work: &mut ProgramWork<'_>,
     ) -> Result<Self, ProgramCompileError> {
         let bad_abi = profile.kernel_abi() != crate::KernelAbiVersion::CURRENT;
@@ -1796,6 +1911,21 @@ impl LocalProgramGraph {
                 return Err(LocalProgramError::InvalidSink.into());
             }
         }
+        let sink = match (sink, result_slots) {
+            (Some(StaticSinkProgram::RootResult(contract)), ResultSlots::Bind) => {
+                let layout = &nodes[root.index()].output_layout;
+                let mut slots = Vec::with_capacity(layout.slots().len());
+                for slot in layout.slots() {
+                    slots.push(slot.as_u32());
+                    work.step()?;
+                }
+                let bound = work
+                    .opaque(|| Arc::unwrap_or_clone(contract).bind_slots(&slots))?
+                    .map_err(|_| LocalProgramError::ResultSlots)?;
+                Some(StaticSinkProgram::RootResult(Arc::new(bound)))
+            }
+            (sink, _) => sink,
+        };
         if let Some(sink) = &sink {
             work.sink(sink, units)?;
             let mut result_count = 0usize;
@@ -1842,15 +1972,17 @@ impl LocalProgramGraph {
                 && let novarocks_result_types::FrozenRootOutput::ClientRows(schema) =
                     contract.output()
             {
-                let slots = nodes[root.index()]
-                    .output_layout
-                    .slots()
-                    .iter()
-                    .map(|slot| slot.as_u32())
-                    .collect::<Vec<_>>();
-                schema
-                    .validate_slots(&slots)
-                    .map_err(|_| LocalProgramError::InvalidSink)?;
+                if matches!(result_slots, ResultSlots::Verify) {
+                    let slots = nodes[root.index()]
+                        .output_layout
+                        .slots()
+                        .iter()
+                        .map(|slot| slot.as_u32())
+                        .collect::<Vec<_>>();
+                    schema
+                        .validate_slots(&slots)
+                        .map_err(|_| LocalProgramError::InvalidSink)?;
+                }
                 let fields = nodes[root.index()].output_layout.schema().fields();
                 for column in schema.columns() {
                     let field = fields

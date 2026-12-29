@@ -5,6 +5,10 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0433
+    scope: "Rule 2 only where every batch rechecks the shape and required constraints of already bound arguments. Checking strict positions per overload remains active."
+    link: "ADR-0433-validate-values-at-input-and-constraint-boundaries.md"
 date: 2026-12-15
 provenance:
   - "discussion: 2026-12-12 string and binary function authoring, selected rows and nested layouts"

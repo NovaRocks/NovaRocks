@@ -449,3 +449,245 @@ fn exported_null_carrier_cannot_be_signed_as_required_and_survives_compaction() 
     assert_eq!(output.arrays()[0].logical_null_count(), 2);
     assert!(output.arrays()[0].nulls().is_none());
 }
+
+/// Six rows whose keys repeat, hide NULLs behind dictionary values and span
+/// fixed, byte and complex representations.
+fn repeated_key_page() -> (Vec<ArrayRef>, Vec<FunctionValueType>) {
+    let item = Arc::new(Field::new("item", DataType::Int32, true));
+    let arrays: Vec<ArrayRef> = vec![
+        Arc::new(Int32Array::from(vec![
+            Some(7),
+            None,
+            Some(7),
+            Some(8),
+            None,
+            Some(7),
+        ])),
+        Arc::new(
+            DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from(vec![Some(0), None, Some(0), Some(1), Some(2), Some(0)]),
+                Arc::new(StringArray::from(vec![
+                    Some("a value longer than one inline view"),
+                    Some("x"),
+                    None,
+                ])),
+            )
+            .unwrap(),
+        ),
+        Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>([
+            Some(vec![Some(1), None]),
+            None,
+            Some(vec![Some(1), None]),
+            Some(vec![]),
+            None,
+            Some(vec![Some(1), None]),
+        ])),
+    ];
+    let types = vec![
+        FunctionValueType::new(DataType::Int32, true),
+        FunctionValueType::new(DataType::Utf8, true),
+        FunctionValueType::new(DataType::List(item), true),
+    ];
+    (arrays, types)
+}
+
+#[test]
+fn whole_page_and_explicit_full_domain_share_hashes_groups_nulls_and_exports() {
+    let (arrays, types) = repeated_key_page();
+    let rows = arrays[0].len();
+    for nulls in [[NullPolicy::Equal; 3], [NullPolicy::Unmatchable; 3]] {
+        let (owner, tracker) = owner_with_tracker();
+        let owner = owner.as_ref();
+        let spec = KeySpec::new(&types, &nulls, owner, &|| Ok(())).unwrap();
+        let whole = KeyInput::whole_for_spec(
+            &spec,
+            &arrays,
+            &types,
+            rows,
+            &mut ValueConversionContext::default(),
+            owner,
+            &|| Ok(()),
+        )
+        .unwrap();
+        let explicit = |occurrences: &[usize]| {
+            KeyInput::new_for_spec(
+                &spec,
+                &arrays,
+                &types,
+                &readable(rows),
+                occurrences,
+                &mut ValueConversionContext::default(),
+                owner,
+                &|| Ok(()),
+            )
+            .unwrap()
+        };
+        let policy = LocalHashPolicy::new(&spec, owner).unwrap();
+        let expected = hash(&whole, &spec, &policy, owner);
+        assert_eq!(whole.selected(), &readable(rows));
+        assert!(whole.row(rows).is_err());
+
+        // The same rows in physical order, permuted, repeated and omitted.
+        for occurrences in [
+            &[0, 1, 2, 3, 4, 5][..],
+            &[5, 3, 1, 0, 4, 2],
+            &[2, 2, 5, 0, 2],
+            &[],
+        ] {
+            let input = explicit(occurrences);
+            let hashes = hash(&input, &spec, &policy, owner);
+            assert_eq!(hashes.len(), occurrences.len());
+            for (occurrence, &row) in occurrences.iter().enumerate() {
+                assert_eq!(input.row(occurrence).unwrap(), whole.row(row).unwrap());
+                assert_eq!(
+                    hashes.hash(occurrence).unwrap(),
+                    expected.hash(row).unwrap()
+                );
+                assert_eq!(
+                    hashes.participates(occurrence).unwrap(),
+                    expected.participates(row).unwrap()
+                );
+            }
+        }
+
+        let physical = explicit(&[0, 1, 2, 3, 4, 5]);
+        for components in [0..0, 0..1, 1..2, 2..3, 0..3] {
+            for range in [0..rows, 2..5, 6..6] {
+                let read = |input: &KeyInput| {
+                    let mut nulls = vec![false; range.len()];
+                    input
+                        .component_range_root_nulls_observed(
+                            components.clone(),
+                            range.clone(),
+                            &mut nulls,
+                            &|| Ok(()),
+                        )
+                        .unwrap();
+                    nulls
+                };
+                assert_eq!(read(&whole), read(&physical));
+            }
+        }
+        assert!(
+            whole
+                .component_range_root_nulls_observed(0..1, 4..7, &mut [false; 3], &|| Ok(()))
+                .is_err()
+        );
+
+        let group = |input: &KeyInput| {
+            let mut index =
+                KeyIndex::new(spec.clone(), IndexPurpose::KeyIds, tracker.clone(), owner).unwrap();
+            let values = PreparedKeyBatch::from_captured(
+                &spec,
+                input,
+                AggregateAllocator::new(tracker.clone()),
+                &|| Ok(()),
+            )
+            .unwrap();
+            let hashes = hash_batch(
+                &values,
+                index.policy(),
+                &mut HashScratch::new(),
+                owner,
+                &|| Ok(()),
+            )
+            .unwrap();
+            let interned = index
+                .intern_batch(&values, &hashes, owner, &CopyControl)
+                .unwrap();
+            let matches = interned.matches().to_vec();
+            let created: Vec<_> = interned
+                .new_keys()
+                .iter()
+                .map(|key| (key.occurrence, key.row, key.id))
+                .collect();
+            let ids: Vec<_> = created.iter().map(|key| key.2).collect();
+            index.seal(owner, &CopyControl).unwrap();
+            let exported = index
+                .export_keys(&ids, &types, owner, &CopyControl)
+                .unwrap();
+            (matches, created, index.len(), exported.arrays().to_vec())
+        };
+        let (matches, created, groups, exported) = group(&whole);
+        let explicit = group(&physical);
+        assert_eq!(
+            (&matches, &created, groups),
+            (&explicit.0, &explicit.1, explicit.2)
+        );
+        for (whole, explicit) in exported.iter().zip(&explicit.3) {
+            assert_eq!(whole.to_data(), explicit.to_data());
+        }
+        if nulls[0] == NullPolicy::Equal {
+            let ids = [0, 1, 0, 2, 1, 0].map(|id| KeyMatch::Found(KeyId(id)));
+            assert_eq!(matches, ids);
+            assert_eq!(groups, 3);
+        } else {
+            assert_eq!(groups, 2);
+            for row in [1, 4] {
+                assert!(!expected.participates(row).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn unreadable_rows_and_required_nulls_are_still_rejected_beside_the_whole_page_path() {
+    let (owner, _) = owner_with_tracker();
+    let owner = owner.as_ref();
+    let bytes: ArrayRef = Arc::new(StringArray::from(vec![Some("kept"), None]));
+    let hidden: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![1, 0]),
+            Arc::new(StringArray::from(vec![None, Some("kept")])),
+        )
+        .unwrap(),
+    );
+    let fixed: ArrayRef = Arc::new(Int64Array::from(vec![Some(1), None]));
+    for (array, carrier) in [
+        (bytes, DataType::Utf8),
+        (hidden, DataType::Utf8),
+        (fixed, DataType::Int64),
+    ] {
+        let arrays = std::slice::from_ref(&array);
+        let capture = |nullable: bool, selection: Option<(&SelectionSet, &[usize])>| {
+            let types = [FunctionValueType::new(carrier.clone(), nullable)];
+            let spec = KeySpec::new(&types, &[NullPolicy::Equal], owner, &|| Ok(())).unwrap();
+            let conversions = &mut ValueConversionContext::default();
+            match selection {
+                None => {
+                    KeyInput::whole_for_spec(&spec, arrays, &types, 2, conversions, owner, &|| {
+                        Ok(())
+                    })
+                }
+                Some((readable, rows)) => KeyInput::new_for_spec(
+                    &spec,
+                    arrays,
+                    &types,
+                    readable,
+                    rows,
+                    conversions,
+                    owner,
+                    &|| Ok(()),
+                ),
+            }
+        };
+        let first = ReachableRows::indices(2, &[0])
+            .materialize(&mut |_| Ok::<_, ExecutionFailure>(()))
+            .unwrap();
+        assert!(capture(true, None).is_ok());
+        assert_value_failure(
+            &capture(false, None).err().unwrap(),
+            ValueViolation::RequiredNull,
+        );
+        assert_value_failure(
+            &capture(false, Some((&readable(2), &[0, 1]))).err().unwrap(),
+            ValueViolation::RequiredNull,
+        );
+        // Only the selected rows answer for a required declaration.
+        assert!(capture(false, Some((&first, &[0, 0]))).is_ok());
+        assert_value_failure(
+            &capture(true, Some((&first, &[1]))).err().unwrap(),
+            ValueViolation::UndefinedRow,
+        );
+    }
+}

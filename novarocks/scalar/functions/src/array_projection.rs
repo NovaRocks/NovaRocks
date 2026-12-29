@@ -46,11 +46,7 @@ mod construction;
 pub use construction::{ArrayProjectionOpaqueBound, observe_array_normalization_construction};
 
 mod required_dictionary_nulls;
-mod typed_nulls;
 pub use required_dictionary_nulls::validate_required_dictionary_children;
-pub use typed_nulls::{
-    validate_dictionary_rows_observed, validate_encoded_keys_and_root_nulls_observed,
-};
 
 mod value_hydration;
 pub use value_hydration::{
@@ -99,11 +95,6 @@ pub enum ArrayNormalizationStep<'a> {
         source: &'a ArrayRef,
         offset: usize,
         length: usize,
-    },
-    InspectDictionaryRows {
-        source: &'a ArrayRef,
-        row_start: usize,
-        row_count: usize,
     },
     InspectType(&'a DataType),
     InspectConstructionWork {

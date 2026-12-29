@@ -25,7 +25,7 @@ use crate::{
     EvaluatedArgument, FunctionBindingRequest, FunctionKind, FunctionResultType, FunctionValueType,
     KernelDiagnostic,
 };
-use arrow_array::{ArrayRef, Int32Array, Int64Array};
+use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompileControlError,
@@ -95,15 +95,11 @@ struct Counts {
     drop: AtomicUsize,
     kernel_drop: AtomicUsize,
     drop_live_owner: AtomicUsize,
-    drift: AtomicUsize,
 }
 #[derive(Clone, Debug, Default)]
 enum Output {
     #[default]
     Good,
-    ForeignSelection,
-    WrongType,
-    Null,
     RowError,
     WrongRows,
 }
@@ -113,13 +109,10 @@ struct Behavior {
     begin_failure: Option<KernelFailure>,
     begin_failure_at: Option<usize>,
     begin_growth: bool,
-    begin_drift: bool,
     evaluate_failure: Option<KernelFailure>,
     evaluate_growth: bool,
-    evaluate_drift: bool,
     finish_failure: Option<KernelFailure>,
     finish_growth: bool,
-    finish_drift: bool,
     output: Output,
 }
 struct Fixture {
@@ -410,7 +403,7 @@ impl PreparedWindowKernel for Kernel {
         &self.contract
     }
     fn partition_retained_upper_bound(&self, _: usize) -> Result<usize, KernelFailure> {
-        Ok(size_of::<Instance<'static>>() + self.counts.drift.load(Ordering::Relaxed))
+        Ok(size_of::<Instance<'static>>())
     }
     fn begin_partition<'a>(
         self: Arc<Self>,
@@ -447,9 +440,6 @@ impl PreparedWindowKernel for Kernel {
             work.step()?;
         }
         work.finish()?;
-        if self.behavior.begin_drift {
-            self.counts.drift.store(1, Ordering::Relaxed);
-        }
         if let Some(failure) = &self.behavior.begin_failure {
             return Err(failure.clone());
         }
@@ -471,9 +461,6 @@ impl WindowKernelPartition for Instance<'_> {
             .expect("exact owner lives through instance");
         if owner.behavior.evaluate_growth {
             self.heap.push(1);
-        }
-        if owner.behavior.evaluate_drift {
-            self.counts.drift.store(1, Ordering::Relaxed);
         }
         if let Some(error) = &owner.behavior.evaluate_failure {
             return Err(error.clone());
@@ -499,15 +486,8 @@ impl WindowKernelPartition for Instance<'_> {
             work.step()?;
         }
         work.finish()?;
-        let actual = if matches!(owner.behavior.output, Output::ForeignSelection) {
-            Selection::all(selection.batch_rows())
-        } else {
-            selection
-        };
         let array: ArrayRef = match owner.behavior.output {
-            Output::ForeignSelection => Arc::new(Int64Array::from(vec![Some(0); actual.len()])),
-            Output::WrongType => Arc::new(Int32Array::from(vec![0; actual.len()])),
-            Output::Null | Output::RowError => Arc::new(Int64Array::from(vec![None; actual.len()])),
+            Output::RowError => Arc::new(Int64Array::from(vec![None; selection.len()])),
             Output::WrongRows => {
                 values.push(Some(0));
                 Arc::new(Int64Array::from(values))
@@ -519,7 +499,7 @@ impl WindowKernelPartition for Instance<'_> {
         } else {
             Box::new([])
         };
-        SelectedValues::try_new(actual, array.data_type(), array.clone(), errors)
+        SelectedValues::try_new(selection, array.data_type(), array.clone(), errors)
             .map_err(|_| internal("fixture malformed result carrier"))
     }
     fn finish(&mut self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
@@ -528,9 +508,6 @@ impl WindowKernelPartition for Instance<'_> {
         let owner = self.owner.upgrade().unwrap();
         if owner.behavior.finish_growth {
             self.heap.push(1);
-        }
-        if owner.behavior.finish_drift {
-            self.counts.drift.store(1, Ordering::Relaxed);
         }
         owner.behavior.finish_failure.clone().map_or(Ok(()), Err)
     }
@@ -616,6 +593,7 @@ fn sparse_first_value_reads_unselected_full_arguments_and_preserves_independent_
     let selection = Selection::try_sparse(5, &rows).unwrap();
     let output = partition
         .evaluate(selection, 2, &RuntimeControl::default())
+        .inspect(|out| crate::testkit::output_contract::assert_window(kernel.contract(), out))
         .unwrap();
     assert_eq!(output.selection(), selection);
     assert_eq!(
@@ -815,20 +793,14 @@ fn value_equal_foreign_contract_rejects_before_begin_and_owner_lives_until_typed
 }
 
 #[test]
-fn wrong_output_shape_selection_type_null_error_and_capacity_latch_partition() {
+fn wrong_output_rows_row_error_and_capacity_latch_partition() {
     let array = values();
     let args = [EvaluatedArgument::Column(&array)];
     let (peers, frames) = ranges(5);
     let runtime = RuntimeControl::default();
     let rows = [1, 4];
     let selection = Selection::try_sparse(5, &rows).unwrap();
-    for output in [
-        Output::ForeignSelection,
-        Output::WrongType,
-        Output::Null,
-        Output::RowError,
-        Output::WrongRows,
-    ] {
+    for output in [Output::RowError, Output::WrongRows] {
         let mut owner = fixture();
         Arc::get_mut(&mut owner.behavior).unwrap().output = output;
         let kernel = owner.prepared();
@@ -946,92 +918,80 @@ fn lifecycle_failures_preserve_categories_and_finish_runs_once_without_replay() 
 }
 
 #[test]
-fn retained_growth_and_metadata_drift_cover_success_error_and_finish_exits() {
+fn retained_growth_covers_success_error_and_finish_exits() {
     let array = values();
     let args = [EvaluatedArgument::Column(&array)];
     let (peers, frames) = ranges(5);
     let runtime = RuntimeControl::default();
-    for drift in [false, true] {
-        let mut owner = fixture();
-        let behavior = Arc::get_mut(&mut owner.behavior).unwrap();
-        if drift {
-            behavior.begin_drift = true
-        } else {
-            behavior.begin_growth = true
-        };
-        let kernel = owner.prepared();
-        let input = WindowPartitionInput::try_new(
-            full(kernel.contract(), &args, 5),
-            &peers,
-            &frames,
-            &runtime,
-        )
-        .unwrap();
-        assert!(matches!(
-            WindowEvaluationPartition::begin(kernel.clone(), input, &runtime),
-            Err(KernelFailure::Internal(_))
-        ));
-        assert_eq!(owner.counts.drop.load(Ordering::Relaxed), 1);
-        for finish in [false, true] {
-            for failure in [
-                None,
-                Some(operational()),
-                Some(actual_lifecycle_source()),
-                Some(KernelFailure::Cancelled),
-                Some(KernelFailure::DeadlineExceeded),
-                Some(KernelFailure::ResourceExhausted),
-            ] {
-                let mut owner = fixture();
-                let behavior = Arc::get_mut(&mut owner.behavior).unwrap();
-                if finish {
-                    behavior.finish_failure = failure.clone();
-                    behavior.finish_growth = !drift;
-                    behavior.finish_drift = drift;
-                } else {
-                    behavior.evaluate_failure = failure.clone();
-                    behavior.evaluate_growth = !drift;
-                    behavior.evaluate_drift = drift;
-                }
-                let kernel = owner.prepared();
-                let input = WindowPartitionInput::try_new(
-                    full(kernel.contract(), &args, 5),
-                    &peers,
-                    &frames,
-                    &runtime,
-                )
-                .unwrap();
-                let mut partition =
-                    WindowEvaluationPartition::begin(kernel.clone(), input, &runtime).unwrap();
-                let result = if finish {
-                    partition.finish(&runtime)
-                } else {
-                    partition
-                        .evaluate(Selection::all(5), 5, &runtime)
-                        .map(|_| ())
-                };
-                if let Some(error) = failure {
-                    // Accepted first-cause migration: actual source identity,
-                    // including an ordinary outer refusal, wins over late drift.
-                    assert_eq!(result, Err(error));
-                } else {
-                    assert!(matches!(result, Err(KernelFailure::Internal(_))));
-                }
-                assert_eq!(
-                    partition.finish(&runtime),
-                    Err(KernelFailure::InstanceFailed)
-                );
-                assert_eq!(
-                    owner.counts.evaluate.load(Ordering::Relaxed),
-                    usize::from(!finish)
-                );
-                assert_eq!(
-                    owner.counts.finish.load(Ordering::Relaxed),
-                    usize::from(finish)
-                );
-                drop(partition);
-                assert_eq!(owner.counts.drop.load(Ordering::Relaxed), 1);
-                assert_eq!(owner.counts.drop_live_owner.load(Ordering::Relaxed), 1);
+    let mut owner = fixture();
+    let behavior = Arc::get_mut(&mut owner.behavior).unwrap();
+    behavior.begin_growth = true;
+    let kernel = owner.prepared();
+    let input =
+        WindowPartitionInput::try_new(full(kernel.contract(), &args, 5), &peers, &frames, &runtime)
+            .unwrap();
+    assert!(matches!(
+        WindowEvaluationPartition::begin(kernel.clone(), input, &runtime),
+        Err(KernelFailure::Internal(_))
+    ));
+    assert_eq!(owner.counts.drop.load(Ordering::Relaxed), 1);
+    for finish in [false, true] {
+        for failure in [
+            None,
+            Some(operational()),
+            Some(actual_lifecycle_source()),
+            Some(KernelFailure::Cancelled),
+            Some(KernelFailure::DeadlineExceeded),
+            Some(KernelFailure::ResourceExhausted),
+        ] {
+            let mut owner = fixture();
+            let behavior = Arc::get_mut(&mut owner.behavior).unwrap();
+            if finish {
+                behavior.finish_failure = failure.clone();
+                behavior.finish_growth = true;
+            } else {
+                behavior.evaluate_failure = failure.clone();
+                behavior.evaluate_growth = true;
             }
+            let kernel = owner.prepared();
+            let input = WindowPartitionInput::try_new(
+                full(kernel.contract(), &args, 5),
+                &peers,
+                &frames,
+                &runtime,
+            )
+            .unwrap();
+            let mut partition =
+                WindowEvaluationPartition::begin(kernel.clone(), input, &runtime).unwrap();
+            let result = if finish {
+                partition.finish(&runtime)
+            } else {
+                partition
+                    .evaluate(Selection::all(5), 5, &runtime)
+                    .map(|_| ())
+            };
+            if let Some(error) = failure {
+                // Accepted first-cause migration: actual source identity,
+                // including an ordinary outer refusal, wins over late growth.
+                assert_eq!(result, Err(error));
+            } else {
+                assert!(matches!(result, Err(KernelFailure::Internal(_))));
+            }
+            assert_eq!(
+                partition.finish(&runtime),
+                Err(KernelFailure::InstanceFailed)
+            );
+            assert_eq!(
+                owner.counts.evaluate.load(Ordering::Relaxed),
+                usize::from(!finish)
+            );
+            assert_eq!(
+                owner.counts.finish.load(Ordering::Relaxed),
+                usize::from(finish)
+            );
+            drop(partition);
+            assert_eq!(owner.counts.drop.load(Ordering::Relaxed), 1);
+            assert_eq!(owner.counts.drop_live_owner.load(Ordering::Relaxed), 1);
         }
     }
 }

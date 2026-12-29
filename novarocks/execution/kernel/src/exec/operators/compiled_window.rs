@@ -83,7 +83,6 @@ struct CallPlan {
     order: Vec<Binding>,
     frame_inputs: Vec<Binding>,
     class: WindowClass,
-    output: Option<usize>,
 }
 impl CallPlan {
     fn input<'a>(&'a self, partition: &'a Partition) -> CallInput<'a> {
@@ -285,7 +284,6 @@ impl WindowOperatorFactory {
                 order,
                 frame_inputs,
                 class,
-                output: None,
             });
         }
         let input_slots = nodes
@@ -313,7 +311,6 @@ impl WindowOperatorFactory {
                         })?,
                 ),
                 AnalyticOutputColumn::Window(call) if *call < calls.len() => {
-                    calls[*call].output.get_or_insert(columns.len());
                     OutputSource::Call(*call)
                 }
                 AnalyticOutputColumn::Window(call) => {
@@ -326,11 +323,11 @@ impl WindowOperatorFactory {
         if graph_node.output_layout().schema().fields().len() != columns.len() {
             return Err(program_binding_failure(
                 PlanBindingKind::InvalidAssignment,
-                super::analytic_shared::AnalyticOutputValidationFailure::ColumnCount {
-                    expected: graph_node.output_layout().schema().fields().len(),
-                    actual: columns.len(),
-                }
-                .to_string(),
+                format!(
+                    "analytic output column count mismatch: descriptor={} actual={}",
+                    graph_node.output_layout().schema().fields().len(),
+                    columns.len()
+                ),
             ));
         }
 

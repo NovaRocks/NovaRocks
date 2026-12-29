@@ -267,8 +267,10 @@ pub(super) fn compact_leaf<E>(
     growth(arc_layout(Layout::new::<DictionaryArray<Int32Type>>()).map_err(|_| extent(None))?)
         .map_err(ValueFailure::Caller)?;
     let keys = Int32Array::new(output.into(), valid);
-    // SAFETY: every copied original key maps to the same bottom or to its
-    // checked position in the replacement bottom.
+    // SAFETY: the source dictionary was built by a checked constructor, so its
+    // keys address `values`. A key kept as it is still addresses that array. A
+    // remapped key is a position in `selected`, and `copy_bottoms` appended one
+    // value for each entry. A NULL slot holds key 0 and is never followed.
     Ok(Arc::new(unsafe {
         DictionaryArray::new_unchecked(
             keys,
