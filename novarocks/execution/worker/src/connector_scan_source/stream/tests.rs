@@ -665,7 +665,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 assert!(!stream.reads_current_page(), "{waiting_for}");
             }
             split_queue
-                .offer_splits(NODE, Vec::new().into(), true)
+                .offer_splits(NODE, Vec::new(), true)
                 .unwrap();
             assert!(stream.next().await.is_none());
             stream.close().await.unwrap();
