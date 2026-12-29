@@ -33,6 +33,27 @@ fn whole(h: &Harness) -> SplitOptions {
     }
 }
 
+// Variable-width values may split a stripe across several output pages.
+fn drain_columns(scan: &mut DrivenStream<'_>, count: usize) -> Vec<ArrayRef> {
+    let mut chunks = vec![Vec::new(); count];
+    while let Some(page) = scan.next_page().unwrap() {
+        let (_, arrays) = page.into_columns().unwrap();
+        assert_eq!(arrays.len(), count);
+        for (values, array) in chunks.iter_mut().zip(arrays) {
+            values.push(array);
+        }
+    }
+    chunks
+        .into_iter()
+        .map(|values| {
+            let refs: Vec<_> = values.iter().map(|array| array.as_ref()).collect();
+            let array = arrow::compute::concat(&refs).unwrap();
+            assert_eq!(array.len(), 4);
+            array
+        })
+        .collect()
+}
+
 #[test]
 fn physical_stripe_boundaries_and_repeated_projection_preserve_absolute_positions() {
     let h = fixture("orders_ids");
@@ -129,14 +150,17 @@ fn stored_and_inherited_lineage_can_be_mixed_per_column_and_row() {
     );
     let split = build_split(&h.file_name, whole(&h));
     let mut scan = h.page_source(&split, &table, &columns).unwrap();
-    let mut rows = 0;
-    while let Some(page) = scan.next_page().unwrap() {
-        let (n, arrays) = page.into_columns().unwrap();
-        assert_eq!(arrays.len(), 2);
-        assert!(arrays.iter().all(|a| a.null_count() == n));
-        rows += n;
-    }
-    assert_eq!(rows, 4);
+    let arrays = drain_columns(&mut scan, 2);
+    let values = |index: usize| {
+        arrays[index]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(0), [Some(70), None, None, Some(900)]);
+    assert_eq!(values(1), [Some(3), Some(8), Some(9), Some(3)]);
 }
 
 #[test]
@@ -283,8 +307,7 @@ fn trino_484_local_and_instant_writer_values_keep_their_distinct_seconds() {
     let mut scan = h
         .page_source(&split, &handle, &projected(&schema, &[2, 3, 4, 5, 6, 7]))
         .unwrap();
-    let (rows, cols) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
-    assert_eq!(rows, 4);
+    let cols = drain_columns(&mut scan, 6);
     assert_eq!(
         ticks(&cols[0], Timestamp),
         [Some(1), Some(1), Some(-1_999_999), None]
@@ -334,8 +357,7 @@ fn trino_484_reads_nanoseconds_across_the_epoch_and_dst() {
     let mut scan = h
         .page_source(&split, &table, &projected(&schema, &[2, 3]))
         .unwrap();
-    let (rows, cols) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
-    assert_eq!(rows, 4);
+    let cols = drain_columns(&mut scan, 2);
     assert_eq!(
         ticks(&cols[0], TimestampNs),
         [
@@ -457,8 +479,7 @@ fn binary_encoding_is_checked_for_each_projected_binary_kind_only() {
                 assert!(err.message().contains("incompatible encoding"), "{err}");
                 continue;
             }
-            let (rows, columns) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
-            assert_eq!(rows, 4);
+            let columns = drain_columns(&mut scan, 1);
             let values = &columns[0];
             assert!(values.is_null(1));
             for row in [0, 2, 3] {
@@ -481,7 +502,7 @@ fn binary_encoding_is_checked_for_each_projected_binary_kind_only() {
         let mut scan = h
             .page_source(&split, &table, &projected(&schema, &[1, 6, 7]))
             .unwrap();
-        let (_, values) = scan.next_page().unwrap().unwrap().into_columns().unwrap();
+        let values = drain_columns(&mut scan, 3);
         assert_eq!(
             ticks(&values[1], Time),
             [Some(0), Some(1), Some(86_399_999_999), Some(1_234_567)]

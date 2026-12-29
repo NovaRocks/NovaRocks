@@ -585,7 +585,7 @@ fn parquet_date_conversion_uses_the_same_table_version_with_and_without_prefetch
             let batch = RecordBatch::try_new(
                 source,
                 vec![
-                    Arc::new(StringArray::from(vec!["x"; 12])),
+                    Arc::new(StringArray::from(vec!["x".repeat(8192); 12])),
                     Arc::new(Int64Array::from_iter_values(0..12)),
                     Arc::new(Date32Array::from_iter_values(-6..6)),
                 ],
@@ -597,6 +597,7 @@ fn parquet_date_conversion_uses_the_same_table_version_with_and_without_prefetch
     );
     let handle = versioned_table_handle(&days.schema, false, TupleDomain::all(), 3);
     let split = days.whole_file();
+    assert!(days.harness.file_size > novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES);
     let prepared = days.first_input(&split, &handle).unwrap();
     for input in [None, Some(prepared)] {
         let mut source = days.open(&split, &handle, opening(&days.filter(), input));

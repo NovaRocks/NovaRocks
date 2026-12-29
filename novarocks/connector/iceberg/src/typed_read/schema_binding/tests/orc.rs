@@ -442,10 +442,25 @@ fn stored_lineage_retains_the_original_reserved_id_without_using_its_name() {
         .unwrap();
     assert_eq!(result[0].as_primitive::<Int64Type>().values(), &[1002, 900]);
     assert_eq!(result[1].as_primitive::<Int64Type>().values(), &[5, 5]);
-    let missing = binding
-        .materialize(&batch, Some(&UInt64Array::from(vec![2, 3])), &split())
+    let missing = binding.materialize(&batch, None, &split()).unwrap_err();
+    assert_eq!(missing.kind(), CorruptData);
+    assert!(
+        missing.message().contains("no data sequence number"),
+        "{missing}"
+    );
+    let inherited = binding
+        .materialize(
+            &batch,
+            None,
+            &IcebergSplitFacts {
+                data_sequence_number: Some(5),
+                ..split()
+            },
+        )
         .unwrap();
-    assert!(missing.iter().all(|a| a.null_count() == 2));
+    assert!(inherited[0].is_null(0));
+    assert_eq!(inherited[0].as_primitive::<Int64Type>().value(1), 900);
+    assert_eq!(inherited[1].as_primitive::<Int64Type>().values(), &[5, 5]);
 }
 
 #[test]

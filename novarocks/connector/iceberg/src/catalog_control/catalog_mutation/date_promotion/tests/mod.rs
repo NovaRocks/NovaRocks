@@ -213,16 +213,19 @@ fn nested_defaults_follow_the_modified_path_through_arrays_maps_and_rows() {
         Literal::Map(Map::from([
             (Literal::string("present"), Some(record(Some(day)))),
             (Literal::string("absent"), Some(record(None))),
-            (Literal::string("null"), None),
         ]))
     };
-    let input = |day| {
-        Literal::List(vec![
-            Some(entries(day)),
-            None,
-            Some(Literal::Map(Map::new())),
-        ])
-    };
+    let input = |day| Literal::List(vec![Some(entries(day)), Some(Literal::Map(Map::new()))]);
+    // The SDK only decodes JSON null for primitive literals. Exercise null
+    // containers directly, then round-trip the serializable schema below.
+    let nullable = Literal::List(vec![
+        None,
+        Some(Literal::Map(Map::from([(Literal::string("null"), None)]))),
+    ]);
+    assert_eq!(
+        convert(nullable.clone(), &[1, 1, 0], DatePromotion::Nanos).unwrap(),
+        nullable
+    );
     let base = metadata(
         FormatVersion::V3,
         NestedField::optional(

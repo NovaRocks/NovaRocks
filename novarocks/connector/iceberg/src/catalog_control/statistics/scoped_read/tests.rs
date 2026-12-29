@@ -25,6 +25,14 @@ use crate::iceberg::spec::{
 };
 
 fn table(primitive: PrimitiveType, identity: bool) -> TableMetadata {
+    versioned_table(primitive, identity, FormatVersion::V2)
+}
+
+fn versioned_table(
+    primitive: PrimitiveType,
+    identity: bool,
+    version: FormatVersion,
+) -> TableMetadata {
     let schema = Arc::new(
         Schema::builder()
             .with_fields(vec![Arc::new(NestedField::optional(
@@ -49,7 +57,7 @@ fn table(primitive: PrimitiveType, identity: bool) -> TableMetadata {
         spec,
         SortOrder::unsorted_order(),
         "/tmp/show-stats-facts".into(),
-        FormatVersion::V2,
+        version,
         HashMap::new(),
     )
     .unwrap()
@@ -181,13 +189,7 @@ fn orc_timestamp_identity_including_null_replaces_writer_bounds() {
 #[test]
 fn old_date_extrema_use_the_target_unit_and_the_missing_side_stays_unknown() {
     use crate::iceberg::spec::{DataFileFormat, Datum};
-    let metadata = table(PrimitiveType::TimestampNs, false)
-        .into_builder(None)
-        .upgrade_format_version(FormatVersion::V3)
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
+    let metadata = versioned_table(PrimitiveType::TimestampNs, false, FormatVersion::V3);
     let mut old = file(
         3,
         Some(0),

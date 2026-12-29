@@ -257,7 +257,7 @@ code-anchors:
 
 ### provider-spi
 
-- [ADR-0457](ADR-0457-interpret-iceberg-temporal-values-by-source.md) — Iceberg 如何按文件、分区或默认值解释时间，并据此确定统计和裁剪边界（active）
+- [ADR-0458](ADR-0458-interpret-iceberg-temporal-values-by-source.md) — Iceberg 如何按文件、分区或默认值解释时间，并据此确定统计和裁剪边界（active）
 - [ADR-0453](ADR-0453-compose-relations-inside-sql-connectors.md) — 关系型 Connector 怎样保留列绑定、操作顺序和参数，MySQL 如何隔离连接并中止读取（active）
 - [ADR-0451](ADR-0451-publish-materialized-view-inputs-by-occurrence.md) — 物化视图按引用位置选择来源，按展开路径授权，按表发布单快照并重开（active）
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
