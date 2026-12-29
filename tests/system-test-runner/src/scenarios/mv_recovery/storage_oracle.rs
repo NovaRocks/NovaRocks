@@ -224,7 +224,7 @@ impl StorageRowOracle {
                         vec![
                             Cell::text(region),
                             Cell::Long(count),
-                            Cell::Decimal38(i128::from(total)),
+                            Cell::Decimal(38, 0, i128::from(total)),
                         ]
                     })
                     .collect(),

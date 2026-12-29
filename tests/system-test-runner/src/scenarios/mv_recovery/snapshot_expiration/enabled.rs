@@ -783,9 +783,7 @@ fn manual_batch(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) ->
     a.execute(format!(
         "SET SESSION {CATALOG}.expire_snapshots_min_retention='0s'"
     ))?;
-    a.execute(
-        "CREATE TABLE manual_orders(region VARCHAR,amount DECIMAL(20,0)) WITH (format_version=3)",
-    )?;
+    a.execute("CREATE TABLE manual_orders(region VARCHAR,amount BIGINT) WITH (format_version=3)")?;
     for region in ["east", "west"] {
         a.execute(format!("INSERT INTO manual_orders VALUES ('{region}',7)"))?;
     }

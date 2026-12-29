@@ -555,7 +555,7 @@ fn prove_physical_scope(
                 Cell::text("east"),
                 Cell::text(STORE),
                 Cell::Long(COLD_ROWS + 1),
-                Cell::Decimal38(i128::from(cold_total + 7)),
+                Cell::Decimal(38, 0, i128::from(cold_total + 7)),
             ]],
         "externally pinned S did not contain the complete final east-only bag: {visible:?}"
     );

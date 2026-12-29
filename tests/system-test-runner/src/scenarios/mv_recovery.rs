@@ -1533,7 +1533,15 @@ fn verify_late_definition_publication(
     rest: &str,
     catalog: &str,
 ) -> Result<()> {
-    use crate::actors::sql::single_integer;
+    fn total(result: &StatementResult) -> Result<i64> {
+        let [row] = result.rows.as_slice() else {
+            bail!("expected a single definition total")
+        };
+        let [TrinoValue::Text(value)] = row.as_slice() else {
+            bail!("expected an exact decimal total")
+        };
+        Ok(value.parse()?)
+    }
     use novarocks_cluster_harness::mv_snapshot_oracle::RefreshState;
 
     let client = Client::builder()
@@ -1550,7 +1558,7 @@ fn verify_late_definition_publication(
         let source = format!("{catalog}.ns.definition_source_{suffix}");
         let target = format!("{catalog}.ns.{name}");
         for sql in [
-            format!("CREATE TABLE {source} (amount BIGINT) WITH (format_version = 3)"),
+            format!("CREATE TABLE {source} (amount DECIMAL(20,0)) WITH (format_version = 3)"),
             format!("INSERT INTO {source} VALUES (10), (20), (6)"),
             format!(
                 "CREATE MATERIALIZED VIEW {target} AS SELECT SUM(amount) AS total FROM {source} WHERE amount > 0"
@@ -1646,7 +1654,7 @@ fn verify_late_definition_publication(
             "late refresh retroactively claimed V2"
         );
         ensure!(
-            single_integer(&a.execute(format!("SELECT total FROM {target}"))?)? == expected_read,
+            total(&a.execute(format!("SELECT total FROM {target}"))?)? == expected_read,
             "named MV read did not honor the new V's grace policy for a late V1 publication",
         );
         let base_query = format!("SELECT SUM(amount) AS total FROM {source} WHERE amount > 10");
@@ -1656,7 +1664,7 @@ fn verify_late_definition_publication(
                 .all(|(line,)| !line.contains(&format!("rewritten with mv: {name}"))),
             "transparent rewrite used the late publication of an older V",
         );
-        ensure!(single_integer(&a.execute(base_query)?)? == 20);
+        ensure!(total(&a.execute(base_query)?)? == 20);
 
         let settled = if suffix == "grace" {
             replay_replaced_aggregate_after_state_commit(
@@ -1678,7 +1686,7 @@ fn verify_late_definition_publication(
         let final_s = load_metadata(context, rest, "ns", &storage)?;
         ensure!(
             published_version(&final_s)? == v2
-                && single_integer(&a.execute(format!("SELECT total FROM {target}"))?)? == 20,
+                && total(&a.execute(format!("SELECT total FROM {target}"))?)? == 20,
             "refresh did not publish the actual V2 result",
         );
         fs::write(
@@ -2423,7 +2431,7 @@ fn verify_management_receipts(
     proxy: &FixtureControl,
 ) -> Result<()> {
     use novarocks_cluster_harness::publication_catalog::CatalogObjectName;
-    const CREATE: &str = "CREATE MATERIALIZED VIEW receipt_mv AS SELECT k1, SUM(v2) AS total FROM orders GROUP BY k1";
+    const CREATE: &str = "CREATE MATERIALIZED VIEW receipt_mv AS SELECT k1, MAX(v2) AS total FROM orders GROUP BY k1";
     lose_view_receipt(
         conn,
         proxy,
@@ -3819,7 +3827,7 @@ impl Scenario for MvLakeRestart {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -3836,8 +3844,9 @@ impl Scenario for MvLakeRestart {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_restart", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let launch =
+            fixture.static_launch(scenario_root, "system_mv_restart", fixture.rest_uri())?;
 
         let mut slot = self
             .fixture
@@ -5446,7 +5455,7 @@ impl Scenario for MvFirstRefreshStaging {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5463,8 +5472,9 @@ impl Scenario for MvFirstRefreshStaging {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_staging", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let launch =
+            fixture.static_launch(scenario_root, "system_mv_staging", fixture.rest_uri())?;
         let mut slot = self
             .fixture
             .lock()
@@ -5684,7 +5694,7 @@ impl Scenario for MvBaseIdentityReplacement {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5701,8 +5711,9 @@ impl Scenario for MvBaseIdentityReplacement {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let launch =
+            fixture.static_launch(scenario_root, "system_mv_base_identity", fixture.rest_uri())?;
 
         let mut slot = self
             .fixture
