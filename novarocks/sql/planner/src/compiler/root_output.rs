@@ -113,7 +113,7 @@ impl RootOutputSemantics {
 
     pub(crate) fn definition_column_names(
         &self,
-        aliases:Option<&[String]>,
+        aliases: Option<&[String]>,
     ) -> Result<Vec<String>, crate::analyze_error::AnalyzeError> {
         crate::analysis::schema::ctas_names(
             self.field_names

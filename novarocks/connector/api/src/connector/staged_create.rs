@@ -638,12 +638,17 @@ pub enum ConnectorStagedCreateMode {
 
 /// Evaluated ordinary CTAS inputs admitted by this staged generation.
 pub struct ConnectorStagedCtasProperties {
+    replacement: Option<super::ConnectorReplacementTarget>,
     owner: LocalConnectorBindingKey,
     properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
     comment: Option<Arc<str>>,
 }
 
 impl ConnectorStagedCtasProperties {
+    pub fn replacement(&self) -> Option<&super::ConnectorReplacementTarget> {
+        self.replacement.as_ref()
+    }
+
     pub fn properties(&self) -> &[(Arc<str>, DdlPropertyValue)] {
         &self.properties
     }
@@ -1724,11 +1729,22 @@ impl ConnectorStagedCreateSession {
         comment: Option<Arc<str>>,
         control: &dyn ConnectorOperationControl,
     ) -> Result<Arc<ConnectorStagedCtasProperties>, ConnectorError> {
+        self.prepare_ctas_target(properties, comment, None, control)
+    }
+
+    pub fn prepare_ctas_target(
+        &self,
+        properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
+        comment: Option<Arc<str>>,
+        replacement: Option<super::ConnectorReplacementTarget>,
+        control: &dyn ConnectorOperationControl,
+    ) -> Result<Arc<ConnectorStagedCtasProperties>, ConnectorError> {
         control.check_active()?;
         self.capability
             .validate_ctas_properties(&properties, comment.as_deref(), control)?;
         control.check_active()?;
         Ok(Arc::new(ConnectorStagedCtasProperties {
+            replacement,
             owner: self.local_connector_binding_key.clone(),
             properties,
             comment,
@@ -4073,6 +4089,7 @@ mod tests {
             policy: CreatePolicy::FailIfExists,
             mode: ConnectorStagedCreateMode::OrdinaryTyped {
                 storage: Arc::new(ConnectorStagedCtasProperties {
+                    replacement: None,
                     owner,
                     properties: Arc::from([]),
                     comment: None,

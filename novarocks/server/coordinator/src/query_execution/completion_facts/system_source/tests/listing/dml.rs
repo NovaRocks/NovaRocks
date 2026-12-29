@@ -164,7 +164,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
         );
         let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let (mut completion, reads) = if ctas {
-            let source = compile_ctas_source(optimize,None,true).unwrap();
+            let source = compile_ctas_source(optimize, None, true).unwrap();
             begin_final_ctas_connector_write_plan(
                 &source,
                 sink(),

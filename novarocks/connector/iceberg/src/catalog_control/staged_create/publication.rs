@@ -110,6 +110,15 @@ pub(super) fn create_intent(
             "Document-managed create requires a zero-row sealed write",
         ));
     }
+    if let Some(base) = &prepared.staged.existing {
+        return replacement::intent(
+            prepared.staged.table.identifier(),
+            &base.metadata,
+            token,
+            publication_marker(prepared.publication_id),
+        )?
+        .with_compact_stage(0);
+    }
     let intent = OperationIntent::new(OperationIntentParts {
         target: TableTarget {
             ident: prepared.staged.table.identifier().clone(),
@@ -146,7 +155,11 @@ pub(super) fn create_prefix(
     }
     Ok(PreparedChange {
         updates,
-        requirements: vec![],
+        requirements: prepared
+            .staged
+            .existing
+            .as_ref()
+            .map_or_else(Vec::new, |base| base.requirements.clone()),
     })
 }
 
@@ -195,6 +208,12 @@ impl PublicationPreparer for CreatePublisher {
         attempt: &IcebergCommitAttempt,
     ) -> crate::iceberg::Result<StagingBase> {
         attempt.check_active()?;
+        if let Some(base) = &self.prepared.staged.existing {
+            return Ok(StagingBase::Existing {
+                metadata: base.metadata.as_ref().clone(),
+                metadata_location: base.metadata_location.clone(),
+            });
+        }
         Ok(StagingBase::Create {
             native: self.prepared.staged.source == StageSource::Native,
             staged: StagedCreateIdentity::new(
@@ -214,9 +233,12 @@ impl PublicationPreparer for CreatePublisher {
         facts.validate_create_target(
             operation.token(),
             request.identifier(),
-            self.prepared.staged.table.metadata().uuid(),
-            self.prepared.staged.table.metadata().location(),
-            "main",
+            self.prepared.staged.table.metadata(),
+            self.prepared
+                .staged
+                .existing
+                .as_ref()
+                .map(ReplacementBase::identity),
             request.ref_snapshot_after("main"),
         )?;
         let ident = request.identifier();
@@ -284,7 +306,7 @@ impl PublicationPreparer for CreatePublisher {
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
-        let expectation = (self.prepared.staged.source == StageSource::Rest)
+        let expectation = (self.prepared.staged.source == StageSource::Rest && self.prepared.staged.existing.is_none())
             .then(|| publication_expectation(&self.prepared, request.ref_snapshot_after("main")));
         self.adapter
             .runtime
@@ -669,6 +691,7 @@ mod tests {
                 handle_digest: [9; 32],
                 staged: StagedTableCreate {
                     source: StageSource::Rest,
+                    existing: None,
                     table,
                     initialization_updates,
                     publication_updates: vec![TableUpdate::SetProperties {

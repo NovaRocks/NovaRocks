@@ -57,6 +57,7 @@ mod existing_layout;
 mod native;
 #[path = "staged_create/publication.rs"]
 mod publication;
+mod replacement;
 pub(crate) use existing_layout::{
     enable_state_metadata_cleanup, layout_requirements, prepare_mv_storage_reset,
     prepare_state_replacement_layout, validate_mv_storage_properties,
@@ -68,7 +69,7 @@ use crate::metadata::IcebergMetadata;
 use crate::metadata_context::IcebergMetadataContext;
 
 const EVIDENCE_VERSION: u16 = 2;
-const CTAS_OPERATION_MARKER: &str = "novarocks.ctas.operation-id";
+use crate::commit::publication_descriptor::CTAS_OPERATION_MARKER;
 const CTAS_STAGING_NAMESPACE: &str = "_novarocks/ctas-staging/v1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,10 +79,24 @@ enum StageSource {
 }
 
 #[derive(Clone)]
+struct ReplacementBase {
+    metadata: Arc<crate::iceberg::spec::TableMetadata>,
+    metadata_location: String,
+    requirements: Vec<crate::iceberg::TableRequirement>,
+}
+
+impl ReplacementBase {
+    fn identity(&self) -> (Option<i64>, &str) {
+        (self.metadata.current_snapshot_id(), &self.metadata_location)
+    }
+}
+
+#[derive(Clone)]
 struct StagedTableCreate {
     source: StageSource,
-    table: crate::iceberg::table::Table,
-    initialization_updates: Vec<TableUpdate>,
+    existing: Option<ReplacementBase>,
+    pub(crate) table: crate::iceberg::table::Table,
+    pub(crate) initialization_updates: Vec<TableUpdate>,
     /// Changes layered over the exact REST initialization by canonical staging.
     publication_updates: Vec<TableUpdate>,
     location_refusal: Option<ConnectorError>,
@@ -216,10 +231,10 @@ fn prepare_ctas_definition(
     )?;
     // The CREATE and DESCRIBE paths share the same target types. Bind the
     // partition spec and persist nominal declarations only after coercion.
-    let mut target=columns.to_vec();
+    let mut target = columns.to_vec();
     for column in &mut target {
         control.check_active()?;
-        coerce_ctas_type(&mut column.data_type,storage.format_version);
+        coerce_ctas_type(&mut column.data_type, storage.format_version);
     }
     validate_staged_columns(table, &target)?;
     let mut table = bind_typed_staged_table(&target, control, storage, None, None, None, false)?;
@@ -231,36 +246,44 @@ fn prepare_ctas_definition(
     Ok(table)
 }
 
-fn coerce_ctas_type(data_type:&mut novarocks_connector_types::ConnectorDataType, version:FormatVersion) {
+fn coerce_ctas_type(
+    data_type: &mut novarocks_connector_types::ConnectorDataType,
+    version: FormatVersion,
+) {
     use novarocks_connector_types::ConnectorDataType as Data;
-    use novarocks_scalar_types::{CharacterKind,TemporalType,TemporalPrecision};
+    use novarocks_scalar_types::{CharacterKind, TemporalPrecision, TemporalType};
     match data_type {
-        Data::TinyInt | Data::SmallInt => *data_type=Data::Int,
-        Data::BoundedCharacter(character) if character.kind()==CharacterKind::Char => *data_type=Data::String,
+        Data::TinyInt | Data::SmallInt => *data_type = Data::Int,
+        Data::BoundedCharacter(character) if character.kind() == CharacterKind::Char => {
+            *data_type = Data::String
+        }
         Data::Temporal(temporal) => {
-            let precision = if version==FormatVersion::V3 && !temporal.precision().fits_microseconds() {
-                TemporalPrecision::NANOSECONDS
-            } else {
-                TemporalPrecision::MICROSECONDS
-            };
-            *temporal=match *temporal {
+            let precision =
+                if version == FormatVersion::V3 && !temporal.precision().fits_microseconds() {
+                    TemporalPrecision::NANOSECONDS
+                } else {
+                    TemporalPrecision::MICROSECONDS
+                };
+            *temporal = match *temporal {
                 TemporalType::Time(_) => TemporalType::Time(TemporalPrecision::MICROSECONDS),
-                TemporalType::Timestamp(_)=>TemporalType::Timestamp(precision),
-                TemporalType::TimestampWithTimeZone(_)=>TemporalType::TimestampWithTimeZone(precision),
-                other=>other,
+                TemporalType::Timestamp(_) => TemporalType::Timestamp(precision),
+                TemporalType::TimestampWithTimeZone(_) => {
+                    TemporalType::TimestampWithTimeZone(precision)
+                }
+                other => other,
             };
         }
-        Data::Array(item)=>coerce_ctas_type(item,version),
-        Data::Map(key,value)=>{
-            coerce_ctas_type(key,version);
-            coerce_ctas_type(value,version);
+        Data::Array(item) => coerce_ctas_type(item, version),
+        Data::Map(key, value) => {
+            coerce_ctas_type(key, version);
+            coerce_ctas_type(value, version);
         }
-        Data::Struct(fields)=>{
+        Data::Struct(fields) => {
             for field in fields {
-                coerce_ctas_type(&mut field.data_type,version);
+                coerce_ctas_type(&mut field.data_type, version);
             }
         }
-        _=>{}
+        _ => {}
     }
 }
 
@@ -800,6 +823,7 @@ fn prepare_rest_staged_table(
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     Ok(StagedTableCreate {
         source: StageSource::Rest,
+        existing: None,
         table,
         initialization_updates,
         publication_updates,
@@ -1564,6 +1588,7 @@ async fn prepare_rest_staged_table_async(
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     Ok(StagedTableCreate {
         source: StageSource::Rest,
+        existing: None,
         table,
         initialization_updates,
         publication_updates,
@@ -1638,6 +1663,15 @@ impl IcebergStagedCreateAdapter {
                 });
             }
         };
+        let replacement = request
+            .ordinary_typed_properties()?
+            .and_then(ConnectorStagedCtasProperties::replacement)
+            .filter(|target| {
+                matches!(
+                    target,
+                    novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }
+                )
+            });
         let stage_publication = StagePublication {
             journal: crate::commit::attempt::observation::PublicationJournal::for_runtime(
                 crate::commit::model::OperationToken::from_mutation(request.operation_id),
@@ -1646,7 +1680,7 @@ impl IcebergStagedCreateAdapter {
             receipt: self.receipt(
                 request.operation_id,
                 ConnectorStagedCreateReceiptPhase::Prepared,
-                if native {
+                if native || replacement.is_some() {
                     ExternalMutationEffect::NoOp
                 } else {
                     ExternalMutationEffect::Applied
@@ -1660,6 +1694,52 @@ impl IcebergStagedCreateAdapter {
             )?,
             policy: self.runtime.novarocks_catalog().evidence_policy(),
         };
+        if let Some(original) = replacement {
+            // No stage-create request is sent for an existing table. No
+            // publication entry or external cleanup exists before file I/O.
+            let staged = match replacement::stage(&self.runtime, &request, typed, original).await {
+                Ok(staged) => staged,
+                Err(error) => {
+                    return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
+                        failure: failure_from_connector(error),
+                    });
+                }
+            };
+            let handle = ConnectorStagedTableHandle::try_new(
+                self.owner(),
+                request.operation_id,
+                Bytes::copy_from_slice(uuid::Uuid::now_v7().as_bytes()),
+            )?;
+            let receipt = stage_publication.receipt.clone();
+            let mut operations = self
+                .operations
+                .lock()
+                .map_err(|error| internal(format!("staged-create operation lock: {error}")))?;
+            let std::collections::hash_map::Entry::Vacant(slot) =
+                operations.entry(request.operation_id)
+            else {
+                return Err(invalid(
+                    "Iceberg staged-create operation ID is already reserved",
+                ));
+            };
+            slot.insert(OperationState::Prepared(PreparedOperation {
+                stage_publication,
+                final_publication: None,
+                publication_id: request.publication_id,
+                handle_digest: handle.digest(),
+                staged,
+                planning: None,
+                write: None,
+                document_properties: None,
+                publication: None,
+                publication_closed: false,
+            }));
+            return Ok(ConnectorStagedCreatePrepareOutcome::Prepared {
+                handle,
+                receipt,
+                finalization: ExternalMutationFinalization::Complete,
+            });
+        }
         {
             let mut operations = self
                 .operations
@@ -2366,6 +2446,10 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
         if self.runtime.control_state().configuration().kind
             == crate::catalog_config::IcebergCatalogKind::Glue
+        || request
+            .ordinary_typed_properties()?
+            .and_then(ConnectorStagedCtasProperties::replacement)
+            .is_some()
         {
             return self
                 .runtime
@@ -3067,9 +3151,12 @@ fn validate_publish_evidence(
         .validate_create_target(
             crate::commit::model::OperationToken::from_mutation(request_operation_id),
             ident,
-            prepared.staged.table.metadata().uuid(),
-            prepared.staged.table.metadata().location(),
-            "main",
+            prepared.staged.table.metadata(),
+            prepared
+                .staged
+                .existing
+                .as_ref()
+                .map(ReplacementBase::identity),
             evidence.expected_snapshot_id,
         )
         .map_err(|error| invalid(error.to_string()))?;
@@ -3152,12 +3239,27 @@ fn publication_matches(
                         .metadata_location()
                         .is_some_and(|uri| expected.contains_metadata_file(uri))
             })
-        && metadata
-            .properties()
-            .get(CTAS_OPERATION_MARKER)
-            .is_some_and(|marker| marker == &publication_marker(prepared.publication_id))
-        && expected_snapshot_id
-            .is_none_or(|snapshot_id| metadata.snapshot_by_id(snapshot_id).is_some())
+        && if prepared.staged.existing.is_some() {
+            // A later replacement can supersede every table property. The
+            // original root and its marker survive in snapshot history.
+            expected_snapshot_id
+                .and_then(|id| metadata.snapshot_by_id(id))
+                .is_some_and(|snapshot| {
+                    snapshot
+                        .summary()
+                        .additional_properties
+                        .get(CTAS_OPERATION_MARKER)
+                        .is_some_and(|marker| {
+                            marker == &publication_marker(prepared.publication_id)
+                        })
+                })
+        } else {
+            metadata
+                .properties()
+                .get(CTAS_OPERATION_MARKER)
+                .is_some_and(|marker| marker == &publication_marker(prepared.publication_id))
+                && expected_snapshot_id.is_none_or(|id| metadata.snapshot_by_id(id).is_some())
+        }
         && prepared
             .document_properties
             .as_ref()

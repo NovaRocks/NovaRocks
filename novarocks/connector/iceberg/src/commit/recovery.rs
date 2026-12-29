@@ -104,19 +104,38 @@ impl FrozenPublicationFacts {
         &self,
         operation: OperationToken,
         identifier: &crate::iceberg::TableIdent,
-        uuid: uuid::Uuid,
-        location: &str,
-        target_ref: &str,
+        target: &crate::iceberg::spec::TableMetadata,
+        original: Option<(Option<i64>, &str)>,
         published_snapshot_id: Option<i64>,
     ) -> Result<()> {
         self.validate(operation)?;
+        let matches_base = match (original, &self.base) {
+            (None, Base::Create { uuid, location }) => {
+                self.shape == Shape::Create
+                    && *uuid == target.uuid()
+                    && location == target.location()
+            }
+            (
+                Some((parent, path)),
+                Base::Existing {
+                    uuid,
+                    parent_snapshot_id,
+                    metadata_location,
+                },
+            ) => {
+                self.shape == Shape::SnapshotProducing
+                    && *uuid == target.uuid()
+                    && *parent_snapshot_id == parent
+                    && metadata_location == path
+                    && published_snapshot_id.is_some()
+            }
+            _ => false,
+        };
         if &self.namespace != identifier.namespace.as_ref()
             || self.table != identifier.name
-            || self.target_ref != target_ref
-            || self.shape != Shape::Create
+            || self.target_ref != "main"
+            || !matches_base
             || self.published_snapshot_id != published_snapshot_id
-            || !matches!(&self.base, Base::Create { uuid: actual_uuid, location: actual_location }
-                if *actual_uuid == uuid && actual_location == location)
         {
             return Err(invalid(
                 "Recovery publication facts do not match the exact staged create target",

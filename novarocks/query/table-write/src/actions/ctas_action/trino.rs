@@ -34,7 +34,8 @@ use crate::execution::ctas::PreparedCtasTargetPreflight;
 use crate::execution::ctas::TrinoCtasInput;
 use crate::kernel::DmlExecutionKernel;
 use novarocks_catalog::connector::mutation::command_error_from_connector;
-use novarocks_catalog::table_exists_source::TableExistsSource;
+use novarocks_catalog::table_exists_source::{TableExistsSource, TableObservation};
+use novarocks_connector_api::connector::ConnectorReplacementTarget;
 use novarocks_connector_api::connector::{
     ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedCtasProperties,
     ConnectorTableRequest, ConnectorTableResolution,
@@ -71,6 +72,7 @@ use std::{
 };
 
 pub struct TrinoCtasPropertyInput {
+    replacement: Option<ConnectorReplacementTarget>,
     source: Arc<str>,
     statement: TrinoCreateTableAsSelect,
     staged: ConnectorStagedCreateSession,
@@ -89,6 +91,7 @@ impl TrinoCtasPropertyInput {
     pub fn run(self) -> Result<CtasCommand, QueryServiceError> {
         let Self {
             source,
+            replacement,
             statement,
             staged,
             command,
@@ -116,13 +119,14 @@ impl TrinoCtasPropertyInput {
         )?;
         let table = prepared.table;
         let storage = staged
-            .prepare_ctas_properties(
+            .prepare_ctas_target(
                 table
                     .properties
                     .into_iter()
                     .map(|(name, value)| (Arc::from(name), value))
                     .collect(),
                 table.comment.map(Arc::from),
+                replacement,
                 command.connector_context(),
             )
             .map_err(connector)?;
@@ -156,7 +160,7 @@ pub async fn describe(
                 .map(|command| PreparedCtasDescription {
                     query: command.source,
                     target: Some(CtasDescriptionTarget {
-                        aliases:command.aliases,
+                        aliases: command.aliases,
                         staged,
                         table,
                         storage: command.storage,
@@ -181,7 +185,7 @@ struct CtasDescriptionProperties {
 }
 
 pub struct CtasDescriptionTarget {
-    pub(crate) aliases:Option<Vec<String>>,
+    pub(crate) aliases: Option<Vec<String>>,
     staged: ConnectorStagedCreateSession,
     table: ConnectorTableIdentity,
     storage: Arc<ConnectorStagedCtasProperties>,
@@ -232,21 +236,32 @@ async fn prepare_description_properties(
     let connector_context =
         novarocks_query::preparation::request::context_for_planning_pin_typed(pin, input.connector)
             .map_err(connector)?;
-    let exists = pin
-        .binding()
-        .metadata()
-        .table_exists_async(ConnectorTableRequest {
-            table: target.table().clone(),
-            resolution: ConnectorTableResolution::StrictBaseTable,
-            context: connector_context.clone(),
-        })
-        .await
-        .map_err(connector)?;
+    let request = ConnectorTableRequest {
+        table: target.table().clone(),
+        resolution: ConnectorTableResolution::StrictBaseTable,
+        context: connector_context.clone(),
+    };
+    let metadata = pin.binding().metadata();
+    let original = if input.statement.save_mode == StatementSaveMode::Replace {
+        TableObservation::Replace(
+            metadata
+                .replacement_target(request)
+                .await
+                .map_err(connector)?,
+        )
+    } else {
+        TableObservation::Exists(
+            metadata
+                .table_exists_async(request)
+                .await
+                .map_err(connector)?,
+        )
+    };
     if let Some(reason) = input.request.execution().cancellation().reason() {
         return Err(cancellation_error(reason));
     }
     if !ctas_needs_source(
-        exists,
+        original.exists(),
         input.statement.save_mode,
         &input.source,
         input.statement.span,
@@ -288,6 +303,7 @@ async fn prepare_description_properties(
     );
     Ok(Some(CtasDescriptionProperties {
         input: TrinoCtasPropertyInput {
+            replacement: original.into_replacement(),
             source: input.source,
             statement: input.statement,
             staged,
@@ -353,7 +369,8 @@ pub fn prepare(
             .map_err(product_command_service_error)?,
         input.command.clone(),
         input.cancellation.clone(),
-    )?;
+    )?
+    .for_replacement(input.statement.save_mode == StatementSaveMode::Replace);
     // The exact retained generation's write profile is a pure quote. An
     // unavailable quote still permits the read-only target disposition.
     let (read, io_profile_refusal) = match binding.governed_io_profile(&kernel) {
@@ -408,7 +425,7 @@ struct Action {
 impl Action {
     fn admit_target(
         &mut self,
-        exists: bool,
+        original: TableObservation,
     ) -> Result<Option<StatementActionValue>, QueryServiceError> {
         if let Some(reason) = self.cancellation.reason() {
             return Err(cancellation_error(reason));
@@ -419,7 +436,7 @@ impl Action {
             .as_ref()
             .expect("original CTAS execution context");
         if !ctas_needs_source(
-            exists,
+            original.exists(),
             statement.save_mode,
             &execution.sql,
             statement.span,
@@ -459,6 +476,7 @@ impl Action {
             window,
         );
         let input = TrinoCtasPropertyInput {
+            replacement: original.into_replacement(),
             source: execution.sql.clone(),
             statement,
             staged,
@@ -521,9 +539,9 @@ impl GovernedStatementAction for Action {
             return Poll::Pending;
         }
         if let Some(read) = self.read.as_mut() {
-            let exists = ready!(read.poll_result(owner, cx))?;
+            let original = ready!(read.poll_result(owner, cx))?;
             let mut read = self.read.take().expect("original CTAS target probe");
-            if let Some(no_op) = self.admit_target(exists)? {
+            if let Some(no_op) = self.admit_target(original)? {
                 return Poll::Ready(Ok(no_op));
             }
             if self.io_profile_refusal.is_none() {

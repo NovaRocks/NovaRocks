@@ -865,6 +865,45 @@ impl ConnectorMetadata for IcebergMetadata {
         result.map_err(unavailable)
     }
 
+    fn replacement_target(
+        &self,
+        request: ConnectorTableRequest,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_connector_api::connector::ConnectorReplacementTarget, ConnectorError>,
+    > {
+        Box::pin(async move {
+            use novarocks_connector_api::connector::ConnectorReplacementTarget;
+            self.validate_context(&request.context)?;
+            self.ensure_owner(&request.table.catalog_name)?;
+            let (table, _) = resolve_table_request(
+                &request.table.table,
+                ConnectorTableResolution::StrictBaseTable,
+            )?;
+            let observed = self
+                .runtime
+                .observe_table_original_for_request_with_snapshots_async(
+                    &request.table.namespace,
+                    &table,
+                    &request.context,
+                    crate::catalog::SnapshotLoading::Refs,
+                )
+                .await;
+            self.validate_context(&request.context)?;
+            let loaded = match observed {
+                Ok(loaded) => loaded,
+                Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
+                    return Ok(ConnectorReplacementTarget::Absent);
+                }
+                Err(error) => return Err(error),
+            };
+            Ok(ConnectorReplacementTarget::Existing {
+                uuid: loaded.table.metadata().uuid(),
+                snapshot_id: loaded.table.metadata().current_snapshot_id(),
+            })
+        })
+    }
+
     fn table_exists_async(
         &self,
         request: ConnectorTableRequest,

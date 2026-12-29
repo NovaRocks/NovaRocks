@@ -146,7 +146,7 @@ pub use metadata::{
     ConnectorListTablesRequest, ConnectorMetadata, ConnectorMvSourceChoice,
     ConnectorMvSourceEvidence, ConnectorMvSourceWindow, ConnectorNamespacePageRequest,
     ConnectorNamespaceRequest, ConnectorReadReferenceFactsRequest,
-    ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
+    ConnectorReplacementTarget, ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
     ConnectorTableMetadataHeader, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
     ConnectorTableObjectRebindRequest, ConnectorTableObjectSnapshotFuture,
     ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,

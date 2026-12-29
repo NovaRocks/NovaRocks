@@ -189,6 +189,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
         handle_digest: [7u8; 32],
         staged: StagedTableCreate {
             source: StageSource::Rest,
+            existing: None,
             table,
             initialization_updates: Vec::new(),
             publication_updates: Vec::new(),
@@ -2321,20 +2322,34 @@ fn native_glue_ctas_prepares_without_publishing_or_touching_a_foreign_table() {
 #[test]
 fn nested_ctas_targets_use_the_storage_version_for_all_temporal_leaves() {
     use novarocks_connector_types::ConnectorDataType as Data;
-    use novarocks_scalar_types::{CharacterType,CharacterKind,TemporalPrecision as P,TemporalType as T};
-    for (version, precision) in [(FormatVersion::V2,P::MICROSECONDS),(FormatVersion::V3,P::NANOSECONDS)] {
-        let mut values=Data::Map(
+    use novarocks_scalar_types::{
+        CharacterKind, CharacterType, TemporalPrecision as P, TemporalType as T,
+    };
+    for (version, precision) in [
+        (FormatVersion::V2, P::MICROSECONDS),
+        (FormatVersion::V3, P::NANOSECONDS),
+    ] {
+        let mut values = Data::Map(
             Box::new(Data::SmallInt),
-            Box::new(Data::Array(Box::new(Data::Temporal(T::TimestampWithTimeZone(P::NANOSECONDS))))));
-        super::coerce_ctas_type(&mut values,version);
-        assert_eq!(values,Data::Map(
-            Box::new(Data::Int),
-            Box::new(Data::Array(Box::new(Data::Temporal(T::TimestampWithTimeZone(precision)))))));
-        let mut time=Data::Temporal(T::Time(P::NANOSECONDS));
-        super::coerce_ctas_type(&mut time,version);
-        assert_eq!(time,Data::Temporal(T::Time(P::MICROSECONDS)));
-        let mut text=Data::BoundedCharacter(CharacterType::new(CharacterKind::Char,3).unwrap());
-        super::coerce_ctas_type(&mut text,version);
-        assert_eq!(text,Data::String);
+            Box::new(Data::Array(Box::new(Data::Temporal(
+                T::TimestampWithTimeZone(P::NANOSECONDS),
+            )))),
+        );
+        super::coerce_ctas_type(&mut values, version);
+        assert_eq!(
+            values,
+            Data::Map(
+                Box::new(Data::Int),
+                Box::new(Data::Array(Box::new(Data::Temporal(
+                    T::TimestampWithTimeZone(precision)
+                ))))
+            )
+        );
+        let mut time = Data::Temporal(T::Time(P::NANOSECONDS));
+        super::coerce_ctas_type(&mut time, version);
+        assert_eq!(time, Data::Temporal(T::Time(P::MICROSECONDS)));
+        let mut text = Data::BoundedCharacter(CharacterType::new(CharacterKind::Char, 3).unwrap());
+        super::coerce_ctas_type(&mut text, version);
+        assert_eq!(text, Data::String);
     }
 }

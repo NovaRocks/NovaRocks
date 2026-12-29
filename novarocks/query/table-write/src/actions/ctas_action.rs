@@ -340,7 +340,12 @@ fn prepare_from_preflight(
             CreatePolicy::FailIfExists
         }
         novarocks_connector_types::CreateOrReplacePolicy::ReplaceIfExists => {
-            return Err(DmlError::executor("replacement requires a bound target"));
+            if command.storage.replacement().is_none() {
+                return Err(DmlError::executor("Replacement requires a bound target"));
+            }
+            // The original target is carried by the staged request. A racing
+            // create against an absent target must still fail.
+            CreatePolicy::FailIfExists
         }
     };
     let initial = InitialComputationReservation::new(

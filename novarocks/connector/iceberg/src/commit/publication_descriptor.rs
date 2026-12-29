@@ -16,6 +16,8 @@
 // under the License.
 
 //! Immutable request and attribution facts; no live client or credential.
+pub(crate) const CTAS_OPERATION_MARKER: &str = "novarocks.ctas.operation-id";
+
 use super::model::{BaseIdentity, FrozenRequest};
 use crate::iceberg::{Error, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
@@ -582,6 +584,7 @@ impl PublicationDescriptor {
                                     | "novarocks.connector.maintenance.v1"
                                     | "novarocks.connector.maintenance.v2"
                                     | "novarocks.mv.publication_id"
+                                    | CTAS_OPERATION_MARKER
                                     | crate::commit::slot_change::SLOT_STORAGE_EFFECT_SUMMARY_KEY
                                     | crate::commit::mv_view_version_carry::VERSION_CARRY_WITNESS
                             )
@@ -601,7 +604,7 @@ impl PublicationDescriptor {
                             key.as_str(),
                             "novarocks.connector.maintenance.v1"
                                 | "novarocks.connector.maintenance.v2"
-                                | "novarocks.ctas.operation-id"
+                                | CTAS_OPERATION_MARKER
                                 | "novarocks.documents.update.operation-id.v1"
                         )
                     }) {

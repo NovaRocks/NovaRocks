@@ -1863,20 +1863,29 @@ impl<'a> SqlOptimizeRequest<'a> {
         &self.control
     }
 
-    pub(crate) fn prepare_ctas(&mut self, aliases:Option<&[String]>, with_data:bool) -> Result<Vec<String>, SqlCompileError> {
-        let analyzed=&mut self.analyzed;
-        let names=analyzed.root_semantics.definition_column_names(aliases)?;
+    pub(crate) fn prepare_ctas(
+        &mut self,
+        aliases: Option<&[String]>,
+        with_data: bool,
+    ) -> Result<Vec<String>, SqlCompileError> {
+        let analyzed = &mut self.analyzed;
+        let names = analyzed.root_semantics.definition_column_names(aliases)?;
         if !with_data {
-            use crate::planner::logical::{LogicalPlanKind,LogicalPlanNode};
+            use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
             use crate::planner::payload::PlanValuesNode;
             // The original plan has already been bound and authorized. Preserve
             // its occurrence IDs and types, but optimize only the empty input.
-            let columns=crate::planner::plan_output_columns(&analyzed.logical_plan)?;
-            analyzed.logical_plan=LogicalPlanNode::new(
-                LogicalPlanKind::Values(PlanValuesNode {columns,rows:Vec::new()}),
-                Vec::new(),None);
-            analyzed.mv_rewrite=mv_rewrite::SqlMvRewriteAnalysis::empty(analyzed.constant_policy);
-            analyzed.change_stream=Default::default();
+            let columns = crate::planner::plan_output_columns(&analyzed.logical_plan)?;
+            analyzed.logical_plan = LogicalPlanNode::new(
+                LogicalPlanKind::Values(PlanValuesNode {
+                    columns,
+                    rows: Vec::new(),
+                }),
+                Vec::new(),
+                None,
+            );
+            analyzed.mv_rewrite = mv_rewrite::SqlMvRewriteAnalysis::empty(analyzed.constant_policy);
+            analyzed.change_stream = Default::default();
         }
         Ok(names)
     }

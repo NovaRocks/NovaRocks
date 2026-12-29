@@ -1141,8 +1141,12 @@ async fn plan_query_for_ctas_source_async(
             .run("optimize", move |control| {
                 let request = SqlOptimizeRequest::new(analyzed, &statistics, workers, control);
                 let policy = request.decimal_overflow_policy();
-                novarocks_sql::planning::dml::compile_ctas_source(request,aliases.as_deref(),with_data)
-                    .map(|source| (source, policy))
+                novarocks_sql::planning::dml::compile_ctas_source(
+                    request,
+                    aliases.as_deref(),
+                    with_data,
+                )
+                .map(|source| (source, policy))
             })
             .await
             .map_err(CtasFailure::from_compile)?;

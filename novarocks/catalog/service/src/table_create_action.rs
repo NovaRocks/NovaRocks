@@ -376,7 +376,8 @@ impl Action {
         cx: &mut Context<'_>,
     ) -> Poll<Result<bool, QueryServiceError>> {
         let probe = self.exists.as_mut().expect("original target probe");
-        let result = std::task::ready!(probe.poll_result(owner, cx));
+        let result =
+            std::task::ready!(probe.poll_result(owner, cx)).map(|observation| observation.exists());
         if matches!(result, Ok(false)) {
             self.continued_io = Some(
                 probe

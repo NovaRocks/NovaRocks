@@ -335,7 +335,11 @@ pub fn validate_trino_ctas(
 ) -> Result<(), QueryServiceError> {
     checkpoint(control, 1)?;
     if statement.save_mode == StatementSaveMode::Replace {
-        return Err(unsupported(source, statement.span, "CREATE OR REPLACE TABLE AS is not supported"));
+        return Err(unsupported(
+            source,
+            statement.span,
+            "CREATE OR REPLACE TABLE AS is not supported",
+        ));
     }
     Ok(())
 }
