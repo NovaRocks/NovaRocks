@@ -43,7 +43,8 @@ use crate::{
     FileReadRange, FileResult, PreparedFileInput,
 };
 
-const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+use crate::file_system_cache::disk::{PageRead,PageSegment};
+pub(crate) const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FileRangeScope {
@@ -457,13 +458,13 @@ impl FileRangeRequest {
     }
 
     pub async fn result_ready(&mut self) -> FileResult<Bytes> {
-        let bytes = self.source_ready().await?;
-        self.file.accept(self.missing_bytes, 0);
+        let (bytes,cached) = self.source_ready().await?;
+        self.file.accept(self.missing_bytes, cached);
         Ok(bytes)
     }
 
-    pub(crate) async fn source_ready(&mut self) -> FileResult<Bytes> {
-        self.take_result().await.map(|output| output.bytes)
+    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes,usize)> {
+        self.take_result().await.map(|output| (output.bytes,output.cached))
     }
 
     pub async fn prepared_input_ready(&mut self) -> FileResult<PreparedFileInput> {
@@ -473,7 +474,7 @@ impl FileRangeRequest {
             self.offset,
             output.bytes,
             output.retained_backing_capacity,
-            self.missing_bytes,
+            self.missing_bytes,output.cached,
         )
     }
 
@@ -534,11 +535,13 @@ impl FileRangeRequest {
 }
 
 struct RangeOutput {
+    cached:usize,
     bytes: Bytes,
     retained_backing_capacity: usize,
 }
 
 fn prepare_segments(
+    file:&BoundFile,
     offset: u64,
     length: usize,
     present: Option<&PreparedFileInput>,
@@ -584,6 +587,10 @@ fn prepare_segments(
     }
     let mut pending = VecDeque::new();
     let mut completed = Vec::new();
+    if let Some(probe) = PageRead::prepare(file,offset..end)? && copy_bytes != length {
+        pending.push_back(Segment::Lookup { probe:Box::new(probe),offset,backing,present:overlap });
+        return Ok((pending,completed,copy_bytes));
+    }
     let mut cursor = offset;
     let mut parts: Vec<(Range<u64>, bool)> = Vec::new();
     if let Some(overlap) = overlap {
@@ -606,7 +613,7 @@ fn prepare_segments(
                 completed.push(Some(bytes));
             } else {
                 completed.push(None);
-                pending.push_back(Segment {
+                pending.push_back(Segment::Direct {
                     offset: part_cursor,
                     bytes,
                     index,
@@ -618,10 +625,37 @@ fn prepare_segments(
     Ok((pending, completed, copy_bytes))
 }
 
-struct Segment {
-    offset: u64,
-    bytes: BytesMut,
-    index: usize,
+struct Target {
+    start:u64,
+    index:usize,
+    bytes:BytesMut,
+}
+enum Segment {
+    Direct { offset:u64, bytes:BytesMut,index:usize },
+    Lookup { probe:Box<PageRead>,offset:u64,backing:BytesMut,present:Option<Range<u64>> },
+    Pages(PageSegment,Vec<Target>),
+}
+
+// Split the admitted backing in file order. Only the new source intersections
+// have writers. A fill-only segment still occupies a slot until its source exits.
+fn plan_pages(probe:PageRead, mut cursor:u64, mut backing:BytesMut,present:Option<Range<u64>>,stop:&FileCancellation)->FileResult<UnitOutput>{
+    let (work,cached)=probe.lookup(&mut backing,present,SEGMENT_BYTES,stop)?;
+    let mut pending=VecDeque::new();
+    let mut completed=Vec::new();
+    for segment in work {
+        let mut targets=Vec::new();
+        for range in &segment.targets {
+            if range.start>cursor {
+                completed.push(Some(backing.split_to((range.start-cursor) as usize)));
+            }
+            targets.push(Target {start:range.start,index:completed.len(),bytes:backing.split_to((range.end-range.start) as usize)});
+            completed.push(None);
+            cursor=range.end;
+        }
+        pending.push_back(Segment::Pages(segment,targets));
+    }
+    if !backing.is_empty(){completed.push(Some(backing));}
+    Ok(UnitOutput::Planned{pending,completed,cached})
 }
 
 /// What one request asks of the object store.
@@ -630,6 +664,7 @@ enum RequestWork {
     Read {
         pending: VecDeque<Segment>,
         completed: Vec<Option<BytesMut>>,
+        cached:usize,
         expected_length: usize,
         result: Option<oneshot::Sender<FileResult<RangeOutput>>>,
     },
@@ -688,6 +723,14 @@ impl RequestWork {
 
     fn record(&mut self, output: UnitOutput) {
         match (self, output) {
+            (Self::Read {pending,completed,cached,..}, UnitOutput::Planned{pending:work,completed:parts,cached:count})=>{
+                *pending=work;
+                *completed=parts;
+                *cached=count;
+            }
+            (Self::Read {completed,..}, UnitOutput::Parts(parts))=>{
+                for target in parts {completed[target.index]=Some(target.bytes);}
+            }
             (Self::Read { completed, .. }, UnitOutput::Segment { index, bytes }) => {
                 completed[index] = Some(bytes);
             }
@@ -702,7 +745,7 @@ impl RequestWork {
         match self {
             Self::Read {
                 completed,
-                expected_length,
+                expected_length,cached,
                 result: Some(sender),
                 ..
             } => {
@@ -721,7 +764,7 @@ impl RequestWork {
                             "range target changed its reserved length or capacity",
                         ));
                     }
-                    Ok(RangeOutput {
+                    Ok(RangeOutput {cached,
                         bytes: backing.freeze(),
                         retained_backing_capacity: expected_length,
                     })
@@ -779,6 +822,8 @@ enum DispatchUnit {
 
 /// What a dispatched unit produced.
 enum UnitOutput {
+    Planned { pending: VecDeque<Segment>, completed: Vec<Option<BytesMut>>, cached:usize },
+    Parts(Vec<Target>),
     Segment { index: usize, bytes: BytesMut },
     Stat(StatOutput),
 }
@@ -1039,7 +1084,7 @@ impl FileRangeService {
             (exit_sender, exit),
         ) = admission.prepare(|| {
             Ok((
-                prepare_segments(offset, length, present, &admission.delivery)?,
+                prepare_segments(&file,offset, length, present, &admission.delivery)?,
                 oneshot::channel(),
                 oneshot::channel(),
             ))
@@ -1064,7 +1109,7 @@ impl FileRangeService {
                     work: RequestWork::Read {
                         pending,
                         completed,
-                        expected_length: length,
+                        cached:0,expected_length: length,
                         result: Some(result_sender),
                     },
                     active: 0,
@@ -1484,7 +1529,19 @@ impl FileRangeService {
         let prepared = observation.run(|| {
             delivery.run(|| {
                 let body: RangeIoBody = match unit {
-                    DispatchUnit::Segment(Segment {
+                    DispatchUnit::Segment(Segment::Lookup{probe,offset,backing,present})=>Box::pin(async move{
+                        plan_pages(*probe,offset,backing,present,&cancellation)
+                    }),
+                    DispatchUnit::Segment(Segment::Pages(segment,mut targets))=>Box::pin(async move{
+                        segment.run(&file,&cancellation,|offset,bytes|{
+                            let i=targets.partition_point(|target|target.start<=offset)-1;
+                            let target=&mut targets[i];
+                            let at=(offset-target.start) as usize;
+                            target.bytes[at..at+bytes.len()].copy_from_slice(bytes);
+                        }).await?;
+                        Ok(UnitOutput::Parts(targets))
+                    }),
+                    DispatchUnit::Segment(Segment::Direct {
                         offset,
                         mut bytes,
                         index,
@@ -1550,7 +1607,14 @@ impl FileRangeService {
             request.active -= 1;
             match result {
                 Ok(output) if !request.failed => {
+                    let planned=matches!(output,UnitOutput::Planned{..});
                     request.observation.run(|| request.work.record(output));
+                    if planned && request.work.has_pending() {
+                        match request.class {
+                            FileRangeClass::Demand=>state.demand.push_back(id),
+                            FileRangeClass::Prefetch=>state.prefetch.push_back(id),
+                        }
+                    }
                 }
                 Ok(output) => request.observation.run(|| drop(output)),
                 Err(error) => self.fail_request_locked(&mut state, id, error),

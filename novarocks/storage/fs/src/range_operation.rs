@@ -31,9 +31,9 @@ use crate::{
 /// The caller must also await `drained` or `stop_and_drain` before releasing a
 /// request slot or a buffer reservation associated with that operation.
 pub struct FileRangeOperation {
-    recorder: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
+    file:BoundFile,
     cancellation: FileCancellation,
-    result: Option<oneshot::Receiver<FileResult<Bytes>>>,
+    result: Option<oneshot::Receiver<FileResult<(Bytes,usize)>>>,
     task: FileIoJob,
 }
 
@@ -48,14 +48,14 @@ impl FileRangeOperation {
         let cancellation = cancellation.child();
         let (sender, result) = oneshot::channel();
         let operation_cancellation = cancellation.clone();
-        let recorder = file.recorder().cloned();
+        let original=file.clone();
         let task = spawner.spawn(Box::pin(async move {
-            let outcome = file.read_source(range, &operation_cancellation).await;
+            let outcome = file.read_unaccepted(range, &operation_cancellation).await;
             let _ = sender.send(outcome);
         }))?;
         Ok(Self {
             cancellation,
-            recorder,
+            file:original,
             result: Some(result),
             task,
         })
@@ -110,40 +110,14 @@ impl FileRangeOperation {
         let cancellation = cancellation.child();
         let (sender, result) = oneshot::channel();
         let operation_cancellation = cancellation.clone();
-        let recorder = file.recorder().cloned();
+        let original=file.clone();
         let task = spawner.spawn(Box::pin(async move {
-            let outcome = async {
-                let mut filled = 0usize;
-                while filled < target.len() {
-                    let remaining = target.len() - filled;
-                    let segment_len = remaining.min(max_segment_bytes);
-                    let next = filled + segment_len;
-                    let filled_u64 = u64::try_from(filled)
-                        .map_err(|_| FileError::invalid("range segment offset overflows"))?;
-                    let segment_len_u64 = u64::try_from(segment_len)
-                        .map_err(|_| FileError::invalid("range segment length overflows"))?;
-                    let segment_offset = offset
-                        .checked_add(filled_u64)
-                        .ok_or_else(|| FileError::invalid("range segment offset overflows"))?;
-                    file.read_source_into(
-                        FileReadRange::Bounded {
-                            offset: segment_offset,
-                            length: segment_len_u64,
-                        },
-                        &mut target[filled..next],
-                        &operation_cancellation,
-                    )
-                    .await?;
-                    filled = next;
-                }
-                Ok(target.freeze())
-            }
-            .await;
+            let outcome=file.read_segmented(range,&mut target,max_segment_bytes,&operation_cancellation).await.map(|cached|(target.freeze(),cached));
             let _ = sender.send(outcome);
         }))?;
         Ok(Self {
             cancellation,
-            recorder,
+            file:original,
             result: Some(result),
             task,
         })
@@ -153,14 +127,12 @@ impl FileRangeOperation {
     /// never a successful empty range. The receiver is awaited in place, so a
     /// dropped wait loses nothing and a later one receives the same outcome.
     pub async fn result_ready(&mut self) -> FileResult<Bytes> {
-        let bytes = self.source_ready().await?;
-        if let Some(recorder) = &self.recorder {
-            recorder.record(bytes.len() as u64);
-        }
+        let (bytes,cached) = self.source_ready().await?;
+        self.file.accept(bytes.len(),cached);
         Ok(bytes)
     }
 
-    pub(crate) async fn source_ready(&mut self) -> FileResult<Bytes> {
+    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes,usize)> {
         let receiver = self.result.as_mut().ok_or_else(|| {
             FileError::new(
                 FileErrorKind::Invalid,

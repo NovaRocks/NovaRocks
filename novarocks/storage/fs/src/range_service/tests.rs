@@ -351,7 +351,7 @@ async fn drain_registers_wakeup_before_last_request_exits() {
             work: RequestWork::Read {
                 pending: VecDeque::new(),
                 completed: Vec::new(),
-                expected_length: 0,
+                cached:0,expected_length: 0,
                 result: None,
             },
             active: 0,

@@ -176,7 +176,8 @@ impl LocalGeneration {
         &self,
         source: &BoundFile,
         offset: u64,
-        target: &mut [u8],
+        expected: usize,
+        target: super::ReadTarget<'_>,
         cancellation: &FileCancellation,
     ) -> FileResult<()> {
         let read = async {
@@ -189,8 +190,10 @@ impl LocalGeneration {
             }
             let mut partial = IncompleteRead {
                 observed: 0,
-                failed: &source.access.failed_read_bytes,
+                file:source,
             };
+            match target {
+                super::ReadTarget::Direct(target) => {
             while partial.observed < target.len() {
                 let read = file
                     .read(&mut target[partial.observed..])
@@ -204,11 +207,26 @@ impl LocalGeneration {
                 }
                 partial.observed += read;
             }
+                }
+                super::ReadTarget::Stream(consume) => {
+                    use tokio::io::AsyncBufReadExt;
+                    let mut stream = tokio::io::BufReader::new(file.take(expected as u64));
+                    while partial.observed < expected {
+                        let chunk = stream.fill_buf().await.map_err(|error| map_local_install_error("read bound local file",error))?;
+                        if chunk.is_empty() {
+                            return Err(FileError::new(FileErrorKind::Corrupt,"bound local file ended early"));
+                        }
+                        let length = chunk.len();
+                        consume(offset + partial.observed as u64,chunk);
+                        partial.observed += length;
+                        stream.consume(length);
+                    }
+                    file = stream.into_inner().into_inner();
+                }
+            }
             self.check(&file).await?;
             partial.observed = 0;
-            if let Some(counter) = source.recorder() {
-                counter.record_external(target.len() as u64);
-            }
+            source.record_source(expected);
             Ok(())
         };
         tokio::select! {

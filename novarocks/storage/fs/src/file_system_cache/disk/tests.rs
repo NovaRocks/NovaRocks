@@ -21,3 +21,4 @@
 mod request;
 mod plan;
 mod store;
+mod recovery;

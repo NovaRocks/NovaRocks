@@ -22,4 +22,12 @@ pub use request::{DiskConfig, DiskDirectory, DiskFileKey, DiskScope, PageKey};
 #[cfg(test)]
 mod tests;
 mod plan;
-mod entry;mod store;pub use store::DirectorySnapshot;
+mod directories;
+mod recovery;
+mod read;
+mod store;
+mod entry;
+pub use directories::DiskStore;
+pub use store::DirectorySnapshot;
+pub use read::{DiskBinding, DiskCatalogStats};
+pub(crate) use read::{DiskCounters, PageRead, PageSegment};
