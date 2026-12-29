@@ -148,6 +148,7 @@ pub struct PreparedRoleIcebergCatalog {
     pub handle: CatalogHandle,
     pub catalog: RoleIcebergCatalog,
     pub storage: Option<IcebergS3Deployment>,
+    pub cache: novarocks_iceberg::catalog_config::IcebergCacheConfig,
     pub parquet_use_column_index: bool,
 }
 
@@ -402,6 +403,7 @@ fn prepare_role_iceberg(
     file: &Path,
 ) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
     let inputs = definition.resolve_with_namespaces(registry, role, namespaces, lookup)?;
+    let cache = definition.cache_config(&inputs, role)?;
     let access_control = match role {
         ClusterRole::Coordinator => Some(
             novarocks_iceberg::catalog_config::declarations::access_control(|key| {
@@ -433,6 +435,7 @@ fn prepare_role_iceberg(
             access_control,
             catalog,
             storage,
+            cache,
             parquet_use_column_index: inputs.parquet_use_column_index()?,
         })),
         reports,

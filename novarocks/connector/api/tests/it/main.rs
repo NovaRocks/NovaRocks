@@ -18,6 +18,7 @@
 mod change_window_facts;
 mod control_binding;
 mod data_mutation;
+mod dev_memory_catalog;
 mod maintenance_values;
 mod page_stream_cooperation;
 mod read_negotiation;

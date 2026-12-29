@@ -467,6 +467,7 @@ fn build_iceberg_control_factory(
             local.insert(
                 entry.handle.clone(),
                 Arc::new(IcebergControlCatalogDeployment {
+                    cache: entry.cache,
                     access_control: input
                         .access_control
                         .get(&entry.handle)
@@ -517,6 +518,7 @@ fn build_iceberg_execution_factory(
             local.insert(
                 entry.handle.clone(),
                 novarocks_iceberg::role_binding::IcebergExecutionCatalogDeployment {
+                    cache: entry.cache,
                     storage: entry.storage.clone(),
                     parquet_use_column_index: entry.parquet_use_column_index,
                 },
