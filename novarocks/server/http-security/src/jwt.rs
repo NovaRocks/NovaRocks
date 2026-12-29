@@ -23,6 +23,7 @@ pub(crate) mod oauth_keys;
 mod remote;
 mod template;
 mod ui_session;
+pub(crate) use ui_session::SignedClaimsKey;
 pub use ui_session::UiSessionKey;
 
 use crate::{

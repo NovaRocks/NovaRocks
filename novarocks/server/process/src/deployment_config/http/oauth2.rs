@@ -142,6 +142,11 @@ pub(super) fn prepare(
         issuer,
         client_id,
         client_secret,
+        state_key: r.text("state-key")?.map(SecretValue::new),
+        challenge_timeout: r
+            .read("challenge-timeout", Some("15m"), |s| refresh_interval(s, 1))?
+            .expect("declared default"),
+        domain_hint: r.text("domain-hint")?,
         auth_url: r.endpoint("auth-url", discovery.is_none())?,
         token_url: r.endpoint("token-url", discovery.is_none())?,
         jwks_url: r.endpoint("jwks-url", discovery.is_none())?,

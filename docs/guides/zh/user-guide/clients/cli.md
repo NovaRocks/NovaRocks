@@ -62,3 +62,15 @@ trino https://sql.example.com:8443 --user etl --oauth2-client-id=nightly --oauth
 显式 scope 覆盖挑战中的默认值。结果应为 `etl`。省略 `--user` 时 CLI 发送进程的系统用户名，与令牌映射名不同会触发代理检查。已有访问令牌时可单独使用 `--access-token` 对应的受保护配置文件。
 
 **Job example** · Set `TRINO_OAUTH2_CLIENT_SECRET` in the job environment. Run the command above with the mapped user. Expect `etl`. Without `--user`, the CLI requests the operating system user and may require impersonation privileges.
+
+## 通过浏览器登录
+
+在没有桌面的终端运行以下命令。在可信浏览器中打开 CLI 给出的地址，授权后回到原终端，检查返回值是否为 `alice`。请让终端保持运行，并避免采集包含该链接的输出。
+
+```bash
+trino https://sql.example.com --user alice --external-authentication --external-authentication-redirect-handler=PRINT --execute 'SELECT current_user'
+```
+
+Trino 484 CLI 默认用 `ALL`，先尝试打开浏览器，失败时打印链接。`PRINT` 直接打印。客户端默认等待两分钟，超时后从 CLI 重新发起。服务端的[回调登记与等待期限](../security/README.md#浏览器登录与回调登记)单独配置。
+
+**Browser login** · The default `ALL` handler tries to open a browser and prints the URL if that fails. For a headless terminal use `PRINT`. Keep the CLI running and check that the query returns `alice`. The client waits two minutes by default. Keep login links out of logs.

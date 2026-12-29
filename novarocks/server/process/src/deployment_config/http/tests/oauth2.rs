@@ -40,8 +40,28 @@ fn provider_inputs_follow_the_selected_binding_and_redact_secrets() {
             fact(&report, "http-server.authentication.oauth2.scopes").runtime,
             RuntimeState::Effective("openid".into())
         );
+        assert_eq!(
+            fact(
+                &report,
+                "http-server.authentication.oauth2.challenge-timeout"
+            )
+            .runtime,
+            RuntimeState::Effective("15m".into())
+        );
         assert!(!format!("{report:?}").contains("synthetic-secret"));
     }
+    let (_, report) = prepare(
+        root.path(),
+        role,
+        &format!(
+            "{BASE}http-server.authentication.oauth2.state-key=synthetic-state\nhttp-server.authentication.oauth2.domain-hint=example.org\n"
+        ),
+    );
+    assert_eq!(
+        fact(&report, "http-server.authentication.oauth2.state-key").runtime,
+        RuntimeState::Redacted
+    );
+    assert!(!format!("{report:?}").contains("synthetic-state"));
     for (extra, expected) in [
         (
             format!("{END}=https://id.example/end\n"),

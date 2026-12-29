@@ -1393,6 +1393,17 @@ fn oauth2_aliases_and_modes_report_the_selected_property() {
     let fixture = Directory::role("fe");
     let settings = "http-server.authentication.type=oauth2\nhttp-server.authentication.oauth2.issuer=https://issuer.example\nhttp-server.authentication.oauth2.client-id=fe\nhttp-server.authentication.oauth2.client-secret=synthetic\n";
     let prefix = "http-server.authentication.oauth2";
+    fixture.config(
+        "fe",
+        &format!("{settings}{prefix}.challenge-timeout=999us\n"),
+    );
+    fixture.refuses(
+        "fe",
+        DiagnosticKind::InvalidValue,
+        Some("http-server.authentication.oauth2.challenge-timeout"),
+    );
+    fixture.config("fe", &format!("{settings}{prefix}.challenge-timeout=1ms\n{prefix}.state-key=synthetic-state\n{prefix}.domain-hint=example.org\n"));
+    fixture.prepare("fe").unwrap();
     fixture.config("fe", &format!("{settings}{prefix}.audience=job\n"));
     fixture.prepare("fe").unwrap();
     fixture.config(

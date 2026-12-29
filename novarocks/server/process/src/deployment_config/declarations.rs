@@ -581,6 +581,12 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "OAuth2 Coordinator client identifier", true;
     Server, "http-server.authentication.oauth2.client-secret", Fe, Supported(Text), Required,
         "OAuth2 Coordinator client secret", true;
+    Server, "http-server.authentication.oauth2.state-key", Fe, Supported(Text), Unavailable,
+        "OAuth2 State signing secret", true;
+    Server, "http-server.authentication.oauth2.challenge-timeout", Fe, Supported(Duration), Trino("15m"),
+        "OAuth2 Authorization challenge lifetime";
+    Server, "http-server.authentication.oauth2.domain-hint", Fe, Supported(Text), Unavailable,
+        "OAuth2 Account selection domain";
     Server, "http-server.authentication.oauth2.oidc.discovery", Fe, Supported(Boolean), Trino("true"),
         "OAuth2 Discover OpenID Connect endpoints";
     Server, "http-server.authentication.oauth2.oidc.discovery.timeout", Fe, Supported(Duration), Trino("30s"),

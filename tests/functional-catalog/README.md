@@ -1902,6 +1902,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
+- `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2499,6 +2500,7 @@ SQL client session, statement completion, and query control
 
 - `system-scenario:auth-2/ldap-bind` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
 - `system-scenario:tools/trino-query` · [definition](../system-test-runner/src/scenarios/query_tool.rs)
 - `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
@@ -2530,6 +2532,7 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
+- `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
 
 ### `trino.protocol`
 
@@ -2565,6 +2568,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
 - `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
+- `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)

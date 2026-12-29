@@ -39,7 +39,7 @@ impl Authenticator for Reject {
     async fn authenticate(
         &self,
         _: &HeaderMap,
-        _: bool,
+        _: &novarocks_http_access::PublicOrigin,
         _: IdentityUse,
     ) -> Result<RequestIdentity, AuthenticationError> {
         Err(AuthenticationError::Unauthorized(self.0.clone()))

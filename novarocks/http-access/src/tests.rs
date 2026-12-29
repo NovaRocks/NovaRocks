@@ -99,9 +99,10 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
         async fn authenticate(
             &self,
             headers: &HeaderMap,
-            secure: bool,
+            origin: &crate::PublicOrigin,
             _: IdentityUse,
         ) -> Result<RequestIdentity, AuthenticationError> {
+            let secure = origin.secure;
             if !self.0 {
                 return Err(AuthenticationError::Disabled);
             }

@@ -1507,7 +1507,14 @@ async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_def
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = role
-                .authenticate(&original_headers, false, IdentityUse::Statement)
+                .authenticate(
+                    &original_headers,
+                    &novarocks_http_access::PublicOrigin {
+                        secure: false,
+                        base: "http://example.org".into(),
+                    },
+                    IdentityUse::Statement,
+                )
                 .await
                 .unwrap();
             if current.groups == ["operators"] {

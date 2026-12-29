@@ -30,6 +30,9 @@ fn settings(issuer: &str) -> OAuth2Settings {
     OAuth2Settings {
         issuer: issuer.into(),
         client_id: "fe".into(),
+        state_key: None,
+        challenge_timeout: std::time::Duration::from_secs(900),
+        domain_hint: None,
         client_secret: novarocks_secret::SecretValue::new("synthetic"),
         discovery: None,
         auth_url: Some(Url::parse(&format!("{issuer}/auth")).unwrap()),
@@ -233,3 +236,5 @@ async fn key_rotation_and_jwt_type_are_scoped_to_the_provider() {
     assert!(p.authenticate(&tokens[0]).await.is_none());
     assert!(p.authenticate(&tokens[1]).await.is_some());
 }
+
+mod browser;

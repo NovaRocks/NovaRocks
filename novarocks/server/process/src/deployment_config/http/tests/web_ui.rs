@@ -302,8 +302,15 @@ async fn a_password_form_brings_its_sources_without_extending_sql() {
         "Basic YWxpY2U6dXNlcjEyMw==".parse().unwrap(),
     );
     assert_eq!(
-        role.authenticate(&[basic].into_iter().collect(), true, IdentityUse::Statement)
-            .await,
+        role.authenticate(
+            &[basic].into_iter().collect(),
+            &novarocks_http_access::PublicOrigin {
+                secure: true,
+                base: "https://example.org".into()
+            },
+            IdentityUse::Statement
+        )
+        .await,
         Err(AuthenticationError::Unauthorized(Challenges::for_methods(
             &[novarocks_http_access::Method::Jwt],
             None

@@ -213,6 +213,11 @@ impl Fixture {
             "SQL_OAUTH_CLIENT_SECRET".into(),
             fs::read_to_string(dir.join("server.secret"))?,
         );
+        if phase.starts_with("browser-") {
+            cfg.child_environment
+                .fe
+                .insert("SSL_CERT_FILE".into(), path("ca.pem"));
+        }
         Ok(cfg)
     }
 

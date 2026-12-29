@@ -220,6 +220,30 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `config.properties` · FE · 秘密字符串，必填。示例为 `http-server.authentication.oauth2.client-secret=${ENV:SQL_OAUTH_CLIENT_SECRET}`。
 
+### `http-server.authentication.oauth2.state-key`
+
+<!-- doc:config config.properties -->
+
+FE 用它签名并核对浏览器回调中的 state。未设置时在进程内随机生成。使用相同密钥的 FE 仍各自保管本机的登录结果。
+
+`config.properties` · FE · 可选秘密字符串。示例为 `http-server.authentication.oauth2.state-key=${ENV:OAUTH_STATE_KEY}`。
+
+### `http-server.authentication.oauth2.challenge-timeout`
+
+<!-- doc:config config.properties -->
+
+限制授权挑战的有效时间。浏览器发起时开始计算 state 的有效期，FE 首次收到轮询、删除或交付结果时开始计算等待时间。驱动另有自己的等待期限。
+
+`config.properties` · FE · 时长，默认 `15m`，最小 `1ms`。示例为 `http-server.authentication.oauth2.challenge-timeout=10m`。
+
+### `http-server.authentication.oauth2.domain-hint`
+
+<!-- doc:config config.properties -->
+
+设置后，FE 在授权请求中同时发送 `domain_hint` 和 `prompt=select_account`。未设置时省略这两个参数。
+
+`config.properties` · FE · 可选字符串。示例为 `http-server.authentication.oauth2.domain-hint=example.org`。
+
 ### `http-server.authentication.oauth2.oidc.discovery`
 
 <!-- doc:config config.properties -->

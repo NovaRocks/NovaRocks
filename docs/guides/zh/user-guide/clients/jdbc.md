@@ -90,3 +90,11 @@ job.setProperty("oauth2Scope", "warehouse");
 连接 `jdbc:trino://sql.example.com:8443`，检查 `SELECT current_user` 返回 `etl`。若由作业自行供给令牌，用 `accessToken` 替换这三个 OAuth2 属性。两个用户头都省略时 FE 使用映射名。连接检查成功后仍需验证实际提交是否有权代理。
 
 **Job example** · Pass the properties above to the driver. Keep the secret out of the JDBC URL. Expect `etl` for `SELECT current_user`. To supply a token directly, replace the three OAuth2 properties with `accessToken`.
+
+## 在 JDBC 中启用浏览器登录
+
+以 `jdbc:trino://sql.example.com:443/lake/sales?SSL=true&externalAuthentication=true` 连接，设置连接属性 `user=alice`。路径中的 `lake`、`sales` 分别指定目录和库。代理前缀来自 FE 的[公开地址](../security/README.md#浏览器登录与回调登记)。用 `SELECT current_user` 检查实际身份。
+
+Trino 484 JDBC 默认使用 `OPEN`。没有桌面时可设置 `externalAuthenticationRedirectHandlers=PRINT`，让用户从受保护的输出获取链接。默认等待两分钟。用 `externalAuthenticationTimeout=3m` 更改驱动的等待时间，FE 的 `challenge-timeout` 独立生效。
+
+**Browser login** · Pass `user=alice` with the URL above. The path selects a catalog and schema. The proxy supplies the public prefix. JDBC uses `OPEN` by default. To print the URL, set `externalAuthenticationRedirectHandlers=PRINT`. The driver waits two minutes by default. Changing `externalAuthenticationTimeout` leaves the FE deadline unchanged.

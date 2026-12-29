@@ -82,7 +82,14 @@ async fn jwt_login_progresses_with_the_only_password_worker_occupied() {
                 .unwrap(),
         );
         let id = role
-            .authenticate(&headers, true, IdentityUse::Statement)
+            .authenticate(
+                &headers,
+                &novarocks_http_access::PublicOrigin {
+                    secure: true,
+                    base: "https://example.org".into(),
+                },
+                IdentityUse::Statement,
+            )
             .await
             .unwrap();
         release.send(()).unwrap();

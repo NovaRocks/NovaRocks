@@ -89,8 +89,10 @@
 | [`http-server.authentication.oauth2.additional-audiences`](http-keys.md#http-serverauthenticationoauth2additional-audiences) | coordinator | supported |
 | [`http-server.authentication.oauth2.audience`](http-keys.md#http-serverauthenticationoauth2audience) | coordinator | supported |
 | [`http-server.authentication.oauth2.auth-url`](http-keys.md#http-serverauthenticationoauth2auth-url) | coordinator | supported |
+| [`http-server.authentication.oauth2.challenge-timeout`](http-keys.md#http-serverauthenticationoauth2challenge-timeout) | coordinator | supported |
 | [`http-server.authentication.oauth2.client-id`](http-keys.md#http-serverauthenticationoauth2client-id) | coordinator | required |
 | [`http-server.authentication.oauth2.client-secret`](http-keys.md#http-serverauthenticationoauth2client-secret) | coordinator | required |
+| [`http-server.authentication.oauth2.domain-hint`](http-keys.md#http-serverauthenticationoauth2domain-hint) | coordinator | supported |
 | [`http-server.authentication.oauth2.end-session-url`](http-keys.md#http-serverauthenticationoauth2end-session-url) | coordinator | supported |
 | [`http-server.authentication.oauth2.issuer`](http-keys.md#http-serverauthenticationoauth2issuer) | coordinator | required |
 | [`http-server.authentication.oauth2.jwks-url`](http-keys.md#http-serverauthenticationoauth2jwks-url) | coordinator | supported |
@@ -101,6 +103,7 @@
 | [`http-server.authentication.oauth2.oidc.use-userinfo-endpoint`](http-keys.md#http-serverauthenticationoauth2oidcuse-userinfo-endpoint) | coordinator | supported |
 | [`http-server.authentication.oauth2.principal-field`](http-keys.md#http-serverauthenticationoauth2principal-field) | coordinator | supported |
 | [`http-server.authentication.oauth2.scopes`](http-keys.md#http-serverauthenticationoauth2scopes) | coordinator | supported |
+| [`http-server.authentication.oauth2.state-key`](http-keys.md#http-serverauthenticationoauth2state-key) | coordinator | supported |
 | [`http-server.authentication.oauth2.token-url`](http-keys.md#http-serverauthenticationoauth2token-url) | coordinator | supported |
 | [`http-server.authentication.oauth2.user-mapping.file`](http-keys.md#http-serverauthenticationoauth2user-mappingfile) | coordinator | supported |
 | [`http-server.authentication.oauth2.user-mapping.pattern`](http-keys.md#http-serverauthenticationoauth2user-mappingpattern) | coordinator | supported |

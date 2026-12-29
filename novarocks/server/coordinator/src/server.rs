@@ -956,6 +956,7 @@ fn start_management_with_web_ui_business(
         let membership = host.worker_membership_ingress();
         let sql = mounted.clone();
         let router = management_routes(primary_access, work.clone())
+            .merge(authentication.oauth2_routes(primary_access))
             .merge(crate::worker_announce::routes(
                 primary_access,
                 host.rpc_trust(),

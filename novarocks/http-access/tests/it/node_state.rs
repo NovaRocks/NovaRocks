@@ -50,9 +50,10 @@ impl Authenticator for Authentication {
     async fn authenticate(
         &self,
         headers: &HeaderMap,
-        secure: bool,
+        origin: &novarocks_http_access::PublicOrigin,
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, AuthenticationError> {
+        let secure = origin.secure;
         assert_eq!(purpose, IdentityUse::ManagementWrite);
         let user = headers
             .get("x-trino-user")
