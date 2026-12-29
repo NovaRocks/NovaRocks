@@ -257,12 +257,12 @@ code-anchors:
 
 ### provider-spi
 
-- [ADR-0458](ADR-0458-interpret-iceberg-temporal-values-by-source.md) — Iceberg 如何按文件、分区或默认值解释时间，并据此确定统计和裁剪边界（active）
 - [ADR-0453](ADR-0453-compose-relations-inside-sql-connectors.md) — 关系型 Connector 怎样保留列绑定、操作顺序和参数，MySQL 如何隔离连接并中止读取（active）
 - [ADR-0451](ADR-0451-publish-materialized-view-inputs-by-occurrence.md) — 物化视图按引用位置选择来源，按展开路径授权，按表发布单快照并重开（active）
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 - [ADR-0423](ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md) — Iceberg 如何按依赖次序比较两个端点，复核冻结描述并按需切分差异（active，部分替代 ADR-0207、ADR-0271 及 Iceberg 版 ADR-0406 的刷新读取条款）
 - [ADR-0453](ADR-0453-bind-iceberg-row-changes-to-the-target-version.md) — Iceberg 行变更如何绑定目标版本和赋值位置，升级旧行怎样继承序列号（active，部分替代 ADR-0219、ADR-0233）
+- [ADR-0459](ADR-0459-interpret-iceberg-temporal-values-by-source.md) — Iceberg 如何按文件、分区或默认值解释时间，并据此确定统计和裁剪边界（active）
 - [ADR-0411](ADR-0411-maintain-owned-iceberg-storage-through-the-public-materialized-view.md) — 如何通过公开物化视图授权、确认存储归属并逐表执行 Iceberg 维护（active）
 - [ADR-0421](ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md) — 刷新后如何选择原物理表、按批量过期快照并在原语句中核实与回收（active）
 - [ADR-0408](ADR-0408-reclaim-expired-iceberg-files-by-physical-reference.md) — Iceberg 过期后怎样按物理引用保护文件，在原语句期限内逐批授权删除（active，部分取代 ADR-0179 第 4、7 条）

@@ -1,5 +1,5 @@
 ---
-id: ADR-0458
+id: ADR-0459
 title: "Interpret Iceberg temporal values by source before using file statistics"
 domain: [provider-spi]
 status: active
