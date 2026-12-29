@@ -20,7 +20,7 @@ use novarocks_cluster_harness::delayed_s3::{
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
-use novarocks_cluster_harness::{RoleTarget, TestClusterOwner};
+use novarocks_cluster_harness::RoleTarget;
 use novarocks_test_functional_catalog::InputKind;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
@@ -304,8 +304,8 @@ fn indexed(context: &mut ScenarioContext) -> Result<i64> {
 }
 
 fn parquet(start: i64) -> Result<Vec<u8>> {
-    let field = Field::new("v", DataType::Int64, false)
-        .with_metadata([("PARQUET:field_id".into(), "1".into())].into());
+    let metadata = std::collections::HashMap::from([("PARQUET:field_id".to_owned(), "1".to_owned())]);
+    let field = Field::new("v", DataType::Int64, false).with_metadata(metadata);
     let schema = Arc::new(Schema::new(vec![field]));
     let batch = RecordBatch::try_new(
         schema.clone(),
