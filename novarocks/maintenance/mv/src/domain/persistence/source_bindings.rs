@@ -46,8 +46,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorIcebergViewVersion;
 use novarocks_connector_types::{
-    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorReadSelector,
-    ConnectorTableObjectId,
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorTableObjectId,
 };
 use novarocks_query::preparation::bindings::QueryTableBindingAdmission;
 use novarocks_sql::planning::mv::{
@@ -198,7 +197,14 @@ pub(crate) fn observe_mv_view_binding(
             _ => lease
                 .binding()
                 .metadata()
-                .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
+                .exact_semantic_revision(
+                    &metadata.table,
+                    binding
+                        .scan_materialization
+                        .as_ref()
+                        .ok_or_else(|| invalid("MV source has no executable read selector"))?
+                        .selector,
+                )
                 .map_err(|error| connector(error, "freeze MV source data version"))?,
         };
         if fact.catalog_instance != metadata.identity.catalog_name

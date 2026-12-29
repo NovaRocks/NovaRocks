@@ -172,6 +172,23 @@ impl ConnectorReadSourcePreparationRequest {
         }
     }
 
+    /// Retain the original To projection when narrowing a prepared window.
+    pub fn to_snapshot_request(&self) -> Self {
+        let prepare = if self.uses_current_schema() {
+            Self::current_at_snapshot
+        } else {
+            Self::snapshot
+        };
+        prepare(
+            self.name().clone(),
+            self.observed_table().clone(),
+            self.observed_source_facts().clone(),
+            self.object_id().clone(),
+            self.selection().to_snapshot_id(),
+            self.to_revision().clone(),
+        )
+    }
+
     /// Freeze a restricted To read under the original snapshot and observation.
     pub fn with_exact_partition_slice(
         mut self,

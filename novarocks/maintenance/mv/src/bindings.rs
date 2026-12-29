@@ -38,6 +38,12 @@ type MvStoragePin = Arc<
 
 #[derive(Default)]
 pub struct MvBindings {
+    pub(crate) definition_views: tokio::sync::Mutex<
+        HashMap<
+            novarocks_catalog_types::naming::TableIdentity,
+            novarocks_catalog::query_catalog::relation::ConnectorQueryViewMaterialization,
+        >,
+    >,
     pub mv_view_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_catalog_types::naming::TableIdentity,

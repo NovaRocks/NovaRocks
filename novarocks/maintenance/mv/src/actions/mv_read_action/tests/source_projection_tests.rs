@@ -2814,7 +2814,11 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
         // The same fake Connector projects the retained source facts; this call
         // cannot load metadata or start SourceRead work (both callbacks panic).
         let actual_read_schema = io
-            .schema(fixture.explain_ports.as_ref().unwrap(), &table, &context)
+            .schema(
+                fixture.explain_ports.as_ref().unwrap(),
+                source.projection.binding().occurrences[0].occurrence_id,
+                &context,
+            )
             .await
             .unwrap();
         assert!(
@@ -2828,7 +2832,7 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
     let mut occurrences = BTreeSet::new();
     for occurrence in &source.projection.binding().occurrences {
         let (window_facts,observation)=crate::domain::refresh::rewrite_context::project_prepared_change_window_for_table_original(
-            explain.reader.original_io_for_test(),source.as_ref(),&table,&from,17,18,&context,
+            explain.reader.original_io_for_test(),source.as_ref(),occurrence.occurrence_id,&from,17,18,&context,
         ).unwrap();
         assert!(matches!(
             window_facts,

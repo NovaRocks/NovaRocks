@@ -91,6 +91,7 @@ pub enum QueryFrozenReadInput {
     Current,
     /// One historical snapshot admission captured for this request.
     Snapshot(i64),
+    MvSource(novarocks_sql::planning::catalog::SqlMvReadChoice, i64),
     /// Exactly the files a connector pinned for one cohort.
     PinnedFileSet,
 }
@@ -185,6 +186,29 @@ impl QueryTableBindingKey {
             table,
             QueryTableBindingSelector::SessionWriteTarget(ordinal.get()),
         )
+    }
+
+    pub fn mv_source(
+        catalog: &str,
+        namespace: &str,
+        table: &str,
+        choice: novarocks_sql::planning::catalog::SqlMvReadChoice,
+        snapshot: i64,
+    ) -> Self {
+        Self::new(
+            catalog,
+            namespace,
+            table,
+            QueryTableBindingSelector::MvSource(choice, snapshot),
+        )
+    }
+    pub fn mv_selection(
+        &self,
+    ) -> Option<(&novarocks_sql::planning::catalog::SqlMvReadChoice, i64)> {
+        match &self.selector {
+            QueryTableBindingSelector::MvSource(choice, snapshot) => Some((choice, *snapshot)),
+            _ => None,
+        }
     }
 
     pub fn snapshot(catalog: &str, namespace: &str, table: &str, snapshot_id: i64) -> Self {

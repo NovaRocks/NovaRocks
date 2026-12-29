@@ -27,16 +27,18 @@ use novarocks_connector_types::{
 };
 use std::sync::{Arc, Mutex};
 
-// Base relations follow the defining query's current schema. The private
-// state table is read at the exact snapshot proven by the state writer.
+// The implicit main and explicit main can read different schemas at the same snapshot.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefreshSourceSchema {
     Current,
+    Selected,
     StateSnapshot,
 }
 
 pub(crate) struct CapturedRefreshSource {
     schema: RefreshSourceSchema,
+    pub(crate) choice: novarocks_sql::planning::catalog::SqlMvReadChoice,
+    pub(crate) selected: ConnectorTableMetadata,
     pub(crate) table: TableIdentity,
     pub(crate) planning_pin: ConnectorControlPlanningPin,
     pub(crate) observed: ConnectorTableMetadata,
@@ -59,6 +61,8 @@ impl CapturedRefreshSource {
     ) -> Self {
         Self {
             schema,
+            choice: novarocks_sql::planning::catalog::SqlMvReadChoice::Current,
+            selected: observed.clone(),
             table,
             planning_pin,
             observed,
@@ -68,6 +72,19 @@ impl CapturedRefreshSource {
             snapshot,
             revision,
             receipts: Mutex::new(Vec::new()),
+        }
+    }
+    pub(crate) fn connector_choice(
+        &self,
+    ) -> novarocks_connector_api::connector::ConnectorMvSourceChoice<'_> {
+        use novarocks_connector_api::connector::ConnectorMvSourceChoice as C;
+        use novarocks_sql::planning::catalog::SqlMvReadChoice as Sql;
+        match &self.choice {
+            Sql::Current => C::Current,
+            Sql::Snapshot(id) => C::Snapshot(*id),
+            Sql::TimestampMillis(ms) => C::TimestampMillis(*ms),
+            Sql::Branch(name) => C::Branch(name),
+            Sql::Tag(name) => C::Tag(name),
         }
     }
     pub(crate) fn read_observation(&self) -> &ConnectorTableMetadata {
@@ -190,6 +207,7 @@ pub(crate) struct CapturedRefreshSources {
             Vec<crate::persistence::runtime_bindings::MvPhysicalFieldFacts>,
         >,
     >,
+    occurrences: Mutex<std::collections::BTreeMap<u32, Arc<CapturedRefreshSource>>>,
     sources: Mutex<Vec<Arc<CapturedRefreshSource>>>,
     aliases: Mutex<Vec<(TableIdentity, Arc<CapturedRefreshSource>)>>,
     direct_output_sources:
@@ -357,6 +375,47 @@ impl CapturedRefreshSources {
     ) -> Option<&crate::domain::persistence::source_bindings::MvDirectOutputSources> {
         self.direct_output_sources.get()
     }
+    pub(crate) fn occurrence(
+        &self,
+        id: u32,
+    ) -> Result<Arc<CapturedRefreshSource>, PreparationError> {
+        self.occurrences
+            .lock()
+            .expect("MV occurrences")
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| PreparationError::user(format!("Missing captured MV occurrence {id}")))
+    }
+
+    pub(super) fn install_occurrence(
+        &self,
+        id: u32,
+        value: CapturedRefreshSource,
+    ) -> Result<(), PreparationError> {
+        let mut occurrences = self.occurrences.lock().expect("MV occurrences");
+        let shared = occurrences
+            .values()
+            .find(|prior| prior.table == value.table && prior.choice == value.choice)
+            .cloned();
+        let capture = if let Some(prior) = shared {
+            if prior.revision != value.revision || prior.binding() != value.binding() {
+                return Err("One MV selection resolved to different source observations".into());
+            }
+            prior
+        } else {
+            let source = Arc::new(value);
+            self.aliases
+                .lock()
+                .expect("MV aliases")
+                .push((source.table.clone(), source.clone()));
+            source
+        };
+        if occurrences.insert(id, capture).is_some() {
+            return Err("MV occurrence was installed twice".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn by_table(&self, table: &TableIdentity) -> Option<Arc<CapturedRefreshSource>> {
         self.aliases
             .lock()

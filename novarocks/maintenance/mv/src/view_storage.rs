@@ -616,11 +616,8 @@ impl<'r> StorageReader<'r> {
             let mut facts = Vec::with_capacity(preparation.needs().len());
             let mut bound_source_missing = false;
             for need in preparation.needs() {
-                let complete = preparation.needs().iter().any(|request| {
-                    request.version().is_some() && request.relation() == need.relation()
-                });
                 let fact = materializer
-                    .resolve_relation_fact_with_coverage(need, complete, false)
+                    .resolve_relation_fact_with_coverage(need, false, false)
                     .await?;
                 let fact = materializer.complete_view_fact(fact)?;
                 if matches!(

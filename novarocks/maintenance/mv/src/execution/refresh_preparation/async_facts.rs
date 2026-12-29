@@ -260,11 +260,11 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn schema(
         &self,
         source: &IcebergMvCorePorts,
-        table: &TableIdentity,
+        id: u32,
         context: &ConnectorRequestContext,
     ) -> Result<MvSourceSchemaObservation, PreparationError> {
         context.original_operation_control().check_active()?;
-        let captured = self.captured_sources().require(table)?;
+        let captured = self.captured_sources().occurrence(id)?;
         let (lease, metadata) = if captured.snapshot.is_some() {
             (captured.planning_pin.clone(), captured.metadata()?)
         } else {
@@ -282,20 +282,20 @@ impl MvRefreshPreparationIo {
         )?;
         Ok(observed)
     }
-    /// Definition admission uses the Current schema from this Root's initial
+    /// Definition admission uses the selected schema from this Root's initial
     /// observation. Reading uses `schema`, which projects the prepared To.
     pub(crate) fn definition_schema(
         &self,
         source: &IcebergMvCorePorts,
-        table: &TableIdentity,
+        id: u32,
         context: &ConnectorRequestContext,
     ) -> Result<MvSourceSchemaObservation, PreparationError> {
         context.original_operation_control().check_active()?;
-        let captured = self.captured_sources().require(table)?;
+        let captured = self.captured_sources().occurrence(id)?;
         let observed = crate::domain::storage_observation::observe_source_schema(
             source.storage_observation(),
             &captured.planning_pin,
-            &captured.observed,
+            &captured.selected,
             context.clone(),
         )?;
         crate::domain::refresh::observation::validate_observed_schema_locator(
@@ -307,11 +307,11 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn current_base(
         &self,
         _source: &IcebergMvCorePorts,
-        table: &TableIdentity,
+        id: u32,
         context: &ConnectorRequestContext,
     ) -> Result<MvRefreshBaseObservation, ConnectorError> {
         context.original_operation_control().check_active()?;
-        let captured = self.captured_sources().require(table).map_err(|error| {
+        let captured = self.captured_sources().occurrence(id).map_err(|error| {
             ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
         })?;
         Ok(captured.observation.clone())
@@ -319,11 +319,11 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn current_revision(
         &self,
         _source: &IcebergMvCorePorts,
-        table: &TableIdentity,
+        id: u32,
         context: &ConnectorRequestContext,
     ) -> Result<(MvRefreshBaseObservation, ConnectorExactSemanticRevision), ConnectorError> {
         context.original_operation_control().check_active()?;
-        let captured = self.captured_sources().require(table).map_err(|error| {
+        let captured = self.captured_sources().occurrence(id).map_err(|error| {
             ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
         })?;
         Ok((captured.observation.clone(), captured.revision.clone()))
@@ -331,12 +331,12 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn snapshot_from_revision(
         &self,
         _controls: &dyn ConnectorControlResolver,
-        table: &TableIdentity,
+        id: u32,
         revision: &ConnectorExactSemanticRevision,
         context: &ConnectorRequestContext,
     ) -> Result<i64, ConnectorError> {
         context.original_operation_control().check_active()?;
-        let captured = self.captured_sources().require(table).map_err(|error| {
+        let captured = self.captured_sources().occurrence(id).map_err(|error| {
             ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
         })?;
         if revision.object_identity() != captured.revision.object_identity() {
@@ -357,7 +357,7 @@ impl MvRefreshPreparationIo {
     }
     /// Attach the scan authors from the same analysis used to build B.
     /// Metadata preparation later borrows these values by their settled locator.
-    pub(crate) fn install_analyzed_refresh_sources(
+    pub(crate) async fn install_analyzed_refresh_sources(
         &self,
         source: &IcebergMvCorePorts,
         sql: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
@@ -366,13 +366,14 @@ impl MvRefreshPreparationIo {
         context: &ConnectorRequestContext,
     ) -> Result<(), PreparationError> {
         let inventory = self.captured_sources();
-        let nested_views = bindings.mv.mv_nested_view_reads();
+        use super::captured_sources::{CapturedRefreshSource, RefreshSourceSchema};
+        use novarocks_catalog::query_catalog::relation::held_table_observation;
+        use novarocks_query::preparation::bindings::QueryTableBindingKey;
         for relation in sql.relation_occurrences() {
             let binding = bindings.binding(relation.binding())?;
-            let metadata = nested_views
-                .get(&relation.binding())
-                .map(|upstream| &upstream.original_metadata)
-                .or(binding.source_metadata.as_ref())
+            let metadata = binding
+                .source_metadata
+                .as_ref()
                 .ok_or("MV analyzed source has no retained metadata")?;
             let table = TableIdentity {
                 catalog: metadata.identity.catalog_name.as_str().to_owned(),
@@ -383,42 +384,61 @@ impl MvRefreshPreparationIo {
                 .revisions
                 .get(&relation.occurrence_id().get())
                 .ok_or("MV analyzed occurrence has no exact data revision")?;
-            if let Some(previous) = inventory.by_table(&table) {
-                if &previous.revision != exact {
-                    return Err(
-                        "MV occurrences of one table observed different original revisions".into(),
-                    );
-                }
-                continue;
-            }
             let lease = binding.admission.exact_planning_pin()?;
-            let facts = crate::domain::refresh_io::observe_loaded_refresh_base(
+            let (schema, original) = match relation.choice() {
+                novarocks_sql::planning::catalog::SqlMvReadChoice::Current => {
+                    (RefreshSourceSchema::Current, metadata.clone())
+                }
+                _ => {
+                    let key = QueryTableBindingKey::strict_base(
+                        &table.catalog,
+                        &table.namespace,
+                        &table.table,
+                    );
+                    let held = held_table_observation(bindings, &key)
+                        .await
+                        .map_err(|e| MvApplicationError::from_compile(e.into_compile()))?;
+                    (RefreshSourceSchema::Selected, held.current().clone())
+                }
+            };
+            let base = crate::domain::refresh_io::observe_loaded_refresh_base(
                 source.storage_observation(),
                 &lease,
-                metadata,
+                &original,
                 &table,
                 context,
             )?;
-            if exact.object_identity().value() != facts.object_id().as_bytes()
-                || exact.canonical_read_point()
-                    != Some(ConnectorCanonicalReadPoint::Snapshot(
-                        facts.current_snapshot_id(),
-                    ))
+            let Some(ConnectorCanonicalReadPoint::Snapshot(snapshot)) =
+                exact.canonical_read_point()
+            else {
+                return Err("MV analyzed occurrence has no snapshot read point".into());
+            };
+            if exact.object_identity().value() != base.object_id().as_bytes()
+                || (schema == RefreshSourceSchema::Current
+                    && snapshot != base.current_snapshot_id())
             {
                 return Err(
                     "MV source planning and data observations identify different objects".into(),
                 );
             }
-            let snapshot = facts.current_snapshot_id();
-            inventory.install(super::captured_sources::CapturedRefreshSource::new(
-                super::captured_sources::RefreshSourceSchema::Current,
+            let facts = MvRefreshBaseObservation::try_new(
+                original.identity.clone(),
+                base.object_id().clone(),
+                snapshot,
+                context,
+            )?;
+            let mut captured = CapturedRefreshSource::new(
+                schema,
                 table,
                 lease,
-                metadata.clone(),
+                original,
                 facts,
                 snapshot,
                 exact.clone(),
-            ))?;
+            );
+            captured.choice = relation.choice().clone();
+            captured.selected = metadata.clone();
+            inventory.install_occurrence(relation.occurrence_id().get(), captured)?;
         }
         inventory.set_direct_output_sources(observed.direct_output_sources.clone())?;
         inventory.set_analyzed_fields(observed)?;
@@ -445,12 +465,7 @@ impl MvRefreshPreparationIo {
         } = baseline;
         for relation in &binding.occurrences {
             context.original_operation_control().check_active()?;
-            let table = TableIdentity {
-                catalog: relation.catalog_at_binding.clone(),
-                namespace: relation.namespace_at_binding.clone(),
-                table: relation.relation_at_binding.clone(),
-            };
-            let captured = self.captured_sources().require(&table)?;
+            let captured = self.captured_sources().occurrence(relation.occurrence_id)?;
             let Some(to) = captured.snapshot else {
                 continue;
             };
@@ -483,6 +498,20 @@ impl MvRefreshPreparationIo {
                 captured.table.namespace.clone(),
                 captured.table.table.clone(),
             )?;
+            let current = matches!(
+                captured.choice,
+                novarocks_sql::planning::catalog::SqlMvReadChoice::Current
+            );
+            let window = if current {
+                ConnectorReadSourcePreparationRequest::current_change_window
+            } else {
+                ConnectorReadSourcePreparationRequest::change_window
+            };
+            let snapshot = if current {
+                ConnectorReadSourcePreparationRequest::current_at_snapshot
+            } else {
+                ConnectorReadSourcePreparationRequest::snapshot
+            };
             let request = match previous {
                 Some(previous) => {
                     let from_snapshot =
@@ -494,7 +523,7 @@ impl MvRefreshPreparationIo {
                             )
                             .into()),
                         };
-                    let request = ConnectorReadSourcePreparationRequest::current_change_window(
+                    let request = window(
                         name,
                         captured.read_observation().table.clone(),
                         observed_facts,
@@ -514,7 +543,7 @@ impl MvRefreshPreparationIo {
                         request
                     }
                 }
-                None => ConnectorReadSourcePreparationRequest::current_at_snapshot(
+                None => snapshot(
                     name,
                     captured.read_observation().table.clone(),
                     observed_facts,
@@ -548,7 +577,7 @@ impl MvRefreshPreparationIo {
         let mut renames = Vec::new();
         for (occurrence, table) in occurrences.iter().zip(refs) {
             observation::validate_occurrence_locator(occurrence, table)?;
-            let observed = self.definition_schema(source, table, context)?;
+            let observed = self.definition_schema(source, occurrence.occurrence_id, context)?;
             renames.extend(schema_contract::validate_relation_occurrence_schema(
                 occurrence, &observed,
             )?);
@@ -569,7 +598,9 @@ impl MvRefreshPreparationIo {
                 namespace: relation.namespace_at_binding.clone(),
                 table: relation.relation_at_binding.clone(),
             };
-            let (observed, revision) = self.current_revision(source, &table, context).await?;
+            let (observed, revision) = self
+                .current_revision(source, relation.occurrence_id, context)
+                .await?;
             occurrences.push(crate::domain::refresh_pin_adapter::finish_pin_occurrence(
                 relation.occurrence_id,
                 &relation.object_id,

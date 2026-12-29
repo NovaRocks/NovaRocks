@@ -185,7 +185,7 @@ impl RefreshBindingCandidate {
         let inventory = io.captured_sources();
         let mut missing = Vec::new();
         for (occurrence, from) in occurrences.iter().zip(&self.previous) {
-            let source = inventory.require(&occurrence_table(occurrence))?;
+            let source = inventory.occurrence(occurrence.occurrence_id)?;
             if from == &source.revision {
                 continue;
             }
@@ -195,12 +195,16 @@ impl RefreshBindingCandidate {
                 context.clone(),
             )?;
             let metadata = source.read_observation();
-            let evidence = pin.binding().metadata().mv_source_window_evidence(
-                metadata,
-                from,
-                &source.revision,
-                &context,
-            )?;
+            let evidence = pin
+                .binding()
+                .metadata()
+                .mv_selected_source_window_evidence(
+                    metadata,
+                    from,
+                    &source.revision,
+                    source.connector_choice(),
+                    &context,
+                )?;
             if evidence.relation == ConnectorMvSourceWindow::Equivalent {
                 continue;
             }
@@ -226,12 +230,16 @@ impl RefreshBindingCandidate {
                 .await?;
                 source.completed.get_or_init(|| metadata);
             }
-            let evidence = pin.binding().metadata().mv_source_window_evidence(
-                source.read_observation(),
-                from,
-                &source.revision,
-                &context,
-            )?;
+            let evidence = pin
+                .binding()
+                .metadata()
+                .mv_selected_source_window_evidence(
+                    source.read_observation(),
+                    from,
+                    &source.revision,
+                    source.connector_choice(),
+                    &context,
+                )?;
             if evidence.relation != ConnectorMvSourceWindow::Equivalent {
                 return Ok(Equivalence::NotProven);
             }
@@ -629,12 +637,11 @@ pub(crate) async fn prepare_refresh_binding_candidate(
             .filter(|_| aggregate_sql_layout.is_some()),
     )
     .map_err(|error| RefreshError::user(error.to_string()))?;
-    io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, context)?;
+    io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, context)
+        .await?;
     for occurrence in &observed.document.occurrences {
         if let Some(metadata) = completed.get(&occurrence.occurrence_id) {
-            let source = io
-                .captured_sources()
-                .require(&occurrence_table(occurrence))?;
+            let source = io.captured_sources().occurrence(occurrence.occurrence_id)?;
             source.completed.get_or_init(|| metadata.clone());
         }
     }
@@ -832,7 +839,10 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             let table = occurrence_table(occurrence);
             let occurrence_id =
                 novarocks_sql::compiler::SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
-            snapshots.insert(occurrence_id, sources.require(&table)?.snapshot);
+            snapshots.insert(
+                occurrence_id,
+                sources.occurrence(occurrence_id.get())?.snapshot,
+            );
             bases.push(RefreshBaseRelationOccurrence {
                 occurrence_id,
                 table,
@@ -906,7 +916,10 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             let table = occurrence_table(occurrence);
             let occurrence_id =
                 novarocks_sql::compiler::SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
-            snapshots.insert(occurrence_id, sources.require(&table)?.snapshot);
+            snapshots.insert(
+                occurrence_id,
+                sources.occurrence(occurrence_id.get())?.snapshot,
+            );
             bases.push(RefreshBaseRelationOccurrence {
                 occurrence_id,
                 table,
@@ -1024,18 +1037,34 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         )
         .map_err(RefreshError::from)?;
         let left_refresh = io
-            .current_base(source, &left_occurrence.table, connector_context)
+            .current_base(
+                source,
+                left_occurrence.occurrence_id.get(),
+                connector_context,
+            )
             .await
             .map_err(RefreshError::from)?;
         let right_refresh = io
-            .current_base(source, &right_occurrence.table, connector_context)
+            .current_base(
+                source,
+                right_occurrence.occurrence_id.get(),
+                connector_context,
+            )
             .await
             .map_err(RefreshError::from)?;
         let left_observation = io
-            .schema(source, &left_occurrence.table, connector_context)
+            .schema(
+                source,
+                left_occurrence.occurrence_id.get(),
+                connector_context,
+            )
             .await?;
         let right_observation = io
-            .schema(source, &right_occurrence.table, connector_context)
+            .schema(
+                source,
+                right_occurrence.occurrence_id.get(),
+                connector_context,
+            )
             .await?;
         // The join validator demands D occurrence order, which is not the
         // join's own left/right order, so the observations are re-paired with
@@ -1189,7 +1218,11 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         ));
     };
     let current_snapshot_id_before_pin = io
-        .current_base(source, base_ref, connector_context)
+        .current_base(
+            source,
+            base_occurrence.occurrence_id.get(),
+            connector_context,
+        )
         .await
         .map_err(RefreshError::from)?
         .current_snapshot_id();
@@ -1208,7 +1241,13 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         "iceberg materialized view {}.{}.{}",
         iceberg_target.catalog, iceberg_target.namespace, iceberg_target.table
     );
-    let base_observation = io.schema(source, base_ref, connector_context).await?;
+    let base_observation = io
+        .schema(
+            source,
+            base_occurrence.occurrence_id.get(),
+            connector_context,
+        )
+        .await?;
     let renames = validate_schema_contract(
         &mv_definition,
         current_binding,
@@ -1323,10 +1362,12 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     for (occurrence, base) in occurrences.iter().copied().zip(&base_occurrences) {
         let base_ref = &base.table;
         let refresh = io
-            .current_base(source, base_ref, connector_context)
+            .current_base(source, base.occurrence_id.get(), connector_context)
             .await
             .map_err(RefreshError::from)?;
-        let base_observation = io.schema(source, base_ref, connector_context).await?;
+        let base_observation = io
+            .schema(source, base.occurrence_id.get(), connector_context)
+            .await?;
         validate_union_projection_schema_contract_for_base(
             iceberg_target,
             mv_definition,
@@ -1518,10 +1559,12 @@ pub(crate) async fn plan_iceberg_all_bases_aggregate_mv_refresh(
     for (occurrence, base) in occurrences.iter().copied().zip(&base_occurrences) {
         let base_ref = &base.table;
         let refresh = io
-            .current_base(source, base_ref, connector_context)
+            .current_base(source, base.occurrence_id.get(), connector_context)
             .await
             .map_err(RefreshError::from)?;
-        let base_observation = io.schema(source, base_ref, connector_context).await?;
+        let base_observation = io
+            .schema(source, base.occurrence_id.get(), connector_context)
+            .await?;
         let renames = validate_aggregate_schema_contract_for_base(
             mv_definition,
             occurrence,
@@ -1706,10 +1749,20 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
                 ));
             };
             let refresh = io
-                .current_base(source, base_ref, connector_context)
+                .current_base(
+                    source,
+                    base_occurrence.occurrence_id.get(),
+                    connector_context,
+                )
                 .await
                 .map_err(RefreshError::from)?;
-            let base_observation = io.schema(source, base_ref, connector_context).await?;
+            let base_observation = io
+                .schema(
+                    source,
+                    base_occurrence.occurrence_id.get(),
+                    connector_context,
+                )
+                .await?;
             let renames = validate_schema_contract(
                 mv_definition,
                 current_binding,
@@ -1794,18 +1847,34 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
             )
             .map_err(RefreshError::from)?;
             let left_refresh = io
-                .current_base(source, &left_occurrence.table, connector_context)
+                .current_base(
+                    source,
+                    left_occurrence.occurrence_id.get(),
+                    connector_context,
+                )
                 .await
                 .map_err(RefreshError::from)?;
             let right_refresh = io
-                .current_base(source, &right_occurrence.table, connector_context)
+                .current_base(
+                    source,
+                    right_occurrence.occurrence_id.get(),
+                    connector_context,
+                )
                 .await
                 .map_err(RefreshError::from)?;
             let left_observation = io
-                .schema(source, &left_occurrence.table, connector_context)
+                .schema(
+                    source,
+                    left_occurrence.occurrence_id.get(),
+                    connector_context,
+                )
                 .await?;
             let right_observation = io
-                .schema(source, &right_occurrence.table, connector_context)
+                .schema(
+                    source,
+                    right_occurrence.occurrence_id.get(),
+                    connector_context,
+                )
                 .await?;
             // The join validator demands D occurrence order, which is not the
             // join's own left/right order, so the observations are re-paired
@@ -1972,7 +2041,7 @@ pub(crate) async fn captured_refresh_decision_original(
     for base in &bases {
         current.insert(
             base.occurrence_id,
-            io.current_base(source, &base.table, context)
+            io.current_base(source, base.occurrence_id.get(), context)
                 .await?
                 .current_snapshot_id(),
         );
@@ -2083,7 +2152,7 @@ async fn plan_prepared_base_partitions(
 ) -> Result<crate::domain::model::AffectedTargetPartitions, RefreshError> {
     let revision =
         crate::domain::refresh::planning::baseline_revision_for_occurrence(baseline, base)?;
-    let captured = io.captured_sources().require(&base.table)?;
+    let captured = io.captured_sources().occurrence(base.occurrence_id.get())?;
     if captured.snapshot != Some(current) {
         return Err("partition planning To differs from its original pin".into());
     }
@@ -2100,7 +2169,7 @@ async fn plan_prepared_base_partitions(
             "partition planning numeric window differs from its exact prepared source".into(),
         );
     }
-    let observation = io.schema(source, &base.table, context).await?;
+    let observation = io.schema(source, base.occurrence_id.get(), context).await?;
     let captured_sources = io.captured_sources();
     crate::domain::partition::planner::plan_affected_partitions(
         &crate::domain::partition::planner::AffectedPartitionPlanInput {

@@ -180,9 +180,14 @@ async fn prepare_refresh_inner(
                 plan.contract.decision,
                 ExecutableRefreshDecision::NoChange | ExecutableRefreshDecision::MetadataOnly
             ) {
-            io.captured_sources().require(&base.table)?.object.clone()
+            io.captured_sources()
+                .occurrence(base.occurrence_id.get())?
+                .object
+                .clone()
         } else {
-            let observed = io.schema(source, &base.table, connector_context).await?;
+            let observed = io
+                .schema(source, base.occurrence_id.get(), connector_context)
+                .await?;
             observed.table_object_id().clone()
         };
         base_table_object_ids.insert(base.occurrence_id, object);
@@ -1248,7 +1253,12 @@ async fn prepare_coordinator_first_refresh_write(
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
     // Saved SQL names the public view. The original capture carries the physical scan.
-    let sql_pin = if !effective_binding.dependencies.is_empty() {
+    let sql_pin = if !effective_binding.dependencies.is_empty()
+        || effective_binding
+            .occurrences
+            .iter()
+            .any(|o| o.selection != crate::persistence::codec::ReadSelection::Current)
+    {
         sql_pin.with_captured_sources()
     } else {
         sql_pin
@@ -1413,7 +1423,7 @@ async fn pin_contract_bases(
             &named,
         )?;
         let (observed, exact_revision) = io
-            .current_revision(source, &base.table, connector_context)
+            .current_revision(source, base.occurrence_id.get(), connector_context)
             .await?;
         let object_id = observed.object_id().clone();
         let (persisted_object, _) = persist_exact_connector_revision(&exact_revision)
@@ -1844,7 +1854,7 @@ fn project_occurrence_window_facts(
     let (facts, _) = project_prepared_change_window_for_table_original(
         io,
         source.storage_observation(),
-        &base.table,
+        base.occurrence_id.get(),
         rewrite.previous_revision(base)?,
         from_snapshot_id,
         to_snapshot_id,
@@ -2195,7 +2205,7 @@ async fn estimate_content_admission(
             .ok_or("MV content statistics lost its exact source occurrence")?;
         SourceWidths::collect(
             &mut groups,
-            captured.require(&base.table)?,
+            captured.occurrence(base.occurrence_id.get())?,
             occurrence_id,
             metrics,
         );
@@ -2338,7 +2348,7 @@ async fn prepare_coordinator_incremental_write(
             &named,
         )?;
         let (observed, exact_revision) = io
-            .current_revision(source, &base.table, &connector_context)
+            .current_revision(source, base.occurrence_id.get(), &connector_context)
             .await?;
         let (persisted_object, _) = persist_exact_connector_revision(&exact_revision)
             .map_err(|error| format!("persist incremental-refresh source identity: {error}"))?;
@@ -2723,7 +2733,9 @@ async fn prepare_coordinator_incremental_write(
         let previous_snapshot_id = rewrite.previous_snapshot_id(base)?;
         let current_snapshot_id = rewrite.pinned_snapshot_id(base)?;
         let current_table_object_id = rewrite.pinned_table_object_id(base)?;
-        let observed = io.schema(source, &base.table, &connector_context).await?;
+        let observed = io
+            .schema(source, base.occurrence_id.get(), &connector_context)
+            .await?;
         if observed.table_object_id() != &current_table_object_id {
             return Err(format!(
                 "MV incremental refresh base table identity changed after planning for {}",
