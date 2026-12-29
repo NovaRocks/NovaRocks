@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Admission owns this default distributed check. Each cold read makes its
+//! Admission owns this default distributed check. Each metered read makes its
 //! successor wait despite a spare place. Only original query observations
 //! and continuations are allowed while the group is recovering.
 
@@ -98,7 +98,7 @@ impl Scenario for ResourceGroupQuotas {
             .with_workers(REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::InProcessRest)
             .with_observation(ScenarioObservation::Prelaunch(
-                "Authorize Task and NodeExecution observations for two holders and their successors",
+                "Authorize Task and NodeExecution observations for a control read, two holders and their successors",
             ))
             .with_observation(ScenarioObservation::DuringExecution(
                 "Reconcile original grants and quota charges with the distributed Task counters",
@@ -110,6 +110,10 @@ impl Scenario for ResourceGroupQuotas {
         }
         declaration.owned_inputs.push(definition_input(
             "src/scenarios/sql_execution_controls.rs",
+            InputKind::Container,
+        ));
+        declaration.owned_inputs.push(definition_input(
+            "src/scenarios/connector.rs",
             InputKind::Container,
         ));
         let declaration = file_resource_groups::configuration::shared_inputs(declaration);
@@ -129,7 +133,7 @@ impl Scenario for ResourceGroupQuotas {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
-        let specs = CASES
+        let mut specs: Vec<_> = CASES
             .into_iter()
             .flat_map(|quota| {
                 [
@@ -138,6 +142,7 @@ impl Scenario for ResourceGroupQuotas {
                 ]
             })
             .collect();
+        specs.push(node_execution::spec(&Quota::Scan.holder()));
         self.intent
             .freeze(specs, &[], cluster_size, deadline)
             .map(Some)
@@ -167,6 +172,15 @@ impl Scenario for ResourceGroupQuotas {
                     )).with_context(|| format!("write {range} to {table}"))?;
                 }
                 await_convergence(context)?;
+                if quota == Quota::Scan {
+                    crate::scenarios::connector::warm_every_worker(
+                        context,
+                        &mut control,
+                        &quota.holder(),
+                        "scan quota",
+                    )?;
+                    client::warm(context, &actor, self.intent.take(CASES.len() * 2)?)?;
+                }
                 client::exercise(
                     context,
                     &actor,

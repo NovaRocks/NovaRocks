@@ -1485,6 +1485,19 @@ fn entries_reads_each_manifest_once_and_keeps_deleted_rows() {
     let (runtime, binding, context) = runtime_and_binding();
     let dir = tempfile::tempdir().unwrap();
     let warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
+    use novarocks_connector_api::connector::{ConnectorIoBytes, ConnectorRequestContext};
+    let accepted = ConnectorIoBytes::default();
+    let external = ConnectorIoBytes::default();
+    let request = ConnectorRequestContext::try_new(
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        novarocks_resource_api::stop::StopSource::new().view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .expect("request")
+    .with_physical_read_bytes(
+        accepted.child_with_read_sources(ConnectorIoBytes::default(), external.clone()),
+    );
+    let binding = binding.for_request(request);
     let provider = provider(&binding, &context);
     let reference = reference(
         &warehouse,
@@ -1501,7 +1514,13 @@ fn entries_reads_each_manifest_once_and_keeps_deleted_rows() {
     let mut paths = Vec::new();
     for split in splits {
         assert_eq!(split.reference(), &reference);
+        let before = accepted.snapshot().unwrap();
         let pages = files_pages(&runtime, &provider, &split, &columns).unwrap();
+        assert_eq!(
+            accepted.snapshot(),
+            Some(before + split.split.manifest().length() as u64)
+        );
+        assert_eq!(external.snapshot(), accepted.snapshot());
         for page in pages {
             statuses.extend(int_column(&page, 0));
             let file = page[schema.index_of("data_file").unwrap()]

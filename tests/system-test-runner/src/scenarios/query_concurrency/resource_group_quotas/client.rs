@@ -9,7 +9,7 @@ use crate::scenarios::trino_protocol::{
     query_observation::{OriginalQuery, with_original_query},
     require_error,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
 use novarocks_observation_markers::ObservationAction;
 use serde_json::json;
@@ -75,6 +75,74 @@ pub(super) fn overflow(context: &mut ScenarioContext, actor: &TrinoClient) -> Re
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(super) struct Sources {
+    pub cached: u64,
+    pub external: u64,
+}
+
+fn sources(info: &serde_json::Value) -> Result<Sources> {
+    let mut bytes = Sources::default();
+    for task in crate::scenarios::trino_protocol::query_detail_tasks(info) {
+        for op in task["operatorSummaries"]
+            .as_array()
+            .context("missing final operator summaries")?
+        {
+            if op["operatorKind"] == "scan" {
+                let metrics = &op["metrics"];
+                bytes.cached += metrics["bytesReadFromCache"]
+                    .as_u64()
+                    .context("missing cache input")?;
+                bytes.external += metrics["bytesReadExternally"]
+                    .as_u64()
+                    .context("missing external input")?;
+            }
+        }
+    }
+    ensure!(
+        bytes.cached > 0,
+        "scan did not read cached input: {bytes:?}"
+    );
+    Ok(bytes)
+}
+
+pub(super) fn warm(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    selected: SelectedStatement,
+) -> Result<()> {
+    let actor = actor.with_session(&[("x-trino-source", "control")]);
+    let mut observation = None;
+    let run = with_original_query(&actor, &selected.sql, |query| {
+        observation = Some(selected.arm_client_query(context, &query.id, &selected.sql)?);
+        let mut rows = 0;
+        while query.open {
+            holder_page(query, &actor, &mut rows)?;
+        }
+        ensure!(rows == 4, "incomplete control read");
+        let info = query.details.read(None)?.assert_success()?;
+        ensure!(
+            info["resourceGroupId"] == json!(["control"]),
+            "warmup charged a metered group"
+        );
+        let bytes = sources(&info)?;
+        context.action(format!("control query {} read {bytes:?}", query.id));
+        Ok(())
+    });
+    let Some(observation) = observation else {
+        return run;
+    };
+    let result = run.and_then(|()| {
+        await_convergence(context)?;
+        evidence(context, &selected, &observation, Check::Scan).map(drop)
+    });
+    failures::combine(
+        result,
+        drain_timed_hold(context, &observation),
+        Source::Cleanup.at("drain control read"),
+    )
+}
+
 pub(super) fn exercise(
     context: &mut ScenarioContext,
     actor: &TrinoClient,
@@ -84,6 +152,7 @@ pub(super) fn exercise(
     let actor = actor.with_session(&[("x-trino-source", quota.source())]);
     ensure!(first.token != second.token, "shared statement nomination");
     let mut observations = Vec::new();
+    let mut measured = None;
     // Keep both observers until the cursors have closed, including on failure.
     // The inner cursor is withdrawn first if the holder is still open.
     let run = with_original_query(&actor, &first.sql, |holder| {
@@ -135,6 +204,9 @@ pub(super) fn exercise(
             }
             ensure!(rows == 4, "unexpected holder row count: {rows}");
             finished(holder, quota, false)?;
+            if quota == Quota::Scan {
+                measured = Some(sources(&holder.details.read(None)?.assert_success()?)?);
+            }
             let idle = await_queued(waiter, &waiter.id, deadline)?;
             ensure!(
                 idle["resourceGroupId"] == queued["resourceGroupId"]
@@ -175,6 +247,7 @@ pub(super) fn exercise(
             ids,
             [&first.token, &second.token],
             [holder, waiter],
+            measured,
         )
     });
     for observation in observations {

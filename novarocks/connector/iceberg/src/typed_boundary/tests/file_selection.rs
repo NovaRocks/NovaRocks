@@ -197,6 +197,7 @@ mod mv_target_selection {
                 manifest_path: None,
                 first_row_id: None,
                 data_sequence_number: Some(1),
+                added_snapshot_id: None,
                 manifest: Arc::new(DataFileManifestFacts {
                     file_format: DataFileFormat::Parquet,
                     split_offsets: Vec::new(),

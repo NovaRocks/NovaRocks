@@ -321,6 +321,7 @@ impl Fixture {
             deletes: deletes.into(),
             file_statistics_domain: TupleDomain::all(),
             data_sequence_number: Some(DATA_SEQUENCE_NUMBER),
+            added_snapshot_id: None,
             file_first_row_id: self.first_row_id,
             decryption_data: None,
             split_weight: SplitWeight::STANDARD,

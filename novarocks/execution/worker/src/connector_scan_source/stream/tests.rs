@@ -509,6 +509,8 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             assert_eq!(
                 reader_counts(),
                 BTreeMap::from([
+                    ("bytesReadExternally".to_string(), 0),
+                    ("bytesReadFromCache".to_string(), 0),
                     ("readerOpens".to_string(), opens),
                     ("readerCloses".to_string(), closes),
                 ])

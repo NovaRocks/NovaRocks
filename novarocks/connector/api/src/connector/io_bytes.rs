@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+// Design: ADR-0453 (docs/adr/ADR-0453-count-physical-input-at-reader-delivery.md)
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -25,13 +26,22 @@ pub struct ConnectorIoBytes(Arc<IoBytes>);
 
 /// Write-only observation capability handed to the original I/O producer.
 #[derive(Clone, Debug)]
-pub struct ConnectorIoBytesRecorder(ConnectorIoBytes);
+pub struct ConnectorIoBytesRecorder {
+    physical: ConnectorIoBytes,
+}
 
 #[derive(Debug, Default)]
 struct IoBytes {
     total: AtomicU64,
     overflowed: AtomicBool,
     parent: Option<ConnectorIoBytes>,
+    sources: Option<ReadSources>,
+}
+
+#[derive(Debug)]
+struct ReadSources {
+    cache: ConnectorIoBytes,
+    external: ConnectorIoBytes,
 }
 
 impl ConnectorIoBytes {
@@ -42,8 +52,20 @@ impl ConnectorIoBytes {
         }))
     }
 
+    /// Bind one reader's physical input to the Task. The two source counters
+    /// belong to the scan operator and may span multiple reader bindings.
+    pub fn child_with_read_sources(&self, cache: Self, external: Self) -> Self {
+        Self(Arc::new(IoBytes {
+            parent: Some(self.clone()),
+            sources: Some(ReadSources { cache, external }),
+            ..IoBytes::default()
+        }))
+    }
+
     pub fn recorder(&self) -> ConnectorIoBytesRecorder {
-        ConnectorIoBytesRecorder(self.clone())
+        ConnectorIoBytesRecorder {
+            physical: self.clone(),
+        }
     }
 
     fn record(&self, bytes: u64) {
@@ -72,8 +94,23 @@ impl ConnectorIoBytes {
 }
 
 impl ConnectorIoBytesRecorder {
+    /// Account for bytes accepted by the original reader or writer.
     pub fn record(&self, bytes: u64) {
-        self.0.record(bytes);
+        self.physical.record(bytes);
+    }
+
+    /// Account for the shared-cache portion at reader acceptance.
+    pub fn record_cache(&self, bytes: u64) {
+        if let Some(sources) = &self.physical.0.sources {
+            sources.cache.record(bytes);
+        }
+    }
+
+    /// Account for a complete source read, even if subsequently abandoned.
+    pub fn record_external(&self, bytes: u64) {
+        if let Some(sources) = &self.physical.0.sources {
+            sources.external.record(bytes);
+        }
     }
 }
 

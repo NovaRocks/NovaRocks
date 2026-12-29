@@ -1431,6 +1431,7 @@ impl DeleteIndex {
             partition_values,
             manifest_path,
             first_row_id,
+            added_snapshot_id,
             raw_copy: _,
             mut output_backing,
             output_bytes,
@@ -1485,6 +1486,7 @@ impl DeleteIndex {
                 partition_values,
                 manifest_path,
                 first_row_id,
+                added_snapshot_id,
                 deletes,
             },
             field_names,
@@ -1570,6 +1572,7 @@ pub(crate) fn metadata_delete_load_view(logical: &crate::delete_semantics::Delet
 struct FinalReadFileFacts {
     partition_spec_id: i32,
     data_sequence_number: i64,
+    added_snapshot_id: Option<i64>,
     partition_key: Option<String>,
     partition_values: Struct,
     manifest_path: String,
@@ -1675,6 +1678,7 @@ fn project_read_file(
         manifest_path: Some(facts.manifest_path),
         first_row_id: facts.first_row_id,
         data_sequence_number: Some(facts.data_sequence_number),
+        added_snapshot_id: facts.added_snapshot_id,
         manifest: Arc::new(IcebergDataFileMetadata {
             file_format: file.file_format(),
             split_offsets: file.split_offsets().unwrap_or_default().to_vec(),
@@ -1710,6 +1714,7 @@ pub(crate) struct ScopedReadFile {
     pub manifest_path: Option<String>,
     pub first_row_id: Option<i64>,
     pub data_sequence_number: Option<i64>,
+    pub added_snapshot_id: Option<i64>,
     pub deletes: LoadView,
 }
 
@@ -1752,6 +1757,7 @@ impl ObservedDataFileProjection for ScopedDataFileProjection {
             manifest_path: Some(facts.manifest_path),
             first_row_id: facts.first_row_id,
             data_sequence_number: Some(facts.data_sequence_number),
+            added_snapshot_id: facts.added_snapshot_id,
             deletes: facts.deletes,
         })
     }
@@ -1819,6 +1825,7 @@ impl ObservedDataFileProjection for FrozenScopedDataFileProjection {
             manifest_path: file.manifest_path,
             first_row_id: file.first_row_id,
             data_sequence_number: file.data_sequence_number,
+            added_snapshot_id: file.added_snapshot_id,
             manifest: self.manifest,
             deletes: file.deletes,
         })
@@ -3258,7 +3265,7 @@ pub(crate) mod tests {
     /// Existing Avro owner, with entries whose inheritance is supplied by the
     /// list descriptor. Snapshot 77 retains existing rows from an expired
     /// predecessor, so each standalone historical descriptor is readable.
-    async fn descriptor_context_table() -> (Table, ManifestFile) {
+    pub(crate) async fn descriptor_context_table() -> (Table, ManifestFile) {
         let original = table(vec![vec![(data("a"), -1)]], None, false).await;
         let mut metadata = serde_json::to_value(original.metadata()).unwrap();
         metadata["last-sequence-number"] = serde_json::json!(8);
@@ -4156,6 +4163,7 @@ pub(crate) mod tests {
         FinalReadFileFacts {
             partition_spec_id: file.partition_spec_id.unwrap(),
             data_sequence_number: file.data_sequence_number.unwrap(),
+            added_snapshot_id: file.added_snapshot_id,
             partition_key: file.partition_key,
             partition_values: file.partition_values.unwrap(),
             manifest_path: file.manifest_path.unwrap(),

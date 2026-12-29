@@ -540,9 +540,8 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             _ => return None,
         },
         DataSplit => match field {
-            14 => singular(Message(ReadDomain)),
             1 | 8 => singular(Scalar),
-            2..=7 | 11 | 12 => singular(Varint),
+            2..=7 | 11 | 12 | 15 => singular(Varint),
             9 => repeated::<dto::IcebergDeleteFile>(Message(Delete)),
             10 => singular(Message(TupleDomain)),
             13 => singular(Message(Decryption)),
@@ -2448,6 +2447,7 @@ fn encode_data_split(value: &IcebergSplit) -> Result<dto::IcebergSplit, Connecto
         deletes: encode_split_deletes(value.deletes())?,
         file_statistics_domain: Some(encode_tuple_domain(value.file_statistics_domain())),
         data_sequence_number: value.data_sequence_number(),
+        added_snapshot_id: value.added_snapshot_id(),
         file_first_row_id: value.file_first_row_id(),
         decryption_data: value.decryption_data().map(encode_decryption),
     })
@@ -2484,6 +2484,7 @@ fn decode_data_split(
                     context,
                 )?,
                 data_sequence_number: raw.data_sequence_number,
+                added_snapshot_id: raw.added_snapshot_id,
                 file_first_row_id: raw.file_first_row_id,
                 decryption_data: raw
                     .decryption_data

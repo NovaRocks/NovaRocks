@@ -84,7 +84,7 @@ fn render_profile_result(
     profiles: crate::completion::profile::ProfileTerminalBuilder,
     diagnostics: Vec<String>,
 ) -> Result<Vec<String>, String> {
-    let (profiles, lane_inputs) = profiles.finish_analysis();
+    let (profiles, node_inputs) = profiles.finish_analysis();
     let fragment_profiles = profiles.into_profiles();
     let per_fragment =
         crate::completion::profile::collect_per_fragment_profile_summaries(&fragment_profiles);
@@ -162,7 +162,7 @@ fn render_profile_result(
             &plan,
             &annotations,
             &actuals,
-            &lane_inputs,
+            &node_inputs,
             &per_fragment,
             &formatter.control,
         )?,
@@ -298,7 +298,7 @@ fn render_completed_profile(
         novarocks_physical_plan::FragmentId,
         std::collections::HashMap<i32, crate::completion::profile::ActualMetrics>,
     >,
-    lane_inputs: &crate::completion::profile::LaneInputsByNode,
+    node_inputs: &crate::completion::profile::InputsByNode,
     per_fragment: &std::collections::HashMap<
         novarocks_physical_plan::FragmentId,
         crate::completion::profile::DistributedProfileSummary,
@@ -326,18 +326,18 @@ fn render_completed_profile(
                             SqlExplainUnavailableReason::RuntimeDidNotReport,
                         ),
                         |metrics| {
+                            let inputs = node_inputs
+                                .get(&(*fragment_id, wire_id))
+                                .cloned()
+                                .unwrap_or_default();
                             SqlExplainObservation::Available(
                                 SqlExplainOperatorMetrics::new(
                                     metrics.reported_output_rows(),
                                     metrics.total_time_ns,
                                     metrics.peak_mem_bytes,
                                 )
-                                .with_lane_inputs(
-                                    lane_inputs
-                                        .get(&(*fragment_id, wire_id))
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                )
+                                .with_lane_inputs(inputs.lanes)
+                                .with_scan_bytes(inputs.from_cache, inputs.external)
                                 .with_time_range(
                                     metrics.total_time_min_ns,
                                     metrics.total_time_max_ns,
