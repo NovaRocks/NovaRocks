@@ -1125,23 +1125,47 @@ fn build_window(
         let arguments = ScopedRelationalEffects::primitive(context, children);
         // Prepare effects from the same state facts the local compiler reads.
         // Aggregate-only owners still reach the window ABI check at compile time.
+        let window = WindowCallOptions::try_new(
+            source.frame.map(|frame| frame.shape()),
+            source.ignore_nulls,
+            &FixtureControl,
+        )
+        .unwrap();
         let options = if let Some(binding) = &source.aggregate_binding {
-            PureCallPreparation::Aggregate {
-                arguments,
-                options: AggregatePreparationOptions {
-                    state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
-                    phase: AggregateKernelPhase::Single,
-                    distinct: source.distinct,
-                    order_keys: Arc::from([]),
-                    state_input_type: None,
-                },
+            let aggregate = AggregatePreparationOptions {
+                state_interpretation: binding.state_interpretation().cloned().map(Arc::new),
+                phase: AggregateKernelPhase::Single,
+                distinct: source.distinct,
+                order_keys: Arc::from([]),
+                state_input_type: None,
+            };
+            let owner = catalog
+                .metadata()
+                .pure_overload_declaration_observed(
+                    &function.function_id,
+                    function.kind,
+                    &function.overload,
+                    &FixtureControl,
+                )
+                .unwrap();
+            if owner.implementation().abi == novarocks_functions::PureKernelAbi::AggregateV1 {
+                PureCallPreparation::Aggregate {
+                    arguments,
+                    options: aggregate,
+                }
+            } else {
+                PureCallPreparation::AggregateWindow {
+                    arguments,
+                    options: novarocks_functions::AggregateWindowPreparationOptions {
+                        aggregate,
+                        window,
+                    },
+                }
             }
         } else {
-            let frame = source.frame.map(|frame| frame.shape());
             PureCallPreparation::Window {
                 arguments,
-                options: WindowCallOptions::try_new(frame, source.ignore_nulls, &FixtureControl)
-                    .unwrap(),
+                options: window,
             }
         };
         let token = catalog
