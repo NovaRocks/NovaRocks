@@ -444,6 +444,7 @@ impl SqlCompletionFactSource for AnalysisFacts {
                     }
                     "owned_view" => {
                         let view = SqlViewDefinition {
+                            materialized: false,
                             execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
                                 owner: "alice".into(),
                             },
