@@ -58,6 +58,7 @@ const MULTI_FILES: usize = 24;
 const SHORT_ROWS: u64 = 4096;
 
 struct LiveFixture {
+    files: Vec<SeedFile>,
     rest: IsolatedIcebergRestFixture,
     proxy: Option<DelayedS3Proxy>,
     event_right_proxy: Option<DelayedS3Proxy>,
@@ -66,18 +67,19 @@ struct LiveFixture {
 #[derive(Deserialize, Serialize)]
 struct SeedFile {
     path: String,
+    format: String,
     rows: u64,
     size: u64,
 }
 
-fn source_sql(rows: u64, files: usize, value: &str) -> String {
+fn source_sql(rows: u64, files: usize, value: &str, format: &str) -> String {
     let table = format!("ice_rest.{NAMESPACE}.{TABLE}");
     format!(
         "CREATE NAMESPACE ice_rest.{NAMESPACE};
 CREATE TABLE {table} (id BIGINT, value BIGINT) USING iceberg
-TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet', 'write.distribution-mode'='none');
+TBLPROPERTIES ('format-version'='2', 'write.format.default'='{format}', 'write.distribution-mode'='none');
 INSERT INTO {table} SELECT id, {value} FROM range(0, {rows}, 1, {files});
-SELECT concat('RANGE_FILE|', to_json(named_struct('path', file_path, 'rows', record_count, 'size', file_size_in_bytes)))
+SELECT concat('RANGE_FILE|', to_json(named_struct('path', file_path, 'format', file_format, 'rows', record_count, 'size', file_size_in_bytes)))
 FROM {table}.files WHERE content = 0 ORDER BY file_path;
 SELECT concat('RANGE_SOURCE_OK|', CAST(count(DISTINCT id) AS STRING)) FROM {table}
 WHERE id BETWEEN 0 AND {rows} - 1 AND value = {value};
@@ -90,24 +92,37 @@ fn seed_source(
     rest: &IsolatedIcebergRestFixture,
     root: &Path,
     deadline: std::time::Instant,
-    short: bool,
+    case: RangeCase,
 ) -> Result<Vec<SeedFile>> {
     use novarocks_test_support::{ManagedCommand, capture_command_until};
     use std::os::unix::fs::OpenOptionsExt;
 
-    let (rows, file_count, value) = if short {
+    let (rows, file_count, value) = if case == RangeCase::ShortConcurrent {
         (SHORT_ROWS, 1, "id * 3")
     } else {
         (MULTI_ROWS, MULTI_FILES, "id DIV 32")
     };
-    let source = root.join("range-source.sql");
-    fs::write(&source, source_sql(rows, file_count, value))?;
+    let (format, script, source) = if case == RangeCase::Orc {
+        ("orc", "spark-shell.sh", root.join("range-source.scala"))
+    } else {
+        ("parquet", "spark-sql.sh", root.join("range-source.sql"))
+    };
+    let sql = source_sql(rows, file_count, value, format);
+    if case == RangeCase::Orc {
+        fs::write(
+            &source,
+            include_str!("orc_range.scala").replace("@@source_sql@@", &sql),
+        )?;
+    } else {
+        fs::write(&source, sql)?;
+    }
     let spark_defaults = root.join("range-source.spark.conf");
     // The Spark task partition count fixes the fixture files. One worker
     // processes those small tasks without competing with the cluster.
     fs::write(&spark_defaults, "spark.master local[1]\n")?;
-    let program =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-sql.sh");
+    let program = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docker/iceberg-rest")
+        .join(script);
     let env_file = rest.runtime_env_file()?;
     let mut command = ManagedCommand::new(&program);
     command
@@ -153,7 +168,19 @@ fn seed_source(
         outcome.diagnostic_root().display(),
     );
     let stdout = std::str::from_utf8(&outcome.output.stdout)?;
-    let files = parse_source(stdout, rows, file_count, &rest.endpoints().rest_warehouse)?;
+    if case == RangeCase::Orc {
+        ensure!(
+            stdout.lines().any(|line| line.trim() == "ORC_BLOCKS_OK"),
+            "ORC isolation fixture missing"
+        );
+    }
+    let files = parse_source(
+        stdout,
+        rows,
+        file_count,
+        &rest.endpoints().rest_warehouse,
+        format,
+    )?;
     fs::write(
         root.join("range-source-files.json"),
         serde_json::to_vec_pretty(&files)?,
@@ -167,7 +194,7 @@ fn seed_source(
     _: &IsolatedIcebergRestFixture,
     _: &Path,
     _: std::time::Instant,
-    _: bool,
+    _: RangeCase,
 ) -> Result<Vec<SeedFile>> {
     anyhow::bail!("private Spark fixture process ownership requires Unix")
 }
@@ -177,6 +204,7 @@ fn parse_source(
     rows: u64,
     file_count: usize,
     warehouse: &str,
+    format: &str,
 ) -> Result<Vec<SeedFile>> {
     let counts = stdout
         .lines()
@@ -205,7 +233,8 @@ fn parse_source(
             && files.iter().all(|file| file.rows > 0
                 && file.size > 0
                 && file.path.starts_with(&scope)
-                && file.path.ends_with(".parquet")
+                && file.format.eq_ignore_ascii_case(format)
+                && file.path.ends_with(&format!(".{format}"))
                 && exact_s3_path(&file.path).is_ok()
                 && paths.insert(&file.path)),
         "Spark source did not publish the required physical Iceberg files",
@@ -216,12 +245,14 @@ fn parse_source(
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(RangeFunctional::new(RangeCase::MultiFile)),
+        Box::new(RangeFunctional::new(RangeCase::Orc)),
         Box::new(RangeFunctional::new(RangeCase::ShortConcurrent)),
     ]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RangeCase {
+    Orc,
     MultiFile,
     ShortConcurrent,
 }
@@ -243,7 +274,7 @@ impl RangeFunctional {
 
 impl Scenario for RangeFunctional {
     fn features(&self) -> ScenarioFeatures {
-        if self.case == RangeCase::ShortConcurrent {
+        if self.case != RangeCase::MultiFile {
             ScenarioFeatures::primary("iceberg.read")
         } else {
             // The two-source round also checks scan preparation while a peer manifest is held.
@@ -271,6 +302,17 @@ impl Scenario for RangeFunctional {
                     "held Parquet GET and independent event source manifest windows",
                 ))
             }
+            RangeCase::Orc => {
+                use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+                let mut declaration = declaration;
+                declaration.owned_inputs.push(OwnedInput {
+                    path: "tests/system-test-runner/src/scenarios/orc_range.scala".into(),
+                    kind: InputKind::Member,
+                });
+                declaration.with_observation(ScenarioObservation::DuringExecution(
+                    "exact ORC GET cancellation and corrupt block isolation",
+                ))
+            }
             RangeCase::ShortConcurrent => declaration.with_observation(
                 ScenarioObservation::DuringExecution("four independent short range clients"),
             ),
@@ -278,7 +320,9 @@ impl Scenario for RangeFunctional {
     }
 
     fn name(&self) -> &'static str {
-        if self.case == RangeCase::ShortConcurrent {
+        if self.case == RangeCase::Orc {
+            "iceberg/orc-range-reads"
+        } else if self.case == RangeCase::ShortConcurrent {
             "iceberg/short-range-concurrent"
         } else {
             "iceberg/multi-file-range-reads"
@@ -312,15 +356,11 @@ impl Scenario for RangeFunctional {
         // The runner can settle the private owner even if Spark or proxy setup fails.
         let fixture = slot.insert(LiveFixture {
             rest,
+            files: Vec::new(),
             proxy: None,
             event_right_proxy: None,
         });
-        let files = seed_source(
-            &fixture.rest,
-            scenario_root,
-            deadline,
-            self.case == RangeCase::ShortConcurrent,
-        )?;
+        let files = seed_source(&fixture.rest, scenario_root, deadline, self.case)?;
         let proxy = fixture.proxy.insert(DelayedS3Proxy::start(DelayedS3Config {
             downstream: fixture.rest.endpoints().minio_endpoint.clone(),
             delay: Duration::ZERO,
@@ -332,6 +372,7 @@ impl Scenario for RangeFunctional {
                 .context("source file is not S3")?;
             proxy.label_object(&format!("/{path}"), &format!("range_data_{index}"))?;
         }
+        fixture.files = files;
         let endpoints = fixture.rest.endpoints();
         let mut catalogs = vec![role_local_rest_catalog(
             CATALOG,
@@ -444,6 +485,9 @@ impl Scenario for RangeFunctional {
             "four multi-file clients each verified the independent ordered ID oracle and exited",
         );
 
+        if self.case == RangeCase::Orc {
+            return check_orc_reads(context, proxy, &fixture.files, scan);
+        }
         let hold = proxy.hold_next_read_with_suffix(".parquet")?;
         cancel_held_read(context, proxy, &hold, scan.clone(), "a4-held-read")?;
         context.action("cancelled a real held Parquet read and observed native resource drain");
@@ -472,6 +516,7 @@ impl Scenario for RangeFunctional {
             .take();
         if let Some(LiveFixture {
             mut rest,
+            files: _,
             proxy,
             event_right_proxy,
         }) = fixture
@@ -482,6 +527,76 @@ impl Scenario for RangeFunctional {
         }
         Ok(())
     }
+}
+
+fn check_orc_reads(
+    context: &mut ScenarioContext,
+    proxy: &DelayedS3Proxy,
+    files: &[SeedFile],
+    scan: String,
+) -> Result<()> {
+    let event = proxy
+        .event_log()
+        .into_iter()
+        .find(|e| {
+            e.method.as_str() == "GET"
+                && e.kind == DelayedS3EventKind::BodyComplete
+                && e.bytes > 0
+                && e.object_id.as_deref() == Some("range_data_0")
+        })
+        .context("missing completed ORC GET")?;
+    let object_path = proxy_object_path(&files[0].path)?;
+    context.action(format!(
+        "observed GET for range_data_0 with range {:?} and {} bytes",
+        event.range, event.bytes
+    ));
+    let hold = proxy.hold_next_read_matching(
+        DelayedS3ReadMatch {
+            method: event.method,
+            object_path,
+            object_id: "range_data_0".into(),
+            range: event.range,
+        },
+        DelayedS3HoldMode::BeforeForward,
+    )?;
+    cancel_held_read(context, proxy, &hold, scan.clone(), "orc-held-read")?;
+    let baseline = resource_baseline(context)?;
+    let mut session =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    verify_functional_rows(&mut session, &scan)?;
+    let sum =
+        |name: &str| format!("SELECT CAST(sum(a) AS bigint) FROM {CATALOG}.{NAMESPACE}.orc_{name}");
+    for name in ["truncated", "damaged"] {
+        let Err(StatementFailure::Trino(error)) = session.execute(sum(name)) else {
+            anyhow::bail!("expected a terminal query error for ORC {name}");
+        };
+        fs::write(
+            context
+                .scenario_root()
+                .join(format!("orc-{name}-failure.json")),
+            serde_json::to_vec_pretty(&error)?,
+        )?;
+        let data = error.message.contains("Data failure (reason ");
+        let driver = error.message.contains("Unexpected failure (reason 7:128)");
+        ensure!(
+            data || (name == "damaged" && driver),
+            "unexpected ORC {name} failure: {error:?}"
+        );
+        context.action(format!(
+            "ORC {name} terminal failure {} with DriverPanicked={driver}",
+            error.error_name
+        ));
+        let values = session.execute(sum("valid")).and_then(unsigned_rows)?;
+        ensure!(
+            values == [1024 * (11 + 12)],
+            "valid ORC neighbor after {name} failed: {values:?}"
+        );
+        verify_functional_rows(&mut session, &scan)?;
+    }
+    drop(session);
+    await_resource_convergence(context, &baseline, "ORC failure isolation")?;
+    require_three_backends(context)?;
+    Ok(())
 }
 
 fn cancel_held_read(

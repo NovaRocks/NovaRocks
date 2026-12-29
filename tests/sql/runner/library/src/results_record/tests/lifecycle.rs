@@ -232,7 +232,7 @@ fn declarations_keep_static_suite_facts_and_own_missing_logical_paths() {
         fs::write(path.join("sql/one.sql"), "SELECT 1;").unwrap();
         fs::write(
             path.join("suite.toml"),
-            format!("{metadata}[functional]\nprimary = 'limit'\n"),
+            format!("{metadata}[case_fixture_inputs]\none = [{{path = 'tests/sql/fixtures/select.py', kind = 'member'}}]\n[functional]\nprimary = 'limit'\n"),
         )
         .unwrap();
     }
@@ -302,9 +302,28 @@ fn declarations_keep_static_suite_facts_and_own_missing_logical_paths() {
                 {"path": format!("{prefix}/suite.toml"), "kind": "container"},
                 {"path": format!("{prefix}/init.sql"), "kind": "container"},
                 {"path": format!("{prefix}/cleanup.sql"), "kind": "container"},
+                {"path": "tests/sql/fixtures/select.py", "kind": "member"},
             ])
         );
     }
+    let mut invalid = suites.clone();
+    let fixtures = &mut invalid
+        .get_mut("regular")
+        .unwrap()
+        .manifest
+        .case_fixture_inputs;
+    let mut entries = fixtures.remove("one").unwrap();
+    entries[0].path = "fixtures/../select.py".into();
+    fixtures.insert("unknown".into(), entries);
+    let errors = crate::suite_manifest::functional_members(&invalid)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        errors.contains("case_fixture_inputs.unknown")
+            && errors.contains("no such case")
+            && errors.contains("repository-relative path"),
+        "{errors}"
+    );
     fs::write(corpus.join("regular/sql/two.sql"), "SELECT 2;").unwrap();
     fs::remove_file(corpus.join("regular/suite.toml")).unwrap();
     let mut suites = crate::config::build_suite_configs(dir.path()).unwrap();

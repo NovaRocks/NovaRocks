@@ -540,6 +540,9 @@ pub(crate) fn declarations(
             }
             inputs.extend(containers.iter().cloned());
             let manifest = &suite.manifest;
+            if let Some(fixtures) = manifest.case_fixture_inputs.get(case) {
+                inputs.extend_from_slice(fixtures);
+            }
             let explicit_only = manifest.case_is_explicit(case);
             let mut value = json!({
                 "case": case,

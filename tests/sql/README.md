@@ -405,3 +405,15 @@ tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh \
 语句失败与 mismatch 非零退出，原始 FAIL 保留。未传 `--write-actual-dir` 也由失败材料根保存 case/expected/actual/diff；默认根为 `logs/sql-test-failures`，可用 `--failure-artifact-dir` 或现有环境变量选择真实独占材料位置。FE/BE 日志、suite hook错误、primary error和cleanup error分别记录，cleanup失败不能被结果 PASS 覆盖。每次重跑换新材料根，不自动复跑或删除旧失败。
 
 suite init失败仍执行所属cleanup一次；case失败不跳过正常cleanup；runner拥有实际cluster shutdown和残留进程核对。执行成功、SQL ERR、取消、owner排空、进程退出是不同事实。定向通过不覆盖全量 raw FAIL，批准的本次例外与运行结果分别表达。
+
+### 案例的夹具归属
+
+在套件的 `suite.toml` 中按案例声明额外输入。路径从仓库根目录起算，
+使用 `/` 分隔。独占文件用 `member`，共享文件用 `container`，
+每个实际使用者都要登记。原生清单列举时会检查案例名和路径，
+并把声明追加到该案例的 `owned_inputs`。例如
+
+```toml
+[case_fixture_inputs]
+example = [{ path = "tests/sql/fixtures/example/setup.py", kind = "member" }]
+```
