@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0458
+    scope: "Replace the single MATCHED action tag with the selected clause ordinal."
+    link: "ADR-0458-route-ordered-merge-actions-by-target-position.md"
   - id: ADR-0453
     scope: "UPDATE and MERGE version admission and inherited sequence numbers on unallocated files"
     link: "ADR-0453-bind-iceberg-row-changes-to-the-target-version.md"
@@ -69,7 +72,7 @@ Trino 的 MERGE 规划对 `(unique_id, case_number)` 做 MarkDistinct：已匹�
 2. **原文件继承规则。** 没有 `first_row_id` 的文件，其 `_row_id` 和 `_last_updated_sequence_number` 都为 SQL NULL。有 `first_row_id` 时沿原存储值与数据序列号的继承规则合成，算术保持受检，不补造 id。
 3. **快照事实规则。** 源观察只陈述准确所选 snapshot 是否有 row range，包含 SnapshotTo 观察。MV 基表要求 v3 且所选快照有范围；拒绝说明所选 snapshot 与执行一次 v3 提交（例如 OPTIMIZE）的恢复方法。这个字段不命名为永久 MV 能力。目标表只要求 v3；新建 MV 目标不注入属性，CTAS 只确保 v3。用户显式给出的属性原样作为普通属性保存。
 4. **MOR物理匹配规则。** MERGE 以 `_file IS NOT NULL` 表示已匹配。UPDATE/UPDATE FROM 对每行按 `(_file,_pos)` 判重；MERGE 对全部已匹配行按 `(_file,_pos,命中子句)` 判重，包括未命中子句的行，以及只有 WHEN NOT MATCHED 的语句。未匹配插入行不参与目标行断言。
-5. **MOR先断言后无动作过滤规则。** 未命中子句的已匹配行必须先参与断言，再过滤无动作行。当前最多一个 WHEN MATCHED，动作码与该子句一一对应，0 表示未命中；若扩展多个子句，第三键必须采用实际子句序号，不能用动作种类合并子句。
+5. **MOR先断言后无动作过滤规则。** 未命中子句的已匹配行必须先参与断言，再过滤无动作行。[ADR-0458](ADR-0458-route-ordered-merge-actions-by-target-position.md) 已将第三键改为实际子句序号，0 表示未命中。不同子句的相同动作仍按不同组处理。
 6. **规划声明规则。** failure-contract 定义 SQL 域违约原因；FE 规划在准确断言上声明，依次经物理计划、package 与 LocalCompiler 传到 BE。键控断言失败沿 Data 类返回所声明原因；没有声明的断言仍返回原中立原因 7:317。执行侧不解释 SQL 语句种类，不解析消息以决定原因。
 7. **协议投影规则。** Trino 边界只按声明原因投影 `MERGE_TARGET_ROW_MULTIPLE_MATCHES`、119 与 USER_ERROR。MERGE 文本为 `One MERGE target table row matched more than one source row`；UPDATE FROM 使用 UPDATE 替换 MERGE。文本不加内部 code 前缀或发布终态后缀，诊断继续保留原失败位置和发布事实。其他失败映射不变。
 8. **精确版本规则。** package 新增声明身份是计划合同变化，随 plan contract revision 与原生 exact-island 身份更新。无旧格式透明读取、跨版本降级或 statement-text fallback。断言成功、写入提交与实际退出仍分别取证。

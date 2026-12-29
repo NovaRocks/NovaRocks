@@ -959,6 +959,7 @@ fn change_stream_source(
             p::FragmentSink::Router {
                 effect,
                 routes: Box::from([p::ChangeStreamRoute {
+                    when_true: None,
                     route_id: c::ConnectorWriteRouteId::from_bytes([9; 32]),
                     write_target_ordinal: c::WriteTargetOrdinal::try_new(0).unwrap(),
                     accepted_effects: Box::from([c::ConnectorRowMutationEffect::Insert]),

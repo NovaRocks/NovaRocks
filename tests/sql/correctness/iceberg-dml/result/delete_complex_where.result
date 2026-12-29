@@ -3,3 +3,10 @@
 id	k	label
 1	10	X
 3	30	Z
+
+-- query 15
+-- types	integer	integer	varchar
+id	k	label
+1	10	X
+3	30	Z
+9	90	AX

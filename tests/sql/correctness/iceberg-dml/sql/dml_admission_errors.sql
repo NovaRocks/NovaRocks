@@ -21,8 +21,7 @@ CREATE OR REPLACE TABLE sqlp5_duplicate_column (id INT, id BIGINT);
 UPDATE sqlp5_reject_target SET target.id = 1;
 
 -- query 4
--- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 MERGE INTO sqlp5_reject_target target USING sqlp5_reject_source source ON target.id = source.id
 WHEN MATCHED THEN DELETE
 WHEN MATCHED THEN DELETE;
@@ -59,10 +58,12 @@ CREATE TABLE reject_table LIKE stable_source;
 -- query 12
 -- @skip_result_check=true
 CREATE SCHEMA "ice_rest".reject_ns;
-CREATE TABLE "ice_rest".reject_ns.target (id INT);
+CREATE TABLE "ice_rest".reject_ns.target (id INT) WITH (format_version = 2);
+INSERT INTO "ice_rest".reject_ns.target VALUES (7), (8);
 
 -- query 13
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @skip_result_check=true
+-- @expect_update_count=2
 DELETE FROM "ice_rest".reject_ns.target
 WHERE id IN (SELECT id FROM "ice_rest".reject_ns.target);
 

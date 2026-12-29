@@ -248,6 +248,7 @@ pub fn build(shape: Shape) -> Result<Fragment, ValidationErrors> {
         FragmentSink::Router {
             effect,
             routes: Box::from([ChangeStreamRoute {
+                when_true: None,
                 route_id: write_route_id(4),
                 write_target_ordinal: write_target_ordinal(0),
                 accepted_effects: Box::from([ConnectorRowMutationEffect::Insert]),

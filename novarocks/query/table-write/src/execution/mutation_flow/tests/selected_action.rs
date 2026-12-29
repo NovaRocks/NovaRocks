@@ -22,7 +22,7 @@ use novarocks_physical_plan::{FragmentId, NodeId, NodeKind, PhysicalPlan, ValueI
 // replace connector reads; production SQL analysis, folding, optimization and
 // physical completion still author every expression inspected below.
 fn compile_selected_action(
-    matched_action: Option<i32>,
+    matched_action: Option<MergeEffect>,
     matched_predicate: &str,
     insert_predicate: &str,
     insert: bool,
@@ -92,7 +92,7 @@ fn selected_action_author(plan: &PhysicalPlan) -> (FragmentId, NodeId, RootOrdin
     let field = result
         .fields
         .iter()
-        .find(|field| field.alias.as_deref().unwrap_or(&field.name) == "__nr_merge_action")
+        .find(|field| field.alias.as_deref().unwrap_or(&field.name) == "__nr_merge_clause")
         .unwrap();
     let mut fragment = result.fragment;
     let mut value: ValueId = field.value;
@@ -144,7 +144,7 @@ fn is_rand(kind: &ExprKind) -> bool {
 
 #[test]
 fn volatile_when_has_one_physical_author_per_clause() {
-    for matched in [MERGE_ACTION_MATCHED_UPDATE, MERGE_ACTION_MATCHED_DELETE] {
+    for matched in [MergeEffect::Replace, MergeEffect::Delete] {
         let authored = compile_selected_action(
             Some(matched),
             "rand() > DOUBLE '0.5'",
@@ -256,11 +256,7 @@ fn scalar(plan: &PhysicalPlan, unit: &BoundExprSet, expr: ExprId) -> Option<Sele
 fn literal_when_matrix_retains_truth_only_case_and_exact_action_tags() {
     // FALSE and UNKNOWN must never select a mutation. Inspect the compiler's
     // actual CASE/constant structure rather than interpreting it in this test.
-    for matched in [
-        None,
-        Some(MERGE_ACTION_MATCHED_UPDATE),
-        Some(MERGE_ACTION_MATCHED_DELETE),
-    ] {
+    for matched in [None, Some(MergeEffect::Replace), Some(MergeEffect::Delete)] {
         for (predicate, rejected_guard) in [
             ("TRUE", None),
             ("FALSE", Some(SelectedScalar::Boolean(false))),
@@ -302,8 +298,11 @@ fn literal_when_matrix_retains_truth_only_case_and_exact_action_tags() {
                     .map(|id| unit.definition(*id))
                     .collect::<Vec<_>>()
             );
-            let mut expected = matched.into_iter().map(i64::from).collect::<Vec<_>>();
-            expected.push(3);
+            let expected: Vec<i64> = if matched.is_some() {
+                vec![1, 2]
+            } else {
+                vec![1]
+            };
             let actual = when_then
                 .iter()
                 .map(|(_, then)| scalar(plan, unit, *then))
@@ -334,12 +333,13 @@ fn literal_when_matrix_retains_truth_only_case_and_exact_action_tags() {
 #[test]
 fn insert_only_checks_matched_target_positions_without_synthetic_identity() {
     let assertion = mor_merge_pre_expand_assertion(&fixture_merge_layout()).unwrap();
+    assert_eq!(assertion.partition_key_count, Some(2));
     assert_eq!(
         assertion.key_columns,
         vec![
             (0, "_file".into()),
             (1, "_pos".into()),
-            (6, "__nr_merge_action".into()),
+            (6, "__nr_merge_clause".into()),
         ]
     );
     assert!(

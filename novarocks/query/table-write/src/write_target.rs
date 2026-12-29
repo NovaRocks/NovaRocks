@@ -127,7 +127,10 @@ impl ConnectorWriteTargetBinding {
                 Some(novarocks_catalog::connector::connector_write_column(
                     &self.metadata,
                     ordinal,
-                    None,
+                    novarocks_catalog::connector::connector_write_default_at(
+                        &self.metadata.planning_facts,
+                        ordinal,
+                    ),
                 ))
             })
             .collect()

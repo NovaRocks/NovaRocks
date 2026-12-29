@@ -33,10 +33,22 @@ under the License.
 DELETE FROM table_name [ @branch ] [ WHERE condition ]
 ```
 
-普通比较不会选中 NULL，删除缺失值用 IS NULL。当前 DELETE 谓词不支持子查询和 LIKE，即使相同条件在 SELECT 中有效。先对相同目标做 SELECT，再用支持的 EXPLAIN 形式查看路径。预览和写入之间其他提交仍可能改变结果。
+普通比较不会选中 NULL，删除缺失值用 IS NULL。主分支和指定分支都支持 LIKE、IN、NOT IN 和可规划的相关 EXISTS。只有条件为 TRUE 才删除。先对相同目标做 SELECT，再用支持的 EXPLAIN 形式查看路径。预览和写入之间其他提交仍可能改变结果。
 
 - 主分支能确认目标文件中的整批行都命中时，可通过元数据移除文件引用。不能仅由谓词看似匹配分区就判定执行方式。
 - 需要逐行处理时，V1 不支持，V2 使用位置删除，V3 可使用删除向量。原始文件可能仍被历史快照引用。保留策略和物理清理见[维护](../connectors/iceberg/maintenance.md)。
+
+## 用子查询筛选
+
+假设 orders 只有订单 7、8、9，blocked 只有 8、8 和 NULL。下列三种写法分别从这个初态开始。先用相同的 WHERE 查询订单号，再决定是否执行删除。
+
+```sql
+DELETE FROM orders WHERE id NOT IN (SELECT id FROM blocked);
+DELETE FROM orders WHERE id IN (SELECT id FROM blocked);
+DELETE FROM orders WHERE EXISTS (SELECT 1 FROM blocked b WHERE b.id=orders.id);
+```
+
+第一句删 0 行。8 在列表中，7 和 9 与 NULL 比较的结果为未知。后两句各删 1 行，都只删除订单 8。EXISTS 只判断子查询是否返回过行。即使 blocked 里有两条 8，也不会重复计数。
 
 ## 示例
 

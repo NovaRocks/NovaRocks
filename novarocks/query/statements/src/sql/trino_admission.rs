@@ -591,13 +591,7 @@ fn select_trino_statement_owner(
         Statement::FastForwardBranch(node) => Prepare(Preparation::FastForwardBranch(node)),
         Statement::ShowBranches(node) => Prepare(Preparation::ShowBranches(node)),
         Statement::Insert(node) => Prepare(Preparation::Insert(node)),
-        Statement::Delete(node) => {
-            if let Some(predicate) = &node.predicate {
-                super::dml_admission::admit_delete_predicate(source, predicate)
-                    .map_err(QueryServiceError::from_user_error)?;
-            }
-            Prepare(Preparation::Delete(node))
-        }
+        Statement::Delete(node) => Prepare(Preparation::Delete(node)),
         Statement::Update(node) => Prepare(Preparation::Update(node)),
         Statement::Merge(node) => Prepare(Preparation::Merge(node)),
         Statement::Call(node)
@@ -962,6 +956,9 @@ mod tests {
             "EXPLAIN DELETE FROM lake.db.t WHERE part > 10",
             "EXPLAIN (TYPE LOGICAL, FORMAT TEXT) DELETE FROM lake.db.t WHERE part > 10",
             "EXPLAIN DELETE FROM lake.db.t",
+            "EXPLAIN DELETE FROM lake.db.t WHERE part IN (SELECT 1)",
+            "EXPLAIN DELETE FROM lake.db.t WHERE part LIKE 'a%'",
+            "EXPLAIN DELETE FROM lake.db.t WHERE EXISTS (SELECT 1 WHERE t.part = 1)",
         ] {
             let TrinoStatementAction::Prepare(TrinoStatementPreparation::ExplainDelete(delete)) =
                 admit(sql).unwrap()
@@ -979,13 +976,6 @@ mod tests {
             );
             assert_eq!(delete.predicate.is_some(), sql.contains("WHERE"), "{sql}");
         }
-        let sql = "EXPLAIN DELETE FROM lake.db.t WHERE part IN (SELECT 1)";
-        let refused = admit(sql).unwrap_err();
-        let execution = admit("DELETE FROM lake.db.t WHERE part IN (SELECT 1)").unwrap_err();
-        assert_eq!(
-            refused.user_error().unwrap().code(),
-            execution.user_error().unwrap().code()
-        );
     }
 
     #[test]

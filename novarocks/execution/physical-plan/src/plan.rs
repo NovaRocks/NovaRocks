@@ -964,6 +964,8 @@ pub struct ChangeEventSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangeStreamRoute {
+    /// Optional output selecting physical deliveries after logical accounting.
+    pub when_true: Option<ValueId>,
     pub route_id: ConnectorWriteRouteId,
     pub write_target_ordinal: WriteTargetOrdinal,
     pub accepted_effects: Box<[ConnectorRowMutationEffect]>,

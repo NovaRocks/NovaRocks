@@ -55,6 +55,29 @@ use novarocks_connector_types::{
     StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
 };
 
+fn merge_clauses(update: Option<usize>, delete: bool, insert: bool) -> Vec<super::DmlMergeClause> {
+    use novarocks_connector_types::ConnectorRowMutationEffect as Effect;
+    let mut clauses = vec![];
+    if let Some(value) = update {
+        clauses.push(super::DmlMergeClause {
+            effect: Effect::Replace,
+            values: vec![(0, value)],
+        });
+    }
+    if delete {
+        clauses.push(super::DmlMergeClause {
+            effect: Effect::Delete,
+            values: vec![],
+        });
+    }
+    if insert {
+        clauses.push(super::DmlMergeClause {
+            effect: Effect::Insert,
+            values: vec![(0, 6)],
+        });
+    }
+    clauses
+}
 fn mor_test_layout() -> super::DmlMatchLayout {
     super::DmlMatchLayout {
         file: 0,
@@ -207,9 +230,8 @@ fn mor_update_and_merge_carry_old_file_slots_only_on_deletion() {
     let (merge, _) = super::build_merge_change_event_expand(
         producer,
         &targets,
-        true,
-        true,
-        true,
+        merge_clauses(Some(5), true, true),
+        None,
         &control,
         super::DmlMatchLayout {
             file_metadata,
@@ -323,9 +345,8 @@ fn mor_replacement_binds_new_partition_value_and_old_row_identity_once() {
             super::build_merge_change_event_expand(
                 input,
                 &columns,
-                true,
-                false,
-                false,
+                merge_clauses(Some(8), false, false),
+                None,
                 &crate::compiler::SqlCompileControl::unbounded(),
                 super::DmlMatchLayout {
                     columns: vec![super::DmlMatchColumn {
@@ -434,9 +455,8 @@ fn mor_merge_replace_inherits_actual_commit_sequence() {
     let (producer, applicability_ordinal) = super::build_merge_change_event_expand(
         mor_match_producer(),
         &columns,
-        true,
-        true,
-        true,
+        merge_clauses(Some(5), true, true),
+        None,
         &crate::compiler::SqlCompileControl::unbounded(),
         mor_test_layout(),
         sql_catalog![Value],
@@ -513,6 +533,7 @@ fn mor_update_assertion_uses_physical_position_and_file_colocation() {
         crate::planner::pipeline::insert_pre_expand_keyed_assert(
             &mut physical,
             &PreExpandKeyedAssertSpec {
+                partition_key_count: None,
                 declared_violation: None,
                 applicability_output_ordinal: None,
                 key_columns: vec![(0, "_file".into()), (1, "_pos".into())],
@@ -545,16 +566,15 @@ fn mor_merge_assertion_checks_no_action_rows_before_event_selection() {
     use crate::planner::physical::{PhysicalPlanKind, PreExpandKeyedAssertSpec};
     let control = crate::compiler::SqlCompileControl::unbounded();
     for (matched_update, matched_delete, expected_actions) in [
-        (true, false, vec![1, 3]),
-        (false, true, vec![2, 3]),
-        (false, false, vec![3]),
+        (true, false, vec![1, 2]),
+        (false, true, vec![1, 2]),
+        (false, false, vec![1]),
     ] {
         let (producer, applicability_ordinal) = super::build_merge_change_event_expand(
             mor_match_producer(),
             &[column("id")],
-            matched_update,
-            matched_delete,
-            true,
+            merge_clauses(matched_update.then_some(5), matched_delete, true),
+            None,
             &control,
             mor_test_layout(),
             sql_catalog![Value],
@@ -623,6 +643,7 @@ fn mor_merge_assertion_checks_no_action_rows_before_event_selection() {
         crate::planner::pipeline::insert_pre_expand_keyed_assert(
             &mut physical,
             &PreExpandKeyedAssertSpec {
+                partition_key_count: None,
                 declared_violation: None,
                 applicability_output_ordinal: Some(applicability_ordinal),
                 key_columns: vec![
@@ -687,9 +708,8 @@ fn mor_merge_id_update_keeps_unchanged_variant_declaration_and_writer_null_oblig
     let (expanded, _) = super::build_merge_change_event_expand(
         producer,
         &columns,
-        true,
-        false,
-        false,
+        merge_clauses(Some(5), false, false),
+        None,
         &crate::compiler::SqlCompileControl::unbounded(),
         super::DmlMatchLayout {
             columns: vec![
