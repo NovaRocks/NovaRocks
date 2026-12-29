@@ -170,10 +170,10 @@ FROM ${case_db}.route_left l JOIN ${case_db}.route_right r ON l.k = r.k;
 REFRESH MATERIALIZED VIEW ${case_db}.route_diamond;
 
 -- query 23
--- One stale diamond branch still binds to the older upstream endpoint.
+-- Both branches compute from the same leaf even across an upstream refresh.
 -- @skip_result_check=true
 -- @result_rows_where=row_count=1
--- @result_rows_expect=left_total=30
+-- @result_rows_expect=left_total=36
 -- @result_rows_expect=right_total=36
 -- @result_rows_count=1
 SELECT count(*) AS row_count, max(left_total) AS left_total, max(right_total) AS right_total
@@ -207,24 +207,10 @@ def table_edges(view):
         for item in view["refresh_state"]["source-states"] if item["type"] == "table"
     ]
 
-def edge(view, snapshot):
-    pointer = view["storage_pointer"]
-    return ("ice_rest", pointer["namespace"], pointer["name"], view["storage_uuid"], snapshot, "main")
-
-[old_edge] = table_edges(left)
-old_snapshot = old_edge[4]
-new_snapshot = upstream["storage_snapshot"]
-assert old_snapshot != new_snapshot, (old_snapshot, new_snapshot)
-assert old_edge == edge(upstream, old_snapshot), old_edge
-assert table_edges(right) == [edge(upstream, new_snapshot)], table_edges(right)
-assert sorted(table_edges(diamond)) == sorted([
-    edge(left, left["storage_snapshot"]), edge(right, right["storage_snapshot"]),
-]), table_edges(diamond)
-upstream_name = upstream["storage_pointer"]["name"]
-storage = read_json(uri, "v1", "namespaces", namespace, "tables", upstream_name)["metadata"]
-old_summary = helpers["member"](storage["snapshots"], "snapshot-id", old_snapshot)["summary"]
-assert old_summary[helpers["PUBLICATION"]] != upstream["publication_record"], old_summary
-assert json.loads(old_summary["refresh-state"])["view-version-id"] == upstream["version"], old_summary
+for view, dependencies in [(left, [upstream]), (right, [upstream]), (diamond, [upstream, left, right])]:
+    assert table_edges(view) == table_edges(upstream), view
+    actual = {(x["uuid"], x["version-id"]) for x in view["refresh_state"]["source-states"] if x["type"] == "view"}
+    assert actual == {(dep["view_uuid"], dep["version"]) for dep in dependencies}, actual
 
 base = read_json(uri, "v1", "namespaces", namespace, "tables", "route_source")["metadata"]
 current_schema = helpers["member"](base["schemas"], "schema-id", base["current-schema-id"])
@@ -243,7 +229,7 @@ PYTHON
 -- Inside the one-day grace period the reader sees the last published diamond.
 -- @skip_result_check=true
 -- @result_rows_where=row_count=1
--- @result_rows_expect=left_total=30
+-- @result_rows_expect=left_total=36
 -- @result_rows_expect=right_total=36
 -- @result_rows_count=1
 SELECT count(*) AS row_count, max(left_total) AS left_total, max(right_total) AS right_total

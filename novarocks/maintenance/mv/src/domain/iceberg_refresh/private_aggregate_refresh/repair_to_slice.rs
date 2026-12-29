@@ -191,7 +191,7 @@ pub(super) async fn prepare(
         return Ok(None);
     }
 
-    let source = io.captured_sources().require(&window.table)?;
+    let source = io.captured_sources().occurrence(window.occurrence.get())?;
     let original = repair.receipt.request();
     let to = repair.receipt.to_metadata();
     let schema = observe_source_schema(
@@ -244,15 +244,9 @@ pub(super) async fn prepare(
         }],
         keys.into(),
     )?;
-    let request = ConnectorReadSourcePreparationRequest::current_at_snapshot(
-        original.name().clone(),
-        original.observed_table().clone(),
-        original.observed_source_facts().clone(),
-        original.object_id().clone(),
-        window.to_snapshot,
-        original.to_revision().clone(),
-    )
-    .with_exact_partition_slice(slice)?;
+    let request = original
+        .to_snapshot_request()
+        .with_exact_partition_slice(slice)?;
     let receipt = io
         .source_read(
             ports,
@@ -288,7 +282,9 @@ fn matches_snapshot_request(
     matches!(
         candidate.selection(),
         ConnectorReadSourceSelection::CurrentAtSnapshot(_)
-    ) && candidate.selection() == expected.selection()
+            | ConnectorReadSourceSelection::Snapshot(_)
+    ) && candidate.uses_current_schema() == expected.uses_current_schema()
+        && candidate.selection() == expected.selection()
         && candidate.name() == expected.name()
         && candidate.object_id() == expected.object_id()
         && candidate.observed_table() == expected.observed_table()
@@ -352,7 +348,7 @@ mod tests {
     use novarocks_connector_types::ConnectorChangePartitionTransform;
 
     #[test]
-    fn repair_to_slice_requires_the_current_projection_even_at_the_same_snapshot() {
+    fn repair_to_slice_requires_the_same_projection_even_at_the_same_snapshot() {
         use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
         use novarocks_connector_api::connector::read_stack::SchemaTableName;
         use novarocks_connector_types::{
@@ -403,7 +399,7 @@ mod tests {
         let current = request(true);
         let snapshot = request(false);
         assert!(matches_snapshot_request(&current, &current));
-        assert!(!matches_snapshot_request(&snapshot, &snapshot));
+        assert!(matches_snapshot_request(&snapshot, &snapshot));
         assert!(!matches_snapshot_request(&snapshot, &current));
     }
 

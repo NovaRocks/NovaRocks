@@ -21,7 +21,7 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-按当前定义和源数据更新已物化的结果。刷新可能写入文件和发布快照。
+按当前定义和源数据更新已物化的结果。刷新可能写入文件和发布快照。只写本次指定的对象。上游过期时按定义计算，无须先刷新上游。相同表可在各处读取不同分支或时间点，见[选择不同输入](../connectors/iceberg/materialized-views.md#对同一张表选择不同输入)。
 
 刷新者的行过滤和列掩码会影响写入结果。换用户或修改规则不会自动替换已发布的数据，详见[策略与全量恢复](../connectors/iceberg/materialized-views.md#策略如何影响刷新结果)。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
 
@@ -33,7 +33,7 @@ REFRESH MATERIALIZED VIEW view_name
 
 执行者需要目标物化视图的 `UPDATE`。从执行者及其提交时的组开始，[逐层检查定义的读取权限](../security/access.md#刷新经过多层视图时)。例如定义直接汇总订单表时，执行者还要能读取涉及的订单列。即使本次无需写入，也要通过这些检查。
 
-先看 SHOW CREATE、基表当前快照和上次刷新信息。需要预先评估代价时使用 EXPLAIN REFRESH MATERIALIZED VIEW。全量、增量和无变化的选择受定义、历史可用性和实际实现限制。返回值不能直接当作新增的源行数。
+先看 SHOW CREATE、每次基表引用选中的快照和上次刷新信息。需要预先评估代价时使用 EXPLAIN REFRESH MATERIALIZED VIEW。全量、增量和无变化的选择受定义、历史可用性和实际实现限制。返回值不能直接当作新增的源行数。
 
 ## 示例
 

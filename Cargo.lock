@@ -3922,6 +3922,7 @@ dependencies = [
  "anyhow",
  "arrow",
  "bytes",
+ "chrono-tz",
  "crc32c",
  "futures",
  "hashlink",

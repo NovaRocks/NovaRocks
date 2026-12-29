@@ -775,6 +775,14 @@ fn paused_and_unknown_feature_runs_do_not_bind_runtime_inputs() {
 fn default_selection_accepts_the_default_launch_inputs() {
     let scenarios = crate::scenarios::all();
     for scenario in select(&scenarios, &[]).expect("select default system baseline") {
+        assert!(
+            !matches!(
+                scenario.declaration().fixture,
+                ScenarioFixture::PrivateRest | ScenarioFixture::PublicationRest
+            ),
+            "default scenario {} requires private MinIO",
+            scenario.name()
+        );
         scenario
             .validate_runner_inputs(novarocks_cluster_harness::LaunchProfile::FaultScenario)
             .unwrap_or_else(|error| panic!("default scenario {}: {error:#}", scenario.name()));

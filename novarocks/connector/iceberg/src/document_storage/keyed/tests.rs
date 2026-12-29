@@ -615,7 +615,7 @@ fn keyed_writes_keep_large_records_and_reject_dangling_roots() {
     assert_eq!(result.summary[&key], encode_record(record).unwrap());
     let summary = result.summary.into_iter().collect::<HashMap<_, _>>();
     assert_eq!(
-        parse_snapshot_records(&summary, true).unwrap(),
+        parse_summary_records(&summary, &crate::iceberg::spec::Operation::Append, true).unwrap(),
         documents.records
     );
     let dangling = KeyedCreate {
@@ -664,7 +664,7 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
         props.insert(root_key("novarocks.mv"), root.identity().to_hex());
         props
     };
-    let current = binding(7, mapping.identity());
+    let current = binding(8, mapping.identity());
     let id = current.identity();
     let mut dangling = graph(current.clone());
     dangling.insert(root_key("novarocks.mv"), GOLDEN_ID.into());
@@ -676,41 +676,18 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
         ),
         (
             "refresh-state".into(),
-            r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
+            r#"{"view-uuid":"00000000-0000-0000-0000-0000000000ff","view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
         ),
     ]);
-    let definition = document("definition", 1, vec![]);
-    let legacy = document(
-        "interpretation",
-        3,
-        vec![("definition".into(), definition.identity())],
-    );
-    let old = document(
-        "binding",
-        2,
-        vec![
-            ("definition".into(), definition.identity()),
-            ("interpretation".into(), legacy.identity()),
-            ("mapping".into(), mapping.identity()),
-        ],
-    );
-    let mut retired = super::calculation_test_support::properties(&[
-        definition,
-        legacy,
-        mapping.clone(),
-        old.clone(),
-    ]);
-    retired.insert(root_key("novarocks.mv"), old.identity().to_hex());
     vec![
-        (metadata(retired), None),
         (metadata(graph(current)), Some(id)),
         (
             with_snapshots(metadata(dangling.clone()), vec![pair]),
             Some(id),
         ),
         (metadata(dangling), None),
-        (metadata(graph(binding(7, interpretation.identity()))), None),
-        (metadata(graph(binding(8, mapping.identity()))), None),
+        (metadata(graph(binding(8, interpretation.identity()))), None),
+        (metadata(graph(binding(u32::MAX, mapping.identity()))), None),
     ]
 }
 

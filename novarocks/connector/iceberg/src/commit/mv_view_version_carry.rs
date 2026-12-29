@@ -153,15 +153,14 @@ impl Preparer for VersionCarryPreparer {
             refresh_state::replace_version(carrier.standard, self.carry.view.committed_version_id)
                 .map_err(document_error)?;
         let mut carried = carry_records_and_closure(metadata, active)?;
-        if carried
+        use crate::document_storage::keyed::{keys, record};
+        carried.summary.insert(
+            keys::record_key(&carrier.publication.owner, &carrier.publication.name),
+            record::encode_record(&carrier.publication).map_err(document_error)?,
+        );
+        carried
             .summary
-            .insert(refresh_state::SUMMARY_KEY.into(), updated.clone())
-            .is_none()
-        {
-            return Err(conflict(
-                "MV view version carry lost its original standard record",
-            ));
-        }
+            .insert(refresh_state::SUMMARY_KEY.into(), updated.clone());
         let snapshot_id = view.stage_snapshot_id()?;
         let mut witness = Sha256::new();
         witness.update(b"novarocks.iceberg.mv.view-version-carry.v1\0");
@@ -186,7 +185,7 @@ impl Preparer for VersionCarryPreparer {
             view,
             intent,
             snapshot_id,
-            Operation::Replace,
+            Operation::Append,
             manifests,
             carried.summary,
             false,

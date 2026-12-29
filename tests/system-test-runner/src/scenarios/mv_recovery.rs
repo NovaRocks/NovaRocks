@@ -7,6 +7,7 @@ mod private_aggregate_concurrent;
 mod private_aggregate_maintenance;
 mod private_aggregate_withdrawal;
 mod reconciliation;
+mod refresh_source_roundtrip;
 mod rewrite_projection;
 mod same_fe;
 mod snapshot_expiration;
@@ -58,6 +59,7 @@ const TASK_EXECUTION_FAILURE_MARKER: &str =
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     let mut entries: Vec<Box<dyn Scenario>> = vec![
         Box::new(MvLakeRestart::default()),
+        Box::new(refresh_source_roundtrip::Roundtrip::default()),
         Box::new(MvExternallyTriggeredRefresh::default()),
         Box::new(private_aggregate::AggregateResetColdRecovery::default()),
         Box::new(MvConcurrentExternalRefresh::default()),
@@ -467,8 +469,8 @@ impl Scenario for MvExternallyTriggeredRefresh {
         )?;
         let upstream = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
         let upstream_commits = proxy.mutation_counts("ns", &orders_storage);
-        let upstream_snapshot = window_snapshot(&upstream)?;
         let root = load_metadata(context, &rest, "ns", "orders")?;
+        let root_snapshot = window_snapshot(&root)?;
         ensure!(
             super::mv_uea7_documents::wire::Graph::from_metadata(&upstream)?
                 .record_snapshot_watermarks(&window_record(&upstream)?)?
@@ -480,7 +482,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             .map(|target| CapturedStorage::capture(context, &rest, target))
             .into_iter()
             .collect::<Result<Vec<_>>>()?;
-        context.action("refresh two downstream targets independently from the same upstream P");
+        context.action("refresh two downstream targets independently from the same current leaf");
         let actors = targets.map(|target| {
             spawn_refresh(
                 context.sql_user().to_owned(),
@@ -502,9 +504,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "downstream refresh sent an upstream mutation"
         );
         for (target, storage) in targets.into_iter().zip(&storage) {
-            let label = format!("{target}-published-upstream");
+            let label = format!("{target}-expanded-upstream");
             let current = window_metadata(context, &rest, &storage.name, &label)?;
-            require_window_metadata_watermark(&current, upstream_snapshot)?;
+            require_window_metadata_watermark(&current, root_snapshot)?;
             let summary = private_aggregate::summary(&current, window_snapshot(&current)?)?;
             let refresh =
                 novarocks_cluster_harness::mv_snapshot_oracle::RefreshState::from_summary(summary)?
@@ -512,18 +514,23 @@ impl Scenario for MvExternallyTriggeredRefresh {
             ensure!(
                 refresh.table_snapshot(
                     Self::CATALOG,
-                    upstream["table-uuid"]
+                    root["table-uuid"]
                         .as_str()
-                        .context("upstream S has no UUID")?,
+                        .context("root source has no UUID")?,
                     Some("main"),
-                )? == Some(upstream_snapshot),
-                "downstream did not record the actual named upstream scan"
+                )? == Some(root_snapshot)
+                    && refresh.source_states.len() == 2
+                    && refresh.source_states.iter().any(|source| matches!(
+                        source, novarocks_cluster_harness::mv_snapshot_oracle::SourceState::View { catalog, name, .. }
+                            if catalog == Self::CATALOG && name == "orders_mv"
+                    )),
+                "downstream should record the upstream view and its current leaf"
             );
             storage.assert_rows(
                 context,
                 &row_reader,
                 &current,
-                &[(1, 10), (2, 20), (3, 30), (4, 40)],
+                &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
                 ["k1", "v2"],
                 &label,
             )?;
@@ -541,8 +548,8 @@ impl Scenario for MvExternallyTriggeredRefresh {
             context,
             &mut conn,
             "SELECT k1, v2 FROM system_mv_external.ns.downstream_peer_mv ORDER BY k1",
-            &[(1, 10), (2, 20), (3, 30), (4, 40)],
-            "read the peer's original publication with default grace",
+            &[(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)],
+            "read the peer's independent publication with default grace",
         )?;
         require_read_only_catalog_requests(&proxy, public_read_offset)?;
         conn.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
@@ -732,11 +739,11 @@ fn verify_nested_refresh(
         PublicationAction::TableLoad.as_str(),
         PublicationFault::BeforeDispatchForbidden.as_str(),
         "ns",
-        &upstream_storage,
+        "nested_source",
     )?;
     let failure = successor
         .execute(REFRESH)
-        .expect_err("rebuild requires the available publication of its bound upstream");
+        .expect_err("rebuild requires its expanded leaf");
     let _ = mv_public_error(&failure)?;
     ensure!(
         denied
@@ -747,12 +754,12 @@ fn verify_nested_refresh(
             && upstream == load_metadata(context, rest, "ns", &upstream_storage)?
             && target_commits == proxy.mutation_counts("ns", target_storage)
             && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
-        "unavailable upstream must refuse nested rebuild before either MV is changed"
+        "unavailable leaf must refuse nested rebuild before either MV is changed"
     );
     execute(
         context,
         &mut successor,
-        "rebuild only the downstream MV from the exact available upstream publication",
+        "rebuild only the downstream MV from the current leaf",
         REFRESH,
     )?;
     let rebuilt = window_metadata(context, rest, target_storage, "downstream-rebuild")?;
@@ -774,12 +781,12 @@ fn verify_nested_refresh(
             && upstream_commits == proxy.mutation_counts("ns", &upstream_storage),
         "the late request changed the rebuilt D or rebuild mutated upstream U"
     );
-    require_window_metadata_watermark(&rebuilt, window_snapshot(&upstream)?)?;
+    require_window_metadata_watermark(&rebuilt, window_snapshot(&root)?)?;
     storage.assert_rows(
         context,
         row_reader,
         &rebuilt,
-        &[(2, 20), (3, 30)],
+        &[(2, 20), (3, 30), (4, 40)],
         ["k1", "v2"],
         "downstream-rebuild",
     )?;
@@ -790,7 +797,7 @@ fn verify_nested_refresh(
         &mut successor,
         "SELECT k1, v2 FROM system_mv_external.ns.nested_downstream ORDER BY k1",
         &[(2, 20), (3, 30), (4, 40)],
-        "expand the rebuilt public view through its stale upstream",
+        "read the rebuilt public view while the upstream stays stale",
     )?;
     require_read_only_catalog_requests(proxy, public_read_offset)?;
     successor.execute("RESET SESSION novarocks_enable_materialized_view_rewrite")?;
@@ -843,7 +850,7 @@ fn verify_repeated_no_change(
     let record = graph
         .snapshots
         .iter()
-        .find(|(snapshot, _)| Some(*snapshot) == graph.current)
+        .find(|(snapshot, _)| Some(*snapshot) == graph.publication)
         .and_then(|(_, record)| record.as_ref())
         .context("missing from the exact multi-occurrence publication")?;
     let main = |table| -> Result<Option<i64>> {
@@ -1387,7 +1394,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                     "storage_name": storage,
                     "storage_uuid": x["table-uuid"],
                     "actor_b_publication": y["current-snapshot-id"],
-                    "retried_actor_a_delete": rebased,
+                    "retried_actor_a_snapshot": rebased,
                     "retried_actor_a_publication": x["current-snapshot-id"],
                     "explicit_y_publication": final_storage["current-snapshot-id"],
                     "expected_x_bag": expected_x,
@@ -3610,12 +3617,15 @@ fn current_content_publication(
 ) -> Result<(i64, super::mv_uea7_documents::wire::Record)> {
     let graph = super::mv_uea7_documents::wire::Graph::from_metadata(metadata)?;
     let snapshot = graph.current.context("the MV has no Current snapshot")?;
+    let carrier = graph
+        .publication
+        .context("the MV has no applicable publication")?;
     let record = graph
         .snapshots
         .into_iter()
-        .find(|(id, _)| *id == snapshot)
+        .find(|(id, _)| *id == carrier)
         .and_then(|(_, record)| record)
-        .context("the MV has no Current publication record")?;
+        .context("the MV has no applicable publication record")?;
     Ok((snapshot, record))
 }
 
@@ -4713,7 +4723,9 @@ fn create_window_fixture(
         context,
         conn,
         "create isolated source-window MV",
-        &format!("CREATE MATERIALIZED VIEW {mv} AS SELECT k1,v2 FROM {source}"),
+        &format!(
+            "CREATE MATERIALIZED VIEW {mv} GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1,v2 FROM {source}"
+        ),
     )
 }
 fn hold_source_refresh(
@@ -4853,20 +4865,14 @@ fn require_full_refresh_rebase(
             .iter()
             .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(id))
     };
-    let append = find(current_id).context("rebased append is missing")?;
-    let delete_id = append["parent-snapshot-id"]
-        .as_i64()
-        .context("rebased append has no delete parent")?;
-    let delete = find(delete_id).context("rebased delete is missing")?;
+    let snapshot = find(current_id).context("rebased publication is missing")?;
     ensure!(
         current["table-uuid"] == previous["table-uuid"]
-            && append["summary"]["operation"] == "append"
-            && delete["summary"]["operation"] == "delete"
-            && delete["summary"]["novarocks.mv.full-refresh-stage.v1"].is_string()
-            && delete["parent-snapshot-id"].as_i64() == Some(previous_id),
-        "full refresh must attach the new delete/append pair to the actual previous main"
+            && snapshot["summary"]["operation"] == "overwrite",
+        "rebased full replacement must overwrite the previous main"
     );
-    Ok(delete_id)
+    super::mv_uea7_storage::assert_refresh_snapshot(Some(previous_id), snapshot)?;
+    Ok(current_id)
 }
 
 fn window_record(metadata: &serde_json::Value) -> Result<super::mv_uea7_documents::wire::Record> {
@@ -6057,8 +6063,8 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == 7 && interpretation.format.version == 5,
-        "keyed MV did not use B7/L5"
+        binding.format.version == 8 && interpretation.format.version == 5,
+        "keyed MV did not use B8/L5"
     );
     ensure!(
         optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_none(),
@@ -6082,7 +6088,7 @@ fn assert_keyed_mv_layout(
     );
     ensure!(
         graph.snapshots.iter().any(|(id, publication)| {
-            Some(*id) == graph.current
+            Some(*id) == graph.publication
                 && publication
                     .as_ref()
                     .and_then(|record| record.binding.as_deref())

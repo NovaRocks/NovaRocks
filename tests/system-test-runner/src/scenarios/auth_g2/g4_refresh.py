@@ -65,7 +65,7 @@ def refreshes(p, c):
         refresh_plan(admin, sql, "FullReplace", True)
     admin.sql(sql)
     if c.nova:
-        check(len(steps(p, state, old_t)) == 1 and steps(p, served, old_s) == ["append", "delete"],
+        check(len(steps(p, state, old_t)) == 1 and steps(p, served, old_s) == ["overwrite"],
               "aligned restricted state must be fully recomputed and published")
         refresh_plan(admin, sql, "NoChange", False, "SourcesUnchanged")
     admin.expect(read, [["east", 100], ["west", 20], [None, 30]])

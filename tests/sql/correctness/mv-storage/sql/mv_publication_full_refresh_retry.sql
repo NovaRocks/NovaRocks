@@ -68,28 +68,25 @@ Iru5SparkCommitInterop.checked("MV_FULL_REBASED") {
   val qualified = "ice_rest.ns_${uuid0}.__NR_PRIVATE_RESULT__"
   val table = Iru5SparkCommitInterop.table(spark, qualified)
   val current = table.currentSnapshot()
-  val rebuiltDelete = table.snapshot(current.parentId())
-  val external = table.snapshot(rebuiltDelete.parentId())
+  val external = table.snapshot(current.parentId())
   val original = table.snapshot(external.parentId())
-  val oldDelete = table.snapshot(original.parentId())
   require(table.snapshots().asScala.map(_.snapshotId()).toSet ==
-    Set(current, rebuiltDelete, external, original, oldDelete).map(_.snapshotId()),
-    "Expected exactly the original pair, one external commit and one rebuilt pair")
-  require(current.operation() == "append" && rebuiltDelete.operation() == "delete")
+    Set(current, external, original).map(_.snapshotId()),
+    "Expected the initial publication, one external commit and one rebuilt snapshot")
+  require(current.operation() == "overwrite" && original.operation() == "append")
   require(original.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     !external.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     current.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
     current.summary().get("novarocks.doc.v2.record.novarocks.mv~publication") != original.summary().get("novarocks.doc.v2.record.novarocks.mv~publication"))
   val publicState = "refresh-state"
   val privatePublication = "novarocks.doc.v2.record.novarocks.mv~publication"
-  require(Seq(oldDelete, external, rebuiltDelete).forall(s =>
+  require(Seq(external).forall(s =>
     !s.summary().containsKey(publicState) && !s.summary().containsKey(privatePublication)),
     "No intermediate or external snapshot may claim a complete publication")
   require(Seq(original, current).forall(s =>
     s.summary().containsKey(publicState) && s.summary().containsKey(privatePublication)),
-    "Each final append must carry the complete public and private record pair")
-  require(oldDelete.summary().containsKey("novarocks.mv.full-refresh-stage.v1") &&
-    rebuiltDelete.summary().containsKey("novarocks.mv.full-refresh-stage.v1"))
+    "Each publication must carry the complete public and private record pair")
+  require(Seq(original, current).forall(_.summary().containsKey("refresh-state")))
   val rows = spark.sql(s"SELECT k, v FROM $qualified ORDER BY k, v").collect().toVector
   require(rows.map(r => (r.getString(0), r.getLong(1))) == Vector(("east", 10L), ("west", 20L)))
 }
@@ -152,7 +149,6 @@ assert external["parent-snapshot-id"] == old
 assert external["summary"]["operation"] == "append"
 assert int(external["summary"]["added-records"]) == 1
 assert "novarocks.doc.v2.record.novarocks.mv~publication" not in external["summary"]
-assert "novarocks.mv.full-refresh-stage.v1" not in external["summary"]
 for key in ("current-schema-id", "default-spec-id", "schemas", "partition-specs"):
     assert before[key] == after[key], key
 assert {k: v for k, v in before["properties"].items() if k.startswith("novarocks.doc.")} == {
@@ -201,7 +197,6 @@ assert len(added) == 1 and added[0]["snapshot-id"] == after["current-snapshot-id
 external = added[0]
 assert external["parent-snapshot-id"] == old
 assert "novarocks.doc.v2.record.novarocks.mv~publication" not in external["summary"]
-assert "novarocks.mv.full-refresh-stage.v1" not in external["summary"]
 for key in ("current-schema-id", "default-spec-id", "schemas", "partition-specs"):
     assert before[key] == after[key], key
 assert {k: v for k, v in before["properties"].items() if k.startswith("novarocks.doc.")} == {

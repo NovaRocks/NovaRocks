@@ -366,6 +366,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 使用私有 Iceberg REST、对象存储与 1FE+3BE。并发用例还会启动对端 FE。先取得精确请求或原语句授权命中，再触发后续操作。按表 UUID、父头、实际转发和提交、文件与独立查询核实效果，保留终页、Worker 和原 Action 退出证据。
 
+- `mv/refresh-source-roundtrip` 核对同表多处选择、分支回退、空主分支与跨目录嵌套。按实际发布快照保存原始 refresh-state、对应元数据与 `refresh-source-index.json`，便于独立格式核对。
 - `mv/external-refresh-and-cold-recovery` 覆盖嵌套刷新、聚合 T 与 S 的独立接续、缺失汇总、实际撤回和物理整理。按表记录新增提交数，完整覆盖的内部阶段只算一次表提交。
 - `mv/concurrent-external-refresh` 在同 FE 和两个 FE 上检验冲突、后继发布和清理。需要原成功响应的暂停与丢弃响应分别选择。
 - `mv/content-unknown-publication` 区分已落地与未转发，检查原请求核实受阻后同 FE 的下一次刷新。`mv/content-late-landing` 保留原请求迟到、冷启动与完整性检查。

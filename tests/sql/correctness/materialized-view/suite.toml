@@ -118,7 +118,7 @@ env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
 
-[case_conditions.mv_view_non_current_read_rejected]
+[case_conditions.mv_view_source_choices]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []

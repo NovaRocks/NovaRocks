@@ -53,7 +53,7 @@ impl Fixture {
     }
     async fn with_source_explain(
         level: Option<novarocks_sql::compiler::ExplainLevel>,
-        source: Option<Arc<source_projection_tests::SourceFixture>>,
+        source: Option<Arc<source_projection::SourceFixture>>,
     ) -> Self {
         let mut control = StatementService::new(
             AdmissionConfig {
@@ -338,5 +338,5 @@ fn explain_domain_projection_preserves_actual_connector_cause_and_missing_pure_i
     );
 }
 
-#[path = "tests/source_projection_tests.rs"]
-pub mod source_projection_tests;
+#[path = "tests/source_projection.rs"]
+pub mod source_projection;

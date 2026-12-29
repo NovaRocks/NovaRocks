@@ -1,5 +1,5 @@
 ---
-id: ADR-0451
+id: ADR-0452
 title: "Report statement progress and usage from the original statement"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active

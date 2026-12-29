@@ -368,10 +368,9 @@ fn combined_slot_recovery_requires_the_selected_immutable_property_effect() {
     );
 }
 
-fn grouped(
+fn selected_snapshot_evidence(
     target: &ConnectorTableObjectId,
     publication: &ConnectorSnapshotRecord,
-    delete: Option<i64>,
 ) -> UnknownCommitEvidence {
     UnknownCommitEvidence {
         asserted_parent: Some(10),
@@ -384,10 +383,7 @@ fn grouped(
                 name: publication.name.clone(),
                 envelope: Bytes::from(encode_record(publication).unwrap()),
             }],
-            delete_stage: delete.map(|snapshot| KeyedSendDeleteStage {
-                snapshot,
-                witness: "exact original stage".into(),
-            }),
+            operation: ConnectorSnapshotOperation::Append,
             repartition_effect: None,
             refresh_state_digest: None,
         })),
@@ -395,7 +391,7 @@ fn grouped(
 }
 
 #[test]
-fn grouped_recovery_requires_a_stage_witness_or_the_exact_final_record_and_parent() {
+fn recovery_requires_the_exact_operation_record_and_parent() {
     let publication = record(b"original publication", None);
     let first = full(
         Some(10),
@@ -403,31 +399,32 @@ fn grouped_recovery_requires_a_stage_witness_or_the_exact_final_record_and_paren
         HashMap::new(),
         vec![],
     );
-    let evidence = grouped(&first.current.object_id, &publication, Some(19));
+    let evidence = selected_snapshot_evidence(&first.current.object_id, &publication);
     assert_eq!(
         conclusion(resolve(&first.current, Some(&first), &evidence).unwrap()),
         CommitConclusion::StillUnknown,
     );
-    let mut later = full(
-        Some(40),
-        vec![Snapshot::new(19, Some(10)), Snapshot::new(40, Some(20))],
+    let mut wrong = full(
+        Some(20),
+        vec![Snapshot::new(20, Some(19)).record(publication.clone())],
         HashMap::new(),
         vec![],
     );
     assert_eq!(
-        conclusion(resolve(&first.current, Some(&later), &evidence).unwrap()),
+        conclusion(resolve(&first.current, Some(&wrong), &evidence).unwrap()),
         CommitConclusion::InvalidatedUndetermined,
     );
-    later.snapshots[0].full_refresh_stage_witness = Some("exact original stage".into());
+    wrong.snapshots[0].parent = Some(10);
+    wrong.snapshots[0].operation = ConnectorSnapshotOperation::Overwrite;
     assert_eq!(
-        conclusion(resolve(&first.current, Some(&later), &evidence).unwrap()),
-        CommitConclusion::Committed(CommitProof::Snapshot),
+        conclusion(resolve(&first.current, Some(&wrong), &evidence).unwrap()),
+        CommitConclusion::InvalidatedUndetermined,
     );
 
     let append = full(
         Some(40),
         vec![
-            Snapshot::new(20, Some(19)).record(publication.clone()),
+            Snapshot::new(20, Some(10)).record(publication.clone()),
             Snapshot::new(40, Some(20)),
         ],
         HashMap::new(),
@@ -450,7 +447,7 @@ fn grouped_recovery_requires_a_stage_witness_or_the_exact_final_record_and_paren
 }
 
 #[test]
-fn grouped_negative_proof_excludes_both_stages_and_requires_complete_ancestry() {
+fn negative_proof_excludes_the_selected_snapshot_and_requires_complete_ancestry() {
     let publication = record(b"original publication", None);
     let alternative = full(
         Some(40),
@@ -462,7 +459,7 @@ fn grouped_negative_proof_excludes_both_stages_and_requires_complete_ancestry() 
         HashMap::new(),
         vec![],
     );
-    let evidence = grouped(&alternative.current.object_id, &publication, Some(19));
+    let evidence = selected_snapshot_evidence(&alternative.current.object_id, &publication);
     assert_eq!(
         conclusion(resolve(&alternative.current, Some(&alternative), &evidence).unwrap()),
         CommitConclusion::NotCommitted(CommitProof::NegativeProof),
@@ -479,7 +476,7 @@ fn grouped_negative_proof_excludes_both_stages_and_requires_complete_ancestry() 
         Some(40),
         vec![
             Snapshot::new(10, None),
-            Snapshot::new(19, Some(10)),
+            Snapshot::new(20, Some(10)),
             Snapshot::new(30, Some(10)),
             Snapshot::new(40, Some(30)),
         ],
@@ -506,7 +503,7 @@ fn aggregate_state_send_concludes_only_from_its_exact_snapshot_or_complete_negat
         HashMap::new(),
         vec![],
     );
-    let exact = grouped(&first.current.object_id, &original, None);
+    let exact = selected_snapshot_evidence(&first.current.object_id, &original);
     assert_eq!(
         conclusion(resolve(&first.current, Some(&first), &exact).unwrap()),
         CommitConclusion::StillUnknown,
@@ -568,7 +565,7 @@ fn a_same_parent_reset_with_another_operation_does_not_prove_the_request() {
         HashMap::new(),
         vec![],
     );
-    let evidence = grouped(&current.current.object_id, &original, None);
+    let evidence = selected_snapshot_evidence(&current.current.object_id, &original);
     assert_eq!(
         conclusion(resolve(&current.current, Some(&current), &evidence).unwrap()),
         CommitConclusion::InvalidatedUndetermined,

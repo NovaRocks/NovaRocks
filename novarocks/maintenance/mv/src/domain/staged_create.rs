@@ -536,7 +536,7 @@ impl AdmittedMvDataPublication {
     pub(crate) fn bind_policy_inputs(
         &mut self,
         applied: bool,
-        sources: Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+        sources: Vec<crate::persistence::codec::keyed::PolicySource>,
         freshness: crate::persistence::codec::keyed::PolicyFreshness,
     ) -> Result<(), String> {
         let publication = &mut self.publication;
@@ -565,18 +565,10 @@ impl AdmittedMvDataPublication {
         Ok(())
     }
 
-    pub(crate) fn bind_refresh_record_inputs(
-        &mut self,
-        start_ms: u64,
-        view_sources: Vec<(
-            novarocks_connector_api::connector::ConnectorMvSourceName,
-            i32,
-        )>,
-    ) -> Result<(), String> {
+    pub(crate) fn bind_refresh_record_inputs(&mut self, start_ms: u64) -> Result<(), String> {
         if self.refresh_start_ms.replace(start_ms).is_some() {
             return Err("MV write already carries its original refresh start".into());
         }
-        self.inputs.set_view_sources(view_sources);
         Ok(())
     }
 

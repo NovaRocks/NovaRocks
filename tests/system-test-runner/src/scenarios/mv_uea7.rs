@@ -267,7 +267,13 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
-        self.launch_catalog(declaration_root, catalog, rest_uri, None, BTreeMap::new())
+        self.launch_catalog(
+            declaration_root,
+            &[catalog],
+            rest_uri,
+            None,
+            BTreeMap::new(),
+        )
     }
 
     pub(super) fn object_store_endpoint(&self) -> Result<&str> {
@@ -300,17 +306,17 @@ impl ManagedMvRestFixture {
     ) -> Result<ScenarioLaunchConfig> {
         self.launch_catalog(
             declaration_root,
-            catalog,
+            &[catalog],
             rest_uri,
             Some(object_store_endpoint),
             properties,
         )
     }
 
-    fn launch_catalog(
+    pub(super) fn launch_catalog(
         &self,
         declaration_root: &Path,
-        catalog: &str,
+        catalogs: &[&str],
         rest_uri: &str,
         object_store_override: Option<&str>,
         properties: BTreeMap<String, String>,
@@ -322,7 +328,7 @@ impl ManagedMvRestFixture {
                 return oss_launch(
                     &storage.0,
                     declaration_root,
-                    catalog,
+                    catalogs,
                     rest_uri,
                     object_store_override,
                     properties,
@@ -336,25 +342,29 @@ impl ManagedMvRestFixture {
         } else {
             &endpoints.rest_warehouse
         };
-        let mut definition = role_local_rest_catalog(
-            catalog,
-            rest_uri,
-            warehouse,
-            object_store_override.unwrap_or(&endpoints.minio_endpoint),
-            (ACCESS_KEY_ENV, SECRET_KEY_ENV),
-            properties,
-        );
-        definition.extension = self.view_storage.then(|| {
-            BTreeMap::from([(
-                "iceberg.rest.view-storage-table.enabled".into(),
-                "true".into(),
-            )])
-        });
+        let mut definitions = Vec::with_capacity(catalogs.len());
+        for &catalog in catalogs {
+            let mut definition = role_local_rest_catalog(
+                catalog,
+                rest_uri,
+                warehouse,
+                object_store_override.unwrap_or(&endpoints.minio_endpoint),
+                (ACCESS_KEY_ENV, SECRET_KEY_ENV),
+                properties.clone(),
+            );
+            definition.extension = self.view_storage.then(|| {
+                BTreeMap::from([(
+                    "iceberg.rest.view-storage-table.enabled".into(),
+                    "true".into(),
+                )])
+            });
+            definitions.push(definition);
+        }
         let mut launch = ScenarioLaunchConfig {
             child_environment: Self::role_environment(rest),
             ..Default::default()
         };
-        install_role_local_catalogs(declaration_root, &mut launch, &[definition])?;
+        install_role_local_catalogs(declaration_root, &mut launch, &definitions)?;
         Ok(launch)
     }
 
@@ -514,7 +524,7 @@ pub(super) fn oss_catalog(
 fn oss_launch(
     storage: &OssWarehouse,
     root: &Path,
-    catalog: &str,
+    catalogs: &[&str],
     rest_uri: &str,
     proxy: Option<&str>,
     properties: BTreeMap<String, String>,
@@ -522,15 +532,19 @@ fn oss_launch(
 ) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
     let mut scopes = BTreeMap::new();
-    let definition = oss_catalog(
-        storage,
-        catalog,
-        rest_uri,
-        proxy,
-        properties,
-        view_storage,
-        &mut scopes,
-    );
+    let mut definitions = Vec::with_capacity(catalogs.len());
+    for &catalog in catalogs {
+        let definition = oss_catalog(
+            storage,
+            catalog,
+            rest_uri,
+            proxy,
+            properties.clone(),
+            view_storage,
+            &mut scopes,
+        );
+        definitions.push(definition);
+    }
     if let Some(proxy) = proxy {
         for env in [
             &mut launch.child_environment.fe,
@@ -540,7 +554,7 @@ fn oss_launch(
             env.insert("http_proxy".into(), proxy.into());
         }
     }
-    install_scoped_catalogs(root, &mut launch, &[definition], &scopes)?;
+    install_scoped_catalogs(root, &mut launch, &definitions, &scopes)?;
     Ok(launch)
 }
 

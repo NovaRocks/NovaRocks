@@ -162,25 +162,28 @@ async fn complete_mv_storage_ancestry(
     let Some(snapshot) = documents.current_snapshot else {
         return Ok(original);
     };
-    if original.source_read_facts().is_none()
-        || documents
-            .current_refresh_state
-            .as_ref()
-            .map_or(true, Option::is_some)
-        || documents
-            .current_records
-            .iter()
-            .any(|record| record.owner == MV_RESULT_DOCUMENT_OWNER)
-    {
+    if original.source_read_facts().is_none() {
         return Ok(original);
     }
     let connector = planning.binding().metadata();
-    if connector.observed_read_references(&original, context)?.1 {
+    let (refs, complete) = connector.observed_read_references(&original, context)?;
+    if complete {
         return Ok(original);
     }
     let storage = planning.derive_document_storage_lease()?;
-    let snapshot = storage.project_keyed_snapshot(&original, snapshot, true, context.clone())?;
-    if !snapshot.is_some_and(|snapshot| snapshot.operation == ConnectorSnapshotOperation::Replace) {
+    let path = KeyedMvPublicationPath::observe(
+        Some(snapshot),
+        |id| {
+            // Refs can include parents named by another branch or tag. Project
+            // only those snapshots the connector actually loaded.
+            if refs.snapshot_ids().binary_search(&id).is_err() {
+                return Ok(None);
+            }
+            storage.project_keyed_snapshot(&original, id, true, context.clone())
+        },
+        |message| ConnectorError::new(ConnectorErrorKind::CorruptData, message).into(),
+    )?;
+    if path.visited.is_empty() || !matches!(path.boundary, Err(MvHistoryEnd::MissingSnapshot(_))) {
         return Ok(original);
     }
     let prepared = match io {

@@ -365,3 +365,112 @@ fn orc_footer_rejects_stopped_reads_and_foreign_prepared_bytes() {
     drop(read);
     assert_eq!(inspect(request(&file)).unwrap().row_count(), 4);
 }
+
+#[test]
+fn orc_later_compressed_block_preserves_the_first_batch_and_fails_the_next() {
+    use crate::common::orc::fixture;
+    use arrow::array::Float64Array;
+    for bad in [true, false] {
+        let file = fixture(if bad { "block_bad" } else { "block_good" });
+        let req = file.request(FileFormat::Orc, FileProjection::All, 1024, 8192);
+        let handle = file.io.handle();
+        let mut reader = handle
+            .block_on(novarocks_fs::open_file_reader_async(req, None))
+            .unwrap();
+        let first = handle.block_on(reader.next_batch()).unwrap().unwrap();
+        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle.block_on(reader.next_batch())
+        }));
+        if bad {
+            match second {
+                Ok(Err(error)) => assert_eq!(error.kind(), FileErrorKind::Corrupt),
+                Err(_) => eprintln!("SDK panicked in the second DATA block"),
+                _ => panic!("corrupt block did not fail the batch"),
+            }
+            assert_eq!(reader.metrics_snapshot().batches_delivered, 1);
+        } else {
+            let second = second.unwrap().unwrap().unwrap();
+            assert_eq!(second.physical_row_positions.unwrap().value(0), 1024);
+            assert_eq!(
+                second
+                    .batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap()
+                    .value(0),
+                12.
+            );
+        }
+        reader.close().unwrap();
+        assert_eq!(first.batch.num_rows(), 1024);
+        assert_eq!(
+            first
+                .batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap()
+                .value(1023),
+            11.
+        );
+    }
+}
+
+#[test]
+fn orc_open_rejects_parquet_selections_and_checks_stop_before_delivery() {
+    use crate::common::{
+        between,
+        orc::{fixture, request},
+    };
+    use novarocks_fs::open_file_reader_async;
+    let file = fixture("orders");
+    let handle = file.io.handle();
+    let mut req = request(&file);
+    req.row_groups = Some(vec![]);
+    assert_eq!(
+        handle
+            .block_on(open_file_reader_async(req, None))
+            .err()
+            .unwrap()
+            .kind(),
+        FileErrorKind::Invalid
+    );
+    let mut req = request(&file);
+    req.predicates = [between(
+        0,
+        Some(novarocks_connector_types::ConnectorValue::Integer(1)),
+        None,
+    )]
+    .into();
+    assert_eq!(
+        handle
+            .block_on(open_file_reader_async(req, None))
+            .err()
+            .unwrap()
+            .kind(),
+        FileErrorKind::Invalid
+    );
+    let mut req = request(&file);
+    req.context.deadline = Some(std::time::Instant::now());
+    assert_eq!(
+        handle
+            .block_on(open_file_reader_async(req, None))
+            .err()
+            .unwrap()
+            .kind(),
+        FileErrorKind::DeadlineExceeded
+    );
+    let mut req = request(&file);
+    let stop = req.context.cancellation.clone();
+    req.context.turn = Some(Arc::new(move || {
+        stop.cancel();
+        None
+    }));
+    let mut reader = handle.block_on(open_file_reader_async(req, None)).unwrap();
+    assert_eq!(
+        handle.block_on(reader.next_batch()).unwrap_err().kind(),
+        FileErrorKind::Cancelled
+    );
+    assert_eq!(reader.metrics_snapshot().batches_delivered, 0);
+}

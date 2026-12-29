@@ -26,12 +26,10 @@ use crate::scenarios::mv_uea7_documents::{
     wire::{RECORD, aggregate_state_evidence, proto_fields, record},
 };
 use novarocks_cluster_harness::{
-    mv_snapshot_oracle::{
-        RefreshState, SourceState, compact_publication, ordered_source_states_sha256,
-    },
+    mv_snapshot_oracle::{RefreshState, SourceState, compact_publication, ordered_inputs_sha256},
     publication_catalog::{
-        AggregateStateUpdate, CatalogRequestEvent, CatalogRequestObservation, FullRefreshStages,
-        MvCommitObservation,
+        AggregateStateUpdate, CatalogRequestEvent, CatalogRequestObservation, MvCommitObservation,
+        PublicationSnapshot,
     },
     s3_write_fault::{S3Operation, S3WriteEvent},
 };
@@ -1725,7 +1723,7 @@ struct Publication {
     record_sha256: String,
     t_record_sha256: String,
     ordered_inputs_sha256: String,
-    full_refresh_stages: Option<FullRefreshStages>,
+    publication_snapshot: Option<PublicationSnapshot>,
     bag: Vec<(String, i64, i64)>,
 }
 
@@ -1810,7 +1808,7 @@ fn prove_expected_publication(
         None => window_snapshot(&state)?,
     };
     let state_evidence = historical_state.unwrap_or(&state);
-    let full_refresh_stages = verify_result_topology(&metadata, parent_s, s, result_shape)?;
+    let publication_snapshot = verify_result_topology(&metadata, parent_s, s, result_shape)?;
     ensure!(
         snapshot_parent(state_evidence, t)? == parent_t
             && children(state_evidence, parent_t)? == [t],
@@ -1859,15 +1857,16 @@ fn prove_expected_publication(
     let refresh =
         RefreshState::from_summary(s_summary)?.context("S has no standard refresh-state")?;
     ensure!(
-        refresh.source_states
-            == [SourceState::Table {
-                catalog: CATALOG.into(),
-                namespace: vec!["ns".into()],
-                name: race.source.clone(),
-                uuid: race.source_uuid.clone(),
-                snapshot_id: Some(source),
-                reference: Some("main".into()),
-            }],
+        compact.inputs == [Some(source)]
+            && refresh.source_states
+                == [SourceState::Table {
+                    catalog: CATALOG.into(),
+                    namespace: vec!["ns".into()],
+                    name: race.source.clone(),
+                    uuid: race.source_uuid.clone(),
+                    snapshot_id: Some(source),
+                    reference: Some("main".into()),
+                }],
         "standard S publication changed the exact source selection"
     );
     let state_record = aggregate_state_evidence(t_frame, &[(0, race.source_uuid.as_bytes())])?;
@@ -1893,8 +1892,8 @@ fn prove_expected_publication(
         refresh_start_timestamp_ms: refresh.refresh_start_timestamp_ms,
         record_sha256: hex_digest(p_frame),
         t_record_sha256: hex_digest(t_frame),
-        ordered_inputs_sha256: ordered_source_states_sha256(&refresh.source_states)?,
-        full_refresh_stages,
+        ordered_inputs_sha256: ordered_inputs_sha256(&compact.inputs)?,
+        publication_snapshot,
         bag,
     })
 }
@@ -1904,42 +1903,40 @@ pub(super) fn verify_result_topology(
     parent: i64,
     selected: i64,
     shape: ResultPublicationShape,
-) -> Result<Option<FullRefreshStages>> {
+) -> Result<Option<PublicationSnapshot>> {
     let immediate = snapshot_parent(metadata, selected)?;
+    ensure!(
+        immediate == parent && children(metadata, parent)? == [selected],
+        "result snapshot {selected} must be the only direct child of {parent}, observed parent {immediate}"
+    );
+    let summary = summary(metadata, selected)?;
+    let operation = summary["operation"]
+        .as_str()
+        .context("result has no snapshot operation")?;
+    // The full-replacement fixtures have both old and new live files.
     match shape {
+        ResultPublicationShape::Full => ensure!(
+            operation == "overwrite",
+            "unexpected full replacement operation {operation}"
+        ),
         ResultPublicationShape::Direct => {
-            ensure!(
-                immediate == parent && children(metadata, parent)? == [selected],
-                "result snapshot {selected} must be the only direct child of {parent}, observed parent {immediate}"
-            );
-            Ok(None)
-        }
-        ResultPublicationShape::Full => {
-            let snapshots = metadata["snapshots"]
-                .as_array()
-                .context("result has no snapshot history")?;
-            let get = |id| {
-                snapshots
-                    .iter()
-                    .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(id))
-                    .with_context(|| format!("missing result snapshot {id}"))
-            };
-            let delete = get(immediate)?;
-            let append = get(selected)?;
-            let uuid = metadata["table-uuid"]
-                .as_str()
-                .context("result has no table UUID")?;
-            let stages = FullRefreshStages::observe(uuid, Some(parent), selected, delete, append)
-                .with_context(|| format!("result refresh must attach witnessed Delete {immediate} and Append {selected} to parent {parent}"))?;
-            ensure!(
-                children(metadata, parent)? == [immediate]
-                    && children(metadata, immediate)? == [selected]
-                    && delete["summary"].get(RECORD).is_none(),
-                "the actual result parent must have a single full replacement with P only on its Append"
-            );
-            Ok(Some(stages))
+            ensure!(matches!(operation, "append" | "overwrite" | "delete"))
         }
     }
+    ensure!(
+        summary[RECORD].is_string(),
+        "missing publication on selected result snapshot"
+    );
+    Ok(Some(PublicationSnapshot {
+        snapshot_id: selected,
+        parent: Some(parent),
+        operation: operation.into(),
+        refresh_state_sha256: hex_digest(
+            summary["refresh-state"]
+                .as_str()
+                .context("missing public refresh state")?,
+        ),
+    }))
 }
 
 fn verify_visible_bag(
@@ -2181,7 +2178,7 @@ fn assert_publication_request(
     ensure!(
         request.expected_table_uuid.as_deref() == Some(published.s_uuid.as_str())
             && request.new_main_snapshot == Some(published.s)
-            && request.full_refresh_stages == published.full_refresh_stages
+            && request.publication_snapshot == published.publication_snapshot
             && observed.binding == published.binding
             && observed.state_snapshot == published.t
             && observed.view_version_id == published.view_version_id

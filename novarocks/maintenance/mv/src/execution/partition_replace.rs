@@ -24,7 +24,6 @@ use crate::persistence::schema::MvPartitionContract;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
-    ConnectorReadSourcePreparationRequest,
 };
 use novarocks_connector_api::connector::{ConnectorChangeWindowFacts, ConnectorRequestContext};
 use novarocks_connector_types::ConnectorChangePartitionValue;
@@ -91,7 +90,9 @@ pub(crate) async fn prepare_aggregate_partition_replace(
         &occurrence.namespace_at_binding,
         &occurrence.relation_at_binding,
     );
-    let captured = io.captured_sources().require(&table)?;
+    let captured = io
+        .captured_sources()
+        .occurrence(isolation.occurrence_id.get())?;
     let RefreshStateBaseline::SnapshotBacked {
         previous_sources, ..
     } = baseline;
@@ -175,15 +176,9 @@ pub(crate) async fn prepare_aggregate_partition_replace(
         .source_read(
             source,
             &captured.planning_pin,
-            ConnectorReadSourcePreparationRequest::current_at_snapshot(
-                request.name().clone(),
-                request.observed_table().clone(),
-                request.observed_source_facts().clone(),
-                request.object_id().clone(),
-                request.selection().to_snapshot_id(),
-                request.to_revision().clone(),
-            )
-            .with_exact_partition_slice(affected.clone())?,
+            request
+                .to_snapshot_request()
+                .with_exact_partition_slice(affected.clone())?,
             context.clone(),
         )
         .await?;
@@ -309,7 +304,7 @@ pub(crate) async fn prepare_partition_replacement(
         let Some(direct) = direct_sources.get(&occurrence) else {
             return Ok(None);
         };
-        let pinned = captured.require(&base.table)?;
+        let pinned = captured.occurrence(base.occurrence_id.get())?;
         let old = rewrite
             .previous
             .iter()
@@ -394,26 +389,22 @@ pub(crate) async fn prepare_partition_replacement(
     let Some(target) = target_partition_replacement_selection(rewrite, &affected)? else {
         return Ok(None);
     };
-    let mut sources = HashMap::<TableIdentity, BTreeMap<_, ConnectorPreparedSourceRead>>::new();
+    let mut sources = HashMap::<(_, _), BTreeMap<_, ConnectorPreparedSourceRead>>::new();
     let mut selected = Vec::with_capacity(reads.len());
     let mut volumes = BTreeMap::new();
     for (base, qualifier, pinned, receipt, fields) in reads {
-        let by_fields = sources.entry(pinned.table.clone()).or_default();
+        let by_fields = sources
+            .entry((pinned.table.clone(), pinned.choice.clone()))
+            .or_default();
         let read = if let Some(existing) = by_fields.get(&fields) {
             existing.clone()
         } else {
             let predicate =
                 ConnectorExactSourcePartitionSlice::try_new(fields.clone(), Arc::clone(&keys))?;
             let request = receipt.request();
-            let request = ConnectorReadSourcePreparationRequest::current_at_snapshot(
-                request.name().clone(),
-                request.observed_table().clone(),
-                request.observed_source_facts().clone(),
-                request.object_id().clone(),
-                request.selection().to_snapshot_id(),
-                request.to_revision().clone(),
-            )
-            .with_exact_partition_slice(predicate)?;
+            let request = request
+                .to_snapshot_request()
+                .with_exact_partition_slice(predicate)?;
             let read = io
                 .source_read(source, &pinned.planning_pin, request, context.clone())
                 .await?;

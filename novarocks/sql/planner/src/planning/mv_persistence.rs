@@ -43,7 +43,7 @@ use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
 use crate::compiler::SqlMvRelationOccurrenceId;
 use crate::planner::table::{ScanSource, SqlMvReadSelection, SqlScanKind};
-use crate::planning::catalog::SqlMvViewDependency;
+use crate::planning::catalog::{SqlMvReadChoice, SqlMvViewDependency};
 use crate::planning::mv::validate_mv_union_all;
 use crate::planning::mv_aggregate_layout::{
     AGGREGATE_UNION_BRANCH_COLUMN, SqlMvAggregateStateCall, SqlMvAggregateStateColumn,
@@ -147,7 +147,8 @@ pub struct SqlMvPersistenceRelationOccurrenceFacts {
     relation: String,
     qualifier: String,
     binding: SqlTableBindingId,
-    read_selection: SqlMvReadSelection,
+    choice: SqlMvReadChoice,
+    view_path: Box<[usize]>,
     field_paths: Vec<SqlMvFieldPath>,
     proof_paths: Vec<SqlMvFieldPath>,
     referenced_fields: Vec<SqlMvPersistenceSourceFieldFacts>,
@@ -180,19 +181,45 @@ impl SqlMvPersistenceRelationOccurrenceFacts {
     }
 
     pub fn read_selection(&self) -> SqlMvReadSelection {
-        self.read_selection
+        self.choice.read_selection()
+    }
+
+    pub fn choice(&self) -> &SqlMvReadChoice {
+        &self.choice
+    }
+
+    /// Each index selects an entry in this definition's view_dependencies().
+    pub fn view_path(&self) -> &[usize] {
+        &self.view_path
     }
 
     /// Stable SQL occurrence identity. The connector authors the object identity.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-occurrence", 1);
+        let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-occurrence", 2);
         writer.u32(self.occurrence_id.get());
-        writer.u32(match self.read_selection {
-            SqlMvReadSelection::Current => 1,
-            SqlMvReadSelection::Snapshot => 2,
-            SqlMvReadSelection::Branch => 3,
-            SqlMvReadSelection::Tag => 4,
-        });
+        writer.sequence(self.view_path.len());
+        for view in &self.view_path {
+            writer.u64(*view as u64);
+        }
+        match &self.choice {
+            SqlMvReadChoice::Current => writer.u32(1),
+            SqlMvReadChoice::Snapshot(id) => {
+                writer.u32(2);
+                writer.i64(*id);
+            }
+            SqlMvReadChoice::Branch(name) => {
+                writer.u32(3);
+                writer.text(name);
+            }
+            SqlMvReadChoice::Tag(name) => {
+                writer.u32(4);
+                writer.text(name);
+            }
+            SqlMvReadChoice::TimestampMillis(ms) => {
+                writer.u32(5);
+                writer.i64(*ms);
+            }
+        }
         writer.finish()
     }
 
@@ -1791,7 +1818,8 @@ fn register_relation(
                         .clone()
                         .unwrap_or_else(|| source.table.table.clone()),
                     binding: source.binding,
-                    read_selection: source.mv_read_selection(),
+                    choice: source.mv_read_choice()?,
+                    view_path: source.mv_view_path.clone(),
                     field_paths: Vec::new(),
                     proof_paths: Vec::new(),
                     referenced_fields: Vec::new(),
