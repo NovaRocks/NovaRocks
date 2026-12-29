@@ -19,3 +19,4 @@
 //! Inspect private page identities and scheduling boundaries without exposing
 //! disk records, file locations or credentials through the public read API.
 mod request;
+mod plan;
