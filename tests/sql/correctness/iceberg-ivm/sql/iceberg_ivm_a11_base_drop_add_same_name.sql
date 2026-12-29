@@ -142,7 +142,9 @@ INSERT INTO orders (id, region, amount) VALUES (3, 'east', 30);
 
 -- query 23
 -- @skip_result_check=true
--- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refreshes=2,binding-changes=1
+-- The parent has no files after query 19. The first addition therefore
+-- accounts for the entire physical result, even on an incremental plan.
+-- @mv_rest_document_graph=ns_${uuid0}.daily,publications=3,view=true,full-refreshes=3,binding-changes=1,full-refresh-last=true
 REFRESH MATERIALIZED VIEW daily;
 
 -- query 24
