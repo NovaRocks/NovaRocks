@@ -84,7 +84,7 @@ pub enum IcebergS3DeploymentAuthority {
 }
 
 impl IcebergS3Deployment {
-    // Design: ADR-0452 (docs/adr/ADR-0452-install-aws-storage-identities-per-role.md)
+    // Design: ADR-0453 (docs/adr/ADR-0453-install-aws-storage-identities-per-role.md)
     /// Called on the role runtime before publishing the catalog. Previews
     /// only parse the declaration and never inspect AWS environment or IMDS.
     pub async fn install_storage(&mut self) -> Result<(), novarocks_aws::IdentityError> {
