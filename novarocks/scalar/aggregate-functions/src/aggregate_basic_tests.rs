@@ -1143,6 +1143,8 @@ fn basic_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
 
 #[test]
 fn distinct_moments_use_complete_tuples_in_first_occurrence_order() {
+    use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+
     let y: ArrayRef = Arc::new(Float64Array::from(vec![
         Some(1.),
         Some(1.),
@@ -1164,7 +1166,6 @@ fn distinct_moments_use_complete_tuples_in_first_occurrence_order() {
     let args = [EvaluatedArgument::Column(&y), EvaluatedArgument::Column(&x)];
     let frames = ranges(&[(0, 1), (0, 2), (0, 3), (1, 4), (2, 5), (3, 6), (4, 7)]);
     let peers = whole(7);
-    let control = Control::default();
     for (name, arity, expected) in [
         (
             "var_pop",
@@ -1198,6 +1199,8 @@ fn distinct_moments_use_complete_tuples_in_first_occurrence_order() {
             ],
         ),
     ] {
+        let host = Arc::new(Host::default());
+        let control = control(&host, None);
         let types = vec![FunctionValueType::new(DataType::Float64, true); arity];
         let fixture = Fixture::new_multi(name, &types, DecimalOverflowPolicy::OutputNull);
         let window = fixture
@@ -1211,7 +1214,7 @@ fn distinct_moments_use_complete_tuples_in_first_occurrence_order() {
             window.clone(),
             input,
             WindowInvocationContext::partition(0, 0),
-            Arc::new(UnaccountedAggregateStateAllocator),
+            host.clone(),
             &control,
         )
         .unwrap();
@@ -1228,5 +1231,7 @@ fn distinct_moments_use_complete_tuples_in_first_occurrence_order() {
             }
         }
         p.finish(&control).unwrap();
+        drop(p);
+        clean(&host);
     }
 }
