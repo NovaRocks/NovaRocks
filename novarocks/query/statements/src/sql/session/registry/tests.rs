@@ -165,6 +165,7 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
 
 #[test]
 fn connector_pushdown_does_not_disable_local_filtering() {
+    use crate::session_effects::SessionEffects;
     let registry = registry();
     let mut state = registry.new_session_sql_state();
     let baseline = state.optimizer_settings.clone();
