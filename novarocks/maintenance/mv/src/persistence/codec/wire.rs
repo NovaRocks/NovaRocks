@@ -367,7 +367,7 @@ const AGGREGATE_STATE_ENDPOINT: &[Field] = &[scalar(1), bytes(2), bytes(3)];
 const BINDING_OCCURRENCE: &[Field] = &[
     scalar(1),
     bytes(2),
-    bytes(3),
+    repeated_bytes(3),
     bytes(4),
     bytes(5),
     bytes(6),
@@ -382,6 +382,7 @@ const BINDING_OCCURRENCE: &[Field] = &[
     message(16, Schema::SourceEndpointVisibility),
     message(17, Schema::ReadSelection),
     packed_varints(18),
+    bytes(19),
 ];
 const SOURCE_ENDPOINT_VISIBILITY: &[Field] = &[boolean(3)];
 const BOUND_SOURCE_PATH: &[Field] = &[
