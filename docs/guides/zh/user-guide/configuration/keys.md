@@ -24,6 +24,7 @@
 | [`iceberg.materialized-views.refresh-max-snapshots-to-expire`](connector-keys.md#icebergmaterialized-viewsrefresh-max-snapshots-to-expire) | coordinator | supported |
 | [`iceberg.materialized-views.refresh-snapshot-retention-period`](connector-keys.md#icebergmaterialized-viewsrefresh-snapshot-retention-period) | coordinator | supported |
 | [`iceberg.max-partitions-per-writer`](connector-keys.md#icebergmax-partitions-per-writer) | coordinator | supported |
+| [`iceberg.metadata-cache.enabled`](../storage/properties.md#icebergmetadata-cacheenabled) | coordinator, worker | supported |
 | [`iceberg.planning-threads`](connector-keys.md#icebergplanning-threads) | coordinator | supported |
 | [`iceberg.remove-orphan-files.min-retention`](connector-keys.md#icebergremove-orphan-filesmin-retention) | coordinator | supported |
 | [`iceberg.rest-catalog.http-headers`](connector-keys.md#icebergrest-cataloghttp-headers) | coordinator | supported |
@@ -46,12 +47,18 @@
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
 | [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator | supported |
 | [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | worker | supported |
+| [`s3.auth-type`](../storage/properties.md#s3auth-type) | coordinator, worker | supported |
 | [`s3.aws-access-key`](../storage/properties.md#s3aws-access-key) | coordinator, worker | supported |
 | [`s3.aws-secret-key`](../storage/properties.md#s3aws-secret-key) | coordinator, worker | supported |
 | [`s3.endpoint`](../storage/properties.md#s3endpoint) | coordinator, worker | supported |
+| [`s3.external-id`](../storage/properties.md#s3external-id) | coordinator, worker | supported |
+| [`s3.iam-role`](../storage/properties.md#s3iam-role) | coordinator, worker | supported |
 | [`s3.path-style-access`](../storage/properties.md#s3path-style-access) | coordinator, worker | supported |
 | [`s3.region`](../storage/properties.md#s3region) | coordinator, worker | supported |
+| [`s3.role-session-name`](../storage/properties.md#s3role-session-name) | coordinator, worker | supported |
 | [`s3.security-mapping.enabled`](../storage/properties.md#s3security-mappingenabled) | coordinator, worker | supported |
+| [`s3.sts.endpoint`](../storage/properties.md#s3stsendpoint) | coordinator, worker | supported |
+| [`s3.sts.region`](../storage/properties.md#s3stsregion) | coordinator, worker | supported |
 | [`security.config-file`](connector-keys.md#securityconfig-file) | coordinator | required |
 | [`security.json-pointer`](connector-keys.md#securityjson-pointer) | coordinator | supported |
 | [`security.refresh-period`](connector-keys.md#securityrefresh-period) | coordinator | supported |
@@ -291,10 +298,14 @@
 | 键 | 声明角色 | 状态 |
 |---|---|---|
 | [`access-control.name`](http-keys.md#access-controlname) | coordinator, worker | required |
+| [`cache-manager.name`](http-keys.md#cache-managername) | coordinator, worker | required |
 | [`file.auth-token-cache.max-size`](http-keys.md#fileauth-token-cachemax-size) | coordinator, worker | supported |
 | [`file.group-file`](http-keys.md#filegroup-file) | coordinator, worker | required |
 | [`file.password-file`](http-keys.md#filepassword-file) | coordinator, worker | required |
 | [`file.refresh-period`](http-keys.md#filerefresh-period) | coordinator, worker | supported |
+| [`fs.memory-cache.max-content-length`](http-keys.md#fsmemory-cachemax-content-length) | coordinator, worker | supported |
+| [`fs.memory-cache.max-size`](http-keys.md#fsmemory-cachemax-size) | coordinator, worker | supported |
+| [`fs.memory-cache.ttl`](http-keys.md#fsmemory-cachettl) | coordinator, worker | supported |
 | [`group-provider.group-case`](http-keys.md#group-providergroup-case) | coordinator, worker | supported |
 | [`group-provider.name`](http-keys.md#group-providername) | coordinator, worker | required |
 | [`ldap.allow-insecure`](http-keys.md#ldapallow-insecure) | coordinator, worker | supported |
