@@ -287,8 +287,8 @@ fn unobserved_attempt_is_recorded_only_when_started() {
             writer,
         );
         *record.unobserved_mut() = Some((writer.clone(), true));
-        record.note_unobserved_attempt();
-        record.note_unobserved_attempt();
+        record.attempt_started();
+        record.attempt_started();
         assert!(record.unobserved_mut().is_none());
     });
     assert_eq!(snapshot.nodes, None);
