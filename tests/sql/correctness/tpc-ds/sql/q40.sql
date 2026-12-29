@@ -15,28 +15,23 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
-select  
-   w_state
-  ,i_item_id
-  ,sum(case when cast(d_date as date) < cast ('2000-03-11' as date)
- 		then cs_sales_price - coalesce(cr_refunded_cash,0) else 0 end) as sales_before
-  ,sum(case when cast(d_date as date) >= cast ('2000-03-11' as date)
- 		then cs_sales_price - coalesce(cr_refunded_cash,0) else 0 end) as sales_after
- from
-   catalog_sales left outer join catalog_returns on
-       cs_order_number = cr_order_number
-        and cs_item_sk = cr_item_sk
-  ,warehouse 
-  ,item
-  ,date_dim
- where
-     i_current_price between 0.99 and 1.49
- and i_item_sk          = cs_item_sk
- and cs_warehouse_sk    = w_warehouse_sk 
- and cs_sold_date_sk    = d_date_sk
- and d_date between date_add('day', -30, CAST('2000-03-11' AS DATE))
-                and date_add('day', 30, CAST('2000-03-11' AS DATE))
- group by
-    w_state,i_item_id
- order by w_state,i_item_id
-limit 100;
+SELECT
+  "w_state"
+, "i_item_id"
+, sum((CASE WHEN (CAST("d_date" AS DATE) < CAST('2000-03-11' AS DATE)) THEN ("cs_sales_price" - COALESCE("cr_refunded_cash", 0)) ELSE 0 END)) "sales_before"
+, sum((CASE WHEN (CAST("d_date" AS DATE) >= CAST('2000-03-11' AS DATE)) THEN ("cs_sales_price" - COALESCE("cr_refunded_cash", 0)) ELSE 0 END)) "sales_after"
+FROM
+  (catalog_sales
+LEFT JOIN catalog_returns ON ("cs_order_number" = "cr_order_number")
+   AND ("cs_item_sk" = "cr_item_sk"))
+, warehouse
+, item
+, date_dim
+WHERE ("i_current_price" BETWEEN DECIMAL '0.99' AND DECIMAL '1.49')
+   AND ("i_item_sk" = "cs_item_sk")
+   AND ("cs_warehouse_sk" = "w_warehouse_sk")
+   AND ("cs_sold_date_sk" = "d_date_sk")
+   AND (CAST("d_date" AS DATE) BETWEEN (CAST('2000-03-11' AS DATE) - INTERVAL  '30' DAY) AND (CAST('2000-03-11' AS DATE) + INTERVAL  '30' DAY))
+GROUP BY "w_state", "i_item_id"
+ORDER BY "w_state" ASC, "i_item_id" ASC
+LIMIT 100;

@@ -25,10 +25,13 @@ use crate::optimizer::operator::{
 };
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::{RewriteConsumer, RewriteContext};
+use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::planner::table::TableDef;
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 fn ctx() -> RewriteContext<'static> {
     RewriteContext::new(
@@ -37,6 +40,23 @@ fn ctx() -> RewriteContext<'static> {
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     )
+}
+
+/// A rewrite over keys that read these columns.
+fn ctx_with_keys(columns: &[OutputColumn]) -> (RewriteContext<'static>, Vec<ScalarId>) {
+    let mut arena = ScalarArena::new();
+    let keys = columns
+        .iter()
+        .map(|column| {
+            arena.intern(
+                ScalarNode::ColumnRef(column.column_id),
+                column.value_type.clone(),
+            )
+        })
+        .collect();
+    let mut ctx = ctx();
+    ctx.set_scalar_arena(Rc::new(RefCell::new(arena)));
+    (ctx, keys)
 }
 
 fn make_output_column(id: ColumnId, name: &str) -> OutputColumn {
@@ -90,6 +110,7 @@ fn prune_aggregate_keeps_required_calls_and_drops_unused_calls() {
     let group = make_output_column(id_group, "g");
     let sum = make_output_column(id_sum, "sum_a");
     let count = make_output_column(id_count, "count_b");
+    let (mut ctx, group_by) = ctx_with_keys(std::slice::from_ref(&group));
     let layout = AggregateOutputLayout::new(vec![group.clone()], vec![sum.clone(), count.clone()]);
 
     let mut needed = HashSet::new();
@@ -98,7 +119,7 @@ fn prune_aggregate_keeps_required_calls_and_drops_unused_calls() {
     let mut expr = OptExpr::new(
         Operator::LogicalAggregate(LogicalAggregateOp::staged(
             AggStage::Single,
-            vec![],
+            group_by,
             vec![
                 ScalarAggregateSpec {
                     output_column_id: id_sum,
@@ -130,7 +151,7 @@ fn prune_aggregate_keeps_required_calls_and_drops_unused_calls() {
     );
     expr.required_output_columns = Some(needed);
 
-    let result = PruneAggregateColumns.apply(expr, &mut ctx()).unwrap();
+    let result = PruneAggregateColumns.apply(expr, &mut ctx).unwrap();
 
     let RewriteResult::Changed(changed) = result else {
         panic!("expected prune aggregate to change");
@@ -159,13 +180,14 @@ fn prune_aggregate_prunes_public_group_key_output_but_keeps_layout_group_key() {
     let id_sum = ColumnId::new_for_test(201);
     let group = make_output_column(id_group, "g");
     let sum = make_output_column(id_sum, "sum_a");
+    let (mut ctx, group_by) = ctx_with_keys(std::slice::from_ref(&group));
     let layout = AggregateOutputLayout::new(vec![group.clone()], vec![sum.clone()]);
     let mut needed = HashSet::new();
     needed.insert(id_sum);
 
     let mut expr = OptExpr::new(
         Operator::LogicalAggregate(LogicalAggregateOp::single(
-            vec![],
+            group_by,
             vec![ScalarAggregateSpec {
                 output_column_id: id_sum,
                 name: "count".to_string(),
@@ -183,7 +205,7 @@ fn prune_aggregate_prunes_public_group_key_output_but_keeps_layout_group_key() {
     );
     expr.required_output_columns = Some(needed);
 
-    let result = PruneAggregateColumns.apply(expr, &mut ctx()).unwrap();
+    let result = PruneAggregateColumns.apply(expr, &mut ctx).unwrap();
 
     let RewriteResult::Changed(changed) = result else {
         panic!("expected changed aggregate");
@@ -305,4 +327,42 @@ fn prune_aggregate_noop_when_required_output_columns_is_none() {
     let result = PruneAggregateColumns.apply(expr, &mut ctx()).unwrap();
 
     assert!(matches!(result, RewriteResult::Unchanged));
+}
+
+#[test]
+fn prune_aggregate_drops_an_unread_key_that_the_others_determine() {
+    let [row, name, tag] = [101, 102, 103].map(ColumnId::new_for_test);
+    let columns = [(row, "row"), (name, "name"), (tag, "tag")]
+        .map(|(id, column)| make_output_column(id, column))
+        .to_vec();
+    let (mut ctx, group_by) = ctx_with_keys(&columns);
+    let layout =
+        AggregateOutputLayout::new(columns.clone(), vec![]).with_determined_keys(vec![name, tag]);
+    let mut expr = OptExpr::new(
+        Operator::LogicalAggregate(LogicalAggregateOp::single(
+            group_by.clone(),
+            vec![],
+            layout,
+            columns,
+        )),
+        vec![dummy_input()],
+    );
+    expr.required_output_columns = Some(HashSet::from([tag]));
+
+    let RewriteResult::Changed(changed) = PruneAggregateColumns.apply(expr, &mut ctx).unwrap()
+    else {
+        panic!("expected prune aggregate to change");
+    };
+    let Operator::LogicalAggregate(node) = changed.op else {
+        panic!("expected LogicalAggregate");
+    };
+    assert_eq!(node.group_by, vec![group_by[0], group_by[2]]);
+    assert_eq!(
+        node.output_layout
+            .group_key_columns
+            .iter()
+            .map(|column| column.column_id)
+            .collect::<Vec<_>>(),
+        vec![row, tag]
+    );
 }

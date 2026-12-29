@@ -141,12 +141,14 @@ CREATE TABLE ${case_db}.t_branch (id INT, v VARCHAR(16)) WITH (format_version = 
 INSERT INTO ${case_db}.t_branch VALUES ROW(1, 'main_a'), ROW(2, 'main_b');
 
 -- query 23
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- ALTER TABLE for branch DDL requires 3-part name (catalog.db.table); see
 -- src/engine/iceberg_ref_flow.rs::resolve_table_parts.
 CREATE BRANCH dev IN TABLE ice_rest.${case_db}.t_branch;
 
 -- query 24
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 -- @statement_stats=nodes>=1
 -- @statement_stats=physicalWrittenBytes>0
@@ -154,17 +156,20 @@ CREATE BRANCH dev IN TABLE ice_rest.${case_db}.t_branch;
 INSERT INTO ${case_db}.t_branch @dev VALUES (3, 'dev_only');
 
 -- query 25
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- Pre-TRUNCATE: dev sees 3 rows.
 SELECT id, v FROM ${case_db}.t_branch
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 26
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 -- @statement_stats=nodes=0
 -- TRUNCATE only the dev branch.
 DELETE FROM ${case_db}.t_branch @dev;
 
 -- query 27
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- dev now empty.
 SELECT COUNT(*) AS n FROM ${case_db}.t_branch
   FOR VERSION AS OF 'dev';
@@ -175,6 +180,7 @@ SELECT id, v FROM ${case_db}.t_branch
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 29
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH IF EXISTS dev IN TABLE ice_rest.${case_db}.t_branch;
 

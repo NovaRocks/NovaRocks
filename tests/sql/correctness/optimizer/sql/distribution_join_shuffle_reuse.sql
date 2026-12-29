@@ -28,6 +28,7 @@ ANALYZE ${case_db}.oq8_reuse_r;
 
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.k, SUM(r.v) AS total_v
 FROM ${case_db}.oq8_reuse_l l

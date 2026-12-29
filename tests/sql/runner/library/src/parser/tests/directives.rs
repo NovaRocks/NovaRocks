@@ -1597,3 +1597,134 @@ fn execution_observation_attempts_reject_malformed_or_repeated_declarations() {
         .is_err()
     );
 }
+
+#[test]
+fn mysql_steps_are_framed_before_binding_and_remain_byte_exact() -> Result<()> {
+    let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
+    let body = "SET SESSION sql_mode='';\r\nCREATE TABLE `résumé` (id BIGINT UNSIGNED);\r\n\
+                INSERT INTO `résumé` VALUES (41); -- ${case_db}; ${unknown}  \r\n\
+                SELECT 'café; ${mysql_db}';  \r\n";
+    let tail = "-- query 2\r\nSELECT id FROM mysql.${mysql_db}.receipt;\r\n";
+    let source = format!(
+        "-- @only_trino=true\r\n-- query 1\r\n\
+         -- @mysql_native={{\"op\":\"prepare\",\"db\":\"case\",\"role\":\"setup\"}}\r\n{body}{tail}"
+    );
+    let raw = extract_case_source_definition(&source, &meta_re(), &marker)?;
+    assert_eq!(raw.steps.len(), 2);
+    assert_eq!(raw.steps[0].meta.mysql_native, Some(MySqlNative::Prepare));
+    assert_eq!(raw.steps[0].meta.only_trino, None);
+    assert_eq!(raw.steps[0].sql, body);
+    assert_eq!(raw.steps[1].meta.only_trino, Some(true));
+    assert_eq!(&source[raw.steps[1].source_range.clone()], tail);
+    for masked in [
+        engine_source(&source)?.into_owned(),
+        crate::catalog_symbol::trino_catalog_source(&source)?,
+    ] {
+        assert_eq!(source.len(), masked.len());
+        assert!(source.match_indices('\n').eq(masked.match_indices('\n')));
+        assert_eq!(&masked[raw.steps[1].source_range.clone()], tail);
+        assert!(!masked.contains("résumé"));
+        assert!(!masked.contains("mysql_native"));
+    }
+    let prepare = || {
+        prepare_sql_case(
+            Path::new("receipt.sql"),
+            &source,
+            &meta_re(),
+            &marker,
+            &HashMap::from([("case_db".into(), "iceberg_db".into())]),
+            MetadataNameBinding::Bound,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let target = prepare();
+    let reference = prepare();
+    assert_ne!(
+        target.expected_variables["mysql_db"],
+        reference.expected_variables["mysql_db"]
+    );
+    for case in [target, reference] {
+        assert!(case.case_dbs.is_empty());
+        assert_eq!(case.steps.len(), 2);
+        assert_eq!(case.steps[0].sql, body);
+        assert_eq!(case.steps[1].query_number, 2);
+        assert_eq!(
+            case.steps[1].sql,
+            format!(
+                "SELECT id FROM mysql.{}.receipt;",
+                case.expected_variables["mysql_db"]
+            )
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_single_mysql_read_keeps_session_setup_and_literal_rows() -> Result<()> {
+    let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$")?;
+    let source = r#"-- query 1
+-- @mysql_native={"op":"read","db":"shop","role":"observer","columns":["id","name","empty"],"rows":[["18446744073709551615","a ",""]]}
+SET SESSION time_zone='+00:00';
+SELECT id, name, empty FROM orders; -- ${mysql_db}"#;
+    let case = prepare_sql_case(
+        Path::new("read.sql"),
+        source,
+        &meta_re(),
+        &marker,
+        &HashMap::new(),
+        MetadataNameBinding::Bound,
+    )?
+    .unwrap();
+    assert!(!case.expected_variables.contains_key("mysql_db"));
+    assert_eq!(case.steps.len(), 1);
+    let step = &case.steps[0];
+    assert_eq!(step.sql, &source[source.find("SET SESSION").unwrap()..]);
+    assert_eq!(
+        step.meta.mysql_native,
+        Some(MySqlNative::Read {
+            db: MySqlDatabase::Shop,
+            columns: vec!["id".into(), "name".into(), "empty".into()],
+            rows: vec![vec!["18446744073709551615".into(), "a ".into(), "".into()]],
+        })
+    );
+    assert!(!crate::results::step_requires_recorded_result(step));
+    Ok(())
+}
+
+#[test]
+fn native_declarations_must_be_complete_and_scoped_to_one_marker() {
+    let marker = Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
+    let parse = |source: &str| extract_case_source_definition(source, &meta_re(), &marker);
+    for action in [
+        "",
+        r#"{"op":"prepare","db":"shop","role":"setup"}"#,
+        r#"{"op":"prepare","db":"case","role":"observer"}"#,
+        r#"{"op":"prepare","db":"case","role":"setup","host":"server"}"#,
+        r#"{"op":"prepare","db":"case","role":"setup","rows":[]}"#,
+        r#"{"op":"read","db":"case","role":"setup","columns":["id"],"rows":[]}"#,
+        r#"{"op":"read","db":"other","role":"observer","columns":["id"],"rows":[]}"#,
+        r#"{"op":"read","db":"case","role":"observer","columns":["id"]}"#,
+        r#"{"op":"read","db":"case","role":"observer","columns":["id"],"rows":[[1]]}"#,
+        r#"{"op":"read","db":"case","role":"observer","columns":["id"],"rows":[[]]}"#,
+        r#"{"op":"cleanup","db":"case","role":"setup"}"#,
+    ] {
+        let source =
+            format!("-- query 1\nSELECT 1;\n-- query 2\n-- @mysql_native={action}\nSELECT 2;");
+        let error = parse(&source).unwrap_err();
+        assert!(format!("{error:#}").contains("line 4"), "{error:#}");
+        assert!(engine_source(&source).is_err());
+    }
+    let directive = r#"-- @mysql_native={"op":"prepare","db":"case","role":"setup"}"#;
+    for source in [
+        format!("{directive}\nSELECT 1;"),
+        format!("-- query 2\n{directive}\nSELECT 1;"),
+        format!("SELECT 1;\n-- query 1\n{directive}\nSELECT 2;"),
+        format!("-- query 1\n-- @only_trino=true\n{directive}\nSELECT 1;"),
+        format!("-- query 1\n{directive}\n-- @expect_error=x\nSELECT 1;"),
+        format!("-- query 1\n{directive}\nshell: echo x"),
+        format!("-- query 1\n{directive}\n-- query 2\nSELECT 2;"),
+    ] {
+        assert!(parse(&source).is_err(), "accepted {source}");
+    }
+}

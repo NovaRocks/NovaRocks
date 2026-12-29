@@ -78,6 +78,7 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         },
     ));
     let ctx = SuiteRunContext {
+        mysql: None,
         engine: crate::execution_plan::Engine::NovaRocks,
         ad_hoc: false,
         case_input: None,
@@ -105,7 +106,6 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         preview_lines: 0,
         verified_step_output: None,
         update_expected: false,
-        session_defaults: crate::suite_manifest::SuiteSessionDefaults::default(),
         target_session_sql: vec![],
         rewrite_explain_contains_as_not_contains: vec![],
         fail_fast: false,
@@ -113,6 +113,7 @@ fn prepared(root: &Path) -> (PreparedSuite, Arc<ResultsWriter>) {
         failure_artifacts: artifacts,
         publication_catalog_control: None,
         private_mv_rest: None,
+        fixture_storage: Some(crate::config::FixtureStorageKind::Minio),
         publication_service_control: None,
         results: Some(recorder),
     };
@@ -212,27 +213,6 @@ fn case_diagnostics_are_retained_outside_correctness_oracles() {
     assert_eq!(record["oracle"]["executed"], json!(evidence.executed));
     assert_eq!(record["oracle"]["executed"].as_array().unwrap().len(), 1);
     assert_eq!(record["oracle"]["executed"][0]["kind"], "result_set");
-}
-
-#[test]
-fn declared_session_defaults_are_explicit_inputs() {
-    let dir = tempfile::tempdir().unwrap();
-    let (prepared, _) = prepared(dir.path());
-    let mut suite = prepared.ctx.results.as_ref().unwrap().config.clone();
-    let absent = suite_inputs(&suite).unwrap();
-    assert!(absent["cases"][0].get("session").is_none());
-    suite.manifest.conditions.session = Some(crate::suite_manifest::SuiteSessionDefaults {
-        pipeline_dop: Some(5),
-    });
-    let five = suite_inputs(&suite).unwrap();
-    assert_eq!(five["cases"][0]["session"]["pipeline_dop"], 5);
-    assert_ne!(absent["inputs_sha256"], five["inputs_sha256"]);
-    suite.manifest.conditions.session = Some(crate::suite_manifest::SuiteSessionDefaults {
-        pipeline_dop: Some(6),
-    });
-    let six = suite_inputs(&suite).unwrap();
-    assert_ne!(five["inputs_sha256"], six["inputs_sha256"]);
-    assert_eq!(five["manifest_sha256"], six["manifest_sha256"]);
 }
 
 #[test]
@@ -1230,7 +1210,7 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
                     "--cluster-mode",
                     "all-in-one",
                     "--target-session-sql",
-                    "SET SESSION novarocks_pipeline_dop = 2",
+                    "SET SESSION task_concurrency = 2",
                     "--float-epsilon",
                     epsilon,
                     "--failure-artifact-dir",
@@ -1287,7 +1267,7 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
                 assert!(
                     queries
                         .iter()
-                        .any(|query| query == "SET SESSION novarocks_pipeline_dop = 2")
+                        .any(|query| query == "SET SESSION task_concurrency = 2")
                 );
                 let records = fs::read_to_string(path)
                     .unwrap()

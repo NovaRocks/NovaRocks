@@ -45,13 +45,6 @@ impl RuntimeFilterArtifactQuery for UnusedQuery {
         panic!("cursor transition must not query artifact contents")
     }
 
-    fn non_null_value_may_match(
-        &self,
-        _: RuntimeFilterScalarRef<'_>,
-    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-        panic!("cursor transition must not match a scalar")
-    }
-
     fn non_null_range_may_match(
         &self,
         _: &ConnectorScalarValue,
@@ -60,13 +53,21 @@ impl RuntimeFilterArtifactQuery for UnusedQuery {
         panic!("cursor transition must not match a range")
     }
 }
+impl crate::runtime_filter::RuntimeFilterOrderedQuery for UnusedQuery {
+    fn non_null_value_may_match(
+        &self,
+        _: RuntimeFilterScalarRef<'_>,
+    ) -> Result<bool, RuntimeFilterArtifactQueryError> {
+        panic!("cursor transition must not match a scalar")
+    }
+}
 
 fn snapshot(version: u64, marker: u8) -> Arc<RuntimeFilterSnapshot> {
     Arc::new(RuntimeFilterSnapshot::new(
         RuntimeFilterBindingId::new(31),
         LogicalVersion::new(version),
         [marker; 32],
-        Arc::new(UnusedQuery),
+        crate::runtime_filter::RuntimeFilterQuery::Ordered(Arc::new(UnusedQuery)),
     ))
 }
 

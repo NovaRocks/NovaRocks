@@ -57,6 +57,7 @@ SELECT * FROM UNNEST(missing_array) AS u(x);
 SELECT (SELECT x FROM UNNEST(t.a) AS u(x)) FROM (VALUES (ARRAY[1])) AS t(a);
 
 -- query 12
+-- @non_trino=Trino refuses this with INVALID_FUNCTION_ARGUMENT.
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 SELECT * FROM UNNEST(42) AS u(x);
 

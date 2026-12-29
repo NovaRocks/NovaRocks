@@ -21,7 +21,7 @@
 -- Covers: full column output, partial column output, empty result from other predicate,
 -- empty hash table (truncated build side), and nullable column propagation.
 -- Test Flow:
--- 1. Set pipeline_dop=1 and join_late_materialization=true.
+-- 1. Set task_concurrency=1 and join_late_materialization=true.
 -- 2. Create non-nullable t1/t2 and nullable nullable_t1/nullable_t2.
 -- 3. Test inner/right outer/left outer joins with various column projections.
 -- 4. Truncate build table and verify left outer join with empty hash table.
@@ -29,7 +29,7 @@
 
 -- query 1
 -- @skip_result_check=true
-SET SESSION novarocks_pipeline_dop = 1;
+SET SESSION task_concurrency = 1;
 
 -- query 2
 -- @skip_result_check=true
@@ -220,7 +220,7 @@ SELECT t1_c3, t1_c4, t2_c3, t2_c4 FROM ${case_db}.lm_nullable_t1 LEFT OUTER JOIN
 
 -- query 31
 -- @skip_result_check=true
-SET SESSION novarocks_pipeline_dop = 0;
+RESET SESSION task_concurrency;
 
 -- query 32
 -- @skip_result_check=true

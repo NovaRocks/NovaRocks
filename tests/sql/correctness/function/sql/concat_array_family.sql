@@ -56,6 +56,7 @@ CREATE TABLE ${case_db}.concat_sources (v VARCHAR) WITH (format_version = 3);
 INSERT INTO ${case_db}.concat_sources VALUES ('value');
 
 -- query 14
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 WITH pairs AS (
     SELECT t._file AS path_value, t.v,
            concat(ARRAY[t._file], ARRAY[t.v]) AS forward_values,

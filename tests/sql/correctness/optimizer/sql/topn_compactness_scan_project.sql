@@ -24,7 +24,7 @@ INSERT INTO ${case_db}.topn_compactness_project_src
     SELECT generate_series, generate_series * 10
     FROM TABLE(sequence(1, 3)) AS generate_series(generate_series);
 
--- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT alias_id, alias_score
 FROM (
@@ -37,7 +37,7 @@ LIMIT 2;
 -- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNIntoScan,PushTopNThroughProject';
 
--- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT alias_id, alias_score
 FROM (

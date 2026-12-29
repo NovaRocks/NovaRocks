@@ -285,6 +285,7 @@ fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
                 offset: None,
                 phase: SqlTopNPhase::Final,
                 is_split: false,
+                with_ties: false,
             }),
             children: vec![values(
                 vec![left_key.clone()],

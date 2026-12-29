@@ -8,6 +8,7 @@
 -- SQLP-7 analyzer diagnostics and query capability refusals use the Trino wire.
 
 -- query 1
+-- @non_trino=Trino refuses this with MISSING_SCHEMA_NAME.
 -- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 SELECT * FROM sqlp7_missing_table;
 
@@ -32,6 +33,7 @@ SELECT 1 GROUP BY 9999999999999999999999999999999999999999;
 SELECT count_if(DISTINCT true);
 
 -- query 7
+-- @non_trino=Trino refuses this with TYPE_MISMATCH.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT (x) -> x;
 
@@ -40,12 +42,13 @@ SELECT (x) -> x;
 WITH a AS (SELECT 1 AS x), b AS (SELECT 2 AS x) SELECT * FROM a NATURAL JOIN b;
 
 -- query 9
+-- @non_trino=Trino refuses this with TABLE_HAS_NO_COLUMNS.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (ORDER BY x PATTERN (A) DEFINE A AS TRUE);
 
 -- query 10
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT * FROM (VALUES (1, 2)) t(a, b) PIVOT (sum(a) FOR b IN (2));
+SELECT * FROM (VALUES (1, 2)) t(a, b) PIVOT (sum(a) FOR b IN (2) GROUP BY AUTO);
 
 -- query 11
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
@@ -78,6 +81,7 @@ SELECT CAST(NULL AS INTERVAL DAY TO SECOND);
 SELECT ((1 - 1) DAY TO SECOND);
 
 -- query 19
+-- @non_trino=Trino refuses this with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT CAST(NULL AS integer ARRAY[3]);
 
@@ -86,6 +90,7 @@ SELECT CAST(NULL AS integer ARRAY[3]);
 SELECT 1 MATCH (SELECT 1);
 
 -- query 21
+-- @non_trino=Trino refuses this with TYPE_MISMATCH.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT ROW(1, 2) OVERLAPS ROW(3, 4);
 
@@ -106,10 +111,12 @@ SELECT 1 BETWEEN SYMMETRIC 0 AND 2;
 SELECT UNIQUE (SELECT 1);
 
 -- query 26
+-- @non_trino=Trino refuses this with FUNCTION_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT (1).f();
 
 -- query 27
+-- @non_trino=Trino refuses this with FUNCTION_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT bigint::f();
 
@@ -118,6 +125,7 @@ SELECT bigint::f();
 SELECT ARRAY[1][*];
 
 -- query 29
+-- @non_trino=Trino refuses this with INVALID_WINDOW_REFERENCE.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT measure_name OVER w;
 
@@ -130,14 +138,17 @@ SELECT sum(1) OVER (ORDER BY 1 ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING 
 SELECT * FROM TABLE (p14_other_function());
 
 -- query 32
+-- @non_trino=Trino refuses this with FUNCTION_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(TABLE (SELECT 1 AS id)));
 
 -- query 33
+-- @non_trino=Trino refuses this with FUNCTION_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(DESCRIPTOR(id bigint)));
 
 -- query 34
+-- @non_trino=Trino refuses this with FUNCTION_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT * FROM TABLE (p14_other_function(1 COPARTITION (t, u)));
 
@@ -201,10 +212,12 @@ SELECT TRIM(BOTH 'x' FROM 'xxokxx');
 SELECT OVERLAY('abc' PLACING 'x' FROM 2);
 
 -- query 52
+-- @non_trino=Trino refuses this with INVALID_FUNCTION_ARGUMENT.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT substring(a => 'x', b => 1);
 
 -- query 53
+-- @non_trino=Trino refuses this with INVALID_PROCESSING_MODE.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT FINAL count(*);
 

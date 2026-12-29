@@ -48,6 +48,12 @@ use probes::Probes;
 const PERIOD: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Membership,
+    Publication,
+}
+
 #[derive(Clone)]
 pub struct Subscription {
     topology: Arc<CoordinatorNodeManager>,
@@ -56,10 +62,22 @@ pub struct Subscription {
 }
 impl Subscription {
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        self.changed_kind().await.map(|_| ())
+    }
+
+    /// Consumers may defer ordinary publications until their next refresh.
+    /// A membership change can invalidate an already published reading.
+    pub async fn changed_kind(&mut self) -> Result<Change, watch::error::RecvError> {
         tokio::select! {
-            result = self.membership.changed() => result,
-            result = self.published.changed() => result,
+            biased;
+            result = self.membership.changed() => result.map(|()| Change::Membership),
+            result = self.published.changed() => result.map(|()| Change::Publication),
         }
+    }
+
+    /// Check both senders without consuming an unread notification.
+    pub fn is_closed(&self) -> bool {
+        self.membership.has_changed().is_err() || self.published.has_changed().is_err()
     }
 
     pub fn current(&mut self) -> Arc<ClusterMemoryView> {

@@ -1,6 +1,6 @@
 -- query 1
 -- types	varchar	varchar	decimal(38, 2)
-ca_zip	ca_city	sum(ws_sales_price)
+ca_zip	ca_city	_col2
 10150	Bunker Hill	20.25
 16098	Five Points	18.05
 28048	Salem	9.81

@@ -606,6 +606,7 @@ fn topn_estimate_is_cheaper_than_full_sort_for_small_limit() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     });
     let options = CostOptions::default();
     let sort_child_stats = [&input_stats];
@@ -787,6 +788,7 @@ fn topn_cost_estimate_cpu_saturates_for_infinite_input_rows() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     });
     let child_stats = [&infinite_input_stats];
     let options = CostOptions::default();
@@ -1363,6 +1365,7 @@ fn limit_is_nearly_free() {
         requires_order: false,
         limit: Some(10),
         offset: None,
+        with_ties: false,
     });
     assert!(compute_cost(&op, &s, &[]) < 1.0);
 }
@@ -1396,6 +1399,7 @@ fn top_n_cheaper_than_sort_for_small_limit() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     });
     let cost_sort = compute_cost(&sort, &input, &[]);
     let cost_top_n = compute_cost(&top_n, &own, &[&input]);
@@ -1426,6 +1430,7 @@ fn top_n_falls_back_to_sort_cost_when_limit_exceeds_rows() {
         offset: None,
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     });
     let cost_sort = compute_cost(&sort, &input, &[]);
     let cost_top_n = compute_cost(&top_n, &own, &[&input]);
@@ -1443,6 +1448,7 @@ fn top_n_with_offset_and_limit_sums_both() {
         offset: Some(50),
         phase: TopNPhase::Final,
         is_split: false,
+        with_ties: false,
     });
     let cost = compute_cost(&top_n, &own, &[&input]);
     // input_rows=10_000, k=100, cost = 10_000 * log2(100) ≈ 66_438.56
@@ -1649,6 +1655,7 @@ fn costed_operators() -> Vec<(&'static str, Operator, usize, bool)> {
         requires_order: false,
         limit: Some(5),
         offset: None,
+        with_ties: false,
     };
     let topn = |limit| {
         Operator::PhysicalTopN(TopNOp {
@@ -1657,6 +1664,7 @@ fn costed_operators() -> Vec<(&'static str, Operator, usize, bool)> {
             offset: None,
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         })
     };
     let dedicated = [
@@ -1856,6 +1864,7 @@ fn paired_and_implicit_sender_price_the_same_executable_stages() {
         )
     };
     let mut request = TopNOp {
+        with_ties: false,
         items: vec![],
         limit: Some(5),
         offset: Some(2),
@@ -1865,6 +1874,7 @@ fn paired_and_implicit_sender_price_the_same_executable_stages() {
     let unsplit = estimate(request.clone(), &base, &result);
     let sender = estimate(
         TopNOp {
+            with_ties: false,
             items: vec![],
             limit: Some(7),
             offset: Some(0),

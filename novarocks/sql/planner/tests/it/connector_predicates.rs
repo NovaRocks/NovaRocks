@@ -206,12 +206,73 @@ fn explain(level: ExplainLevel) -> SqlCompileIntent {
 fn tree(completed: &SqlCompletedPlan, level: ExplainLevel) -> Vec<String> {
     render_completed_plan_tree_with_display(
         completed.plan(),
+        false,
         completed.display_annotations(),
         level,
         ExplainRenderBudget::default(),
         &SqlCompileControl::unbounded(),
     )
     .unwrap()
+}
+
+/// The samples of every read, in order of size.
+fn split_samples(sql: &str) -> Vec<Vec<f64>> {
+    let mut reads = Vec::new();
+    compile_with(
+        sql,
+        SqlCompileIntent::Query,
+        &["k", "qty"].map(|name| column(name, DataType::Int32)),
+        installed![Aggregate, Numeric, Value, Window],
+        true,
+        false,
+        |need| {
+            assert_eq!(need.limit(), None);
+            reads.push(need.split_samples().to_vec());
+            None
+        },
+    );
+    reads.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    reads
+}
+
+#[test]
+fn a_system_sample_belongs_to_the_read_of_its_own_table() {
+    for (sql, expected) in [
+        (
+            "SELECT k FROM orders TABLESAMPLE SYSTEM (50) LIMIT 1",
+            vec![vec![0.5]],
+        ),
+        // Each clause chooses among the splits that the inner one kept.
+        (
+            "SELECT k FROM (orders TABLESAMPLE SYSTEM (50)) TABLESAMPLE SYSTEM (25)",
+            vec![vec![0.5, 0.25]],
+        ),
+        (
+            "SELECT k FROM (SELECT k + 1 AS k FROM orders WHERE qty > 1) TABLESAMPLE SYSTEM (50)",
+            vec![vec![0.5]],
+        ),
+        (
+            "SELECT k FROM (orders TABLESAMPLE BERNOULLI (50)) TABLESAMPLE SYSTEM (25)",
+            vec![vec![0.25]],
+        ),
+        (
+            "SELECT a.k, b.qty FROM orders a TABLESAMPLE SYSTEM (50) JOIN orders b ON a.k = b.k",
+            vec![vec![], vec![0.5]],
+        ),
+        // Both references read the splits that the definition kept.
+        (
+            "WITH s AS (SELECT k, qty FROM orders TABLESAMPLE SYSTEM (50))
+             SELECT a.k, b.qty FROM s a JOIN s b ON a.k = b.k",
+            vec![vec![0.5]],
+        ),
+        // These percentages choose no split.
+        (
+            "SELECT k FROM (SELECT DISTINCT k FROM orders) TABLESAMPLE SYSTEM (100)",
+            vec![vec![]],
+        ),
+    ] {
+        assert_eq!(split_samples(sql), expected, "{sql}");
+    }
 }
 
 #[test]
@@ -453,6 +514,7 @@ fn explain_long_in_uses_the_existing_tree_and_contract_budgets() {
     let small = ExplainRenderBudget::try_new(1024, constraint.len() - 1).unwrap();
     let error = render_completed_plan_tree_with_display(
         completed.plan(),
+        false,
         completed.display_annotations(),
         ExplainLevel::Normal,
         small,

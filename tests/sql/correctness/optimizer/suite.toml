@@ -16,152 +16,38 @@
 # under the License.
 
 
-# EXPLAIN snapshots retain their declared driver domain independently of host CPU count.
-
 selection_groups = ["targeted"]
 
 [conditions]
 explicit_only = false
 catalogs = ["ice_rest"]
 
-[case_conditions.aggregate_filter_left_outer_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.aggregate_pushdown_count_star_rejected]
-session = { pipeline_dop = 5 }
-
-[case_conditions.aggregate_pushdown_disabled]
-session = { pipeline_dop = 5 }
-
-[case_conditions.aggregate_pushdown_inner_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.aggregate_pushdown_left_outer_preserved]
-session = { pipeline_dop = 5 }
-
-[case_conditions.analyze_header_present]
-session = { pipeline_dop = 5 }
-
-[case_conditions.baseline_inner_join]
-session = { pipeline_dop = 5 }
-
 [case_conditions.broadcast_grounded_build_dist]
 real_backends = 3
 query_timeout_secs = 300
-
-[case_conditions.broadcast_risk_backend_count_flip]
-session = { pipeline_dop = 5 }
-
-[case_conditions.broadcast_risk_fallback_large_build_rejected]
-session = { pipeline_dop = 5 }
 
 [case_conditions.broadcast_risk_fallback_large_build_rejected_dist]
 real_backends = 3
 query_timeout_secs = 300
 
-[case_conditions.broadcast_risk_narrow_build_medium_rows_kept]
-session = { pipeline_dop = 5 }
-
 [case_conditions.broadcast_risk_narrow_build_medium_rows_kept_dist]
 real_backends = 3
 query_timeout_secs = 300
-
-[case_conditions.broadcast_risk_scale_invariance]
-session = { pipeline_dop = 5 }
-
-[case_conditions.broadcast_risk_single_node]
-session = { pipeline_dop = 5 }
-
-[case_conditions.broadcast_risk_small_build_kept]
-session = { pipeline_dop = 5 }
 
 [case_conditions.broadcast_risk_small_build_kept_dist]
 real_backends = 3
 query_timeout_secs = 300
 
-[case_conditions.broadcast_risk_zero_stats]
-session = { pipeline_dop = 5 }
-
 [case_conditions.broadcast_risk_zero_stats_dist]
 real_backends = 3
 query_timeout_secs = 300
-
-[case_conditions.column_id_binding_repeat_using]
-session = { pipeline_dop = 5 }
-
-[case_conditions.constant_folding]
-session = { pipeline_dop = 5 }
-
-[case_conditions.cost_model_explain]
-session = { pipeline_dop = 5 }
 
 [case_conditions.cross_join_elimination_dist]
 real_backends = 3
 query_timeout_secs = 300
 
-[case_conditions.cse_agg]
-session = { pipeline_dop = 5 }
-
-[case_conditions.cse_filter]
-session = { pipeline_dop = 5 }
-
-[case_conditions.cse_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.cse_projection]
-session = { pipeline_dop = 5 }
-
-[case_conditions.derive_join_not_null_anti]
-session = { pipeline_dop = 5 }
-
-[case_conditions.derive_join_not_null_disabled]
-session = { pipeline_dop = 5 }
-
-[case_conditions.derive_join_not_null_inner]
-session = { pipeline_dop = 5 }
-
-[case_conditions.derive_join_not_null_leftsemi]
-session = { pipeline_dop = 5 }
-
-[case_conditions.disable_join_commutativity]
-session = { pipeline_dop = 5 }
-
-[case_conditions.distribution_join_broadcast_gate]
-session = { pipeline_dop = 5 }
-
-[case_conditions.distribution_join_downstream_reuse]
-session = { pipeline_dop = 5 }
-
-[case_conditions.distribution_join_shuffle_reuse]
-session = { pipeline_dop = 5 }
-
 [case_conditions.downstream_partition_reporting_dist]
 real_backends = 3
-session = { pipeline_dop = 5 }
-
-[case_conditions.explain_analyze_actuals]
-session = { pipeline_dop = 5 }
-
-[case_conditions.explain_logical]
-session = { pipeline_dop = 5 }
-
-[case_conditions.g3_broadcast_join_output_inherits_left_hash]
-session = { pipeline_dop = 5 }
-
-[case_conditions.g3_broadcast_right_outer_does_not_inherit]
-session = { pipeline_dop = 5 }
-
-[case_conditions.g3_passthrough_chain_output_inherits_child]
-session = { pipeline_dop = 5 }
-
-[case_conditions.g4_hash_distribution_source]
-session = { pipeline_dop = 5 }
-
-[case_conditions.g7_equivalence_inner_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.g7_equivalence_outer_join_guard]
-session = { pipeline_dop = 5 }
 
 [case_conditions.join_distribution_policy_dist]
 real_backends = 3
@@ -169,11 +55,9 @@ query_timeout_secs = 300
 
 [case_conditions.join_equivalent_partition_reuse_dist]
 real_backends = 3
-session = { pipeline_dop = 5 }
 
 [case_conditions.join_multi_key_partition_order_dist]
 real_backends = 3
-session = { pipeline_dop = 5 }
 
 [case_conditions.join_projection_reordering_dist]
 real_backends = 3
@@ -183,21 +67,9 @@ query_timeout_secs = 300
 real_backends = 3
 query_timeout_secs = 300
 
-[case_conditions.join_residual_effects]
-session = { pipeline_dop = 5 }
-
 [case_conditions.materialized_output_layout_dist]
 real_backends = 3
 query_timeout_secs = 300
-
-[case_conditions.oq1a_aggregate_output_pruning]
-session = { pipeline_dop = 5 }
-
-[case_conditions.oq1c_cte_receive_column_remap]
-session = { pipeline_dop = 5 }
-
-[case_conditions.oq1w_window_pruning]
-session = { pipeline_dop = 5 }
 
 [case_conditions.optimizer_rule_stats_dist]
 real_backends = 3
@@ -206,102 +78,17 @@ real_backends = 3
 real_backends = 3
 query_timeout_secs = 300
 
-[case_conditions.p8_boundary_schema_explain]
-session = { pipeline_dop = 5 }
-
 [case_conditions.planning_estimates_dist]
 real_backends = 3
 query_timeout_secs = 300
-session = { pipeline_dop = 5 }
 
 [case_conditions.predicate_pushdown_scan_disabled_dist]
 real_backends = 3
 query_timeout_secs = 300
 
-[case_conditions.predicate_relation_demand]
-session = { pipeline_dop = 5 }
-
-[case_conditions.push_topn_through_outer_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.pushdown_topn_to_preagg]
-session = { pipeline_dop = 5 }
-
-[case_conditions.ranking_window_topn]
-session = { pipeline_dop = 5 }
-
-[case_conditions.ranking_window_topn_rejected]
-session = { pipeline_dop = 5 }
-
-[case_conditions.residual_lowest_cover_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.residual_move_around_disabled]
-session = { pipeline_dop = 5 }
-
-[case_conditions.residual_or_side_filter_inner]
-session = { pipeline_dop = 5 }
-
-[case_conditions.residual_outer_join_guard]
-session = { pipeline_dop = 5 }
-
-[case_conditions.residual_range_envelope_inner]
-session = { pipeline_dop = 5 }
-
-[case_conditions.residual_semi_anti_guard]
-session = { pipeline_dop = 5 }
-
-[case_conditions.split_aggregate_disabled]
-session = { pipeline_dop = 5 }
-
-[case_conditions.split_aggregate_grouped]
-session = { pipeline_dop = 5 }
-
-[case_conditions.split_aggregate_scalar]
-session = { pipeline_dop = 5 }
-
-[case_conditions.strict_equivalence_facts]
-session = { pipeline_dop = 5 }
-
-[case_conditions.subquery_alias_fold]
-session = { pipeline_dop = 5 }
-
-[case_conditions.subquery_exists_to_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.subquery_in_to_join]
-session = { pipeline_dop = 5 }
-
-[case_conditions.subquery_scalar_to_window]
-session = { pipeline_dop = 5 }
-
-[case_conditions.subquery_scalar_to_window_rejected]
-session = { pipeline_dop = 5 }
-
-[case_conditions.topn_compactness_join_aggregate_setop]
-session = { pipeline_dop = 5 }
-
-[case_conditions.topn_compactness_merge]
-session = { pipeline_dop = 5 }
-
-[case_conditions.topn_compactness_scan_project]
-session = { pipeline_dop = 5 }
-
-[case_conditions.topn_compactness_sort_elision]
-session = { pipeline_dop = 5 }
-
-[case_conditions.trino_numeric_operator_folding]
-session = { pipeline_dop = 5 }
-
-[case_conditions.union_distinct_to_aggregate]
-session = { pipeline_dop = 5 }
-
 [case_conditions.union_distinct_to_aggregate_dist]
 real_backends = 3
 query_timeout_secs = 300
-
-[case_conditions.window_ordering_reuses_child_sort]
-session = { pipeline_dop = 5 }
 
 [functional]
 primary = "optimizer.plan"

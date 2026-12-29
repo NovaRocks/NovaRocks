@@ -23,6 +23,7 @@ pub(crate) mod envelope;
 pub(crate) mod expiry;
 pub(crate) mod keys;
 pub(crate) mod limits;
+pub(crate) mod publication;
 pub(crate) mod record;
 pub(crate) mod resolution;
 pub(crate) mod retention;

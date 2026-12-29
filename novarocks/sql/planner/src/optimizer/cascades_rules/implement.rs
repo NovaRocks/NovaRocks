@@ -883,6 +883,7 @@ impl Rule for LimitToPhysical {
             op: Operator::PhysicalLimit(LimitOp {
                 requires_order: op.requires_order,
                 limit: op.limit,
+                with_ties: op.with_ties,
                 offset: op.offset,
             }),
             children: expr.children.clone(),

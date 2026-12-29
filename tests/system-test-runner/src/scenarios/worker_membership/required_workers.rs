@@ -51,7 +51,7 @@ impl Scenario for RequiredWorkers {
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!())
             .with_workers(REQUIRED_BACKENDS)
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PRIVATE_REST)
             .with_observation(ScenarioObservation::DuringExecution(
@@ -122,7 +122,7 @@ impl Scenario for RequiredWorkers {
         expect_error(
             &mut client,
             "REFRESH MATERIALIZED VIEW required_workers.probe.stale_mv",
-            (11, "INVALID_VIEW", "USER_ERROR"),
+            (47, "COLUMN_NOT_FOUND", "USER_ERROR"),
         )?;
         ensure!(
             waiting_queries(context)? == waits,
@@ -179,24 +179,61 @@ impl Scenario for RequiredWorkers {
             .iter()
             .map(|_| SqlSession::new(context.sql_user(), context.trino_port(), deadline))
             .collect::<Result<Vec<_>, _>>()?;
+        // One more read shows its own pages.
+        let actor = membership_http_actor(context, "required-workers-pages")?;
+        let post = actor.submit("SELECT count(v) FROM required_workers.probe.source")?;
+        let details = actor.bind_query_details(&post)?;
+        let mut uri = post.next_uri()?.context("POST omitted its next URI")?;
         let results = thread::scope(|scope| -> Result<Vec<_>> {
             let running = sessions
                 .into_iter()
                 .zip(statements)
                 .map(|(mut session, sql)| scope.spawn(move || session.execute(sql)))
                 .collect::<Vec<_>>();
+            let mut waiting_page = None;
             loop {
-                let waiting = waiting_queries(context)?.difference(&waits).count();
+                let queries = waiting_queries(context)?;
+                if waiting_page.is_none() {
+                    let page = actor.get(&uri)?;
+                    let body = page.assert_success()?;
+                    let next = page.next_uri()?.context("a waiting read ended")?;
+                    if body["stats"]["state"] == "WAITING_FOR_RESOURCES"
+                        && queries.contains(details.id())
+                    {
+                        waiting_page = Some(page);
+                    } else {
+                        uri = next;
+                    }
+                }
+                let waiting = queries.difference(&waits).collect::<Vec<_>>();
                 ensure!(
                     !running.iter().any(|statement| statement.is_finished()),
                     "a statement ended without any worker"
                 );
-                if waiting == statements.len() {
+                if waiting.len() == statements.len() + 1 && waiting_page.is_some() {
+                    // Only ANALYZE plans before it waits, so it alone has
+                    // started. System tables need a worker too, so read the
+                    // details.
+                    for id in waiting {
+                        let detail = actor
+                            .get(&format!("{}/v1/query/{id}", actor.base()))?
+                            .assert_success()?;
+                        let planned = detail["query"]
+                            .as_str()
+                            .is_some_and(|sql| sql.starts_with("ANALYZE"));
+                        ensure!(
+                            detail["state"] == "WAITING_FOR_RESOURCES"
+                                && detail["nova"]["grantedAt"].is_string()
+                                && detail["queryStats"]["executionStartTime"].is_string()
+                                    == planned,
+                            "a granted statement does not wait for resources: {detail}"
+                        );
+                    }
                     break;
                 }
                 ensure!(
                     Instant::now() < deadline,
-                    "only {waiting} statements reached the worker wait"
+                    "only {waiting:?} reached the worker wait"
                 );
                 thread::sleep(POLL);
             }
@@ -207,6 +244,24 @@ impl Scenario for RequiredWorkers {
             context.action("observed every statement waiting for a worker");
             // The default requirement is one worker.
             context.handle().restart_be_until(0, deadline)?;
+            let waited = waiting_page.context("missing the waiting page")?;
+            crate::scenarios::trino_protocol::await_past_resources(&details)?;
+            ensure!(
+                actor.get(&uri)?.body == waited.body,
+                "the waiting page changed after its statement went on"
+            );
+            let mut next = waited.next_uri()?;
+            let mut rows = Vec::new();
+            while let Some(uri) = next {
+                let page = actor.get(&uri)?;
+                let body = page.assert_success()?;
+                rows.extend(body["data"].as_array().cloned().unwrap_or_default());
+                next = page.next_uri()?;
+            }
+            ensure!(
+                rows == [serde_json::json!([2])],
+                "the waiting read returned {rows:?}"
+            );
             running
                 .into_iter()
                 .zip(statements)

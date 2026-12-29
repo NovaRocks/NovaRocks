@@ -33,6 +33,7 @@ FROM ice_rest.${case_db}."opt_size$files"
 WHERE content = 0;
 
 -- query 3
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ${case_db}.opt_size EXECUTE create_tag(name => 'before_parameters', replace => false, if_not_exists => false);
 
@@ -54,6 +55,7 @@ ALTER TABLE ${case_db}.opt_size EXECUTE optimize(sorted_by => ARRAY['a']);
 ALTER TABLE ${case_db}.opt_size EXECUTE optimize(file_size_threshold => '1B');
 
 -- query 8
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- Both no-ops and both rejected requests keep the exact saved snapshot.
 SELECT count(*) AS unchanged_snapshot
 FROM ice_rest.${case_db}."opt_size$refs" AS head

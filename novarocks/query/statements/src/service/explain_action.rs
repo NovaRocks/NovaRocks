@@ -212,6 +212,11 @@ async fn wait_profile_snapshot(mut input: ProfileDiagnosticInput) -> RenderProfi
     })
 }
 
+enum ExplainResult {
+    Valid,
+    Lines(Vec<String>),
+}
+
 pub struct ExplainStatementAction {
     family: novarocks_result_types::ClientPresentationFamily,
     // Outside the polled preparation F: async unwind may destroy its fields.
@@ -236,13 +241,16 @@ pub struct ExplainStatementAction {
     /// Cancelled while waiting for the snapshot. The launched read retires in
     /// the background.
     abandoned: bool,
-    raw_result: Option<Result<Vec<String>, QueryServiceError>>,
+    raw_result: Option<Result<ExplainResult, QueryServiceError>>,
     local: Option<OwnedLocalResult>,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 impl GovernedStatementAction for ExplainStatementAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         self.preparation_health
             .clone()
@@ -387,10 +395,11 @@ impl ExplainStatementAction {
                     self.error.get_or_insert(error);
                 }
                 Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::Valid,
+                }) => self.raw_result = Some(Ok(ExplainResult::Valid)),
+                Ok(PreparedExplain {
                     value: PreparedAsyncExplain::Lines(lines),
-                }) => {
-                    self.raw_result = Some(Ok(lines));
-                }
+                }) => self.raw_result = Some(Ok(ExplainResult::Lines(lines))),
                 Ok(PreparedExplain {
                     value: PreparedAsyncExplain::Profile(profile),
                 }) => {
@@ -517,7 +526,9 @@ impl ExplainStatementAction {
         if let Some(wait) = self.diagnostics.as_mut() {
             match wait.poll(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(render)) => self.raw_result = Some(render()),
+                Poll::Ready(Ok(render)) => {
+                    self.raw_result = Some(render().map(ExplainResult::Lines))
+                }
                 Poll::Ready(Err(reason)) => {
                     self.abandoned = true;
                     self.error.get_or_insert_with(|| cancellation_error(reason));
@@ -542,7 +553,12 @@ impl ExplainStatementAction {
                                 self.family,
                             )
                         })
-                        .and_then(|producer| producer.string_result("Explain String", &result));
+                        .and_then(|producer| match result {
+                            ExplainResult::Valid => producer.boolean_result("Valid", true),
+                            ExplainResult::Lines(lines) => {
+                                producer.string_result("Explain String", &lines)
+                            }
+                        });
                     match local {
                         Ok(local) => self.local = Some(local),
                         Err(error) => self.error = Some(error),
@@ -746,7 +762,7 @@ pub fn build_scoped_explain(
     }))
 }
 
-fn explain_preparation_profile(
+pub(super) fn explain_preparation_profile(
     dependencies: &[SharedDependency],
     preparation_bytes: usize,
 ) -> Result<ConnectorMetadataMaintenanceIoProfile, StatementError> {
@@ -934,6 +950,46 @@ pub mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
         drop(action);
         drop(local);
+        owner.finish();
+        assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+    }
+
+    #[tokio::test]
+    async fn validation_delivers_one_non_nullable_boolean_in_the_local_window() {
+        let (_workload, capacity, mut owner, _session) = statement().await;
+        let dispatcher = crate::cpu::DispatchExecutorOwner::new();
+        let mut action = action(
+            &dispatcher,
+            Box::pin(async {
+                Ok(Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::Valid,
+                }))
+            }),
+        );
+        let result = futures::future::poll_fn(|cx| {
+            let window = owner.result_window_alias();
+            action.poll_action(&mut owner.action_context(window.as_ref()), cx)
+        })
+        .await;
+        let StatementActionValue::Local(local) = result.unwrap() else {
+            panic!("expected a Local validation result");
+        };
+        assert_eq!(local.row_count(), 1);
+        {
+            let mut columns = local.columns();
+            let column = columns.next().unwrap();
+            assert_eq!(column.name, "Valid");
+            assert_eq!(column.kind, crate::api::LocalColumnKind::Boolean);
+            assert!(!column.nullable);
+            assert_eq!(columns.len(), 0);
+        }
+        let mut cursor = local.into_cursor();
+        let mut bytes = [0; 64];
+        let turn = cursor.step(&mut bytes).unwrap();
+        assert_eq!(turn.completed_rows, 1);
+        assert_eq!(&bytes[..turn.emitted_bytes], b"\x06\x00\x00\x00[true]");
+        drop(cursor);
+        drop(action);
         owner.finish();
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     }

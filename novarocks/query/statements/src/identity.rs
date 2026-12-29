@@ -23,6 +23,7 @@ pub enum AuthenticationMethod {
     Insecure,
     Password,
     Jwt,
+    OAuth2,
 }
 
 /// The original admission decision, retained across first claim and page delivery.
@@ -61,7 +62,9 @@ impl StatementIdentity {
     pub fn credentials_verified(&self) -> bool {
         matches!(
             self.method,
-            AuthenticationMethod::Password | AuthenticationMethod::Jwt
+            AuthenticationMethod::Password
+                | AuthenticationMethod::Jwt
+                | AuthenticationMethod::OAuth2
         )
     }
 }

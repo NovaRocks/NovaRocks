@@ -47,7 +47,7 @@ fn context<'a>(
         materialized_values: None,
         statement_relation: None,
         prepared_parameters: None,
-        table_sequence: None,
+        relation_arguments: None,
         catalog: &NoTables,
         current_database: "default",
         function_catalog: authors,
@@ -60,6 +60,7 @@ fn context<'a>(
         next_subquery_id: Default::default(),
         collected_subqueries: Default::default(),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     }
 }
 

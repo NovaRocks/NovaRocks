@@ -321,9 +321,12 @@ pub struct SqlScanSource {
     pub(crate) kind: SqlScanKind,
     pub(crate) mv_occurrence: Option<crate::compiler::SqlMvRelationOccurrenceId>,
     pub(crate) mv_view: Option<SqlMvViewProjection>,
+    /// Indexes into the definition's view dependencies, outermost first.
+    pub(crate) mv_view_path: Box<[usize]>,
     mv_read_selection: SqlMvReadSelection,
     mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
+    system_samples: Vec<f64>,
 }
 
 impl SqlScanSource {
@@ -338,14 +341,47 @@ impl SqlScanSource {
             kind,
             mv_occurrence: None,
             mv_view: None,
+            mv_view_path: Box::default(),
             mv_read_selection: SqlMvReadSelection::Current,
             mv_read_selection_key: None,
             ukfk_facts: SqlUkFkTableFacts::default(),
+            system_samples: Vec::new(),
         }
+    }
+
+    /// The shares of this read's splits that TABLESAMPLE SYSTEM keeps, one per
+    /// clause from the inside out.
+    pub(crate) fn system_samples(&self) -> &[f64] {
+        &self.system_samples
+    }
+
+    /// Adds one sample. False when this read has no data splits to choose from.
+    pub(crate) fn add_system_sample(&mut self, ratio: f64) -> bool {
+        if !matches!(
+            self.kind,
+            SqlScanKind::ConnectorRead
+                | SqlScanKind::Data { .. }
+                | SqlScanKind::FrozenInputSet { .. }
+        ) {
+            return false;
+        }
+        self.system_samples.push(ratio);
+        // Rows of another table may reference a row that is left out.
+        self.ukfk_facts = SqlUkFkTableFacts::default();
+        true
     }
 
     pub(crate) const fn mv_read_selection(&self) -> SqlMvReadSelection {
         self.mv_read_selection
+    }
+
+    pub(crate) fn mv_read_choice(
+        &self,
+    ) -> Result<crate::planning::catalog::SqlMvReadChoice, crate::analyze_error::AnalyzeError> {
+        crate::planning::catalog::SqlMvReadChoice::from_selection(
+            self.mv_read_selection(),
+            self.mv_read_selection_key(),
+        )
     }
 
     pub(crate) fn set_mv_read_selection(

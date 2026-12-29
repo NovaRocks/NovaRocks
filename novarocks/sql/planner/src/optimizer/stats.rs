@@ -227,7 +227,7 @@ pub(crate) fn derive_statistics(
             }
             Operator::LogicalLimit(limit) | Operator::PhysicalLimit(limit) => window_statistics(
                 child_statistics(memo, &expr.children, 0),
-                limit.limit,
+                limit.limit.filter(|_| !limit.with_ties),
                 limit.offset,
             ),
             Operator::LogicalWindow(window) | Operator::PhysicalWindow(window) => {
@@ -434,6 +434,8 @@ pub(crate) fn topn_statistics(
 ) -> Statistics {
     use super::operator::TopNPhase;
     let mut child = match &topn.phase {
+        // The boundary peer group can contain the entire input.
+        _ if topn.with_ties => limited_statistics(child, None),
         TopNPhase::Final => window_statistics(child, topn.limit, topn.offset),
         TopNPhase::Partial if topn.is_split => {
             limited_statistics(child, topn.limit.map(|n| n as f64))
@@ -2029,6 +2031,15 @@ fn derive_scan(
         }
     }
     .with_outputs(&scan.columns);
+    let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
+    let kept: f64 = source.system_samples().iter().product();
+    if kept < 1. {
+        stats.output_row_count = (stats.output_row_count * kept).max(1.);
+        stats.row_count_confidence = Confidence::Estimated;
+        if stats.grounded_rows.value().is_some() {
+            stats.grounded_rows = GroundedRows::known(stats.output_row_count);
+        }
+    }
     let rows = stats.output_row_count;
     for stat in stats.column_statistics.values_mut() {
         stat.base_rows = Some(rows);

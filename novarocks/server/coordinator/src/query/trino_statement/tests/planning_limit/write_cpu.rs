@@ -253,27 +253,33 @@ async fn empty_delete_and_ctas_refusals_do_not_start_a_write() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_original_planning_clock_expires_on_the_dispatch_thread() {
     with_lake(async |lake| {
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let run = lake.run_observed(&[("query_max_planning_time", "2s")], INSERT, move |id| {
-            let _ = send.send(HeldJob::new(id, "optimize"));
-        });
-        let (outcome, reason) = tokio::join!(run, async {
-            let mut job = receive.await.unwrap();
-            let (_, cancel) = tokio::time::timeout(Duration::from_secs(30), &mut job.started)
-                .await
-                .unwrap()
-                .unwrap();
-            let reason = tokio::time::timeout(Duration::from_secs(15), cancel.cancelled()).await;
-            drop(cancel);
-            job.resume().await;
-            reason
-        });
-        assert!(matches!(
-            reason,
-            Ok(QueryCancellationReason::PlanningTimeExceeded { .. })
-        ));
-        outcome.assert_planning_timeout("2.00s");
-        assert_eq!(lake.requests("POST", "/tables/target"), 0);
+        // CTAS encodes in its second planning segment.
+        for (sql, stage) in [(INSERT, "optimize"), (CTAS, "encode")] {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let run = lake.run_observed(&[("query_max_planning_time", "2s")], sql, move |query| {
+                let _ = send.send(HeldJob::new(query.id().as_str(), stage));
+            });
+            let (outcome, reason) = tokio::join!(run, async {
+                let mut job = receive.await.unwrap();
+                let (_, cancel) = tokio::time::timeout(Duration::from_secs(30), &mut job.started)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let reason =
+                    tokio::time::timeout(Duration::from_secs(15), cancel.cancelled()).await;
+                drop(cancel);
+                job.resume().await;
+                reason
+            });
+            assert!(matches!(
+                reason,
+                Ok(QueryCancellationReason::PlanningTimeExceeded { .. })
+            ));
+            outcome.assert_planning_timeout("2.00s");
+            assert!(outcome.planning.unwrap() >= Duration::from_secs(2), "{sql}");
+            assert_eq!(lake.requests("POST", "/tables/target"), 0);
+            assert_eq!(lake.requests("POST", "/tables/created"), 0);
+        }
     })
     .await;
 }

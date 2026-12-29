@@ -419,6 +419,7 @@ fn bind_with_issuer(
         consumers,
         layout,
         &CompiledScanTaskFacts {
+            capacity: crate::connector_scan_source::TaskScanCapacity::new(1),
             control: &Unbounded,
             identity: &crate::connector_scan_test_support::test_support::operation_identity(),
             measurements: None,

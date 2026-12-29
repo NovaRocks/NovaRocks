@@ -36,7 +36,8 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 
 每个场景使用 `--timeout-secs` 的原期限。活跃场景把该期限传给实际私有 fixture 和角色启动，
 执行中沿用原控制授权，收尾保留实际子进程退出、资源拆除和失败响应。
-Iceberg 私有场景拥有自己的 Compose 项目及 MinIO。vended 场景在该项目中创建并核对
+默认场景可以在独立的 REST 目录中使用任务共享的 OSS，或直接使用本地文件仓库。
+需要私有 Compose 的显式 vended 场景在该项目中创建并核对
 真实双 STS identity。使用共享服务的参照场景从所选 `runtime/local/env.sh` 和明确提供的
 角色目录或参照回执读取输入。
 
@@ -122,9 +123,9 @@ BE，再核对新进程、集群就绪与分布式 SQL。版本不符的放置�
 `exchange/unit-replay` 继续检查原生 BE 数据面的未知路由拒绝和有序重放。
 
 Most scenarios build their Iceberg warehouse on the local filesystem under
-the harness runtime directory. The vended credential scenarios and the default
-`table-maintenance/target-replacement` scenario start an isolated Iceberg REST
-and MinIO fixture and require the prepared fixture inputs and Docker service.
+the harness runtime directory. On an OSS development host,
+`table-maintenance/target-replacement` uses the installed stock REST image
+with its own warehouse prefix on the shared store.
 Target replacement uses REST because it deliberately overlaps a held
 OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
@@ -151,6 +152,12 @@ remove the generated runtime directory.
 `auth-g4/` 的成员均需 1FE+3BE 和私有 REST 湖。使用 `--list-declarations` 查看各自的输入和选择名。共享读写、权限错误和刷新结果以已供应的 Trino 484 为对照。物化视图在对照端使用独立的 `mv` Catalog。变更区间由两次 INSERT 生成，无需 Spark。
 
 `policy-rewrite`、`policy-nested` 和 `policy-state` 仅检查 NovaRocks。最后一项在状态表提交后中断原 FE，再用新 FE 核对原发布和状态快照，并反向切换刷新身份。只有这个成员申请对应的停点和后继启动。执行记录保留在各场景的私有目录中，沿用授权场景的角色退出、容器和湖数据清理。
+
+## OAuth2 作业登录的显式对照
+
+`--only oauth/access-tokens` 需要三台 Worker、私有 REST、Python 3、OpenSSL 和已供应的 Trino 484 镜像与 JDBC 驱动。先用同样的参数执行 `--check-run-inputs`。场景用独立的 IdP 和测试身份对照静态与发现配置、预置与作业令牌、挑战顺序及身份拒绝。检查终页、真实写入次数、进程退出和资源回收。该场景不在默认批次中。
+
+`--only oauth/external-authentication` 复用上述输入，另需 Chromium、匹配的 chromedriver 和 certutil。设置三台 Worker 和 `--timeout-secs 900`，先执行 `--check-run-inputs`。该显式场景隔离浏览器目录与证书，核对 CLI 和 JDBC 默认打开与 PRINT、回调前缀、Cookie、轮询、取消和 SQL 表效果。不要收集浏览器历史、截图、原始请求或驱动输出。
 
 ## 受保护部署的显式验收
 
@@ -342,10 +349,11 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
-### MV 聚合恢复的 OSS 环境
+### 独立 REST 目录与共享 OSS
 
 在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
-`private-aggregate-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
+`private-aggregate-rest`、`private-mv-rest` 和 `private-warehouse-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
+`private-stock-rest` 使用普通 REST 镜像。双目录的索引场景分别绑定独立的仓库前缀和访问范围。
 每个场景独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
 同一场景重启前后的 FE 和对端共享该目录。角色使用 ECS RAM 身份，测试代理记录对象请求，
 独立 SDK 复核文件。场景收尾关闭私有 REST，清理本场景前缀下的对象和未完成分片上传。
@@ -358,6 +366,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 使用私有 Iceberg REST、对象存储与 1FE+3BE。并发用例还会启动对端 FE。先取得精确请求或原语句授权命中，再触发后续操作。按表 UUID、父头、实际转发和提交、文件与独立查询核实效果，保留终页、Worker 和原 Action 退出证据。
 
+- `mv/refresh-source-roundtrip` 核对同表多处选择、分支回退、空主分支与跨目录嵌套。按实际发布快照保存原始 refresh-state、对应元数据与 `refresh-source-index.json`，便于独立格式核对。
 - `mv/external-refresh-and-cold-recovery` 覆盖嵌套刷新、聚合 T 与 S 的独立接续、缺失汇总、实际撤回和物理整理。按表记录新增提交数，完整覆盖的内部阶段只算一次表提交。
 - `mv/concurrent-external-refresh` 在同 FE 和两个 FE 上检验冲突、后继发布和清理。需要原成功响应的暂停与丢弃响应分别选择。
 - `mv/content-unknown-publication` 区分已落地与未转发，检查原请求核实受阻后同 FE 的下一次刷新。`mv/content-late-landing` 保留原请求迟到、冷启动与完整性检查。

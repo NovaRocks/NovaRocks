@@ -44,6 +44,8 @@ use crate::app_config::role_settings::{
     invalid, public_bool, public_default, public_record, scalar,
 };
 
+mod oauth2;
+
 const HTTPS: &str = "http-server.https.enabled";
 const INTERNAL: &str = "internal-communication.https.required";
 const KEYSTORE: &str = "http-server.https.keystore.path";
@@ -371,11 +373,16 @@ fn authentication(
             "insecure" => Method::Insecure,
             "password" => Method::Password,
             "jwt" => Method::Jwt,
+            "oauth2" if input.role() == ClusterRole::Coordinator => Method::OAuth2,
             _ => {
                 return Err(input.error(
                     &methods_source,
                     DiagnosticKind::Unsupported(Impact::Security),
-                    Some("Supported authentication methods are INSECURE, PASSWORD and JWT"),
+                    Some(if input.role() == ClusterRole::Coordinator {
+                        "Supported authentication methods are INSECURE, PASSWORD, JWT and OAUTH2"
+                    } else {
+                        "Supported authentication methods are INSECURE, PASSWORD and JWT"
+                    }),
                 ));
             }
         });
@@ -483,6 +490,11 @@ fn authentication(
     let selected = methods.contains(&Method::Jwt);
     let (jwt_mapping, jwt_mapping_source) = mapping(input, "jwt", selected)?;
     let (jwt, jwt_source) = jwt_config(input, selected, jwt_mapping)?;
+    let selected = methods.contains(&Method::OAuth2);
+    let (oauth_mapping, oauth_source) = mapping(input, "oauth2", selected)?;
+    let oauth2 = selected
+        .then(|| oauth2::prepare(input, oauth_mapping))
+        .transpose()?;
     let plugins = security_plugins(input, password)?;
     PreparedAuthentication::prepare_with_source(AuthenticationConfig {
         https_methods: methods,
@@ -492,6 +504,7 @@ fn authentication(
         insecure_mapping,
         password_mapping,
         jwt,
+        oauth2,
         passwords: plugins.passwords,
         groups: plugins.groups,
     })
@@ -515,6 +528,7 @@ fn authentication(
         let (source, reason) = match failure {
             AuthenticationSource::Methods => (None, "Invalid authentication method list"),
             AuthenticationSource::Password(index) => (plugins.password_sources.get(index), "Cannot load the password file. Check readability, unique users and supported password hashes"),
+            AuthenticationSource::OAuth2Mapping(error)=>return mapping_error(&oauth_source,"OAuth2 user mapping",error),
             AuthenticationSource::JwtKey => (jwt_source.as_ref(), "Cannot prepare JWT verification keys or TLS roots"),
             AuthenticationSource::JwtMapping(error) => return mapping_error(&jwt_mapping_source, "JWT user mapping", error),
             AuthenticationSource::Groups => (plugins.group_source.as_ref(), "Cannot load the group file. Check readability and group records"),

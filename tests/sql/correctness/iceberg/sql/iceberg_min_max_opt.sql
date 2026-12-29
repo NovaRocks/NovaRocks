@@ -18,6 +18,7 @@
 -- @order_sensitive=true
 -- Validate Iceberg min/max optimization correctness against the non-optimized path.
 -- query 1
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 CREATE SCHEMA ice_rest.iceberg_mm_db_${uuid0};
 CREATE TABLE ice_rest.iceberg_mm_db_${uuid0}.iceberg_mm_tbl_${uuid0} (
   c_tinyint TINYINT,
@@ -53,6 +54,7 @@ SELECT
 FROM ice_rest.iceberg_mm_db_${uuid0}.iceberg_mm_tbl_${uuid0};
 
 -- query 2
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ice_rest.iceberg_mm_db_${uuid0};
 SELECT
   MIN(c_tinyint) AS min_tinyint,

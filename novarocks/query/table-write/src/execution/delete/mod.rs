@@ -165,6 +165,7 @@ impl PreparedDeleteWrite {
             &self.target.namespace,
             Arc::clone(&self.delete_query),
             sql_write_input,
+            false,
             None,
             Arc::clone(&self.table_bindings),
             query_options,

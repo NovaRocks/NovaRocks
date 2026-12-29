@@ -27,16 +27,16 @@ pub use client_lifecycle::{
     ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion, ClientQueryEvent,
     ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus,
     ClientQueryLifecyclePort, ClientQueryObservation, ClientQueryRegistration, ClientQueryStart,
-    ClientQueryState, ClientQueryText, ClientQueryTextBackingStatus, ClientQueryTextTracker,
-    ClientQueryTime, KillClientQueryError, ManagementCancellationCut,
-    ManagementCancellationReceipt, ManagementCancellationRequest, StatementDetailAttempt,
-    StatementDetailEdge, StatementDetailMissingReason, StatementDetailOperators,
-    StatementDetailPlan, StatementDetailPlanInput, StatementDetailPlanNode,
-    StatementDetailPlanNodeKind, StatementDetailStage, StatementDetailStagePlan,
-    StatementDetailTask, StatementExecutionError, StatementExecutionSnapshot,
-    StatementExecutionWriter, StatementMemoryStatistics, StatementOutputStageGraph,
-    StatementStagePlan, StatementStageSnapshot, StatementStageState, StatementTaskAcceptance,
-    StatementTaskObservation, USER_CANCELED,
+    ClientQueryState, ClientQuerySummary, ClientQueryText, ClientQueryTextBackingStatus,
+    ClientQueryTextTracker, ClientQueryTime, ClientQueryWork, KillClientQueryError,
+    ManagementCancellationCut, ManagementCancellationReceipt, ManagementCancellationRequest,
+    StatementDetailAttempt, StatementDetailEdge, StatementDetailMissingReason,
+    StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput,
+    StatementDetailPlanNode, StatementDetailPlanNodeKind, StatementDetailStage,
+    StatementDetailStagePlan, StatementDetailTask, StatementExecutionError,
+    StatementExecutionSnapshot, StatementExecutionWriter, StatementMemoryStatistics,
+    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
+    StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
 };
 pub use client_lifecycle::{ClientQueryDetail, ClientQueryDetailLookup};
 pub use novarocks_coordination_types::CounterObservation;
@@ -58,6 +58,7 @@ pub type ClientStatementRegistrationObserver =
     Arc<dyn Fn(&ClientQueryId, SessionToken) + Send + Sync>;
 
 pub struct QueryApplicationControl {
+    process: novarocks_cluster_types::CoordinatorProcessId,
     termination_timeout: std::time::Duration,
     query_ids: crate::client_query_id::ClientQueryIdGenerator,
     #[cfg(novarocks_dev_controls)]
@@ -301,6 +302,7 @@ impl QueryApplicationControl {
                 ..QueryControlState::default()
             }),
             termination_timeout: novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT,
+            process,
             query_ids: crate::client_query_id::ClientQueryIdGenerator::new(process),
             rule_totals: Arc::default(),
             #[cfg(novarocks_dev_controls)]
@@ -338,6 +340,17 @@ impl QueryApplicationControl {
         }
         let SessionOrigin::ClientStatement(query) = &entry.origin;
         state.client_queries.execution_writer(query, statement)
+    }
+
+    /// The unfiltered observation of one query, for an authorized diagnostic.
+    #[cfg(novarocks_dev_controls)]
+    pub fn observe_original_client_query(
+        &self,
+        id: &ClientQueryId,
+    ) -> Option<ClientQueryObservation> {
+        let now = ClientQueryTime::now();
+        let (id, _) = self.query_owner(id.as_str(), now)?;
+        self.observe_client_query(&id, ClientQueryColumns::default(), now)
     }
 
     #[cfg(novarocks_dev_controls)]

@@ -3495,7 +3495,7 @@ mod tests {
     fn physical_tree_display_ids_never_supply_frozen_receiver_identity() {
         // The physical tree is the gather shape captured by p10-native03.
         // Its global display ordinal 1 is not an original fragment node ID.
-        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST]\n  1:GATHER\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k]\n  3:SCAN flow.rows\n";
+        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: auto\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST]\n  1:GATHER\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: auto\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k]\n  3:SCAN flow.rows\n";
         // CONTRACT uses the separate completed.rs renderer's original IDs,
         // original edge identity and explicit fragment/depth fields.
         let contract = "PHYSICAL PLAN version=01\nEDGE GRAPH\n  edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n0, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\nSORT [fragment=0, node=1, depth=0]\n  EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=0, depth=1]\n    edge=7, imports=[v1->v2]\nSCAN flow.rows [fragment=1, node=0, depth=0]\n";

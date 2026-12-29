@@ -28,6 +28,7 @@ fn limit_plan(child: PhysicalPlanNode, limit: Option<i64>, offset: i64) -> Physi
             requires_order: false,
             limit,
             offset: Some(offset),
+            with_ties: false,
         }),
         output_columns: child.output_columns.clone(),
         children: vec![child],
@@ -366,6 +367,7 @@ fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
             requires_order: false,
             limit: Some(5),
             offset: Some(2),
+            with_ties: false,
         }),
         children: vec![sort],
         output_columns: vec![input],
@@ -408,6 +410,7 @@ fn lowers_unsplit_final_topn_as_a_single_exact_phase() {
             offset: Some(3),
             phase: SqlTopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
         output_columns: vec![input],
@@ -438,6 +441,7 @@ pub(super) fn topn_request(
     let output_columns = child.output_columns.clone();
     let topn = |child, phase, limit, offset| PhysicalPlanNode {
         kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+            with_ties: false,
             allow_split: true,
             items: vec![sort_item(&output_columns[0], false, true)],
             limit: Some(limit),
@@ -454,6 +458,40 @@ pub(super) fn topn_request(
         child = topn(child, SqlTopNPhase::Partial, k + m, 0);
     }
     topn(child, SqlTopNPhase::Final, k, m)
+}
+
+#[test]
+fn fetch_with_ties_preserves_rank_on_both_sides_of_an_unordered_gather() {
+    let mut request = topn_request(distributed_limit_input(), 7, 3, true);
+    for kind in [&mut request.kind, &mut request.children[0].kind] {
+        let PhysicalPlanKind::TopN(topn) = kind else {
+            unreachable!()
+        };
+        topn.with_ties = true;
+    }
+    let plan = finish_for_test(&request).unwrap();
+    assert!(plan.edges().values().all(|edge| edge.merge_keys.is_none()));
+    let nodes = plan.fragments().values().flat_map(|f| f.nodes().values());
+    let mut windows = Vec::new();
+    for node in nodes {
+        if let NodeKind::TopN {
+            limit,
+            offset,
+            phase,
+            reduction,
+            ..
+        } = &node.kind
+        {
+            assert_eq!(
+                *reduction,
+                novarocks_physical_plan::TopNReduction::RowsWithTies
+            );
+            windows.push((*limit, *offset, *phase));
+        }
+    }
+    assert_eq!(windows.len(), 2);
+    assert!(windows.contains(&(10, 0, ContractTopNPhase::Partial)));
+    assert!(windows.contains(&(7, 3, ContractTopNPhase::Final)));
 }
 
 #[test]
@@ -705,6 +743,7 @@ fn local_rows_do_not_consume_an_enclosing_final_request() {
     let input = column(1, "number", DataType::Int64, false);
     let topn = |phase, child, limit, offset| PhysicalPlanNode {
         kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+            with_ties: false,
             allow_split: false,
             items: vec![sort_item(&input, true, false)],
             limit: Some(limit),

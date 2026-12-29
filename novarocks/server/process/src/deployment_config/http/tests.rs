@@ -20,6 +20,7 @@
 
 use std::{fs, path::Path};
 
+mod oauth2;
 mod web_ui;
 
 use super::*;

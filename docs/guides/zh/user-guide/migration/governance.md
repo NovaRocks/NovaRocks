@@ -45,7 +45,7 @@ under the License.
 
 | 按原名查 | 当前判断 | 业务影响 |
 |---|---|---|
-| `task.concurrency`、`task_concurrency` | 部署显式设置被拒。会话接受 4，3 校验失败，合法值也无执行效果 | [同一连接验证](cutover.md)。不能用 SHOW SESSION 的变化证明并行度变化 |
+| `task.concurrency`、`task_concurrency` | 两端接受 4，3 校验失败。会话请求优先，普通扫描路数另定 | [同一连接验证](cutover.md)。不能用 SHOW SESSION 的变化证明并行度变化 |
 | `query.max-run-time`、`query_max_run_time` | 有效。会话确定后按总时限约束，含排队和等待计算节点 | 比较[时限](../configuration/session-usage.md#query_max_run_time)、排队时间与终页。等待可能耗尽可执行时间 |
 | `query.max-execution-time`、`query_max_execution_time` | 不支持，合法的会话时长 `'1s'` 也被拒 | [Trino 的执行时限](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/properties-query-management.md#querymax-execution-time)排除规划和排队。改成总时限会提前终止部分请求 |
 | `query.max-cpu-time`、`query.max-scan-physical-bytes`、`query.max-write-physical-size` | 显式配置被拒。会话形式 `query_max_cpu_time`、`query_max_scan_physical_bytes`、`query_max_write_physical_size` 也不支持 | 观察到 CPU 或物理输入统计无法代替强制限额。依赖上限保护成本或租户的作业须先具备等价保护 |
@@ -59,7 +59,10 @@ under the License.
 
 1. 无文件时，单个 FE 下的 `global` 按 FIFO 排队。启用[文件资源组](../administration/resources.md#启用文件资源组)后，`query.max-concurrent-queries` 和 `query.max-queued-queries` 仍校验但不再限流。把需要的总并发与等待上限显式写在共同父组。多个根组独立。
 2. 以实际驱动重放代表性的只读请求。核对[首条匹配、标签、估计值和动态路径](../administration/resources.md#为什么请求进了这个组)。用相同用户同时提交两条查询，按原 ID 看 `resourceGroupId`、`nova.queuedAt` 和 `nova.grantedAt`。再查满队拒绝和取消后的释放。
-3. `hardConcurrencyLimit` 与 `maxQueued` 可以限制各层名额。组 `softCpuLimit`、`hardCpuLimit` 和 `hardPhysicalDataScanLimit` 会被拒，`softMemoryLimit` 省略或填 `100%` 也不执行内存软限制。客户端估计值只作匹配。若源业务要求强制配额，不能通过删除字段来认定迁移完成。
+3. 逐层核对 `hardConcurrencyLimit`、`maxQueued` 和 [CPU、物理扫描限额及恢复周期](../administration/resources.md#配置-cpu-与物理扫描配额)。保留 `softCpuLimit`、`hardCpuLimit`、`hardPhysicalDataScanLimit` 和对应顶层周期。客户端估计值仅用于匹配。
+4. 保留 [`softMemoryLimit`](../administration/resources.md#按组内存决定能否启动)。文件组省略等同 100%，仍会阻止超线时的新启动。用实际 worker 池容量和成员缺测记录核对。NovaRocks 在领取名额后等待所需 worker，这段时间占用名额，单独排查。
+5. 将 `jmxExport` 开启组的监控迁到 [coordinator 指标](../administration/resources.md#导出组统计)。验证查询查看和管理读取两种授权。按进程重新匹配组编号，不能直接复用 MBean 名、启动间隔或衰减窗口的告警。
+6. 切回默认模式时，在 coordinator 移走 `resource-groups.properties`，保留 JSON，预览后重启。核对 `global`、默认并发与队长，确认没有组内存来源或组导出。若回到只支持部分字段的旧程序，另存配置副本，按目标版本支持范围预览，先评估移除限制对业务的影响。
 
 ## 故障、诊断与部署
 

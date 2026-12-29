@@ -19,6 +19,8 @@
 -- Session views use the explicit default catalog; the shared REST fixture has no VIEW capability.
 -- @order_sensitive=true
 
+-- @skip_trino=The case checks how NovaRocks saves novarocks_sql_mode in view definitions.
+
 -- query 1
 -- @skip_result_check=true
 CREATE VIEW default_catalog.${case_db}.v_persisted_mode AS SELECT 7 AS value;

@@ -270,14 +270,17 @@ SELECT pk FROM ${case_db}.array_test s WHERE pk NOT IN (SELECT i_0 FROM ${case_d
 -- IN scalar expression on array columns
 -- ============================================================
 -- query 36
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- @order_sensitive=true
 SELECT ai_1 IN (SELECT ai_1 FROM ${case_db}.array_test t) AS membership FROM ${case_db}.array_test s ORDER BY 1;
 
 -- query 37
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- @order_sensitive=true
 SELECT d_1 NOT IN (SELECT d_2 FROM ${case_db}.array_test t) AS membership FROM ${case_db}.array_test s ORDER BY 1;
 
 -- query 38
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- @order_sensitive=true
 SELECT ai_1 NOT IN (SELECT ai_1 FROM ${case_db}.array_test t) AS membership FROM ${case_db}.array_test s ORDER BY 1;
 

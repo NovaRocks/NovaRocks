@@ -230,7 +230,7 @@ async fn history_backing_lives_through_socket_flush_and_frame_aliases() {
 
 /// Hold the private QueryInfo input through a later grant. A serialized row
 /// has one admission snapshot even when the result accounting stays live.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
     use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::query_control::ClientQueryStart;
@@ -252,7 +252,7 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
             identity.clone(),
             None,
             None,
-            ClientQueryTime::now(),
+            ClientQueryTime::new(tokio::time::Instant::now().into_std(), SystemTime::now()),
         )
         .unwrap();
     let id = registration.id();
@@ -293,19 +293,25 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
     };
     let before = read().await;
     owner.scope().bind_timeout(None).unwrap();
-    owner
+    let grant = owner
         .scope()
         .submit(
             StatementScheduling::for_default_group(),
             Some(ResultWindowClass::Client),
             owner.decision().usage_reader(),
         )
-        .unwrap()
-        .await
         .unwrap();
+    let pending = read().await;
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    grant.await.unwrap();
     let after = read().await;
+    let pending = serde_json::to_value(QueryInfo(&pending)).unwrap();
+    assert_eq!(pending["state"], "QUEUED");
+    assert!(pending["nova"]["grantedAt"].is_string());
+    assert_eq!(pending["nova"]["resourceGroupWaitMillis"], 0);
     let old = serde_json::to_value(QueryInfo(&before)).unwrap();
     assert_eq!(old["state"], "QUEUED");
+    assert_eq!(old["queryStats"]["queuedTime"], "0ms");
     assert!(old.get("resourceGroupId").is_none());
     assert!(old["nova"].get("resourceGroupWaitMillis").is_none());
     assert!(old["nova"].get("grantedAt").is_none());
@@ -335,12 +341,15 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
         )
         .unwrap();
     let live = serde_json::to_value(QueryInfo(&after)).unwrap();
-    assert_eq!(live["state"], "RUNNING");
+    assert_eq!(live["state"], "WAITING_FOR_RESOURCES");
+    assert_eq!(live["queryStats"]["queuedTime"], "2000ms");
     assert_eq!(live["resourceGroupId"], serde_json::json!(["global"]));
     assert_eq!(live["nova"]["resourceGroupWaitMillis"], 0);
     assert!(live["nova"]["grantedAt"].is_string());
     assert!(live["nova"].get("releasedAt").is_none());
     let history = serde_json::to_value(QueryInfo(&read().await)).unwrap();
     assert!(history["nova"]["releasedAt"].is_string());
+    assert_eq!(history["queryStats"]["queuedTime"], "2000ms");
+    assert_eq!(history["nova"]["resourceGroupWaitMillis"], 0);
     assert_eq!(service.admission.snapshot().admitted_queries, 0);
 }

@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::StatementExternalEffectDisposition;
 use crate::lifecycle_diagnostics::QueryLifecycleConvergenceSnapshot;
+use crate::query_control::ClientQueryObservation;
 use crate::session_control::{ClientQueryId, SessionToken, StatementToken};
 use novarocks_execution_types::{QueryExecutionId, QueryId};
 use novarocks_execution_types::{TaskIdentity, TaskStatusVersion};
@@ -91,6 +92,55 @@ pub struct StatementObservationResponse<S = QueryLifecycleConvergenceSnapshot> {
     pub finish_invocations: Option<usize>,
     pub planned_statistics_requests: Option<usize>,
     pub rejected_feedback: Option<RejectedFeedback>,
+    /// Only a peek at a bound statement reads its summary.
+    pub summary: Option<StatementSummary>,
+}
+
+/// What every reader of this statement sees of its progress and usage.
+#[derive(Debug, Serialize)]
+pub struct StatementSummary {
+    pub state: &'static str,
+    pub cpu_time_nanos: u64,
+    pub physical_input_bytes: u64,
+    pub network_input_bytes: u64,
+    pub processed_rows: u64,
+    pub user_memory_bytes: u64,
+    pub peak_user_memory_bytes: u64,
+    pub total_drivers: u64,
+    pub queued_drivers: u64,
+    pub runnable_drivers: u64,
+    pub blocked_drivers: u64,
+    pub completed_drivers: u64,
+    pub fully_blocked: bool,
+    pub waiting_for_memory: bool,
+    pub scheduled: bool,
+    pub progress_percentage: Option<f64>,
+    pub running_percentage: Option<f64>,
+}
+
+impl From<ClientQueryObservation> for StatementSummary {
+    fn from(row: ClientQueryObservation) -> Self {
+        let sample = row.usage;
+        Self {
+            state: row.state.as_str(),
+            cpu_time_nanos: sample.work.cpu_time_nanos,
+            physical_input_bytes: sample.work.physical_input_bytes,
+            network_input_bytes: sample.work.network_input_bytes,
+            processed_rows: sample.work.processed_rows,
+            user_memory_bytes: sample.user_memory_bytes,
+            peak_user_memory_bytes: sample.peak_user_memory_bytes,
+            total_drivers: sample.total_drivers,
+            queued_drivers: sample.queued_drivers,
+            runnable_drivers: sample.runnable_drivers,
+            blocked_drivers: sample.blocked_drivers,
+            completed_drivers: sample.completed_drivers,
+            fully_blocked: sample.fully_blocked,
+            waiting_for_memory: sample.waiting_for_memory,
+            scheduled: sample.scheduled,
+            progress_percentage: sample.progress_percentage,
+            running_percentage: sample.running_percentage,
+        }
+    }
 }
 
 impl StatementObservationResponse {
@@ -113,6 +163,7 @@ impl StatementObservationResponse {
             root_status: self.root_status,
             finish_invocations: self.finish_invocations,
             rejected_feedback: self.rejected_feedback,
+            summary: self.summary,
         }
     }
 }
@@ -135,6 +186,10 @@ pub struct StatementRootStatusResponse {
     pub installed: bool,
     pub status_version: u64,
 }
+
+/// Reads one original query, live or retained.
+pub type StatementSummaryReader =
+    Arc<dyn Fn(&ClientQueryId) -> Option<ClientQueryObservation> + Send + Sync>;
 
 const MAX_STATEMENT_OBSERVERS: usize = 64;
 
@@ -408,6 +463,7 @@ impl StatementObservers {
             finish_invocations: run.finish_invocations,
             planned_statistics_requests: run.planned_statistics_requests,
             rejected_feedback: run.rejected_feedback.clone(),
+            summary: None,
             root_status: run.root_status.map(|fact| {
                 let execution = fact.root.query_execution_id();
                 StatementRootStatusResponse {
@@ -443,6 +499,7 @@ pub struct StatementObservationOwner {
     cancellation: ControlCancellation,
     claim: Mutex<ActionClaim>,
     observed_hit: std::sync::atomic::AtomicBool,
+    summary_reader: std::sync::OnceLock<StatementSummaryReader>,
     input_freezer: std::sync::OnceLock<StatementInputFreezer>,
     nomination_freezer: std::sync::OnceLock<StatementNominationFreezer>,
     work_holds: std::sync::OnceLock<novarocks_dev_controls::statement_work::StatementWorkHolds>,
@@ -505,6 +562,7 @@ impl StatementObservationOwner {
             claim: Mutex::new(claim),
             observed_hit: std::sync::atomic::AtomicBool::new(false),
             input_freezer: std::sync::OnceLock::new(),
+            summary_reader: std::sync::OnceLock::new(),
             nomination_freezer: std::sync::OnceLock::new(),
             work_holds: std::sync::OnceLock::new(),
             state: Mutex::new(StatementObservers::default()),
@@ -606,7 +664,18 @@ impl StatementObservationOwner {
         if !self.active(&mut state) {
             return Err("statement observation session is closed".into());
         }
-        state.response(token)
+        let mut response = state.response(token)?;
+        let run = &state.runs[token];
+        let ObservationTarget::ClientQuery(query) = &run.target;
+        let query = run.statement.is_some().then(|| query.clone());
+        // The query's owners take their own locks. An ID never names another
+        // query, so a token armed meanwhile cannot redirect this read.
+        drop(state);
+        response.summary = query
+            .zip(self.summary_reader.get())
+            .and_then(|(query, read)| read(&query))
+            .map(Into::into);
+        Ok(response)
     }
     pub fn drain(&self, token: &str) -> Result<StatementObservationResponse, String> {
         let mut state = self
@@ -627,6 +696,11 @@ impl StatementObservationOwner {
             .map_err(|_| "Statement work holds already installed".into())
     }
 
+    pub fn install_summary_reader(&self, reader: StatementSummaryReader) -> Result<(), String> {
+        self.summary_reader
+            .set(reader)
+            .map_err(|_| "statement summary reader was already installed".into())
+    }
     pub fn install_input_freezer(&self, freezer: StatementInputFreezer) -> Result<(), String> {
         self.input_freezer
             .set(freezer)
@@ -1853,6 +1927,7 @@ mod session_owner_tests {
         service: crate::session_control::QueryControlService,
         role: novarocks_dev_controls::liveness::RoleSessionOwner,
         runner: RunnerSession,
+        control: Arc<crate::query_control::QueryApplicationControl>,
     }
     impl ObserverFixture {
         fn new() -> Self {
@@ -1917,6 +1992,7 @@ mod session_owner_tests {
                 service,
                 role,
                 runner,
+                control,
             }
         }
         fn session(&self, query: &ClientQueryId) -> crate::session_control::QuerySessionLease {
@@ -2040,6 +2116,79 @@ mod session_owner_tests {
         );
         statement.finish();
         fixture.owner.drain("client-selected").unwrap();
+    }
+
+    #[test]
+    fn a_peek_reads_the_summary_of_its_own_bound_query_outside_the_journal() {
+        use crate::query_control::{ClientQueryStart, ClientQueryTime};
+        let fixture = ObserverFixture::with_input_freezer(Arc::new(|_| Ok(())));
+        let queries = Arc::downgrade(&fixture.control);
+        let owner = Arc::downgrade(&fixture.owner);
+        fixture
+            .owner
+            .install_summary_reader(Arc::new(move |query| {
+                // The journal is free while the query's owners are read.
+                owner.upgrade().unwrap().observed_memory_queries();
+                queries.upgrade()?.observe_original_client_query(query)
+            }))
+            .unwrap();
+        let user = || crate::identity::StatementIdentity::declared("observer-only").unwrap();
+        let time = ClientQueryTime::now();
+        let query = fixture.service.mint_client_query_id();
+        fixture
+            .owner
+            .arm(client_arm("summary", &query, "SELECT 1"))
+            .unwrap();
+        let registration = fixture
+            .service
+            .register_client_query(query.clone(), user(), None, None, time)
+            .unwrap();
+        assert!(fixture.owner.peek("summary").unwrap().summary.is_none());
+        let ClientQueryStart::Claimed(claim) =
+            fixture.service.claim_client_query(&registration, time)
+        else {
+            panic!("a new query has one claim")
+        };
+        let lease = fixture
+            .service
+            .register_claimed_session(
+                crate::session_control::SessionIdentity::client_statement(query.clone(), user()),
+                claim,
+            )
+            .unwrap();
+        let workload = crate::cancellation::deadlines::StatementService::new(
+            novarocks_query_admission::AdmissionConfig::default(),
+            std::task::Waker::wake,
+        )
+        .unwrap();
+        workload.admission.open();
+        let statement = fixture
+            .service
+            .begin_governed_query_statement(lease.token(), &workload, None, None, None)
+            .unwrap();
+        fixture
+            .owner
+            .bind_statement(statement.token(), "SELECT 1")
+            .unwrap()
+            .unwrap();
+        let usage = crate::statement_usage::UsageSums {
+            processed_rows: 7,
+            network_input_bytes: 5,
+            blocked_drivers: 1,
+            unfinished_tasks: 1,
+            fully_blocked_tasks: 1,
+            ..Default::default()
+        };
+        statement.decision().usage_writer().apply(&usage, true);
+        let summary = fixture.owner.peek("summary").unwrap().summary.unwrap();
+        assert_eq!(summary.state, "RUNNING");
+        assert_eq!(
+            (summary.processed_rows, summary.network_input_bytes),
+            (7, 5)
+        );
+        assert!(summary.fully_blocked && summary.blocked_drivers == 1);
+        assert!(fixture.owner.drain("summary").unwrap().summary.is_none());
+        assert!(fixture.owner.peek("summary").is_err());
     }
 
     #[test]

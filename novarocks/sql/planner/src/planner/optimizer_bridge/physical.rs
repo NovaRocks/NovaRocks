@@ -109,6 +109,7 @@ impl BridgeCtx<'_> {
             && sort.topn_type.is_none()
         {
             plan.kind = PhysicalPlanKind::TopN(PhysicalTopNNode {
+                with_ties: limit.with_ties,
                 items: std::mem::take(&mut sort.items),
                 limit: limit.limit,
                 offset: limit.offset,
@@ -332,11 +333,13 @@ impl BridgeCtx<'_> {
             Operator::PhysicalLimit(op) => Ok(PhysicalPlanKind::Limit(PlanLimitNode {
                 requires_order: op.requires_order,
                 limit: op.limit,
+                with_ties: op.with_ties,
                 offset: op.offset,
             })),
             Operator::PhysicalTopN(op) => Ok(PhysicalPlanKind::TopN(PhysicalTopNNode {
                 items: materialize_sort_keys(self.scalars, &op.items, self.control)?,
                 limit: op.limit,
+                with_ties: op.with_ties,
                 offset: op.offset,
                 phase: map_topn_phase(&op.phase),
                 allow_split: node.execution_props.topn_policy.split,
@@ -1391,6 +1394,7 @@ mod tests {
         use crate::optimizer::operator::{LimitOp, SortOp, TopNOp, TopNPhase as Phase};
         let control = crate::optimizer::test_optimizer_control();
         let mut local = base_node(Operator::PhysicalTopN(TopNOp {
+            with_ties: false,
             items: vec![],
             limit: Some(4),
             offset: Some(0),
@@ -1421,6 +1425,7 @@ mod tests {
                 }));
                 sort.children.push(raw_values_node());
                 let mut limit = base_node(Operator::PhysicalLimit(LimitOp {
+                    with_ties: false,
                     requires_order: true,
                     limit: Some(2),
                     offset: Some(2),

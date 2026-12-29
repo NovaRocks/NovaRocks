@@ -1007,6 +1007,7 @@ fn materialize_runtime_filter(
             }
             let parent_matches = match reduction {
                 novarocks_physical_plan::TopNReduction::Rows => true,
+                novarocks_physical_plan::TopNReduction::RowsWithTies => false,
                 novarocks_physical_plan::TopNReduction::GroupedStates { .. } => {
                     novarocks_physical_plan::aggregate_topn_grouped_parent_matches_observed(
                         producer_fragment,
@@ -2312,6 +2313,16 @@ impl<'a> ContractLoweringVisitor<'a> {
                 key: "sql.relation".into(),
                 value: relation.into_boxed_str(),
             });
+            let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
+            if !source.system_samples().is_empty() {
+                let samples = source.system_samples().iter();
+                let samples: Vec<_> = samples.map(|ratio| (ratio * 100.).to_string()).collect();
+                self.plan_builder.add_annotation(PlanAnnotation {
+                    subject,
+                    key: "sql.split_samples".into(),
+                    value: format!("SYSTEM ({}) percent", samples.join(", ")).into_boxed_str(),
+                });
+            }
             if let Some(materialized_view) = &scan.mv_rewritten_from {
                 // Two facts, two annotations. `rewritten with mv:` promises
                 // the view the scan reads, and a reader who wants to know
@@ -8069,6 +8080,11 @@ impl<'a> ContractLoweringVisitor<'a> {
             .map(|value| non_negative_row_count("Limit offset", value))
             .transpose()?
             .unwrap_or(0);
+        if limit.with_ties {
+            return Err(ContractLoweringError::UnsupportedTopNShape {
+                detail: "a limit with ties has no ordering to compare peers",
+            });
+        }
         let requires_order = limit.requires_order;
         let limit = limit
             .limit
@@ -8306,6 +8322,11 @@ impl<'a> ContractLoweringVisitor<'a> {
         let prefix = limit
             .checked_add(offset)
             .ok_or(ContractLoweringError::RowCountOverflow { node: "TopN" })?;
+        let window = TopNWindow {
+            limit,
+            offset,
+            with_ties: topn.with_ties,
+        };
         if topn.phase != SqlTopNPhase::Final {
             if offset != 0 {
                 return Err(ContractLoweringError::UnsupportedTopNShape {
@@ -8322,6 +8343,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 // A paired sender is consumed directly by its final request.
                 // Only a reduction of grouped states can occur further down.
                 if !self.requires_grouped_topn(&child, ContractTopNPhase::Partial)?
+                    || topn.with_ties
                     || !topn.is_split
                 {
                     return Err(ContractLoweringError::UnsupportedTopNShape {
@@ -8344,8 +8366,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 child,
                 &plan.output_columns,
                 &topn.items,
-                limit,
-                0,
+                window,
                 ContractTopNPhase::Partial,
             );
         }
@@ -8391,8 +8412,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 source,
                 &plan.output_columns,
                 &topn.items,
-                limit,
-                offset,
+                window,
                 ContractTopNPhase::Single,
             );
         }
@@ -8416,7 +8436,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let singleton = source.properties.distribution == Distribution::Singleton
             && source.properties.row_multiplicity == RowMultiplicity::SingleCopy;
-        let eligible = topn.allow_split
+        // A row-count limit cannot decide where the boundary peer group ends.
+        let eligible = !topn.with_ties
+            && topn.allow_split
             && !singleton
             && source.properties.row_multiplicity == RowMultiplicity::SingleCopy
             && self.relational_delivery()
@@ -8439,7 +8461,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             None => (&plan.output_columns, &topn.items),
         };
         if keep_sender {
-            source = self.append_topn(source, items, prefix, 0, ContractTopNPhase::Partial)?;
+            source = self.append_topn(
+                source,
+                items,
+                TopNWindow {
+                    limit: prefix,
+                    offset: 0,
+                    ..window
+                },
+                ContractTopNPhase::Partial,
+            )?;
             if let Some(sender) = sender {
                 self.finish_lower_node(sender, &source)?;
             }
@@ -8481,7 +8512,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             } else {
                 ContractTopNPhase::Single
             };
-            self.append_local_topn(source, columns, items, limit, offset, phase)?
+            self.append_local_topn(source, columns, items, window, phase)?
         };
         if let Some(keys) = projection {
             self.append_project(
@@ -8503,6 +8534,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         if !request.is_split
             || !request.allow_split
             || !partial.allow_split
+            || partial.with_ties != request.with_ties
             || request.limit == Some(0)
             || partial.offset.unwrap_or(0) != 0
             || partial.limit.and_then(|k| u64::try_from(k).ok()) != Some(prefix)
@@ -8603,16 +8635,15 @@ impl<'a> ContractLoweringVisitor<'a> {
         child: LoweredNode,
         columns: &[OutputColumn],
         items: &[crate::analysis::SortItem],
-        limit: u64,
-        offset: u64,
+        window: TopNWindow,
         phase: ContractTopNPhase,
     ) -> Result<LoweredNode, ContractLoweringError> {
         let Some(keys) = self.topn_sender_projection(columns, items)? else {
-            return self.append_topn(child, items, limit, offset, phase);
+            return self.append_topn(child, items, window, phase);
         };
         let input = self.append_project(child, &keys.items, &keys.columns)?;
         self.annotate_output_display_names(&input);
-        let result = self.append_topn(input, &keys.order, limit, offset, phase)?;
+        let result = self.append_topn(input, &keys.order, window, phase)?;
         self.append_project(result, &keys.items[..columns.len()], columns)
     }
 
@@ -8620,8 +8651,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         &mut self,
         child: LoweredNode,
         items: &[crate::analysis::SortItem],
-        limit: u64,
-        offset: u64,
+        window: TopNWindow,
         phase: ContractTopNPhase,
     ) -> Result<LoweredNode, ContractLoweringError> {
         let node = self.fragment_mut().reserve_node_id()?;
@@ -8634,8 +8664,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "a row budget cannot reduce incomplete aggregate states",
             });
         }
-        self.fragment_mut()
-            .add_top_n(node, child.node, order_by, limit, offset, phase)?;
+        let fragment = self.fragment_mut();
+        let TopNWindow {
+            limit,
+            offset,
+            with_ties,
+        } = window;
+        if with_ties {
+            fragment.add_top_n_with_ties(node, child.node, order_by, limit, offset, phase)?;
+        } else {
+            fragment.add_top_n(node, child.node, order_by, limit, offset, phase)?;
+        }
         let properties = self
             .fragment_mut()
             .node_output_properties(node)
@@ -11063,6 +11102,13 @@ enum NullableEmission {
 #[derive(Default)]
 struct NullableConstructionOrder {
     events: Vec<NullableEmission>,
+}
+
+#[derive(Clone, Copy)]
+struct TopNWindow {
+    limit: u64,
+    offset: u64,
+    with_ties: bool,
 }
 
 struct TopNSenderProjection {

@@ -49,6 +49,8 @@ pub(crate) struct ResolvedQuery {
     pub body: QueryBody,
     pub order_by: Vec<QuerySortItem>,
     pub limit: Option<i64>,
+    /// The limit also keeps every row equal to its last row under `order_by`.
+    pub with_ties: bool,
     pub offset: Option<i64>,
     pub output_columns: Vec<AnalyzedOutputField>,
     /// CTE ids declared by this query block's WITH clause, in declaration order.
@@ -201,6 +203,8 @@ pub(crate) enum Relation {
     },
     /// A join between two relations.
     Join(AstBox<JoinRelation>),
+    /// The rows of a relation that TABLESAMPLE keeps, under the same names.
+    Sampled(AstBox<SampledRelation>),
     /// A normalized `TABLE(sequence(...))` range.
     GenerateSeries(GenerateSeriesRelation),
     /// `LATERAL UNNEST(collection[, ...])`.
@@ -342,6 +346,13 @@ pub(crate) struct IcebergDeltaScanRelation {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct SampledRelation {
+    pub input: Relation,
+    /// Decides each input row once.
+    pub filter: TypedExpr,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct JoinRelation {
     pub naa_author: Option<crate::common::naa::NaaAuthorFacts<TypedExpr>>,
     pub left: Relation,
@@ -351,6 +362,15 @@ pub(crate) struct JoinRelation {
     pub condition: Option<TypedExpr>,
     /// The merged columns of a USING clause.
     pub using: Vec<UsingColumn>,
+    /// The query of a LATERAL right side, which may read columns of `left`.
+    pub lateral: Option<Lateral>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Lateral {
+    pub span: novarocks_sql_parser::Span,
+    /// A call whose value differs between any two rows it is evaluated for.
+    pub row_key: TypedExpr,
 }
 
 /// A column that both join inputs share through USING.

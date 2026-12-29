@@ -400,6 +400,16 @@ impl Scenario for TrinoProtocol {
             }
             Case::Completion => {
                 self.prepare_catalog(context, &actor)?;
+                {
+                    let resource = self
+                        .resource
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Trino warehouse cleanup lock poisoned"))?;
+                    validation_response(
+                        &actor,
+                        resource.as_ref().context("missing validation warehouse")?,
+                    )?;
+                }
                 command_completion(context, &actor, &self.statement_controls)
             }
             Case::StatementSize => statement_size(context, &actor),
@@ -476,6 +486,29 @@ pub(super) fn terminal(pages: &[RawResponse]) -> Result<&RawResponse> {
     Ok(terminal)
 }
 
+/// Wait until a Task of this query is seen running. Until then an accepted
+/// query names the phase it has actually reached.
+pub(in crate::scenarios) fn await_running(query: &QueryDetails) -> Result<()> {
+    loop {
+        let detail = query.read(None)?.assert_success()?;
+        match detail["state"].as_str() {
+            Some("RUNNING") => return Ok(()),
+            Some("QUEUED" | "WAITING_FOR_RESOURCES" | "PLANNING" | "STARTING") => {
+                thread::sleep(POLL)
+            }
+            _ => anyhow::bail!("query {} did not stay running: {detail}", query.id()),
+        }
+    }
+}
+
+/// Wait until a statement held back by its resources goes on.
+pub(in crate::scenarios) fn await_past_resources(query: &QueryDetails) -> Result<()> {
+    while query.read(None)?.assert_success()?["state"] == "WAITING_FOR_RESOURCES" {
+        thread::sleep(POLL);
+    }
+    Ok(())
+}
+
 fn require_detail_state(query: &QueryDetails, state: &str) -> Result<Value> {
     let response = query.read(None)?;
     ensure!(
@@ -505,7 +538,7 @@ fn require_detail_state(query: &QueryDetails, state: &str) -> Result<Value> {
     Ok(detail)
 }
 
-fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
+pub(super) fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
     let detail = require_detail_state(query, "FAILED")?;
     let error = &page["error"];
     ensure!(
@@ -623,9 +656,26 @@ fn paging(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     let mut expected = 1usize;
     let mut data_pages = 0;
     let mut last_data_had_next = false;
+    // Resources can be awaited again after planning. Any other phase stays past.
+    let mut reached = 0;
     loop {
         let page = actor.get(&uri)?;
         let value = page.assert_success()?;
+        let phase = match value["stats"]["state"].as_str() {
+            Some("QUEUED") => 0,
+            Some("WAITING_FOR_RESOURCES" | "PLANNING") => 1,
+            Some("STARTING") => 2,
+            Some("RUNNING") => 3,
+            Some("FINISHING") => 4,
+            Some("FINISHED") => 5,
+            _ => anyhow::bail!("unexpected page state: {}", value["stats"]),
+        };
+        ensure!(
+            phase >= reached,
+            "a new page went back to an earlier phase: {}",
+            value["stats"]
+        );
+        reached = phase;
         if data_pages == 0 && value.get("data").is_some() {
             let primary_uri = reqwest::Url::parse(&uri)?;
             ensure!(
@@ -805,8 +855,8 @@ fn replay_next(actor: &TrinoClient, uri: &str) -> Result<Option<String>> {
 }
 fn single_statement_admission(actor: &TrinoClient) -> Result<()> {
     for sql in [
-        "SET SESSION novarocks_pipeline_dop = 3; SELECT 1",
-        "SET SESSION novarocks_pipeline_dop = 3; SELECT 'unterminated",
+        "SET SESSION task_concurrency = 4; SELECT 1",
+        "SET SESSION task_concurrency = 4; SELECT 'unterminated",
     ] {
         // The raw Trino actor sends the complete text in one POST.
         let pages = actor.execute(sql)?;
@@ -1138,10 +1188,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
         "USE failed to replace dropped current schema"
     );
     for (sql, expected_effect) in [
-        (
-            "SET SESSION novarocks_pipeline_dop = 1 + 2",
-            "novarocks_pipeline_dop=3",
-        ),
+        ("SET SESSION task_concurrency = 2 + 2", "task_concurrency=4"),
         (
             "SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 1",
             "novarocks_global_runtime_filter_probe_min_selectivity=1.0",
@@ -1212,7 +1259,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
-            "NOVAROCKS_PIPELINE_DOP=1",
+            "TASK_CONCURRENCY=1",
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
@@ -1224,7 +1271,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
-            "novarocks_pipeline_dop=abc",
+            "task_concurrency=abc",
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
@@ -1481,7 +1528,7 @@ fn cancel(
         "DELETE input never entered active execution"
     );
     require_original_statement_held(context, "delete-running")?;
-    require_detail_state(&details, "RUNNING")?;
+    await_running(&details)?;
     ensure!(
         actor.delete(&uri)?.status == 204,
         "DELETE did not return 204"
@@ -1816,7 +1863,7 @@ pub(super) fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
         .with_context(|| format!("Task marker omitted {key}"))
 }
 
-struct MarkedTask<'a> {
+pub(super) struct MarkedTask<'a> {
     execution: String,
     attempt: u64,
     stage: u64,
@@ -1825,7 +1872,7 @@ struct MarkedTask<'a> {
 }
 
 impl<'a> MarkedTask<'a> {
-    fn parse(marker: &'a str) -> Result<Self> {
+    pub(super) fn parse(marker: &'a str) -> Result<Self> {
         let execution = marker_value(marker, "execution_id=")?;
         let pieces: Vec<_> = execution.split(':').collect();
         let [high, low, attempt] = pieces.as_slice() else {
@@ -1842,7 +1889,7 @@ impl<'a> MarkedTask<'a> {
         })
     }
 
-    fn find<'b>(&self, detail: &'b Value) -> Option<(&'b str, &'b Value)> {
+    pub(super) fn find<'b>(&self, detail: &'b Value) -> Option<(&'b str, &'b Value)> {
         let execution = detail["nova"]["executions"]
             .as_array()?
             .iter()
@@ -1868,7 +1915,7 @@ impl<'a> MarkedTask<'a> {
         Some((stage["stageId"].as_str()?, task))
     }
 
-    fn require_pending(&self, detail: &Value) -> Result<()> {
+    pub(super) fn require_pending(&self, detail: &Value) -> Result<()> {
         let (stage, task) = self
             .find(detail)
             .context("original Task is absent from details")?;
@@ -2557,6 +2604,7 @@ pub(super) fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Resul
         "drain input did not enter execution"
     );
     require_original_statement_held(context, "drain-running")?;
+    await_running(&details)?;
     let detail = require_detail_state(&details, "RUNNING")?;
     ensure!(
         detail["queryStats"]["executionStartTime"].is_string()
@@ -3170,6 +3218,108 @@ fn raw_completion(
         }
     })();
     finish_raw_registered(actor, cleanup_uri, phase)
+}
+
+/// Compare the real REST pointer, snapshot metadata and warehouse contents
+/// independently of the coordinator that returns the validation result.
+fn validation_response(actor: &TrinoClient, warehouse: &LocalWarehouseRestFixture) -> Result<()> {
+    fn files(dir: &Path, paths: &mut Vec<std::path::PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                files(&entry.path(), paths)?;
+            } else {
+                paths.push(entry.path());
+            }
+        }
+        Ok(())
+    }
+    let state = || -> Result<_> {
+        let location = warehouse.table_metadata_location("first", "items")?;
+        let path = reqwest::Url::parse(&location)?
+            .to_file_path()
+            .map_err(|_| anyhow::anyhow!("expected private file metadata"))?
+            .canonicalize()?;
+        ensure!(
+            path.starts_with(warehouse.warehouse_path()),
+            "metadata outside private warehouse"
+        );
+        let metadata: Value = serde_json::from_slice(&fs::read(path)?)?;
+        let snapshot = metadata["current-snapshot-id"]
+            .as_i64()
+            .context("missing source snapshot")?;
+        let mut paths = Vec::new();
+        files(warehouse.warehouse_path(), &mut paths)?;
+        paths.sort();
+        let (_, rows) =
+            result_rows_and_columns(actor, "SELECT id FROM trc1_catalog.first.items ORDER BY id")?;
+        ensure!(
+            rows == [json!([7]), json!([11])],
+            "validation changed items: {rows:?}"
+        );
+        Ok((location, snapshot, paths))
+    };
+    let before = state()?;
+    for sql in [
+        "EXPLAIN (TYPE VALIDATE) SELECT id FROM trc1_catalog.first.items",
+        "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'INSERT INTO trc1_catalog.first.items SELECT id FROM trc1_catalog.first.items LIMIT ?' USING 1 + 1",
+        "EXPLAIN (TYPE VALIDATE) INSERT INTO trc1_catalog.first.items SELECT id FROM trc1_catalog.first.items",
+    ] {
+        let post = actor.submit(sql)?;
+        let mut cleanup = post.next_uri()?;
+        let check = (|| -> Result<()> {
+            let initial = post.assert_success()?;
+            let id = initial["id"]
+                .as_str()
+                .context("missing validation query ID")?;
+            let mut seen = false;
+            let mut columns = false;
+            let mut page = post;
+            loop {
+                let body = page.assert_success()?;
+                ensure!(
+                    body["id"] == id
+                        && body.get("updateType").is_none()
+                        && body.get("updateCount").is_none(),
+                    "validation exposed an update or changed identity: {body}"
+                );
+                if let Some(fields) = body.get("columns") {
+                    ensure!(
+                        *fields
+                            == json!([{"name":"Valid","type":"boolean","typeSignature":{"rawType":"boolean","arguments":[]}}]),
+                        "unexpected validation columns: {fields}"
+                    );
+                    columns = true;
+                }
+                if let Some(data) = body.get("data") {
+                    ensure!(
+                        columns && !seen && *data == json!([[true]]),
+                        "unexpected validation rows: {body}"
+                    );
+                    seen = true;
+                }
+                let Some(uri) = page.next_uri()? else {
+                    ensure!(
+                        seen && body["stats"]["state"] == "FINISHED",
+                        "missing validation result: {body}"
+                    );
+                    return Ok(());
+                };
+                cleanup = Some(uri.clone());
+                page = actor.get(&uri)?;
+                let replay = actor.get(&uri)?;
+                ensure!(
+                    page.status == replay.status
+                        && page.body == replay.body
+                        && page.semantic_headers() == replay.semantic_headers(),
+                    "validation replay changed"
+                );
+            }
+        })();
+        finish_raw_registered(actor, cleanup, check)?;
+        ensure!(state()? == before, "validation changed the warehouse");
+    }
+    Ok(())
 }
 
 fn command_completion(

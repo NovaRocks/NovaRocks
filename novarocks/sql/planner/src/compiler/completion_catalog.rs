@@ -972,6 +972,10 @@ impl<'a> CatalogNeedCollector<'a> {
         self.step()?;
         match relation {
             ast::Relation::Aliased(node) => self.collect_relation(&node.relation, scope),
+            ast::Relation::Sampled(node) => {
+                self.collect_expr(&node.sample_percentage, scope)?;
+                self.collect_relation(&node.relation, scope)
+            }
             ast::Relation::Join(node) => {
                 self.collect_relation(&node.left, scope)?;
                 self.collect_relation(&node.right, scope)?;
@@ -1040,10 +1044,21 @@ impl<'a> CatalogNeedCollector<'a> {
                 }
                 self.collect_json_table_columns(&node.columns, scope)
             }
-            ast::Relation::PatternRecognition(_)
-            | ast::Relation::Sampled(_)
-            | ast::Relation::Pivot(_)
-            | ast::Relation::Nearest(_) => {
+            ast::Relation::Pivot(node) => {
+                self.collect_relation(&node.input, scope)?;
+                for expression in &node.pivot_columns {
+                    self.collect_expr(expression, scope)?;
+                }
+                for value in node.value_groups.iter().flat_map(|group| &group.values) {
+                    self.collect_expr(value, scope)?;
+                }
+                self.collect_group_by(&node.group_by, scope)?;
+                for aggregation in &node.aggregations {
+                    self.collect_expr(&aggregation.expression, scope)?;
+                }
+                Ok(())
+            }
+            ast::Relation::PatternRecognition(_) | ast::Relation::Nearest(_) => {
                 Err(crate::analyze_error::AnalyzeError::unsupported_expression(
                     "relation profile is not supported",
                     relation.span(),
@@ -1589,6 +1604,51 @@ impl CatalogCompletionState {
 }
 
 impl FactBackedCatalog {
+    /// Preserve analyzed schemas, selectors and policy sites while switching
+    /// the execution copy to the prepared snapshots of its original bindings.
+    pub(super) fn bind_mv_definition_reads(
+        &mut self,
+        reads: &std::collections::BTreeMap<
+            crate::binding::SqlTableBindingId,
+            (crate::binding::SqlTableBindingId, i64),
+        >,
+    ) {
+        for entry in self.entries.values_mut() {
+            let CatalogEntry::Resolved(table) = entry else {
+                continue;
+            };
+            let ScanSource::Sql(source) = &mut table.planner.source;
+            if let Some(&(binding, snapshot)) = reads.get(&source.binding) {
+                source.binding = binding;
+                source.kind = SqlScanKind::FrozenInputSet {
+                    version: crate::planner::table::SqlTableVersionSelector::Snapshot(snapshot),
+                };
+            }
+        }
+    }
+
+    pub(super) fn use_mv_storage(
+        &mut self,
+        identity: &TableIdentity,
+        table: &ResolvedAnalyzerTable,
+    ) {
+        for entry in self.entries.values_mut() {
+            if let CatalogEntry::View(view) = entry
+                && view.materialized
+                && &view.identity == identity
+            {
+                *entry = CatalogEntry::Resolved(Box::new(table.clone()));
+            }
+        }
+    }
+
+    pub(super) fn in_stored_definition(&mut self, catalog: &str, database: &str) {
+        self.current_catalog = Some(catalog.into());
+        self.current_database = database.into();
+        self.root_local_view_shadow = false;
+        self.policies = Default::default();
+    }
+
     pub(super) fn inherit_policies(
         &mut self,
         from: &Self,

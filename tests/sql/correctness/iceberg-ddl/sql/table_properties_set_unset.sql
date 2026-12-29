@@ -50,6 +50,7 @@ ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['comment'], ARRAY['wor
 SELECT id FROM p ORDER BY id;
 
 -- query 9
+-- @skip_trino=unset_extra_properties is a NovaRocks procedure.
 ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['comment'], if_exists => false);
 
 -- query 10

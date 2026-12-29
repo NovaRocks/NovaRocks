@@ -45,6 +45,7 @@ pub enum ConnectorMvSourceState {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorMvRefreshState {
+    pub view_uuid: Uuid,
     pub view_version_id: i32,
     pub refresh_start_timestamp_ms: u64,
     pub source_states: Vec<ConnectorMvSourceState>,

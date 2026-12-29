@@ -890,6 +890,10 @@ impl LimitPhase {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TopNReduction {
     Rows,
+    /// Limit counts rows, then every row equal to the last counted row under
+    /// the complete ordering is kept too. A partial phase keeps the rows whose
+    /// local rank is within its limit, a superset of what the final phase keeps.
+    RowsWithTies,
     /// Limit counts distinct complete grouping keys. Every contribution for
     /// each retained key is merged through these exact Intermediate calls.
     /// Output states have new identities; no contribution is a passthrough.

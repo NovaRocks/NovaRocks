@@ -48,6 +48,9 @@ impl QueryFamily {
         match action {
             TrinoQueryAction::Read(query) => Self::Read(Box::new(query)),
             TrinoQueryAction::Show(show) => Self::Show(show),
+            TrinoQueryAction::Validate(query) => {
+                Self::Explain(compiler::ExplainInput::validate(Box::new(query)))
+            }
             TrinoQueryAction::Explain(query) => {
                 Self::Explain(compiler::ExplainInput::plan(Box::new(query)))
             }
@@ -129,7 +132,9 @@ pub fn query_options_from_session_settings(settings: &SessionExecutionSettings) 
         query_max_run_time_ms: settings.query_max_run_time().map(|duration| {
             u64::try_from(duration.as_millis()).expect("Admitted query run time fits u64")
         }),
-        pipeline_dop: settings.pipeline_dop(),
+        task_concurrency: settings.task_concurrency(),
+        max_drivers_per_task: settings.max_drivers_per_task(),
+        coordinator_task_concurrency: settings.coordinator_task_concurrency(),
         runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
         runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
         cache: novarocks_execution_types::query_options::QueryCacheOptions {
@@ -298,7 +303,7 @@ pub fn preparation_plan(
         Prep::ExplainRefreshMaterializedView(..) => {
             CommandPlan::local(ExplainMaterializedViewRefresh, ResultSet)
         }
-        Prep::ExplainDelete(_) => CommandPlan {
+        Prep::ExplainDelete(_) | Prep::ValidateInsert(_) => CommandPlan {
             admission: StatementAdmission {
                 kind: Explain,
                 shape: ResultSet,

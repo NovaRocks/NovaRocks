@@ -151,8 +151,10 @@ impl Publications {
         self.protocol.statement_execution()
     }
 
-    /// Only a started attempt can make unavailable statistics visible.
-    pub fn note_unobserved_attempt(&mut self) {
+    /// Only a started attempt adds work to its statement or can make
+    /// unavailable statistics visible.
+    pub fn attempt_started(&mut self) {
+        self.protocol.start_statement_usage();
         if let Some((writer, output)) = self.unobserved.take() {
             writer.note_unobserved_attempt(output);
         }
@@ -180,22 +182,22 @@ impl Publications {
     fn apply(&mut self, publication: &Publication) -> Result<PublicationApplied, PublicationError> {
         match publication {
             Publication::Counter(observation) => {
+                self.protocol
+                    .observe_counter(observation)
+                    .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
+                #[cfg(novarocks_dev_controls)]
                 if let novarocks_coordination_types::CounterObservation::Stopped(receipt) =
                     observation
+                    && let Some(observer) = &self.usage_observation
                 {
-                    self.protocol
-                        .observe_stop(*receipt)
-                        .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
-                    #[cfg(novarocks_dev_controls)]
-                    if let Some(observer) = &self.usage_observation {
-                        observer.accepted(
-                            receipt.identity(),
-                            "stop",
-                            receipt.version().get(),
-                            receipt.final_counters(),
-                            0,
-                        );
-                    }
+                    observer.accepted(
+                        receipt.identity(),
+                        "stop",
+                        receipt.version().get(),
+                        receipt.final_counters(),
+                        None,
+                        0,
+                    );
                 }
                 if let Some(writer) = self.protocol.statement_execution() {
                     writer
@@ -241,6 +243,7 @@ impl Publications {
                                 },
                                 status.version().get(),
                                 counters,
+                                status.resources().memory_reservation_bytes(),
                                 batch.owner_revision,
                             );
                         }
@@ -311,8 +314,8 @@ impl novarocks_coordination::runtime::ports::Publish<StatementExecutionWriter> f
     fn writer(&self) -> Option<&StatementExecutionWriter> {
         self.writer()
     }
-    fn note_unobserved_attempt(&mut self) {
-        self.note_unobserved_attempt()
+    fn attempt_started(&mut self) {
+        self.attempt_started()
     }
     fn register_computation_cut(
         &self,

@@ -49,6 +49,7 @@ mod concurrency_controls;
 mod concurrency_trino;
 mod file_resource_groups;
 mod node_execution;
+mod resource_group_memory;
 mod resource_group_quotas;
 pub(super) mod statement_work;
 mod subscription_liveness;
@@ -90,6 +91,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(QueryConcurrency),
         Box::new(WarehouseAdmission),
         Box::new(file_resource_groups::FileResourceGroups),
+        Box::new(resource_group_memory::ResourceGroupMemory::default()),
         Box::new(resource_group_quotas::ResourceGroupQuotas::default()),
         Box::new(GroupAdmission::Single),
         Box::new(GroupAdmission::Many),
@@ -1092,8 +1094,8 @@ fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessCo
     // while isolating queue and credit behavior from host CPU saturation.
     overlay.set(
         RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+        RoleFile::Config,
+        "task.max-worker-threads",
         "1",
     );
     overlay

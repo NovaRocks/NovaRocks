@@ -1093,6 +1093,7 @@ fn tag_limit_passes_needed_through() {
             requires_order: false,
             limit: Some(10),
             offset: None,
+            with_ties: false,
         }),
         vec![scan_with_3_cols(&arena_rc)],
     );

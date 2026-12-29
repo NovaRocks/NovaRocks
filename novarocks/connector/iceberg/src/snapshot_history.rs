@@ -18,8 +18,8 @@
 //! Iceberg's parent links and the format-defined effect of each snapshot.
 
 use novarocks_connector_api::connector::{
-    ConnectorMvSourceEvidence, ConnectorMvSourceWindow, ConnectorOperationControl,
-    ConnectorRequestContext,
+    ConnectorMvSourceChoice, ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
+    ConnectorOperationControl, ConnectorRequestContext,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
@@ -83,12 +83,37 @@ pub(crate) fn source_evidence(
     metadata: &TableMetadata,
     from: Option<i64>,
     to: i64,
+    choice: ConnectorMvSourceChoice<'_>,
     partial: bool,
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorMvSourceEvidence, ConnectorError> {
     let mut evidence = lineage(metadata, from, to, partial, context)?;
-    let log = metadata.history();
-    if from == Some(to) || log.last().map(|entry| entry.snapshot_id) != Some(to) {
+    let cutoff = match choice {
+        ConnectorMvSourceChoice::Current | ConnectorMvSourceChoice::Branch("main") => None,
+        ConnectorMvSourceChoice::TimestampMillis(ms) => Some(ms),
+        ConnectorMvSourceChoice::Branch(_)
+        | ConnectorMvSourceChoice::Tag(_)
+        | ConnectorMvSourceChoice::Snapshot(_) => return Ok(evidence),
+    };
+    // Iceberg accepts small clock skew. Do not binary-search this log or
+    // assign a switch time to a path whose chronological order is unknown.
+    let switches = || {
+        metadata
+            .history()
+            .iter()
+            .filter(move |entry| cutoff.is_none_or(|ms| entry.timestamp_ms() <= ms))
+    };
+    let mut previous_ms = None;
+    let mut last = None;
+    for entry in switches() {
+        context.check_active()?;
+        if previous_ms.is_some_and(|ms| ms > entry.timestamp_ms()) {
+            return Ok(evidence);
+        }
+        previous_ms = Some(entry.timestamp_ms());
+        last = Some(entry.snapshot_id);
+    }
+    if from == Some(to) || last != Some(to) {
         return Ok(evidence);
     }
 
@@ -96,7 +121,7 @@ pub(crate) fn source_evidence(
         // A rollback may have made the same snapshot current more than once.
         // Without the occurrence used by the original read there is no clock.
         let mut start = None;
-        for (index, entry) in log.iter().enumerate() {
+        for (index, entry) in switches().enumerate() {
             context.check_active()?;
             if entry.snapshot_id == from && start.replace(index + 1).is_some_and(|end| end != index)
             {
@@ -109,23 +134,26 @@ pub(crate) fn source_evidence(
         index
     } else {
         // A truncated log cannot date the first transition out of an empty table.
-        let Some(first) = metadata.snapshot_by_id(log[0].snapshot_id) else {
+        let Some(initial) = switches().next() else {
+            return Ok(evidence);
+        };
+        let Some(first) = metadata.snapshot_by_id(initial.snapshot_id) else {
             evidence.missing_body |= partial;
             return Ok(evidence);
         };
         if first.parent_snapshot_id().is_some() {
             return Ok(evidence);
         }
-        evidence.first_switch_ms = Some(log[0].timestamp_ms);
+        evidence.first_switch_ms = Some(initial.timestamp_ms);
         evidence.first_change_ms = evidence.first_switch_ms;
         return Ok(evidence);
     };
-    evidence.first_switch_ms = log.get(start).map(|entry| entry.timestamp_ms);
+    evidence.first_switch_ms = switches().nth(start).map(|entry| entry.timestamp_ms);
     if evidence.relation != ConnectorMvSourceWindow::Advanced {
         return Ok(evidence);
     }
     let mut previous = from;
-    for entry in &log[start..] {
+    for entry in switches().skip(start) {
         context.check_active()?;
         let step = lineage(metadata, previous, entry.snapshot_id, partial, context)?;
         match step.relation {

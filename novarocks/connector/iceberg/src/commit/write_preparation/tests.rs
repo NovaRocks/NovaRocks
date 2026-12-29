@@ -1403,3 +1403,67 @@ fn session_complete_input_rejects_same_carrier_nominal_and_child_null_drift() {
         );
     }
 }
+
+#[test]
+fn append_checks_the_kind_of_the_named_reference_before_opening_a_writer() {
+    use crate::iceberg::spec::{
+        Operation, Snapshot, SnapshotReference, SnapshotRetention, Summary,
+    };
+    let metadata = metadata();
+    let snapshot = Snapshot::builder()
+        .with_snapshot_id(42)
+        .with_sequence_number(1)
+        .with_timestamp_ms(metadata.last_updated_ms() + 1)
+        .with_manifest_list("memory://list".to_owned())
+        .with_summary(Summary {
+            operation: Operation::Append,
+            additional_properties: HashMap::new(),
+        })
+        .build();
+    let metadata = metadata
+        .into_builder(None)
+        .add_snapshot(snapshot)
+        .unwrap()
+        .set_ref(
+            "main",
+            SnapshotReference::new(42, SnapshotRetention::branch(None, None, None)),
+        )
+        .unwrap()
+        .upgrade_format_version(FormatVersion::V3)
+        .unwrap()
+        .set_ref(
+            "feat",
+            SnapshotReference::new(42, SnapshotRetention::branch(None, None, None)),
+        )
+        .unwrap()
+        .set_ref(
+            "snap0",
+            SnapshotReference::new(
+                42,
+                SnapshotRetention::Tag {
+                    max_ref_age_ms: None,
+                },
+            ),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let owner = owner();
+    let payload = table_payload(Some(table_info(&metadata)));
+    let prepare = |name| {
+        let mut request = data_request(
+            &owner,
+            &payload,
+            ConnectorWriteAdmissionPurpose::OrdinaryDml,
+        );
+        request.target_ref = ConnectorWriteTargetRef::parse(name).unwrap();
+        prepare_write(request, &owner).unwrap()
+    };
+    expect_prepared(prepare("feat"));
+    for (name, reason) in [("snap0", "is a tag"), ("missing", "does not exist")] {
+        let error = expect_denied(prepare(name));
+        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}

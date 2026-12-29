@@ -124,7 +124,7 @@ impl Fixture {
         let mut live = SessionSqlState::default();
         live.apply_effects(&crate::session_effects::SessionEffects::property(
             registry
-                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(7))
+                .prepare_sql("task_concurrency", SessionPropertyValue::Integer(8))
                 .unwrap(),
         ))
         .unwrap();
@@ -217,13 +217,16 @@ async fn closed(tail: &mut SetTail) {
     assert!(tail.local_health_failure().is_none());
 }
 fn assert_old_live(fixture: &Fixture) {
-    assert_eq!(fixture.live.execution_settings().pipeline_dop(), Some(7));
+    assert_eq!(
+        fixture.live.execution_settings().task_concurrency(),
+        Some(8)
+    );
     assert_eq!(
         fixture
             .live
-            .render_session_property("novarocks_pipeline_dop")
+            .render_session_property("task_concurrency")
             .as_deref(),
-        Some("7")
+        Some("8")
     );
 }
 
@@ -234,7 +237,7 @@ async fn set_borrowed_wait_drop_keeps_real_cpu_and_result_custody_distinct() {
     let release = ReleaseGate(Arc::clone(&gate));
     let mut tail = fixture.tail();
     tail.start(fixture.input(
-        "SET SESSION novarocks_pipeline_dop = 2 + 0",
+        "SET SESSION task_concurrency = 2 + 0",
         SqlCompileControl::new(None, gate.clone()),
     ));
     let mut borrowed = Box::pin(std::future::poll_fn(|cx| tail.poll_preparation(cx)));
@@ -257,7 +260,7 @@ async fn set_borrowed_wait_drop_keeps_real_cpu_and_result_custody_distinct() {
     drop(release);
     closed(&mut tail).await;
     let PreparedSessionProperties { staged, effects } = tail.prepared.take().unwrap().unwrap();
-    assert_eq!(staged.execution_settings().pipeline_dop(), Some(2));
+    assert_eq!(staged.execution_settings().task_concurrency(), Some(2));
     assert_old_live(&fixture);
     assert!(
         fixture.window.retained_payload_bytes() > 0,
@@ -280,7 +283,7 @@ async fn set_cancel_observation_waits_for_original_cpu_exit_without_property14()
     let release = ReleaseGate(Arc::clone(&gate));
     let mut tail = fixture.tail();
     tail.start(fixture.input(
-        "SET SESSION novarocks_pipeline_dop = 2 + 0",
+        "SET SESSION task_concurrency = 2 + 0",
         SqlCompileControl::new(None, gate.clone()),
     ));
     let mut borrowed = Box::pin(std::future::poll_fn(|cx| tail.poll_preparation(cx)));
@@ -477,7 +480,7 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         assert_eq!(get(&fixture.live), reset.then_some(existing.clone()));
         assert_eq!(get(&staged), (!reset).then_some(existing));
         assert_old_live(&fixture);
-        assert_eq!(staged.execution_settings().pipeline_dop(), Some(7));
+        assert_eq!(staged.execution_settings().task_concurrency(), Some(8));
         let canonical = format!("lake.{INCREMENTAL_REFRESH_ENABLED}");
         if reset {
             assert_eq!(effects.reset_properties().collect::<Vec<_>>(), [canonical]);
@@ -624,12 +627,12 @@ async fn trino_set_time_zone_uses_original_scoped_constants_and_effects() {
 async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
     for (source, expected_kind, expected_dop) in [
         (
-            r#"SET SESSION "NOVAROCKS_PIPELINE_DOP" = 1 + 2"#,
+            r#"SET SESSION "TASK_CONCURRENCY" = 2 + 2"#,
             StatementKind::SetSession,
-            Some(3),
+            Some(4),
         ),
         (
-            r#"RESET SESSION "NOVAROCKS_PIPELINE_DOP""#,
+            r#"RESET SESSION "TASK_CONCURRENCY""#,
             StatementKind::ResetSession,
             None,
         ),
@@ -652,18 +655,18 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
         closed(&mut tail).await;
         let PreparedSessionProperties { staged, effects } = tail.prepared.take().unwrap().unwrap();
         assert_old_live(&fixture);
-        assert_eq!(staged.execution_settings().pipeline_dop(), expected_dop);
+        assert_eq!(staged.execution_settings().task_concurrency(), expected_dop);
         if expected_kind == StatementKind::ResetSession {
             assert_eq!(effects.set_properties().count(), 0);
             assert_eq!(
                 effects.reset_properties().collect::<Vec<_>>(),
-                ["novarocks_pipeline_dop"]
+                ["task_concurrency"]
             );
         } else {
             assert_eq!(effects.reset_properties().count(), 0);
             assert_eq!(
                 effects.set_properties().collect::<Vec<_>>(),
-                [(String::from("novarocks_pipeline_dop"), String::from("3"))]
+                [(String::from("task_concurrency"), String::from("4"))]
             );
         }
         drop(staged);
@@ -907,7 +910,7 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     let fixture = Fixture::new();
     let mut tail = fixture.tail();
     tail.start(fixture.input(
-        "SET SESSION novarocks_pipeline_dop = 2 + 0",
+        "SET SESSION task_concurrency = 2 + 0",
         SqlCompileControl::new(None, Arc::new(PanickingCheckpoint)),
     ));
     let health = tokio::time::timeout(

@@ -111,11 +111,11 @@ finally:
 | 时刻 | 第一条 | 第二条 | 需要对照的事实 |
 |---|---|---|---|
 | 只收到 POST 响应 | 可以显示 QUEUED | 同样可以显示 QUEUED | 首次取页前还没有持有运行或排队名额 |
-| 两条都做过首次 GET | RUNNING | QUEUED | 集群读数应为 `admitted and queued 1 1`。第一条主动等待，第二条尚未取得许可 |
+| 两条都做过首次 GET | RUNNING。刚领取名额时可能还显示 WAITING_FOR_RESOURCES、PLANNING 或 STARTING | QUEUED | 集群读数应为 `admitted and queued 1 1`。第一条主动等待，第二条尚未取得许可 |
 | 第三条首次取页 | 仍占运行位置 | 仍在队列 | `SELECT 43` 以 `QUERY_QUEUE_FULL` 结束。按 SQL 错误读取，即使 HTTP 为 200 |
 | 对第一条当前 nextUri 发 DELETE | 请求返回 204，随后详情为 FAILED 和 USER_CANCELED | 获准后返回 42，终页 FINISHED | 再查 `queued_queries` 回到 0。物理资源的释放要看对应进程 |
 
-示例用两次 `next` 分别查看初始响应和首次取页。若机器负载改变了时序导致语句提前结束，迭代可能提前停止。按打印的 ID 核对详情，不要取消其他人的查询。完整取页见[客户端示例](../clients/http.md)。
+各状态的含义见[查询状态](../sql-statements/system-tables.md#systemruntimequeries)。示例用两次 `next` 分别查看初始响应和首次取页。若机器负载改变了时序导致语句提前结束，迭代可能提前停止。按打印的 ID 核对详情，不要取消其他人的查询。完整取页见[客户端示例](../clients/http.md)。
 
 ## 找到这次取消的证据
 

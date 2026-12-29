@@ -909,7 +909,12 @@ fn run_plan(
             (
                 Some(_),
                 ProgramNodeKind::Sort {
-                    mode: novarocks_local_program::LocalSortMode::RowsTopN { limit, offset },
+                    mode:
+                        novarocks_local_program::LocalSortMode::RowsTopN {
+                            limit,
+                            offset,
+                            with_ties: false,
+                        },
                     ..
                 },
             ) => assert_eq!((*limit, *offset), (bound, skipped)),

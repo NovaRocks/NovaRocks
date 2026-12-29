@@ -123,6 +123,7 @@ FROM ${case_db}.struct_test t CROSS JOIN ${case_db}.struct_test s WHERE s.s2 = t
 ORDER BY t.pk;
 
 -- query 16
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- @order_sensitive=true
 -- struct<string, map<int, varchar>> self join WHERE
 SELECT t.s3, s.s3
@@ -178,6 +179,7 @@ FROM ${case_db}.struct_test t CROSS JOIN ${case_db}.struct_test s WHERE s.s2  IS
 ORDER BY t.pk;
 
 -- query 24
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- @order_sensitive=true
 SELECT t.s3, s.s3
 FROM ${case_db}.struct_test t CROSS JOIN ${case_db}.struct_test s WHERE s.s3  IS NOT DISTINCT FROM  t.s3

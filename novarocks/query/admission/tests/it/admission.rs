@@ -23,6 +23,10 @@ use std::task::Waker;
 struct Idle;
 
 impl UsageSource for Idle {
+    fn memory_bytes(&self, _: &dyn Fn(i64, i64) -> u128) -> u128 {
+        0
+    }
+
     fn read_usage(&self) -> Usage {
         Usage::default()
     }
@@ -197,6 +201,10 @@ async fn observations_freeze_per_read_and_preserve_the_original_cancellation_tim
     struct NeverGranted;
 
     impl UsageSource for NeverGranted {
+        fn memory_bytes(&self, _: &dyn Fn(i64, i64) -> u128) -> u128 {
+            0
+        }
+
         fn read_usage(&self) -> Usage {
             panic!("a withdrawn waiter has no running usage")
         }

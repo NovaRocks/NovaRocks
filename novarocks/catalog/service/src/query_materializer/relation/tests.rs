@@ -361,6 +361,58 @@ fn orders_need(sql: &str) -> CatalogRelationNeed {
         .clone()
 }
 
+#[test]
+fn timestamp_reselection_preserves_the_last_switch_within_a_millisecond() {
+    use crate::query_catalog::relation::project_reference;
+    use novarocks_connector_types::{ConnectorReadReferenceFacts, ConnectorReadSnapshotLogEntry};
+    use novarocks_sql::compiler::CatalogTimeTravelResolution;
+    use novarocks_sql::planning::catalog::SqlMvReadChoice;
+
+    let need = orders_need("SELECT x FROM ice.db.orders FOR TIMESTAMP AS OF 2000");
+    for (switches, expected) in [(vec![105, 102], 102), (vec![101, 102, 101], 101)] {
+        let references = ConnectorReadReferenceFacts::try_new(
+            vec![101, 102, 105],
+            switches
+                .into_iter()
+                .map(|snapshot_id| ConnectorReadSnapshotLogEntry {
+                    timestamp_millis: 2000,
+                    snapshot_id,
+                })
+                .chain([ConnectorReadSnapshotLogEntry {
+                    timestamp_millis: 3000,
+                    snapshot_id: 105,
+                }])
+                .collect(),
+            vec![],
+            Some(105),
+        )
+        .unwrap();
+        let CatalogTimeTravelResolution::Selected(selection) =
+            project_reference(&need, &references).unwrap()
+        else {
+            panic!("timestamp must resolve on the observed history");
+        };
+        assert_eq!(selection.snapshot_id(), expected);
+        assert_eq!(
+            selection.choice().unwrap(),
+            SqlMvReadChoice::TimestampMillis(2000)
+        );
+    }
+}
+
+#[tokio::test]
+async fn sealed_statement_cannot_load_an_unobserved_original_by_name() {
+    let bindings = QueryTableBindingStore::try_new().unwrap();
+    bindings.seal_catalog_observations().await;
+    let key = QueryTableBindingKey::strict_base("ice", "db", "orders");
+    assert!(
+        crate::query_catalog::relation::held_table_observation(&bindings, &key)
+            .await
+            .is_err()
+    );
+    assert!(bindings.captured_bindings().is_empty());
+}
+
 #[tokio::test]
 async fn the_original_statement_retries_typed_control_failures_across_materializer_rounds() {
     use novarocks_scalar_types::{

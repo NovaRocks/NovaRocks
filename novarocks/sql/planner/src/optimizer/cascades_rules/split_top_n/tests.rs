@@ -58,6 +58,7 @@ fn fires_on_final_unsplit_with_limit() {
             offset: Some(0),
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![scan_group],
     };
@@ -107,6 +108,7 @@ fn rejects_negative_offset_zero_limit_and_unrepresentable_prefix() {
                 offset: Some(offset),
                 phase: TopNPhase::Final,
                 is_split: false,
+                with_ties: false,
             }),
             children: vec![scan_group],
         };
@@ -133,6 +135,7 @@ fn does_not_fire_on_partial() {
             offset: None,
             phase: TopNPhase::Partial,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![scan_group],
     };
@@ -154,6 +157,7 @@ fn does_not_fire_when_already_split() {
             offset: None,
             phase: TopNPhase::Final,
             is_split: true,
+            with_ties: false,
         }),
         children: vec![scan_group],
     };
@@ -175,6 +179,7 @@ fn does_not_fire_without_limit() {
             offset: Some(5),
             phase: TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         children: vec![scan_group],
     };
@@ -274,6 +279,7 @@ fn grouped_topn_completion_keeps_state_and_row_budgets_on_their_actual_producers
                     continue;
                 };
                 match reduction {
+                    TopNReduction::RowsWithTies => panic!("a strict limit keeps no peers: {sql}"),
                     TopNReduction::Rows => {
                         rows += 1;
                         assert_eq!(node.inputs.len(), 1);
@@ -393,6 +399,7 @@ fn positive_offset_keeps_the_final_window_and_reuses_the_prefix_group() {
     let request = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalTopN(TopNOp {
+            with_ties: false,
             items: vec![],
             limit: Some(4),
             offset: Some(7),

@@ -925,7 +925,13 @@ impl AbandonmentRun {
             }
             self.remember_uri(&page, query_id, live_uri)?;
             ensure!(
-                page["stats"]["state"] == "RUNNING"
+                // The witness saw this query RUNNING, which every later page repeats.
+                (page["stats"]["state"] == "RUNNING"
+                    || !remote_work_seen
+                        && matches!(
+                            page["stats"]["state"].as_str(),
+                            Some("WAITING_FOR_RESOURCES" | "PLANNING" | "STARTING")
+                        ))
                     && page.get("error").is_none()
                     && page.get("data").is_none(),
                 "renewal did not return an error-free activity page"

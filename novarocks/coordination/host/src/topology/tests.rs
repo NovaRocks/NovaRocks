@@ -397,7 +397,9 @@ fn draining_is_latched_and_repeated_heartbeat_does_not_revise_placement() {
     );
     service
         .visit_worker_nodes(|node| {
+            assert_eq!(node.process_id, p.process_id());
             assert_eq!(node.node_id, "worker-9011");
+            assert_eq!((node.host, node.reported_cores), ("127.0.0.1", 1));
             assert_eq!(node.node_version, VERSION);
             assert!(node.http_uri.is_none());
             assert_eq!(node.state, WorkerNodeState::Draining);

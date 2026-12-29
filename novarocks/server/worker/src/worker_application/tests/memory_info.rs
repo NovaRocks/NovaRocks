@@ -153,7 +153,7 @@ pub(super) fn creation_header(
             descriptors: vec![],
         }),
         query_options: Some(protocol::QueryOptions {
-            pipeline_dop: 1,
+            task_concurrency: Some(1),
             ..Default::default()
         }),
         query_deadline_remaining_ms: None,
@@ -225,7 +225,7 @@ fn root_task(node_execution: &protocol::NodeExecutionRef, task: TaskIdentity) ->
     let deployment = protocol::TaskDescriptor {
         identity: Some(encode_task_identity(task)),
         coordinator_process_id: node_execution.coordinator_process_id.clone(),
-        pipeline_dop: 1,
+        width: Some(protocol::task_descriptor::Width::Bound(1)),
         topology: Some(Default::default()),
     };
     Operation::CreateTask(protocol::CreateTaskRequest {

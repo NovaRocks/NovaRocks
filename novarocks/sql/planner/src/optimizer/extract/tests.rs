@@ -737,6 +737,7 @@ fn make_enforced_limit_winner_for_test() -> (
             requires_order: false,
             limit: Some(1),
             offset: None,
+            with_ties: false,
         }),
         children: vec![child],
     });
@@ -1255,6 +1256,7 @@ fn extract_rejects_winner_child_prop_arity_mismatch() {
             requires_order: false,
             limit: Some(1),
             offset: None,
+            with_ties: false,
         }),
         children: vec![child],
     });

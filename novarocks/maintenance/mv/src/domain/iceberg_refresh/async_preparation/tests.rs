@@ -297,7 +297,6 @@ fn comparison_proof_controls_refresh_without_changing_the_candidate_mapping() {
             relations: vec![],
             document,
             revisions: Default::default(),
-            view_sources: vec![],
             direct_output_sources: Default::default(),
             replacement_output_sources: None,
             schemas: Default::default(),

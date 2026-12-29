@@ -66,6 +66,7 @@ WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' SELECT 1 AS branch,CAST(NU
 WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' SELECT CAST(2 AS DECIMAL(9,0)) AS v UNION ALL SELECT CAST(a AS DECIMAL(9,0)) AS v FROM ${case_db}.decimal_error_policy WHERE k=2;
 
 -- query 10
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 -- @expect_error=ERROR_IF_OVERFLOW is not captured
 SET SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW';
@@ -106,15 +107,18 @@ WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mod
 WITH SESSION novarocks_sql_mode = 'ALLOW_THROW_EXCEPTION' SELECT /*+ SET_VAR(sql_mode='ALLOW_THROW_EXCEPTION') */ CAST(CAST(1000 AS DECIMAL(4,0)) AS DECIMAL(3,0)) AS legacy_cast;
 
 -- query 17
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 CREATE VIEW default_catalog.${case_db}.decimal_error_allowed_v AS SELECT 1 AS n;
 
 -- query 18
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 -- @expect_error=ERROR_IF_OVERFLOW is not captured
 WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ n FROM default_catalog.${case_db}.decimal_error_allowed_v;
 
 -- query 19
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT n FROM default_catalog.${case_db}.decimal_error_allowed_v;
 
 -- query 20
@@ -122,6 +126,7 @@ SELECT n FROM default_catalog.${case_db}.decimal_error_allowed_v;
 SET SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW';
 
 -- query 21
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 -- @expect_error=ERROR_IF_OVERFLOW is not captured
 CREATE VIEW default_catalog.${case_db}.decimal_error_inherited_v AS SELECT 1 AS n;
@@ -131,12 +136,16 @@ CREATE VIEW default_catalog.${case_db}.decimal_error_inherited_v AS SELECT 1 AS 
 SET SESSION novarocks_sql_mode = '32';
 
 -- query 23
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 SET SESSION novarocks_sql_mode = '32';
 DROP VIEW default_catalog.${case_db}.decimal_error_allowed_v;
-DROP TABLE ${case_db}.decimal_error_policy;
 
 -- query 24
+-- @skip_result_check=true
+DROP TABLE ${case_db}.decimal_error_policy;
+
+-- query 25
 -- @skip_result_check=true
 SET SESSION novarocks_sql_mode = '32';
 CREATE TABLE ${case_db}.decimal_implicit_left (id INT,k DECIMAL(3,0),c BIGINT) WITH (format_version = 3);
@@ -144,13 +153,13 @@ CREATE TABLE ${case_db}.decimal_implicit_right (id INT,k BIGINT) WITH (format_ve
 INSERT INTO ${case_db}.decimal_implicit_left VALUES ROW(1,1,1),ROW(2,NULL,2);
 INSERT INTO ${case_db}.decimal_implicit_right VALUES ROW(10,1),ROW(20,1000),ROW(30,NULL);
 
--- query 25
+-- query 26
 SELECT l.id AS left_id,r.id AS right_id,CAST(k AS VARCHAR) AS merged_key
 FROM (SELECT id,k FROM ${case_db}.decimal_implicit_left WHERE id=1) l
 FULL OUTER JOIN ${case_db}.decimal_implicit_right r USING(k)
 ORDER BY r.id;
 
--- query 26
+-- query 27
 -- @skip_result_check=true
 -- @expect_error_tier=target
 -- @expect_sql_code=query.execution.numeric_out_of_range
@@ -161,13 +170,13 @@ WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mod
 FROM (SELECT id,k FROM ${case_db}.decimal_implicit_left WHERE id=1) l
 FULL OUTER JOIN ${case_db}.decimal_implicit_right r USING(k);
 
--- query 27
+-- query 28
 WITH SESSION novarocks_sql_mode = 'ERROR_IF_OVERFLOW' SELECT /*+ SET_VAR(sql_mode='ERROR_IF_OVERFLOW') */ l.id AS left_id,r.id AS right_id,CAST(k AS VARCHAR) AS merged_key
 FROM (SELECT id,k FROM ${case_db}.decimal_implicit_left WHERE id=2) l
 FULL OUTER JOIN (SELECT id,k FROM ${case_db}.decimal_implicit_right WHERE id=30) r USING(k)
 ORDER BY COALESCE(l.id,r.id);
 
--- query 28
+-- query 29
 -- @skip_result_check=true
 SET SESSION novarocks_sql_mode = '32';
 DROP TABLE ${case_db}.decimal_implicit_left;

@@ -43,12 +43,14 @@ UPDATE ice_rest.ns_${uuid0}.olineage SET v = 99 WHERE id = 2;
 DELETE FROM ice_rest.ns_${uuid0}.olineage WHERE id = 4;
 
 -- query 2
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 -- Tag the pre-OPTIMIZE state so we can compare row values and lineage after
 -- the rewrite via FOR VERSION AS OF.
 ALTER TABLE ice_rest.ns_${uuid0}.olineage EXECUTE create_tag(name => 'pre_opt', replace => false, if_not_exists => false);
 
 -- query 3
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 -- BEFORE OPTIMIZE: 5 surviving rows, each with a unique `_row_id`.
 -- @db=ice_rest.ns_${uuid0}
 SELECT count() AS n_rows, count(DISTINCT _row_id) AS n_unique_row_ids
@@ -69,6 +71,7 @@ SELECT
   FROM "olineage$files";
 
 -- query 6
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- The saved tag is the current baseline immediately before OPTIMIZE.
 -- @db=ice_rest.ns_${uuid0}
 SELECT count() AS main_matches_pre_opt
@@ -82,6 +85,7 @@ SELECT count() AS main_matches_pre_opt
 ALTER TABLE olineage EXECUTE optimize;
 
 -- query 8
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 -- AFTER OPTIMIZE: same row count, same number of unique row-ids.
 -- @db=ice_rest.ns_${uuid0}
 SELECT count() AS n_rows, count(DISTINCT _row_id) AS n_unique_row_ids
@@ -93,6 +97,7 @@ SELECT count() AS n_rows, count(DISTINCT _row_id) AS n_unique_row_ids
 SELECT id, v FROM olineage ORDER BY id;
 
 -- query 10
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- No post-rewrite row value or lineage may be absent from the baseline.
 -- @db=ice_rest.ns_${uuid0}
 SELECT count(*) AS rows_changed_by_optimize
@@ -104,6 +109,7 @@ SELECT count(*) AS rows_changed_by_optimize
   ) diff;
 
 -- query 11
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- The reverse direction also rejects losing a baseline row or lineage.
 -- @db=ice_rest.ns_${uuid0}
 SELECT count(*) AS baseline_rows_missing_after_optimize
@@ -122,6 +128,7 @@ SELECT count() AS n_replace_snapshots
   WHERE operation = 'replace';
 
 -- query 13
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- Resolve the new current snapshot through refs instead of timestamps. Its
 -- parent must be the exact pre-OPTIMIZE snapshot, proving this publication.
 -- @db=ice_rest.ns_${uuid0}
@@ -144,8 +151,14 @@ SELECT count() AS active_delete_files_after_optimize
   WHERE content <> 0;
 
 -- query 15
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @cleanup=true
 -- @skip_result_check=true
 ALTER TABLE ice_rest.ns_${uuid0}.olineage EXECUTE drop_tag(name => 'pre_opt', if_exists => false);
+
+-- query 16
+-- @cleanup=true
+-- @skip_result_check=true
 DROP TABLE ice_rest.ns_${uuid0}.olineage ;
 DROP SCHEMA ice_rest.ns_${uuid0};
+

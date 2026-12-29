@@ -27,8 +27,7 @@
 //!
 //! This crate deliberately has no connector identity and owns no table-format
 //! correctness. Connector implementations bind authorized storage access and
-//! ask this crate to read physical Parquet columns. ORC reads are suspended
-//! until orc-rust releases support for Arrow 60 and Zstd 0.14.
+//! ask this crate to read physical Parquet and ORC columns.
 
 /// Capabilities compiled by this owner; activation still requires a role session.
 pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static str]) {
@@ -92,12 +91,14 @@ pub use object_store_settings::ObjectStoreRetrySettings;
 pub use physical_reader::{
     AsyncFileBatchReader, MAX_PARQUET_INSPECTION_PHYSICAL_COLUMNS,
     MAX_PARQUET_INSPECTION_ROW_GROUPS, MAX_PARQUET_INSPECTION_STATISTIC_CELLS,
-    MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES, ParquetColumnStatistics, ParquetFooterRead,
-    ParquetMetadataInspection, ParquetPhysicalColumn, ParquetPhysicalType, ParquetRowGroupLayout,
-    ParquetStatisticsSortOrder, ParquetStatisticsValue, inspect_parquet_metadata,
-    inspect_parquet_metadata_async, inspect_parquet_metadata_from_prepared, open_file_reader,
-    open_file_reader_async, open_file_reader_with_parquet_inspection, open_footer_read,
-    parquet_footer_range, plan_parquet_input_ranges, read_parquet_footer_async,
+    MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES, OrcFileFacts, OrcFooterRead, OrcStripe, OrcType,
+    ParquetColumnStatistics, ParquetFooterRead, ParquetMetadataInspection, ParquetPhysicalColumn,
+    ParquetPhysicalType, ParquetRowGroupLayout, ParquetStatisticsSortOrder, ParquetStatisticsValue,
+    inspect_parquet_metadata, inspect_parquet_metadata_async,
+    inspect_parquet_metadata_from_prepared, open_file_reader, open_file_reader_async,
+    open_file_reader_with_parquet_inspection, open_footer_read, open_orc_footer_read,
+    parquet_footer_range, plan_parquet_input_ranges, read_orc_footer_async,
+    read_parquet_footer_async,
 };
 pub use predicate::ParquetLeafPredicate;
 pub use range_operation::FileRangeOperation;

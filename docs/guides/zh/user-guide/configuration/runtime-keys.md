@@ -183,13 +183,35 @@ FE 交付逻辑执行结果的通道容量。实际组装要求非零，即使 0
 
 `novarocks.properties` · BE · 非负整数，线程数 · 运行时默认值为 `0`。示例为 `novarocks.runtime.execution-services.sink-io-worker-threads=0`。
 
+### `task.concurrency`
+
+<!-- doc:config config.properties -->
+
+`config.properties` · FE、BE · 显式值为 1 到 1073741824 中的 2 的幂。示例为 `task.concurrency=4`。不填时各角色按自己的可用 CPU 数计算，至少取 2，自动值可以为 10。
+
+FE 按会话请求或本机设置确定窗口等计划需要单路还是多路，并提供会话默认值。一般 Task 的计算宽度由 BE 在计划允许的范围内选择，依次采用会话请求、本机显式配置或自动值。位置分片的发送路数由 FE 按会话请求、FE 显式值、目标 BE 报告的核数依次确定。若要固定全群计算宽度，请统一配置两端或使用[会话覆盖](session-usage.md#task_concurrency)。BE 显式设为 1 而计划要求多路时会执行失败。
+
+### `task.max-worker-threads`
+
+<!-- doc:config config.properties -->
+
+`config.properties` · FE、BE 均校验，仅 BE 生效。Driver 线程数默认为本机可用 CPU 数。可填正整数或大写 C 倍数，结果必须在 1 到 2147483647 之间。例如 8 核 BE 配置 `task.max-worker-threads=2C` 得到 16 个线程。线程在多个 Task 间共享。
+
+### `task.max-drivers-per-task`
+
+<!-- doc:config config.properties -->
+
+`config.properties` · FE、BE 均校验，仅 BE 生效。正整数，默认和最大值均为 `2147483647`。一个 Task 的各普通扫描共享在途 Split 上限。实际取本机值与[会话请求](session-usage.md#max_drivers_per_task)中较小者。每个普通扫描安装的路数取线程数与该上限中较小者，拿到输入后才打开 Reader。
+
+默认扫描宽度尚未在真实 OSS 上验证。可用 `task.max-drivers-per-task=1` 将每个 Task 的普通扫描收窄到单路，计算宽度和物理读取窗口各自保持原设置。每次解码默认可并行请求 4 段，同一 Task 的同一扫描节点默认共享 4 个在途分段，整个 BE 默认共享 16 个。
+
 ### `novarocks.runtime.pipeline-exec-thread-pool-thread-num`
 
 <!-- doc:config novarocks.properties -->
 
-流水线执行线程数，0 按 CPU 资源确定。不是 SQL task_concurrency 的部署别名。
+FE 的 CPU 执行器线程数，0 按 CPU 资源确定。BE 的 Driver 线程数用 `task.max-worker-threads` 设置。
 
-`novarocks.properties` · FE、BE · 非负整数，线程数 · 运行时默认值为 `0`。示例为 `novarocks.runtime.pipeline-exec-thread-pool-thread-num=0`。
+`novarocks.properties` · FE · 非负整数，线程数 · 运行时默认值为 `0`。示例为 `novarocks.runtime.pipeline-exec-thread-pool-thread-num=0`。
 
 ### `novarocks.runtime.scan-io-max-blocking-threads`
 

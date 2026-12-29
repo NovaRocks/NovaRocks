@@ -55,6 +55,8 @@ fn test_execution_runtime() -> Arc<ExecutionRuntime> {
             ExecutionRuntime::new(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
+                    task_concurrency: None,
+                    max_drivers_per_task: i32::MAX,
                     driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
                     partitioning_buffer_bytes:
@@ -644,6 +646,10 @@ impl futures::Stream for ScanHolderMetadataStream {
     }
 }
 impl crate::exec::node::scan::ScanChunkStream for ScanHolderMetadataStream {
+    fn reads_current_page(&self) -> bool {
+        true
+    }
+
     fn close(
         self: std::pin::Pin<Box<Self>>,
     ) -> futures::future::BoxFuture<'static, ExecutionResult<()>> {

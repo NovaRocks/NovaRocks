@@ -30,6 +30,9 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WaitReason {
     Input,
+    /// The scan is reading the next page of its current split. Its completion
+    /// always wakes the driver.
+    PageRead,
     Output,
     Dependency,
     Finish,

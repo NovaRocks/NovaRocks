@@ -1879,7 +1879,7 @@ impl RawCreate {
                 task_id: self.task_id,
                 worker_process_id: Some(backend),
             }),
-            pipeline_dop: self.pipeline_dop,
+            width: Some(proto::task_descriptor::Width::Bound(self.pipeline_dop)),
             topology: Some(proto::TaskExchangeTopology {
                 outbound: Vec::new(),
                 inbound: if self.exchange_input {

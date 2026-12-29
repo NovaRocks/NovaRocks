@@ -43,6 +43,7 @@ mod mv_recovery;
 mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
+mod oauth;
 mod observation_records;
 mod ordered_memory;
 mod ordered_window;
@@ -127,6 +128,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
 }
 pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scenario>> {
     let mut scenarios = Vec::new();
+    scenarios.extend(oauth::scenarios());
     scenarios.extend(work_termination::scenarios());
     scenarios.extend(worker_membership::scenarios());
     scenarios.extend(query_lifecycle::scenarios());

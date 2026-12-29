@@ -17,14 +17,15 @@
 
 //! One activation's bounded, coalesced accepted Task-protocol projection.
 
-use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters};
 use novarocks_statement_context::statement_usage::StatementUsageWriter;
 
 use super::error::TaskExecutionError;
 use crate::PlanSeal;
 use crate::graph::TaskGraph;
 use novarocks_attempt::completion::{WriteCompletionTracker, WriteVerdict};
-use novarocks_coordination_types::{AttemptActivationIdentity, SelectedTaskTermination};
+use novarocks_coordination_types::{
+    AttemptActivationIdentity, CounterObservation, SelectedTaskTermination,
+};
 use novarocks_execution_types::{QueryExecutionId, TaskId};
 use novarocks_execution_types::{TaskIdentity, TaskStatus};
 /// The statement side prepares its observation directly from the accepted status.
@@ -43,6 +44,10 @@ use novarocks_result_types::SummaryKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
+
+mod usage;
+use usage::AttemptUsage;
+pub use usage::StageProgress;
 
 #[derive(Debug)]
 struct FrozenAttemptProtocol {
@@ -249,61 +254,6 @@ impl AttemptProtocolProvenance {
     }
 }
 
-// Design: ADR-0416 (docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
-/// Private to the attempt writer. Both publication paths use the exact
-/// frozen Task index, without retaining histories or a second identity map.
-#[derive(Debug)]
-struct AttemptUsage {
-    writer: StatementUsageWriter,
-    tasks: Box<[TaskUsage]>,
-}
-
-#[derive(Clone, Copy, Default, Debug)]
-struct TaskUsage {
-    cpu_nanos: u64,
-    input_bytes: u64,
-    stopped: bool,
-}
-
-impl TaskUsage {
-    fn next(
-        self,
-        counters: TaskExecutionCounters,
-        stopped: bool,
-    ) -> Result<Option<Self>, TaskExecutionError> {
-        if self.stopped {
-            return Ok(None);
-        }
-        // Missing observations leave the previous contribution intact.
-        let cpu_nanos = counters.cpu_time_nanos.unwrap_or(self.cpu_nanos);
-        let input_bytes = counters.physical_input_bytes.unwrap_or(self.input_bytes);
-        if cpu_nanos < self.cpu_nanos {
-            return Err(protocol_error("Task execution CPU time regressed"));
-        }
-        if input_bytes < self.input_bytes {
-            return Err(protocol_error("Task physical input bytes regressed"));
-        }
-        Ok(Some(Self {
-            cpu_nanos,
-            input_bytes,
-            stopped,
-        }))
-    }
-}
-
-impl AttemptUsage {
-    /// The batch contains each slot at most once, and no other writer can
-    /// advance it between checking the counters and committing the delta.
-    fn commit(&mut self, index: usize, next: TaskUsage) {
-        let previous = &mut self.tasks[index];
-        self.writer.add(
-            next.cpu_nanos - previous.cpu_nanos,
-            next.input_bytes - previous.input_bytes,
-        );
-        *previous = next;
-    }
-}
-
 /// The attempt's original accepted-protocol publisher.
 #[derive(Debug)]
 pub struct AttemptProtocolFactsPublisher<W: StatementTasks> {
@@ -366,7 +316,7 @@ impl AttemptProtocolObservation {
 }
 pub struct Update {
     index: usize,
-    next_usage: Option<TaskUsage>,
+    accepted: Option<bool>,
     status: Option<Arc<TaskStatus>>,
     writer_witness: Option<Arc<TaskStatus>>,
 }
@@ -435,21 +385,24 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
     }
 
     pub fn bind_statement_usage(&mut self, writer: StatementUsageWriter) {
-        self.usage = Some(AttemptUsage {
-            writer,
-            tasks: vec![TaskUsage::default(); self.shared.frozen.tasks.len()].into_boxed_slice(),
-        });
+        self.usage = Some(AttemptUsage::new(writer, &self.shared.frozen.tasks));
     }
 
-    /// A stop with no values still closes both dimensions to later statuses.
-    pub fn observe_stop(&mut self, receipt: TaskFinalCounters) -> Result<(), TaskExecutionError> {
+    /// The original run began. Until here its Tasks are only a prepared plan.
+    pub fn start_statement_usage(&mut self) {
         if let Some(usage) = &mut self.usage {
-            let index = self.shared.frozen.index(receipt.identity())?;
-            if let Some(next) = usage.tasks[index].next(receipt.final_counters(), true)? {
-                usage.commit(index, next);
-            }
+            usage.start();
         }
-        Ok(())
+    }
+
+    /// A stop with no values still closes every measurement to later statuses.
+    pub fn observe_counter(
+        &mut self,
+        observation: &CounterObservation,
+    ) -> Result<(), TaskExecutionError> {
+        self.usage.as_mut().map_or(Ok(()), |usage| {
+            usage.observe_counter(&self.shared.frozen, observation)
+        })
     }
 
     pub fn bind_statement_execution(&mut self, writer: W) {
@@ -530,22 +483,22 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
                 ));
             }
             let status = change.status.clone().map(Arc::new);
+            let accepted = match (change.create_ownership_proven, change.create_rejected) {
+                (true, false) => Some(true),
+                (false, true) => Some(false),
+                (false, false) => None,
+                (true, true) => {
+                    return Err(protocol_error(
+                        "core publication both accepts and rejects a Task",
+                    ));
+                }
+            };
             if let Some(observations) = &mut statement_updates {
-                let acceptance = match (change.create_ownership_proven, change.create_rejected) {
-                    (true, false) => Some(true),
-                    (false, true) => Some(false),
-                    (false, false) => None,
-                    (true, true) => {
-                        return Err(protocol_error(
-                            "core publication both accepts and rejects a Task",
-                        ));
-                    }
-                };
-                observations.push(W::observation(change.identity, acceptance, status.clone()));
+                observations.push(W::observation(change.identity, accepted, status.clone()));
             }
             updates.push(Update {
                 index,
-                next_usage: None,
+                accepted,
                 status,
                 writer_witness: change.first_writer_witness.clone().map(Arc::new),
             });
@@ -574,7 +527,7 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
     fn publish_updates_with_statement(
         &mut self,
         owner_revision: u64,
-        mut updates: Vec<Update>,
+        updates: Vec<Update>,
         failure: Option<&SelectedTaskTermination>,
         sealed: bool,
         statement_updates: Option<Vec<W::Observation>>,
@@ -594,7 +547,8 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
         if let Some(failure) = failure {
             self.shared.frozen.index(failure.identity())?;
         }
-        for update in &mut updates {
+        let mut next_usage = Vec::new();
+        for update in &updates {
             let expected = self
                 .shared
                 .frozen
@@ -615,10 +569,15 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
             }
             // Check the entire batch before either projection changes. The
             // mirrored stop and the writer witness are not status samples.
-            if let Some(usage) = &self.usage
-                && let Some(counters) = update.status.as_ref().and_then(|s| s.execution_counters())
-            {
-                update.next_usage = usage.tasks[update.index].next(counters, false)?;
+            if let Some(usage) = &self.usage {
+                let mut next = usage.task(update.index);
+                if let Some(accepted) = update.accepted {
+                    next.accept(accepted)?;
+                }
+                if let Some(status) = &update.status {
+                    next.observe_status(status)?;
+                }
+                next_usage.push((update.index, next));
             }
         }
         let revision = {
@@ -636,12 +595,10 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
             {
                 writer.observe_tasks(changes)?;
             }
+            if let Some(usage) = &mut self.usage {
+                usage.commit(next_usage);
+            }
             for update in updates {
-                if let Some(usage) = &mut self.usage
-                    && let Some(next) = update.next_usage
-                {
-                    usage.commit(update.index, next);
-                }
                 let slot = &mut store.slots[update.index];
                 slot.status = update.status;
                 if slot.writer_witness.is_none() {

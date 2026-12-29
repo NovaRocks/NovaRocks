@@ -52,6 +52,7 @@ pub fn render_completed_plan_tree(
 ) -> Result<Vec<String>, SqlCompileError> {
     render_completed_plan_tree_with_display(
         plan,
+        false,
         &[],
         level,
         ExplainRenderBudget::default(),
@@ -62,6 +63,7 @@ pub fn render_completed_plan_tree(
 /// Render the completed operator tree with the FE evidence from this plan.
 pub fn render_completed_plan_tree_with_display(
     plan: &PhysicalPlan,
+    explicit_concurrency: bool,
     display: &[SqlDisplayAnnotation],
     level: ExplainLevel,
     budget: ExplainRenderBudget,
@@ -87,9 +89,32 @@ pub fn render_completed_plan_tree_with_display(
                     super::completed::StagePlacementDisplay(fragment.stage_placement())
                 ))?;
                 let dop = fragment.dop_domain();
+                let class = if dop.max == 1 {
+                    "single"
+                } else if dop.min > 1 {
+                    "multiple"
+                } else {
+                    "auto"
+                };
+                let minimum = if dop.min > 1 {
+                    format!(", min={}", dop.min)
+                } else {
+                    String::new()
+                };
+                let maximum = if dop.max > 1
+                    && (explicit_concurrency || dop.max < novarocks_physical_plan::MAX_PIPELINE_DOP)
+                {
+                    format!(", max={}", dop.max)
+                } else {
+                    String::new()
+                };
+                let alignment = if dop.requires_power_of_two {
+                    ", power-of-two=true"
+                } else {
+                    ""
+                };
                 out.push(format_args!(
-                    "  DRIVER DOMAIN: min={}, max={}, power-of-two={}",
-                    dop.min, dop.max, dop.requires_power_of_two
+                    "  DRIVER DOMAIN: {class}{minimum}{maximum}{alignment}"
                 ))?;
                 let distribution = fragment
                     .nodes()
@@ -126,6 +151,7 @@ fn render_tree_with_budget(
 ) -> Result<Vec<String>, SqlCompileError> {
     render_completed_plan_tree_with_display(
         plan,
+        false,
         &[],
         level,
         budget,
@@ -1239,6 +1265,11 @@ impl TreeContext<'_> {
                     "{pad}     TABLE: {}",
                     relation_table(relation)
                 ))?;
+                if let Some(samples) =
+                    self.node_annotation(fragment.id(), node.id, "sql.split_samples")
+                {
+                    out.push(format_args!("{pad}     sample: {samples}"))?;
+                }
                 super::completed::render_connector_filter(
                     self.connector_filters,
                     *occurrence,
@@ -1445,8 +1476,12 @@ impl TreeContext<'_> {
                 limit,
                 offset,
                 phase,
-                ..
+                reduction,
             } => {
+                let ties = match reduction {
+                    novarocks_physical_plan::TopNReduction::RowsWithTies => ", with ties",
+                    _ => "",
+                };
                 let label = match phase {
                     novarocks_physical_plan::TopNPhase::Partial => "LOCAL TOP-N",
                     _ => "TOP-N",
@@ -1456,7 +1491,7 @@ impl TreeContext<'_> {
                 line(
                     out,
                     format_args!(
-                        "{label} (limit={limit}, offset={offset}) [{}]",
+                        "{label} (limit={limit}, offset={offset}{ties}) [{}]",
                         sort_items_text(self, fragment, node.id, order_by)
                     ),
                 )?;

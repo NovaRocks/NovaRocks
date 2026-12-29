@@ -162,7 +162,7 @@ impl WindowRead<'_> {
     async fn headers(
         &self,
         domain: Arc<ReadDomain>,
-        current_from: bool,
+        projected_from: bool,
     ) -> Result<Headers, ReadFailure> {
         self.active()?;
         let metadata = self.table.metadata();
@@ -224,7 +224,7 @@ impl WindowRead<'_> {
                 partition_types: selected.partition_types,
                 governed: None,
                 mv_content_target: false,
-                historical_delete_schema: current_from
+                historical_delete_schema: projected_from
                     .then(|| snapshot.schema(metadata))
                     .transpose()
                     .map_err(|e| e.to_string())?,
@@ -431,9 +431,9 @@ impl WindowRead<'_> {
     pub(crate) async fn observe(
         &self,
         [from, to]: [Arc<ReadDomain>; 2],
-        current_from: bool,
+        projected_from: bool,
     ) -> Result<[EndpointFiles; 2], ReadFailure> {
-        let from = self.headers(from, current_from).await?;
+        let from = self.headers(from, projected_from).await?;
         let to = self.headers(to, false).await?;
         let mut historical = None;
         let deletes = Candidates::select(&from, &to, ManifestContentType::Deletes, false, || {

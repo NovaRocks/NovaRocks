@@ -46,7 +46,7 @@
 | `join_partitioned_build_min_row_count` | bigint | 无执行效果 | — | 内置 | Minimum number of join build side rows required to use partitioned join lookup. Accepted without execution effect |
 | [`join_reordering_strategy`](session-usage.md#join_reordering_strategy) | varchar | 生效 | `AUTOMATIC` | 部署 `optimizer.join-reordering-strategy` | Join reordering strategy. Possible values: [NONE, ELIMINATE_CROSS_JOINS, AUTOMATIC] |
 | `mark_distinct_strategy` | varchar | 无执行效果 | — | 内置 | Deprecated. Strategy to use for distinct aggregations.. Possible values: [NONE, ALWAYS, AUTOMATIC]. Accepted without execution effect |
-| `max_drivers_per_task` | integer | 无执行效果 | — | 内置 | Maximum number of drivers per task. Accepted without execution effect |
+| [`max_drivers_per_task`](session-usage.md#max_drivers_per_task) | integer | 生效 | — | 内置 | Maximum active scan splits per task, subject to the worker limit |
 | `max_hash_partition_count` | integer | 无执行效果 | — | 内置 | Maximum number of partitions for distributed joins and aggregations. Accepted without execution effect |
 | `max_partial_top_n_memory` | varchar | 无执行效果 | — | 内置 | Max memory size for partial Top N aggregations. This can be turned off by setting it with '0'. Accepted without execution effect |
 | [`max_recursion_depth`](session-usage.md#max_recursion_depth) | integer | 生效 | `10` | 部署 `max-recursion-depth` | Maximum recursive CTE expansion depth |
@@ -79,7 +79,6 @@
 | [`novarocks_global_runtime_filter_probe_min_selectivity`](session-usage.md#novarocks_global_runtime_filter_probe_min_selectivity) | double | 生效 | `0.5` | 内置 | Runtime filter minimum probe selectivity |
 | [`novarocks_global_runtime_filter_probe_min_size`](session-usage.md#novarocks_global_runtime_filter_probe_min_size) | bigint | 生效 | `102400` | 内置 | Runtime filter probe minimum size in bytes |
 | [`novarocks_global_runtime_filter_wait_timeout`](session-usage.md#novarocks_global_runtime_filter_wait_timeout) | integer | 生效 | — | 内置 | Global runtime filter wait in milliseconds |
-| [`novarocks_pipeline_dop`](session-usage.md#novarocks_pipeline_dop) | integer | 生效 | — | 内置 | Pipeline parallelism; non-positive values select automatic parallelism |
 | [`novarocks_runtime_filter_scan_wait_time`](session-usage.md#novarocks_runtime_filter_scan_wait_time) | bigint | 生效 | — | 内置 | Runtime filter scan wait in milliseconds |
 | [`novarocks_sql_mode`](session-usage.md#novarocks_sql_mode) | varchar | 生效 | `32` | 内置 | SQL semantic modes |
 | `optimize_duplicate_insensitive_joins` | boolean | 无执行效果 | — | 内置 | Optimize duplicate insensitive joins. Accepted without execution effect |
@@ -122,7 +121,7 @@
 | `spooling_unsupported_warning` | boolean | 不支持 | — | 内置 | Generate warning when client lacks support for spooling protocol. Unsupported: the requested Trino client protocol is unavailable |
 | `statistics_precalculation_for_pushdown_enabled` | boolean | 无执行效果 | — | 内置 | Enable statistics precalculation for pushdown. Accepted without execution effect |
 | `table_scan_node_partitioning_min_bucket_to_task_ratio` | double | 无执行效果 | — | 内置 | Min table scan bucket to task ratio for which plan will be adopted to node pre-partitioned tables. Accepted without execution effect |
-| `task_concurrency` | integer | 无执行效果 | — | 内置 | Default number of local parallel jobs per worker. Accepted without execution effect |
+| [`task_concurrency`](session-usage.md#task_concurrency) | integer | 生效 | — | 部署 `task.concurrency` | Requested local parallelism for computation in each task |
 | `task_max_writer_count` | integer | 无执行效果 | — | 内置 | Maximum number of local parallel table writers per task when either task writer scaling or preferred partitioning is used. Accepted without execution effect |
 | `task_min_writer_count` | integer | 无执行效果 | — | 内置 | Minimum number of local parallel table writers per task when preferred partitioning and task writer scaling are not used. Accepted without execution effect |
 | `task_retry_attempts_per_task` | integer | 不支持 | — | 内置 | Maximum number of task retry attempts per single task. Unsupported: this Trino execution or retry mode is unavailable |

@@ -85,6 +85,32 @@ async fn empty_long_poll_retains_its_token_and_does_not_fabricate_completion() {
     fixture.registry.finalize().await;
 }
 
+/// A new page reads the stage it is encoded in. A replayed page never does.
+#[tokio::test]
+async fn new_pages_follow_the_statement_while_replayed_pages_keep_their_state() {
+    let fixture = Fixture::new(true, false, Duration::from_secs(60));
+    fixture.state.preparing.store(true, Ordering::Release);
+    let (entry, _) = fixture.register();
+    let waiting = get(&fixture.registry, &entry, 0).await;
+    fixture.started().await;
+    let stats = &json(&waiting)["stats"];
+    assert_eq!(stats["state"], "WAITING_FOR_RESOURCES");
+    assert_eq!(stats["queued"], false);
+    let decision = entry.registration().decision().unwrap();
+    decision.begin_execution();
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(bytes(&replay), bytes(&waiting));
+    let running = get(&fixture.registry, &entry, next(&waiting)).await;
+    assert_eq!(json(&running)["stats"]["state"], "RUNNING");
+    let token = next(&running);
+    fixture.registry.cancel(&entry).await;
+    let terminal = get(&fixture.registry, &entry, token).await;
+    assert_eq!(json(&terminal)["stats"]["state"], "FAILED");
+    drop((waiting, replay, running, terminal, decision));
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
+}
+
 #[tokio::test]
 async fn delete_before_success_seal_cancels_the_real_original_scope_once() {
     let fixture = Fixture::new(true, false, Duration::from_secs(60));
@@ -102,6 +128,8 @@ async fn delete_before_success_seal_cancels_the_real_original_scope_once() {
     );
     let terminal = get(&fixture.registry, &entry, token).await;
     assert_eq!(json(&terminal)["error"]["errorName"], "USER_CANCELED");
+    assert_eq!(json(&terminal)["stats"]["state"], "FAILED");
+    assert_eq!(json(&terminal)["stats"]["queued"], false);
     fixture.assert_released().await;
     fixture.registry.cancel(&entry).await;
     assert_eq!(fixture.settlement_count("client_cancel"), 1);
@@ -1476,4 +1504,89 @@ async fn declared_submission_moves_selection_inputs_once_without_an_authenticate
     let replay = get(&registry, &entry, 0).await;
     assert_eq!(bytes(&first), bytes(&replay));
     registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_page_survives_grant_until_claim_and_replays_its_own_clock() {
+    use novarocks_query_admission::StatementScheduling;
+    use tokio::time::{Instant, advance};
+
+    let fixture = Fixture::configured_with_history(
+        true,
+        false,
+        OutputMode::Rows,
+        Duration::from_secs(60),
+        None,
+        ClientQueryHistoryConfig::default(),
+        1,
+    );
+    let holder = fixture.state.host.statement(None);
+    holder
+        .submit(
+            StatementScheduling::for_default_group(),
+            None,
+            novarocks_query::statement_usage::StatementUsageWriter::new().reader(),
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    let (entry, _) = fixture.register();
+    advance(Duration::from_secs(2)).await;
+    let waiting = get(&fixture.registry, &entry, 0).await;
+    let first = json(&waiting);
+    assert_eq!(first["stats"]["state"], "QUEUED");
+    assert_eq!(first["stats"]["queued"], true);
+    assert!(first.get("data").is_none());
+    let submission = entry
+        .registration()
+        .admission()
+        .unwrap()
+        .admission
+        .queued_at()
+        .unwrap();
+    // Transfer the place synchronously, then read the same page projection
+    // before the woken statement can poll its claim.
+    assert!(holder.settle());
+    let now = Instant::now();
+    let granted = super::timed_envelope(
+        &entry,
+        Some(1),
+        entry.registration().state().as_str(),
+        None,
+        None,
+        now.into_std(),
+    );
+    let stats = serde_json::to_value(granted.stats).unwrap();
+    assert_eq!(stats["state"], "QUEUED");
+    assert_eq!(stats["queued"], true);
+    assert_eq!(
+        stats["queuedTimeMillis"],
+        now.duration_since(submission).as_millis() as u64
+    );
+    fixture.started().await;
+    let claimed = entry
+        .registration()
+        .admission()
+        .unwrap()
+        .admission
+        .snapshot();
+    let dispatch = claimed.claimed_at().unwrap().duration_since(submission);
+    assert!(dispatch >= Duration::from_secs(1));
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(bytes(&replay), bytes(&waiting));
+    let running = get(&fixture.registry, &entry, next(&waiting)).await;
+    let stats = &json(&running)["stats"];
+    assert_eq!(stats["state"], "RUNNING");
+    assert_eq!(stats["queued"], false);
+    assert_eq!(stats["queuedTimeMillis"], dispatch.as_millis() as u64);
+    fixture.release_execute();
+    let data = get(&fixture.registry, &entry, next(&running)).await;
+    let terminal = get(&fixture.registry, &entry, next(&data)).await;
+    assert_eq!(
+        json(&terminal)["stats"]["queuedTimeMillis"],
+        stats["queuedTimeMillis"]
+    );
+    drop((replay, waiting, running, data, terminal));
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
 }

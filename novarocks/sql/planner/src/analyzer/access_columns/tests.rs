@@ -240,6 +240,7 @@ fn invoker_view_names_do_not_collapse_same_value_outputs() {
         }
     }
     let view = View(SqlViewDefinition {
+        materialized: false,
         execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: TableIdentity::new("ice", "db", "v"),
         origin: SqlViewOrigin::Session,
@@ -297,6 +298,7 @@ impl ViewChain {
             ViewExecutionMode::Invoker
         };
         self.views.push(SqlViewDefinition {
+            materialized: false,
             execution_mode,
             identity: TableIdentity::new("ice", "db", name),
             origin: SqlViewOrigin::Iceberg {

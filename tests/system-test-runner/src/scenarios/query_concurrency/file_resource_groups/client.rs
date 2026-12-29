@@ -244,13 +244,13 @@ fn events(info: &Value, expected: Admission) -> Result<()> {
 }
 
 impl<'a> Trial<'a> {
-    pub fn new(context: &'a mut ScenarioContext) -> Result<Self> {
+    pub fn new(context: &'a mut ScenarioContext, directory: &str) -> Result<Self> {
         let actor = |user: &str| {
             TrinoClient::new(
                 context.trino_port(),
                 user,
                 context.deadline(),
-                &context.scenario_root().join("http").join(user),
+                &context.scenario_root().join(directory).join(user),
             )
         };
         Ok(Self {
@@ -359,7 +359,15 @@ impl<'a> Trial<'a> {
                 events(&info, Admission::Refused)?;
             } else {
                 events(&info, Admission::Released { waited: false })?;
-                if sql.starts_with("EXPLAIN ANALYZE") {
+                if sql.starts_with("EXPLAIN (TYPE VALIDATE)") {
+                    ensure!(rows == [json!([true])], "wrong validation result: {rows:?}");
+                    ensure!(
+                        info["nova"]["executions"]
+                            .as_array()
+                            .is_some_and(Vec::is_empty),
+                        "validation created a distributed execution: {info}"
+                    );
+                } else if sql.starts_with("EXPLAIN ANALYZE") {
                     ensure!(
                         rows.iter()
                             .any(|row| row[0].as_str().is_some_and(|s| s.contains(" / Rows: 4")))
@@ -505,6 +513,7 @@ impl Trial<'_> {
             details,
             uri: post.next_uri()?.context("POST omitted continuation")?,
             open: true,
+            observation: None,
         };
         self.context
             .action(format!("{name} submitted as {} for {group:?}", query.id));

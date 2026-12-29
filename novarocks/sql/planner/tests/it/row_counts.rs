@@ -17,7 +17,7 @@
 
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::testkit::bundle_metadata;
-use novarocks_physical_plan::NodeKind;
+use novarocks_physical_plan::{NodeKind, TopNReduction};
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
 use novarocks_sql::testkit::EmptyCatalog;
@@ -48,8 +48,15 @@ fn row_steps(sql: &str) -> Vec<String> {
                 limit,
                 offset,
                 phase,
+                reduction,
                 ..
-            } => Some(format!("TopN {limit} after {offset}, {phase:?}")),
+            } => {
+                let ties = match reduction {
+                    TopNReduction::RowsWithTies => " with ties",
+                    _ => "",
+                };
+                Some(format!("TopN {limit} after {offset}{ties}, {phase:?}"))
+            }
             NodeKind::Limit {
                 limit,
                 offset,
@@ -120,6 +127,64 @@ fn fetch_first_only_plans_the_same_steps_as_limit() {
 }
 
 #[test]
+fn fetch_with_ties_keeps_peers_in_every_step_it_prunes() {
+    for (ties, limit) in [
+        (
+            "SELECT a FROM t ORDER BY b OFFSET 1 ROW FETCH NEXT 2 ROWS WITH TIES",
+            "SELECT a FROM t ORDER BY b OFFSET 1 LIMIT 2",
+        ),
+        (
+            "SELECT a FROM t ORDER BY b % 2, a FETCH FIRST ROW WITH TIES",
+            "SELECT a FROM t ORDER BY b % 2, a LIMIT 1",
+        ),
+    ] {
+        let kept = row_steps(ties);
+        assert!(!kept.is_empty(), "{ties}");
+        assert!(
+            kept.iter().all(|step| step.contains(" with ties")),
+            "{ties}: {kept:?}"
+        );
+        let plain = kept
+            .iter()
+            .map(|step| step.replace(" with ties", ""))
+            .collect::<Vec<_>>();
+        assert_eq!(plain, row_steps(limit), "{ties}");
+    }
+}
+
+/// The number of peers is unknown, so a cut of each input has no estimated
+/// benefit. Every cut that the plan has still keeps the peers.
+#[test]
+fn a_union_with_ties_never_cuts_an_input_exactly() {
+    let steps = row_steps(
+        "SELECT a FROM t UNION ALL SELECT b FROM t ORDER BY 1 FETCH FIRST 2 ROWS WITH TIES",
+    );
+    assert!(!steps.is_empty());
+    assert!(
+        steps.iter().all(|step| step.contains(" with ties")),
+        "{steps:?}"
+    );
+}
+
+#[test]
+fn an_exact_inner_cut_stays_below_an_outer_limit_with_ties() {
+    let steps = row_steps(
+        "SELECT a FROM (SELECT a FROM t ORDER BY a FETCH FIRST 3 ROWS ONLY) AS cut \
+         ORDER BY a FETCH FIRST 3 ROWS WITH TIES",
+    );
+    assert!(
+        steps.iter().any(|step| step.contains(" with ties")),
+        "{steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.starts_with("TopN 3 after 0,") && !step.contains("Partial")),
+        "{steps:?}"
+    );
+}
+
+#[test]
 fn the_largest_counts_stay_apart_and_exact() {
     let max = i64::MAX;
     assert_eq!(
@@ -155,7 +220,9 @@ fn rejection(sql: &str) -> AnalyzeError {
 
 #[test]
 fn rejected_row_counts_name_their_clause() {
-    use AnalyzeErrorKind::{NumericOutOfRange, UnknownColumn, UnsupportedExpression};
+    use AnalyzeErrorKind::{
+        MissingOrderBy, NumericOutOfRange, UnknownColumn, UnsupportedExpression,
+    };
     for (sql, kind, at, message) in [
         (
             "SELECT 1 FETCH FIRST 0 ROWS ONLY",
@@ -165,9 +232,23 @@ fn rejected_row_counts_name_their_clause() {
         ),
         (
             "SELECT 1 FETCH FIRST 1 ROW WITH TIES",
-            UnsupportedExpression,
+            MissingOrderBy,
             "FETCH",
-            "FETCH FIRST WITH TIES is not supported",
+            "FETCH FIRST WITH TIES clause requires ORDER BY",
+        ),
+        // An ordered input does not order this query.
+        (
+            "SELECT x FROM (SELECT 1 AS x ORDER BY 1) t FETCH FIRST 1 ROW WITH TIES",
+            MissingOrderBy,
+            "FETCH",
+            "FETCH FIRST WITH TIES clause requires ORDER BY",
+        ),
+        // The count is checked before the missing order.
+        (
+            "SELECT 1 FETCH FIRST 0 ROWS WITH TIES",
+            NumericOutOfRange,
+            "FETCH",
+            "FETCH FIRST row count must be positive (actual value: 0)",
         ),
         // The query is checked before its row count.
         (

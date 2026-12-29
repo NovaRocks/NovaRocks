@@ -928,7 +928,7 @@ fn complete_root_intrinsic_fixture(
                         panic!("root intrinsic fixture has no system tables")
                     }
                     SqlNeedBatch::RelationAccess { .. }
-                    | SqlNeedBatch::TableSequenceArguments(_)
+                    | SqlNeedBatch::RelationArguments(_)
                     | SqlNeedBatch::TableChanges(_) => {
                         panic!("root intrinsic fixture has no table arguments")
                     }
@@ -1126,7 +1126,7 @@ fn complete_base_query_with_counters(
                 panic!("base query fixture has no system tables")
             }
             SqlNeedBatch::RelationAccess { .. }
-            | SqlNeedBatch::TableSequenceArguments(_)
+            | SqlNeedBatch::RelationArguments(_)
             | SqlNeedBatch::TableChanges(_) => {
                 panic!("base query fixture has no table arguments")
             }

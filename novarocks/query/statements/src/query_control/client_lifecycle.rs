@@ -26,8 +26,10 @@ use crate::session_control::{
     StatementToken,
 };
 use crate::statement_error::StatementError;
+use novarocks_statement_context::statement_usage::StatementSample;
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -41,7 +43,9 @@ pub use execution_info::{
     StatementStageSnapshot, StatementStageState, StatementTaskAcceptance, StatementTaskObservation,
 };
 mod history;
+mod summary;
 use history::RecentClientQueries;
+pub use summary::{ClientQuerySummary, ClientQueryWork};
 
 /// The original UTF-8 text allocation, shared by the protocol request and any
 /// authorized observer. Retention follows the backing through its last alias.
@@ -146,8 +150,8 @@ impl Drop for OriginalTextObservation {
 /// A wall-clock observation paired with the same event's monotonic instant.
 #[derive(Clone, Copy, Debug)]
 pub struct ClientQueryTime {
-    monotonic: Instant,
-    wall_clock: SystemTime,
+    pub(crate) monotonic: Instant,
+    pub(crate) wall_clock: SystemTime,
 }
 
 impl ClientQueryTime {
@@ -304,6 +308,7 @@ struct ClientRegistration {
     cancellation: OnceLock<ClientQueryCancellation>,
     cancellation_requested: tokio::sync::Notify,
     conclusion: OnceLock<ClientQueryConclusion>,
+    success_sealed: AtomicBool,
     history_message: OnceLock<Weak<history::FailureMessage>>,
     execution: Weak<StatementExecutionInfo>,
     delivery_execution: Mutex<Option<Arc<StatementExecutionInfo>>>,
@@ -325,6 +330,7 @@ impl ClientQueryRegistration {
             cancellation: OnceLock::new(),
             cancellation_requested: tokio::sync::Notify::new(),
             conclusion: OnceLock::new(),
+            success_sealed: AtomicBool::new(false),
             history_message: OnceLock::new(),
             execution: Arc::downgrade(&execution),
             delivery_execution: Mutex::new(Some(execution)),
@@ -360,6 +366,42 @@ impl ClientQueryRegistration {
 
     pub fn admission(&self) -> Option<&crate::cancellation::deadlines::StatementObservation> {
         self.0.admission.get()
+    }
+
+    /// The one interpretation of this statement's progress. It follows the facts
+    /// that were entered and never the order of the states. Reading it takes no
+    /// registry lock, so a page can be encoded with it.
+    // Design: ADR-0452 (docs/adr/ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md)
+    pub fn state(&self) -> ClientQueryState {
+        let sample = self
+            .decision()
+            .map(|decision| decision.usage_reader().sample());
+        self.state_with(&sample.unwrap_or_default())
+    }
+
+    fn state_with(&self, sample: &StatementSample) -> ClientQueryState {
+        if let Some(conclusion) = self.0.conclusion.get() {
+            return match conclusion.failure() {
+                None => ClientQueryState::Finished,
+                Some(_) => ClientQueryState::Failed,
+            };
+        }
+        if self.0.success_sealed.load(Ordering::Acquire) {
+            return ClientQueryState::Finishing;
+        }
+        if let Some(stage) = self
+            .decision()
+            .and_then(|decision| decision.progress.stage(sample.advanced))
+        {
+            return stage;
+        }
+        // A group grant can precede the statement claiming its place.
+        match self.admission() {
+            Some(facts) if facts.admission.snapshot().claimed_at().is_some() => {
+                ClientQueryState::WaitingForResources
+            }
+            _ => ClientQueryState::Queued,
+        }
     }
 
     /// Take the current execution facts, or the snapshot frozen by settlement.
@@ -463,6 +505,9 @@ pub enum ClientQueryStart {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientQueryState {
     Queued,
+    WaitingForResources,
+    Planning,
+    Starting,
     Running,
     Finishing,
     Finished,
@@ -473,6 +518,9 @@ impl ClientQueryState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "QUEUED",
+            Self::WaitingForResources => "WAITING_FOR_RESOURCES",
+            Self::Planning => "PLANNING",
+            Self::Starting => "STARTING",
             Self::Running => "RUNNING",
             Self::Finishing => "FINISHING",
             Self::Finished => "FINISHED",
@@ -498,7 +546,10 @@ pub struct ClientQueryObservation {
     /// One read of the original statement's admission events for this row.
     pub admission: Option<novarocks_query_admission::AdmissionObservation>,
     pub results: Option<novarocks_query_results::ResultObservation>,
-    /// Legacy protocol interval from registration to admission or settlement.
+    /// What its Tasks reported. Fixed once the query settles, whatever becomes
+    /// of its retained details.
+    pub usage: StatementSample,
+    /// Dispatch time from admission submission to claim or prior failure.
     pub queued: Duration,
     pub resource_group_wait: Duration,
     registered_at: Instant,
@@ -524,9 +575,10 @@ impl ClientQueryObservation {
 
 #[derive(Debug)]
 pub struct ClientQueryDetail {
+    pub process: novarocks_cluster_types::CoordinatorProcessId,
+    pub current_group: Option<novarocks_query_admission::AdmissionPath>,
     pub failure_message: Option<ClientQueryText>,
     pub observation: ClientQueryObservation,
-    pub execution_started: Option<SystemTime>,
     pub elapsed: Duration,
     pub execution: StatementExecutionSnapshot,
     pub attempts: Box<[StatementDetailAttempt]>,
@@ -554,9 +606,6 @@ pub enum ClientQueryEvent {
     Admitted,
     AnalysisStarted,
     AnalysisFinished,
-    PlanningStarted,
-    PlanningFinished,
-    ControlStarted,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -682,6 +731,7 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         now: ClientQueryTime,
     ) -> Option<(ClientQueryText, ClientQueryText)>;
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>>;
+    fn client_query_summary(&self) -> ClientQuerySummary;
     fn client_query_history_status(&self) -> ClientQueryHistoryStatus;
     fn evict_client_query_history(&self, now: Instant) -> ClientQueryHistoryStatus;
 }
@@ -691,9 +741,6 @@ struct EventTimes {
     admitted: Option<ClientQueryTime>,
     analysis_started: Option<ClientQueryTime>,
     analysis_finished: Option<ClientQueryTime>,
-    planning_started: Option<ClientQueryTime>,
-    planning_finished: Option<ClientQueryTime>,
-    control_started: Option<ClientQueryTime>,
 }
 
 impl EventTimes {
@@ -704,11 +751,6 @@ impl EventTimes {
             ClientQueryEvent::AnalysisFinished if self.analysis_started.is_some() => {
                 &mut self.analysis_finished
             }
-            ClientQueryEvent::PlanningStarted => &mut self.planning_started,
-            ClientQueryEvent::PlanningFinished if self.planning_started.is_some() => {
-                &mut self.planning_finished
-            }
-            ClientQueryEvent::ControlStarted => &mut self.control_started,
             _ => return false,
         };
         if target.is_some() {
@@ -720,10 +762,10 @@ impl EventTimes {
 }
 
 struct ObservationTimes {
+    usage: StatementSample,
     registered_at: Instant,
     // History retains the event source because settlement precedes release.
     admission: Option<crate::cancellation::deadlines::StatementObservation>,
-    queued: Duration,
     analysis: Option<Duration>,
     planning: Option<Duration>,
     created: SystemTime,
@@ -733,7 +775,7 @@ struct ObservationTimes {
 }
 
 impl ObservationTimes {
-    fn snapshot(query: &LiveQuery, now: ClientQueryTime) -> Self {
+    fn snapshot(query: &LiveQuery, usage: StatementSample, now: ClientQueryTime) -> Self {
         let times = &query.events;
         let elapsed = |start: ClientQueryTime, end: Option<ClientQueryTime>| {
             end.unwrap_or(now)
@@ -741,22 +783,18 @@ impl ObservationTimes {
                 .saturating_duration_since(start.monotonic)
         };
         let admission = query.registration.admission();
+        let progress = query.decision.as_ref().map(|decision| &decision.progress);
         Self {
+            usage,
             admission: admission.cloned(),
             registered_at: query.created.monotonic,
-            queued: elapsed(query.created, times.admitted),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),
-            planning: times
-                .planning_started
-                .map(|start| elapsed(start, times.planning_finished)),
+            planning: progress.and_then(|progress| progress.planning_time(now)),
             created: query.created.wall_clock,
             claimed: query.claimed.map(|time| time.wall_clock),
-            started: times
-                .planning_started
-                .or(times.control_started)
-                .map(|time| time.wall_clock),
+            started: progress.and_then(|progress| progress.started()),
             last_heartbeat: query.last_heartbeat.map(|time| time.wall_clock),
         }
     }
@@ -765,7 +803,7 @@ impl ObservationTimes {
         &self,
         query_id: ClientQueryText,
         now: ClientQueryTime,
-        state: impl FnOnce(Option<&novarocks_query_admission::AdmissionObservation>) -> ClientQueryState,
+        state: ClientQueryState,
         user: Option<ClientQueryText>,
         source: Option<ClientQueryText>,
         query: Option<ClientQueryText>,
@@ -778,19 +816,22 @@ impl ObservationTimes {
             .map(|source| source.admission.snapshot());
         ClientQueryObservation {
             query_id,
-            state: state(admission.as_ref()),
+            state,
             user,
             source,
             query,
             end,
             error,
+            queued: admission.as_ref().map_or(Duration::ZERO, |facts| {
+                facts.queued_duration(now.monotonic.into())
+            }),
             resource_group_wait: admission.as_ref().map_or(Duration::ZERO, |facts| {
                 facts.wait_duration(now.monotonic.into())
             }),
             admission,
+            usage: self.usage,
             results: self.admission.as_ref().map(|source| source.results.clone()),
             registered_at: self.registered_at,
-            queued: self.queued,
             analysis: self.analysis,
             planning: self.planning,
             created: self.created,
@@ -814,7 +855,6 @@ struct LiveQuery {
     // A protocol command or unwind can close the statement before its original
     // conclusion reaches history. Keep that same running place until then.
     decision: Option<Arc<StatementDecision>>,
-    success_sealed: bool,
     last_heartbeat: Option<ClientQueryTime>,
     events: EventTimes,
 }
@@ -825,20 +865,11 @@ impl LiveQuery {
             .query
             .then(|| self.text.as_ref()?.upgrade().map(ClientQueryText))
             .flatten();
-        ObservationTimes::snapshot(self, now).observation(
+        let usage = self.usage();
+        ObservationTimes::snapshot(self, usage, now).observation(
             self.id.clone(),
             now,
-            |admission| {
-                if self.success_sealed {
-                    ClientQueryState::Finishing
-                } else if self.events.admitted.is_some()
-                    || admission.is_some_and(|facts| facts.granted_at().is_some())
-                {
-                    ClientQueryState::Running
-                } else {
-                    ClientQueryState::Queued
-                }
-            },
+            self.registration.state_with(&usage),
             columns.user.then(|| self.user.clone()),
             self.source.as_ref().filter(|_| columns.source).cloned(),
             text,
@@ -863,6 +894,8 @@ pub(super) struct ClientQueries {
     brand: Arc<()>,
     active: BTreeMap<ClientQueryId, LiveQuery>,
     history: RecentClientQueries,
+    /// Handed over once by each settled statement. It outlives the history.
+    settled: ClientQueryWork,
 }
 
 impl Default for ClientQueries {
@@ -881,6 +914,7 @@ impl ClientQueries {
             brand: Arc::new(()),
             active: BTreeMap::new(),
             history: RecentClientQueries::new(config),
+            settled: ClientQueryWork::default(),
         }
     }
 
@@ -994,7 +1028,10 @@ impl ClientQueries {
         if let Some(live) = self.active.get_mut(query)
             && live.statement == Some(statement)
         {
-            live.success_sealed = true;
+            live.registration
+                .0
+                .success_sealed
+                .store(true, Ordering::Release);
         }
     }
 }
@@ -1071,7 +1108,6 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             session: None,
             statement: None,
             decision: None,
-            success_sealed: false,
             last_heartbeat: Some(time),
             events: EventTimes::default(),
         };
@@ -1218,7 +1254,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             }
             _ => proposed,
         };
-        let mut live = queries
+        let live = queries
             .active
             .remove(registration.id())
             .expect("verified original registration");
@@ -1227,7 +1263,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .execution
             .upgrade()
             .expect("original execution information belongs to the active delivery");
-        let decision = live.decision.take();
+        // Reports that arrive later still count for quotas and diagnostics.
+        let usage = live.usage();
+        queries.settled.add(&usage.work);
+        let decision = live.decision.clone();
         if live.claimed.is_some() {
             if queries.closed {
                 queries.completed_during_drain += 1;
@@ -1263,9 +1302,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .map(|decision| decision.rule_summaries())
             .unwrap_or_default();
         let changed = queries.changed.clone();
-        let released = queries
-            .history
-            .retain(live, conclusion.failure(), time, execution, rules);
+        let released =
+            queries
+                .history
+                .retain(live, usage, conclusion.failure(), time, execution, rules);
         drop(state);
         if let Some(decision) = decision {
             decision.publish_settlement();
@@ -1369,7 +1409,9 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         // A live target may already have a winner. A management request is
         // still accepted, but only the winner can publish a receipt. The SQL
         // procedure requires a winning receipt to report success.
-        if live.success_sealed || live.registration.0.cancellation.get().is_some() {
+        if live.registration.0.success_sealed.load(Ordering::Acquire)
+            || live.registration.0.cancellation.get().is_some()
+        {
             return Ok(None);
         }
         let mut pending = None;
@@ -1510,13 +1552,17 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 || (StatementExecutionSnapshot::default(), Box::default(), true),
                 |execution| execution.detail_observation(pruned),
             );
-            return ClientQueryDetailLookup::Found(ClientQueryDetail {
+            let admission = live
+                .registration
+                .0
+                .admission
+                .get()
+                .map(|a| a.admission.clone());
+            let mut detail = ClientQueryDetail {
+                process: self.process,
+                current_group: None,
                 failure_message: None,
                 observation: live.observe(COLUMNS, now),
-                execution_started: live
-                    .events
-                    .planning_started
-                    .map(|started| started.wall_clock),
                 elapsed: now
                     .monotonic
                     .saturating_duration_since(live.created.monotonic),
@@ -1533,7 +1579,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 },
                 pruned,
                 storage_unavailable,
-            });
+            };
+            drop(state);
+            detail.current_group = admission.and_then(|a| a.active_path());
+            return ClientQueryDetailLookup::Found(detail);
         }
         let Some(row) = queries.history.get_live(expected.as_str(), now.monotonic) else {
             return ClientQueryDetailLookup::Missing;
@@ -1542,6 +1591,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             return ClientQueryDetailLookup::Missing;
         }
         ClientQueryDetailLookup::Found(row.detail(
+            self.process,
             COLUMNS,
             now,
             pruned,
@@ -1551,6 +1601,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
 
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {
         self.lock().client_queries.history.subscribe()
+    }
+
+    fn client_query_summary(&self) -> ClientQuerySummary {
+        self.lock().client_queries.summary()
     }
 
     fn client_query_history_status(&self) -> ClientQueryHistoryStatus {

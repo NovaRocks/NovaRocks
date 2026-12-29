@@ -10,12 +10,13 @@ use super::identity::{DocumentRevision, PublicationIdentity};
 #[cfg(test)]
 use super::keyed_documents::MV_DOCUMENT_OWNER;
 #[cfg(test)]
+use novarocks_connector_api::connector::ConnectorSnapshotOperation;
+#[cfg(test)]
 use novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME;
 use novarocks_connector_api::connector::{
-    ConnectorMvRefreshState, ConnectorSnapshotOperation, ConnectorSnapshotRecord, DocumentIdentity,
-    KeyedDocumentReadError, KeyedSnapshotObservation,
+    ConnectorMvRefreshState, ConnectorSnapshotRecord, DocumentIdentity, KeyedDocumentReadError,
+    KeyedMvPublicationPath, KeyedSnapshotObservation, MvHistoryEnd,
 };
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvPublicationUnavailable {
@@ -67,58 +68,52 @@ pub(super) fn resolve_refresh_state(
     mut observe: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError>,
     native: bool,
 ) -> Result<MvPublicationSearch<MvNativeCarrier>, MvDocumentError> {
-    let mut visited = Vec::new();
-    let mut seen = BTreeSet::new();
-    let resolution = match start {
-        None => Err(MvPublicationUnavailable::NoSnapshot),
-        Some(mut requested) => loop {
-            if !seen.insert(requested) {
-                return Err(MvDocumentError::Contract(
-                    "cyclic MV snapshot history".into(),
-                ));
-            }
-            let Some(observation) = observe(requested)? else {
-                break Err(MvPublicationUnavailable::MissingSnapshot(requested));
-            };
-            if observation.snapshot_id != requested {
-                return Err(MvDocumentError::Contract(
-                    "MV snapshot projection returned a different identity".into(),
-                ));
-            }
-            visited.push(requested);
+    let path = KeyedMvPublicationPath::observe(
+        start,
+        |id| observe(id).map_err(MvDocumentError::from),
+        |message| MvDocumentError::Contract(message.into()),
+    )?;
+    resolve_path(path, native)
+}
+
+pub(super) fn resolve_path(
+    path: KeyedMvPublicationPath,
+    native: bool,
+) -> Result<MvPublicationSearch<MvNativeCarrier>, MvDocumentError> {
+    let resolution = match path.boundary {
+        Err(MvHistoryEnd::NoSnapshot) => Err(MvPublicationUnavailable::NoSnapshot),
+        Err(MvHistoryEnd::NoParent) => Err(MvPublicationUnavailable::NoParent),
+        Err(MvHistoryEnd::MissingSnapshot(id)) => {
+            Err(MvPublicationUnavailable::MissingSnapshot(id))
+        }
+        Ok(observation) => {
+            let carrier_snapshot = observation.snapshot_id;
             let refresh_state = observation.refresh_state?;
-            let publication = if native {
-                let records = current_publication_records(
-                    Some(requested),
-                    &observation.records,
-                    refresh_state.is_some(),
-                )?;
-                if let Some(binding) = records.reset {
-                    break Err(MvPublicationUnavailable::Reset { binding });
-                }
-                records.publication.cloned()
-            } else {
-                None
-            };
-            if let Some(refresh_state) = refresh_state {
-                break Ok(MvNativeCarrier {
-                    carrier_snapshot: requested,
-                    publication,
+            let records = native
+                .then(|| {
+                    current_publication_records(
+                        Some(carrier_snapshot),
+                        &observation.records,
+                        refresh_state.is_some(),
+                    )
+                })
+                .transpose()?;
+            if let Some(binding) = records.as_ref().and_then(|records| records.reset) {
+                Err(MvPublicationUnavailable::Reset { binding })
+            } else if let Some(refresh_state) = refresh_state {
+                Ok(MvNativeCarrier {
+                    carrier_snapshot,
+                    publication: records.and_then(|r| r.publication.cloned()),
                     refresh_state,
-                });
+                })
+            } else {
+                Err(MvPublicationUnavailable::ContentChange)
             }
-            if observation.operation != ConnectorSnapshotOperation::Replace {
-                break Err(MvPublicationUnavailable::ContentChange);
-            }
-            let Some(parent) = observation.parent else {
-                break Err(MvPublicationUnavailable::NoParent);
-            };
-            requested = parent;
-        },
+        }
     };
     Ok(MvPublicationSearch {
-        scan_snapshot: start,
-        visited,
+        scan_snapshot: path.scan_snapshot,
+        visited: path.visited,
         resolution,
     })
 }

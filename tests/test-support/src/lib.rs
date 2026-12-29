@@ -46,4 +46,6 @@ pub fn ensure_run_retention(deadline: std::time::Instant) -> std::io::Result<()>
 }
 
 #[cfg(unix)]
-pub use managed_process::{CapturedCommandOutcome, capture_command_until};
+pub use managed_process::{
+    CapturedCommandOutcome, capture_command_until, capture_command_until_cancelled,
+};

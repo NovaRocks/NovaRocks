@@ -615,6 +615,9 @@ fn health() -> StatementBackendHealthFailure {
     )
 }
 impl GovernedStatementAction for MutationAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn poll_action(
         &mut self,
         owner: &mut GovernedActionContext<'_>,

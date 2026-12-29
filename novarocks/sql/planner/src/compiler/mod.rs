@@ -47,8 +47,9 @@ pub(crate) mod rule_statistics;
 pub use rule_statistics::{
     SqlOptimizerTimeout, SqlRuleRecord, SqlRuleStatistics, SqlRuleStatisticsObserver, SqlRuleTimes,
 };
+pub(crate) mod relation_arguments;
 pub(crate) mod table_changes;
-pub(crate) mod table_sequence;
+pub use relation_arguments::{RelationArgumentFact, RelationArgumentNeed};
 pub use required_constant::{
     PreparedRequiredConstant, RequiredConstantEligibility, RequiredConstantInput,
     RequiredConstantRequest, RequiredConstantTarget, SqlAuthoredScalarUnit,
@@ -61,7 +62,6 @@ pub use required_constant::{
 pub use table_changes::{
     TableChangesFact, TableChangesInvocation, TableChangesNeed, TableChangesSelectors,
 };
-pub use table_sequence::{TableSequenceArgumentFact, TableSequenceArgumentNeed};
 
 mod captured_catalog;
 mod delete_absorption;
@@ -89,7 +89,7 @@ pub(crate) use completion_driver::{
     compile_authored_aggregate_for_test, complete_with_catalog_for_test,
 };
 pub use dml_catalog::{
-    SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlTableSequenceAnalysis,
+    SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlRelationArgumentAnalysis,
 };
 pub use logical_explain::{SqlColumnEstimates, SqlLogicalExplainCatalog, SqlOutputEstimates};
 pub use mv_rewrite::{
@@ -1201,13 +1201,12 @@ pub enum SqlPlanningEnvironment {
     NotApplicable,
 }
 
-/// Actual boundaries of the final-plan completion driver.
+/// Actual analysis boundaries of the final-plan completion driver. The planning
+/// owner times its own segments, because they also cover encoding and rendering.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlFinalPlanEvent {
     AnalysisStarted,
     AnalysisFinished,
-    PlanningStarted,
-    PlanningFinished,
 }
 
 /// Passive observation only. Compilation takes no authority from the observer.
@@ -1317,12 +1316,6 @@ impl SqlCompileControl {
         }
     }
 
-    /// The planning owner reports the end after it has encoded the package or
-    /// rendered the text, because the compiler never sees that work.
-    pub fn observe_planning_finished(&self) {
-        self.observe_final_plan(SqlFinalPlanEvent::PlanningFinished);
-    }
-
     pub(crate) fn fold_dependency_observer(&self) -> Option<&Arc<dyn SqlFoldDependencyObserver>> {
         self.fold_dependency_observer.as_ref()
     }
@@ -1396,7 +1389,7 @@ pub struct SqlAnalyzeRequest<'a> {
     pub(crate) constant_policy: novarocks_functions::ConstantValidation,
     pub(crate) mv_rewrite: Option<&'a MvRewriteDefinitionIndex>,
     pub(crate) imv_rewrite: Option<&'a SqlImvPlanningInput>,
-    pub(crate) table_sequence: Option<&'a table_sequence::TableSequencePass>,
+    pub(crate) relation_arguments: Option<&'a relation_arguments::RelationArgumentPass>,
     pub(crate) control: SqlCompileControl,
 }
 
@@ -1461,7 +1454,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
             constant_policy,
             mv_rewrite,
             imv_rewrite: None,
-            table_sequence: None,
+            relation_arguments: None,
             control,
         }
     }
@@ -1500,7 +1493,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
             constant_policy,
             mv_rewrite: None,
             imv_rewrite: None,
-            table_sequence: None,
+            relation_arguments: None,
             control,
         }
     }
@@ -1960,11 +1953,49 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     pub subject: CheckSubject,
 }
 
+/// The original scan request, independent of physical binding reuse.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct SqlMvScanUse {
+    pub binding: crate::binding::SqlTableBindingId,
+    pub choice: crate::planning::catalog::SqlMvReadChoice,
+}
+
+/// The input of a policy is the protected occurrence in the same access list.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum SqlMvReadPurpose {
+    Definition,
+    RowFilter { input: usize },
+    ColumnMask { input: usize, column: String },
+}
+
+/// One position in the MV authorization pass. The access record at the same
+/// index supplies the exact subject, delegation, relation and required columns.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct SqlMvAccessOccurrence {
+    /// The enclosing view's index in this access list. An output policy
+    /// belongs outside the body of the view it protects.
+    pub parent_view: Option<usize>,
+    /// For a view in the definition, its index in view_dependencies().
+    pub definition_view: Option<usize>,
+    pub purpose: SqlMvReadPurpose,
+    pub source: Option<SqlMvScanUse>,
+    /// Referenced columns matched before checking mask readability.
+    pub matched_masks: novarocks_access_control::Names,
+    pub row_filter: bool,
+    pub column_mask: bool,
+}
+
+impl SqlMvAccessOccurrence {
+    pub fn prevents_substitution(&self) -> bool {
+        self.row_filter || self.column_mask || !self.matched_masks.is_empty()
+    }
+}
+
 /// Reads and refresh eligibility for an already admitted MV definition.
 #[derive(Debug, Clone, Default)]
 pub struct SqlMvPolicyAnalysis {
+    pub occurrences: Vec<SqlMvAccessOccurrence>,
     pub unknown_sources: Vec<crate::planning::mv::SqlMvUnknownSourceKind>,
-    pub named_references: Vec<crate::binding::SqlTableBindingId>,
     /// Hidden physical attributes read by a policy on this occurrence.
     pub physical_columns: Vec<(crate::binding::SqlTableBindingId, String)>,
     pub access: Box<[AccessRecord]>,
@@ -2442,14 +2473,11 @@ impl SqlBoundQuery {
     }
 
     pub fn plan(self) -> Result<SqlAnalyzedQuery, SqlCompileError> {
-        self.control
-            .observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?.into_pending()
     }
 
     pub fn explain(self, level: ExplainLevel) -> Result<Vec<String>, SqlCompileError> {
         let control = self.control.clone();
-        control.observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?
             .into_complete()?
             .into_explain_lines(level, true, &control)
@@ -2473,24 +2501,24 @@ impl SqlCompiler {
     pub(crate) fn analyze_with_table_arguments<'a>(
         request: impl Fn() -> SqlAnalyzeRequest<'a>,
         evaluate: impl FnOnce(
-            Box<[TableSequenceArgumentNeed]>,
-        ) -> Result<Box<[TableSequenceArgumentFact]>, SqlCompileError>,
+            Box<[RelationArgumentNeed]>,
+        ) -> Result<Box<[RelationArgumentFact]>, SqlCompileError>,
     ) -> Result<SqlAnalyzeOutput, SqlCompileError> {
-        use table_sequence::TableSequencePass;
+        use relation_arguments::RelationArgumentPass;
         let original = request();
         let catalog = original.catalog;
         let mut first = original;
         let control = first.control.clone();
-        let pass = TableSequencePass::request(Arc::clone(&first.sealed_functions), 0);
-        first.table_sequence = Some(&pass);
+        let pass = RelationArgumentPass::request(Arc::clone(&first.sealed_functions), 0);
+        first.relation_arguments = Some(&pass);
         let bound = match Self::bind_query(first)? {
             Some(bound) => bound,
             None => {
                 let (occurrences, _) = pass.into_requests();
-                let facts = evaluate(TableSequencePass::needs(&occurrences))?;
-                let resume = TableSequencePass::resume(occurrences, facts, &control)?;
+                let facts = evaluate(RelationArgumentPass::needs(&occurrences))?;
+                let resume = RelationArgumentPass::resume(occurrences, facts, &control)?;
                 let mut next = request();
-                next.table_sequence = Some(&resume);
+                next.relation_arguments = Some(&resume);
                 let bound = Self::bind_query(next)?.ok_or_else(|| {
                     SqlCompileError::InvalidRequest(
                         "Write source still needs table arguments".into(),
@@ -2567,15 +2595,15 @@ impl SqlCompiler {
                                 _ => None,
                             },
                             request.statement.prepared_parameters.as_deref(),
-                            request.table_sequence,
+                            request.relation_arguments,
                             request.analysis_purpose,
                         )
                         .map_err(SqlCompileError::from)?;
                     request.check_control()?;
 
                     if request
-                        .table_sequence
-                        .is_some_and(table_sequence::TableSequencePass::has_requests)
+                        .relation_arguments
+                        .is_some_and(relation_arguments::RelationArgumentPass::has_requests)
                     {
                         return Ok(None);
                     }

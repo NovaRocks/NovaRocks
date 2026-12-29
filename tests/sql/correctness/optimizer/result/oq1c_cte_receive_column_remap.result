@@ -1,28 +1,28 @@
--- query 4
+-- query 6
 -- types	integer
 k
 2
 3
 
--- query 5
+-- query 7
 -- types	integer	integer
 k	payload
 2	200
 3	300
 
--- query 6
+-- query 8
 -- types	integer
 payload
 300
 
--- query 7
+-- query 9
 -- types	integer
 k
 1
 2
 3
 
--- query 10
+-- query 12
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
@@ -32,14 +32,14 @@ RUNTIME FILTER GRAPH
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
 0:GATHER
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 0
@@ -51,7 +51,7 @@ PLAN FRAGMENT 1
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 9
@@ -70,7 +70,7 @@ PLAN FRAGMENT 2
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: RANDOM
   STREAM DATA SINK
     EXCHANGE ID: 2
@@ -91,7 +91,7 @@ PLAN FRAGMENT 3
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: RANDOM
   STREAM DATA SINK
     EXCHANGE ID: 10
@@ -107,20 +107,20 @@ PLAN FRAGMENT 4
       14:RANDOM EXCHANGE
           Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
 
--- query 11
+-- query 13
 -- types	varchar
 Explain String
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
 0:GATHER
     Estimates: {rows: 9 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 0
@@ -136,7 +136,7 @@ PLAN FRAGMENT 1
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 3

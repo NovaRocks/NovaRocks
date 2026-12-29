@@ -42,7 +42,7 @@ under the License.
 |---|---|---|
 | [SELECT、VALUES、JOIN](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/select.md) | 示例用法相同 | 从 [SELECT](../sql-statements/select.md) 找到对应子句。按[连接键重复与 NULL](../sql-statements/join.md)先算行数 |
 | `ORDER BY ASC`、`ORDER BY DESC`、`LIMIT` | 两端均默认 NULLS LAST | 对照[分页入选值](results.md#先确定哪几行会入选)，并列行还要约定取舍。旧版行为见[升级说明](README.md#升级后核对依赖排序的结果) |
-| `FETCH FIRST ... WITH TIES` | 不支持原写法 | [保留并列行](queries.md#窗口分页和集合) |
+| `FETCH FIRST ... WITH TIES` | 用法相同 | 核对[排序键是否完整](queries.md#窗口分页和集合) |
 | 独立或关联数组 `UNNEST … WITH ORDINALITY` | 支持 | [位置与空数组](results.md#窗口与数组序号) |
 | `= ANY` | 不支持且有替代（限所列输入） | [按输入限制改写](results.md#量词与空值)。只有能保持空值和行数的场景才能切换 |
 | 窗口 `FILTER` | 两端共同限制 | [条件求和](results.md#窗口与数组序号)可在聚合参数中用 CASE |
@@ -59,8 +59,8 @@ under the License.
 | 原来的入口 | 目标状态 | 必须确认的边界 |
 |---|---|---|
 | [CLI 484](../clients/cli.md)、[JDBC 484](../clients/jdbc.md)、Trino HTTP | 本机基础连接实测可用 | 将 server 指向 FE。核对 user、Catalog、Schema、时区、预编译和 [NULL、终页与取消](../clients/pages.md)。外部网关和认证方法按实际组合验收 |
-| [task.concurrency](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/properties-task.md)、`task_concurrency` | <!-- ref:config config.properties -->`task.concurrency` 不支持<br><!-- ref:session 系统 -->`task_concurrency` 无执行效果 | 依次查[配置矩阵](../configuration/config-support.md)和[同名区别](../configuration/lookup.md#taskconcurrency-和-task_concurrency)。连接池自动发送的属性也需排查 |
-| `novarocks_pipeline_dop`、`novarocks_explain_detail` | NovaRocks 特有 | 分别影响[并行度](../configuration/session-usage.md#novarocks_pipeline_dop)和[计划显示](../configuration/session-usage.md#novarocks_explain_detail)。不可逐字转给原集群 |
+| [task.concurrency](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/properties-task.md)、`task_concurrency` | <!-- ref:config config.properties -->`task.concurrency` supported<br><!-- ref:session 系统 -->`task_concurrency` 生效 | 依次查[配置矩阵](../configuration/config-support.md)和[同名区别](../configuration/lookup.md#taskconcurrency-和-task_concurrency)。影响扫描后计算，扫描本身另受线程数和 Task 在途上限约束 |
+| `novarocks_explain_detail` | NovaRocks 特有 | 影响[计划显示](../configuration/session-usage.md#novarocks_explain_detail)。不可逐字转给原集群 |
 | `catalog/*.properties`、存储凭据 | 按角色安装 | FE 列目录成功后仍要验证每个 BE 的[文件访问](../storage/verify.md)和写入条件 |
 | Paimon | 暂停 | 配置保留，当前[目录与读取](../connectors/paimon.md)不能作为上线依赖 |
 | `GRANT`、`REVOKE`、`SET ROLE` 与查询隔离 | 没有等价的 SQL 授权链路 | 查[身份验证](../security/access.md)。无法兑现当前权限和审计要求时停止切换 |

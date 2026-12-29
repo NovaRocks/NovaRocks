@@ -16,6 +16,8 @@
 // under the License.
 
 mod chunk_reader;
+mod orc;
+pub use orc::{OrcFileFacts, OrcFooterRead, OrcStripe, OrcType, read_orc_footer_async};
 mod parquet;
 mod range_io;
 
@@ -25,8 +27,6 @@ use crate::{
     FileBatch, FileBatchReader, FileError, FileFormat, FileMetricsSnapshot, FileProjection,
     FileReadRequest, FileResult, ParquetLeafPredicate,
 };
-
-const ORC_SUSPENSION: &str = "ORC physical reads are suspended; restore support after orc-rust releases Arrow 60 and Zstd 0.14 support.";
 
 pub fn open_file_reader(request: FileReadRequest) -> FileResult<Box<dyn FileBatchReader>> {
     open_file_reader_with_parquet_inspection(request, None)
@@ -43,24 +43,46 @@ pub fn open_file_reader_with_parquet_inspection(
         FileFormat::Parquet(policy) => Ok(Box::new(parquet::ParquetPhysicalReader::try_new(
             request, policy, inspection,
         )?)),
-        FileFormat::Orc => Err(FileError::unsupported(ORC_SUSPENSION)),
+        FileFormat::Orc => Err(FileError::unsupported(
+            "ORC requires the asynchronous file reader",
+        )),
     }
 }
 
-/// Opens a Parquet reader for a caller that must not block: its footer, page
-/// indexes and data ranges are awaited through the source's range service,
-/// and the decoder runs on the awaiting task. ORC physical reads are suspended
-/// until orc-rust releases support for Arrow 60 and Zstd 0.14.
+/// Await input on the bound range service and decode on the calling task.
 pub async fn open_file_reader_async(
     request: FileReadRequest,
     inspection: Option<&ParquetMetadataInspection>,
 ) -> FileResult<AsyncFileBatchReader> {
     request.context.check_active()?;
-    let FileFormat::Parquet(policy) = request.format else {
-        return Err(FileError::unsupported(ORC_SUSPENSION));
-    };
+    match request.format {
+        FileFormat::Parquet(policy) => Ok(AsyncFileBatchReader {
+            inner: FormatReader::Parquet(Box::new(
+                parquet::ParquetPhysicalReader::try_new_async(request, policy, inspection).await?,
+            )),
+        }),
+        FileFormat::Orc => {
+            if inspection.is_some() {
+                return Err(FileError::invalid(
+                    "ORC does not accept a Parquet inspection",
+                ));
+            }
+            let projection = request.projection.clone();
+            open_orc_footer_read(read_orc_footer_async(request).await?, projection, true)
+        }
+    }
+}
+
+/// Bind physical roots after inspecting the same authorized ORC file.
+/// Direct readers always request positions. Connectors can omit them for
+/// whole-file scans without any consumers of physical row numbers.
+pub fn open_orc_footer_read(
+    footer: OrcFooterRead,
+    projection: FileProjection,
+    positions: bool,
+) -> FileResult<AsyncFileBatchReader> {
     Ok(AsyncFileBatchReader {
-        inner: parquet::ParquetPhysicalReader::try_new_async(request, policy, inspection).await?,
+        inner: FormatReader::Orc(Box::new(orc::Reader::open(footer, projection, positions)?)),
     })
 }
 
@@ -83,38 +105,61 @@ pub async fn open_footer_read(
     predicates: Arc<[ParquetLeafPredicate]>,
 ) -> FileResult<AsyncFileBatchReader> {
     Ok(AsyncFileBatchReader {
-        inner: footer.open(projection, predicates).await?,
+        inner: FormatReader::Parquet(Box::new(footer.open(projection, predicates).await?)),
     })
 }
 
 /// A physical reader whose input is awaited rather than fetched on a
 /// blocked thread; the awaited counterpart of a [`FileBatchReader`].
 pub struct AsyncFileBatchReader {
-    inner: parquet::ParquetPhysicalReader,
+    inner: FormatReader,
+}
+
+enum FormatReader {
+    Parquet(Box<parquet::ParquetPhysicalReader>),
+    Orc(Box<orc::Reader>),
 }
 
 impl AsyncFileBatchReader {
     /// The next batch returned by the decoder, or `None` at the end.
     pub async fn next_batch(&mut self) -> FileResult<Option<FileBatch>> {
-        self.inner.next_batch_async().await
+        match &mut self.inner {
+            FormatReader::Parquet(reader) => reader.next_batch_async().await,
+            FormatReader::Orc(reader) => reader.next_batch().await,
+        }
     }
 
     pub fn close(&mut self) -> FileResult<()> {
-        self.inner.close()
+        match &mut self.inner {
+            FormatReader::Parquet(reader) => reader.close(),
+            FormatReader::Orc(reader) => {
+                reader.close();
+                Ok(())
+            }
+        }
     }
 
     pub fn metrics_snapshot(&self) -> FileMetricsSnapshot {
-        self.inner.metrics_snapshot()
+        match &self.inner {
+            FormatReader::Parquet(reader) => reader.metrics_snapshot(),
+            FormatReader::Orc(reader) => reader.metrics_snapshot(),
+        }
     }
 
     pub fn reader_batch_rows(&self) -> Option<usize> {
-        self.inner.reader_batch_rows()
+        match &self.inner {
+            FormatReader::Parquet(reader) => reader.reader_batch_rows(),
+            FormatReader::Orc(reader) => reader.reader_batch_rows(),
+        }
     }
 
-    /// Decoder field layout before applying the request's root projection.
-    /// Absent when no rows were selected and no decoder was built.
+    /// Decoder field layout before delivery reordering and repetition.
+    /// ORC exposes the unique selected roots in physical order.
     pub fn decoder_file_schema(&self) -> Option<&arrow::datatypes::SchemaRef> {
-        self.inner.decoder_file_schema.as_ref()
+        match &self.inner {
+            FormatReader::Parquet(reader) => reader.decoder_file_schema.as_ref(),
+            FormatReader::Orc(reader) => reader.schema(),
+        }
     }
 }
 

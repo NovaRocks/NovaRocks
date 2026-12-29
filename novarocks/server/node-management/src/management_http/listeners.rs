@@ -53,7 +53,7 @@ impl PrimaryHttpConfig {
 pub struct PrimaryHttpServers {
     listeners: Vec<(&'static str, MetricsHttpServer)>,
     security: Arc<RoleAuthentication>,
-    refresh: tokio::task::JoinSet<Result<(), String>>,
+    jobs: tokio::task::JoinSet<Result<&'static str, String>>,
     stop: tokio_util::sync::CancellationToken,
     closed: bool,
 }
@@ -78,7 +78,7 @@ impl PrimaryHttpServers {
             .start_observed(threads.get(), config.observation.clone())?;
         let mut servers = Self {
             listeners: vec![],
-            refresh: tokio::task::JoinSet::new(),
+            jobs: tokio::task::JoinSet::new(),
             stop: tokio_util::sync::CancellationToken::new(),
             closed: false,
             security,
@@ -110,19 +110,28 @@ impl PrimaryHttpServers {
     // Design: ADR-0357 (docs/adr/ADR-0357-own-directory-logins-and-verification-keys-per-role.md)
     #[expect(
         clippy::disallowed_methods,
-        reason = "The role joins this refresh before closing the primary listeners."
+        reason = "The role joins authentication jobs before closing the primary listeners."
     )]
     pub fn start_refresh(
         &mut self,
         #[cfg(novarocks_dev_controls)] scope: Option<novarocks_dev_controls::scope::SessionScope>,
     ) {
+        assert!(
+            self.jobs.is_empty(),
+            "one set of authentication jobs per role"
+        );
+        if let Some(timer) = self.security.login_timer() {
+            self.jobs.spawn(async move {
+                timer.await;
+                Ok("OAuth2 login timer")
+            });
+        }
         if self.security.next_refresh().is_none() {
             return;
         }
-        assert!(self.refresh.is_empty(), "one refresh task per role");
         let security = self.security.clone();
         let stop = self.stop.clone();
-        self.refresh.spawn(async move {
+        self.jobs.spawn(async move {
             let rounds = async {
                 #[cfg(novarocks_dev_controls)]
                 let mut wakeups = Box::pin(crate::role_test_control::jwks_wakeups(scope));
@@ -157,7 +166,7 @@ impl PrimaryHttpServers {
             };
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Ok(()),
+                _ = stop.cancelled() => Ok("JWKS refresh"),
                 result = rounds => result,
             }
         });
@@ -166,10 +175,19 @@ impl PrimaryHttpServers {
     pub async fn stop_refresh(&mut self) -> Result<(), String> {
         self.stop.cancel();
         self.security.stop();
-        if let Some(result) = self.refresh.join_next().await {
-            result.map_err(|e| format!("Join JWKS refresh: {e}"))??;
+        let mut errors = Vec::new();
+        while let Some(result) = self.jobs.join_next().await {
+            match result {
+                Ok(Ok(_)) => {}
+                Ok(Err(message)) => errors.push(message),
+                Err(error) => errors.push(format!("Join authentication job: {error}")),
+            }
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     pub fn advertised(&self, internal_https: bool) -> (&'static str, u16) {
@@ -190,9 +208,9 @@ impl PrimaryHttpServers {
     }
 
     pub fn poll_failure(&mut self) -> Result<Option<String>, String> {
-        if let Some(exit) = self.refresh.try_join_next() {
-            exit.map_err(|e| format!("JWKS refresh failed: {e}"))??;
-            return Ok(Some("JWKS refresh exited before role shutdown".into()));
+        if let Some(exit) = self.jobs.try_join_next() {
+            let job = exit.map_err(|e| format!("Authentication job failed: {e}"))??;
+            return Ok(Some(format!("{job} exited before role shutdown")));
         }
         for (scheme, server) in &mut self.listeners {
             if let Some(error) = server.poll_failure()? {
@@ -254,6 +272,7 @@ pub(crate) fn test_authentication() -> PreparedAuthentication {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         passwords: vec![],
         groups: None,

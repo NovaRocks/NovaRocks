@@ -97,7 +97,7 @@ impl WriteStatements for WriteEngines {
                     .prepare_statement_action(InsertStatementInput {
                         command,
                         reference,
-                        sql: source.to_string(),
+                        sql: source,
                         context: input.request,
                         query_options: input.options,
                         launcher,
@@ -140,6 +140,12 @@ impl WriteStatements for WriteEngines {
                     .map_err(|error| error.into_service())
             }
         }
+    }
+    fn validate_insert(
+        &self,
+        explain: novarocks_query::service::writes::ValidateInsertInput,
+    ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
+        crate::explain_insert::prepare(self.insert_engine.explain_kernel(), explain)
     }
     fn explain_delete(
         &self,
@@ -191,7 +197,7 @@ impl WriteStatements for WriteEngines {
             worker.cancellation,
             worker.owner,
             worker.window,
-            worker.timing,
+            worker.start,
             move || {
                 dml_result(prepare_dml.prepare_truncate(
                     prepare_engine.as_ref(),

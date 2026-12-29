@@ -151,6 +151,7 @@ WHERE CARDINALITY(simple_decimals) >= 2
 ORDER BY id;
 
 -- query 4
+-- @non_trino=NovaRocks returns map_keys and map_values in key order.
 -- Test 4: Basic map operations with decimal256
 SELECT
     'Test4_MAP_BASIC_OPERATIONS' as test_name,
@@ -177,6 +178,7 @@ WHERE cardinality(decimal_map_76) > 0
 ORDER BY id;
 
 -- query 6
+-- @non_trino=NovaRocks returns map_keys and map_values in key order.
 -- Test 6: Map with decimal keys
 SELECT
     'Test6_MAP_DECIMAL_KEYS' as test_name,
@@ -263,6 +265,7 @@ WHERE element_at(risk_metrics, 'volatility') IS NOT NULL
 ORDER BY id;
 
 -- query 12
+-- @non_trino=NovaRocks returns map_keys and map_values in key order.
 -- Test 12: Array element operations on nested structures
 SELECT
     'Test12_ARRAY_ELEMENT_OPERATIONS' as test_name,

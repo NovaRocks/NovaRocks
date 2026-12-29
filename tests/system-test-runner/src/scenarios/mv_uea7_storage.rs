@@ -720,81 +720,40 @@ fn assert_aggregate_full_result(before: &Value, after: &Value) -> Result<()> {
     let head = after["current-snapshot-id"]
         .as_i64()
         .context("missing result head")?;
-    let append = snapshots
+    let snapshot = snapshots
         .iter()
         .find(|s| s["snapshot-id"].as_i64() == Some(head))
-        .context("missing result append snapshot")?;
-    let delete = snapshots
-        .iter()
-        .find(|s| s["snapshot-id"] == append["parent-snapshot-id"])
-        .context("missing paired result delete snapshot")?;
-    let uuid = before["table-uuid"]
-        .as_str()
-        .context("missing result UUID")?;
-    ensure!(after["table-uuid"].as_str() == Some(uuid));
-    assert_full_refresh_snapshots(uuid, prior, delete, append)
+        .context("missing published snapshot")?;
+    let old = before["snapshots"]
+        .as_array()
+        .context("missing prior history")?;
+    ensure!(before["table-uuid"] == after["table-uuid"] && snapshots.len() == old.len() + 1);
+    assert_refresh_snapshot(prior, snapshot)?;
+    let expected = if prior.is_some() {
+        "overwrite"
+    } else {
+        "append"
+    };
+    ensure!(snapshot["summary"]["operation"] == expected);
+    Ok(())
 }
 
-pub(super) fn assert_full_refresh_snapshots(
-    table_uuid: &str,
-    previous: Option<i64>,
-    delete: &Value,
-    append: &Value,
-) -> Result<()> {
+pub(super) fn assert_refresh_snapshot(previous: Option<i64>, snapshot: &Value) -> Result<()> {
     use super::mv_uea7_documents::wire::RECORD;
-    const STAGE: &str = "novarocks.mv.full-refresh-stage.v1";
+    let summary = &snapshot["summary"];
     ensure!(
-        delete["summary"]["operation"] == "delete"
-            && append["summary"]["operation"] == "append"
-            && delete["parent-snapshot-id"].as_i64() == previous
-            && append["parent-snapshot-id"] == delete["snapshot-id"]
-            && delete["sequence-number"]
+        snapshot["parent-snapshot-id"].as_i64() == previous
+            && snapshot["snapshot-id"]
                 .as_i64()
-                .and_then(|seq| seq.checked_add(1))
-                == append["sequence-number"].as_i64(),
-        "FULL did not publish consecutive delete and append snapshots rooted at its original main"
-    );
-    let delete_summary = delete["summary"]
-        .as_object()
-        .context("FULL delete summary missing")?;
-    ensure!(
-        ["total-records", "total-data-files", "total-delete-files"]
-            .iter()
-            .all(|key| delete["summary"][*key].as_str() == Some("0"))
-            && delete_summary
-                .keys()
-                .all(|key| key == STAGE || !key.starts_with("novarocks.")),
-        "FULL delete must be empty and carry only its private stage witness"
-    );
-    let append_summary = &append["summary"];
-    let session = append_summary[WRITE_SESSION_MARKER]
-        .as_str()
-        .context("FULL append session missing")?;
-    let witness: Value = serde_json::from_str(
-        delete_summary
-            .get(STAGE)
-            .and_then(Value::as_str)
-            .context("FULL delete stage witness missing")?,
-    )
-    .context("FULL delete stage witness is invalid JSON")?;
-    let operation: [u8; 16] = serde_json::from_value(witness["operation_id"].clone())
-        .context("FULL delete stage witness has no operation ID")?;
-    let nonce: [u8; 16] = serde_json::from_value(witness["attempt_nonce"].clone())
-        .context("FULL delete stage witness has no attempt nonce")?;
-    let operation_hex: String = operation.iter().map(|byte| format!("{byte:02x}")).collect();
-    ensure!(
-        witness["version"] == 1
-            && witness.as_object().is_some_and(|fields| fields.len() == 8)
-            && witness["table_uuid"].as_str() == Some(table_uuid)
-            && witness.get("asserted_parent") == Some(&serde_json::json!(previous))
-            && witness["delete_snapshot"] == delete["snapshot-id"]
-            && witness["append_snapshot"] == append["snapshot-id"]
-            && u32::try_from(witness["attempt_ordinal"].as_u64().unwrap_or(u64::MAX)).is_ok()
-            && nonce[6] >> 4 == 7
-            && nonce[8] >> 6 == 2
-            && operation_hex == session.replace('-', "")
-            && append_summary[RECORD].as_str().is_some(),
-        "FULL delete stage witness does not bind the exact dispatch"
+                .is_some_and(|id| Some(id) != previous)
+            && matches!(
+                summary["operation"].as_str(),
+                Some("append" | "delete" | "overwrite")
+            )
+            && summary[WRITE_SESSION_MARKER].is_string()
+            && summary[RECORD].is_string()
+            && summary["refresh-state"].is_string(),
+        "refresh must publish one snapshot on the actual prior main with both records"
     );
     Ok(())
 }

@@ -187,7 +187,7 @@ fn original_creation_header_quote_counts_nonempty_query_options_and_all_original
         )],
         QueryOptions {
             query_memory_limit_per_node_bytes: Some(4096),
-            pipeline_dop: 3,
+            task_concurrency: Some(4),
             ..Default::default()
         },
     )
@@ -237,7 +237,7 @@ fn original_creation_header_quote_counts_nonempty_query_options_and_all_original
     ));
     let decoded = stored_message::<QueryOptions>(request.query_options().as_ref()).unwrap();
     assert_eq!(decoded.query_memory_limit_per_node_bytes, Some(4096));
-    assert_eq!(decoded.pipeline_dop, 3);
+    assert_eq!(decoded.task_concurrency, Some(4));
     let wire = novarocks_coordinator_rpc::wire::encode_header(&request).unwrap();
     let mut expected = Vec::new();
     prost::encoding::message::encode(3, &wire, &mut expected);

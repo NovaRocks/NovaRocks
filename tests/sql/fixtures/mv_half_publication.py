@@ -17,6 +17,9 @@ from urllib.request import Request, urlopen
 sys.dont_write_bytecode = True
 from mv_view_storage import storage_target
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "correctness" / "materialized-view"))
+from mv_public_view_read_receipts import unrestricted_inputs
+
 PUBLICATION = "novarocks.doc.v2.record.novarocks.mv~publication"
 REFRESH_STATE = "refresh-state"
 ROOT = "novarocks.doc.v2.root.novarocks.mv"
@@ -63,7 +66,7 @@ def binding_documents(metadata):
     root = properties[ROOT]
     binding = json.loads(properties[DOCUMENT + root])
     assert binding["id"] == root
-    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 7}
+    assert binding["format"] == {"owner": "novarocks.mv", "name": "binding", "version": 8}
     refs = {ref["rel"]: ref["id"] for ref in binding["refs"]}
     assert set(refs) == {"interpretation", "mapping"}, refs
     referenced = {role: json.loads(properties[DOCUMENT + digest]) for role, digest in refs.items()}
@@ -82,9 +85,8 @@ def paired(capture_result, namespace, expected_rows):
     frame, root, payload = summary[PUBLICATION].split(".")
     assert frame == "2" and root == storage["properties"][ROOT]
     payload = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
-    assert len(payload) == 27 and payload[0] == 7, "Expected compact non-aggregate P"
+    assert payload[0] == 9, "Expected compact non-aggregate P"
     assert int.from_bytes(payload[17:25], "big") == expected_rows
-    assert payload[25:] == b"\x18\x00"
     state = json.loads(summary[REFRESH_STATE])
     assert state["view-version-id"] == view["current-version-id"]
     assert state["refresh-start-timestamp-ms"] > 0
@@ -98,7 +100,9 @@ def paired(capture_result, namespace, expected_rows):
         "ref": "main",
         "snapshot-id": occurrence["snapshot-id"],
     }, occurrence
+    assert state["view-uuid"] == view["view-uuid"]
     assert occurrence["snapshot-id"] in history(source)
+    assert payload[25:] == unrestricted_inputs([occurrence["snapshot-id"]])
     return payload[1:17], occurrence["snapshot-id"]
 
 

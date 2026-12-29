@@ -101,7 +101,7 @@ impl JoinCase {
             ", join_distribution_type = 'PARTITIONED', capacity.parquet_max_read_block_row_count = 128".to_owned()
         };
         format!(
-            "WITH SESSION novarocks_pipeline_dop = {}, query_max_memory_per_node = '{limit}B'{placement} {}",
+            "WITH SESSION task_concurrency = {}, query_max_memory_per_node = '{limit}B'{placement} {}",
             self.dop, self.query
         )
     }
@@ -136,7 +136,7 @@ pub(super) fn scenarios(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scena
 // so the failure occurs inside the executing pipeline. The probe needs the
 // build key before it can return a row. Verify the actual group and sibling
 // terminals below instead of inferring them from this plan or its DOP.
-const LAST_DRIVER_SQL: &str = "WITH SESSION novarocks_pipeline_dop = 1 \
+const LAST_DRIVER_SQL: &str = "WITH SESSION task_concurrency = 1 \
     SELECT CAST(a.k AS VARCHAR) AS payload FROM TABLE(sequence(1, 65536)) a(k) \
     JOIN (SELECT BIGINT '1' / (i - CAST(sleep(1) AS BIGINT)) AS k \
           FROM TABLE(sequence(1, 1)) t(i)) b ON a.k = b.k";

@@ -150,6 +150,12 @@ fn mode(input: &mut RoleDirectory, sql_methods: &[Method]) -> Result<Mode, Diagn
                 FormKind::Password
             } else if sql_methods.first() == Some(&Method::Insecure) {
                 FormKind::Insecure
+            } else if sql_methods.first() == Some(&Method::OAuth2) {
+                return Err(input.error(
+                    &input.source(FilePurpose::Server, TYPE),
+                    DiagnosticKind::MissingValue,
+                    Some("The web UI cannot use OAuth2. Select FORM, INSECURE or FIXED, or disable the web UI"),
+                ));
             } else {
                 // Pointing at the SQL list would suggest removing a valid method.
                 return Err(input.error(

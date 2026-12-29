@@ -181,7 +181,7 @@ fn a_creation_header_encodes_the_query_options_owned_by_its_intent() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let expected = proto::QueryOptions {
         query_memory_limit_per_node_bytes: Some(4096),
-        pipeline_dop: 3,
+        task_concurrency: Some(4),
         ..proto::QueryOptions::default()
     };
     let request = creation_header(
@@ -2516,7 +2516,7 @@ impl Loopback {
             node,
             id,
             proto::QueryOptions {
-                pipeline_dop: 3,
+                task_concurrency: Some(4),
                 query_memory_limit_per_node_bytes: Some(4096),
                 ..Default::default()
             },

@@ -5,6 +5,10 @@ domain: [provider-spi, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0450
+    scope: "The scan group owns the preparation budget. Request concurrency is independent of the source window."
+    link: "ADR-0450-install-scan-drivers-independently-of-computation.md"
 date: 2026-09-24
 provenance:
   - "discussion: 2026-09-23 bounded Parquet range reads and successor preparation"

@@ -11,7 +11,7 @@ with `package(=novarocks-fs)`.
 | `it::access_binding` | Bound local file reads, relative side files confined to the authorized root, unsupported and mixed schemes, secret redaction, and the file identity cache tail. |
 | `it::native_oss` | A loopback HTTP service checks signed list and ordinary write requests. The client checks unsupported presigning and distinguishes the two 409 responses and the 429 response. |
 | `it::lifecycle` | Cancellation, deadlines, close, and prevention of I/O after termination. |
-| `it::reader` | Parquet projection, row group/page selection, absolute positions, and existing cache behavior; typed ORC refusal with its recovery condition. |
+| `it::reader` | Parquet projection, row group/page selection, absolute positions, and existing cache behavior; ORC root projection, stripe ownership, decoded values and synchronous refusal. |
 | `it::async_reader` | Sync/async equivalence for decoded rows, absolute positions, and authorized range I/O. |
 | `it::parquet_policy` | Standard and Arrow-hinted schemas use their own interpretation cache entries. |
 | `it::reader_sizing` | Exact fixed-width batch sizing, the zero-byte target, zero-column batches, empty selections, and absolute positions. |
@@ -19,6 +19,12 @@ with `package(=novarocks-fs)`.
 | `it::parquet_probe` | OpenDAL reads a local Parquet file directly. The Parquet reader checks for three rows in one row group. |
 | `it::writer_corpus` (UEA-4A-2 I00) | Frozen Spark/parquet-mr, PyArrow, Trino, and Flink files read through the current production FS reader with row-value and absolute-position oracles. |
 | `it::parquet_session` (UEA-4A-2 I02) | One identity-bound footer across runs, incremental index capability, projected column/page planning without a decoder, small-file one-read reuse, and absolute positions. |
+
+The [ORC corpus](data/writer-corpus/orc/README.md) has independent wire and writer oracles.
+`it::reader` checks original file facts and error kinds, `it::async_reader` observes
+actual GET ranges, coalescing, cache hits and interrupted reads. `it::reader_sizing`
+checks dictionary expansion. `it::lifecycle` covers authorization, deadlines and
+later compressed block failures. These tests require no external services.
 
 Add public filesystem checks to the corresponding module in `tests/it`.
 Iceberg and Worker tests cover run, runtime-filter, delete and split-claim

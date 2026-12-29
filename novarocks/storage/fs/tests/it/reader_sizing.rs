@@ -126,3 +126,86 @@ fn parquet_positions_stay_aligned_across_decoder_batches() {
         .collect::<Vec<_>>();
     assert_eq!(positions, (0..8).collect::<Vec<_>>());
 }
+
+#[test]
+fn orc_dictionary_batches_follow_expanded_values_and_keep_positions() {
+    use arrow::array::StringArray;
+    let file = crate::common::orc::fixture("wide_dictionary");
+    let handle = file.io.handle();
+    let req = file.request(FileFormat::Orc, FileProjection::All, 8192, 1024 * 1024);
+    let mut reader = handle
+        .block_on(novarocks_fs::open_file_reader_async(req, None))
+        .unwrap();
+    let mut rows = 0;
+    let mut lengths = vec![];
+    while let Some(b) = handle.block_on(reader.next_batch()).unwrap() {
+        lengths.push(b.batch.num_rows());
+        let values = b
+            .batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        for i in 0..b.batch.num_rows() {
+            assert_eq!(values.value(i).len(), 262144);
+            assert!(values.value(i).bytes().all(|byte| byte == b'Z'));
+            assert_eq!(b.physical_row_positions.as_ref().unwrap().value(i), rows);
+            rows += 1;
+        }
+    }
+    assert_eq!(rows, 15);
+    assert_eq!(lengths[0], 1);
+    assert!(lengths.iter().any(|&n| n > 1));
+    assert!(lengths.iter().all(|&n| n <= 4));
+}
+
+fn single_row(cancel: bool) {
+    use arrow::array::Float64Array;
+    use novarocks_fs::{FileErrorKind, open_orc_footer_read, read_orc_footer_async};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/writer-corpus/orc/ranges.orc");
+    let file = Fixture::from_path(tempfile::tempdir().unwrap(), path);
+    let handle = file.io.handle();
+    let req = file.request(FileFormat::Orc, FileProjection::All, 1, 0);
+    let stop = req.context.cancellation.clone();
+    let footer = handle.block_on(read_orc_footer_async(req)).unwrap();
+    let mut reader =
+        open_orc_footer_read(footer, FileProjection::RootIndices(vec![0]), false).unwrap();
+    let one = handle.block_on(reader.next_batch()).unwrap().unwrap();
+    assert!(one.physical_row_positions.is_none());
+    if cancel {
+        stop.cancel();
+        assert_eq!(
+            handle.block_on(reader.next_batch()).unwrap_err().kind(),
+            FileErrorKind::Cancelled
+        );
+    }
+    reader.close().unwrap();
+    let metrics = reader.metrics_snapshot();
+    assert_eq!(metrics.rows_decoded, 1);
+    assert_eq!(metrics.batches_delivered, 1);
+    assert_eq!(one.batch.num_rows(), 1);
+    assert_eq!(
+        one.batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0),
+        1.
+    );
+    drop(one);
+    assert!(handle.block_on(reader.next_batch()).unwrap().is_none());
+    reader.close().unwrap();
+    assert_eq!(metrics, reader.metrics_snapshot());
+}
+
+#[test]
+fn orc_first_batch_survives_close() {
+    single_row(false);
+}
+
+#[test]
+fn orc_first_batch_survives_cancellation() {
+    single_row(true);
+}

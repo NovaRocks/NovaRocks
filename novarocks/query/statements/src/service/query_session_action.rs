@@ -78,6 +78,9 @@ pub struct ScopedQueryAction {
 }
 
 impl GovernedStatementAction for ScopedQueryAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn external_effect_disposition(
         &self,
     ) -> Option<crate::api::StatementExternalEffectDisposition> {
@@ -208,8 +211,8 @@ mod tests {
                 ResultWindowClass::Local,
             ),
             (
-                "EXPLAIN ANALYZE VERBOSE WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
-                "WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
+                "EXPLAIN ANALYZE VERBOSE WITH SESSION task_concurrency = 2 SELECT 1",
+                "WITH SESSION task_concurrency = 2 SELECT 1",
                 ResultWindowClass::Internal,
             ),
         ] {

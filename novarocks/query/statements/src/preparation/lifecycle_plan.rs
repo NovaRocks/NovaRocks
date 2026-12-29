@@ -35,6 +35,7 @@ pub struct QueryInitOptions {
     execution_id: QueryExecutionId,
     /// The same settings drive submission and the creation header.
     submission_options: QueryOptions,
+    pub(super) worker_cores: std::collections::BTreeMap<usize, u32>,
     catalog_set: MaterializedCatalogs,
 }
 
@@ -49,13 +50,16 @@ impl QueryInitOptions {
                 "query initialization requires at least one live backend",
             ));
         }
-        let mut backend_indices = BTreeSet::new();
+        let mut worker_cores = std::collections::BTreeMap::new();
         let mut endpoints = BTreeSet::new();
         for target in &live_backends {
             target
                 .process_id()
                 .map_err(|error| contract_error(error.to_string()))?;
-            if !backend_indices.insert(target.worker_index()) {
+            if worker_cores
+                .insert(target.worker_index(), target.num_cores())
+                .is_some()
+            {
                 return Err(contract_error(format!(
                     "query initialization live snapshot repeats backend {}",
                     target.worker_index()
@@ -74,6 +78,7 @@ impl QueryInitOptions {
         Ok(Self {
             execution_id,
             submission_options: submission_options.runtime_options().clone(),
+            worker_cores,
             catalog_set: Arc::from([]),
         })
     }

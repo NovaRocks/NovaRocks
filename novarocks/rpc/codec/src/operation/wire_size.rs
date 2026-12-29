@@ -144,11 +144,11 @@ fn failure_fact_bound() -> SizeResult {
 
 fn task_resource_facts_bound() -> usize {
     // Peak reservation and cumulative user memory (fixed64) may coexist.
-    max_u32(2) + max_u64(3) + max_u64(5) + 1 + 8
+    max_u64(3) + max_u64(5) + 1 + 8
 }
 
 fn task_execution_counters_bound() -> SizeResult {
-    sum((1..=9).map(max_u64))
+    add(sum((1..=10).map(max_u64))?, uint(11, 1))
 }
 
 fn task_status_reply_bound() -> SizeResult {

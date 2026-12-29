@@ -40,18 +40,19 @@ use crate::cancellation::deadlines::{
     CancellationReceipt, CancellationView, StatementContext, StatementService,
 };
 use crate::cancellation::{
-    QueryCancellationReason, QueryCancellationSource, QueryCancellationView, governed_timeout_ms,
+    CommandStart, QueryCancellationReason, QueryCancellationSource, QueryCancellationView,
+    governed_timeout_ms,
 };
 use crate::identity::StatementIdentity;
 use crate::query_control::{
     ClientQueryCancellation, ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion,
     ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
-    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryText,
-    ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
+    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQuerySummary,
+    ClientQueryText, ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
     ManagementCancellationRequest,
 };
 use crate::statement_error::StatementError;
-use crate::statement_usage::StatementUsageReader;
+use novarocks_query_admission::UsageSource;
 use novarocks_query_admission::{
     CancellationReason, ResourceGroup, StatementPlace, StatementScheduling,
 };
@@ -474,14 +475,15 @@ impl ClientQueryTiming {
             lifecycle.record_client_query_event(self.statement, event, time);
         }
     }
-
-    pub fn start_control(self) {
-        self.record(ClientQueryEvent::ControlStarted, ClientQueryTime::now());
-    }
 }
+
+#[cfg(novarocks_dev_controls)]
+type AdmissionObserver = Arc<dyn Fn(&crate::cancellation::StatementDecision, &str) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct QueryControlService {
+    #[cfg(novarocks_dev_controls)]
+    admission_observer: Option<AdmissionObserver>,
     reclaimer: Option<Arc<dyn crate::reclaim::QueryReclaimer>>,
     port: Arc<dyn QueryControlPort>,
 }
@@ -502,7 +504,15 @@ impl QueryControlService {
         Self {
             port,
             reclaimer: None,
+            #[cfg(novarocks_dev_controls)]
+            admission_observer: None,
         }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn with_admission_observer(mut self, observer: AdmissionObserver) -> Self {
+        self.admission_observer = Some(observer);
+        self
     }
 
     pub fn with_reclaimer(mut self, reclaimer: Arc<dyn crate::reclaim::QueryReclaimer>) -> Self {
@@ -834,6 +844,11 @@ impl QueryControlService {
         )
     }
 
+    /// The process totals of client queries, read at one instant.
+    pub fn client_query_summary(&self) -> Option<ClientQuerySummary> {
+        Some(self.client_query_lifecycle().ok()?.client_query_summary())
+    }
+
     pub fn client_query_history_status(&self) -> Option<ClientQueryHistoryStatus> {
         Some(
             self.client_query_lifecycle()
@@ -960,7 +975,7 @@ impl QueryControlService {
             &scope,
             window,
             scheduling,
-            registration.decision.usage_reader(),
+            registration.decision.admission_usage(),
         );
         let queue = match admitted {
             Ok(value) => value,
@@ -1027,6 +1042,8 @@ impl QueryControlService {
         timeout_ms: Option<u64>,
         statement_text: Option<Arc<str>>,
     ) -> Result<GovernedStatementRegistration, GovernedQueryStatementBeginError> {
+        #[cfg(novarocks_dev_controls)]
+        let original = statement_text.clone();
         let registration = self
             .port
             .begin_statement_with_governed_cancellation(
@@ -1038,6 +1055,10 @@ impl QueryControlService {
             .map_err(GovernedQueryStatementBeginError::QueryControl)?;
         if let Some(lifecycle) = self.port.client_query_lifecycle() {
             lifecycle.record_admission(registration.token(), scope.observation());
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(observe), Some(sql)) = (&self.admission_observer, original) {
+            observe(&registration.decision, &sql);
         }
         Ok(registration)
     }
@@ -1056,7 +1077,6 @@ impl QueryControlService {
             result_window: None,
             session_query_admission: None,
             accepted_delivery_cut: None,
-            control_start_pending: true,
             success_visibility_sealed: false,
             finished: false,
         }
@@ -1278,7 +1298,7 @@ fn queue_original_query(
     scope: &StatementContext,
     class: Option<ResultWindowClass>,
     scheduling: StatementScheduling,
-    usage: StatementUsageReader,
+    usage: impl UsageSource + 'static,
 ) -> Result<SessionQueryAdmission, StatementError> {
     let pending = scope.submit(scheduling, class, usage)?;
     let place = scope.place().clone();
@@ -1453,7 +1473,7 @@ impl<'a> GovernedActionContext<'a> {
             self.scope,
             Some(slots.class),
             StatementScheduling { group, priority },
-            decision.usage_reader(),
+            decision.admission_usage(),
         );
         result.map_err(SessionQueryAdmissionError::Queue)
     }
@@ -1554,7 +1574,6 @@ pub struct GovernedQueryStatementOwner {
     result_window: Option<StatementResultCapacity>,
     session_query_admission: Option<SessionQueryAdmissionSlots>,
     accepted_delivery_cut: Option<ResultClosingCut>,
-    control_start_pending: bool,
     success_visibility_sealed: bool,
     finished: bool,
 }
@@ -1643,7 +1662,7 @@ impl GovernedQueryStatementOwner {
         self.registration.token()
     }
 
-    /// Observe query planning without transferring the command control-start observation.
+    /// Observe query analysis.
     pub fn client_query_timing(&self) -> ClientQueryTiming {
         ClientQueryTiming {
             port: Arc::downgrade(&self.service.port()),
@@ -1651,16 +1670,16 @@ impl GovernedQueryStatementOwner {
         }
     }
 
-    /// Transfer the one timing observation to the original command execution edge.
-    pub fn take_control_timing(&mut self) -> Option<ClientQueryTiming> {
-        std::mem::take(&mut self.control_start_pending).then(|| self.client_query_timing())
+    /// The report of the stage that does the work of a command without Tasks.
+    pub fn command_start(&self) -> CommandStart {
+        CommandStart::new(self.decision())
     }
 
-    pub fn observe_control_start(&mut self) {
-        if let Some(timing) = self.take_control_timing()
-            && self.scope.check().is_ok()
-        {
-            timing.start_control();
+    /// A command without Tasks runs from here, once it is admitted.
+    pub fn observe_execution(&self) {
+        let decision = self.decision();
+        if decision.place.is_granted() && self.scope.check().is_ok() {
+            decision.begin_execution();
         }
     }
 

@@ -469,6 +469,8 @@ fn walk_factor(
         }
         Relation::Lateral(node) => walk_query(node.query.as_mut(), visible_ctes, state),
         Relation::Aliased(alias) => walk_factor(&mut alias.relation, visible_ctes, state),
+        Relation::Sampled(sampled) => walk_factor(&mut sampled.relation, visible_ctes, state),
+        Relation::Pivot(pivot) => walk_factor(&mut pivot.input, visible_ctes, state),
         Relation::Join(join) => {
             walk_factor(&mut join.left, visible_ctes, state);
             walk_factor(&mut join.right, visible_ctes, state);

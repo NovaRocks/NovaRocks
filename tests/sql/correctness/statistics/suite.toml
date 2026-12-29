@@ -81,42 +81,34 @@ catalogs = ["ice_rest"]
 [case_conditions.stats_aggregate_group_ndv]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_catalog_row_count_not_table_name]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_multikey_join_ndv]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_no_collapse_and_chain]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_or_selectivity]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_outer_semi_anti_card]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_overflow_saturation]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_setop_rowcount]
 explicit_only = false
 catalogs = ["ice_rest"]
-session = { pipeline_dop = 5 }
 
 [case_conditions.stats_temporal_range]
 explicit_only = false

@@ -1498,6 +1498,7 @@ fn unsplit_request_chooses_its_input_before_enforcing_a_gather() {
         let root = memo.new_group(MExpr {
             id: memo.next_expr_id(),
             op: Operator::PhysicalTopN(TopNOp {
+                with_ties: false,
                 items: vec![],
                 limit: Some(5),
                 offset: Some(2),
@@ -1531,6 +1532,7 @@ fn a_matched_sender_is_visible_to_filter_placement_without_a_second_gather() {
     let (mut memo, scan) = single_scan_memo();
     memo.topn_workers = Some(3.);
     let request = TopNOp {
+        with_ties: false,
         items: vec![],
         limit: Some(5),
         offset: Some(2),

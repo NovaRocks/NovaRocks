@@ -163,6 +163,7 @@ fn value_form_marker_query(
         }),
         order_by: Vec::new(),
         limit: None,
+        with_ties: false,
         offset: None,
         output_columns: vec![marker_output],
         local_cte_ids: Vec::new(),
@@ -739,6 +740,9 @@ impl<'a> AnalyzerContext<'a> {
         sq_info: &SubqueryInfo,
     ) -> Result<bool, AnalyzeError> {
         match rel {
+            Relation::Sampled(sampled) => {
+                self.rewrite_subquery_in_relation(&mut sampled.input, scope, sq_info)
+            }
             Relation::Join(join_box) => {
                 if self.rewrite_subquery_in_relation(&mut join_box.left, scope, sq_info)? {
                     return Ok(true);
@@ -1396,6 +1400,7 @@ impl<'a> AnalyzerContext<'a> {
             is_internal: false,
         }];
         modified_sub.limit = Some(1);
+        modified_sub.with_ties = false;
         let output_columns = modified_sub.output_columns.clone();
         let sub_rel = Relation::Subquery {
             query: novarocks_sql_parser::ast::AstBox::new(modified_sub),
@@ -1424,6 +1429,7 @@ impl<'a> AnalyzerContext<'a> {
                 ),
             }),
             using: Vec::new(),
+            lateral: None,
         }));
 
         let replacement = TypedExpr {
@@ -1489,6 +1495,7 @@ impl<'a> AnalyzerContext<'a> {
             join_type: JoinKind::Cross,
             condition: None,
             using: Vec::new(),
+            lateral: None,
         }));
 
         let replacement = TypedExpr {
@@ -1733,6 +1740,7 @@ impl<'a> AnalyzerContext<'a> {
                 join_type,
                 condition: join_condition,
                 using: Vec::new(),
+                lateral: None,
             },
         )));
 
@@ -1784,6 +1792,7 @@ impl<'a> AnalyzerContext<'a> {
             is_internal: false,
         }];
         resolved_sub.limit = Some(1);
+        resolved_sub.with_ties = false;
 
         let sub_rel = Relation::Subquery {
             query: novarocks_sql_parser::ast::AstBox::new(resolved_sub),
@@ -1820,6 +1829,7 @@ impl<'a> AnalyzerContext<'a> {
                     ),
                 }),
                 using: Vec::new(),
+                lateral: None,
             },
         )));
 
@@ -2209,6 +2219,7 @@ impl<'a> AnalyzerContext<'a> {
                 join_type: JoinKind::LeftOuter,
                 condition: Some(eq_cond),
                 using: Vec::new(),
+                lateral: None,
             }));
             let (joined_from, null_exists) = match null_marker {
                 Some((null_rel, null_exists)) => (
@@ -2219,6 +2230,7 @@ impl<'a> AnalyzerContext<'a> {
                         join_type: JoinKind::LeftOuter,
                         condition: Some(bool_literal(true)),
                         using: Vec::new(),
+                        lateral: None,
                     })),
                     Some(null_exists),
                 ),
@@ -2233,6 +2245,7 @@ impl<'a> AnalyzerContext<'a> {
                         join_type: JoinKind::LeftOuter,
                         condition: Some(bool_literal(true)),
                         using: Vec::new(),
+                        lateral: None,
                     })),
                     Some(any_exists),
                 ),
@@ -2335,6 +2348,7 @@ impl<'a> AnalyzerContext<'a> {
                     join_type,
                     condition: Some(eq_cond),
                     using: Vec::new(),
+                    lateral: None,
                 },
             )));
             Self::remove_placeholder_from_filter(&mut select.filter, sq_info.id);
@@ -2828,6 +2842,7 @@ impl<'a> AnalyzerContext<'a> {
                 join_type,
                 condition: join_cond,
                 using: Vec::new(),
+                lateral: None,
             },
         )));
 
@@ -2937,6 +2952,7 @@ impl<'a> AnalyzerContext<'a> {
                     join_type: JoinKind::LeftOuter,
                     condition: corr_join_conds,
                     using: Vec::new(),
+                    lateral: None,
                 },
             )));
 
@@ -2986,6 +3002,7 @@ impl<'a> AnalyzerContext<'a> {
                     join_type: JoinKind::Cross,
                     condition: None,
                     using: Vec::new(),
+                    lateral: None,
                 },
             )));
 
@@ -3028,7 +3045,7 @@ impl<'a> AnalyzerContext<'a> {
             materialized_values: self.materialized_values,
             statement_relation: self.statement_relation,
             prepared_parameters: self.prepared_parameters,
-            table_sequence: self.table_sequence,
+            relation_arguments: self.relation_arguments,
             control: self.control,
             constant_policy: self.constant_policy,
             catalog: self.catalog,
@@ -3042,6 +3059,7 @@ impl<'a> AnalyzerContext<'a> {
             next_subquery_id: std::cell::Cell::new(self.next_subquery_id.get()),
             collected_subqueries: std::cell::RefCell::new(Vec::new()),
             cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
+            enclosing: None,
         };
 
         let result = child_ctx.analyze_query_with_outer_scope_inner(query, outer_scope)?;
@@ -3108,6 +3126,7 @@ impl<'a> AnalyzerContext<'a> {
                     ctx.validate_grouping_calls(&select.group_by)?;
                 }
                 let limit = super::helpers::extract_limit(modifiers, ctx.prepared_parameters)?;
+                let with_ties = super::helpers::limit_keeps_ties(modifiers)?;
                 let offset = super::helpers::extract_offset(modifiers, ctx.prepared_parameters)?;
 
                 Ok((
@@ -3115,6 +3134,7 @@ impl<'a> AnalyzerContext<'a> {
                         body,
                         order_by,
                         limit,
+                        with_ties,
                         offset,
                         output_columns: cols,
                         local_cte_ids,
@@ -3127,6 +3147,7 @@ impl<'a> AnalyzerContext<'a> {
                 let order_by =
                     ctx.analyze_order_by(modifiers.order_by.as_ref(), set_expr, &cols, &body)?;
                 let limit = super::helpers::extract_limit(modifiers, ctx.prepared_parameters)?;
+                let with_ties = super::helpers::limit_keeps_ties(modifiers)?;
                 let offset = super::helpers::extract_offset(modifiers, ctx.prepared_parameters)?;
 
                 Ok((
@@ -3134,6 +3155,7 @@ impl<'a> AnalyzerContext<'a> {
                         body,
                         order_by,
                         limit,
+                        with_ties,
                         offset,
                         output_columns: cols,
                         local_cte_ids,
@@ -3940,6 +3962,7 @@ fn json_query_references_outer_scope(
             Relation::Subquery { query, .. } => {
                 json_query_references_outer_scope(query, inner, outer)
             }
+            Relation::Sampled(sampled) => nested_relation(&sampled.input, inner, outer),
             Relation::Join(join) => {
                 nested_relation(&join.left, inner, outer)
                     || nested_relation(&join.right, inner, outer)
@@ -4000,6 +4023,9 @@ fn relation_node_references_outer_scope(
         }
         Relation::Subquery { query, .. } => {
             query_references_outer_scope(query, inner_scope, outer_scope)
+        }
+        Relation::Sampled(sampled) => {
+            relation_node_references_outer_scope(&sampled.input, inner_scope, outer_scope)
         }
         Relation::Unnest(unnest) => unnest
             .args
@@ -4206,6 +4232,7 @@ fn relation_first_output_column(rel: &Relation, scope: &AnalyzerScope) -> Option
             })
         }
         Relation::Join(j) => relation_first_output_column(&j.left, scope),
+        Relation::Sampled(sampled) => relation_first_output_column(&sampled.input, scope),
         Relation::GenerateSeries(g) => {
             if g.output_column_id == crate::column_id::ColumnId::UNSET {
                 None
@@ -4249,6 +4276,7 @@ fn attach_aux_join(
         join_type: JoinKind::LeftOuter,
         condition,
         using: Vec::new(),
+        lateral: None,
     }));
 }
 
@@ -4718,6 +4746,7 @@ fn relation_exposes_qualifier(rel: &Relation, qual_lower: &str) -> bool {
             .as_deref()
             .map(|n| n.eq_ignore_ascii_case(qual_lower))
             .unwrap_or(false),
+        Relation::Sampled(sampled) => relation_exposes_qualifier(&sampled.input, qual_lower),
         Relation::Join(j) => {
             relation_exposes_qualifier(&j.left, qual_lower)
                 || relation_exposes_qualifier(&j.right, qual_lower)
@@ -4764,6 +4793,7 @@ fn relation_exposes_column(rel: &Relation, col_lower: &str) -> bool {
             .output_columns
             .iter()
             .any(|c| c.name.eq_ignore_ascii_case(col_lower)),
+        Relation::Sampled(sampled) => relation_exposes_column(&sampled.input, col_lower),
         Relation::Join(j) => {
             relation_exposes_column(&j.left, col_lower)
                 || relation_exposes_column(&j.right, col_lower)
@@ -4843,6 +4873,9 @@ fn expr_contains_placeholder_in_relation(rel: &Relation, placeholder_id: usize) 
                 .unwrap_or(false)
                 || expr_contains_placeholder_in_relation(&j.left, placeholder_id)
                 || expr_contains_placeholder_in_relation(&j.right, placeholder_id)
+        }
+        Relation::Sampled(sampled) => {
+            expr_contains_placeholder_in_relation(&sampled.input, placeholder_id)
         }
         _ => false,
     }

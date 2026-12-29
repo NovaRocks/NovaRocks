@@ -26,7 +26,7 @@ const PER_NODE: u64 = 48 * 1024 * 1024;
 
 fn read(frame: &str) -> String {
     format!(
-        "WITH SESSION novarocks_pipeline_dop=1, query_max_memory_per_node='{PER_NODE}B' \
+        "WITH SESSION task_concurrency=1, query_max_memory_per_node='{PER_NODE}B' \
         SELECT payload FROM (SELECT payload,count(*) OVER ({frame}) AS n \
         FROM window_retention.fixture.samples) s WHERE n > 0"
     )

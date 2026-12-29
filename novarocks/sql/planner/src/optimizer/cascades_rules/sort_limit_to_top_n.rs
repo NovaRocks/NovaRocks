@@ -148,6 +148,7 @@ fn rewrite_one_sort(
         op: Operator::LogicalTopN(TopNOp {
             items: sort_op.items.clone(),
             limit: limit_op.limit,
+            with_ties: limit_op.with_ties,
             offset: limit_op.offset,
             phase: TopNPhase::Final,
             is_split: false,

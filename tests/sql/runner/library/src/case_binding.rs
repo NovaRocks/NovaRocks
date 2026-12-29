@@ -60,8 +60,16 @@ impl CaseBinding {
             .filter(|catalog| catalogs.is_empty() || catalogs.contains(*catalog))
             .cloned()
             .or_else(|| catalogs.first().filter(|_| catalogs.len() == 1).cloned());
-        let owned_schemas =
+        let mut owned_schemas =
             fixture_context::case_owned_schemas(case, &catalogs, catalog.as_deref(), &databases);
+        if let Some(db) = case.expected_variables.get("mysql_db") {
+            owned_schemas.extend(
+                ctx.fixture_manifest
+                    .catalogs_for_case(&case.case_id)
+                    .filter(|p| p.is_mysql())
+                    .map(|p| (p.name().to_owned(), db.clone())),
+            );
+        }
         let resolve = |value: &str, role: &str| {
             config::substitute_placeholders(value, &case.expected_variables, role).ok()
         };

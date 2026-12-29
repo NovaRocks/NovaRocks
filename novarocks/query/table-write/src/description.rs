@@ -73,6 +73,16 @@ impl WriteDescriptions for WriteEngines {
                     })
                     .await?;
                 WriteDescription {
+                    bindings: Some(
+                        self.insert_engine
+                            .explain_kernel()
+                            .source()
+                            .description_catalog(
+                                compiler.catalog_requests.clone(),
+                                &prepared.bindings,
+                            )
+                            .map_err(novarocks_query::command_result::internal_error)?,
+                    ),
                     query: prepared.query,
                     assignments: Some(Arc::new(prepared.assignments)),
                     ctas_target: None,
@@ -98,6 +108,7 @@ impl WriteDescriptions for WriteEngines {
                 let preparation =
                     dml_result(preparation).map_err(routed_execution_service_error)?;
                 WriteDescription {
+                    bindings: None,
                     query: preparation.query,
                     assignments: None,
                     ctas_target: None,
@@ -143,6 +154,7 @@ impl WriteDescriptions for WriteEngines {
                 .map_err(|error| error.into_dml_error(Some(source)));
                 let prepared = dml_result(prepared).map_err(routed_execution_service_error)?;
                 WriteDescription {
+                    bindings: None,
                     query: prepared.query,
                     assignments: prepared.assignments,
                     ctas_target: None,
@@ -170,6 +182,7 @@ impl WriteDescriptions for WriteEngines {
                         internal_error("CTAS description preparation has no proven exit")
                     })??;
                 WriteDescription {
+                    bindings: None,
                     query: prepared.query,
                     assignments: None,
                     ctas_target: prepared

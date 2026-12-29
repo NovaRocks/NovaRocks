@@ -219,7 +219,7 @@ pub(super) fn query_drop(
     let cancel = pending.cancel_handle();
     let deadline = selected.deadline;
     let (outcome, coordination, hits, ended, killed, joined) = thread::scope(|scope| {
-        // Borrow the original session: its SET pipeline_dop effects and this
+        // Borrow the original session: its SET task_concurrency effects and this
         // exact armed statement remain with the existing row-level contract.
         let query = thread::Builder::new()
             .name("small-slots-original-row-level-sql".into())

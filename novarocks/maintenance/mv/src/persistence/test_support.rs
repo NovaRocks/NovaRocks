@@ -155,9 +155,11 @@ pub fn relation(occurrence_id: u32, object_value: u8, qualifier: &str) -> Bindin
         occurrence_id,
         catalog_at_binding: "ice".to_string(),
         namespace_at_binding: "sales".to_string(),
+        source_namespace: vec!["sales".to_string()],
         relation_at_binding: "orders".to_string(),
         qualifier_at_binding: qualifier.to_string(),
         selection: ReadSelection::Current,
+        view_path: Vec::new(),
         data_version: keyed::DataVersionFormat::from_issued_fact(exact.data_version()).unwrap(),
         facts: SourceBindingFacts {
             occurrence: Bytes::copy_from_slice(&occurrence_id.to_be_bytes()),

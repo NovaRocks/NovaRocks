@@ -182,6 +182,7 @@ impl RunNames {
                     "ambiguous SQL case identity {suite}/{case}"
                 );
                 let source = std::fs::read_to_string(file)?;
+                let source = crate::parser::engine_source(&source)?;
                 let mut declared = namespace_declarations(&source)?;
                 if case_inputs.contains(&(suite.clone(), case.to_string())) {
                     crate::hms_case_input::add_recipe_names(&source, &mut declared)?;
@@ -288,8 +289,15 @@ impl RunNames {
                     .file_stem()
                     .and_then(|v| v.to_str())
                     .context("invalid case identity")?;
-                let variables = crate::config::case_placeholder_variables(&variables, case)?;
+                let mut variables = crate::config::case_placeholder_variables(&variables, case)?;
                 let requirements = config_suite.manifest.requirements(&manifest_path, case);
+                if requirements.requires_mysql() {
+                    // This inventory parses SQL before a runtime case owns its database.
+                    variables.insert(
+                        "mysql_db".into(),
+                        novarocks_cluster_harness::mysql::private_database(),
+                    );
+                }
                 if requirements.conditions.case_input.is_some() {
                     ensure!(
                         case == crate::hms_case_input::CASE
@@ -299,7 +307,10 @@ impl RunNames {
                         "HMS deferred q12 requires its selected preconfigured catalog"
                     );
                 } else {
-                    rendered.push(render_expected(&std::fs::read_to_string(file)?, &variables));
+                    rendered.push(render_expected(
+                        &crate::parser::engine_source(&std::fs::read_to_string(file)?)?,
+                        &variables,
+                    ));
                 }
             }
         }
@@ -564,8 +575,16 @@ pub(crate) fn case_requirements(
         definition.steps.iter().any(|step| !step.sql.is_empty()),
         "SQL case contains no executable steps"
     );
+    ensure!(
+        requirements.requires_mysql()
+            || !definition
+                .steps
+                .iter()
+                .any(|step| step.meta.mysql_native.is_some() || step.sql.contains("${mysql_db}")),
+        "MySQL steps require a MySQL catalog"
+    );
     requirements
-        .derive_from_source(file, &source, &definition)
+        .derive_from_source(file, &crate::parser::engine_source(&source)?, &definition)
         .context("resolve execution conditions")?;
     Ok((requirements, definition, digest))
 }
@@ -616,6 +635,7 @@ pub(crate) fn filter_selected_sources(
     let mut publication_steps = BTreeMap::new();
     let mut plans = BTreeMap::<String, BTreeMap<_, _>>::new();
     let mut source_digests = BTreeMap::new();
+    let mut paused = Vec::new();
     let mut excluded_explicit = BTreeMap::<String, Vec<String>>::new();
     for (suite, files) in sources {
         let manifest = &suites[suite].manifest;
@@ -651,6 +671,13 @@ pub(crate) fn filter_selected_sources(
                     .entry(suite.clone())
                     .or_default()
                     .push(id.into());
+                continue;
+            }
+            if !cli.list_declarations
+                && let Some(reason) = manifest.paused_reason(id, cli)
+            {
+                eprintln!("sql-case:{suite}/{id} paused: {reason}");
+                paused.push(format!("sql-case:{suite}/{id}: {reason}"));
                 continue;
             }
             match case_requirements(&suites[suite], id, file, meta_re, marker_re) {
@@ -689,6 +716,14 @@ pub(crate) fn filter_selected_sources(
         load_failures.insert(suite.clone(), failures);
         requirements.insert(suite.clone(), effective);
     }
+    ensure!(
+        cli.list_suites
+            || paused.is_empty()
+            || selected.values().any(|v| !v.is_empty())
+            || load_failures.values().any(|v| !v.is_empty()),
+        "all selected SQL cases paused: {}",
+        paused.join(", ")
+    );
     Ok(SelectedSources {
         files: selected,
         load_failures,
@@ -735,7 +770,7 @@ pub(crate) fn case_owned_schemas(
     for step in case
         .steps
         .iter()
-        .filter(|step| !crate::shell::is_shell_step(&step.sql))
+        .filter(|step| step.meta.mysql_native.is_none() && !crate::shell::is_shell_step(&step.sql))
     {
         let Ok(statements) = crate::session::split_trino_sql_statements(&step.sql) else {
             continue;

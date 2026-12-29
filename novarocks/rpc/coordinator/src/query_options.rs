@@ -25,7 +25,8 @@ pub fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
     wire::QueryOptions {
         query_max_run_time_ms: src.query_max_run_time_ms,
         enable_profile: src.enable_profile,
-        pipeline_dop: src.pipeline_dop.unwrap_or_default(),
+        task_concurrency: src.task_concurrency,
+        max_drivers_per_task: src.max_drivers_per_task,
         query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
@@ -61,7 +62,7 @@ mod tests {
             query_max_run_time_ms: Some(60_000),
             enable_profile: true,
             runtime_profile_report_interval: Some(7),
-            pipeline_dop: Some(8),
+            task_concurrency: Some(8),
             query_memory_limit_per_node_bytes: Some(1 << 20),
             runtime_filter_scan_wait_time_ms: Some(250),
             runtime_filter_wait_timeout_ms: Some(5_000),
@@ -84,7 +85,7 @@ mod tests {
         let opts = super::encode_query_options(&query_options);
         assert_eq!(opts.query_max_run_time_ms, Some(60_000));
         assert_eq!(opts.runtime_profile_report_interval, 7);
-        assert_eq!(opts.pipeline_dop, 8);
+        assert_eq!(opts.task_concurrency, Some(8));
         assert_eq!(opts.query_memory_limit_per_node_bytes, Some(1 << 20));
         assert_eq!(opts.runtime_filter_wait_timeout_ms, Some(5_000));
         assert!(opts.enable_scan_datacache);

@@ -348,14 +348,16 @@ fn emit(
             source,
             version,
             counters,
+            user_memory,
         } => {
             use novarocks_execution::runtime::exchange::TestEventObserver;
             observer.observe(&format!(
-                "{} execution_id={}:{}:{} stage={} task={} backend={} source={source} version={version} cpu_ns={:?} input_bytes={:?} written_bytes={:?}",
+                "{} execution_id={}:{}:{} stage={} task={} backend={} source={source} version={version} cpu_ns={:?} input_bytes={:?} written_bytes={:?} network_bytes={:?} processed_rows={:?} total_drivers={:?} queued_drivers={:?} running_drivers={:?} blocked_drivers={:?} completed_drivers={:?} memory_waiting={:?} user_memory={:?}",
                 novarocks_observation_markers::TASK_USAGE_SAMPLED,
                 execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
                 identity.stage_id().get(), identity.task_id().get(), identity.worker_process_id(),
                 counters.cpu_time_nanos, counters.physical_input_bytes, counters.physical_written_bytes,
+                counters.internal_network_input_bytes, counters.processed_rows, counters.total_drivers, counters.queued_drivers, counters.running_drivers, counters.blocked_drivers, counters.completed_drivers, counters.waiting_for_memory, user_memory,
             ));
         }
         TaskProtocolEvent::TaskTerminalRetained { identity, state } => {

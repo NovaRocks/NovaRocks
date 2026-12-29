@@ -44,9 +44,27 @@ INNER JOIN ${case_db}.explain_analyze_actuals_r r ON l.k = r.k;
 -- @result_contains=ROW NUMBER
 -- @result_contains=sort=None, K=unbounded
 -- @result_contains=lane-input [ROW_NUMBER]: nonempty=1/4, avg=1.00, relative-stddev=173.21%
-EXPLAIN ANALYZE WITH SESSION novarocks_pipeline_dop = 4
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 4
 SELECT k, row_number() OVER (PARTITION BY k) AS rn
 FROM (VALUES 1,1,1,1) t(k);
+
+-- The same table supports a single compute lane fed by multiple scan drivers.
+-- @skip_result_check=true
+-- @result_contains=ScanParallelism:
+-- @result_contains=ConnectorScanWidth=2
+-- @result_contains=ConnectorTaskLimit=2
+-- @result_contains=ConnectorComputeWidth=1
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 1, max_drivers_per_task = 2
+SELECT k, v FROM ${case_db}.explain_analyze_actuals_l;
+
+-- The same input can also feed the four computation lanes from one reader.
+-- @skip_result_check=true
+-- @result_contains=ConnectorScanWidth=1
+-- @result_contains=ConnectorTaskLimit=1
+-- @result_contains=ConnectorComputeWidth=4
+-- @result_contains=ConnectorTaskPeakActiveSplits=1
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 4, max_drivers_per_task = 1
+SELECT k, v FROM ${case_db}.explain_analyze_actuals_l;
 
 -- @skip_trino=NovaRocks per-Task accounting and physical operator names.
 -- @skip_result_check=true

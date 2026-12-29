@@ -862,6 +862,7 @@ message TopNReduction {
   oneof kind {
     novarocks.physical_control_v2.Empty rows = 1;
     GroupedStates grouped_states = 2;
+    novarocks.physical_control_v2.Empty rows_with_ties = 3;
   }
 }
 message GroupedStates {

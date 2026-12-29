@@ -907,6 +907,30 @@ pub(crate) fn format_join_key_work_from_profile_trees(trees: &[RuntimeProfileTre
     )
 }
 
+/// Report each Task separately. Widths and high watermarks cannot be summed.
+pub(crate) fn format_scan_parallelism_from_profile_trees(
+    trees: &[RuntimeProfileTree],
+) -> Vec<String> {
+    format_operator_counters_from_profile_trees(
+        trees,
+        "ScanParallelism",
+        &[
+            "ConnectorDriverThreads",
+            "ConnectorTaskLimit",
+            "ConnectorScanWidth",
+            "ConnectorComputeWidth",
+            "ConnectorPeakActiveSplits",
+            "ConnectorPeakActiveReaders",
+            "ConnectorTaskPeakActiveSplits",
+            "ConnectorSessionConcurrency",
+            "ConnectorSessionScanLimit",
+            "ConnectorWorkerConcurrency",
+            "ConnectorWorkerScanLimit",
+            "ConnectorPositionSenderWidth",
+        ],
+    )
+}
+
 pub(crate) fn format_exchange_output_from_profile_trees(
     trees: &[RuntimeProfileTree],
 ) -> Vec<String> {

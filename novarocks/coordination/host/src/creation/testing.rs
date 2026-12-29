@@ -108,7 +108,7 @@ impl Fixture {
             TaskCreationFacts {
                 identity,
                 node_execution: NodeExecutionRef::new(execution(), self.coordinator, self.backend),
-                pipeline_dop: NonZeroUsize::new(2).expect("nonzero"),
+                width: std::num::NonZeroUsize::new(2).expect("nonzero").into(),
                 split_plan_nodes: Vec::new(),
             },
             services,

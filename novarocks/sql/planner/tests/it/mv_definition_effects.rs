@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+mod mv_persistence;
+
 use std::error::Error;
 use std::sync::Arc;
 
@@ -116,6 +118,7 @@ struct StoredViewCatalog(SqlViewDefinition);
 impl StoredViewCatalog {
     fn new(sql: &str, value_type: FunctionValueType) -> Self {
         Self(SqlViewDefinition {
+            materialized: false,
             execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity: TableIdentity::new("iceberg", DATABASE, "v"),
             origin: SqlViewOrigin::Iceberg {
@@ -276,6 +279,17 @@ fn caller_session_is_detected_before_current_syntax_becomes_a_constant() {
             )),
         )
         .unwrap();
+    }
+}
+
+#[test]
+fn a_sample_is_volatile_for_every_percentage() {
+    for percentage in ["0", "50", "100"] {
+        let sql = format!("SELECT x FROM (VALUES 1) t(x) TABLESAMPLE BERNOULLI ({percentage})");
+        assert_effect(
+            analyze_definition(installed![Numeric, Value], &sql).unwrap_err(),
+            VOLATILE_RANDOM,
+        );
     }
 }
 

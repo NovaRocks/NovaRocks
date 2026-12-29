@@ -718,6 +718,34 @@
 | `http-server.authentication.jwt.required-issuer` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Required token issuer |
 | `http-server.authentication.jwt.user-mapping.file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | JWT identity mapping rules |
 | `http-server.authentication.jwt.user-mapping.pattern` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | JWT identity mapping pattern |
+| `http-server.authentication.oauth2.access-token-issuer` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Expected access token issuer |
+| `http-server.authentication.oauth2.additional-audiences` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Additional trusted audiences |
+| `http-server.authentication.oauth2.audience` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Additional trusted audiences |
+| `http-server.authentication.oauth2.auth-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Authorization endpoint |
+| `http-server.authentication.oauth2.challenge-timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Authorization challenge lifetime |
+| `http-server.authentication.oauth2.client-id` | `config.properties` | coordinator | required |  | novarocks-server-process | OAuth2 Coordinator client identifier |
+| `http-server.authentication.oauth2.client-secret` | `config.properties` | coordinator | required |  | novarocks-server-process | OAuth2 Coordinator client secret |
+| `http-server.authentication.oauth2.domain-hint` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Account selection domain |
+| `http-server.authentication.oauth2.end-session-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Static end session endpoint |
+| `http-server.authentication.oauth2.issuer` | `config.properties` | coordinator | required |  | novarocks-server-process | OAuth2 Provider issuer |
+| `http-server.authentication.oauth2.jwks-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Public signing key endpoint |
+| `http-server.authentication.oauth2.jwt-type` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Expected JWT type |
+| `http-server.authentication.oauth2.max-clock-skew` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Allowed clock skew |
+| `http-server.authentication.oauth2.oidc.discovery` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Discover OpenID Connect endpoints |
+| `http-server.authentication.oauth2.oidc.discovery.timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Discovery retry window |
+| `http-server.authentication.oauth2.oidc.use-userinfo-endpoint` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Use the discovered or explicit UserInfo endpoint |
+| `http-server.authentication.oauth2.principal-field` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 User identity claim |
+| `http-server.authentication.oauth2.refresh-tokens` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.audience` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.refresh-tokens.secret-key` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.scopes` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Requested scopes |
+| `http-server.authentication.oauth2.state-key` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 State signing secret |
+| `http-server.authentication.oauth2.token-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Token endpoint |
+| `http-server.authentication.oauth2.user-mapping.file` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 User mapping rules |
+| `http-server.authentication.oauth2.user-mapping.pattern` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 User mapping pattern |
+| `http-server.authentication.oauth2.userinfo-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 UserInfo endpoint |
 | `http-server.authentication.password.user-mapping.file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | PASSWORD identity mapping rules |
 | `http-server.authentication.password.user-mapping.pattern` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | PASSWORD identity mapping pattern |
 | `http-server.authentication.type` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Ordered authentication methods for effective HTTPS |
@@ -1070,6 +1098,70 @@
 | `node.location` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node.pool` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node.prefer-ipv6-address` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.authentication.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.authentication.krb5.name-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.authentication.krb5.principal` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.authentication.krb5.remote-service-name` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.authentication.krb5.service-principal-pattern` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.buffer-pool-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.connect-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.destination-idle-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http-proxy.password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http-proxy.secure` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http-proxy.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http2.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http2.input-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http2.session-receive-window-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.http2.stream-receive-window-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.https.automatic-shared-secret` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.https.excluded-cipher` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.https.hostname-verification` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.https.included-cipher` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.idle-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.keep-alive-interval` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.key-store-password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.key-store-path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.compression.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.flush-interval` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.max-history` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.max-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.log.queue-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-connections` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http-client.max-connections-per-server` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-content-length` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-direct-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-heap-memory` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-request-header-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-requests-queued-per-destination` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-response-content-length` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-response-header-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.max-threads` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.min-threads` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.read-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.record-request-complete` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.request-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.request-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.response-buffer-size` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.secure-random-algorithm` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.selector-count` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.socks-proxy` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.strict-event-ordering` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.tcp-keep-alive-idle-time` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.timeout-concurrency` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.timeout-threads` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.track-memory-allocations` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.trust-store-password` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.trust-store-path` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.use-blocking-connect` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http-client.use-virtual-threads` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `oauth2-jwk.http.authentication.krb5.config` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http.authentication.krb5.credential-cache` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http.authentication.krb5.keytab` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `oauth2-jwk.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `openmetrics.jmx-object-names` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `optimizer.allow-unsafe-pushdown` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `optimizer.complex-expression-pushdown.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
@@ -1294,7 +1386,7 @@
 | `statistics-precalculation-for-pushdown.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `task-retry-attempts-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.client.timeout` | `config.properties` | worker | supported |  | novarocks-server-process | Time without a live subscription or valid access before local abandonment |
-| `task.concurrency` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.concurrency` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Local computation width request for this role |
 | `task.cpu-timer-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.driver-timeout-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.http-notification-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -1303,7 +1395,7 @@
 | `task.info-refresh-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.info-update-interval` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.info.max-age` | `config.properties` | worker | supported |  | novarocks-server-process | Time to retain terminal Task and node execution information |
-| `task.initial-splits-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.initial-splits-per-node` | `config.properties` | coordinator, worker | accepted-no-effect | performance | novarocks-server-process | Initial split target is not applied |
 | `task.interrupt-stuck-split-tasks-detection-interval` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.interrupt-stuck-split-tasks-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.interrupt-stuck-split-tasks-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -1312,16 +1404,16 @@
 | `task.level-absolute-priority` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.level-time-multiplier` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.low-memory-killer.policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-process | Resource limits or memory accounting |
-| `task.max-drivers-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.max-drivers-per-task` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Maximum active scan splits per task on the worker |
 | `task.max-index-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.max-local-exchange-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-process | Shared retained byte watermark per local exchange or fan-in queue |
 | `task.max-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.max-partial-aggregation-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.max-partial-top-n-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `task.max-worker-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.max-worker-threads` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Driver threads on the worker, as a count or a multiple of available processors |
 | `task.max-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `task.min-drivers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `task.min-drivers-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.min-drivers` | `config.properties` | coordinator, worker | accepted-no-effect | performance | novarocks-server-process | Worker minimum driver target is not applied |
+| `task.min-drivers-per-task` | `config.properties` | coordinator, worker | accepted-no-effect | performance | novarocks-server-process | Per-task driver reservation is not applied |
 | `task.min-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.operator-pre-allocated-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.partitioned-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -1331,7 +1423,7 @@
 | `task.scale-writers.max-writer-memory-percentage` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.shard.max-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.share-index-loading` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `task.split-concurrency-adjustment-interval` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.split-concurrency-adjustment-interval` | `config.properties` | coordinator, worker | accepted-no-effect | performance | novarocks-server-process | Periodic split concurrency adjustment is not applied |
 | `task.statistics-cpu-timer-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.status-refresh-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.task-notification-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -1490,7 +1582,7 @@
 | `novarocks.runtime.mem-limit` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-process | Process memory bound |
 | `novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.optimizer-query-mem-limit-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Bytes |
-| `novarocks.runtime.pipeline-exec-thread-pool-thread-num` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-process | Count |
+| `novarocks.runtime.pipeline-exec-thread-pool-thread-num` | `novarocks.properties` | coordinator | supported |  | novarocks-server-process | Coordinator CPU executor thread count |
 | `novarocks.runtime.prefetch-input-bytes-per-stream` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Bytes |
 | `novarocks.runtime.prefetch-max-candidates` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.prefetch-pause-release-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Milliseconds |

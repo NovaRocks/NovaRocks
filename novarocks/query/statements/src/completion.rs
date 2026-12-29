@@ -157,6 +157,9 @@ fn render_profile_result(
         crate::completion::profile::format_join_key_work_from_profile_trees(&fragment_profiles),
     );
     lines.extend(
+        crate::completion::profile::format_scan_parallelism_from_profile_trees(&fragment_profiles),
+    );
+    lines.extend(
         crate::completion::profile::format_exchange_output_from_profile_trees(&fragment_profiles),
     );
     lines.extend(rendered);

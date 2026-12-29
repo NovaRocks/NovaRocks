@@ -31,32 +31,34 @@ pub(crate) enum RestFixture {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FixtureVariant {
     pub rest: RestFixture,
-    pub storage: FixtureStorageKind,
+    pub storage: Option<FixtureStorageKind>,
+    pub mysql: Option<u8>,
     pub prepared_dataset: Option<PreparedDatasetRequirement>,
     pub publication_proxy: bool,
     pub mv_hook: bool,
 }
 
 impl FixtureVariant {
-    fn bind(requirements: &CaseRequirements, storage: FixtureStorageKind) -> Result<Self> {
+    fn bind(requirements: &CaseRequirements, storage: Option<FixtureStorageKind>) -> Result<Self> {
+        let storage = storage.filter(|_| requirements.requires_rest());
+        ensure!(
+            storage.is_some() || !requirements.requires_rest(),
+            "missing storage for REST fixture"
+        );
         let rest = match requirements.conditions.rest_isolation {
             Some(RestIsolation::Mv) => RestFixture::Mv,
             _ => RestFixture::Shared,
         };
         let exclusive = rest == RestFixture::Mv;
-        let minio = storage == FixtureStorageKind::Minio;
+        let minio = storage == Some(FixtureStorageKind::Minio);
         ensure!(
-            requirements.conditions.prepared_dataset.is_none()
-                || (!exclusive && storage == FixtureStorageKind::Minio),
+            requirements.conditions.prepared_dataset.is_none() || (!exclusive && minio),
             "prepared_dataset requires the shared MinIO fixture"
-        );
-        ensure!(
-            minio || !requirements.requires_minio_static_credentials,
-            "Iceberg orphan fixture requires MinIO static credentials"
         );
         Ok(Self {
             rest,
             storage,
+            mysql: None,
             prepared_dataset: requirements.conditions.prepared_dataset.clone(),
             publication_proxy: requirements.publication_proxy,
             mv_hook: requirements.mv_hook,
@@ -64,7 +66,9 @@ impl FixtureVariant {
     }
 
     pub(crate) fn label(&self) -> String {
-        let mut label = if let Some(requirement) = &self.prepared_dataset {
+        let mut label = if self.storage.is_none() {
+            String::new()
+        } else if let Some(requirement) = &self.prepared_dataset {
             format!(
                 "dataset/{}/{}",
                 requirement.dataset.as_str(),
@@ -76,6 +80,14 @@ impl FixtureVariant {
                 RestFixture::Mv => "mv-rest".to_owned(),
             }
         };
+        if let Some(line) = self.mysql {
+            if !label.is_empty() {
+                label.push('+');
+            }
+            label.push_str(&format!("mysql-{line}"));
+        } else if self.storage.is_none() {
+            label.push_str("mysql");
+        }
         if self.publication_proxy {
             label.push_str("+publication");
         }
@@ -97,12 +109,27 @@ pub(crate) struct RunVariant {
 }
 
 impl RunVariant {
+    pub(crate) fn expand(self, req: &CaseRequirements, lines: &[u8]) -> Vec<Self> {
+        if !req.requires_mysql() {
+            return vec![self];
+        }
+        req.mysql_versions()
+            .iter()
+            .filter(|line| lines.is_empty() || lines.contains(line))
+            .map(|&line| {
+                let mut variant = self.clone();
+                variant.fixture.mysql = Some(line);
+                variant
+            })
+            .collect()
+    }
+
     pub(crate) fn bind(
         requirements: &CaseRequirements,
-        storage: FixtureStorageKind,
+        storage: impl Into<Option<FixtureStorageKind>>,
         requested_profile: Option<LaunchProfile>,
     ) -> Result<Self> {
-        let fixture = FixtureVariant::bind(requirements, storage)?;
+        let fixture = FixtureVariant::bind(requirements, storage.into())?;
         let preferred = default_profile(requirements);
         let profile = requested_profile.unwrap_or(preferred);
         ensure!(
@@ -127,23 +154,30 @@ pub(crate) fn default_profile(requirements: &CaseRequirements) -> LaunchProfile 
 }
 
 pub(crate) fn offline_fixture_label(requirements: &CaseRequirements) -> String {
-    FixtureVariant::bind(requirements, FixtureStorageKind::Minio)
+    let mut label = FixtureVariant::bind(requirements, Some(FixtureStorageKind::Minio))
         .expect("all declared SQL fixture variants support MinIO")
-        .label()
+        .label();
+    if requirements.requires_mysql() && requirements.requires_rest() {
+        label.push_str("+mysql");
+    }
+    label
 }
 
 pub(crate) fn fixture_by_storage(
     requirements: &CaseRequirements,
 ) -> BTreeMap<&'static str, String> {
+    if !requirements.requires_rest() {
+        return BTreeMap::new();
+    }
     [
         ("minio", FixtureStorageKind::Minio),
         ("aliyun-oss", FixtureStorageKind::NodeLocal),
     ]
     .into_iter()
     .filter_map(|(label, storage)| {
-        FixtureVariant::bind(requirements, storage)
+        FixtureVariant::bind(requirements, Some(storage))
             .ok()
-            .map(|fixture| (label, fixture.label()))
+            .map(|_| (label, offline_fixture_label(requirements)))
     })
     .collect()
 }
@@ -188,7 +222,5 @@ mod tests {
         let labels = fixture_by_storage(&req);
         assert_eq!(labels["minio"], "mv-rest+publication+mv-hook");
         assert_eq!(labels["aliyun-oss"], "mv-rest+publication+mv-hook");
-        req.requires_minio_static_credentials = true;
-        assert!(!fixture_by_storage(&req).contains_key("aliyun-oss"));
     }
 }

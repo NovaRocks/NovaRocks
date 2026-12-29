@@ -1940,6 +1940,7 @@ fn top_n_and_partition_top_n_keep_their_original_candidates() {
             offset: None,
             phase: crate::planner::physical::TopNPhase::Final,
             is_split: false,
+            with_ties: false,
         }),
         PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
             for_window: false,
@@ -1954,6 +1955,7 @@ fn top_n_and_partition_top_n_keep_their_original_candidates() {
             requires_order: false,
             limit: Some(1),
             offset: None,
+            with_ties: false,
         }),
     ] {
         let mut node = leaf(output.clone());

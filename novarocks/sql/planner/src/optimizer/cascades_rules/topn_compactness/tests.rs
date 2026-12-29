@@ -168,6 +168,7 @@ fn topn_with_item(
             offset: Some(offset),
             phase,
             is_split,
+            with_ties: false,
         }),
         children: vec![child_group],
     }
@@ -422,6 +423,48 @@ fn merges_consecutive_topn_when_inner_window_covers_outer() {
         vec![scan_group],
         "merged TopN should bypass the inner TopN"
     );
+}
+
+#[test]
+fn an_outer_topn_with_ties_merges_only_an_inner_topn_with_ties() {
+    fn keep_ties(op: &mut Operator, with_ties: bool) {
+        let Operator::LogicalTopN(topn) = op else {
+            panic!("expected LogicalTopN, got {op:?}");
+        };
+        topn.with_ties = with_ties;
+    }
+    for (inner_ties, outer_ties, merges) in [
+        (false, false, true),
+        (true, false, true),
+        (true, true, true),
+        // The inner cut may have dropped rows equal to the outer boundary.
+        (false, true, false),
+    ] {
+        let mut memo = Memo::new();
+        let scan_group = scan_group(&mut memo);
+        let inner_group = topn_group(&mut memo, 5, 0, TopNPhase::Final, false, scan_group);
+        keep_ties(
+            &mut memo.groups[inner_group].logical_exprs[0].op,
+            inner_ties,
+        );
+        let mut outer = topn(&mut memo, 5, 0, TopNPhase::Final, false, inner_group);
+        keep_ties(&mut outer.op, outer_ties);
+
+        let out = MergeConsecutiveTopN
+            .apply(
+                &outer,
+                &mut memo,
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .unwrap();
+        assert_eq!(out.len(), usize::from(merges), "{inner_ties} {outer_ties}");
+        if let [merged] = out.as_slice() {
+            assert!(matches!(
+                &merged.op,
+                Operator::LogicalTopN(topn) if topn.with_ties == outer_ties
+            ));
+        }
+    }
 }
 
 #[test]

@@ -238,7 +238,7 @@ impl CoordinatorQueryCompiler {
             novarocks_sql::compiler::SqlFunctionCatalog::snapshot(self.functions.as_ref()),
             self.sealed_functions(),
             self.constant_policy(),
-            observe_plan_timing(sql_compile_control_from_execution(execution), timing),
+            observe_analysis_timing(sql_compile_control_from_execution(execution), timing),
             pipeline_dop,
             novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
         );
@@ -256,7 +256,7 @@ impl CoordinatorQueryCompiler {
             Ok(workers) => workers,
             Err(error) => return Ok(Err(error)),
         };
-        plan_within_limit(execution.cancellation(), &encoding_control, async {
+        plan_within_limit(execution.cancellation(), async {
             connector_source
                 .plan_in(
                     authorized,

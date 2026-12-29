@@ -185,6 +185,7 @@ fn rewrite_topn_through_join(
         TopNOp {
             items: topn.items.clone(),
             limit: topn.limit,
+            with_ties: topn.with_ties,
             offset: Some(0),
             phase: TopNPhase::Local { required },
             is_split: false,

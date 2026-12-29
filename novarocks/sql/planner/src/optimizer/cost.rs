@@ -815,6 +815,7 @@ pub(crate) fn distributed_topn_cost(
     let width = cost_row_width(stats);
     let prefix = topn
         .limit
+        .filter(|_| !topn.with_ties)
         .map_or(rows, |k| k as f64 + topn.offset.unwrap_or(0) as f64);
     let final_request = topn.phase == TopNPhase::Final;
     let paired = final_request && topn.is_split;
@@ -838,7 +839,13 @@ pub(crate) fn distributed_topn_cost(
             },
         }
     };
-    if final_request {
+    if final_request && topn.with_ties {
+        // The gather feeds a rank-based final TopN. All candidates may tie.
+        let mut receiver = compute_cost_estimate(input);
+        receiver.network_cost = candidates * width;
+        receiver.known.network = stats.bytes_known();
+        cost = cost.add_sanitized(&receiver);
+    } else if final_request {
         let heads = candidates.min(producers).max(1.);
         let consumed = candidates.min(prefix);
         let bytes = candidates * width;
@@ -930,6 +937,7 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
             let rows = cost_row_count(input_stats);
             let prefix = topn
                 .limit
+                .filter(|_| !topn.with_ties)
                 .map(|k| k as f64 + topn.offset.unwrap_or(0) as f64);
             let held = prefix.map_or(rows, |k| k.min(rows).max(1.));
             // A saturated heap reads the finite prefix and the source width.

@@ -345,6 +345,30 @@ pub struct SplitQueue<S> {
     observable: Arc<Observable>,
 }
 
+/// A group may take a split under its own arbitration lock. Publish the
+/// captured transition only after that lock is released. Both ordinary and
+/// test observers can synchronously re-enter the consumer.
+struct DequeueNotification<'a, S> {
+    queue: &'a SplitQueue<S>,
+    exhausted: bool,
+    #[cfg(novarocks_dev_controls)]
+    snapshot: Option<SplitQueueStats>,
+}
+
+impl<S> Drop for DequeueNotification<'_, S> {
+    fn drop(&mut self) {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(snapshot) = self.snapshot
+            && let Some(observer) = self.queue.observer.get()
+        {
+            observer(QueueEvent::Dequeue, snapshot);
+        }
+        if self.exhausted {
+            self.queue.observable.notify_observers();
+        }
+    }
+}
+
 impl<S: ScheduledSplitFacts> SplitQueue<S> {
     /// An empty queue for one plan node.
     pub fn new(plan_node_id: i32, config: SplitQueueConfig) -> Arc<Self> {
@@ -638,15 +662,26 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
 
     /// Take the next split, or report why there is none.
     pub fn poll(&self) -> SplitPoll<S> {
-        let notify = self.observable.defer_notify();
+        self.poll_deferred().0
+    }
+
+    /// The progress watermark advances now. Drop the returned notification
+    /// outside any surrounding admission locks.
+    pub fn poll_deferred(&self) -> (SplitPoll<S>, impl Drop + '_) {
+        let mut notification = DequeueNotification {
+            queue: self,
+            exhausted: false,
+            #[cfg(novarocks_dev_controls)]
+            snapshot: None,
+        };
         let mut state = self.state.lock().expect("split queue lock");
         if state.closed.is_some() {
-            return SplitPoll::Exhausted;
+            return (SplitPoll::Exhausted, notification);
         }
         #[cfg(novarocks_dev_controls)]
         if let Some(gate) = state.consumption_gate.as_ref() {
             if gate.is_held() {
-                return SplitPoll::Blocked;
+                return (SplitPoll::Blocked, notification);
             }
             state.consumption_gate = None;
         }
@@ -658,17 +693,17 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             // Popping the last split of a terminated plan node is itself a
             // state change siblings must observe, otherwise a driver parked on
             // "blocked" would never learn that the queue is now exhausted.
-            if state.pending.is_empty() && state.watermark.no_more_splits() {
-                notify.arm();
-            }
+            notification.exhausted = state.pending.is_empty() && state.watermark.no_more_splits();
             #[cfg(novarocks_dev_controls)]
-            self.observe(QueueEvent::Dequeue, state);
-            return SplitPoll::Ready(split);
+            if self.observer.get().is_some() {
+                notification.snapshot = Some(Self::snapshot(&state));
+            }
+            return (SplitPoll::Ready(split), notification);
         }
         if state.watermark.no_more_splits() {
-            return SplitPoll::Exhausted;
+            return (SplitPoll::Exhausted, notification);
         }
-        SplitPoll::Blocked
+        (SplitPoll::Blocked, notification)
     }
 
     /// Close the queue and wake every waiter exactly once.

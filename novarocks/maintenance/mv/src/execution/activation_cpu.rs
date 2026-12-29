@@ -330,7 +330,7 @@ impl MvWriteAnalysisInput {
                         sink,
                     },
                     |needs| {
-                        novarocks_query::planning_cpu::TableSequenceArgumentsInput::for_write(
+                        novarocks_query::planning_cpu::RelationArgumentsInput::for_write(
                             c.sealed_functions,
                             c.constant_policy,
                             capacity,

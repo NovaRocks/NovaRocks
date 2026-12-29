@@ -39,7 +39,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- PushTopNThroughJoin caps the preserved-side input before the LEFT JOIN, so
 -- the join cardinality estimate is bounded by the pushed TopN limit.
--- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_result_left l

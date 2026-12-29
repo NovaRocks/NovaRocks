@@ -21,7 +21,7 @@ use super::{LocalResultBuffer, LocalUtf8Column, QueryResult};
 use crate::cancellation::deadlines::StatementContext;
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use crate::statement_error::StatementError;
-use arrow::array::{ArrayRef, Int64Array, StringArray};
+use arrow::array::{ArrayRef, BooleanArray, Int64Array, StringArray};
 use arrow::buffer::ScalarBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
@@ -209,6 +209,26 @@ impl LocalResultProducer {
         let field = ResultField::new(
             name,
             novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
+        );
+        self.finish_arrays(vec![field], vec![Arc::new(array)], metadata)
+    }
+
+    pub(crate) fn boolean_result(
+        self,
+        name: &str,
+        value: bool,
+    ) -> Result<OwnedLocalResult, QueryServiceError> {
+        let metadata = self.reserve_result_layout(&[(name, Layout::new::<BooleanArray>())])?;
+        let mut bits = LocalResultBuffer::<u8>::new();
+        bits.reserve_exact(&self, 1)?;
+        bits.extend(&self, &[u8::from(value)])?;
+        let array = BooleanArray::new(
+            arrow::buffer::BooleanBuffer::new(bits.into_arrow(&self)?, 0, 1),
+            None,
+        );
+        let field = ResultField::new(
+            name,
+            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         );
         self.finish_arrays(vec![field], vec![Arc::new(array)], metadata)
     }

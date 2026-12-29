@@ -503,7 +503,7 @@ impl TrinoQueryRegistry {
                     let page = ordinary_page(
                         entry,
                         Some(next),
-                        "RUNNING",
+                        entry.registration().state().as_str(),
                         production.columns.as_ref(),
                         rows,
                         window,
@@ -1230,22 +1230,15 @@ fn timed_envelope<'a>(
     update: Option<&'a str>,
     now: Instant,
 ) -> crate::envelope::QueryResultsMetadata<'a> {
-    let admission = entry.registration.as_ref().and_then(|r| r.admission());
-    // Keep the protocol clock from POST to first GET. The group queue
-    // duration is independent and available from the original query detail.
-    let start = *entry.started.lock().expect("query start clock");
-    let queued = start
-        .unwrap_or(now)
-        .saturating_duration_since(entry.created);
-    let state = if state == "RUNNING"
-        && admission.is_some_and(|a| {
-            let facts = a.admission.snapshot();
-            facts.queued_at().is_some() && facts.dequeued_at().is_none()
-        }) {
-        "QUEUED"
-    } else {
-        state
-    };
+    // A group grant can precede the statement claiming its permit. The clock
+    // runs until the claim, as the page state does.
+    let queued = entry
+        .registration
+        .as_ref()
+        .and_then(|r| r.admission())
+        .map_or(Duration::ZERO, |source| {
+            source.admission.snapshot().queued_duration(now.into())
+        });
     let mut value = envelope(
         entry.id.as_str(),
         &entry.uris.info,

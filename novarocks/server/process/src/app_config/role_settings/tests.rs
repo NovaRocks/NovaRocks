@@ -18,6 +18,17 @@
 use super::task_duration_ms;
 
 #[test]
+fn worker_thread_counts_check_the_resolved_cpu_multiple() {
+    use super::task::thread_count;
+
+    assert_eq!(thread_count("2C", 10), Some(20));
+    assert_eq!(thread_count("2 C", 10), Some(20));
+    assert_eq!(thread_count("2147483647", 10), Some(i32::MAX));
+    assert_eq!(thread_count("1073741823C", 2), Some(i32::MAX - 1));
+    assert_eq!(thread_count("1073741824C", 2), None);
+}
+
+#[test]
 fn task_durations_check_the_minimum_before_rounding_and_require_a_local_deadline() {
     for value in [
         "0ms",

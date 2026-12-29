@@ -17,6 +17,7 @@
 
 use std::future::Future;
 use std::io::{self, Read};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -33,6 +34,7 @@ use crate::{
 
 const STREAM_CHUNK_SIZE: usize = 1024 * 1024;
 const RANGE_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+const DECODER_RANGE_CONCURRENCY: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 
 #[derive(Default)]
 pub(crate) struct ReaderMetrics {
@@ -190,14 +192,14 @@ impl BoundChunkReader {
         Arc::clone(&self.small_file)
     }
 
-    /// How many independent ranges of one decoder request are worth fetching
-    /// at once: the source's window in the shared range service, or one at a
-    /// time for a read outside it.
-    pub(crate) fn range_concurrency(&self) -> usize {
-        self.context
-            .range
-            .as_ref()
-            .map_or(1, |range| range.service().source_window().max(1))
+    /// Merged groups in one decoder request. The shared service separately
+    /// limits physical segments across all readers of the source.
+    pub(super) fn range_concurrency(&self) -> NonZeroUsize {
+        if self.context.range.is_some() {
+            DECODER_RANGE_CONCURRENCY
+        } else {
+            NonZeroUsize::MIN
+        }
     }
 
     pub(crate) async fn read_bytes_async(&self, start: u64, length: usize) -> FileResult<Bytes> {

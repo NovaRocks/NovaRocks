@@ -43,6 +43,7 @@ pub(crate) enum AttributionPlan {
         table_uuid: Uuid,
         snapshot_id: i64,
         parent: Option<i64>,
+        operation: crate::iceberg::spec::Operation,
         session: String,
         effect: String,
     },
@@ -75,6 +76,7 @@ pub(crate) enum PositiveAttributionObservation {
         table_uuid: Uuid,
         snapshot_id: i64,
         parent: Option<i64>,
+        operation: crate::iceberg::spec::Operation,
         session: String,
         effect: String,
     },
@@ -155,6 +157,7 @@ impl AttributionPlan {
                     table_uuid: metadata.uuid(),
                     snapshot_id: snapshot.snapshot_id(),
                     parent: snapshot.parent_snapshot_id(),
+                    operation: snapshot.summary().operation.clone(),
                     session: summary.get(ICEBERG_WRITE_SESSION_MARKER_PROPERTY)?.clone(),
                     effect: summary.get(MANAGED_REPARTITION_EFFECT_SUMMARY_KEY)?.clone(),
                 })
@@ -210,6 +213,7 @@ impl AttributionPlan {
                     table_uuid: a,
                     snapshot_id: b,
                     parent: c,
+                    operation: op,
                     session: d,
                     effect: e,
                 },
@@ -217,10 +221,11 @@ impl AttributionPlan {
                     table_uuid: v,
                     snapshot_id: w,
                     parent: x,
+                    operation: actual,
                     session: y,
                     effect: z,
                 },
-            ) => (a, b, c, d, e) == (v, w, x, y, z),
+            ) => (a, b, c, d, e, op) == (v, w, x, y, z, actual),
             (
                 Self::Property {
                     table_uuid: a,
@@ -418,11 +423,9 @@ impl PublicationDescriptor {
         // attribution. Only markers written by this exact request are probes.
         let mut attribution = AttributionPlan::ObserveOnly;
         let mut managed = None;
-        let mut preceding_snapshot = None;
         for update in request.updates() {
             match update {
                 crate::iceberg::TableUpdate::AddSnapshot { snapshot } => {
-                    let previous = preceding_snapshot.replace(snapshot);
                     let summary = &snapshot.summary().additional_properties;
                     if let Some(effect) = summary.get(MANAGED_REPARTITION_EFFECT_SUMMARY_KEY) {
                         let BaseIdentity::Existing { parent, .. } = request.base() else {
@@ -434,13 +437,8 @@ impl PublicationDescriptor {
                         if request.target_ref() != "main"
                             || request.ref_snapshot_after("main") != Some(snapshot.snapshot_id())
                             || snapshot.summary().operation
-                                != crate::iceberg::spec::Operation::Append
-                            || !previous.is_some_and(|deleted| {
-                                deleted.summary().operation
-                                    == crate::iceberg::spec::Operation::Delete
-                                    && deleted.parent_snapshot_id() == *parent
-                                    && snapshot.parent_snapshot_id() == Some(deleted.snapshot_id())
-                            })
+                                == crate::iceberg::spec::Operation::Replace
+                            || snapshot.parent_snapshot_id() != *parent
                             || managed.is_some()
                         {
                             return Err(Error::new(
@@ -460,6 +458,7 @@ impl PublicationDescriptor {
                             table_uuid,
                             snapshot_id: snapshot.snapshot_id(),
                             parent: snapshot.parent_snapshot_id(),
+                            operation: snapshot.summary().operation.clone(),
                             session: session.clone(),
                             effect: effect.clone(),
                         });

@@ -62,12 +62,13 @@ INSERT INTO ${case_db}.all_t0 VALUES ROW(-1, -2, -3, NULL, NULL, NULL, NULL, -1,
 
 -- query 6
 -- @skip_result_check=true
-SET SESSION novarocks_pipeline_dop = 2;
+SET SESSION task_concurrency = 2;
 
 -- query 7
 SELECT COUNT(*) AS input_rows FROM ${case_db}.all_t0;
 
 -- query 8
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT c1, c2, c3, COUNT(*) AS cnt
 FROM ${case_db}.all_t0
 GROUP BY c1, c2, c3
@@ -82,6 +83,7 @@ ORDER BY c6 NULLS FIRST, c7, c8
 LIMIT 100;
 
 -- query 10
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 SELECT c13, c14, c15, COUNT(*) AS cnt
 FROM ${case_db}.all_t0
 GROUP BY c13, c14, c15

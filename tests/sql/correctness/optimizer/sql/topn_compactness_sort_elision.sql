@@ -20,7 +20,7 @@
 
 -- query 1
 -- @explain_contains=TOP-N
--- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
 FROM (
     SELECT id, score
@@ -40,7 +40,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'RemoveRedundantSortUnderTopN';
 
 -- query 3
 -- @explain_contains=SORT
--- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
 FROM (
     SELECT id, score

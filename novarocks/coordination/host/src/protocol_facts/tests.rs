@@ -566,7 +566,7 @@ fn core_publication_transfers_status_failure_witness_and_seal_in_one_revision() 
 
 #[test]
 fn output_and_auxiliary_attempts_add_only_their_accepted_deltas() {
-    use novarocks_execution_types::TaskStopVersion;
+    use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
     use novarocks_statement_context::statement_usage::StatementUsage;
 
     const MIB: u64 = 1 << 20;
@@ -590,7 +590,11 @@ fn output_and_auxiliary_attempts_add_only_their_accepted_deltas() {
         )
     };
     let stop = |task, cpu, input| {
-        TaskFinalCounters::actual_stopped(task, TaskStopVersion::FIRST, counters(cpu, input))
+        CounterObservation::Stopped(TaskFinalCounters::actual_stopped(
+            task,
+            TaskStopVersion::FIRST,
+            counters(cpu, input),
+        ))
     };
     let task = |execution, id| {
         TaskIdentity::new(
@@ -660,7 +664,7 @@ fn output_and_auxiliary_attempts_add_only_their_accepted_deltas() {
             )
             .unwrap();
         check(19, 14);
-        output.observe_stop(stop(a, 15, 9)).unwrap();
+        output.observe_counter(&stop(a, 15, 9)).unwrap();
         check(22, 15);
         output
             .publish_updates(3, vec![sample(1, a, 2, 14, 9)], None, false)
@@ -670,9 +674,283 @@ fn output_and_auxiliary_attempts_add_only_their_accepted_deltas() {
             .publish_updates(1, vec![sample(1, c, 1, 6, 3)], None, false)
             .unwrap();
         check(28, 18);
-        output.observe_stop(stop(b, 10, 7)).unwrap();
+        output.observe_counter(&stop(b, 10, 7)).unwrap();
         drop(output);
-        auxiliary.observe_stop(stop(c, 8, 3)).unwrap();
+        auxiliary.observe_counter(&stop(c, 8, 3)).unwrap();
         check(33, 19);
+    }
+}
+
+mod usage {
+    use super::*;
+    use novarocks_execution_types::{
+        StageId, TaskExecutionCounters, TaskFinalCounters, TaskResourceFacts, TaskStopVersion,
+    };
+    use novarocks_statement_context::statement_usage::StatementSample;
+
+    const MIB: u64 = 1 << 20;
+
+    fn task(stage: u32, id: u32) -> TaskIdentity {
+        TaskIdentity::new(
+            identity(1).query_execution_id(),
+            StageId::new(stage).unwrap(),
+            TaskId::new(id).unwrap(),
+            identity(1).worker_process_id(),
+        )
+    }
+
+    fn publisher(
+        writer: &StatementUsageWriter,
+        tasks: &[TaskIdentity],
+    ) -> AttemptProtocolFactsPublisher<Unbound> {
+        let (mut publisher, _) = AttemptProtocolFactsPublisher::pair(
+            FrozenAttemptProtocol::from_tasks(
+                plan(),
+                tasks[0],
+                tasks.into(),
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        publisher.bind_identity(activation(1)).unwrap();
+        publisher.bind_statement_usage(writer.clone());
+        publisher
+    }
+
+    fn status(task: TaskIdentity, version: u64, state: TaskState) -> TaskStatus {
+        TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(version).unwrap(),
+            state,
+            None,
+            TaskOutputFacts::new(state == TaskState::Finished),
+        )
+        .unwrap()
+    }
+
+    fn holding(status: TaskStatus, memory: u64, counters: TaskExecutionCounters) -> TaskStatus {
+        status
+            .with_resources(
+                TaskResourceFacts::empty()
+                    .with_memory_reservation_bytes(memory * MIB)
+                    .try_with_cumulative_user_memory_byte_millis(memory as f64)
+                    .unwrap(),
+            )
+            .with_execution_counters(counters)
+    }
+
+    fn drivers(queued: u64, started: u64, blocked: u64) -> TaskExecutionCounters {
+        TaskExecutionCounters {
+            total_drivers: Some(4),
+            completed_drivers: Some(4 - queued - started),
+            queued_drivers: Some(queued),
+            running_drivers: Some(started),
+            blocked_drivers: Some(blocked),
+            waiting_for_memory: Some(false),
+            processed_rows: Some(100),
+            internal_network_input_bytes: Some(MIB),
+            ..Default::default()
+        }
+    }
+
+    fn stopped(task: TaskIdentity, counters: TaskExecutionCounters) -> CounterObservation {
+        CounterObservation::Stopped(TaskFinalCounters::actual_stopped(
+            task,
+            TaskStopVersion::FIRST,
+            counters,
+        ))
+    }
+
+    /// Publishes each batch under the next owner revision.
+    struct Statement {
+        reader: novarocks_statement_context::statement_usage::StatementUsageReader,
+        publisher: AttemptProtocolFactsPublisher<Unbound>,
+        revision: u64,
+    }
+
+    impl Statement {
+        fn new(tasks: &[TaskIdentity]) -> Self {
+            let writer = StatementUsageWriter::new();
+            Self {
+                reader: writer.reader(),
+                publisher: publisher(&writer, tasks),
+                revision: 0,
+            }
+        }
+
+        fn publish(&mut self, statuses: Vec<TaskStatus>) -> StatementSample {
+            self.try_publish(statuses).unwrap();
+            self.reader.sample()
+        }
+
+        fn try_publish(&mut self, statuses: Vec<TaskStatus>) -> Result<bool, TaskExecutionError> {
+            self.revision += 1;
+            let updates = statuses
+                .into_iter()
+                .map(|status| {
+                    let index = self.publisher.shared.frozen.index(status.identity())?;
+                    Ok(update(index as u32 + 1, status))
+                })
+                .collect::<Result<_, TaskExecutionError>>()?;
+            self.publisher
+                .publish_updates(self.revision, updates, None, false)
+        }
+    }
+
+    #[test]
+    fn held_resources_leave_with_each_task_and_the_rest_with_the_attempt() {
+        use TaskState::{Finished, Planned, Running};
+        let (a, b) = (task(1, 1), task(2, 2));
+        let mut statement = Statement::new(&[a, b]);
+        assert_eq!(
+            statement.reader.sample().cumulative_user_memory_byte_millis,
+            Some(0.0),
+            "a prepared attempt is not yet work"
+        );
+        statement.publisher.start_statement_usage();
+        let sample = statement.reader.sample();
+        assert!(!sample.scheduled && !sample.fully_blocked && !sample.advanced);
+        assert_eq!(sample.cumulative_user_memory_byte_millis, None);
+
+        let sample = statement.publish(vec![TaskStatus::created(a), TaskStatus::created(b)]);
+        assert!(!sample.scheduled && !sample.advanced);
+        let installed = |task| status(task, 2, Planned).with_installed();
+        let sample = statement.publish(vec![installed(a), installed(b)]);
+        assert!(sample.scheduled && !sample.advanced, "installed only");
+        assert_eq!(sample.progress_percentage, None);
+
+        let mut both = |version, first, second| {
+            statement.publish(vec![
+                holding(status(a, version, Running), 64, first),
+                holding(status(b, version, Running), 32, second),
+            ])
+        };
+        let sample = both(3, drivers(0, 2, 2), TaskExecutionCounters::default());
+        assert!(sample.advanced && !sample.fully_blocked, "b has no counts");
+        assert_eq!(sample.running_percentage, None);
+        let sample = both(4, drivers(0, 2, 2), drivers(1, 1, 1));
+        assert!(!sample.fully_blocked, "b still has a queued driver");
+        assert_eq!(sample.queued_drivers, 1);
+        let sample = both(5, drivers(0, 2, 2), drivers(0, 2, 1));
+        assert!(!sample.fully_blocked, "b can still run one");
+        assert_eq!((sample.runnable_drivers, sample.blocked_drivers), (1, 3));
+        assert_eq!(sample.progress_percentage, Some(50.0));
+        assert_eq!(sample.running_percentage, Some(12.5));
+        let unknown = TaskExecutionCounters {
+            blocked_drivers: None,
+            ..drivers(0, 2, 2)
+        };
+        assert!(!both(6, drivers(0, 2, 2), unknown).fully_blocked);
+        let sample = both(7, drivers(0, 2, 2), drivers(0, 2, 2));
+        assert!(sample.fully_blocked);
+        assert_eq!(sample.user_memory_bytes, 96 * MIB);
+        assert_eq!(sample.cumulative_user_memory_byte_millis, Some(96.0));
+        assert_eq!(sample.work.processed_rows, 200, "readings replace");
+
+        // The last status of an ended Task can still name its reservation.
+        let sample = statement.publish(vec![holding(status(a, 8, Finished), 64, drivers(0, 0, 0))]);
+        assert_eq!(sample.user_memory_bytes, 32 * MIB);
+        assert_eq!(sample.peak_user_memory_bytes, 96 * MIB);
+        assert_eq!(sample.completed_drivers, 6);
+        assert!(sample.fully_blocked, "only b is left");
+
+        // Its actual stop can add what the last status had not seen.
+        let last = TaskExecutionCounters {
+            processed_rows: Some(130),
+            ..drivers(0, 0, 0)
+        };
+        statement
+            .publisher
+            .observe_counter(&stopped(a, last))
+            .unwrap();
+        statement
+            .publisher
+            .observe_counter(&stopped(a, last))
+            .unwrap();
+        assert_eq!(statement.reader.sample().work.processed_rows, 230);
+
+        let before = statement.reader.sample();
+        let Statement {
+            reader, publisher, ..
+        } = statement;
+        drop(publisher);
+        let after = reader.sample();
+        assert_eq!(after.user_memory_bytes, 0);
+        assert_eq!((after.runnable_drivers, after.blocked_drivers), (0, 0));
+        assert!(!after.fully_blocked);
+        assert_eq!(after.work, before.work);
+        assert_eq!(after.completed_drivers, before.completed_drivers);
+        assert_eq!(after.peak_user_memory_bytes, before.peak_user_memory_bytes);
+    }
+
+    #[test]
+    fn a_stop_before_the_terminal_status_closes_measurements_but_not_progress() {
+        let a = task(1, 1);
+        let mut statement = Statement::new(&[a]);
+        statement
+            .publisher
+            .observe_counter(&stopped(a, drivers(0, 0, 0)))
+            .unwrap();
+        let sample = statement.reader.sample();
+        assert!(!sample.advanced, "no status was accepted yet");
+        assert_eq!(sample.work.processed_rows, 100);
+
+        let late = TaskExecutionCounters {
+            processed_rows: Some(90),
+            ..drivers(0, 1, 1)
+        };
+        let sample = statement.publish(vec![holding(status(a, 1, TaskState::Finished), 64, late)]);
+        assert!(sample.advanced && sample.scheduled);
+        assert_eq!(sample.work.processed_rows, 100);
+        assert_eq!((sample.user_memory_bytes, sample.blocked_drivers), (0, 0));
+    }
+
+    #[test]
+    fn untaken_tasks_leave_the_statement_and_lost_counters_prove_nothing() {
+        let (a, b, c) = (task(1, 1), task(1, 2), task(1, 3));
+        let mut statement = Statement::new(&[a, b, c]);
+        statement
+            .publisher
+            .observe_counter(&CounterObservation::Expected([a, b].into()))
+            .unwrap();
+        let blocked = |task, version| {
+            holding(
+                status(task, version, TaskState::Running),
+                8,
+                drivers(0, 1, 1),
+            )
+        };
+        assert!(
+            !statement.publish(vec![blocked(a, 1)]).fully_blocked,
+            "b has not reported"
+        );
+        statement
+            .publisher
+            .observe_counter(&CounterObservation::Unavailable(b))
+            .unwrap();
+        assert!(!statement.reader.sample().fully_blocked);
+        statement
+            .publisher
+            .observe_counter(&CounterObservation::NotTaken(b))
+            .unwrap();
+        let sample = statement.reader.sample();
+        assert!(sample.fully_blocked && sample.scheduled);
+        assert_eq!(sample.progress_percentage, Some(75.0));
+
+        // A conflict leaves the whole batch, and the summary, as they were.
+        let regressed = TaskExecutionCounters {
+            processed_rows: Some(99),
+            ..drivers(0, 1, 0)
+        };
+        let regressed = holding(status(a, 2, TaskState::Running), 512, regressed);
+        assert!(statement.try_publish(vec![regressed]).is_err());
+        assert!(
+            statement
+                .try_publish(vec![blocked(a, 2), status(b, 1, TaskState::Finished)])
+                .is_err(),
+            "b was never taken"
+        );
+        assert_eq!(statement.reader.sample(), sample);
     }
 }

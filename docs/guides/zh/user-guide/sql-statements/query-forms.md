@@ -101,6 +101,52 @@ GROUP BY 可以并列写多个元素，结果取各元素分组集合的所有�
 
 ROLLUP、CUBE 和 GROUPING SETS 里只能写列名，表达式先放进派生表，否则报 `INVALID_COLUMN_REFERENCE`。并列的普通元素可以写表达式和序号。一条 GROUP BY 最多组合出 2048 个集合，超过时报 `TOO_MANY_GROUPING_SETS`。数量按书写的内容计算，DISTINCT 去重之前就检查。
 
+## 把取值转成列
+
+`PIVOT` 把一列中的几个取值各变成一列。下面按地区汇总，x、y 两种商品各占一列。
+
+```sql
+SELECT *
+FROM (VALUES ('A','x',2), ('A','y',3), ('B','x',4)) AS t(region, item, n)
+PIVOT (sum(n) FOR item IN ('x' AS x, 'y' AS y) GROUP BY region)
+ORDER BY region;
+```
+
+| REGION | X | Y |
+|---|---:|---:|
+| A | 2 | 3 |
+| B | 4 | NULL |
+
+B 没有 y 商品，`sum` 得 NULL，换成 `count(*)` 则得 0。结果只包含分组键和取值列，输入中的其他列不会自动成为分组键。省略 GROUP BY 时总是返回一行。
+
+- 取值要在 IN 中逐个写出，可以用算式或 `?` 参数，不能读列、包含子查询或调用 `random()` 这类函数，否则返回 `EXPRESSION_NOT_CONSTANT`。没有列出的取值不出现在结果中。
+- 取值为 NULL 的列总是空的，因为 `item = NULL` 不成立。要统计 NULL，先用 `coalesce` 换成普通值。
+- 列名优先用取值的别名，未加引号的别名显示为大写。没有别名时用取值的文本，`'x'` 的列名包含引号，引用时写 `"'x'"`。聚合有别名时接在后面，例如 `sum(n) AS total` 得到 `X_TOTAL`。
+- GROUP BY 可以写列或表达式，不能写序号。含算式的键没有列名，可以在 PIVOT 后写 `AS p(列名, ...)` 命名。
+- 聚合处可以写算式，例如 `sum(n) - max(n)`。每个聚合可带自己的 FILTER，参数、FILTER 和内部排序可含子查询，每行只算一次。子查询写在聚合之外时返回 `NOT_SUPPORTED`，相关的 EXISTS 目前也不支持。
+
+透视多列时，FOR 写成元组，每个取值也写成同样长度的元组。写多个聚合时每个都要有别名。结果先按取值、再按聚合排列。
+
+```sql
+SELECT *
+FROM (VALUES ('A','N',1,5), ('A','N',1,-2), ('B','S',1,7)) AS t(shop, region, month, v)
+PIVOT (
+    sum(v) AS total,
+    count(*) FILTER (WHERE v > 0) AS positive
+    FOR (region, month) IN (('N', 1) AS n, ('S', 1) AS s)
+    GROUP BY ROLLUP(shop)
+)
+ORDER BY shop;
+```
+
+| SHOP | N_TOTAL | N_POSITIVE | S_TOTAL | S_POSITIVE |
+|---|---:|---:|---:|---:|
+| A | 3 | 1 | NULL | 0 |
+| B | NULL | 0 | 7 | 1 |
+| NULL | 3 | 1 | 7 | 1 |
+
+元组没有别名时，列名用下划线连接各取值的文本，例如 `'N'_1`。GROUP BY 可以用 GROUPING SETS、ROLLUP 和 CUBE，不能用 AUTO。同一列写在几个集合中就输出几列，按名引用会有歧义，可用 `AS p(列名, ...)` 区分。
+
 ## 让分组键跟随输出列
 
 ```sql
@@ -136,7 +182,18 @@ ORDER BY x OFFSET 1 LIMIT 1;
 
 跳过第一行，得到 2。也可以写成 `OFFSET 1 ROW FETCH NEXT 1 ROW ONLY`，FIRST 与 NEXT、ROW 与 ROWS 可以互换，不写数量时取一行。`LIMIT 0` 返回空结果，`FETCH FIRST 0 ROWS ONLY` 会报 `NUMERIC_VALUE_OUT_OF_RANGE`。对真实表用唯一键补全排序，并考虑翻页期间的写入。
 
-`FETCH FIRST … WITH TIES` 和 `TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。需要保留边界并列值时用[窗口排名](../functions/window.md)再筛选。
+把 ONLY 换成 `WITH TIES`，会多返回与最后一行并列的所有行。
+
+```sql
+SELECT score, tier
+FROM (VALUES (9,1), (9,1), (9,1), (9,2), (8,1)) AS t(score, tier)
+ORDER BY score DESC, tier
+OFFSET 1 ROW FETCH NEXT 1 ROW WITH TIES;
+```
+
+跳过一行 (9,1)，返回剩下的两行 (9,1)。是否并列要看全部排序键，所以 (9,2) 不返回，已经跳过的行也不会补回。同一层查询必须有 ORDER BY，否则返回 `MISSING_ORDER_BY`。并列的行很多时，结果可能远多于指定的数量。
+
+只想看一部分数据而不关心是哪些行时，可以[随机抽取一部分行](select.md#随机抽取一部分行)。
 
 ## 集合运算的规则
 

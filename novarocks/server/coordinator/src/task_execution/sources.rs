@@ -114,7 +114,7 @@ mod tests {
             task_key(fragment_id, instance_index),
             execution_id(),
             Arc::clone(fragment),
-            NonZeroUsize::new(2).expect("nonzero"),
+            NonZeroUsize::new(2).expect("nonzero").into(),
         )
     }
 
@@ -164,8 +164,8 @@ mod tests {
             Arc::ptr_eq(&first.fragment, &second.fragment),
             "two instances of one fragment share one frozen plan"
         );
-        assert_eq!(first.pipeline_dop.get(), 2);
-        assert_eq!(second.pipeline_dop.get(), 2);
+        assert_eq!(first.width, NonZeroUsize::new(2).unwrap().into());
+        assert_eq!(second.width, NonZeroUsize::new(2).unwrap().into());
         assert!(
             plans.take_plan(LEAF, 0).is_err(),
             "a taken instance is gone"

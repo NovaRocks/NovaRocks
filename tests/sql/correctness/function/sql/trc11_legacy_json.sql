@@ -161,22 +161,27 @@ SELECT json_format(json_array_get('[[1e+0099]]',0));
 SELECT json_format(x), json_extract_scalar(x,'$'), CAST(CAST(x AS NUMBER) AS VARCHAR), x = json_parse('999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999') FROM (VALUES json_array_get('[999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999]', 0)) t(x);
 
 -- query 45
+-- @skip_trino=The test client cannot decode a JsonPath column.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT CAST('$.a' AS JsonPath);
 
 -- query 46
+-- @skip_trino=The test client cannot decode a JsonPath column.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT ARRAY[CAST('$' AS JsonPath)];
 
 -- query 47
+-- @skip_trino=The test client cannot decode a JsonPath column.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT CAST(NULL AS JsonPath);
 
 -- query 48
+-- @skip_trino=The test client cannot decode a JsonPath column.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT TRY_CAST('bad' AS JsonPath);
 
 -- query 49
+-- @skip_trino=The test client cannot decode a JsonPath column.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT ROW(1, ARRAY[CAST(NULL AS JsonPath)]);
 

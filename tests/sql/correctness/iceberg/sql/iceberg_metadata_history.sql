@@ -36,11 +36,13 @@ INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metahist_${uuid0} VALUES ROW(1);
 INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metahist_${uuid0} VALUES ROW(2);
 
 -- query 5
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- 2 history rows, one per snapshot.
 SELECT count(*) AS n_history
   FROM ice_rest.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history";
 
 -- query 6
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- All history rows are ancestors of current after 2 sequential appends on main.
 SELECT count(*) AS n_ancestors
   FROM ice_rest.iceberg_meta_db_${uuid0}."metahist_${uuid0}$history"

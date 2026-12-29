@@ -71,24 +71,7 @@ pub async fn reread_view_storage(
 ) -> Result<crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments, MvDocumentError> {
     let catalog = request.catalog_handle.clone();
     let observed = storage.observe_mv_publication_async(request).await?;
-    if observed.snapshot_path.is_empty() {
-        return crate::persistence::keyed_documents::resolve_current_view_documents(
-            observed.view,
-            catalog,
-            public,
-        );
-    }
-    let mut snapshots = observed.snapshot_path.into_iter();
-    crate::persistence::keyed_documents::resolve_current_view_documents_with_history(
-        observed.view,
-        catalog,
-        public,
-        |id| {
-            Ok(snapshots
-                .next()
-                .filter(|snapshot| snapshot.snapshot_id == id))
-        },
-    )
+    crate::persistence::keyed_documents::resolve_observed_publication(observed, catalog, public)
 }
 
 pub fn named_document_view(

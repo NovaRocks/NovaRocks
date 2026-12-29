@@ -134,6 +134,7 @@ fn window_and_local_estimates_keep_evidence_separate() {
         ..Default::default()
     };
     let mut topn = TopNOp {
+        with_ties: false,
         items: vec![],
         limit: Some(7),
         offset: Some(97),
@@ -203,6 +204,7 @@ fn initial_limit_and_split_final_use_the_original_cardinality() {
         let original = memo.new_group(MExpr {
             id: memo.next_expr_id(),
             op: Operator::LogicalLimit(LimitOp {
+                with_ties: false,
                 requires_order: true,
                 limit: Some(limit),
                 offset: Some(offset),
@@ -228,6 +230,7 @@ fn initial_limit_and_split_final_use_the_original_cardinality() {
         let partial = memo.new_group(MExpr {
             id: memo.next_expr_id(),
             op: Operator::LogicalTopN(TopNOp {
+                with_ties: false,
                 items: vec![],
                 limit: Some(offset + limit),
                 offset: Some(0),
@@ -239,6 +242,7 @@ fn initial_limit_and_split_final_use_the_original_cardinality() {
         let final_group = memo.new_group(MExpr {
             id: memo.next_expr_id(),
             op: Operator::LogicalTopN(TopNOp {
+                with_ties: false,
                 items: vec![],
                 limit: Some(limit),
                 offset: Some(offset),

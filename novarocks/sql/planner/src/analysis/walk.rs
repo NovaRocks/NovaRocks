@@ -287,6 +287,9 @@ pub(crate) fn try_for_each_relation_expression<E>(
 ) -> Result<bool, E> {
     match relation {
         Relation::Subquery { query, .. } => try_for_each_query_expression(query, each),
+        Relation::Sampled(sampled) => {
+            Ok(try_for_each_relation_expression(&sampled.input, each)? && each(&sampled.filter)?)
+        }
         Relation::Join(join) => {
             if let Some(condition) = &join.condition
                 && !each(condition)?

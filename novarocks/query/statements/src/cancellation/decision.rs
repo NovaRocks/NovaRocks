@@ -19,9 +19,11 @@
 //! arbitrates success, cancellation and the first final domain failure. The
 //! statement lock adds the typed error and serializes effects with delivery.
 
+use super::progress::StatementProgress;
 use crate::api::{PublicationFacts, StatementExternalEffectDisposition as Effect};
 use crate::cancellation::deadlines::{CancellationReceipt, CancellationView, StatementContext};
 use crate::optimizer_rules::{OptimizerRuleSummary, OptimizerRuleTotals, StatementRuleSummaries};
+use crate::query_control::ClientQueryTime;
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
 use crate::statement_usage::{StatementUsageReader, StatementUsageWriter};
@@ -32,6 +34,28 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
+
+type ExecutionSet = Arc<Mutex<std::collections::BTreeSet<novarocks_execution_types::QueryId>>>;
+
+struct AdmissionUsageReader {
+    cumulative: StatementUsageReader,
+    executions: ExecutionSet,
+}
+
+impl novarocks_query_admission::UsageSource for AdmissionUsageReader {
+    fn read_usage(&self) -> novarocks_query_admission::Usage {
+        self.cumulative.read_usage()
+    }
+
+    fn memory_bytes(&self, lookup: &dyn Fn(i64, i64) -> u128) -> u128 {
+        self.executions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|id| lookup(id.high(), id.low()))
+            .sum()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatementFailure {
@@ -117,8 +141,9 @@ pub struct StatementDecision {
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
-    executions: Mutex<std::collections::BTreeSet<novarocks_execution_types::QueryId>>,
+    executions: ExecutionSet,
     usage: StatementUsageWriter,
+    pub(crate) progress: StatementProgress,
     #[cfg(any(test, novarocks_dev_controls))]
     on_return: OnceLock<Box<dyn Fn(crate::statement_usage::StatementUsage) + Send + Sync>>,
     #[cfg(test)]
@@ -154,8 +179,9 @@ impl StatementDecision {
             planning_limit: OnceLock::new(),
             timeout,
             place: cancellation.requester().place().clone(),
-            executions: Mutex::default(),
+            executions: ExecutionSet::default(),
             usage: StatementUsageWriter::new(),
+            progress: StatementProgress::default(),
             #[cfg(any(test, novarocks_dev_controls))]
             on_return: OnceLock::new(),
             #[cfg(test)]
@@ -171,8 +197,20 @@ impl StatementDecision {
         self.usage.clone()
     }
 
+    pub(crate) fn admission_usage(&self) -> impl novarocks_query_admission::UsageSource + use<> {
+        AdmissionUsageReader {
+            cumulative: self.usage_reader(),
+            executions: Arc::clone(&self.executions),
+        }
+    }
+
     pub fn usage_reader(&self) -> StatementUsageReader {
         self.usage.reader()
+    }
+
+    /// This statement does its work without Tasks from here on.
+    pub fn begin_execution(&self) {
+        self.progress.begin_execution(ClientQueryTime::now());
     }
 
     /// Planning reports here what each optimizer rule and step cost.

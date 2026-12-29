@@ -186,7 +186,16 @@ async fn explain_original_inner(
         .publication
         .as_ref()
         .map(|_| current.publication_policy_applied());
-    let describe = |lines, reason| describe_strategy(lines, reason, published_policy);
+    let describe = |lines, reason| {
+        let mut result = describe_strategy(lines, reason, published_policy);
+        let eligible = io.captured_sources().eligible_views();
+        if eligible > 0 {
+            result.push(format!(
+                "Eligible materialized view storage reads: {eligible}"
+            ));
+        }
+        result
+    };
     let force_source = crate::session_properties::refresh_requires_full(
         input.session_properties.as_deref(),
         binding.planning_pin().binding(),

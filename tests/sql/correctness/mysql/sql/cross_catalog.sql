@@ -1,0 +1,33 @@
+-- Licensed to the Apache Software Foundation (ASF) under one
+-- or more contributor license agreements.  See the NOTICE file
+-- distributed with this work for additional information
+-- regarding copyright ownership.  The ASF licenses this file
+-- to you under the Apache License, Version 2.0 (the
+-- "License"); you may not use this file except in compliance
+-- with the License.  You may obtain a copy of the License at
+--
+--   http://www.apache.org/licenses/LICENSE-2.0
+--
+-- Unless required by applicable law or agreed to in writing,
+-- software distributed under the License is distributed on an
+-- "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+-- KIND, either express or implied.  See the License for the
+-- specific language governing permissions and limitations
+-- under the License.
+
+-- query 1
+-- @mysql_native={"op":"read","db":"shop","role":"observer","columns":["order_id","customer_id"],"rows":[["1","7"],["2","7"]]}
+SELECT order_id, customer_id FROM orders WHERE customer_id = 7 ORDER BY order_id;
+
+-- query 2
+-- @expect_update_count=1
+CREATE TABLE ice_rest.${case_db}.customers AS SELECT 7 AS customer_id;
+
+-- query 3
+SELECT customer_id FROM ice_rest.${case_db}.customers;
+
+-- query 4
+SELECT o.order_id, c.customer_id
+FROM mysql.shop.orders o
+JOIN ice_rest.${case_db}.customers c ON o.customer_id = c.customer_id
+ORDER BY o.order_id;

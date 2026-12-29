@@ -163,17 +163,17 @@ impl RuntimeFilterKeyProvider for CompiledRuntimeFilterKeys {
         snapshot: &execution::RuntimeFilterSnapshot,
     ) -> ExecutionResult<RuntimeFilterApplication> {
         let Some(host) = &self.controlled_host else {
-            return super::apply_legacy_runtime_filter_snapshot(input, array, snapshot);
+            return super::apply_membership_snapshot(input, array, snapshot);
         };
-        let outcome = execution::evaluator::evaluate_rows_controlled(
+        let outcome = execution::evaluator::membership::evaluate_membership_rows_controlled(
             snapshot.binding_id(),
             snapshot.logical_version(),
-            snapshot.artifact_query().as_ref(),
+            snapshot.membership()?,
             array,
             Arc::clone(host),
             &self.control,
         )?;
-        let execution::RuntimeFilterRowEvaluation::Evaluated { mask, .. } =
+        let execution::RuntimeFilterRowEvaluation::Evaluated { mask, selected, .. } =
             outcome.outcome().evaluation()
         else {
             return Ok(RuntimeFilterApplication::NotEvaluated(input));
@@ -186,8 +186,9 @@ impl RuntimeFilterKeyProvider for CompiledRuntimeFilterKeys {
             ))
         })?;
         let owner = self.control.construction_owner(input.chunk_schema())?;
-        let output = input.filter_ordered_scan_controlled(
+        let output = input.filter_counted_scan_controlled(
             mask,
+            *selected,
             Arc::clone(host),
             &self.control,
             owner.as_ref(),
@@ -233,3 +234,6 @@ impl RuntimeFilterKeyProvider for CompiledRuntimeFilterKeys {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

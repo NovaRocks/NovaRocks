@@ -23,6 +23,10 @@ def inserts(p, c):
     t = orders(p, c)
     admin = c.as_user("admin")
     apply(p, rule(where=EAST))
+    validate = f"EXPLAIN (TYPE VALIDATE) INSERT INTO {t} (id,region)"
+    with unchanged(p):
+        # Row predicates apply to the assigned values when executing the write.
+        c.expect(validate + " VALUES (4,'west')", [[True]])
     c.sql(f"INSERT INTO {t} (id,region) VALUES (4,'east')")
     c.sql(f"INSERT INTO {t} SELECT 5, region, amount, phone FROM {t} WHERE id=1")
     message = "Access Denied: Cannot insert row that does not match a row filter"
@@ -36,11 +40,14 @@ def inserts(p, c):
     admin.expect(f"SELECT id FROM {t} ORDER BY id", [[i] for i in range(1, 6)])
     apply(p, rule(masks={"phone": "'****'"}, rights=["INSERT"]))
     with unchanged(p):
+        c.sql(validate + " VALUES (8,'east')", "NOT_SUPPORTED")
         c.sql(f"INSERT INTO {t} (id) VALUES (8)", "NOT_SUPPORTED")
     source = orders(p, admin, "permitted")
     path = "_file" if c.nova else "$path"
     apply(p, rule(where=f'region IN (SELECT region FROM permitted WHERE "{path}" IS NOT NULL)'),
           rule("permitted"))
+    with unchanged(p):
+        c.expect(validate + " VALUES (8,'east')", [[True]])
     c.sql(f"INSERT INTO {t} (id,region) VALUES (8,'east')")
     admin.expect(f"SELECT count(*) FROM {source}", [[3]])
     if c.nova:

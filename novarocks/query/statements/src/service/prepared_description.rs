@@ -70,6 +70,7 @@ pub trait CtasSource: Send + Sync {
     fn validate_source(&self, columns: &[SqlDescribedColumn]) -> Result<(), QueryServiceError>;
 }
 pub struct WriteDescription {
+    pub bindings: Option<Arc<dyn crate::read_catalog::OriginalCatalog>>,
     pub query: ast::Query,
     pub assignments: Option<Arc<SqlWriteAssignments>>,
     pub overlays: Vec<QueryLocalTableOverlay>,
@@ -333,6 +334,7 @@ async fn run_description(
         let access = operation_access::CommandAccess::new(&job.access, &job.input);
         operation_access::while_active(&job.input, access.preparation(source, preparation)).await?;
     }
+    let mut original_bindings = None;
     let (mut query, write, overlays) = match *job.description.target {
         TrinoStatementAction::Query(TrinoQueryAction::Read(query)) => (query, None, Vec::new()),
         TrinoStatementAction::Prepare(preparation) => {
@@ -386,6 +388,7 @@ async fn run_description(
                     health,
                 )
                 .await?;
+            original_bindings = description.bindings;
             (
                 description.query,
                 Some(DescriptionWrite {
@@ -473,7 +476,10 @@ async fn run_description(
         };
         property_inputs = Arc::new(properties);
     }
-    let bindings = job.compiler.open_bindings().map_err(internal_error)?;
+    let bindings = match original_bindings {
+        Some(bindings) => bindings,
+        None => job.compiler.open_bindings().map_err(internal_error)?,
+    };
     let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
         &query,
         sql_session.current_catalog.as_deref(),

@@ -18,11 +18,13 @@
 -- Variant definitions are refused independently of the target format version.
 -- The legacy case name is retained so the existing targeted selection stays valid.
 -- query 1
+-- @non_trino=Trino refuses this with ICEBERG_CATALOG_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_default_v2 (id INT,v VARIANT);
 
 -- query 2
+-- @non_trino=Trino refuses this with ICEBERG_CATALOG_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_explicit_v2 (id INT,v VARIANT) WITH (format_version = 2);

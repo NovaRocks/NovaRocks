@@ -217,6 +217,7 @@ fn topn_with_key(
             offset,
             phase,
             is_split,
+            with_ties: false,
         }),
         children: vec![child],
     }
@@ -583,6 +584,7 @@ fn stamps_props_when_reusing_existing_pushed_topn_group() {
                 required: ColumnIdSet::single(ColumnId(1)),
             },
             is_split: false,
+            with_ties: false,
         }),
         children: vec![left],
     });

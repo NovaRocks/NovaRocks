@@ -578,7 +578,7 @@ impl Lake<'_> {
         &self,
         properties: &[(&str, &str)],
         sql: &str,
-        registered: impl FnOnce(&str),
+        registered: impl FnOnce(&novarocks_query::query_control::ClientQueryRegistration),
     ) -> Outcome {
         use novarocks_query::query_control::{
             ClientQueryColumns, ClientQueryConclusion, ClientQueryStart, ClientQueryTime,
@@ -625,7 +625,7 @@ impl Lake<'_> {
                 .with_client_query_claim(claim),
             )
             .unwrap();
-        registered(id.as_str());
+        registered(&registration);
         let result = tokio::time::timeout(Duration::from_secs(60), execute(&session, sql))
             .await
             .unwrap_or_else(|_| panic!("statement did not stop: {sql}"));
@@ -757,6 +757,7 @@ async fn planning_that_waits_for_the_connector_stops_at_its_limit() {
             let outcome = lake.run("2s", sql).await;
             assert_ne!(gate.arrivals(), 0, "{sql}: {:?}", outcome.result);
             outcome.assert_planning_timeout("2.00s");
+            assert!(outcome.planning.unwrap() >= Duration::from_secs(2), "{sql}");
             gate.set(Wait::None);
         }
     })
@@ -825,7 +826,8 @@ async fn a_ctas_that_expires_while_planning_its_write_publishes_no_table() {
         assert_ne!(lake.gates.metadata.arrivals(), 0, "{:?}", outcome.result);
         outcome.assert_planning_timeout("2.00s");
         // The target was staged before its write was planned, so the limit
-        // expired in the second planning segment.
+        // expired in the second planning segment, and that segment counts.
+        assert!(outcome.planning.unwrap() >= Duration::from_secs(2));
         let staged = lake
             .catalog
             .requests()

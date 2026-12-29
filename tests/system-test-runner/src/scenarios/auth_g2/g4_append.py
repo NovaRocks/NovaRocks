@@ -69,7 +69,7 @@ def append_batches(p, c):
             refresh_plan(admin, forced, "FullReplace", True, "IncrementalRefreshDisabled", full)
             check(head(p, table) == before, "same-endpoint no-op or EXPLAIN changed S")
             admin.expect(forced, [[4]], full)
-            check(steps(p, table, before) == ["append", "delete"],
+            check(steps(p, table, before) == ["overwrite"],
                   "forced refresh did not replace S once")
             admin.expect(visible, [[1], [2], [3], [4]])
             refresh_plan(admin, forced, "NoChange", False, "SourcesUnchanged")

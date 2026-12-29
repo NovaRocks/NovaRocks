@@ -75,8 +75,10 @@ def basic(p):
                 sql = f"SELECT * FROM lake.g3.{name} ORDER BY id"
                 c.as_user("etl").expect(sql, [[i, "etl", ["loaders"]] for i in (1, 2, 3)])
                 if mode == "inv":
+                    c.reject("EXPLAIN (TYPE VALIDATE) " + sql, "orders")
                     c.reject(sql, "orders")
                 else:
+                    c.expect("EXPLAIN (TYPE VALIDATE) " + sql, [[True]])
                     c.expect(sql, [[i, "alice", ["analysts"]] for i in (1, 2, 3)])
         c.reject(f"SELECT id FROM {ORDERS}", "orders")
     for missing in ("etl", "alice"):

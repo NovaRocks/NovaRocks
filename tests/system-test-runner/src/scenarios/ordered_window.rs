@@ -636,7 +636,7 @@ impl OrderedWindow {
             .join(format!("ordered-window-{index}"));
         fs::create_dir_all(&root)?;
         let explain = session.execute(format!(
-            "EXPLAIN WITH SESSION novarocks_explain_detail='CONTRACT', novarocks_pipeline_dop={dop} {}",
+            "EXPLAIN WITH SESSION novarocks_explain_detail='CONTRACT', task_concurrency={dop} {}",
             case.sql
         ))?;
         let mut plan = String::new();
@@ -678,7 +678,7 @@ impl OrderedWindow {
         )?
         .with_session(&[(
             "x-trino-session",
-            &format!("novarocks_pipeline_dop={dop},novarocks_explain_detail=CONTRACT"),
+            &format!("task_concurrency={dop},novarocks_explain_detail=CONTRACT"),
         )]);
         let selected = self.intent.take(index * 2)?;
         let pages = observe_statement(context, &client, &selected, &case.sql)?;

@@ -39,11 +39,11 @@ impl SessionCatalogPropertyPort for NoCatalog {
 }
 
 #[test]
-fn header_preserves_original_text_and_auto_settings_remain_absent() {
+fn header_preserves_original_text_and_projects_explicit_settings() {
     let registry = registry();
     let raw = Vec::from([
         ("enable_dynamic_filtering".into(), "TRUE".into()),
-        ("novarocks_pipeline_dop".into(), "-2".into()),
+        ("task_concurrency".into(), "2".into()),
     ]);
     let inputs = registry
         .prepare_header_inputs(
@@ -62,12 +62,12 @@ fn header_preserves_original_text_and_auto_settings_remain_absent() {
         Some(&SessionPropertyValue::Boolean(true))
     );
     assert_eq!(
-        inputs.read_override("novarocks_pipeline_dop"),
-        Some(&SessionPropertyValue::Integer(-2))
+        inputs.read_override("task_concurrency"),
+        Some(&SessionPropertyValue::Integer(2))
     );
     let mut state = SessionSqlState::default();
     inputs.project_into(&mut state).unwrap();
-    assert_eq!(state.execution_settings.pipeline_dop(), None);
+    assert_eq!(state.execution_settings.task_concurrency(), Some(2));
     assert_eq!(
         state.optimizer_settings.enable_global_runtime_filter,
         Some(true)
@@ -79,12 +79,12 @@ fn header_preserves_original_text_and_auto_settings_remain_absent() {
         .unwrap();
     assert_eq!(row.value.as_deref(), Some("TRUE"));
     assert_eq!(row.default.as_deref(), Some("true"));
-    let auto = visible
+    let concurrency = visible
         .iter()
-        .find(|p| p.name == "novarocks_pipeline_dop")
+        .find(|p| p.name == "task_concurrency")
         .unwrap();
-    assert_eq!(auto.value.as_deref(), Some("-2"));
-    assert_eq!(auto.default, None);
+    assert_eq!(concurrency.value.as_deref(), Some("2"));
+    assert_eq!(concurrency.default, None);
 }
 
 #[test]
@@ -101,7 +101,8 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
     for name in [
         "novarocks_runtime_filter_scan_wait_time",
         "novarocks_global_runtime_filter_wait_timeout",
-        "novarocks_pipeline_dop",
+        "task_concurrency",
+        "max_drivers_per_task",
     ] {
         let entry = metadata.iter().find(|row| row.name == name).unwrap();
         assert_eq!(entry.default, None, "{name}");
@@ -111,7 +112,7 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
     let mut state = SessionSqlState::default();
     inputs.project_into(&mut state).unwrap();
     assert_eq!(state.execution_settings.query_mem_limit_bytes(), None);
-    assert_eq!(state.execution_settings.pipeline_dop(), None);
+    assert_eq!(state.execution_settings.task_concurrency(), None);
 }
 
 #[test]
@@ -126,7 +127,7 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     for value in ["2147483648", "1.0", "2x", " 2", ""] {
         assert!(
             registry
-                .prepare_system_header("novarocks_pipeline_dop", value)
+                .prepare_system_header("task_concurrency", value)
                 .is_err(),
             "{value}"
         );
@@ -965,29 +966,115 @@ fn cluster_memory_overrides_are_independent_and_reset_to_the_original_deployment
 }
 
 #[test]
+fn task_requests_remain_explicit_even_when_they_match_the_coordinator_default() {
+    use crate::service::query_options_from_session_settings;
+    use crate::session_effects::SessionEffects;
+    use SessionPropertyDefaultVisibility::{Private, Public};
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    for visibility in [Public, Private] {
+        let baseline = SessionPropertyBaseline::trino_defaults()
+            .unwrap()
+            .with_task_concurrency(4, visibility);
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        let original = registry.new_session_sql_state();
+        let defaults = query_options_from_session_settings(original.execution_settings());
+        assert_eq!(defaults.coordinator_task_concurrency, Some(4));
+        assert_eq!(defaults.task_concurrency, None);
+        assert_eq!(defaults.max_drivers_per_task, None);
+        for (name, value) in [("task_concurrency", 4), ("max_drivers_per_task", 3)] {
+            let declaration = registry
+                .lookup_system(name, SessionPropertyOrigin::Header)
+                .unwrap();
+            assert_eq!(declaration.support(), SessionPropertySupport::Applied);
+            let expected = (name == "task_concurrency" && visibility == Public).then_some("4");
+            let parsed = novarocks_sql_parser::parser::parse_query(&format!(
+                "WITH SESSION {name} = {value} SELECT 1"
+            ))
+            .unwrap();
+            let property = registry
+                .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+                .unwrap();
+            let reset = SessionEffects::reset_property(property);
+            let value = SessionPropertyValue::Integer(value);
+            for (entry, result) in assign_through_every_entry(&registry, &original, name, &value) {
+                let mut state = result.unwrap();
+                let options = query_options_from_session_settings(state.execution_settings());
+                assert_eq!(options.coordinator_task_concurrency, Some(4));
+                assert_eq!(
+                    options.task_concurrency,
+                    (name == "task_concurrency").then_some(4)
+                );
+                assert_eq!(
+                    options.max_drivers_per_task,
+                    (name == "max_drivers_per_task").then_some(3)
+                );
+                let visible = registry
+                    .visible_metadata(state.property_inputs(), &[])
+                    .unwrap();
+                let row = visible.iter().find(|row| row.name == name).unwrap();
+                assert_eq!(row.default.as_deref(), expected);
+                assert_eq!(row.value, Some(value.render().unwrap()), "{entry}");
+                state.apply_effects(&reset).unwrap();
+                assert_eq!(state.execution_settings(), original.execution_settings());
+                assert_eq!(state.property_inputs().read_override(name), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn concurrency_and_scan_requests_have_distinct_integer_domains() {
+    let registry = registry();
+    let original = registry.new_session_sql_state();
+    for (name, valid, invalid) in [
+        ("task_concurrency", [1, 2, 1 << 30], [0, -1, 3]),
+        ("max_drivers_per_task", [1, 3, i32::MAX], [0, -1, i32::MIN]),
+    ] {
+        assert!(registry.prepare_system_header(name, "2147483648").is_err());
+        for number in valid.into_iter().chain(invalid) {
+            let value = SessionPropertyValue::Integer(number);
+            for (entry, result) in assign_through_every_entry(&registry, &original, name, &value) {
+                assert_eq!(
+                    result.is_ok(),
+                    valid.contains(&number),
+                    "{entry} {name}={number}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn configured_session_metadata_distinguishes_tuning_and_unsupported_requirements() {
     let baseline = SessionPropertyBaseline::new(parse_duration("100d").unwrap(), 10, true).unwrap();
     let registry = SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();
     let mut state = registry.new_session_sql_state();
     let original = state.execution_settings().clone();
-    state
-        .apply_session_property_text(&registry, "task_concurrency", "4")
-        .unwrap();
+    let settings = [
+        ("initial_splits_per_node", "0"),
+        ("split_concurrency_adjustment_interval", "0ms"),
+    ];
+    for (name, value) in settings {
+        state
+            .apply_session_property_text(&registry, name, value)
+            .unwrap();
+    }
     assert_eq!(state.execution_settings(), &original);
     let visible = registry
         .visible_metadata(state.property_inputs(), &[])
         .unwrap();
-    let tuning = visible
-        .iter()
-        .find(|entry| entry.name == "task_concurrency")
-        .unwrap();
-    assert_eq!(tuning.value.as_deref(), Some("4"));
-    assert_eq!(tuning.default, None);
-    assert!(
-        tuning
-            .description
-            .contains("Accepted without execution effect")
-    );
+    for (name, value) in settings {
+        let tuning = visible.iter().find(|entry| entry.name == name).unwrap();
+        assert_eq!(tuning.value.as_deref(), Some(value));
+        assert_eq!(tuning.default, None);
+        assert!(
+            tuning
+                .description
+                .contains("Accepted without execution effect")
+        );
+    }
     let unsupported = visible
         .iter()
         .find(|entry| entry.name == "query_max_execution_time")
@@ -999,6 +1086,11 @@ fn configured_session_metadata_distinguishes_tuning_and_unsupported_requirements
         (
             "task_concurrency",
             "3",
+            "sql.admit.invalid_session_property",
+        ),
+        (
+            "split_concurrency_adjustment_interval",
+            "1",
             "sql.admit.invalid_session_property",
         ),
         (
@@ -1159,15 +1251,15 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
 fn sql_names_ignore_case_while_headers_require_canonical_spelling() {
     let registry = registry();
     let lower = registry
-        .lookup_system("novarocks_pipeline_dop", SessionPropertyOrigin::Header)
+        .lookup_system("task_concurrency", SessionPropertyOrigin::Header)
         .unwrap();
     let sql = registry
-        .lookup_system("NOVAROCKS_PIPELINE_DOP", SessionPropertyOrigin::Sql)
+        .lookup_system("TASK_CONCURRENCY", SessionPropertyOrigin::Sql)
         .unwrap();
     assert!(Arc::ptr_eq(&lower, &sql));
     assert!(
         registry
-            .lookup_system("NOVAROCKS_PIPELINE_DOP", SessionPropertyOrigin::Header)
+            .lookup_system("TASK_CONCURRENCY", SessionPropertyOrigin::Header)
             .is_err()
     );
     assert!(matches!(
@@ -1176,7 +1268,7 @@ fn sql_names_ignore_case_while_headers_require_canonical_spelling() {
     ));
     assert!(
         registry
-            .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Bigint(1))
+            .prepare_sql("task_concurrency", SessionPropertyValue::Bigint(1))
             .is_err()
     );
 }
@@ -1231,7 +1323,9 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
         ))
     );
     let mut state = SessionSqlState::default();
-    state.execution_settings.set_pipeline_dop(7);
+    state
+        .apply_session_property_text(&registry, "task_concurrency", "8")
+        .unwrap();
     let before_mode = state.sql_semantics.clone();
     registry
         .prepare_sql(
@@ -1242,7 +1336,7 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
         .project_into(&mut state)
         .unwrap();
     assert_eq!(state.execution_settings.query_mem_limit_bytes(), Some(1024));
-    assert_eq!(state.execution_settings.pipeline_dop(), Some(7));
+    assert_eq!(state.execution_settings.task_concurrency(), Some(8));
     assert_eq!(state.sql_semantics, before_mode);
     registry
         .prepare_sql("max_recursion_depth", SessionPropertyValue::Integer(8))
@@ -1598,7 +1692,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
             SessionPropertyValue::Boolean(true),
         ),
         (
-            "novarocks_pipeline_dop",
+            "task_concurrency",
             Arc::new(Int32Array::from(vec![99, 4, 88])),
             SessionPropertyValue::Integer(4),
         ),
@@ -1683,23 +1777,23 @@ fn checked_sql_constants_reject_actual_null_and_nominal_lookalikes() {
     use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
     let registry = registry();
     let pool = constant_pool(
-        Arc::new(Int32Array::from(vec![Some(4), None, Some(7)])),
+        Arc::new(Int32Array::from(vec![Some(4), None, Some(8)])),
         FunctionValueType::new(DataType::Int32, true),
     );
     assert!(
-        matches!(registry.prepare_sql_constant("novarocks_pipeline_dop", &pool.value(1).unwrap(), &ConstantControl(None)), Err(SessionPropertyError::NullValue { name }) if name == "novarocks_pipeline_dop")
+        matches!(registry.prepare_sql_constant("task_concurrency", &pool.value(1).unwrap(), &ConstantControl(None)), Err(SessionPropertyError::NullValue { name }) if name == "task_concurrency")
     );
     // A nullable declaration does not make a selected non-NULL value NULL.
     assert_eq!(
         registry
             .prepare_sql_constant(
-                "novarocks_pipeline_dop",
+                "task_concurrency",
                 &pool.value(2).unwrap(),
                 &ConstantControl(None)
             )
             .unwrap()
             .value(),
-        &SessionPropertyValue::Integer(7)
+        &SessionPropertyValue::Integer(8)
     );
     let ty = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
@@ -1780,7 +1874,7 @@ fn checked_sql_constant_control_refusals_remain_typed() {
     ] {
         let error = registry
             .prepare_sql_constant(
-                "novarocks_pipeline_dop",
+                "task_concurrency",
                 &pool.value(1).unwrap(),
                 &ConstantControl(Some(original.clone())),
             )
@@ -2098,18 +2192,18 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
             .unwrap(),
     );
     let catalogs = Catalog(Arc::clone(&metadata), AtomicUsize::new(0));
-    let source = r#"WITH SESSION "FIRST"."LIMIT" = 7, NOVAROCKS_PIPELINE_DOP = 3 SELECT 1"#;
+    let source = r#"WITH SESSION "FIRST"."LIMIT" = 7, TASK_CONCURRENCY = 4 SELECT 1"#;
     let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
     let mut original = SessionSqlState::default();
     original
         .apply_effects(&SessionEffects::property(
             registry
-                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(2))
+                .prepare_sql("task_concurrency", SessionPropertyValue::Integer(2))
                 .unwrap(),
         ))
         .unwrap();
     let pool = constant_pool(
-        Arc::new(Int32Array::from(vec![-1, 7, 3])),
+        Arc::new(Int32Array::from(vec![-1, 7, 4])),
         FunctionValueType::new(DataType::Int32, false),
     );
     let mut calls = 0;
@@ -2122,7 +2216,7 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
             &ConstantControl(None),
             |base, property, value| {
                 assert!(std::ptr::eq(base, &original));
-                assert_eq!(base.execution_settings().pipeline_dop(), Some(2));
+                assert_eq!(base.execution_settings().task_concurrency(), Some(2));
                 assert_eq!(
                     base.property_inputs()
                         .read_catalog_override(&metadata, "limit"),
@@ -2131,7 +2225,7 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
                 assert!(std::ptr::eq(value, &query.session_properties[calls].value));
                 assert_eq!(
                     property.qualified_name(),
-                    ["first.limit", "novarocks_pipeline_dop"][calls]
+                    ["first.limit", "task_concurrency"][calls]
                 );
                 assert_eq!(property.value_type(), SessionPropertyType::Integer);
                 calls += 1;
@@ -2141,7 +2235,7 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
         .unwrap();
     assert_eq!(calls, 2);
     assert_eq!(catalogs.1.load(Ordering::SeqCst), 1);
-    assert_eq!(effective.execution_settings().pipeline_dop(), Some(3));
+    assert_eq!(effective.execution_settings().task_concurrency(), Some(4));
     assert_eq!(
         effective
             .property_inputs()
@@ -2161,7 +2255,7 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
             .read_catalog_override(&replacement, "limit"),
         None
     );
-    assert_eq!(original.execution_settings().pipeline_dop(), Some(2));
+    assert_eq!(original.execution_settings().task_concurrency(), Some(2));
     assert_eq!(
         original
             .property_inputs()
@@ -2208,7 +2302,7 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
         metadata.lookup("limit").unwrap().default_value(),
         Some(&SessionPropertyValue::Integer(4))
     );
-    assert_eq!(connection.execution_settings().pipeline_dop(), Some(2));
+    assert_eq!(connection.execution_settings().task_concurrency(), Some(2));
 
     let reset = SessionEffects::reset_property(
         registry
@@ -2216,14 +2310,11 @@ fn sql_query_properties_use_the_original_session_and_admitted_catalog_binding() 
             .unwrap(),
     );
     connection.apply_effects(&reset).unwrap();
-    assert_eq!(connection.execution_settings().pipeline_dop(), None);
-    assert_eq!(
-        connection.render_session_property("novarocks_pipeline_dop"),
-        None
-    );
+    assert_eq!(connection.execution_settings().task_concurrency(), None);
+    assert_eq!(connection.render_session_property("task_concurrency"), None);
     assert_eq!(
         reset.reset_properties().collect::<Vec<_>>(),
-        ["novarocks_pipeline_dop"]
+        ["task_concurrency"]
     );
 }
 
@@ -2306,8 +2397,7 @@ fn sql_query_property_errors_keep_order_and_real_name_parts() {
         Arc::new(Int32Array::from(vec![99, 2, 88])),
         FunctionValueType::new(DataType::Int32, false),
     );
-    let source =
-        r#"WITH SESSION novarocks_pipeline_dop = 2, "NOVAROCKS_PIPELINE_DOP" = 1 / 0 SELECT 1"#;
+    let source = r#"WITH SESSION task_concurrency = 2, "TASK_CONCURRENCY" = 1 / 0 SELECT 1"#;
     let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
     let mut calls = 0;
     let result = registry.prepare_query_session(
@@ -2334,7 +2424,7 @@ fn sql_query_property_errors_keep_order_and_real_name_parts() {
         )
     );
     assert_eq!(calls, 1);
-    assert_eq!(original.execution_settings().pipeline_dop(), None);
+    assert_eq!(original.execution_settings().task_concurrency(), None);
 
     for (source, code, bindings) in [
         (

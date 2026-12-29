@@ -614,9 +614,7 @@ fn governed_sql(limit: u64) -> String {
 
 fn cte_settings() -> Vec<String> {
     let mut settings = settings(true, 120);
-    settings.push(format!(
-        "SET SESSION novarocks_pipeline_dop = {PIPELINE_DOP}"
-    ));
+    settings.push(format!("SET SESSION task_concurrency = {PIPELINE_DOP}"));
     settings
 }
 

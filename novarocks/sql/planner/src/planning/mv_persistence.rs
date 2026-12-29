@@ -43,7 +43,7 @@ use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
 use crate::compiler::SqlMvRelationOccurrenceId;
 use crate::planner::table::{ScanSource, SqlMvReadSelection, SqlScanKind};
-use crate::planning::catalog::SqlMvViewDependency;
+use crate::planning::catalog::{SqlMvReadChoice, SqlMvViewDependency};
 use crate::planning::mv::validate_mv_union_all;
 use crate::planning::mv_aggregate_layout::{
     AGGREGATE_UNION_BRANCH_COLUMN, SqlMvAggregateStateCall, SqlMvAggregateStateColumn,
@@ -147,7 +147,8 @@ pub struct SqlMvPersistenceRelationOccurrenceFacts {
     relation: String,
     qualifier: String,
     binding: SqlTableBindingId,
-    read_selection: SqlMvReadSelection,
+    choice: SqlMvReadChoice,
+    view_path: Box<[usize]>,
     field_paths: Vec<SqlMvFieldPath>,
     proof_paths: Vec<SqlMvFieldPath>,
     referenced_fields: Vec<SqlMvPersistenceSourceFieldFacts>,
@@ -180,19 +181,45 @@ impl SqlMvPersistenceRelationOccurrenceFacts {
     }
 
     pub fn read_selection(&self) -> SqlMvReadSelection {
-        self.read_selection
+        self.choice.read_selection()
+    }
+
+    pub fn choice(&self) -> &SqlMvReadChoice {
+        &self.choice
+    }
+
+    /// Each index selects an entry in this definition's view_dependencies().
+    pub fn view_path(&self) -> &[usize] {
+        &self.view_path
     }
 
     /// Stable SQL occurrence identity. The connector authors the object identity.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-occurrence", 1);
+        let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-occurrence", 2);
         writer.u32(self.occurrence_id.get());
-        writer.u32(match self.read_selection {
-            SqlMvReadSelection::Current => 1,
-            SqlMvReadSelection::Snapshot => 2,
-            SqlMvReadSelection::Branch => 3,
-            SqlMvReadSelection::Tag => 4,
-        });
+        writer.sequence(self.view_path.len());
+        for view in &self.view_path {
+            writer.u64(*view as u64);
+        }
+        match &self.choice {
+            SqlMvReadChoice::Current => writer.u32(1),
+            SqlMvReadChoice::Snapshot(id) => {
+                writer.u32(2);
+                writer.i64(*id);
+            }
+            SqlMvReadChoice::Branch(name) => {
+                writer.u32(3);
+                writer.text(name);
+            }
+            SqlMvReadChoice::Tag(name) => {
+                writer.u32(4);
+                writer.text(name);
+            }
+            SqlMvReadChoice::TimestampMillis(ms) => {
+                writer.u32(5);
+                writer.i64(*ms);
+            }
+        }
         writer.finish()
     }
 
@@ -1491,6 +1518,7 @@ fn relation_occurrence_ids(
             Ok(vec![occurrence])
         }
         Relation::Subquery { query, .. } => query_relation_occurrence_ids(query, builder),
+        Relation::Sampled(sampled) => relation_occurrence_ids(&sampled.input, builder),
         Relation::Join(join) => {
             let mut ids = relation_occurrence_ids(&join.left, builder)?;
             ids.extend(relation_occurrence_ids(&join.right, builder)?);
@@ -1790,13 +1818,15 @@ fn register_relation(
                         .clone()
                         .unwrap_or_else(|| source.table.table.clone()),
                     binding: source.binding,
-                    read_selection: source.mv_read_selection(),
+                    choice: source.mv_read_choice()?,
+                    view_path: source.mv_view_path.clone(),
                     field_paths: Vec::new(),
                     proof_paths: Vec::new(),
                     referenced_fields: Vec::new(),
                 });
             Ok(())
         }
+        Relation::Sampled(sampled) => register_relation(&sampled.input, builder),
         Relation::Join(join) => {
             register_relation(&join.left, builder)?;
             register_relation(&join.right, builder)?;
@@ -2081,6 +2111,9 @@ fn collect_relation_field_uses(
         Relation::Subquery { query, .. } => {
             collect_query_field_uses(query, query_path, builder, uses)?;
         }
+        Relation::Sampled(sampled) => {
+            collect_relation_field_uses(&sampled.input, query_path, builder, uses)?;
+        }
         Relation::Unnest(unnest) => {
             // Computed columns read the same occurrence. Their positions
             // continue after its arguments.
@@ -2183,6 +2216,9 @@ fn collect_relation_semantics(
         Relation::Subquery { query, .. } => {
             collect_query_semantics(query, branch_occurrences, false, builder)
         }
+        Relation::Sampled(sampled) => {
+            collect_relation_semantics(&sampled.input, branch_occurrences, builder)
+        }
         Relation::Join(join) => {
             collect_relation_semantics(&join.left, branch_occurrences, builder)?;
             collect_relation_semantics(&join.right, branch_occurrences, builder)
@@ -2229,6 +2265,9 @@ fn collect_relation_expression_references(
     branch_ordinal: Option<u32>,
     builder: &mut ProjectionBuilder,
 ) -> Result<(), AnalyzeError> {
+    if let Relation::Sampled(sampled) = relation {
+        return collect_relation_expression_references(&sampled.input, branch_ordinal, builder);
+    }
     if let Relation::Join(join) = relation {
         collect_relation_expression_references(&join.left, branch_ordinal, builder)?;
         collect_relation_expression_references(&join.right, branch_ordinal, builder)?;

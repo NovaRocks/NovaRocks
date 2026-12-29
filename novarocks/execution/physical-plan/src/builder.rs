@@ -446,6 +446,45 @@ impl FragmentBuilder {
         offset: u64,
         phase: crate::TopNPhase,
     ) -> Result<(), BuildError> {
+        self.insert_top_n(
+            node,
+            input,
+            order_by,
+            (limit, offset),
+            phase,
+            crate::TopNReduction::Rows,
+        )
+    }
+
+    /// Adds a top-N that also keeps every row equal to its last counted row.
+    pub fn add_top_n_with_ties(
+        &mut self,
+        node: NodeId,
+        input: NodeId,
+        order_by: Box<[crate::SortExpr]>,
+        limit: u64,
+        offset: u64,
+        phase: crate::TopNPhase,
+    ) -> Result<(), BuildError> {
+        self.insert_top_n(
+            node,
+            input,
+            order_by,
+            (limit, offset),
+            phase,
+            crate::TopNReduction::RowsWithTies,
+        )
+    }
+
+    fn insert_top_n(
+        &mut self,
+        node: NodeId,
+        input: NodeId,
+        order_by: Box<[crate::SortExpr]>,
+        (limit, offset): (u64, u64),
+        phase: crate::TopNPhase,
+        reduction: crate::TopNReduction,
+    ) -> Result<(), BuildError> {
         let require_singleton = !matches!(phase, crate::TopNPhase::Partial);
         if order_by.is_empty() {
             return Err(BuildError::OrderingWithoutKeys(node));
@@ -478,7 +517,7 @@ impl FragmentBuilder {
             output_properties,
             output: OutputPort { node, columns },
             kind: NodeKind::TopN {
-                reduction: crate::TopNReduction::Rows,
+                reduction,
                 order_by,
                 limit,
                 offset,

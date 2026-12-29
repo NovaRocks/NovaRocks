@@ -28,14 +28,13 @@ use crate::domain::refresh::target_binding::MvTargetBinding;
 use crate::domain::rewrite::analysis::{MvRewriteAnalysisInput, freeze_rewrite_analysis_facts};
 use crate::domain::rewrite::context::{
     IcebergMvRewriteContext, MvRewriteAnalysisFacts, MvRewriteRebuildLayout,
-    MvRewriteSourceSnapshot, occurrence_table,
+    MvRewriteSourceSnapshot,
 };
 use crate::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
 use crate::persistence::keyed_documents::MvKeyedDocumentProjection;
 use crate::persistence::runtime_bindings::MvRuntimeBindings;
-use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
@@ -234,7 +233,7 @@ fn freeze_sql_source_fields(
         .occurrences
         .iter()
         .map(|occurrence| {
-            let projected = sources.require(&occurrence_table(occurrence))?;
+            let projected = sources.occurrence(occurrence.occurrence_id)?;
             let metadata = projected.sql_metadata()?;
             let observed = crate::domain::storage_observation::observe_source_schema(
                 storage_observation,
@@ -310,7 +309,7 @@ pub(crate) async fn rewrite_history_sources_original(
         let snapshot_id = io
             .snapshot_from_revision(
                 connector_control,
-                &source.table,
+                source.occurrence_id.get(),
                 &source.semantic_revision,
                 connector_context,
             )
@@ -330,7 +329,7 @@ pub(crate) async fn rewrite_history_sources_original(
 pub(crate) fn project_prepared_change_window_for_table_original(
     io: &crate::execution::refresh_preparation::io_gate::MvRefreshPreparationIo,
     storage_observation: &dyn MvStorageObservationPort,
-    table: &TableIdentity,
+    occurrence: u32,
     from_revision: &ConnectorExactSemanticRevision,
     from_snapshot_id: i64,
     to_snapshot_id: i64,
@@ -340,7 +339,7 @@ pub(crate) fn project_prepared_change_window_for_table_original(
     crate::execution::refresh_preparation::async_facts::PreparationError,
 > {
     use crate::execution::refresh_preparation::async_facts::PreparationError;
-    let captured = io.captured_sources().require(table)?;
+    let captured = io.captured_sources().occurrence(occurrence)?;
     if captured.snapshot != Some(to_snapshot_id) {
         return Err("MV window To differs from its original pin".into());
     }
