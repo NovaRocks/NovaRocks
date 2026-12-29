@@ -16,7 +16,7 @@
 // under the License.
 
 //! The client applies the change only after the original statement succeeds.
-// Design: ADR-0458 (docs/adr/ADR-0458-authorize-session-changes-as-the-original-user.md)
+// Design: ADR-0459 (docs/adr/ADR-0459-authorize-session-changes-as-the-original-user.md)
 
 use super::*;
 use crate::identity::StatementIdentity;

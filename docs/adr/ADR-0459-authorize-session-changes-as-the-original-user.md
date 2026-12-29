@@ -1,5 +1,5 @@
 ---
-id: ADR-0458
+id: ADR-0459
 title: "Authorize session changes as the original user"
 domain: [runtime-role, distributed-query-lifecycle]
 status: active
@@ -16,7 +16,7 @@ code-anchors:
   - "novarocks/query/trino-http/src/registry.rs"
 ---
 
-# ADR-0458：按本次请求的原始用户判断 SQL 会话授权
+# ADR-0459：按本次请求的原始用户判断 SQL 会话授权
 
 ## 问题
 
