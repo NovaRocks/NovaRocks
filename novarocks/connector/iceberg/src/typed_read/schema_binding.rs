@@ -340,6 +340,7 @@ pub struct IcebergSchemaBinding {
     reader_schema: SchemaRef,
     input: BindingInput,
     physical: HashMap<i32, BoundPhysicalRoot>,
+    default_structs: HashMap<i32, FieldAdaptation>,
     projected_dereferences: Vec<Vec<usize>>,
 }
 
@@ -493,6 +494,12 @@ impl IcebergSchemaBinding {
                 .iter()
                 .map(|slots| slots.capacity() * size_of::<usize>())
                 .sum::<usize>()
+            + self.default_structs.capacity() * size_of::<(i32, FieldAdaptation)>()
+            + self
+                .default_structs
+                .values()
+                .map(FieldAdaptation::retained_heap_bytes)
+                .sum::<usize>()
             + self.physical.capacity() * size_of::<(i32, BoundPhysicalRoot)>()
             + self
                 .physical
@@ -570,6 +577,7 @@ impl IcebergSchemaBinding {
         } else {
             batch
         };
+        let mut defaults = HashMap::new();
         let mut materialized_roots = vec![None; self.root_projection.len()];
 
         let mut columns = Vec::with_capacity(self.columns.len());
@@ -579,7 +587,11 @@ impl IcebergSchemaBinding {
             .zip(&self.projected_dereferences)
             .enumerate()
         {
-            let constant = output_columns.is_some_and(|count| ordinal < count)
+            let constant = source_rows != 0
+                && !self
+                    .default_structs
+                    .contains_key(&bound.handle.base_field_id())
+                && output_columns.is_some_and(|count| ordinal < count)
                 && matches!(
                     &bound.source,
                     IcebergColumnSource::IdentityPartitionConstant(_)
@@ -623,6 +635,21 @@ impl IcebergSchemaBinding {
                         ));
                     };
                     mutation_partition::materialize(values, fields, row_count)?
+                }
+                IcebergColumnSource::InitialDefault(field)
+                    if self.default_structs.contains_key(&field.id) =>
+                {
+                    let value = match defaults.entry(field.id) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(self.default_structs[&field.id].materialize_default(
+                                source_rows,
+                                facts.path,
+                                check_active,
+                            )?)
+                        }
+                    };
+                    dereference_struct_path(value, dereference)?
                 }
                 IcebergColumnSource::InitialDefault(field) => {
                     materialize_initial_default(field, bound.target.data_type(), row_count)
@@ -823,11 +850,13 @@ fn bind_columns(
     if matches!(input, BindingInput::Orc) {
         orc::admit_projection(&reader_schema)?;
     }
-    let bind_field = match input {
-        BindingInput::Canonical => FieldAdaptation::bind,
-        BindingInput::ParquetDecoder => FieldAdaptation::bind_for_scan,
-        BindingInput::Orc => FieldAdaptation::bind_orc,
+    let context = adaptation::BindingContext {
+        table_schema: request.table_schema,
+        version: request.table_version,
+        sources: Some(&sources),
+        input,
     };
+    let mut default_structs = HashMap::new();
     let mut physical = HashMap::new();
     for bound in &columns {
         if let IcebergColumnSource::Physical { base_field_id, .. } = bound.source
@@ -839,14 +868,22 @@ fn bind_columns(
             let slot = root_projection
                 .binary_search(&original_slot)
                 .expect("the projected physical root is present");
-            let adaptation = bind_field(
+            let adaptation = FieldAdaptation::bind_root(
                 Some(resolved_schema.field(original_slot)),
                 &bound.base_target,
-                request.table_schema,
-                request.table_version,
+                context,
             )
             .map_err(AdaptationError::into_read_error)?;
             entry.insert(BoundPhysicalRoot { slot, adaptation });
+        } else if let IcebergColumnSource::InitialDefault(field) = &bound.source
+            && matches!(bound.base_target.data_type(), DataType::Struct(_))
+            && let std::collections::hash_map::Entry::Vacant(entry) =
+                default_structs.entry(field.id)
+        {
+            entry.insert(
+                FieldAdaptation::bind_root(None, &bound.base_target, context)
+                    .map_err(AdaptationError::into_read_error)?,
+            );
         }
     }
 
@@ -855,6 +892,9 @@ fn bind_columns(
         .map(|bound| match &bound.source {
             IcebergColumnSource::Physical { dereference, .. } => {
                 bind_struct_dereference(&bound.base_target, dereference)
+            }
+            IcebergColumnSource::InitialDefault(_) => {
+                bind_struct_dereference(&bound.base_target, bound.handle.field_id_path())
             }
             _ => Ok(Vec::new()),
         })
@@ -868,6 +908,7 @@ fn bind_columns(
         reader_schema,
         input,
         physical,
+        default_structs,
         projected_dereferences,
     })
 }
@@ -1137,13 +1178,9 @@ fn bind_one_column(
         });
     }
 
-    // 4. the frozen table schema's initial default.
-    let target_id = handle
-        .field_id_path()
-        .last()
-        .copied()
-        .unwrap_or(base_field_id);
-    if let Some(field) = initial_default_field(table_schema, target_id) {
+    // A missing root controls the entire path, even when the leaf has
+    // its own initial default. A NULL parent never creates a child.
+    if let Some(field) = initial_default_field(table_schema, base_field_id) {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
             target,
@@ -1153,7 +1190,7 @@ fn bind_one_column(
     }
 
     // 5. a typed null, for a nullable field only.
-    if handle.nullable() {
+    if base_target.is_nullable() {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
             target,

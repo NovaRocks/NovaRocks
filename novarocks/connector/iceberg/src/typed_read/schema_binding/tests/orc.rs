@@ -383,22 +383,53 @@ fn duplicate_ids_and_malformed_attributes_are_data_errors() {
 }
 
 #[test]
-fn declaration_rejects_nested_paths_even_if_the_leaf_has_a_default() {
-    for parent_default in [None, Some(IcebergLiteral::Struct(IcebergStruct::empty()))] {
+fn missing_parent_controls_the_default_of_a_dereferenced_leaf() {
+    for present in [false, true] {
         let tier = NestedField::optional(2, "tier", Type::Primitive(PrimitiveType::Int))
             .with_initial_default(IcebergLiteral::int(1));
         let mut parent =
             NestedField::optional(1, "buyer", Type::Struct(StructType::new(vec![tier.into()])));
-        if let Some(value) = parent_default {
-            parent = parent.with_initial_default(value);
+        if present {
+            parent = parent
+                .with_initial_default(IcebergLiteral::Struct(IcebergStruct::from_iter([None])));
         }
-        let buyer = IcebergColumnHandle::base_column(&parent).unwrap();
+        let table = IcebergSchema::builder()
+            .with_fields([Arc::new(parent)])
+            .build()
+            .unwrap();
+        let buyer = handle(&table, 1);
         let tier = buyer.dereference(&[2]).unwrap();
-        for column in [buyer, tier] {
-            assert_eq!(
-                admit_orc_columns(&[column]).unwrap_err().kind(),
-                Unsupported
-            );
+        let columns = [tier, buyer];
+        admit_orc_columns(&columns).unwrap();
+        let schema = Arc::new(ArrowSchema::empty());
+        for bind in [bind_orc_columns, bind_scan_columns] {
+            let binding = bind(empty_binding_request(&table, &schema, &columns)).unwrap();
+            for count in [0, 2] {
+                let batch = RecordBatch::try_new_with_options(
+                    Arc::clone(&schema),
+                    vec![],
+                    &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(count)),
+                )
+                .unwrap();
+                let result = binding.materialize(&batch, None, &split()).unwrap();
+                assert_eq!(result[0].len(), count);
+                assert_eq!(result[1].len(), count);
+                for i in 0..count {
+                    assert_eq!(result[0].is_valid(i), present);
+                    assert_eq!(result[1].is_valid(i), present);
+                    if present {
+                        assert_eq!(result[0].as_primitive::<Int32Type>().value(i), 1);
+                        assert_eq!(
+                            result[1]
+                                .as_struct()
+                                .column(0)
+                                .as_primitive::<Int32Type>()
+                                .value(i),
+                            1
+                        );
+                    }
+                }
+            }
         }
     }
     let date = IcebergColumnHandle::base_column(&NestedField::optional(
@@ -549,7 +580,11 @@ fn orc_logical_markers_and_checked_leaf_values_precede_output() {
     }
     let time = |v| Arc::new(Int64Array::from(vec![v])) as ArrayRef;
     for v in [-1, 86_400_000_000] {
-        assert!(OrcScalar::Time.apply(&time(v), "clock", "v.orc").is_err());
+        assert!(
+            OrcScalar::Time
+                .apply(&time(v), "clock", "v.orc", None)
+                .is_err()
+        );
     }
     let schema = physical(9, &[]);
     let us = OrcScalar::bind(schema.field(0), &PrimitiveType::Timestamp)
@@ -562,15 +597,19 @@ fn orc_logical_markers_and_checked_leaf_values_precede_output() {
                 .unwrap(),
         ) as ArrayRef
     };
-    assert!(us.apply(&wide(vec![1]), "t", "v.orc").is_err());
+    assert!(us.apply(&wide(vec![1]), "t", "v.orc", None).is_err());
     let ns = wide(vec![10_413_792_000_123_456_000]);
-    assert!(OrcScalar::Nanos.apply(&ns, "t", "v.orc").is_err());
-    let us = us.apply(&ns, "t", "v.orc").unwrap();
+    assert!(OrcScalar::Nanos.apply(&ns, "t", "v.orc", None).is_err());
+    let us = us.apply(&ns, "t", "v.orc", None).unwrap();
     assert_eq!(
         us.as_primitive::<arrow::datatypes::TimestampMicrosecondType>()
             .value(0),
         10_413_792_000_123_456
     );
     let bytes = Arc::new(BinaryArray::from(vec![None, Some(&b"short"[..])])) as ArrayRef;
-    assert!(OrcScalar::Fixed(16).apply(&bytes, "u", "v.orc").is_err());
+    assert!(
+        OrcScalar::Fixed(16)
+            .apply(&bytes, "u", "v.orc", None)
+            .is_err()
+    );
 }
