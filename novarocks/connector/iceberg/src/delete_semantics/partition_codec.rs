@@ -276,7 +276,7 @@ mod tests {
         for (micros, valid) in [
             (-1, false),
             (0, true),
-            (86_399_999_999, true),
+            (86_399_999_999_i64, true),
             (86_400_000_000, false),
         ] {
             let tuple = Struct::from_iter([Some(Literal::long(micros))]);
