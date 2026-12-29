@@ -64,7 +64,7 @@ SHOW SESSION LIKE 'enable_dynamic_filtering';
 
 | 单独改变的条件 | 先决条件 | 验证和恢复 |
 |---|---|---|
-| [读取缓存](../administration/resources.md#worker-文件缓存) | 实际执行的 BE 有文件缓存，确认文件标识、缓存预算、是否已填充 | 分别试 `novarocks_enable_scan_datacache` 与 `novarocks_enable_populate_datacache`，每次仅改一项。看每个 BE 的命中、未命中和索引占用。关闭读取不会清空操作系统或存储服务的缓存 |
+| [读取缓存](../administration/resources.md#文件系统缓存) | 核对实际 BE、目录开关、文件代次和页大小 | 同一快照比较冷读和同机热读的缓存交付、回源量与物理输入 |
 | [并行度](../configuration/session-usage.md#task_concurrency) | 节点、宿主资源、输入分片和负载相同 | 固定计算宽度与线程数，单独改变 `max_drivers_per_task`。再固定扫描，单独改变 `task_concurrency`。对照实际路数、重叠峰值、CPU 与等待 |
 | [MV 改写](../configuration/session-usage.md#novarocks_enable_materialized_view_rewrite) | 视图可读，源快照、候选索引和查询形状满足改写条件 | 只切换开关，检查计划实际读取的对象及等价结果。未命中时先核对[候选恢复](../administration/mv-management-continuation.md) |
 | [资源条件](../administration/resources.md) | 已区分队列、单查询上限、节点池、容器和宿主上限 | 固定数据和其他任务，另设隔离集群复查部署值。提高一个上限不会同时提高另一个上限 |

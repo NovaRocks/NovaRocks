@@ -77,7 +77,13 @@ fn pressure_releases_the_disk_index_before_purge_and_resumes_on_a_valid_low_samp
     controller.disk = Some(disk.clone());
     let mut unavailable = reading(300, 700);
     unavailable.stats.as_mut().unwrap().resident_bytes = Err("resident".into());
-    let mut samples = [reading(300, 900), reading(300, 810), unavailable, reading(300, 899)].into_iter();
+    let mut samples = [
+        reading(300, 900),
+        reading(300, 810),
+        unavailable,
+        reading(300, 899),
+    ]
+    .into_iter();
     let stop = signals();
     for expected in [false, false, true] {
         controller

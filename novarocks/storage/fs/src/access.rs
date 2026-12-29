@@ -427,7 +427,8 @@ impl FsAccessHandle {
         let mut file = self.bind_location(path, FileIdentity::new(path, 0, None))?;
         let metadata = file.stat_metadata(cancellation).await?;
         file.identity.file_size = metadata.content_length();
-        file.pin_observed(FileReference::Metadata, cancellation, Some(metadata)).await
+        file.pin_observed(FileReference::Metadata, cancellation, Some(metadata))
+            .await
     }
 
     fn resolve_bound_relative_path(&self, location: &FsLocation) -> FileResult<String> {

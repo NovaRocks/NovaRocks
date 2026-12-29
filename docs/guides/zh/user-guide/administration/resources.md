@@ -270,7 +270,7 @@ coordinator 的 `/metrics`。指标前缀为 `novarocks_coordinator_resource_gro
 }
 ```
 
-每条语句的线程 CPU 汇总后四舍五入到毫秒，物理扫描量按读者新取得的文件字节计算，包含[文件缓存](#worker-文件缓存)命中。
+每条语句的线程 CPU 汇总后四舍五入到毫秒，物理扫描量按读者新取得的文件字节计算，包含[文件缓存](#文件系统缓存)命中。
 同一读者复用已持有的字节不会重复扣减。预读后未交给读者的数据不占用扫描额度。
 
 例如两次独立查询各取得相同的 64 KiB，冷读与热读各消耗 64 KiB 的扫描额度。
@@ -535,7 +535,7 @@ unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复�
 
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
 `query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
-P 的 70%。两项也支持固定字节数。配置文件缓存后，节点池容量为 P 减去 headroom 和缓存预算。单查询上限须为正且不能超过节点池容量。
+P 的 70%。两项也支持固定字节数。节点池容量为 P 减去 headroom。单查询上限须为正且不能超过节点池容量。
 coordinator 保留进程内存观测，并以条数和最小寿命约束查询历史。节点查询限制由 Worker 执行。FE 请省略 `query.max-memory-per-node`，显式填写会被拒绝，见[按角色预检](../configuration/lookup.md#声明角色和允许设置的角色)。
 
 内存监控改用池容量、已计、残留和 Query 汇总指标，旧 Work 与结清指标的对照见
@@ -563,7 +563,7 @@ FE、BE 按配对版本整体切换。上面的池容量是布局预算 B。
 E 可降至零。池满时仍在增长且已用完小额保证的 Task 可以停放，已接数据和收尾仍能推进。
 原查询上限不随 E 改写。
 
-Worker 每 100 ms 检查一次。jemalloc 活跃页扣除估算查询实占和预算内缓存标记量后，
+Worker 每 100 ms 检查一次。jemalloc 活跃页扣除估算查询实占后，
 超出 headroom 的部分等量缩池。相邻两次都恢复才扩池。驻留量达到 P 的 90% 时先回收，
 回收成功后新驻留量仍达到 P 时可中止本机估算实占最大的合格查询。连续提交至少相隔 500 ms。
 `EXCEEDED_LOCAL_MEMORY_LIMIT`（131079）也可能来自进程保护，查看
@@ -595,23 +595,35 @@ Linux 默认构建让同一 jemalloc 接管可绑定的普通 C 分配。升级�
 
 持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0341](../../../../adr/ADR-0341-arbitrate-cluster-memory-on-the-original-query.md)。
 
-## Worker 文件缓存
+## 文件系统缓存
 
-在每个需要复用文件范围的 Worker 的 `novarocks.properties` 中填写非负整数字节数。下例为本节点预留 64 MiB。
+Iceberg 默认由 FE 在内存中复用已授权的不可变元数据，BE 直读。要让两端在本机磁盘上保留文件页，请先在 FE 和每台 BE 的 `config.properties` 中指定管理器文件。
 
 ```properties
-novarocks.runtime.cache.page-cache-capacity=67108864
+cache-manager.config-files=etc/cache-manager.properties
 ```
 
-未配置或填 `0` 时关闭。原有正数直接按字节解释。若 P 为 10 GiB，headroom 为 3 GiB，缓存预算为 1 GiB，则节点池可用 6 GiB。单查询上限为 6 GiB 时可启动，超过 6 GiB 时拒绝。正容量还要求启动时取得独立的分配观察。重启后缓存为空。
+在每个角色的配置目录创建 `cache-manager.properties`，下例中的本地目录应由对应进程独占。同机多进程要分别指定不同的路径。
 
-仅设置 SQL 属性的部署若要继续缓存，先按上述方式为 Worker 配置正容量。两项会话权限默认开启，只能在已有读取路径允许的范围内生效。下面的设置保留缓存命中并禁止填充新条目。
-
-```sql
-SET SESSION novarocks_enable_populate_datacache = false;
+```properties
+cache-manager.name=alluxio
+fs.cache.directories=/data/nvme0/iceberg
+fs.cache.max-sizes=50GB
+fs.cache.page-size=1MB
+fs.cache.ttl=7d
 ```
 
-同时设置 `novarocks_enable_scan_datacache = false` 可绕过已有条目。用 `RESET SESSION` 分别恢复默认权限。回退时同步恢复匹配版本的配置。参见 [ADR-0336](../../../../adr/ADR-0336-worker-file-cache-budget-and-ownership.md) 和[文件缓存指标](metrics-migration.md#worker-文件缓存指标)。
+在所有角色上为需要缓存的 Iceberg 目录添加以下属性，然后重启。缺少管理器的角色无法安装该目录。配置预览可核实选择和容量，正式启动还要取得目录的独占锁。所有启用磁盘的目录共用本机额度。
+
+```properties
+fs.cache.enabled=true
+```
+
+磁盘选择优先于 `iceberg.metadata-cache.enabled`。将磁盘开关关闭后，FE 按后者选择内存或直读，BE 恢复直读。没有按会话切换的参数。仅把磁盘 TTL 设为 `0s` 仍保留磁盘选择，读取时跳过缓存。管理器设置及覆盖规则见[配置参考](../configuration/http-keys.md#cache-managerconfig-files)。
+
+首次读取可能为填满页而多读。一次只需要 64 KiB、页大小 1 MiB 时，如没有其他预取、合并或文件尾截断，首次冷读可回源 1 MiB，随后同机全热读回源 0。两次的物理扫描量都是 64 KiB。不同 BE 各自预热。按[每台节点的指标](metrics-migration.md#文件系统缓存指标)和原查询详情分别核查。
+
+恢复目录时先盘点再使用。每次查页仍需当前读取授权和文件代次。只有能证明跨启动访问身份等价的页可以复用，静态凭据和临时凭据绑定在重新安装后重新预热。权限被拒或读取条件冲突会终止读取。本地页损坏时按原条件回源，磁盘写满时可放弃填充。查询池不为磁盘额度预留内存，内存压力会使索引收缩。
 
 ## Root 保留与大快照
 

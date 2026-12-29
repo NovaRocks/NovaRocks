@@ -80,7 +80,10 @@ impl IcebergFsStorage {
                         .request_context()
                         .map(FileCancellation::from_connector_request)
                         .unwrap_or_default();
-                    let file = handle.bind_metadata(path, &stop).await.map_err(disk_error)?;
+                    let file = handle
+                        .bind_metadata(path, &stop)
+                        .await
+                        .map_err(disk_error)?;
                     return Ok(Arc::new(PreparedRead::Disk {
                         access: IcebergFsAccess::new(handle),
                         file: Box::new(file),
