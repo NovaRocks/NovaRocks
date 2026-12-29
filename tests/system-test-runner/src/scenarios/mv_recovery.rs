@@ -3118,8 +3118,8 @@ impl Scenario for MvContentRefresh {
         execute(
             context,
             &mut conn,
-            "create a projection MV",
-            "CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['k1']) AS SELECT k1, v2 FROM orders WHERE v2 > 0",
+            "require a fresh named read of the projection MV",
+            "CREATE MATERIALIZED VIEW orders_mv GRACE PERIOD INTERVAL '0' SECOND WITH (partitioning = ARRAY['k1']) AS SELECT k1, v2 FROM orders WHERE v2 > 0",
         )?;
         refresh(context, &mut conn, Self::TARGET)?;
         execute(
