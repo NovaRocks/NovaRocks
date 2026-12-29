@@ -24,6 +24,7 @@ use crate::dml::error::DmlError;
 use crate::execution::insert::InsertTargetName;
 use novarocks_query::sql::dml_admission::DmlAdmissionError;
 
+pub(crate) use shaping::column_mapping;
 pub use shaping::{omitted_insert_expr, shape_typed_write_source};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,19 +62,8 @@ pub fn prepare_trino_insert_shape(
     Ok((
         command::InsertCommand {
             target_span: statement.table.span,
-            column_spans: statement
-                .columns
-                .iter()
-                .flatten()
-                .map(|column| column.span)
-                .collect(),
             target: InsertTargetName { parts },
-            columns: statement
-                .columns
-                .into_iter()
-                .flatten()
-                .map(|column| column.value)
-                .collect(),
+            columns: statement.columns.unwrap_or_default(),
             source: statement.query.into_box(),
         },
         reference,
@@ -112,7 +102,7 @@ mod trino_tests {
             let span = insert.query.span;
             let (command, reference) = prepare_trino_insert_shape(insert, sql).unwrap();
             assert_eq!(command.target.parts, ["c", "s", "branch_named"]);
-            assert_eq!(command.columns, ["x"]);
+            assert_eq!(command.columns[0].value, "x");
             assert_eq!(reference, expected_reference);
             assert_eq!(&sql[span.start()..span.end()], "SELECT ?");
             assert_eq!(command.source.span, span);

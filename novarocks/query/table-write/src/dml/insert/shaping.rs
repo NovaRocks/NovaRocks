@@ -36,13 +36,17 @@ pub fn shape_insert_source(
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
 ) -> Result<Option<ast::Query>, String> {
-    shape_insert_source_in(source, insert_columns, source_columns, write_columns, false)
+    let names = insert_columns
+        .iter()
+        .map(|name| build::ident(name, false))
+        .collect::<Vec<_>>();
+    shape_insert_source_in(source, &names, source_columns, write_columns, false)
         .map_err(|e| e.to_string())
 }
 
 fn shape_insert_source_in(
     source: &ast::Query,
-    insert_columns: &[String],
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
     typed_write: bool,
@@ -86,11 +90,11 @@ fn body_has_distinct_set(body: &ast::SetExpr) -> bool {
     }
 }
 
-fn column_mapping(
-    insert_columns: &[String],
+pub(crate) fn column_mapping(
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
-) -> Result<Vec<Option<usize>>, String> {
+) -> Result<Vec<Option<usize>>, DmlExecutionError> {
     if insert_columns.is_empty() {
         return Ok(write_columns
             .iter()
@@ -103,18 +107,29 @@ fn column_mapping(
             })
             .collect());
     }
-    let mut indices = HashMap::new();
-    for (index, name) in insert_columns.iter().enumerate() {
-        if indices.insert(normalize_identifier(name)?, index).is_some() {
-            return Err(format!("duplicate INSERT column `{name}`"));
-        }
-    }
-    let mapping = write_columns
+    use novarocks_sql::analyze_error::AnalyzeError;
+    let targets = write_columns
         .iter()
-        .map(|column| Ok(indices.remove(&normalize_identifier(&column.name)?)))
-        .collect::<Result<Vec<_>, String>>()?;
-    if let Some((name, _)) = indices.into_iter().next() {
-        return Err(format!("unknown INSERT column `{name}`"));
+        .enumerate()
+        .map(|(index, column)| Ok((normalize_identifier(&column.name)?, index)))
+        .collect::<Result<HashMap<_, _>, String>>()?;
+    let mut mapping = vec![None; write_columns.len()];
+    for (index, column) in insert_columns.iter().enumerate() {
+        let name = &column.value;
+        let Some(&target) = targets.get(&normalize_identifier(name)?) else {
+            return Err(DmlExecutionError::Analyze(AnalyzeError::unknown_column(
+                format!("INSERT target has no column '{name}'"),
+                column.span,
+            )));
+        };
+        if mapping[target].replace(index).is_some() {
+            return Err(DmlExecutionError::Analyze(
+                AnalyzeError::duplicate_column_name(
+                    format!("Duplicate INSERT column '{name}'"),
+                    column.span,
+                ),
+            ));
+        }
     }
     Ok(mapping)
 }
@@ -700,7 +715,7 @@ mod tests;
 /// query by the existing writer projection author.
 pub fn shape_typed_write_source(
     source: &ast::Query,
-    insert_columns: &[String],
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
 ) -> Result<Option<ast::Query>, DmlExecutionError> {
@@ -726,7 +741,7 @@ mod typed_write_source_tests {
         columns[1].write_default = Some(ColumnDefault::Int64(9007199254740993));
         let query = shape_typed_write_source(
             &query("VALUES ('abc')"),
-            &["payload".into()],
+            &[build::ident("payload", false)],
             &columns,
             &columns,
         )

@@ -397,7 +397,7 @@ pub fn build_iceberg_write_plan(
     intent: ConnectorWriteIntent,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     resolved: &ResolvedTable,
-    insert_columns: &[String],
+    insert_columns: &[ast::Ident],
     source: &Query,
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     target_span: novarocks_sql_parser::Span,
@@ -503,7 +503,7 @@ fn sql_write_source_columns(
 
 fn append_source_to_query_for_write(
     source: &Query,
-    insert_columns: &[String],
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
 ) -> Result<Query, DmlExecutionError> {
@@ -531,31 +531,34 @@ fn append_source_to_query_for_write(
 
 fn wrap_insert_query_with_write_projection(
     query: &Query,
-    insert_columns: &[String],
+    insert_columns: &[ast::Ident],
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
-) -> Result<Query, String> {
-    let insert_idx_by_target = if insert_columns.is_empty() {
-        std::collections::HashMap::new()
+) -> Result<Query, DmlExecutionError> {
+    let mapping =
+        crate::dml::insert::column_mapping(insert_columns, source_columns, write_columns)?;
+    let alias_source_columns = if insert_columns.is_empty() {
+        source_columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
     } else {
-        insert_column_index_by_target_name(insert_columns, write_columns)?
+        insert_columns
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect::<Vec<_>>()
     };
     let source_alias = "__nr_insert_src";
     let mut projection = Vec::with_capacity(write_columns.len());
-    for (write_idx, column) in write_columns.iter().enumerate() {
-        let target_name = novarocks_catalog_types::naming::normalize_identifier(&column.name)?;
-        let source = if let Some(source_idx) = insert_idx_by_target.get(&target_name) {
-            Some((*source_idx, insert_columns[*source_idx].as_str()))
-        } else if insert_columns.is_empty() {
-            source_index_for_write_column(column, write_idx, source_columns, write_columns)
-                .map(|index| (index, source_columns[index].name.as_str()))
-        } else {
-            None
-        };
-        let expression = match source {
-            Some((ordinal, name)) => build::column(
+    for (ordinal, column) in mapping.into_iter().zip(write_columns) {
+        let expression = match ordinal {
+            Some(index) => build::column(
                 build::ident(source_alias, true),
-                build::ident_at(name, true, insert_source_expression_span(query, ordinal)),
+                build::ident_at(
+                    alias_source_columns[index],
+                    true,
+                    insert_source_expression_span(query, index),
+                ),
             ),
             None => crate::dml::insert::omitted_insert_expr(column)?,
         };
@@ -564,17 +567,6 @@ fn wrap_insert_query_with_write_projection(
             Some(build::ident(&column.name, true)),
         ));
     }
-    let alias_source_columns = if insert_columns.is_empty() {
-        source_columns
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect::<Vec<_>>()
-    } else {
-        insert_columns
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-    };
     let alias_source_columns = alias_source_columns
         .into_iter()
         .map(|name| build::ident(name, true))
@@ -637,21 +629,6 @@ fn same_column_sequence(left: &[ColumnDef], right: &[ColumnDef]) -> Result<bool,
     Ok(true)
 }
 
-fn source_index_for_write_column(
-    write_column: &ColumnDef,
-    write_idx: usize,
-    source_columns: &[ColumnDef],
-    write_columns: &[ColumnDef],
-) -> Option<usize> {
-    source_columns
-        .iter()
-        .position(|source| source.name.eq_ignore_ascii_case(&write_column.name))
-        .or_else(|| {
-            (source_columns.len() == write_columns.len() && write_idx < source_columns.len())
-                .then_some(write_idx)
-        })
-}
-
 /// Derive the INSERT write columns from neutral connector facts.
 ///
 /// This replaces reading the connector's Iceberg schema. Two facts make the
@@ -710,30 +687,6 @@ fn write_defaults_by_name(columns: &[ColumnDef]) -> HashMap<String, ColumnDefaul
                 .map(|value| (column.name.clone(), value.clone()))
         })
         .collect()
-}
-
-fn insert_column_index_by_target_name(
-    insert_columns: &[String],
-    target_columns: &[ColumnDef],
-) -> Result<std::collections::HashMap<String, usize>, String> {
-    let mut target_names = std::collections::HashSet::with_capacity(target_columns.len());
-    for column in target_columns {
-        target_names.insert(novarocks_catalog_types::naming::normalize_identifier(
-            &column.name,
-        )?);
-    }
-
-    let mut mapping = std::collections::HashMap::with_capacity(insert_columns.len());
-    for (idx, column) in insert_columns.iter().enumerate() {
-        let normalized = novarocks_catalog_types::naming::normalize_identifier(column)?;
-        if !target_names.contains(&normalized) {
-            return Err(format!("unknown INSERT column `{column}`"));
-        }
-        if mapping.insert(normalized.clone(), idx).is_some() {
-            return Err(format!("duplicate INSERT column `{column}`"));
-        }
-    }
-    Ok(mapping)
 }
 
 #[allow(
@@ -1041,7 +994,7 @@ mod tests {
 
         let query = append_source_to_query_for_write(
             &source,
-            &["c".to_string(), "a".to_string()],
+            &[build::ident("c", false), build::ident("a", false)],
             &target_columns,
             &target_columns,
         )
@@ -1226,7 +1179,7 @@ mod tests {
 
         let err = append_source_to_query_for_write(
             &source,
-            &["a".to_string()],
+            &[build::ident("a", false)],
             &target_columns,
             &target_columns,
         )
@@ -1249,7 +1202,7 @@ mod tests {
 
         let query = append_source_to_query_for_write(
             &source,
-            &["c".to_string(), "a".to_string()],
+            &[build::ident("c", false), build::ident("a", false)],
             &target_columns,
             &target_columns,
         )
@@ -1311,7 +1264,7 @@ mod tests {
 
         let query = append_source_to_query_for_write(
             &source,
-            &["k1".to_string()],
+            &[build::ident("k1", false)],
             &target_columns,
             &target_columns,
         )
@@ -1356,7 +1309,7 @@ mod tests {
         let source = parse_query("SELECT idx FROM row_util");
         let query = wrap_insert_query_with_write_projection(
             &source,
-            &["id".into()],
+            &[build::ident("id", false)],
             &target_columns,
             &target_columns,
         )

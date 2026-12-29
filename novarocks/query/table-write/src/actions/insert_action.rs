@@ -82,7 +82,6 @@ impl WriteStatementFamily for InsertFamily {
         let resolved = crate::backend::ResolvedTable {
             columns: crate::execution::insert::insert_columns_from_connector_metadata(&table)?,
         };
-        check_columns(&input.command, &resolved)?;
         iceberg_writer::prepare_iceberg_write_async(
             &input.kernel,
             &input.target,
@@ -199,7 +198,6 @@ pub async fn describe(
             dml_result::<()>(Err(error.into_dml_error(Some(&input.source)))).unwrap_err(),
         )
     };
-    check_columns(&input.command, &resolved).map_err(project)?;
     let policies = target_policy::select(
         kernel,
         &target,
@@ -273,36 +271,6 @@ pub async fn describe(
         assignments,
         bindings,
     })
-}
-
-fn check_columns(
-    command: &crate::dml::insert::command::InsertCommand,
-    table: &crate::backend::ResolvedTable,
-) -> Result<(), crate::dml::error::DmlExecutionError> {
-    use crate::dml::error::DmlExecutionError;
-    use novarocks_sql::analyze_error::AnalyzeError;
-    let mut seen = std::collections::HashSet::new();
-    for (name, &span) in command.columns.iter().zip(&command.column_spans) {
-        if !table
-            .columns
-            .iter()
-            .any(|column| column.name.eq_ignore_ascii_case(name))
-        {
-            return Err(DmlExecutionError::Analyze(AnalyzeError::unknown_column(
-                format!("INSERT target has no column '{name}'"),
-                span,
-            )));
-        }
-        if !seen.insert(novarocks_catalog_types::naming::normalize_identifier(name)?) {
-            return Err(DmlExecutionError::Analyze(
-                AnalyzeError::duplicate_column_name(
-                    format!("Duplicate INSERT column '{name}'"),
-                    span,
-                ),
-            ));
-        }
-    }
-    Ok(())
 }
 
 struct InsertTarget {

@@ -3176,6 +3176,7 @@ fn validation_response(actor: &TrinoClient, warehouse: &LocalWarehouseRestFixtur
     let before = state()?;
     for sql in [
         "EXPLAIN (TYPE VALIDATE) SELECT id FROM trc1_catalog.first.items",
+        "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'INSERT INTO trc1_catalog.first.items SELECT id FROM trc1_catalog.first.items LIMIT ?' USING 1 + 1",
         "EXPLAIN (TYPE VALIDATE) INSERT INTO trc1_catalog.first.items SELECT id FROM trc1_catalog.first.items",
     ] {
         let post = actor.submit(sql)?;

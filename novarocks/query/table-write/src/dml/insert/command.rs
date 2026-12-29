@@ -22,9 +22,8 @@ use novarocks_sql_parser::{ast, printer};
 #[derive(Clone, Debug, PartialEq)]
 pub struct InsertCommand {
     pub target_span: novarocks_sql_parser::Span,
-    pub column_spans: Vec<novarocks_sql_parser::Span>,
     pub target: InsertTargetName,
-    pub columns: Vec<String>,
+    pub columns: Vec<ast::Ident>,
     pub source: Box<ast::Query>,
 }
 
@@ -339,7 +338,7 @@ mod tests {
     fn preserves_exact_numbers_and_explicit_casts() {
         let command = convert("INSERT INTO db.t(d) VALUES (123456789.123456789), (CAST(-123456789.123456789 AS DOUBLE))").unwrap();
         assert_eq!(command.target.parts, ["db", "t"]);
-        assert_eq!(command.columns, ["d"]);
+        assert_eq!(command.columns[0].value, "d");
         let ast::SetExpr::Values(values) = command.source.body.as_ref() else {
             panic!("VALUES");
         };
