@@ -1907,6 +1907,8 @@ impl IcebergCredentialResolver for TestCredentialResolver {
 
 #[cfg(test)]
 mod tests {
+    mod vended_region;
+
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
