@@ -295,5 +295,4 @@ fn has_negative_ancestry(
 }
 
 #[cfg(test)]
-#[path = "resolution_tests.rs"]
 mod tests;

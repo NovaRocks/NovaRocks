@@ -368,7 +368,7 @@ fn combined_slot_recovery_requires_the_selected_immutable_property_effect() {
     );
 }
 
-fn grouped(
+fn selected_snapshot_evidence(
     target: &ConnectorTableObjectId,
     publication: &ConnectorSnapshotRecord,
 ) -> UnknownCommitEvidence {
@@ -399,7 +399,7 @@ fn recovery_requires_the_exact_operation_record_and_parent() {
         HashMap::new(),
         vec![],
     );
-    let evidence = grouped(&first.current.object_id, &publication);
+    let evidence = selected_snapshot_evidence(&first.current.object_id, &publication);
     assert_eq!(
         conclusion(resolve(&first.current, Some(&first), &evidence).unwrap()),
         CommitConclusion::StillUnknown,
@@ -459,7 +459,7 @@ fn negative_proof_excludes_the_selected_snapshot_and_requires_complete_ancestry(
         HashMap::new(),
         vec![],
     );
-    let evidence = grouped(&alternative.current.object_id, &publication);
+    let evidence = selected_snapshot_evidence(&alternative.current.object_id, &publication);
     assert_eq!(
         conclusion(resolve(&alternative.current, Some(&alternative), &evidence).unwrap()),
         CommitConclusion::NotCommitted(CommitProof::NegativeProof),
@@ -503,7 +503,7 @@ fn aggregate_state_send_concludes_only_from_its_exact_snapshot_or_complete_negat
         HashMap::new(),
         vec![],
     );
-    let exact = grouped(&first.current.object_id, &original);
+    let exact = selected_snapshot_evidence(&first.current.object_id, &original);
     assert_eq!(
         conclusion(resolve(&first.current, Some(&first), &exact).unwrap()),
         CommitConclusion::StillUnknown,
@@ -565,7 +565,7 @@ fn a_same_parent_reset_with_another_operation_does_not_prove_the_request() {
         HashMap::new(),
         vec![],
     );
-    let evidence = grouped(&current.current.object_id, &original);
+    let evidence = selected_snapshot_evidence(&current.current.object_id, &original);
     assert_eq!(
         conclusion(resolve(&current.current, Some(&current), &evidence).unwrap()),
         CommitConclusion::InvalidatedUndetermined,
