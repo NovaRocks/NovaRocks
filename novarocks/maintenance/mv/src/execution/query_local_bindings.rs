@@ -493,6 +493,63 @@ fn target_partition_selection(
         }).transpose()
 }
 
+/// Full computation retains the authorized catalog, including any selected
+/// upstream storage. Only actual base scans switch to their prepared To reads.
+/// The original definition bindings stay immutable for later observations.
+pub(crate) fn bind_definition_reads(
+    sources: &super::refresh_preparation::captured_sources::CapturedRefreshSources,
+    bindings: &QueryTableBindingStore,
+    catalog: &mut novarocks_sql::compiler::SqlCapturedCatalog,
+) -> Result<(), super::refresh_preparation::async_facts::PreparationError> {
+    let mut prepared = BTreeMap::new();
+    for &(original, occurrence) in sources
+        .definition_inputs
+        .get()
+        .ok_or("Missing MV definition inputs")?
+    {
+        if prepared.contains_key(&original) {
+            continue;
+        }
+        let captured = sources.occurrence(occurrence)?;
+        let Some(snapshot) = captured.snapshot else {
+            continue;
+        };
+        let table = &captured.table;
+        let key = QueryTableBindingKey::mv_source(
+            &table.catalog,
+            &table.namespace,
+            &table.table,
+            captured.choice.clone(),
+            snapshot,
+        );
+        let receipt = captured.to_receipt()?;
+        let mut materialization =
+            novarocks_catalog::query_catalog::connector_table_materialization_from_metadata(
+                receipt.to_metadata().clone(),
+                captured.planning_pin.clone(),
+            )?;
+        materialization.read_selector = ConnectorReadSelector::SnapshotId(snapshot);
+        let binding = bindings.resolve_or_insert_with_id(key, |id| {
+            let mut read = connector_query_binding_from_materialization(
+                materialization,
+                &table.catalog,
+                &table.namespace,
+                &table.table,
+                id,
+            )?;
+            read.install_prepared_source_read(
+                receipt,
+                Projection::To,
+                captured.planning_pin.clone(),
+            )?;
+            Ok(read)
+        })?;
+        prepared.insert(original, (binding, snapshot));
+    }
+    catalog.bind_mv_definition_reads(&prepared);
+    Ok(())
+}
+
 /// Used by early schema analysis, first SQL and final activation alike.
 /// The materialization and read recipes come from the same original To author.
 pub(crate) fn freeze_captured_source_overlays(

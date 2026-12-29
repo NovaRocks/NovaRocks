@@ -472,6 +472,18 @@ pub struct SqlCapturedCatalog {
 }
 
 impl SqlCapturedCatalog {
+    /// Preserve analyzed schemas, selectors and policy sites while switching
+    /// the execution copy to the prepared snapshots of its original bindings.
+    pub fn bind_mv_definition_reads(
+        &mut self,
+        reads: &std::collections::BTreeMap<
+            crate::binding::SqlTableBindingId,
+            (crate::binding::SqlTableBindingId, i64),
+        >,
+    ) {
+        self.catalog.bind_mv_definition_reads(reads);
+    }
+
     /// Select the exact public projection of an eligible materialization
     /// in a copy used only to plan the complete query.
     pub fn use_mv_storage(

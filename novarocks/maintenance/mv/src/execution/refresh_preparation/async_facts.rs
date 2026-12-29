@@ -436,6 +436,15 @@ impl MvRefreshPreparationIo {
             captured.selected = metadata.clone();
             inventory.install_occurrence(relation.occurrence_id().get(), captured)?;
         }
+        inventory
+            .definition_inputs
+            .set(
+                sql.relation_occurrences()
+                    .iter()
+                    .map(|relation| (relation.binding(), relation.occurrence_id().get()))
+                    .collect(),
+            )
+            .map_err(|_| "MV definition inputs were installed twice")?;
         inventory.set_direct_output_sources(observed.direct_output_sources.clone())?;
         inventory.set_analyzed_fields(observed)?;
         Ok(())

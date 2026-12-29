@@ -1589,6 +1589,29 @@ impl CatalogCompletionState {
 }
 
 impl FactBackedCatalog {
+    /// Preserve analyzed schemas, selectors and policy sites while switching
+    /// the execution copy to the prepared snapshots of its original bindings.
+    pub(super) fn bind_mv_definition_reads(
+        &mut self,
+        reads: &std::collections::BTreeMap<
+            crate::binding::SqlTableBindingId,
+            (crate::binding::SqlTableBindingId, i64),
+        >,
+    ) {
+        for entry in self.entries.values_mut() {
+            let CatalogEntry::Resolved(table) = entry else {
+                continue;
+            };
+            let ScanSource::Sql(source) = &mut table.planner.source;
+            if let Some(&(binding, snapshot)) = reads.get(&source.binding) {
+                source.binding = binding;
+                source.kind = SqlScanKind::FrozenInputSet {
+                    version: crate::planner::table::SqlTableVersionSelector::Snapshot(snapshot),
+                };
+            }
+        }
+    }
+
     pub(super) fn use_mv_storage(
         &mut self,
         identity: &TableIdentity,

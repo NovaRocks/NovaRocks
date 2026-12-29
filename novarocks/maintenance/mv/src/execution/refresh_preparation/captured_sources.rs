@@ -209,6 +209,8 @@ pub(crate) struct CapturedRefreshSources {
             Arc<crate::bindings::QueryTableBindingStore>,
         )>,
     >,
+    pub(crate) definition_inputs:
+        std::sync::OnceLock<Vec<(novarocks_sql::binding::SqlTableBindingId, u32)>>,
     eligible_views: std::sync::atomic::AtomicUsize,
     append_scan: std::sync::atomic::AtomicBool,
     policies: Mutex<Option<Arc<RefreshPolicies>>>,
