@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0460
+    scope: "Create transaction selection and append compatibility. Compact receiving, document-managed creation and exact object cleanup remain."
+    link: "ADR-0460-publish-iceberg-replacements-against-the-original-table.md"
   - id: ADR-0451
     scope: "Replace the full refresh and repartition snapshot pair. Keep write ownership and cleanup."
     link: "ADR-0451-publish-materialized-view-inputs-by-occurrence.md"

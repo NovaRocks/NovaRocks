@@ -28,7 +28,9 @@ under the License.
 
 [普通表属性索引](table-property-index.md)列出可声明属性，改变分区和版本时先查对应条目。
 
-列操作不接受表级 `IF EXISTS` 或列级存在性条件。改列名可保留字段 ID，改表名的 `ALTER TABLE … RENAME TO` 则不支持。参见[允许的 ALTER TABLE 写法](../../sql-statements/alter-table.md#选择动作)。
+表级 `IF EXISTS` 只处理缺表，列级条件只处理相应列的存在性。比如已有 `note VARCHAR` 时，`ADD COLUMN IF NOT EXISTS note BIGINT` 不会修改它的类型。改列名保留字段 ID，表改名 `ALTER TABLE … RENAME TO` 仍不支持。参见[允许的 ALTER TABLE 写法](../../sql-statements/alter-table.md#选择动作)。
+
+并发写入按实际文件的字段 ID 和类型核对新定义。新增允许 NULL 的列时，旧文件可继续使用。原列由 BIGINT 换成数组时，旧文件不能按新定义追加。提交冲突后先核对当前定义和文件，再决定是否重写。
 
 ## ✅ ADD COLUMN
 

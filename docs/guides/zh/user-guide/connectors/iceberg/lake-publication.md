@@ -38,7 +38,7 @@ FE 从同一次 GetTable 取得版本号和原元数据路径。写入新的独�
 写操作先固定目标表、目标引用、起始快照和源输出。每次尝试都会重新加载表元数据、验证依赖并准备完整请求，然后发送一次。Catalog **确定拒绝**的并发冲突可能触发下一次尝试。服务端会重新检查原操作是否仍然成立，客户端无需补发 SQL。
 
 普通 INSERT 可以在同一目标表与目标 ref 的新 head 上重新准备。提交时原子核对写出所用的默认
-分区规范，规范变化时拒绝提交。单独变化的 schema ID 不阻断原写集提交。零行 INSERT 跳过提交。
+分区规范，规范变化时拒绝提交。Schema 变化时重新核对原文件的字段 ID、类型、可空性和缺列默认值。提交时校验本轮通过检查的 Schema ID。零行 INSERT 跳过提交。
 
 [`add_files`](dml.md#登记已有-parquet-文件) 在输入校验后核对候选路径是否在 `main` 存活。提交重试时
 同一快照可复用该证据，换快照须复核本批候选。依赖名称映射时还须同轮核对整版 metadata。
@@ -61,9 +61,9 @@ FE 从同一次 GetTable 取得版本号和原元数据路径。写入新的独�
 数据提交与统计沿各自的操作循环。普通写语句使用原查询或会话期限。原语句未提供 deadline 时，
 Connector 请求从现有查询选项获得有限期限，缺省为 300 秒。旧的统一发布期限与扫描年龄配置已退役。
 
-CTAS 按 [REST 建表位置规则](dml.md) 直接在最终位置暂存。初始化、数据及已启用的写时统计使用
-目标不存在的条件派发一次。零行 CTAS 发布一个空 append 快照。若同名表在分析后抢先创建，发布
-返回 `TABLE_ALREADY_EXISTS`，包括使用 `IF NOT EXISTS` 的语句。见
+[建表位置](dml.md)决定普通新表何时可见。已知位置时先暂存，定义和首个快照一起提交。位置由 REST 服务分配时，普通新表可能先以空表可见。**建表成功不代表装载成功**。检查服务返回的表 UUID 和后续追加的快照，避免 `IF NOT EXISTS` 跳过未完成的装载。即使装载失败也不要直接删表，期间可能已有其他写者提交。
+
+`CREATE OR REPLACE TABLE` 在缺表时始终暂存。目标已存在时按原 UUID 和主快照提交新定义与新根，查询可以读取替换前的表。若其他写者先移动主快照，需重新核对来源，不能将过期的结果直接覆盖到最新版本。详见 [ADR-0460](../../../../../adr/ADR-0460-publish-iceberg-replacements-against-the-original-table.md)。写入文件的清理边界见
 [ADR-0262](../../../../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
 
 ANALYZE 只在准备时检查测得统计的快照存在，发布统计时不做目标 ref CAS。检查后快照被并发过期，
@@ -153,8 +153,8 @@ lake publication id=01a28f1b… family=write disposition=CommitUnknown do_not_re
 
 | 操作 | 可核对的事实和限制 |
 |---|---|
-| REST CTAS | 查原暂存表 UUID、`metadata.properties` 中的 `novarocks.ctas.operation-id` 和实际发布的快照。带数据的 CTAS 核对写入记录数。零行 CTAS 也有一次 append，`added-records` 为 0。`SHOW CREATE TABLE` 可核列与公开属性，不能单独证明创建者 |
-| 普通 CREATE TABLE | 单独建空表后没有快照，REST 示例也没有 CTAS 操作标记。请管理员核对 Catalog 的创建请求、确切目标与表 UUID，无法归因时保持未知 |
+| 暂存创建、已有表替换 | 核对目标 UUID、候选快照 ID 和快照摘要中的 `novarocks.ctas.operation-id`。主快照已变化时仍应查历史。新根的父快照为空。零行 CTAS 的 `added-records` 为 0 |
+| REST 立即创建再追加 | 分开核对建表响应与后续提交。只有创建标记或同名表不能证明装载完成。核对已创建表的 UUID 和本次追加的快照。普通定义建表也需要空追加。无法归因时保留未知 |
 | ANALYZE | 请管理员对照原操作记录和 LoadTable 返回的 `metadata.statistics`，核对 `snapshot-id` 与 `statistics-path` 指向的 Puffin。统计发布不会创建新的数据快照。仅凭当前行数或对象存在无法确认 |
 | 物化视图全量刷新或重分区 | 核实对应存储表、带标记的追加及其删除父快照，结合[刷新结果](materialized-views.md)判断 |
 | 元数据维护和文件清理 | 按[具体过程](maintenance.md)查表元数据、引用及已经删除的对象。普通追加的标记不能证明这些操作成功 |

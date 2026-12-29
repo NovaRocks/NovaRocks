@@ -962,6 +962,7 @@ impl IcebergStagedCreateAdapter {
     }
 }
 
+// Design: ADR-0460 (docs/adr/ADR-0460-publish-iceberg-replacements-against-the-original-table.md).
 struct NewTableRequest<'a> {
     table: &'a ConnectorTableIdentity,
     context: &'a ConnectorRequestContext,

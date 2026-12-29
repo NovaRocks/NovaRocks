@@ -30,7 +30,7 @@ under the License.
 | UPDATE（MOR） | ✅ | V2 主分支和 V3，关联更新用 MERGE |
 | MERGE INTO（matched UPDATE / matched DELETE / not matched INSERT） | ✅ | V2 主分支和 V3 |
 | `ALTER TABLE … EXECUTE optimize` | ✅ | 见 [maintenance](maintenance.md) |
-| CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create 或 Native Glue 首次发布，格式版本 1–3，缺省 2 |
+| CTAS（`CREATE TABLE AS SELECT`） | ✅ | REST 建表与 Native Glue 首次发布支持格式版本 1–3，缺省 2。REST 已有表替换要求 V2 或 V3 |
 | TRUNCATE TABLE | ✅ | 清空主分支，含不可见行，保留 schema 和历史 |
 | `add_files`（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
 | CDC sink（Flink-style 持续写入） | ❌ | |
@@ -264,16 +264,19 @@ V3 可以在目标表名后写 `@dev`。可按[三笔交易的变更练习](chan
 CREATE TABLE t_new AS SELECT * FROM t_old;
 ```
 
-CTAS 要求支持标准 staged create 的 REST Catalog。HMS 在产生副作用前拒绝 CTAS。
+REST CTAS 与普通 `CREATE TABLE` 共用位置规则。优先使用显式或继承的 `location`，其次在 namespace 的位置下生成 `<表名>-<UUID>`。读取 namespace 失败会中断建表。HMS 在产生副作用前拒绝 CTAS。
 
-REST CTAS 与普通 `CREATE TABLE` 共用位置规则。显式 `location` 优先。其次使用 namespace location
-下的 `<表名>-<UUID>`。namespace 没有 location 时由 Catalog 分配。NovaRocks 选择的位置在写入或
-注册前检查是否已有文件。非空位置返回 `ICEBERG_FILESYSTEM_ERROR`。
+| 请求 | 位置及提交方式 |
+|---|---|
+| 新建，位置已确定 | 请求暂存创建，按返回的实际表位置检查是否已有文件。普通目录非空时返回 `ICEBERG_FILESYSTEM_ERROR`。表桶根按其存储规则处理。用 `assert-create` 一次发布初始化、数据和适用的写时统计 |
+| 普通新建，namespace 未指定位置 | Catalog 立即创建并返回位置及 UUID，然后向该表追加。装载失败时表可能已存在 |
+| `OR REPLACE`，目标不存在 | 即使位置未定也请求暂存创建。服务拒绝时停止，不自动改用立即创建 |
+| `OR REPLACE`，目标已存在 | 保留原位置和 UUID，提交新定义和新根。指定不同位置时报 `INVALID_TABLE_PROPERTY` |
 
 格式版本缺省 2，可通过 `format_version` 选择 1、2 或 3。显式 `write.row-lineage` 作为普通表属性保留，
 v3 的 lineage 能力由格式版本决定。
 
-初始化、追加及启用后的写时统计随同一个 assert-create 请求发布一次。零行结果发布一个空 append
+普通定义建表、`WITH NO DATA` 和零行结果都发布空 append
 快照并跳过写时统计。`IF NOT EXISTS` 在分析阶段发现表已存在时返回 0 行。分析后被并发建表抢先时，
 返回 `TABLE_ALREADY_EXISTS`。确定拒绝时清理本语句拥有的对象，结果未知时按
 [lake publication](lake-publication.md#不确定提交) 核对。

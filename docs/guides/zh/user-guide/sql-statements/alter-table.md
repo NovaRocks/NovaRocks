@@ -28,11 +28,11 @@ under the License.
 ## 语法
 
 ```text
-ALTER TABLE table_name ADD COLUMN column_name type
-ALTER TABLE table_name RENAME COLUMN old_name TO new_name
-ALTER TABLE table_name DROP COLUMN column_name
-ALTER TABLE table_name ALTER COLUMN column_name SET DATA TYPE type
-ALTER TABLE table_name ALTER COLUMN column_name DROP NOT NULL
+ALTER TABLE [ IF EXISTS ] table_name ADD COLUMN [ IF NOT EXISTS ] column_name type
+ALTER TABLE [ IF EXISTS ] table_name RENAME COLUMN [ IF EXISTS ] old_name TO new_name
+ALTER TABLE [ IF EXISTS ] table_name DROP COLUMN [ IF EXISTS ] column_name
+ALTER TABLE [ IF EXISTS ] table_name ALTER COLUMN column_name SET DATA TYPE type
+ALTER TABLE [ IF EXISTS ] table_name ALTER COLUMN column_name DROP NOT NULL
 ALTER TABLE table_name SET PROPERTIES key = value [, ...]
 ALTER TABLE table_name EXECUTE procedure_name [ (arguments) ]
 ```
@@ -42,8 +42,8 @@ ALTER TABLE table_name EXECUTE procedure_name [ (arguments) ]
 | 原脚本 | 当前行为和处理 |
 |---|---|
 | `ALTER TABLE … RENAME TO` | 不支持改表名。先评估对象身份、历史、权限和消费者切换，不能把复制到新表当成改名 |
-| `ALTER TABLE IF EXISTS …` 后接增列、改列名、删列、改类型或解除 NOT NULL | 不支持表级条件。核实表 UUID 和列定义，停止并发 DDL 后再选择语句 |
-| `ADD COLUMN IF NOT EXISTS`、`RENAME COLUMN IF EXISTS`、`DROP COLUMN IF EXISTS` | 不支持这些列级条件。不能无条件删去保护后重放，先确定上次是否已经成功 |
+| `ALTER TABLE IF EXISTS …` 后接增列、改列名、删列、改类型或解除 NOT NULL | 表不存在时跳过。目录不可用、权限不足或对象类型不符仍报错 |
+| `ADD COLUMN IF NOT EXISTS`、`RENAME COLUMN IF EXISTS`、`DROP COLUMN IF EXISTS` | 增列时同名列已存在则保留原定义。改名和删列时源列不存在则跳过。源列存在时仍检查目标重名和字段依赖 |
 | `ADD COLUMN`、`RENAME COLUMN`、`DROP COLUMN` | 可用上面的无条件形式，仍受表版本、字段路径和依赖约束 |
 
 列改名保留原字段身份和既有数据。不要先删同名列再新建来模拟改名。类型变更需要是受支持的演进，例如 INTEGER 扩为 BIGINT。设置已有列的 SET DEFAULT 和 DROP DEFAULT 均不支持。详见[演进限制](../connectors/iceberg/schema-evolution.md)。

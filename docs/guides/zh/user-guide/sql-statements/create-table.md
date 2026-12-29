@@ -28,12 +28,12 @@ under the License.
 ## 语法
 
 ```text
-CREATE TABLE [ IF NOT EXISTS ] table_name (
-    column_name type [ NOT NULL ] [ DEFAULT value ] [ COMMENT 'text' ] [, ...]
+CREATE [ OR REPLACE ] TABLE [ IF NOT EXISTS ] table_name (
+    table_element [, ...]
 ) [ COMMENT 'text' ] [ WITH (property = value [, ...]) ]
 
-CREATE TABLE [ IF NOT EXISTS ] table_name
-    (LIKE source_table [ EXCLUDING PROPERTIES ]) [ WITH (property = value [, ...]) ]
+table_element = column_name type [ DEFAULT value ] [ NOT NULL ] [ COMMENT 'text' ]
+              | LIKE source_table [ INCLUDING PROPERTIES | EXCLUDING PROPERTIES ]
 ```
 
 ## 选择定义方式
@@ -41,10 +41,12 @@ CREATE TABLE [ IF NOT EXISTS ] table_name
 | 方式 | 列从哪里来 | 有没有初始数据 | 属性从哪里来 |
 |---|---|---|---|
 | 显式列 | 逐列给出 SQL 类型和约束 | 空 | 目标 Catalog 的默认值以及 WITH |
-| LIKE | 从一张已有表取得列定义 | 空 | 使用目标表设置。不会继承源表的全部属性 |
+| LIKE | 按书写顺序展开来源列，可以和显式列混排 | 空 | 默认仅复制列。最多一个来源可写 INCLUDING PROPERTIES |
 | AS 查询 | 按查询输出的名称和类型 | 写入查询结果 | 目标默认值以及 AS 前的 WITH |
 
-`LIKE` 必须独占表元素。追加一列、给出多个来源或要求 `INCLUDING PROPERTIES` 均会被拒绝。可先明确建表，再按需要 [ALTER TABLE](alter-table.md)。`OR REPLACE` 不支持。`IF NOT EXISTS` 在发现目标已存在时可能直接结束，遗漏的列或非法 LIKE 组合不会因此得到验证。
+`LIKE` 保留列的类型、可空性、默认值和注释。展开后的列名不能重复。需要来源列的读取权限。跨 Catalog 只能复制列。同一 Catalog 使用 `INCLUDING PROPERTIES` 还需查看来源定义的权限，目标显式设置优先。注意 `location` 也可能随属性继承。要为普通新表指定独立的空目录，避免误用已有数据的位置。
+
+`IF NOT EXISTS` 在发现目标已存在时可以直接结束，不核对已有定义。它不能与 `OR REPLACE` 同用。后者替换已有的 Iceberg V2 或 V3 表时，保留 UUID 和位置，将当前内容切换到空快照。需要保留或变换行时请使用[查询替换](create-table-as.md#用查询替换已有表)。
 
 格式版本决定可用能力。这里指定 3，列默认值请先核对[字面量、空值及历史数据](../connectors/iceberg/default-values.md)。有分区和排序要求时在建表前确认[转换与字段](../connectors/iceberg/partitioning.md)。
 
@@ -63,7 +65,17 @@ SELECT count(*) FROM lake.demo_shop.sales_copy;
 
 副本有 id、amount 两个 INTEGER 列，行数为 0。在此示例的 REST 默认配置中副本格式版本为 2。若目标也要使用 V3，显式写 `(LIKE lake.demo_shop.sales EXCLUDING PROPERTIES) WITH (format_version = 3)`。检查 SHOW CREATE 返回的实际定义后，再写入或清理。
 
-以新表名试验 `(LIKE lake.demo_shop.sales, extra INTEGER)` 和 `(LIKE lake.demo_shop.sales INCLUDING PROPERTIES)` 都得到 `NOT_SUPPORTED`。如需复制数据，单独执行 INSERT 或直接用 CTAS。
+如需在开头记录来源、末尾加备注，可以写成
+
+```sql
+CREATE TABLE lake.demo_shop.sales_notes (
+    origin VARCHAR,
+    LIKE lake.demo_shop.sales,
+    note VARCHAR
+);
+```
+
+新表的列依次是 `origin, id, amount, note`，没有复制销售记录。
 
 ## 相关操作
 
