@@ -249,7 +249,7 @@ impl MySqlBatch {
     }
     pub fn executed_reads(&self) -> Result<NativeRows> {
         let data=self.client.execute("root","mysql",
-            "SELECT thread_id, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type='Execute' AND user_host LIKE 'novarocks_ro[%';",
+            "SELECT thread_id, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type='Execute' AND SUBSTRING_INDEX(user_host,'[',1)='novarocks_ro' ORDER BY event_time, thread_id;",
             Instant::now()+self.client.timeout)?;
         NativeRows::decode(&data)
     }

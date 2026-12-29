@@ -338,9 +338,15 @@ impl Fixture {
             }
             let Some(next) = page.next_uri()? else { break };
             if !seen.is_empty() && seen.len() == doc["data"].as_array().map_or(0, Vec::len) {
-                ensure!(self.bytes.load(Relaxed) - baseline < 512 * 131072);
-                std::thread::yield_now();
-                ensure!(self.active.load(Relaxed) > 0);
+                // Hold the continuation until the relay stops advancing with
+                // an unfinished result. Resume below and verify every row.
+                let mut previous = None;
+                wait(deadline, || {
+                    let current = self.bytes.load(Relaxed);
+                    ensure!(current - baseline < 512 * 131072, "read the entire result");
+                    ensure!(self.active.load(Relaxed) > 0);
+                    Ok(previous.replace(current) == Some(current))
+                })?;
             }
             page = actor.get(&next)?;
         }
