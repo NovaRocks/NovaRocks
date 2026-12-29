@@ -88,7 +88,12 @@ fn sql_produces_one_ordered_receiver_over_rows_of_complete_groups_or_raw_inputs(
                     }
                     ProgramNodeKind::Sort {
                         input,
-                        mode: LocalSortMode::RowsTopN { limit, offset },
+                        mode:
+                            LocalSortMode::RowsTopN {
+                                limit,
+                                offset,
+                                with_ties: false,
+                            },
                         ..
                     } => {
                         counts.1 += 1;
