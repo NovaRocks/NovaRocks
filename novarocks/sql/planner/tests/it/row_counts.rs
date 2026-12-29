@@ -128,27 +128,37 @@ fn fetch_first_only_plans_the_same_steps_as_limit() {
 
 #[test]
 fn fetch_with_ties_keeps_peers_in_every_step_it_prunes() {
-    for (ties, limit) in [
+    for (ties, limit, count, offset) in [
         (
             "SELECT a FROM t ORDER BY b OFFSET 1 ROW FETCH NEXT 2 ROWS WITH TIES",
             "SELECT a FROM t ORDER BY b OFFSET 1 LIMIT 2",
+            2,
+            1,
         ),
         (
             "SELECT a FROM t ORDER BY b % 2, a FETCH FIRST ROW WITH TIES",
             "SELECT a FROM t ORDER BY b % 2, a LIMIT 1",
+            1,
+            0,
         ),
     ] {
-        let kept = row_steps(ties);
-        assert!(!kept.is_empty(), "{ties}");
-        assert!(
-            kept.iter().all(|step| step.contains(" with ties")),
-            "{ties}: {kept:?}"
+        let prefix = count + offset;
+        assert_eq!(
+            row_steps(ties),
+            [
+                format!("TopN {count} after {offset} with ties, Final"),
+                format!("TopN {prefix} after 0 with ties, Partial"),
+            ],
+            "{ties}"
         );
-        let plain = kept
-            .iter()
-            .map(|step| step.replace(" with ties", ""))
-            .collect::<Vec<_>>();
-        assert_eq!(plain, row_steps(limit), "{ties}");
+        assert_eq!(
+            row_steps(limit),
+            [
+                format!("Limit Some({count}) after {offset}, OrderedFinal"),
+                format!("TopN {prefix} after 0, Partial"),
+            ],
+            "{limit}"
+        );
     }
 }
 
@@ -172,15 +182,13 @@ fn an_exact_inner_cut_stays_below_an_outer_limit_with_ties() {
         "SELECT a FROM (SELECT a FROM t ORDER BY a FETCH FIRST 3 ROWS ONLY) AS cut \
          ORDER BY a FETCH FIRST 3 ROWS WITH TIES",
     );
-    assert!(
-        steps.iter().any(|step| step.contains(" with ties")),
-        "{steps:?}"
-    );
-    assert!(
-        steps
-            .iter()
-            .any(|step| step.starts_with("TopN 3 after 0,") && !step.contains("Partial")),
-        "{steps:?}"
+    assert_eq!(
+        steps,
+        [
+            "Limit Some(3) after 0, OrderedFinal",
+            "TopN 3 after 0 with ties, Single",
+            "TopN 3 after 0, Partial",
+        ]
     );
 }
 
