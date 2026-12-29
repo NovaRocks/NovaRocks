@@ -47,10 +47,12 @@ pub(crate) use owned::{OrderedTopNAllocationHost, OwnedOrderKey};
 // controlled artifact-query port, not a second Worker control vocabulary.
 pub use novarocks_functions::{KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK};
 
+pub use evaluator::membership::{MembershipBatchQuery, MembershipValuesRef};
 pub use evaluator::{
     RuntimeFilterArtifactQuery, RuntimeFilterArtifactQueryError, RuntimeFilterControlledQueryError,
-    RuntimeFilterControlledScalarQuery, RuntimeFilterRowEffect, RuntimeFilterRowEvaluation,
-    RuntimeFilterRowNotEvaluatedReason, RuntimeFilterRowOutcome, RuntimeFilterScalarRef,
+    RuntimeFilterControlledScalarQuery, RuntimeFilterOrderedQuery, RuntimeFilterRowEffect,
+    RuntimeFilterRowEvaluation, RuntimeFilterRowNotEvaluatedReason, RuntimeFilterRowOutcome,
+    RuntimeFilterScalarRef,
 };
 
 macro_rules! id {
@@ -741,18 +743,24 @@ pub enum LiveTerminal {
 }
 
 #[derive(Clone)]
+pub enum RuntimeFilterQuery {
+    Membership(Arc<dyn MembershipBatchQuery>),
+    Ordered(Arc<dyn RuntimeFilterOrderedQuery>),
+}
+
+#[derive(Clone)]
 pub struct RuntimeFilterSnapshot {
     binding_id: RuntimeFilterBindingId,
     logical_version: LogicalVersion,
     contract_digest: [u8; 32],
-    artifact_query: Arc<dyn evaluator::RuntimeFilterArtifactQuery>,
+    artifact_query: RuntimeFilterQuery,
 }
 impl RuntimeFilterSnapshot {
     pub fn new(
         binding_id: RuntimeFilterBindingId,
         logical_version: LogicalVersion,
         contract_digest: [u8; 32],
-        artifact_query: Arc<dyn evaluator::RuntimeFilterArtifactQuery>,
+        artifact_query: RuntimeFilterQuery,
     ) -> Self {
         Self {
             binding_id,
@@ -770,8 +778,37 @@ impl RuntimeFilterSnapshot {
     pub const fn contract_digest(&self) -> [u8; 32] {
         self.contract_digest
     }
-    pub const fn artifact_query(&self) -> &Arc<dyn evaluator::RuntimeFilterArtifactQuery> {
+    pub fn artifact_query(&self) -> &dyn RuntimeFilterArtifactQuery {
+        match &self.artifact_query {
+            RuntimeFilterQuery::Membership(query) => query.as_ref(),
+            RuntimeFilterQuery::Ordered(query) => query.as_ref(),
+        }
+    }
+
+    pub fn query(&self) -> &RuntimeFilterQuery {
         &self.artifact_query
+    }
+    pub(crate) fn membership(
+        &self,
+    ) -> Result<&dyn MembershipBatchQuery, RuntimeFilterContractViolation> {
+        match self.query() {
+            RuntimeFilterQuery::Membership(query) => Ok(query.as_ref()),
+            RuntimeFilterQuery::Ordered(_) => Err(RuntimeFilterContractViolation::new(
+                RuntimeFilterContractViolationKind::ContractMismatch,
+                "membership binding received an ordered predicate",
+            )),
+        }
+    }
+    pub(crate) fn ordered(
+        &self,
+    ) -> Result<&dyn RuntimeFilterOrderedQuery, RuntimeFilterContractViolation> {
+        match self.query() {
+            RuntimeFilterQuery::Ordered(query) => Ok(query.as_ref()),
+            RuntimeFilterQuery::Membership(_) => Err(RuntimeFilterContractViolation::new(
+                RuntimeFilterContractViolationKind::ContractMismatch,
+                "ordered binding received a membership predicate",
+            )),
+        }
     }
 }
 
@@ -951,13 +988,6 @@ mod tests {
             Ok(true)
         }
 
-        fn non_null_value_may_match(
-            &self,
-            _: RuntimeFilterScalarRef<'_>,
-        ) -> Result<bool, RuntimeFilterArtifactQueryError> {
-            Ok(true)
-        }
-
         fn non_null_range_may_match(
             &self,
             _: &ConnectorScalarValue,
@@ -966,6 +996,24 @@ mod tests {
             Ok(true)
         }
     }
+    impl crate::runtime_filter::MembershipBatchQuery for Query {
+        fn probe(
+            &self,
+            values: crate::runtime_filter::MembershipValuesRef<'_>,
+            hits: &mut [u64],
+            _control: Option<&dyn crate::runtime_filter::KernelEvaluationControl>,
+        ) -> Result<(), crate::runtime_filter::RuntimeFilterControlledQueryError> {
+            let crate::runtime_filter::MembershipValuesRef::Int64(keys) = values else {
+                panic!("unexpected membership carrier")
+            };
+
+            for i in 0..keys.len() {
+                hits[i / 64] |= 1 << (i % 64);
+            }
+            Ok(())
+        }
+    }
+
     struct Producer;
     impl RuntimeFilterProducer for Producer {
         fn max_contribution_bytes(&self) -> usize {
@@ -1144,16 +1192,16 @@ mod tests {
             RuntimeFilterBindingId::new(3),
             LogicalVersion::new(2),
             [9; 32],
-            query,
+            crate::runtime_filter::RuntimeFilterQuery::Membership(query),
         );
         let mut cursor = RuntimeFilterLiveCursor::default();
         assert!(cursor.observe(&snapshot).is_ok());
         assert!(cursor.observe(&snapshot).is_err());
         let values: ArrayRef = Arc::new(Int64Array::from(vec![1_i64, 2]));
-        let outcome = evaluator::evaluate_rows(
+        let outcome = evaluator::membership::evaluate_membership_rows(
             RuntimeFilterBindingId::new(3),
             LogicalVersion::new(2),
-            snapshot.artifact_query().as_ref(),
+            snapshot.membership().unwrap(),
             &values,
         )
         .expect("query evaluates");

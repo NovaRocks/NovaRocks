@@ -17,4 +17,5 @@
 
 //! Source capture must preserve private ownership counts and charges until the last alias drops.
 
+mod membership_output;
 mod source_authority;

@@ -1910,12 +1910,7 @@ fn join_probe_owned_null_safe_key_retains_null_matches_with_original_evaluator()
         fn has_non_null_matches(&self) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
             self.0.has_non_null_matches()
         }
-        fn non_null_value_may_match(
-            &self,
-            value: execution::RuntimeFilterScalarRef<'_>,
-        ) -> Result<bool, execution::RuntimeFilterArtifactQueryError> {
-            self.0.non_null_value_may_match(value)
-        }
+
         fn non_null_range_may_match(
             &self,
             lo: &ConnectorScalarValue,
@@ -1924,6 +1919,17 @@ fn join_probe_owned_null_safe_key_retains_null_matches_with_original_evaluator()
             self.0.non_null_range_may_match(lo, hi)
         }
     }
+    impl crate::runtime_filter::MembershipBatchQuery for NullMembership {
+        fn probe(
+            &self,
+            values: crate::runtime_filter::MembershipValuesRef<'_>,
+            hits: &mut [u64],
+            control: Option<&dyn crate::runtime_filter::KernelEvaluationControl>,
+        ) -> Result<(), crate::runtime_filter::RuntimeFilterControlledQueryError> {
+            crate::runtime_filter::MembershipBatchQuery::probe(&self.0, values, hits, control)
+        }
+    }
+
     let consumer = StaticFilterConsumer::try_new(
         7,
         7,
@@ -1938,9 +1944,11 @@ fn join_probe_owned_null_safe_key_retains_null_matches_with_original_evaluator()
             execution::RuntimeFilterBindingId::new(7),
             execution::LogicalVersion::FIRST,
             [0; 32],
-            Arc::new(NullMembership(Int64Membership {
-                accepted: BTreeSet::from([1, 2, 3, 4, 6]),
-            })),
+            crate::runtime_filter::RuntimeFilterQuery::Membership(Arc::new(NullMembership(
+                Int64Membership {
+                    accepted: BTreeSet::from([1, 2, 3, 4, 6]),
+                },
+            ))),
         ),
     )));
     assert_eq!(
