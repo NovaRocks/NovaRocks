@@ -137,7 +137,7 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
         &[],
         SlotId::new(1),
         vec![StaticRouterRoute {
-when_true:None,
+            when_true: None,
             branch: 0,
             accepted_effects: Arc::from([ConnectorRowMutationEffect::Insert]),
         }],

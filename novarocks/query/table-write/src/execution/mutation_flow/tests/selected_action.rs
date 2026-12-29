@@ -256,11 +256,7 @@ fn scalar(plan: &PhysicalPlan, unit: &BoundExprSet, expr: ExprId) -> Option<Sele
 fn literal_when_matrix_retains_truth_only_case_and_exact_action_tags() {
     // FALSE and UNKNOWN must never select a mutation. Inspect the compiler's
     // actual CASE/constant structure rather than interpreting it in this test.
-    for matched in [
-        None,
-        Some(MergeEffect::Replace),
-        Some(MergeEffect::Delete),
-    ] {
+    for matched in [None, Some(MergeEffect::Replace), Some(MergeEffect::Delete)] {
         for (predicate, rejected_guard) in [
             ("TRUE", None),
             ("FALSE", Some(SelectedScalar::Boolean(false))),
@@ -302,7 +298,11 @@ fn literal_when_matrix_retains_truth_only_case_and_exact_action_tags() {
                     .map(|id| unit.definition(*id))
                     .collect::<Vec<_>>()
             );
-            let expected: Vec<i64>=if matched.is_some(){vec![1,2]}else{vec![1]};
+            let expected: Vec<i64> = if matched.is_some() {
+                vec![1, 2]
+            } else {
+                vec![1]
+            };
             let actual = when_then
                 .iter()
                 .map(|(_, then)| scalar(plan, unit, *then))

@@ -1290,7 +1290,7 @@ pub struct DmlMatchColumn {
 #[derive(Clone, Debug)]
 pub struct DmlMergeClause {
     pub effect: novarocks_connector_types::ConnectorRowMutationEffect,
-    pub values: Vec<(usize,usize)>,
+    pub values: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -1546,7 +1546,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         control,
     )?;
     let mut dag = bind_route_layout(&producer.output_columns, routes, effect_output_ordinal)?;
-    dag.old_row_selection=expand.old_row_selection;
+    dag.old_row_selection = expand.old_row_selection;
     let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer, control)?;
     if let Some(scope) = &required_repair_scope {
         scope.prepare_singleton(&mut physical, control)?;
@@ -1559,7 +1559,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         crate::planner::pipeline::insert_pre_expand_keyed_assert(
             &mut physical,
             &crate::planner::physical::PreExpandKeyedAssertSpec {
-            partition_key_count:assertion.partition_key_count,
+                partition_key_count: assertion.partition_key_count,
                 applicability_output_ordinal: assertion.applicability_output_ordinal,
                 declared_violation: assertion.declared_violation,
                 key_columns: assertion.key_columns,
@@ -1671,12 +1671,14 @@ pub fn begin_final_dml_change_stream(
         DmlChangeStreamKind::Merge {
             layout,
             target_columns,
-            clauses, primary,
+            clauses,
+            primary,
         } => {
             let (producer, applicability_ordinal) = build_merge_change_event_expand(
                 compiled.optimized_tree,
                 &target_columns,
-                clauses, primary,
+                clauses,
+                primary,
                 &control,
                 layout,
                 compiled.function_catalog.as_ref(),
@@ -1740,12 +1742,14 @@ pub fn compile_final_dml_change_stream(
         DmlChangeStreamKind::Merge {
             layout,
             target_columns,
-            clauses, primary,
+            clauses,
+            primary,
         } => {
             let (producer, applicability_ordinal) = build_merge_change_event_expand(
                 compiled.optimized_tree,
                 &target_columns,
-                clauses, primary,
+                clauses,
+                primary,
                 &control,
                 layout,
                 compiled.function_catalog.as_ref(),
@@ -1857,10 +1861,10 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
         control,
     )?;
     let mut dag = bind_route_layout(&producer.output_columns, routes, effect_output_ordinal)?;
-    dag.old_row_selection=expand.old_row_selection;
+    dag.old_row_selection = expand.old_row_selection;
     let keyed_assert = context.pre_expand_keyed_assert.map(|assertion| {
         crate::planner::physical::PreExpandKeyedAssertSpec {
-            partition_key_count:assertion.partition_key_count,
+            partition_key_count: assertion.partition_key_count,
             applicability_output_ordinal: assertion.applicability_output_ordinal,
             declared_violation: assertion.declared_violation,
             key_columns: assertion.key_columns,
@@ -2375,7 +2379,7 @@ fn build_update_change_event_expand(
 fn build_merge_change_event_expand(
     optimized_tree: crate::optimizer::OptimizedOperatorNode,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-    clauses:Vec<DmlMergeClause>,
+    clauses: Vec<DmlMergeClause>,
     primary: Option<usize>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
     layout: DmlMatchLayout,
@@ -2423,35 +2427,98 @@ fn build_merge_change_event_expand(
     )?;
     delete_assignments.extend(old_file.iter().cloned());
     use novarocks_connector_types::ConnectorRowMutationEffect as Effect;
-    let mut send=None;
-    if let Some(source)=primary{
-        let effect=outputs.pop().ok_or("MERGE lost its effect")?;
-        let marker=child_outputs.get(source).ok_or("MERGE lost its old row selection")?;
-        let id=crate::column_id::ColumnId(outputs.iter().map(|c|c.column_id.0).chain([effect.column_id.0]).max().unwrap().checked_add(1).ok_or("MERGE selection column overflow")?);
-        send=Some((outputs.len(),output_expr(&mut arena,&child_outputs,source,"MERGE old row selection",id,control)?));
-        outputs.push(crate::analysis::OutputColumn{column_id:id,name:"__nr_send_old".into(),is_internal:true,value_type:marker.value_type.with_nullable(true).map_err(|e|final_lowering_error(e.into()))?});
+    let mut send = None;
+    if let Some(source) = primary {
+        let effect = outputs.pop().ok_or("MERGE lost its effect")?;
+        let marker = child_outputs
+            .get(source)
+            .ok_or("MERGE lost its old row selection")?;
+        let id = crate::column_id::ColumnId(
+            outputs
+                .iter()
+                .map(|c| c.column_id.0)
+                .chain([effect.column_id.0])
+                .max()
+                .unwrap()
+                .checked_add(1)
+                .ok_or("MERGE selection column overflow")?,
+        );
+        send = Some((
+            outputs.len(),
+            output_expr(
+                &mut arena,
+                &child_outputs,
+                source,
+                "MERGE old row selection",
+                id,
+                control,
+            )?,
+        ));
+        outputs.push(crate::analysis::OutputColumn {
+            column_id: id,
+            name: "__nr_send_old".into(),
+            is_internal: true,
+            value_type: marker
+                .value_type
+                .with_nullable(true)
+                .map_err(|e| final_lowering_error(e.into()))?,
+        });
         outputs.push(effect);
     }
-    let mut events=Vec::with_capacity(clauses.len());
-    for (index,clause) in clauses.into_iter().enumerate(){
-        control.checkpoint(novarocks_scalar_types::CompilePhase::Validate,1)?;
-        let mut assignments=if clause.effect==Effect::Insert{Vec::new()}else{delete_assignments.clone()};
-        if let Some((_,marker))=&send{assignments.push(marker.clone());}
-        let mut sources=layout.columns.iter().map(|c|c.before).collect::<Vec<_>>();
-        for (target,value) in clause.values {
-            *sources.get_mut(target).ok_or("MERGE lost a target assignment")?=value;
+    let mut events = Vec::with_capacity(clauses.len());
+    for (index, clause) in clauses.into_iter().enumerate() {
+        control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)?;
+        let mut assignments = if clause.effect == Effect::Insert {
+            Vec::new()
+        } else {
+            delete_assignments.clone()
+        };
+        if let Some((_, marker)) = &send {
+            assignments.push(marker.clone());
         }
-        for (target,output) in targets.iter().enumerate(){
-            let ordinal=*sources.get(target).ok_or("MERGE lost a bound target column")?;
-            assignments.push(output_expr(&mut arena,&child_outputs,ordinal,"MERGE target value",output.column_id,control)?);
+        let mut sources = layout.columns.iter().map(|c| c.before).collect::<Vec<_>>();
+        for (target, value) in clause.values {
+            *sources
+                .get_mut(target)
+                .ok_or("MERGE lost a target assignment")? = value;
         }
-        if clause.effect==Effect::Replace && let (Some(source),Some([id,_]))=(layout.row_id,&lineage){
-            assignments.push(output_expr(&mut arena,&child_outputs,source,"MERGE reusable row id",id.column_id,control)?);
+        for (target, output) in targets.iter().enumerate() {
+            let ordinal = *sources
+                .get(target)
+                .ok_or("MERGE lost a bound target column")?;
+            assignments.push(output_expr(
+                &mut arena,
+                &child_outputs,
+                ordinal,
+                "MERGE target value",
+                output.column_id,
+                control,
+            )?);
         }
-        let ordinal=i64::try_from(index+1).map_err(|_|"MERGE clause ordinal overflow")?;
-        events.push(crate::optimizer::operator::ChangeEventSpec{
-            predicate:Some(merge_action_predicate(&mut arena,&child_outputs,action,ordinal,control,functions)?),
-            effect:clause.effect,assignments
+        if clause.effect == Effect::Replace
+            && let (Some(source), Some([id, _])) = (layout.row_id, &lineage)
+        {
+            assignments.push(output_expr(
+                &mut arena,
+                &child_outputs,
+                source,
+                "MERGE reusable row id",
+                id.column_id,
+                control,
+            )?);
+        }
+        let ordinal = i64::try_from(index + 1).map_err(|_| "MERGE clause ordinal overflow")?;
+        events.push(crate::optimizer::operator::ChangeEventSpec {
+            predicate: Some(merge_action_predicate(
+                &mut arena,
+                &child_outputs,
+                action,
+                ordinal,
+                control,
+                functions,
+            )?),
+            effect: clause.effect,
+            assignments,
         });
     }
     if events.is_empty() {
@@ -2461,8 +2528,11 @@ fn build_merge_change_event_expand(
     }
     let mut expanded = build_change_expand(distributed, arena, outputs, effect.column_id, events)
         .map_err(crate::compiler::SqlCompileError::Compilation)?;
-    let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(op)=&mut expanded.op else{unreachable!()};
-    op.old_row_selection=send.map(|(ordinal,_)|ordinal);
+    let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(op) = &mut expanded.op
+    else {
+        unreachable!()
+    };
+    op.old_row_selection = send.map(|(ordinal, _)| ordinal);
     Ok((expanded, applicability_ordinal))
 }
 
@@ -2748,7 +2818,7 @@ pub(crate) fn build_change_expand(
     let mut root = crate::optimizer::OptimizedOperatorNode {
         op: crate::optimizer::operator::Operator::PhysicalChangeEventExpand(
             crate::optimizer::operator::ChangeEventExpandOp {
- old_row_selection: None,
+                old_row_selection: None,
                 events,
                 output_columns: output_columns.clone(),
                 effect_column_id,

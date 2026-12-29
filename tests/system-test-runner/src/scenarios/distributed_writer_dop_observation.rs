@@ -42,6 +42,8 @@ pub(in crate::scenarios::distributed_writer) enum Geometry {
     MixedSameFile,
     MultiFileDelete,
     V2Delete,
+    OrderedV2,
+    OrderedV3,
 }
 impl Geometry {
     fn report_suffix(self) -> &'static str {
@@ -51,6 +53,8 @@ impl Geometry {
             Self::MixedSameFile => "-mixed-same-file",
             Self::MultiFileDelete => "-multi-file-delete",
             Self::V2Delete => "-v2-delete",
+            Self::OrderedV2 => "-ordered-v2",
+            Self::OrderedV3 => "-ordered-v3",
         }
     }
 }
@@ -397,6 +401,25 @@ fn validate_geometry(backends: &[serde_json::Value], geometry: Geometry) -> Resu
                 ensure!(
                     nonempty == 1,
                     "one source file needs exactly one nonempty shard author: {backends:?}"
+                );
+            }
+        }
+        Geometry::OrderedV2 | Geometry::OrderedV3 => {
+            ensure!(
+                writer_backends(WriterRole::Data) >= 2,
+                "ordered MERGE requires distributed data writers: {backends:?}"
+            );
+            if matches!(geometry, Geometry::OrderedV2) {
+                ensure!(
+                    writer_backends(WriterRole::V2PositionDelete) >= 2
+                        && v3.is_empty()
+                        && shards.is_empty(),
+                    "expected distributed V2 position writers: {backends:?}"
+                );
+            } else {
+                ensure!(
+                    v2.is_empty() && distinct_singleton && nonempty == 1,
+                    "expected a single materializer for the old file: {backends:?}"
                 );
             }
         }

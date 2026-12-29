@@ -208,8 +208,17 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             kind: DmlChangeStreamKind::Merge {
                 layout: fixture_merge_layout(),
                 target_columns: columns,
-                primary:None,
-                clauses:vec![DmlMergeClause{effect:MergeEffect::Replace,values:vec![(1,9)]},DmlMergeClause{effect:MergeEffect::Insert,values:vec![(0,10),(1,11)]}],
+                primary: None,
+                clauses: vec![
+                    DmlMergeClause {
+                        effect: MergeEffect::Replace,
+                        values: vec![(1, 9)],
+                    },
+                    DmlMergeClause {
+                        effect: MergeEffect::Insert,
+                        values: vec![(0, 10), (1, 11)],
+                    },
+                ],
             },
             routes,
             statistics_targets: (0..2)

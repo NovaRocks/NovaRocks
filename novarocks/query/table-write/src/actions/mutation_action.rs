@@ -102,7 +102,11 @@ async fn prepare_phase(
             .map(PhaseValue::Mor),
 
         PhaseRequest::CompileMor(prepared, custody) => prepared
-            .compile_async(custody.as_ref(), Some(input.options.clone()))
+            .compile_async(
+                input.request.session(),
+                custody.as_ref(),
+                Some(input.options.clone()),
+            )
             .await
             .map(Box::new)
             .map(PhaseValue::Assembly),

@@ -4262,9 +4262,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             let edge = self.plan_builder.reserve_edge_id()?;
             let ordinal = route.write_target_ordinal;
             use crate::planner::distributed::write::contract::SqlWriteSinkMode;
-            let when_true=match route.sink.contract.mode{
-                SqlWriteSinkMode::PositionDeletes|SqlWriteSinkMode::DeletionVectors=>dag.old_row_selection.map(|index|source.output.get(index).copied().ok_or_else(||invalid_write("MERGE old row selection is out of range".into()))).transpose()?,
-                _=>None,
+            let when_true = match route.sink.contract.mode {
+                SqlWriteSinkMode::PositionDeletes | SqlWriteSinkMode::DeletionVectors => dag
+                    .old_row_selection
+                    .map(|index| {
+                        source.output.get(index).copied().ok_or_else(|| {
+                            invalid_write("MERGE old row selection is out of range".into())
+                        })
+                    })
+                    .transpose()?,
+                _ => None,
             };
             let materialization = route.sink.position_materialization.take();
             let writer_fragment = if let Some(group) = &materialization {
@@ -8432,7 +8439,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 &plan.children[0].output_columns,
                 ExchangeLayout::ConditionalKey {
                     applies,
-                    keys: assertion.partition_keys.as_ref().unwrap_or(&assertion.group_key_column_ids).clone().into_boxed_slice(),
+                    keys: assertion
+                        .partition_keys
+                        .as_ref()
+                        .unwrap_or(&assertion.group_key_column_ids)
+                        .clone()
+                        .into_boxed_slice(),
                     scheme,
                 },
             )?

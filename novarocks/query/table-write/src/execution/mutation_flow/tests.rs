@@ -95,15 +95,45 @@ fn merge_query_fixture(
     matched_action: Option<MergeEffect>,
     insert: bool,
 ) -> ast::Query {
-    let values=|items:&[(&str,&str)]| items.iter().map(|(name,value)|(columns.iter().position(|c|c.name==*name).unwrap(),test_expr(value))).collect();
-    let mut clauses=Vec::new();
-    if let Some(effect)=matched_action {
-        clauses.push(MergeProjection{effect,predicate:matched_predicate.map(test_expr),values:if effect==MergeEffect::Replace{values(assignments)}else{vec![]}});
+    let values = |items: &[(&str, &str)]| {
+        items
+            .iter()
+            .map(|(name, value)| {
+                (
+                    columns.iter().position(|c| c.name == *name).unwrap(),
+                    test_expr(value),
+                )
+            })
+            .collect()
+    };
+    let mut clauses = Vec::new();
+    if let Some(effect) = matched_action {
+        clauses.push(MergeProjection {
+            effect,
+            predicate: matched_predicate.map(test_expr),
+            values: if effect == MergeEffect::Replace {
+                values(assignments)
+            } else {
+                vec![]
+            },
+        });
     }
     if insert {
-        clauses.push(MergeProjection{effect:MergeEffect::Insert,predicate:insert_predicate.map(test_expr),values:values(inserts)});
+        clauses.push(MergeProjection {
+            effect: MergeEffect::Insert,
+            predicate: insert_predicate.map(test_expr),
+            values: values(inserts),
+        });
     }
-    build_merge_match_query(test_relation(target),build::ident(target_alias,false),test_relation(source),test_expr(on),columns,clauses,MutationIdentity::Lineage)
+    build_merge_match_query(
+        test_relation(target),
+        build::ident(target_alias, false),
+        test_relation(source),
+        test_expr(on),
+        columns,
+        clauses,
+        MutationIdentity::Lineage,
+    )
     .unwrap()
     .0
 }
@@ -175,7 +205,7 @@ fn mor_source_table_and_internal_names_keep_admitted_identity() {
     let merge = prepared_merge(
         "MERGE INTO ice.db1.t AS t\nUSING other.db2.source AS s\nON t.id = s.id\nWHEN MATCHED THEN UPDATE SET \"odd name\" = 7",
     );
-    let source = mutation_source_relation(&merge.source, Some("ice"), &iceberg_target()).unwrap();
+    let source = merge.source;
     let ast::Relation::Aliased(source) = source else {
         panic!("source alias");
     };
@@ -563,7 +593,18 @@ fn merge_actions_keep_clause_predicates_nested_in_original_order() {
         test_relation("staging.s AS s"),
         test_expr("t.id = s.id"),
         &[col("id"), col("v")],
-        vec![MergeProjection{predicate:Some(matched.clone()),effect:MergeEffect::Replace,values:vec![]},MergeProjection{predicate:Some(inserted.clone()),effect:MergeEffect::Insert,values:vec![]}],
+        vec![
+            MergeProjection {
+                predicate: Some(matched.clone()),
+                effect: MergeEffect::Replace,
+                values: vec![],
+            },
+            MergeProjection {
+                predicate: Some(inserted.clone()),
+                effect: MergeEffect::Insert,
+                values: vec![],
+            },
+        ],
         MutationIdentity::Lineage,
     )
     .unwrap();
@@ -599,12 +640,9 @@ fn merge_actions_keep_clause_predicates_nested_in_original_order() {
             ..
         }))
     ));
-    for (index, (original, guard, result)) in [
-        (&matched, true, 1),
-        (&inserted, false, 2),
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, (original, guard, result)) in [(&matched, true, 1), (&inserted, false, 2)]
+        .into_iter()
+        .enumerate()
     {
         let branch = &case.when_clauses[index];
         let ast::WhenMatch::Operand(condition) = &branch.match_value else {

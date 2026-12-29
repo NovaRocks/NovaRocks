@@ -200,8 +200,16 @@ pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut Validatio
                     ));
                 }
                 previous_target = Some(target);
-                if let Some(mask)=route.when_true && (!root_values.contains(&mask) || fragment.values().get(&mask).is_none_or(|value|value.ty.data_type()!=&arrow_schema::DataType::Boolean)){
-                    errors.push(ValidationError::new(&path,"router selection must be a Boolean root output"));
+                if let Some(mask) = route.when_true
+                    && (!root_values.contains(&mask)
+                        || fragment.values().get(&mask).is_none_or(|value| {
+                            value.ty.data_type() != &arrow_schema::DataType::Boolean
+                        }))
+                {
+                    errors.push(ValidationError::new(
+                        &path,
+                        "router selection must be a Boolean root output",
+                    ));
                 }
                 let mut effects = BTreeSet::new();
                 if route.accepted_effects.is_empty()

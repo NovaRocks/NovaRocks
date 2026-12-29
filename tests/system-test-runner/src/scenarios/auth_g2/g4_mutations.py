@@ -27,6 +27,12 @@ def mutations(p, c):
         c.expect(f"DELETE FROM {t}{predicate}", [[1]])
         admin.expect(f"SELECT id FROM {t} ORDER BY id", [[2], [3]])
     t = orders(p, c)
+    src = orders(p, c, "source")
+    apply(p, rule(), rule("source", EAST, masks={"amount": "amount + 1"}))
+    c.expect(f"MERGE INTO {t} a USING {src} b ON a.id=b.id "
+             "WHEN MATCHED AND b.amount=11 THEN UPDATE SET amount=b.amount "
+             "WHEN MATCHED THEN DELETE", [[1]])
+    admin.expect(f"SELECT id, amount FROM {t} ORDER BY id", [[1, 11], [2, 20], [3, 30]])
     update = [f"UPDATE {t} SET amount=1 WHERE id=2",
               f"MERGE INTO {t} a USING (SELECT 1 AS id) b ON a.id=b.id WHEN MATCHED THEN DELETE",
               f"ALTER TABLE {t} EXECUTE optimize"]

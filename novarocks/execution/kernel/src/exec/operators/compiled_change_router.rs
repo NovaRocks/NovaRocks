@@ -38,7 +38,7 @@ use crate::{
     runtime::{observable::Observable, task::ExecutionResult},
 };
 use arrow::{
-    array::{Array, Int8Array,BooleanArray},
+    array::{Array, BooleanArray, Int8Array},
     datatypes::DataType,
 };
 use novarocks_connector_types::ConnectorRowMutationEffect as Effect;
@@ -147,13 +147,21 @@ pub(crate) struct ChangeCursor {
 }
 impl InputEncodingPolicy for ChangeRouter {
     fn retains_encoded_column(&self, slot: SlotId, _: &DataType) -> bool {
-        slot != self.effect && self.routes.iter().all(|route|route.when_true!=Some(slot))
+        slot != self.effect
+            && self
+                .routes
+                .iter()
+                .all(|route| route.when_true != Some(slot))
     }
     fn retains_encoded_path(
         &self,
         value: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
     ) -> bool {
-        self.retains_encoded_column(value.slot,&DataType::Boolean)
+        value.slot != self.effect
+            && self
+                .routes
+                .iter()
+                .all(|route| route.when_true != Some(value.slot))
     }
 }
 impl FanoutRouter for ChangeRouter {
@@ -242,10 +250,21 @@ impl FanoutRouter for ChangeRouter {
             .expect("whole block validated before branch work");
         // The whole block already contributed its logical effects once.
         // A second DELETE for one locator may legitimately reach no branch.
-        let selection=if let Some(slot)=route.when_true{
-            let index=*cursor.input.slot_id_to_index().get(&slot).ok_or_else(||contract("change router selection slot is missing"))?;
-            Some(cursor.input.columns()[index].as_any().downcast_ref::<BooleanArray>().ok_or_else(||contract("change router selection is not Boolean"))?)
-        }else{None};
+        let selection = if let Some(slot) = route.when_true {
+            let index = *cursor
+                .input
+                .slot_id_to_index()
+                .get(&slot)
+                .ok_or_else(|| contract("change router selection slot is missing"))?;
+            Some(
+                cursor.input.columns()[index]
+                    .as_any()
+                    .downcast_ref::<BooleanArray>()
+                    .ok_or_else(|| contract("change router selection is not Boolean"))?,
+            )
+        } else {
+            None
+        };
         let owner = factory.begin_input_construction(&cursor.input)?;
         owner.request(std::alloc::Layout::array::<u32>(effects.len()).map_err(|_|crate::exec::pipeline::operator::ConstructionFailure::Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic))?)?;
         let mut rows = Vec::with_capacity(effects.len());
@@ -256,7 +275,8 @@ impl FanoutRouter for ChangeRouter {
             if route
                 .accepted_effects
                 .iter()
-                .any(|e| *e as i8 == effects.value(row)) && selection.is_none_or(|values|values.is_valid(row)&&values.value(row))
+                .any(|e| *e as i8 == effects.value(row))
+                && selection.is_none_or(|values| values.is_valid(row) && values.value(row))
             {
                 rows.push(
                     u32::try_from(row)

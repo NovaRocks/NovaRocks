@@ -162,7 +162,11 @@ fn merge_delete_only_has_no_data_projection_and_ambiguous_data_declarations_reje
             }],
         },
         target_columns: source_columns(),
-primary:None, clauses:vec![DmlMergeClause{effect:MergeEffect::Delete,values:vec![]}],
+        primary: None,
+        clauses: vec![DmlMergeClause {
+            effect: MergeEffect::Delete,
+            values: vec![],
+        }],
     };
     assert!(
         mutation_write_assignments(&query, &delete, &[], &control)
@@ -183,7 +187,11 @@ primary:None, clauses:vec![DmlMergeClause{effect:MergeEffect::Delete,values:vec!
             }],
         },
         target_columns: source_columns(),
-primary:None, clauses:vec![DmlMergeClause{effect:MergeEffect::Replace,values:vec![(0,8)]}],
+        primary: None,
+        clauses: vec![DmlMergeClause {
+            effect: MergeEffect::Replace,
+            values: vec![(0, 8)],
+        }],
     };
     assert!(mutation_write_assignments(&query, &update, &[route(4), route(8)], &control).is_err());
 }

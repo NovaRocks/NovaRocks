@@ -92,7 +92,7 @@ fn route(
     effects: Box<[ConnectorRowMutationEffect]>,
 ) -> p::ChangeStreamRoute {
     p::ChangeStreamRoute {
-when_true:None,
+        when_true: None,
         route_id: ConnectorWriteRouteId::from_bytes([id; 32]),
         write_target_ordinal: WriteTargetOrdinal::try_new(target).unwrap(),
         accepted_effects: effects,

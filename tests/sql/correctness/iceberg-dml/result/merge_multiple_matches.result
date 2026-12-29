@@ -17,3 +17,64 @@ id	v
 -- types	bigint	bigint
 total_rows	unique_ids
 3	3
+
+-- query 14
+-- types	bigint	integer
+id	amount
+7	100
+8	200
+
+-- query 17
+-- types	bigint	integer	integer
+id	amount	__nr_new_amount
+7	100	901
+7	120	900
+8	220	900
+10	420	900
+11	520	900
+11	520	900
+12	650	900
+12	650	900
+13	700	0
+13	710	0
+
+-- query 18
+-- types	bigint
+removed
+7
+
+-- query 23
+-- types	bigint	integer
+id	amount
+7	100
+8	200
+
+-- query 26
+-- types	bigint	integer	integer
+id	amount	__nr_new_amount
+7	100	901
+7	120	900
+8	220	900
+10	420	900
+11	520	900
+11	520	900
+12	650	900
+12	650	900
+13	700	0
+13	710	0
+
+-- query 27
+-- types	bigint
+removed
+7
+
+-- query 31
+-- types	bigint	integer
+id	n
+1	11
+2	20
+
+-- query 33
+-- types	bigint	integer
+id	n
+2	20

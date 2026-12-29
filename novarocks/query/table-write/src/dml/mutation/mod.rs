@@ -20,9 +20,8 @@
 use crate::dml::error::DmlError;
 use crate::execution::mutation::{OwnedMutationStatement, RowMutationTarget};
 use crate::execution::mutation_flow::{
-    PreparedMergeClause, PreparedMergeAction, PreparedMergeNotMatchedAction,
-    PreparedMergeStatement, PreparedMutationAssignment,
-    PreparedUpdateStatement,
+    PreparedMergeAction, PreparedMergeClause, PreparedMergeNotMatchedAction,
+    PreparedMergeStatement, PreparedMutationAssignment, PreparedUpdateStatement,
 };
 use novarocks_query::sql::dml_admission::DmlAdmissionError;
 use novarocks_sql_parser::{
@@ -91,11 +90,15 @@ pub fn prepare_trino_merge_shape(
         return Err(unsupported_shape());
     }
     if statement.cases.is_empty() {
-        return Err(merge_admit_error(source,statement.span,"MERGE requires at least one WHEN clause"));
+        return Err(merge_admit_error(
+            source,
+            statement.span,
+            "MERGE requires at least one WHEN clause",
+        ));
     }
     let mut clauses = Vec::with_capacity(statement.cases.len());
     for case in statement.cases {
-        let span=case.span();
+        let span = case.span();
         match case {
             TrinoMergeCase::Update {
                 condition,
@@ -107,7 +110,8 @@ pub fn prepare_trino_merge_shape(
                         "MERGE WHEN MATCHED UPDATE requires at least one assignment".to_owned(),
                     ));
                 }
-                clauses.push(PreparedMergeClause { span,
+                clauses.push(PreparedMergeClause {
+                    span,
                     predicate: condition,
                     action: PreparedMergeAction::Update {
                         assignments: assignments
@@ -122,7 +126,8 @@ pub fn prepare_trino_merge_shape(
                 });
             }
             TrinoMergeCase::Delete { condition, .. } => {
-                clauses.push(PreparedMergeClause { span,
+                clauses.push(PreparedMergeClause {
+                    span,
                     predicate: condition,
                     action: PreparedMergeAction::Delete,
                 });
@@ -133,10 +138,15 @@ pub fn prepare_trino_merge_shape(
                 values,
                 ..
             } => {
-                if !columns.is_empty() && columns.len()!=values.len(){
-                    return Err(merge_admit_error(source,span,"MERGE INSERT column and value counts differ"));
+                if !columns.is_empty() && columns.len() != values.len() {
+                    return Err(merge_admit_error(
+                        source,
+                        span,
+                        "MERGE INSERT column and value counts differ",
+                    ));
                 }
-                clauses.push(PreparedMergeClause { span,
+                clauses.push(PreparedMergeClause {
+                    span,
                     predicate: condition,
                     action: PreparedMergeAction::Insert(PreparedMergeNotMatchedAction {
                         columns: columns.into_iter().map(|column| column.value).collect(),
@@ -202,5 +212,4 @@ mod trino_tests {
         let span = update.selection.unwrap().span();
         assert_eq!(&sql[span.start()..span.end()], "id = 9");
     }
-
 }

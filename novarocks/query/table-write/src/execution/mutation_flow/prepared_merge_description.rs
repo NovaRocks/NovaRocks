@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    DmlExecutionKernel,
-    async_preparation::describe_mutation_write_assignments, build_merge_mor_producer,
-    mutation_description::admit_described_mutation_target,
+    DmlExecutionKernel, async_preparation::describe_mutation_write_assignments,
+    build_merge_mor_producer, mutation_description::admit_described_mutation_target,
 };
 use crate::dml::error::DmlExecutionError;
 use crate::execution::{

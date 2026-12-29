@@ -100,14 +100,9 @@ fn mutation_targets_keep_their_binding_and_offer_equivalent_folded_endpoints() {
              ON t.id = src.id AND {on} WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v, src.d)"
         );
         let stmt = prepared_merge(&sql);
-        let (query, kind, assertion) = build_merge_mor_producer(
-            &target,
-            &stmt,
-            &columns,
-            "main",
-            MutationIdentity::Lineage,
-        )
-        .unwrap();
+        let (query, kind, assertion) =
+            build_merge_mor_producer(&target, &stmt, &columns, "main", MutationIdentity::Lineage)
+                .unwrap();
         target_scan_domains(&sealed, &sql, query, kind, assertion)
     };
     merge("FALSE");
@@ -403,13 +398,7 @@ fn deep_mutation_expressions_plan_or_are_refused_on_a_small_stack() {
             )
         } else {
             let stmt = prepared_merge(sql);
-            build_merge_mor_producer(
-                &target,
-                &stmt,
-                &columns,
-                "main",
-                MutationIdentity::Lineage,
-            )
+            build_merge_mor_producer(&target, &stmt, &columns, "main", MutationIdentity::Lineage)
         }
         .unwrap();
         match compile_mutation_scans(&sealed, query, kind, assertion) {

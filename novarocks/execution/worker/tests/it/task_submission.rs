@@ -158,7 +158,7 @@ fn router_binds_connector_and_summary_to_their_exact_frozen_edges() {
         &[],
         novarocks_local_program::SlotId::new(1),
         vec![StaticRouterRoute {
-when_true:None,
+            when_true: None,
             branch: 0,
             accepted_effects: Arc::from([
                 novarocks_connector_types::ConnectorRowMutationEffect::Insert,

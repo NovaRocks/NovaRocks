@@ -884,10 +884,16 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                 .ok_or(FragmentCompileError::Invalid(
                     "router route ordinal differs",
                 ))?;
-            let when_true=if let Some(value)=route.when_true {
-                let ordinal=positions.first_ordinal(value,crate::creation::borrow_scope(&mut temporary),work)?.ok_or(FragmentCompileError::Invalid("router selection is outside root"))?;
+            let when_true = if let Some(value) = route.when_true {
+                let ordinal = positions
+                    .first_ordinal(value, crate::creation::borrow_scope(&mut temporary), work)?
+                    .ok_or(FragmentCompileError::Invalid(
+                        "router selection is outside root",
+                    ))?;
                 Some(root_layout.slots()[ordinal])
-            }else{None};
+            } else {
+                None
+            };
             router_routes.push(StaticRouterRoute {
                 when_true,
                 branch: branch_id,

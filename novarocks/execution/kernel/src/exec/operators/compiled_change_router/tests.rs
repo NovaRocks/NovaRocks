@@ -101,12 +101,12 @@ fn prepare(operator: &mut dyn Operator, state: &RuntimeState) {
 fn routes() -> Arc<[StaticRouterRoute]> {
     vec![
         StaticRouterRoute {
-when_true:None,
+            when_true: None,
             branch: 0,
             accepted_effects: Arc::from([Effect::Insert, Effect::Replace]),
         },
         StaticRouterRoute {
-when_true:None,
+            when_true: None,
             branch: 1,
             accepted_effects: Arc::from([Effect::Delete, Effect::Replace]),
         },
@@ -124,14 +124,33 @@ fn replacing_and_inserting_route_three_physical_rows_but_count_two_actions() {
 }
 
 fn assert_change_counts(events: &[i8], expected: [i64; 3]) {
+    check_routes(events, expected, None)
+}
+
+#[test]
+fn count_all_clauses_but_send_one_old_location_per_target() {
+    // Two DELETE, DELETE plus UPDATE, then two UPDATE. One pair straddles
+    // batches and the suppressed DELETE reaches no physical writer.
+    check_routes(
+        &[1, 1, 1, 2, 2, 2],
+        [0, 3, 3],
+        Some(&[true, false, true, false, true, false]),
+    );
+}
+
+fn check_routes(events: &[i8], expected: [i64; 3], primary: Option<&[bool]>) {
     for dop in [1, 3, 4] {
         let summary =
             TaskSummaryState::new(novarocks_result_types::SummaryKind::WriteCounts, dop).unwrap();
         let data = Arc::new(Mutex::new(Vec::new()));
         let deletes = Arc::new(Mutex::new(Vec::new()));
+        let mut routes = routes();
+        if primary.is_some() {
+            Arc::make_mut(&mut routes)[1].when_true = Some(SlotId(302));
+        }
         let factory = CompiledChangeRouterFactory::new(
             SlotId(301),
-            routes(),
+            routes,
             [data.clone(), deletes.clone()]
                 .into_iter()
                 .map(|rows| {
@@ -156,13 +175,32 @@ fn assert_change_counts(events: &[i8], expected: [i64; 3]) {
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| i % dop == driver)
-                .map(|(_, v)| *v)
                 .collect::<Vec<_>>()
                 .chunks(2)
             {
-                calls
-                    .input_without_output(input(rows.iter().copied().map(Some).collect()))
-                    .unwrap();
+                let values = rows.iter().map(|(_, v)| Some(**v)).collect::<Vec<_>>();
+                let batch = if let Some(primary) = primary {
+                    crate::exec::chunk::typed_fixture::columns(
+                        &["effect", "primary"],
+                        &[SlotId(301), SlotId(302)],
+                        &[
+                            novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true),
+                            novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
+                        ],
+                        vec![
+                            Arc::new(Int8Array::from(values)),
+                            Arc::new(BooleanArray::from(
+                                rows.iter()
+                                    .map(|(index, _)| primary[*index])
+                                    .collect::<Vec<_>>(),
+                            )),
+                        ],
+                        rows.len(),
+                    )
+                } else {
+                    input(values)
+                };
+                calls.input_without_output(batch).unwrap();
             }
             calls.signal_eos().unwrap();
             calls.collect_until_finished().unwrap();
@@ -172,7 +210,10 @@ fn assert_change_counts(events: &[i8], expected: [i64; 3]) {
             .clone()
             .filter(|&effect| effect == 3 || effect == 2)
             .collect::<Vec<_>>();
-        let deletes_and_replacements = ordered
+        let deletes_and_replacements = (0..dop)
+            .flat_map(|driver| (driver..events.len()).step_by(dop))
+            .filter(|i| primary.is_none_or(|p| p[*i]))
+            .map(|i| events[i])
             .filter(|&effect| effect == 1 || effect == 2)
             .collect::<Vec<_>>();
         assert_eq!(*data.lock().unwrap(), inserts_and_replacements);
@@ -277,7 +318,7 @@ fn insert_only_routes_refuse_a_delete_effect() {
     let factory = CompiledChangeRouterFactory::new(
         SlotId(301),
         Arc::from([StaticRouterRoute {
-when_true:None,
+            when_true: None,
             branch: 0,
             accepted_effects: Arc::from([Effect::Insert]),
         }]),

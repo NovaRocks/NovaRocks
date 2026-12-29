@@ -78,5 +78,153 @@ SELECT COUNT(*) AS total_rows, COUNT(DISTINCT _row_id) AS unique_ids FROM ${case
 
 -- query 11
 -- @skip_result_check=true
+CREATE TABLE ${case_db}.merge_v2_${uuid0} (id BIGINT, amount INTEGER, __nr_new_amount INTEGER) WITH (format_version = 2);
+INSERT INTO ${case_db}.merge_v2_${uuid0} VALUES (7, 100, 900), (8, 200, 900), (9, 300, 900), (10, 400, 900), (11, 500, 900), (11, 510, 900), (12,600,900);
+
+-- query 12
+-- @expect_trino_error=MERGE_TARGET_ROW_MULTIPLE_MATCHES,USER_ERROR
+MERGE INTO ${case_db}.merge_v2_${uuid0} t USING (VALUES (7,'A',120), (7,'A',130), (8,'D',0)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED AND s.op='B' THEN UPDATE SET __nr_new_amount=s.amount
+WHEN MATCHED AND s.op='D' THEN DELETE
+WHEN MATCHED AND s.op='E' THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.amount,0);
+
+-- query 13
+-- @expect_trino_error=MERGE_TARGET_ROW_MULTIPLE_MATCHES,USER_ERROR
+MERGE INTO ${case_db}.merge_v2_${uuid0} t USING (VALUES (7,'Z',1), (7,'X',2)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED AND s.op='B' THEN UPDATE SET __nr_new_amount=s.amount
+WHEN MATCHED AND s.op='D' THEN DELETE
+WHEN MATCHED AND s.op='E' THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.amount,0);
+
+-- query 14
+SELECT id, amount FROM ${case_db}.merge_v2_${uuid0} WHERE id <= 8 ORDER BY id;
+
+-- query 15
+-- @skip_result_check=true
+-- @expect_update_count=11
+MERGE INTO ${case_db}.merge_v2_${uuid0} t USING (VALUES (7,'A',120), (7,'B',901), (8,'D',0), (8,'A',220), (9,'D',0), (9,'E',0),
+                           (10,'X',0), (10,'A',420), (11,'A',520), (13,'N',700), (13,'N',710)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED AND s.op='B' THEN UPDATE SET __nr_new_amount=s.amount
+WHEN MATCHED AND s.op='D' THEN DELETE
+WHEN MATCHED AND s.op='E' THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.amount,0);
+
+-- query 16
+-- @skip_result_check=true
+-- @expect_update_count=2
+MERGE INTO ${case_db}.merge_v2_${uuid0} t USING (VALUES (12,'A',650), (12,'B',650)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED THEN UPDATE SET amount=s.amount;
+
+-- query 17
+SELECT id,amount,__nr_new_amount FROM ${case_db}.merge_v2_${uuid0} ORDER BY id,amount;
+
+-- query 18
+SELECT SUM(record_count) AS removed FROM ${case_db}."merge_v2_${uuid0}$files" WHERE content=1;
+
+-- query 19
+-- @skip_result_check=true
+DROP TABLE ${case_db}.merge_v2_${uuid0};
+
+-- query 20
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.merge_v3_${uuid0} (id BIGINT, amount INTEGER, __nr_new_amount INTEGER) WITH (format_version = 3);
+INSERT INTO ${case_db}.merge_v3_${uuid0} VALUES (7, 100, 900), (8, 200, 900), (9, 300, 900), (10, 400, 900), (11, 500, 900), (11, 510, 900), (12,600,900);
+
+-- query 21
+-- @expect_trino_error=MERGE_TARGET_ROW_MULTIPLE_MATCHES,USER_ERROR
+MERGE INTO ${case_db}.merge_v3_${uuid0} t USING (VALUES (7,'A',120), (7,'A',130), (8,'D',0)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED AND s.op='B' THEN UPDATE SET __nr_new_amount=s.amount
+WHEN MATCHED AND s.op='D' THEN DELETE
+WHEN MATCHED AND s.op='E' THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.amount,0);
+
+-- query 22
+-- @expect_trino_error=MERGE_TARGET_ROW_MULTIPLE_MATCHES,USER_ERROR
+MERGE INTO ${case_db}.merge_v3_${uuid0} t USING (VALUES (7,'Z',1), (7,'X',2)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED AND s.op='B' THEN UPDATE SET __nr_new_amount=s.amount
+WHEN MATCHED AND s.op='D' THEN DELETE
+WHEN MATCHED AND s.op='E' THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.amount,0);
+
+-- query 23
+SELECT id, amount FROM ${case_db}.merge_v3_${uuid0} WHERE id <= 8 ORDER BY id;
+
+-- query 24
+-- @skip_result_check=true
+-- @expect_update_count=11
+MERGE INTO ${case_db}.merge_v3_${uuid0} t USING (VALUES (7,'A',120), (7,'B',901), (8,'D',0), (8,'A',220), (9,'D',0), (9,'E',0),
+                           (10,'X',0), (10,'A',420), (11,'A',520), (13,'N',700), (13,'N',710)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED AND s.op='B' THEN UPDATE SET __nr_new_amount=s.amount
+WHEN MATCHED AND s.op='D' THEN DELETE
+WHEN MATCHED AND s.op='E' THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES (s.id,s.amount,0);
+
+-- query 25
+-- @skip_result_check=true
+-- @expect_update_count=2
+MERGE INTO ${case_db}.merge_v3_${uuid0} t USING (VALUES (12,'A',650), (12,'B',650)) AS s(id, op, amount)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET amount=s.amount
+WHEN MATCHED THEN UPDATE SET amount=s.amount;
+
+-- query 26
+SELECT id,amount,__nr_new_amount FROM ${case_db}.merge_v3_${uuid0} ORDER BY id,amount;
+
+-- query 27
+SELECT SUM(record_count) AS removed FROM ${case_db}."merge_v3_${uuid0}$files" WHERE content=1;
+
+-- query 28
+-- @skip_result_check=true
+DROP TABLE ${case_db}.merge_v3_${uuid0};
+
+-- query 29
+-- @skip_result_check=true
+CREATE SCHEMA ice_rest.merge_other_${uuid0};
+USE ice_rest.${case_db};
+CREATE TABLE ice_rest.merge_other_${uuid0}.dst (id BIGINT, n INTEGER) WITH (format_version=2);
+INSERT INTO ice_rest.merge_other_${uuid0}.dst VALUES (1,10),(2,20);
+CREATE TABLE ice_rest.merge_other_${uuid0}.src (id BIGINT) WITH (format_version=2);
+INSERT INTO ice_rest.merge_other_${uuid0}.src VALUES (2);
+CREATE TABLE ice_rest.${case_db}.src (id BIGINT) WITH (format_version=2);
+INSERT INTO ice_rest.${case_db}.src VALUES (1);
+
+-- query 30
+-- @skip_result_check=true
+-- @expect_update_count=1
+MERGE INTO ice_rest.merge_other_${uuid0}.dst USING src ON dst.id=src.id
+WHEN MATCHED THEN UPDATE SET n=11;
+
+-- query 31
+SELECT id, n FROM ice_rest.merge_other_${uuid0}.dst ORDER BY id;
+
+-- query 32
+-- @skip_result_check=true
+-- @expect_update_count=1
+DELETE FROM ice_rest.merge_other_${uuid0}.dst WHERE id IN (SELECT id FROM src);
+
+-- query 33
+SELECT id, n FROM ice_rest.merge_other_${uuid0}.dst ORDER BY id;
+
+-- query 34
+-- @skip_result_check=true
 -- @cleanup=true
-DROP TABLE ${case_db}.merge_duplicates_${uuid0} ;
+DROP TABLE ice_rest.merge_other_${uuid0}.dst;
+DROP TABLE ice_rest.merge_other_${uuid0}.src;
+DROP SCHEMA ice_rest.merge_other_${uuid0};
+DROP TABLE ice_rest.${case_db}.src;
+DROP TABLE ${case_db}.merge_duplicates_${uuid0};
