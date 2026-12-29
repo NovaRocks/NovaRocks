@@ -83,6 +83,7 @@ use crate::service::{
     compiler, query_options_from_session_settings, session_property_computation, table_operation,
 };
 
+mod authorization;
 mod command_task;
 mod query_session_action;
 mod read_action;
@@ -237,6 +238,7 @@ impl CoordinatorQueryService {
         let admission = request.admission();
         let access = request.access();
         let execution_authorization = request.execution_authorization();
+        let session_authorization = request.supports_session_authorization();
         let selection_inputs = Arc::new(request.take_selection_inputs());
         let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
         let prepared_statements = value.prepared_statements().clone();
@@ -262,6 +264,7 @@ impl CoordinatorQueryService {
         Ok(Arc::new(CoordinatorQuerySession {
             access,
             execution_authorization,
+            session_authorization,
             service: self.clone(),
             origin: crate::session_control::SessionOrigin::ClientStatement(query_id),
             lease: Mutex::new(Some(lease)),
@@ -311,6 +314,7 @@ fn query_service_admission_error(error: CoordinatorAdmissionError) -> QueryServi
 pub struct CoordinatorQuerySession {
     access: novarocks_access_control::StatementAccess,
     execution_authorization: crate::session::StatementExecutionAuthorization,
+    session_authorization: bool,
     origin: crate::session_control::SessionOrigin,
     service: CoordinatorQueryService,
     lease: Mutex<Option<QuerySessionLease>>,
@@ -448,6 +452,9 @@ impl CoordinatorQuerySession {
                         governed,
                     ),
                 }
+            }
+            TrinoSessionWork::Authorization(change) => {
+                self.execute_authorization(change, governed).await?
             }
             TrinoSessionWork::PreparedEffects(effects) => StatementResult::GovernedCompletion(
                 GovernedCompletionStatementResult::with_session_effects(governed, effects),
@@ -694,6 +701,7 @@ enum TrinoSessionWork {
     },
     Mutation(session_property_computation::ScopedSessionMutation),
     PreparedEffects(SessionEffects),
+    Authorization(crate::session_effects::AuthorizationChange),
 }
 
 fn lower_trino_session_action(action: TrinoSessionAction) -> (StatementKind, TrinoSessionWork) {
@@ -710,6 +718,14 @@ fn lower_trino_session_action(action: TrinoSessionAction) -> (StatementKind, Tri
                 schema,
                 span,
             },
+        ),
+        TrinoSessionAction::SetAuthorization(user) => (
+            StatementKind::SetSessionAuthorization,
+            TrinoSessionWork::Authorization(crate::session_effects::AuthorizationChange::Set(user)),
+        ),
+        TrinoSessionAction::ResetAuthorization => (
+            StatementKind::ResetSessionAuthorization,
+            TrinoSessionWork::Authorization(crate::session_effects::AuthorizationChange::Reset),
         ),
         TrinoSessionAction::Set { name, value } => (
             StatementKind::SetSession,

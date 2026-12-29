@@ -72,6 +72,8 @@ fn task_names_match_trino_and_novarocks_extensions() {
         (Update, "UPDATE"),
         (Merge, "MERGE"),
         (SetSession, "SET SESSION"),
+        (SetSessionAuthorization, "SET SESSION AUTHORIZATION"),
+        (ResetSessionAuthorization, "RESET SESSION AUTHORIZATION"),
         (SetTimeZone, "SET TIME ZONE"),
         (ResetSession, "RESET SESSION"),
         (Use, "USE"),
