@@ -1,7 +1,6 @@
 -- query 1
 -- types	varchar	varchar	varchar	varchar	decimal(7, 2)	decimal(38, 2)	decimal(38, 6)
 i_item_id	i_item_desc	i_category	i_class	i_current_price	itemrevenue	revenueratio
-AAAAAAAAOJGAAAAA	NULL	Books	NULL	NULL	2838.09	24.109780
 AAAAAAAAAAKAAAAA	Small, political activities help great, bad policies. Therefore square features provide on a machines. Rules make over me	Books	arts	2.42	6478.75	3.228812
 AAAAAAAAACKBAAAA	Clinical, inc initiatives make specially according to a activities.	Books	arts	6.92	1806.72	0.900414
 AAAAAAAAAIJCAAAA	Simply small grounds use exactly effects. Services could kill especially aware, large observers. Civil, relevant years ensure regulations; clear drawings realize actors. Products employ a	Books	arts	1.76	14302.11	7.127737
@@ -101,3 +100,4 @@ AAAAAAAAGHCBAAAA	Hundreds would meet regardless german, foreign scien	Books	comp
 AAAAAAAAGNGBAAAA	Brilliant, massive prisons take still national others. Only northern guidelines go right by the lips. General, spiritual walls shall reach in a languages. British nations eat substantial polici	Books	computers	3.42	377.26	0.199585
 AAAAAAAAHPADAAAA	Used, young sizes take requirements. Electoral, standard stones worry still private scenes. Major, still bedrooms say all once effective years. Long new moments will own after the	Books	computers	9.19	690.90	0.365512
 AAAAAAAAIAMAAAAA	Alone walls mus	Books	computers	2.00	4530.16	2.396627
+AAAAAAAAIGCEAAAA	Concerned numbers can attempt now particular, white friends; un	Books	computers	3.38	14627.99	7.738765
