@@ -1826,7 +1826,7 @@ fn extraction_preserves_topn_policy_before_and_after_an_enforcer() {
         let (mut memo, root, winners, required, _) = make_enforced_limit_winner_for_test();
         memo.topn_policy.split = split;
         memo.topn_policy.convert = convert;
-        let node = extract_group(
+        let node = extract_best(
             &mut memo,
             root,
             &required,
