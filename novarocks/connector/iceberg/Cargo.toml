@@ -52,7 +52,7 @@ bytes.workspace = true
 crc32fast = "1"
 flate2 = "1.1.5"
 futures.workspace = true
-hashlink = "0.9.1"
+hashlink.workspace = true
 hashbrown.workspace = true
 ordered-float = "4"
 parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
