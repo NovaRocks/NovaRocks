@@ -4,6 +4,8 @@ mod auth_g1;
 mod auth_g2;
 mod auth_g5;
 mod auth_sources;
+mod aws_hms;
+mod aws_storage;
 mod catalog_manifest_pages;
 mod catalog_planning;
 mod catalog_publication;
@@ -158,6 +160,8 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(runtime_filter::scenarios());
     scenarios.extend(runtime_filter::rpc_trust_directional_scenarios());
     scenarios.extend(connector::scenarios());
+    scenarios.push(Box::<aws_hms::AwsHmsRead>::default());
+    scenarios.push(Box::<aws_storage::AwsStorageIdentity>::default());
     scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());
     scenarios.extend(iceberg_delete_warm::scenarios());
     scenarios.extend(iceberg_large_read::scenarios());
