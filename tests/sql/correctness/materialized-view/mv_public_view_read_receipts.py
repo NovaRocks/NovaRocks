@@ -73,6 +73,12 @@ def capture(base, namespace, name, *, storage_namespace=None):
     assert snapshot == table["refs"]["main"]["snapshot-id"], table["refs"]
     current = member(table["snapshots"], "snapshot-id", snapshot)
     summary = current["summary"]
+    carry = summary.get("novarocks.mv.view-version-carry.v1")
+    if carry is not None:
+        assert isinstance(carry, str) and carry and summary["operation"] == "append", summary
+        for key in ("added-data-files", "deleted-data-files", "added-delete-files",
+                    "removed-delete-files", "added-records", "deleted-records"):
+            assert int(summary.get(key, 0)) == 0, (key, summary)
     record = summary[PUBLICATION]
     refresh_state = json.loads(summary["refresh-state"])
     assert isinstance(refresh_state["view-version-id"], int), refresh_state
@@ -92,6 +98,7 @@ def capture(base, namespace, name, *, storage_namespace=None):
         "storage_snapshot": snapshot,
         "storage_parent": current.get("parent-snapshot-id"),
         "operation": summary["operation"],
+        "version_carry": carry,
         "file_totals": {
             name: summary.get(name)
             for name in ("total-records", "total-data-files", "total-delete-files")
@@ -131,14 +138,14 @@ def verify_annotation(before, after):
     assert after["storage_parent"] == before["storage_snapshot"], after
     assert after["storage_snapshot"] != before["storage_snapshot"], after
     assert after["storage_metadata_location"] != before["storage_metadata_location"], after
-    assert after["operation"] == "replace", after
+    assert after["operation"] == "append" and after["version_carry"], after
     assert before["refresh_state"]["view-version-id"] == before["version"], before
     assert after["refresh_state"] == {
         **before["refresh_state"], "view-version-id": after["version"]
     }, after
     unchanged = before.keys() - {
         "version", "fields", "storage_parent", "storage_snapshot",
-        "storage_metadata_location", "operation", "refresh_state",
+        "storage_metadata_location", "operation", "version_carry", "refresh_state",
     }
     for name in sorted(unchanged):
         assert before[name] == after[name], f"annotation changed {name}"
