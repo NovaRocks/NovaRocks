@@ -334,16 +334,10 @@ pub fn validate_trino_ctas(
     control: &dyn PureCompileControl,
 ) -> Result<(), QueryServiceError> {
     checkpoint(control, 1)?;
-    let refusal = if statement.save_mode == StatementSaveMode::Replace {
-        "CREATE OR REPLACE TABLE AS is not supported"
-    } else if statement.column_aliases.is_some() {
-        "CREATE TABLE AS column aliases are not supported"
-    } else if !statement.with_data {
-        "CREATE TABLE AS WITH NO DATA is not supported"
-    } else {
-        return Ok(());
-    };
-    Err(unsupported(source, statement.span, refusal))
+    if statement.save_mode == StatementSaveMode::Replace {
+        return Err(unsupported(source, statement.span, "CREATE OR REPLACE TABLE AS is not supported"));
+    }
+    Ok(())
 }
 
 /// Caller inputs are the connector's CREATE declarations and their same-generation name policy.
@@ -742,11 +736,6 @@ mod tests {
                 "CREATE TABLE column properties are not supported",
                 "unsupported",
             ),
-            (
-                "CREATE TABLE lake.ns.t AS SELECT 1 WITH NO DATA",
-                "CREATE TABLE AS WITH NO DATA is not supported",
-                "CREATE",
-            ),
         ] {
             let statement = parse_statement(source).unwrap();
             let (error, span) = match &statement {
@@ -756,10 +745,6 @@ mod tests {
                         TrinoTableElement::Like(like) => like.span,
                         TrinoTableElement::Column(column) => column.properties[0].span,
                     },
-                ),
-                TrinoStatement::CreateTableAsSelect(ctas) => (
-                    validate_trino_ctas(source, ctas, &control).unwrap_err(),
-                    ctas.span,
                 ),
                 _ => panic!("real CREATE"),
             };

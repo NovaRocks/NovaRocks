@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- The REST catalog publishes both CTAS forms. The explicit-only
+-- The REST catalog publishes both populated and empty CTAS results.
 -- The iceberg-publication suite covers faults at the publication boundary.
 
 -- query 1
@@ -42,8 +42,27 @@ SELECT id, CAST(uname AS VARCHAR) AS uname FROM ${case_db}.ctas_dst ORDER BY id;
 SELECT id FROM ${case_db}.ctas_dst_if_missing ORDER BY id;
 
 -- query 7
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.ctas_empty (renamed)
+AS SELECT 10 / (id - id) FROM ${case_db}.src WITH NO DATA;
+
+-- query 8
+SELECT count(*) AS n FROM ${case_db}.ctas_empty;
+
+-- query 9
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.ctas_aliases (a, b)
+AS SELECT CAST(7 AS SMALLINT), CAST('xy' AS CHAR(2)) WITH DATA;
+INSERT INTO ${case_db}.ctas_aliases VALUES (NULL, NULL);
+
+-- query 10
+SELECT * FROM ${case_db}.ctas_aliases ORDER BY a NULLS LAST;
+
+-- query 11
 -- @cleanup=true
 -- @skip_result_check=true
+DROP TABLE IF EXISTS ${case_db}.ctas_empty;
+DROP TABLE IF EXISTS ${case_db}.ctas_aliases;
 DROP TABLE IF EXISTS ${case_db}.ctas_dst_if_missing;
 DROP TABLE IF EXISTS ${case_db}.ctas_dst;
 DROP TABLE IF EXISTS ${case_db}.src;

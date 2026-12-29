@@ -58,7 +58,7 @@ pub fn source_column_to_table_column_def(
         comment: None,
         name: name.to_owned(),
         data_type,
-        nullable: value.nullable(),
+        nullable: true,
         default: None,
     })
 }
@@ -279,16 +279,13 @@ mod tests {
     }
 
     #[test]
-    fn arrow_schema_to_table_column_defs_nullability_propagated() {
+    fn ctas_target_is_nullable_but_source_fields_keep_their_input_declarations() {
         let source = [
             plain("required_col", DataType::Int64, false),
             plain("optional_col", DataType::Utf8, true),
         ];
         let cols = source_columns_to_table_column_defs(&source).unwrap();
-        assert!(
-            !cols[0].nullable,
-            "Int64 NOT NULL field should not be nullable"
-        );
+        assert!(cols[0].nullable);
         assert!(cols[1].nullable, "Utf8 NULL field should be nullable");
         let fields = source_columns_to_write_fields(&source).unwrap();
         for (column, field) in source.iter().zip(&fields) {
@@ -434,7 +431,7 @@ mod tests {
             );
             let ddl = source_columns_to_table_column_defs(std::slice::from_ref(&source)).unwrap();
             assert_eq!(ddl[0].data_type, expected);
-            assert!(!ddl[0].nullable);
+            assert!(ddl[0].nullable);
             let requests = source_columns_to_write_fields(std::slice::from_ref(&source)).unwrap();
             assert_eq!(requests[0].execution_type(), Some(&source.value_type));
             assert_eq!(requests[0].field().data_type(), &carrier);

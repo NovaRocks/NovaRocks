@@ -214,14 +214,54 @@ fn prepare_ctas_definition(
         storage.comment(),
         control,
     )?;
-    validate_staged_columns(table, columns)?;
-    let mut table = bind_typed_staged_table(columns, control, storage, None, None, None, false)?;
+    // The CREATE and DESCRIBE paths share the same target types. Bind the
+    // partition spec and persist nominal declarations only after coercion.
+    let mut target=columns.to_vec();
+    for column in &mut target {
+        control.check_active()?;
+        coerce_ctas_type(&mut column.data_type,storage.format_version);
+    }
+    validate_staged_columns(table, &target)?;
+    let mut table = bind_typed_staged_table(&target, control, storage, None, None, None, false)?;
     crate::schema_mapping::nominal_declaration::add_column_declarations(
         &mut table.properties,
         &table.schema,
-        columns,
+        &target,
     )?;
     Ok(table)
+}
+
+fn coerce_ctas_type(data_type:&mut novarocks_connector_types::ConnectorDataType, version:FormatVersion) {
+    use novarocks_connector_types::ConnectorDataType as Data;
+    use novarocks_scalar_types::{CharacterKind,TemporalType,TemporalPrecision};
+    match data_type {
+        Data::TinyInt | Data::SmallInt => *data_type=Data::Int,
+        Data::BoundedCharacter(character) if character.kind()==CharacterKind::Char => *data_type=Data::String,
+        Data::Temporal(temporal) => {
+            let precision = if version==FormatVersion::V3 && !temporal.precision().fits_microseconds() {
+                TemporalPrecision::NANOSECONDS
+            } else {
+                TemporalPrecision::MICROSECONDS
+            };
+            *temporal=match *temporal {
+                TemporalType::Time(_) => TemporalType::Time(TemporalPrecision::MICROSECONDS),
+                TemporalType::Timestamp(_)=>TemporalType::Timestamp(precision),
+                TemporalType::TimestampWithTimeZone(_)=>TemporalType::TimestampWithTimeZone(precision),
+                other=>other,
+            };
+        }
+        Data::Array(item)=>coerce_ctas_type(item,version),
+        Data::Map(key,value)=>{
+            coerce_ctas_type(key,version);
+            coerce_ctas_type(value,version);
+        }
+        Data::Struct(fields)=>{
+            for field in fields {
+                coerce_ctas_type(&mut field.data_type,version);
+            }
+        }
+        _=>{}
+    }
 }
 
 fn validate_staged_columns(

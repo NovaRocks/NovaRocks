@@ -28,12 +28,12 @@ CREATE TABLE p14_source (id BIGINT NOT NULL) WITH (format_version = 3);
 CREATE TABLE p14_bad_table (id INT, id BIGINT);
 
 -- query 3
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE TABLE p14_bad_table AS SELECT CAST(1 AS bigint) AS id WITH NO DATA;
+-- @expect_trino_error=MISMATCHED_COLUMN_ALIASES,USER_ERROR
+CREATE TABLE p14_bad_table (a, b) AS SELECT CAST(1 AS bigint) AS id WITH NO DATA;
 
 -- query 4
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE TABLE p14_bad_table (renamed) AS SELECT CAST(1 AS bigint) AS id;
+-- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
+CREATE TABLE p14_bad_table (renamed, RENAMED) AS SELECT 1, 2;
 
 -- query 5
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

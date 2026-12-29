@@ -156,6 +156,7 @@ pub async fn describe(
                 .map(|command| PreparedCtasDescription {
                     query: command.source,
                     target: Some(CtasDescriptionTarget {
+                        aliases:command.aliases,
                         staged,
                         table,
                         storage: command.storage,
@@ -180,6 +181,7 @@ struct CtasDescriptionProperties {
 }
 
 pub struct CtasDescriptionTarget {
+    pub(crate) aliases:Option<Vec<String>>,
     staged: ConnectorStagedCreateSession,
     table: ConnectorTableIdentity,
     storage: Arc<ConnectorStagedCtasProperties>,

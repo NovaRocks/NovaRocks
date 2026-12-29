@@ -1097,6 +1097,8 @@ async fn plan_query_for_ctas_source_async(
         )
         .map_err(internal_failure)?;
     let cpu = WritePlanningCpu::new(state, execution).map_err(internal_failure)?;
+    let aliases = request.command.aliases.clone();
+    let with_data = request.command.with_data;
     let (bound, ()) = cpu
         .bind(
             state,
@@ -1139,7 +1141,7 @@ async fn plan_query_for_ctas_source_async(
             .run("optimize", move |control| {
                 let request = SqlOptimizeRequest::new(analyzed, &statistics, workers, control);
                 let policy = request.decimal_overflow_policy();
-                novarocks_sql::planning::dml::compile_ctas_source(request)
+                novarocks_sql::planning::dml::compile_ctas_source(request,aliases.as_deref(),with_data)
                     .map(|source| (source, policy))
             })
             .await

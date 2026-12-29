@@ -28,10 +28,10 @@ alternative	statement	7	dropSchema	0	DROP SCHEMA IF EXISTS lake.ns RESTRICT	supp
 alternative	statement	8	renameSchema	0	ALTER SCHEMA lake.ns RENAME TO next_ns	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	9		1	CREATE OR REPLACE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	9		2	CREATE TABLE IF NOT EXISTS lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
-optional	statement	9		3	CREATE TABLE lake.ns.dst (renamed_id) AS SELECT CAST(1 AS bigint) AS id	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	9		3	CREATE TABLE lake.ns.dst (renamed_id) AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 optional	statement	9		4	CREATE TABLE lake.ns.dst COMMENT 'note' AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 optional	statement	9		5	CREATE TABLE lake.ns.dst WITH (format_version = 3) AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
-optional	statement	9		6	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	9		6	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	supported	accept	reviewed-grammar-path	none
 optional	statement	9		7	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH DATA	supported	accept	reviewed-grammar-path	none
 alternative	statement	9	createTableAsSelect	0	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 optional	statement	10		1	CREATE OR REPLACE TABLE lake.ns.t (id bigint)	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -1850,7 +1850,7 @@ alternative	statement	9		g3.b1	CREATE TABLE lake.ns.dst COMMENT 'note' AS SELECT
 alternative	statement	9		g4.b1	CREATE TABLE lake.ns.dst WITH (format_version = 3) AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g5.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g5.b2	CREATE TABLE lake.ns.dst AS (SELECT CAST(1 AS bigint) AS id)	supported	accept	reviewed-grammar-path	none
-alternative	statement	9		g6.b1.g1.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	9		g6.b1.g1.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g6.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH DATA	supported	accept	reviewed-grammar-path	none
 alternative	statement	10		g1.b1	CREATE OR REPLACE TABLE lake.ns.t (id bigint)	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	10		g2.b1	CREATE TABLE IF NOT EXISTS lake.ns.t (id bigint)	supported	accept	reviewed-grammar-path	none

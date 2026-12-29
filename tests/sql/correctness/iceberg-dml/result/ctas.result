@@ -9,3 +9,14 @@ id	uname
 id
 1
 2
+
+-- query 8
+-- types	bigint
+n
+0
+
+-- query 10
+-- types	integer	varchar
+a	b
+7	xy
+NULL	NULL

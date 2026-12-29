@@ -126,6 +126,24 @@ pub(crate) fn validate_definition_column_names(
     )
 }
 
+/// Explicit CTAS column names replace the entire visible output list. The
+/// query still owns the order and value types of those occurrences.
+pub(crate) fn ctas_names<'a>(
+    fields: impl IntoIterator<Item=Option<&'a str>>,
+    aliases: Option<&[String]>,
+    span: Option<novarocks_sql_parser::Span>,
+) -> Result<Vec<String>,crate::analyze_error::AnalyzeError> {
+    let Some(aliases) = aliases else {
+        return validate_definition_field_names(fields,span);
+    };
+    let width=fields.into_iter().count();
+    if aliases.len()!=width {
+        return Err(crate::analyze_error::AnalyzeError::mismatched_column_aliases(
+            format!("Column alias list has {} entries but query has {width} columns",aliases.len()),span));
+    }
+    validate_definition_field_names(aliases.iter().map(|name|Some(name.as_str())),span)
+}
+
 /// A frozen root can use the same name check without rebuilding analysis fields.
 pub(crate) fn validate_definition_field_names<'a>(
     fields: impl IntoIterator<Item = Option<&'a str>>,
