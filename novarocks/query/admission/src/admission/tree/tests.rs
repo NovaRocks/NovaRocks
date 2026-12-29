@@ -35,6 +35,7 @@ use std::{
 use tokio::time::Instant;
 
 mod decisions;
+mod memory;
 mod quotas;
 mod scheduling;
 
@@ -67,6 +68,8 @@ fn settings(hard: u32, queued: u32) -> GroupSettings {
         scheduling_policy: None,
         scheduling_weight: None,
         quotas: Default::default(),
+        soft_memory_limit: SoftMemoryLimit::Disabled,
+        jmx_export: false,
     }
 }
 

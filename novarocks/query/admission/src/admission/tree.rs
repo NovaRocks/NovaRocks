@@ -22,7 +22,7 @@ use super::{
     policy::{Candidates, Slot, Usage as PolicyUsage},
 };
 use crate::{
-    GroupSettings, QuotaSettings, SchedulingPolicy, SelectedGroup,
+    GroupSettings, QuotaSettings, SchedulingPolicy, SelectedGroup, SoftMemoryLimit,
     quota::{GroupUsage, Restrictions},
 };
 use std::{
@@ -31,10 +31,13 @@ use std::{
 };
 use tokio::time::Instant;
 
+mod memory;
+use memory::Capacity;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct RequestId(u128);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct GroupId(usize);
 
 struct Group {
@@ -47,6 +50,9 @@ struct Group {
     usage: PolicyUsage,
     quotas: QuotaSettings,
     spent: GroupUsage,
+    soft_memory_limit: SoftMemoryLimit,
+    memory_bytes: u128,
+    jmx_export: bool,
     queued: u32,
     local: Candidates<RequestId>,
     eligible: Candidates<GroupId>,
@@ -76,6 +82,9 @@ impl Group {
             max_queued: settings.max_queued.unwrap_or(0),
             quotas: settings.quotas,
             spent: GroupUsage::default(),
+            soft_memory_limit: settings.soft_memory_limit,
+            memory_bytes: 0,
+            jmx_export: settings.jmx_export,
             usage: PolicyUsage {
                 running: 0,
                 weight: settings.scheduling_weight.unwrap_or(1),
@@ -97,12 +106,12 @@ impl Group {
             .restrictions(self.quotas, self.hard_limit, self.usage.running)
     }
 
-    fn has_capacity(&self) -> bool {
-        self.restrictions().can_run()
+    fn has_capacity(&self, id: GroupId, capacity: Capacity) -> bool {
+        self.restrictions().can_run() && !self.memory_blocked(id, capacity)
     }
 
-    fn can_advance(&self) -> bool {
-        self.has_capacity() && !(self.local.is_empty() && self.eligible.is_empty())
+    fn can_advance(&self, id: GroupId, capacity: Capacity) -> bool {
+        self.has_capacity(id, capacity) && !(self.local.is_empty() && self.eligible.is_empty())
     }
 }
 
@@ -132,6 +141,8 @@ pub(super) struct Queue {
     pub open: bool,
     roots: HashMap<String, GroupId>,
     groups: Vec<Group>,
+    capacity: Capacity,
+    exported: Vec<GroupId>,
     order: u128,
     // The indexes count each original once across all roots. A running
     // entry never retains the request, waker, or counted result position.
@@ -219,6 +230,9 @@ impl Queue {
                     };
                     let group = Group::new(prefix, requires_priority, context.configure()?)?;
                     let id = GroupId(self.groups.len());
+                    if group.jmx_export {
+                        self.exported.push(id);
+                    }
                     self.groups.push(group);
                     let index = match prefix {
                         Some(parent) => &mut self.groups[parent.0].children,
@@ -251,7 +265,7 @@ impl Queue {
         let mut depth = path.segments().len();
         while let Some(id) = current {
             let group = &self.groups[id.0];
-            can_run &= group.has_capacity();
+            can_run &= group.has_capacity(id, self.capacity);
             if group.queued >= group.max_queued && blocked.is_none() {
                 blocked = Some(depth);
             }
@@ -387,7 +401,7 @@ impl Queue {
         let old = group.slot;
         let usage = group.usage;
         let priority = group.local.highest_priority();
-        let eligible = group.can_advance();
+        let eligible = group.can_advance(id, self.capacity);
         if let Some(slot) = old
             && (!eligible || slot.priority != priority)
         {
@@ -410,7 +424,7 @@ impl Queue {
         mut id: GroupId,
         draw: &mut impl FnMut(u128) -> u128,
     ) -> Option<Arc<Request>> {
-        if !self.groups[id.0].can_advance() {
+        if !self.groups[id.0].can_advance(id, self.capacity) {
             return None;
         }
         while self.groups[id.0].attached {

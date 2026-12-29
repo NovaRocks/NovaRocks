@@ -46,18 +46,20 @@ pub use tree::QuotaRefresh;
 #[cfg(any(test, novarocks_dev_controls))]
 pub use tree::observation::{QuotaEvent, QuotaEventKind, QuotaGroup, QuotaSample};
 use tree::{GroupId, Placement, Queue, RequestId};
-pub use usage::{Usage, UsageSource};
+pub use usage::{MemorySummary, Usage, UsageSource};
 
 /// Read-only admission facts. History may retain these without keeping a root,
 /// a permit or a wake target alive. The authority writes the decision once,
 /// under the same lock that transfers the running place.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct StatementAdmission {
     events: Arc<AdmissionEvents>,
 }
 
 #[derive(Debug, Default)]
 struct AdmissionEvents {
+    submitted: OnceLock<(Instant, Option<Instant>)>,
+    end: OnceLock<QueueEnd>,
     path: OnceLock<ResourceGroupPath>,
     queued_at: OnceLock<Instant>,
     decision: OnceLock<Decision>,
@@ -78,9 +80,17 @@ enum Decision {
     },
 }
 
+#[derive(Clone, Copy, Debug)]
+enum QueueEnd {
+    Claimed(Instant),
+    FailedBeforeClaim(Instant),
+}
+
 /// A single projection cannot acquire later events while being serialized.
 #[derive(Clone, Debug)]
 pub struct AdmissionObservation {
+    submitted: Option<(Instant, Option<Instant>)>,
+    end: Option<QueueEnd>,
     group: Option<ResourceGroupPath>,
     queued: Option<Instant>,
     decision: Option<Decision>,
@@ -88,6 +98,25 @@ pub struct AdmissionObservation {
 }
 
 impl AdmissionObservation {
+    pub fn claimed_at(&self) -> Option<Instant> {
+        match self.end {
+            Some(QueueEnd::Claimed(at)) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Trino dispatch time includes scheduling after the group grant.
+    pub fn queued_duration(&self, now: Instant) -> Duration {
+        let Some((start, deadline)) = self.submitted else {
+            return Duration::ZERO;
+        };
+        let end = match self.end {
+            Some(QueueEnd::Claimed(at) | QueueEnd::FailedBeforeClaim(at)) => at,
+            None => deadline.map_or(now, |at| at.min(now)),
+        };
+        end.saturating_duration_since(start)
+    }
+
     pub fn group(&self) -> Option<&ResourceGroupPath> {
         self.group.as_ref()
     }
@@ -129,10 +158,16 @@ impl AdmissionObservation {
 }
 
 impl StatementAdmission {
+    pub(crate) fn failed(&self, at: Instant) {
+        self.events.end.get_or_init(|| QueueEnd::FailedBeforeClaim(at));
+    }
+
     pub fn snapshot(&self) -> AdmissionObservation {
         // Events are published once, in the opposite order. Read dependencies last.
         AdmissionObservation {
             released: self.events.released.get().copied(),
+            end: self.events.end.get().copied(),
+            submitted: self.events.submitted.get().copied(),
             decision: self.events.decision.get().cloned(),
             queued: self.events.queued_at.get().copied(),
             group: self.events.path.get().cloned(),
@@ -271,16 +306,15 @@ impl QueryAdmission {
 
     /// An identity exists before any eligibility decision or queue event.
     pub fn statement(&self) -> Arc<StatementPlace> {
+        let state = State::default();
         Arc::new(StatementPlace {
             scheduler: self.clone(),
             request: Arc::new(Request {
-                observation: StatementAdmission {
-                    events: Arc::default(),
-                },
+                observation: state.record.admission.clone(),
                 usage: OnceLock::new(),
                 #[cfg(any(test, novarocks_dev_controls))]
                 quota_observer: Arc::default(),
-                state: Mutex::new(State::default()),
+                state: Mutex::new(state),
             }),
         })
     }
@@ -387,12 +421,26 @@ impl StatementPlace {
         Arc::ptr_eq(&self.scheduler.0, &scheduler.0)
     }
 
+    /// Include synchronous work before placing the request in the tree.
+    pub fn begin_submission(&self) {
+        self.request.observation.events.submitted.get_or_init(|| {
+            let now = Instant::now();
+            (now, self.request.state.lock().unwrap().record.next_deadline())
+        });
+    }
+
+    pub fn fail_submission(&self, reason: AdmissionError) -> AdmissionError {
+        let mut state = self.request.state.lock().unwrap();
+        self.request.reject(&mut state, reason, Instant::now())
+    }
+
     pub fn submit(
         self: &Arc<Self>,
         StatementScheduling { group, priority }: StatementScheduling,
         window: Option<PositionCount>,
         usage: Arc<dyn UsageSource>,
     ) -> Result<StatementClaim, AdmissionError> {
+        self.begin_submission();
         // Release all temporary configuration contexts after both locks.
         let mut parents = Vec::new();
         self.scheduler.update(|queue, _| {
@@ -663,7 +711,8 @@ impl Future for StatementClaim {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut waiter = Some(cx.waker().clone());
         let mut state = self.place.request.state.lock().unwrap();
-        state.record.refresh(Instant::now());
+        let now = Instant::now();
+        state.record.refresh(now);
         if let DecisionOutcome::Failed(reason, _) = state.record.outcome.clone() {
             drop(state);
             self.finished = true;
@@ -678,6 +727,8 @@ impl Future for StatementClaim {
             Phase::Granted(id, position) => {
                 let position = position.take();
                 state.phase = Phase::Claimed(*id);
+                self.place.request.observation.events.end.set(QueueEnd::Claimed(now))
+                    .expect("only the original grant can be claimed");
                 drop(state);
                 self.finished = true;
                 Poll::Ready(Ok(position))

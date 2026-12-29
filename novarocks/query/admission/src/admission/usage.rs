@@ -31,3 +31,13 @@ pub trait UsageSource: Send + Sync {
     /// reads a single immutable view, outside the admission lock.
     fn memory_bytes(&self, lookup: &dyn Fn(i64, i64) -> u128) -> u128;
 }
+
+/// One applied cluster view. Sampled includes retained successful reports.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MemorySummary {
+    pub version: u64,
+    pub capacity: u128,
+    pub members: usize,
+    pub sampled: usize,
+    pub retained: usize,
+}

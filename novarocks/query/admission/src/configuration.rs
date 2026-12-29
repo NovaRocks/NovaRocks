@@ -26,6 +26,16 @@ pub enum SchedulingPolicy {
     QueryPriority,
 }
 
+/// A file group with no explicit limit uses Fraction(1.0). Only the
+/// default manager disables the memory condition.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SoftMemoryLimit {
+    #[default]
+    Disabled,
+    Bytes(u64),
+    Fraction(f64),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GroupSettings {
     pub hard_concurrency_limit: u32,
@@ -34,6 +44,8 @@ pub struct GroupSettings {
     pub scheduling_policy: Option<SchedulingPolicy>,
     pub scheduling_weight: Option<u32>,
     pub quotas: crate::QuotaSettings,
+    pub soft_memory_limit: SoftMemoryLimit,
+    pub jmx_export: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +83,8 @@ impl DefaultGroup {
                 scheduling_policy: None,
                 scheduling_weight: None,
                 quotas: Default::default(),
+                soft_memory_limit: SoftMemoryLimit::Disabled,
+                jmx_export: false,
             },
         }
     }

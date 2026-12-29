@@ -268,6 +268,8 @@ impl SelectedGroup for SelectedFileGroup {
             }),
             scheduling_weight: settings.scheduling_weight,
             quotas,
+            soft_memory_limit: novarocks_query_admission::SoftMemoryLimit::Disabled,
+            jmx_export: false,
         })
     }
 }

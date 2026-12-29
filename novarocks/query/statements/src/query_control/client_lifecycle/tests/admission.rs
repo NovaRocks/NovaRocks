@@ -68,6 +68,8 @@ impl SelectedGroup for Binding {
             },
             scheduling_weight: None,
             quotas: Default::default(),
+            soft_memory_limit: Default::default(),
+            jmx_export: false,
         })
     }
 }
