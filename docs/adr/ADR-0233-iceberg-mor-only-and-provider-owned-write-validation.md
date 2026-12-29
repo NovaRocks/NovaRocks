@@ -74,7 +74,7 @@ DELETE 与 MOR UPDATE/MERGE 的 v3 删除效果保留 [ADR-0228](ADR-0228-iceber
 
 ## 裁决
 
-选中的每个动作独立绑定写入列。一个目标可贡献多份更新结果，旧位置只交付一次。见 [ADR-0454](ADR-0454-route-ordered-merge-actions-by-target-position.md)。
+选中的每个动作独立绑定写入列。一个目标可贡献多份更新结果，旧位置只交付一次。见 [ADR-0458](ADR-0458-route-ordered-merge-actions-by-target-position.md)。
 
 1. **单一策略。** UPDATE 和所有 MERGE 固定 MOR。`novarocks.update.mode`、`write.update.mode` 及其他 `write.*.mode` 的已有值、COW 字面值或非法值均不影响算法，也不绕过原 v3、类型与 ref 准入。DELETE 与其他写入 flavor 保留原规则。
 2. **同一来源。** match 与 begin 消费同一 preparation 的准确 base/ref；保留 MOR 非空 identity、binding、ordinal、分区与统计事实。COW uniqueness tuple、activation 和 frozen reread source 退出，不删除仍活跃的身份字段。

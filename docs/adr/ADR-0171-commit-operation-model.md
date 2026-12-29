@@ -121,7 +121,7 @@ staging 和 attempt 循环由 NovaRocks 拥有。正确性依据是规范语义�
 
 ## 裁决
 
-一条多子句 MERGE 沿用同一个提交意图。逻辑动作数与实际删除的位置数可以不同。见 [ADR-0454](ADR-0454-route-ordered-merge-actions-by-target-position.md)。
+一条多子句 MERGE 沿用同一个提交意图。逻辑动作数与实际删除的位置数可以不同。见 [ADR-0458](ADR-0458-route-ordered-merge-actions-by-target-position.md)。
 
 ### 1. 操作语义与三类验证输入
 

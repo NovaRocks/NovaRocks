@@ -1,5 +1,5 @@
 ---
-id: ADR-0454
+id: ADR-0458
 title: "Route ordered MERGE actions by target position and count each selected clause"
 domain: [frontend-dml, pipeline-execution]
 status: active

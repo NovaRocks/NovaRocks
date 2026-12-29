@@ -94,7 +94,7 @@ fn over_target(name: &str, args: Vec<ast::Expr>, ordered: bool, has_insert: bool
 }
 
 impl AnalyzerContext<'_> {
-    // Design: ADR-0454 (docs/adr/ADR-0454-route-ordered-merge-actions-by-target-position.md)
+    // Design: ADR-0458 (docs/adr/ADR-0458-route-ordered-merge-actions-by-target-position.md)
     pub(super) fn merge_inputs(
         &self,
         query: &ResolvedQuery,

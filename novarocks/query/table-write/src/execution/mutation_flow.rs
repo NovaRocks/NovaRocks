@@ -1058,7 +1058,7 @@ struct MergeProjection {
     values: Vec<(usize, ast::Expr)>,
 }
 
-// Design: ADR-0454 (docs/adr/ADR-0454-route-ordered-merge-actions-by-target-position.md)
+// Design: ADR-0458 (docs/adr/ADR-0458-route-ordered-merge-actions-by-target-position.md)
 fn build_merge_match_query(
     target: ast::Relation,
     target_alias: ast::Ident,
