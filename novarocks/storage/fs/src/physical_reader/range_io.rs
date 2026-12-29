@@ -43,7 +43,7 @@ pub(crate) fn coalesce_ranges(
             return Err(FileError::new(
                 FileErrorKind::Corrupt,
                 format!(
-                    "Parquet input range [{}, {}) is invalid for file length {file_size}",
+                    "decoder input range [{}, {}) is invalid for file length {file_size}",
                     range.start, range.end
                 ),
             ));
@@ -123,7 +123,7 @@ fn group_length(group: &CoalescedRange) -> FileResult<usize> {
     usize::try_from(group.range.end - group.range.start).map_err(|_| {
         FileError::new(
             FileErrorKind::ResourceExhausted,
-            "Parquet input range is too large",
+            "decoder input range is too large",
         )
     })
 }
@@ -145,13 +145,13 @@ fn fill_group(
         let start = usize::try_from(range.start - group.range.start).map_err(|_| {
             FileError::new(
                 FileErrorKind::ResourceExhausted,
-                "Parquet input slice is too large",
+                "decoder input slice is too large",
             )
         })?;
         let end = usize::try_from(range.end - group.range.start).map_err(|_| {
             FileError::new(
                 FileErrorKind::ResourceExhausted,
-                "Parquet input slice is too large",
+                "decoder input slice is too large",
             )
         })?;
         output[*index] = Some(bytes.slice(start..end));
@@ -166,7 +166,7 @@ fn filled(output: Vec<Option<Bytes>>) -> FileResult<Vec<Bytes>> {
             bytes.ok_or_else(|| {
                 FileError::new(
                     FileErrorKind::Internal,
-                    "Parquet input range was not filled",
+                    "decoder input range was not filled",
                 )
             })
         })
