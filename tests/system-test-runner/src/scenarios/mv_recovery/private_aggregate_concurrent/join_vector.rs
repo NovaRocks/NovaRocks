@@ -170,7 +170,7 @@ pub(super) fn verify(
     ensure!(
         a_p.state_snapshot == t6
             && a_p.view_version_id == computation.view_version_id
-            && a_p.ordered_inputs_sha256 == endpoint_digest(a_to, [left_uuid, right_uuid])?
+            && a_p.ordered_inputs_sha256 == endpoint_digest(a_to)?
     );
 
     let c_receipt = c_hold.finish()?;
@@ -196,7 +196,7 @@ pub(super) fn verify(
     let c_frame = c_summary[RECORD].as_str().context("C's S has no P")?;
     let c_published = record(c_frame)?;
     let c_refresh = RefreshState::from_summary(c_summary)?.context("C's S has no refresh-state")?;
-    let c_expected = endpoint_digest(c_to, [left_uuid, right_uuid])?;
+    let c_expected = endpoint_digest(c_to)?;
     ensure!(
         response(&c_trace, c_req_id)? == 200
             && c_p.state_snapshot == t5
@@ -205,7 +205,11 @@ pub(super) fn verify(
             && c_p.publication_id == compact_publication(&c_published.payload, true)?.id
             && c_commit.snapshot_record_sha256.get(RECORD) == Some(&hex_digest(c_frame))
             && c_p.ordered_inputs_sha256 == c_expected
-            && ordered_source_states_sha256(&c_refresh.source_states)? == c_expected
+            && ordered_inputs_sha256(&compact_publication(&c_published.payload, true)?.inputs)?
+                == c_expected
+            && c_refresh.source_states.len() == 2
+            && c_refresh.table_snapshot(CATALOG, left_uuid, Some("main"))? == Some(c_to.left)
+            && c_refresh.table_snapshot(CATALOG, right_uuid, Some("main"))? == Some(c_to.right)
     );
     let current = SourcePair {
         left: l1,
@@ -549,18 +553,6 @@ fn field(fields: &[(u64, Vec<u8>)], tag: u64) -> Result<&[u8]> {
         .with_context(|| format!("missing required aggregate document field {tag}"))
 }
 
-fn endpoint_digest(pair: SourcePair, [left_uuid, right_uuid]: [&str; 2]) -> Result<String> {
-    let sources = [
-        (LEFT, left_uuid, pair.left),
-        (RIGHT, right_uuid, pair.right),
-    ]
-    .map(|(name, uuid, snapshot)| SourceState::Table {
-        catalog: CATALOG.into(),
-        namespace: vec!["ns".into()],
-        name: name.into(),
-        uuid: uuid.into(),
-        snapshot_id: Some(snapshot),
-        reference: Some("main".into()),
-    });
-    ordered_source_states_sha256(&sources)
+fn endpoint_digest(pair: SourcePair) -> Result<String> {
+    ordered_inputs_sha256(&[Some(pair.left), Some(pair.right)])
 }

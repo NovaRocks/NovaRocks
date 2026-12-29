@@ -843,7 +843,7 @@ fn verify_repeated_no_change(
     let record = graph
         .snapshots
         .iter()
-        .find(|(snapshot, _)| Some(*snapshot) == graph.current)
+        .find(|(snapshot, _)| Some(*snapshot) == graph.publication)
         .and_then(|(_, record)| record.as_ref())
         .context("missing from the exact multi-occurrence publication")?;
     let main = |table| -> Result<Option<i64>> {
@@ -1387,7 +1387,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                     "storage_name": storage,
                     "storage_uuid": x["table-uuid"],
                     "actor_b_publication": y["current-snapshot-id"],
-                    "retried_actor_a_delete": rebased,
+                    "retried_actor_a_snapshot": rebased,
                     "retried_actor_a_publication": x["current-snapshot-id"],
                     "explicit_y_publication": final_storage["current-snapshot-id"],
                     "expected_x_bag": expected_x,
@@ -3610,12 +3610,15 @@ fn current_content_publication(
 ) -> Result<(i64, super::mv_uea7_documents::wire::Record)> {
     let graph = super::mv_uea7_documents::wire::Graph::from_metadata(metadata)?;
     let snapshot = graph.current.context("the MV has no Current snapshot")?;
+    let carrier = graph
+        .publication
+        .context("the MV has no applicable publication")?;
     let record = graph
         .snapshots
         .into_iter()
-        .find(|(id, _)| *id == snapshot)
+        .find(|(id, _)| *id == carrier)
         .and_then(|(_, record)| record)
-        .context("the MV has no Current publication record")?;
+        .context("the MV has no applicable publication record")?;
     Ok((snapshot, record))
 }
 
@@ -4852,20 +4855,14 @@ fn require_full_refresh_rebase(
             .iter()
             .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(id))
     };
-    let append = find(current_id).context("rebased append is missing")?;
-    let delete_id = append["parent-snapshot-id"]
-        .as_i64()
-        .context("rebased append has no delete parent")?;
-    let delete = find(delete_id).context("rebased delete is missing")?;
+    let snapshot = find(current_id).context("rebased publication is missing")?;
     ensure!(
         current["table-uuid"] == previous["table-uuid"]
-            && append["summary"]["operation"] == "append"
-            && delete["summary"]["operation"] == "delete"
-            && delete["summary"]["novarocks.mv.full-refresh-stage.v1"].is_string()
-            && delete["parent-snapshot-id"].as_i64() == Some(previous_id),
-        "full refresh must attach the new delete/append pair to the actual previous main"
+            && snapshot["summary"]["operation"] == "overwrite",
+        "rebased full replacement must overwrite the previous main"
     );
-    Ok(delete_id)
+    super::mv_uea7_storage::assert_refresh_snapshot(Some(previous_id), snapshot)?;
+    Ok(current_id)
 }
 
 fn window_record(metadata: &serde_json::Value) -> Result<super::mv_uea7_documents::wire::Record> {
@@ -6081,7 +6078,7 @@ fn assert_keyed_mv_layout(
     );
     ensure!(
         graph.snapshots.iter().any(|(id, publication)| {
-            Some(*id) == graph.current
+            Some(*id) == graph.publication
                 && publication
                     .as_ref()
                     .and_then(|record| record.binding.as_deref())
