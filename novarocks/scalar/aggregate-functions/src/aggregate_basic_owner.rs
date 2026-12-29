@@ -130,36 +130,9 @@ pub(super) fn register(
                 definition,
             )?;
     }
-    for name in [
-        "variance",
-        "var_pop",
-        "var_samp",
-        "stddev",
-        "stddev_pop",
-        "stddev_samp",
-    ] {
-        Aggregate::exact(name, 1, "(any)->derived")
-            .display(&[("double", "double")])
-            .install(
-                builder,
-                effects(),
-                PureKernelAbi::AggregateWindowV1,
-                definition,
-            )?;
-    }
     for name in ["std", "variance_pop", "variance_samp"] {
         Aggregate::exact(name, 1, "(any)->derived")
             .hidden()
-            .install(
-                builder,
-                effects(),
-                PureKernelAbi::AggregateWindowV1,
-                definition,
-            )?;
-    }
-    for name in ["corr", "covar_pop", "covar_samp"] {
-        Aggregate::exact(name, 2, "(any,any)->f64")
-            .display(&[("double, double", "double")])
             .install(
                 builder,
                 effects(),
@@ -233,7 +206,7 @@ impl Fold for BasicOperation {
         false
     }
     fn supports_window_distinct(self) -> bool {
-        matches!(self, Self::CountIf | Self::Avg)
+        matches!(self, Self::CountIf | Self::Avg) || self.is_moment()
     }
     fn prepare(
         self,
@@ -259,6 +232,11 @@ impl Fold for BasicOperation {
                 contract,
                 true,
                 control,
+            );
+        }
+        if aggregate.operation.is_moment() && aggregate.contract.distinct() {
+            return super::aggregate_window_adapter::tracked::prepare_fold(
+                aggregate, contract, control,
             );
         }
         super::aggregate_window_adapter::prepare(aggregate, contract, control)

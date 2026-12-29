@@ -152,6 +152,7 @@
 | [`contains`](collections.md#contains) | scalar | `array(T), T` | `boolean` |
 | [`contains_sequence`](collections.md#contains_sequence) | scalar | `array(T), array(T)` | `boolean` |
 | [`corr`](statistics.md#corr) | aggregate | `double, double` | `double` |
+| [`corr`](statistics.md#corr) | aggregate | `real, real` | `real` |
 | [`cos`](math.md#cos) | scalar | `double` | `double` |
 | [`cosine_distance`](collections.md#cosine_distance) | scalar | `array(double), array(double)` | `double` |
 | [`cosine_distance`](collections.md#cosine_distance) | scalar | `map(varchar,double), map(varchar,double)` | `double` |
@@ -160,7 +161,9 @@
 | [`count`](aggregate.md#count) | aggregate | `T` | `bigint` |
 | [`count_if`](aggregate.md#count_if) | aggregate | `boolean` | `bigint` |
 | [`covar_pop`](statistics.md#covar_pop) | aggregate | `double, double` | `double` |
+| [`covar_pop`](statistics.md#covar_pop) | aggregate | `real, real` | `real` |
 | [`covar_samp`](statistics.md#covar_samp) | aggregate | `double, double` | `double` |
+| [`covar_samp`](statistics.md#covar_samp) | aggregate | `real, real` | `real` |
 | [`crc32`](binary.md#crc32) | scalar | `varbinary` | `bigint` |
 | [`cume_dist`](window.md#cume_dist) | window | — | `double` |
 | [`current_date`](datetime.md#current_date) | scalar | — | `date` |
@@ -613,8 +616,11 @@
 | [`spooky_hash_v2_64`](binary.md#spooky_hash_v2_64) | scalar | `varbinary` | `varbinary` |
 | [`sqrt`](math.md#sqrt) | scalar | `double` | `double` |
 | [`starts_with`](strings.md#starts_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
+| [`stddev`](statistics.md#stddev) | aggregate | `bigint` | `double` |
 | [`stddev`](statistics.md#stddev) | aggregate | `double` | `double` |
+| [`stddev_pop`](statistics.md#stddev_pop) | aggregate | `bigint` | `double` |
 | [`stddev_pop`](statistics.md#stddev_pop) | aggregate | `double` | `double` |
+| [`stddev_samp`](statistics.md#stddev_samp) | aggregate | `bigint` | `double` |
 | [`stddev_samp`](statistics.md#stddev_samp) | aggregate | `double` | `double` |
 | [`strpos`](strings.md#strpos) | scalar | `varchar(x), varchar(y)` | `bigint` |
 | [`strpos`](strings.md#strpos) | scalar | `varchar(x), varchar(y), bigint` | `bigint` |
@@ -710,8 +716,11 @@
 | [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(double), array(double)` | `array(double)` |
 | [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(real), array(double)` | `array(real)` |
 | [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `tdigest, array(double)` | `array(double)` |
+| [`var_pop`](statistics.md#var_pop) | aggregate | `bigint` | `double` |
 | [`var_pop`](statistics.md#var_pop) | aggregate | `double` | `double` |
+| [`var_samp`](statistics.md#var_samp) | aggregate | `bigint` | `double` |
 | [`var_samp`](statistics.md#var_samp) | aggregate | `double` | `double` |
+| [`variance`](statistics.md#variance) | aggregate | `bigint` | `double` |
 | [`variance`](statistics.md#variance) | aggregate | `double` | `double` |
 | [`variant_is_null`](json.md#variant_is_null) | scalar | `variant` | `boolean` |
 

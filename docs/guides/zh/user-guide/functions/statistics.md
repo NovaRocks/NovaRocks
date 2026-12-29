@@ -76,6 +76,14 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 原始值有 3 种，中间一项是 2，2 出现 3 次。可在小数据上用这些值校对参数，近似函数处理大数据时可能存在误差。需要精确去重时继续用 `count(DISTINCT x)`。
 
+### 实参类型与样本数
+
+单列方差和标准差返回 DOUBLE。使用 DISTINCT 时，BIGINT 先按整数去重，再转换成 DOUBLE 计算离差。例如 9007199254740992 和 9007199254740993 是两个不同的整数，转成 DOUBLE 后相等。直接对两个整数计算去重样本方差得到 0，先显式转成 DOUBLE 则只剩一个样本，得到 NULL。
+
+协方差和相关系数对两个实参一起选型。整数、DECIMAL 或 REAL 的组合使用 REAL，任一实参为 DOUBLE 时使用 DOUBLE。去重在转换后进行。需要保留 16777216 和 16777217 的区别时，先把输入转为 DOUBLE。只把最终结果转成 DOUBLE 无法恢复被合并的样本。已有视图如果按 DOUBLE 声明了这类结果，重新绑定时应核对输入类型，必要时用显式转换重新定义视图。
+
+当某一列为常数或计算出的相关系数不是有限数时，`corr` 返回 NULL。含 NaN 或无穷的输入可能使方差和协方差返回 NaN。参见[窗口统计中的重复观测](window-frame.md#按观测对去重)。
+
 ## 方差和相关性逐项查阅
 
 单列计算忽略 NULL。两列计算只保留两侧都有效的成对输入。设剩余数为 n，样本量不足 2 时样本方差和样本协方差为空。空输入的总体统计也没有值。下例按所示小数位比较浮点近似结果。
@@ -84,7 +92,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`var_pop(double) → double`
+`var_pop(bigint) → double`、`var_pop(double) → double`
 
 总体方差，离均差平方和除以 n。
 
@@ -94,7 +102,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`var_samp(double) → double`
+`var_samp(bigint) → double`、`var_samp(double) → double`
 
 样本方差，分母为 n−1。
 
@@ -104,7 +112,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`variance(double) → double`
+`variance(bigint) → double`、`variance(double) → double`
 
 与 [var_samp](#var_samp) 同义。只有一个样本时无法估计。
 
@@ -114,7 +122,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`stddev_pop(double) → double`
+`stddev_pop(bigint) → double`、`stddev_pop(double) → double`
 
 总体方差的平方根，量纲与输入相同。
 
@@ -124,7 +132,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`stddev_samp(double) → double`
+`stddev_samp(bigint) → double`、`stddev_samp(double) → double`
 
 样本方差的平方根。
 
@@ -134,7 +142,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`stddev(double) → double`
+`stddev(bigint) → double`、`stddev(double) → double`
 
 与 [stddev_samp](#stddev_samp) 同义。
 
@@ -144,7 +152,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`covar_pop(double, double) → double`
+`covar_pop(double, double) → double`、`covar_pop(real, real) → real`
 
 成对离均差乘积之和除以有效对数。
 
@@ -154,7 +162,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`covar_samp(double, double) → double`
+`covar_samp(double, double) → double`、`covar_samp(real, real) → real`
 
 成对离均差乘积之和除以有效对数减一。
 
@@ -164,7 +172,7 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 <!-- doc:function -->
 
-`corr(double, double) → double`
+`corr(double, double) → double`、`corr(real, real) → real`
 
 衡量线性相关程度。需要足够多的有效对，并检查两列是否都有变化。
 

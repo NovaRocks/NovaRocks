@@ -224,6 +224,20 @@ ORDER BY seq;
 
 窗口内的 SUM 和 AVG 接受一个数值实参。不能附加 `FILTER`、`IGNORE NULLS`、`RESPECT NULLS` 或嵌套窗口。分组去重策略不改变帧内去重规则。
 
+### 按观测对去重
+
+同一读数可能对应不同的负载。计算读数的方差只对读数去重。计算协方差时，只要一列为 NULL，就跳过整对。两列的值都相同才算重复。
+
+```sql
+SELECT i, var_pop(DISTINCT y) OVER w AS vy,
+       covar_samp(DISTINCT y,x) OVER w AS sample_covariance
+FROM (VALUES (1,1e0,2e0),(2,1e0,3e0),(3,1e0,2e0),(4,3e0,4e0)) t(i,y,x)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+```
+
+总体方差依次为 0、0、0、1，样本协方差依次为 NULL、0、0、1。第 3 行的读数只有一个，完整观测却有两对。第 4 行移出了第一对 (1,2)，第 3 行的 (1,2) 还在帧内。输入转换可能改变不同观测的数量，详见[统计函数的实参类型](statistics.md#实参类型与样本数)。
+
 ### 比较分组与逐行求和
 
 第一句按组计算，得到 2、2、4。第二句对整个窗口内的 ID 去重，每行都得到 2。第三句用分组结果回连，最后两句比较按组和按行滑动的差别。

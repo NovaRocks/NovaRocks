@@ -185,7 +185,10 @@ pub(super) fn collect(
             continue;
         }
         let demand = demands.get_mut(&source.binding).expect("indexed scan");
-        if common.is_show || !matches!(common.intent, SqlCompileIntent::Query) {
+        if common.is_show
+            || common.display_intent == super::SqlDisplayIntent::Io
+            || !matches!(common.intent, SqlCompileIntent::Query)
+        {
             demand.reasons.insert(Reason::Statement);
         }
         for visit in &input.visited {

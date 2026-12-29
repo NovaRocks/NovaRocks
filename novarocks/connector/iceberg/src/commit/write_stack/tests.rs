@@ -820,6 +820,60 @@ fn partitioned_ordinary_data_target_declares_affinity_and_refuses_unknown_transf
 }
 
 #[test]
+fn v2_merge_keeps_partition_facts_after_the_locator_and_omits_lineage() {
+    let mut input = merge_on_read_input_shape();
+    let ConnectorWriteInputShape::RowLineage {
+        row_identity_fields,
+        ..
+    } = &mut input
+    else {
+        unreachable!()
+    };
+    row_identity_fields.extend([
+        super::test_support::binding("_spec_id", 5, DataType::Int32),
+        super::test_support::binding("_partition", 6, DataType::Struct(Default::default())),
+    ]);
+    let mut material = session_material(input);
+    material.table = super::test_support::table_facts_with_version(2);
+    let plan = plan_row_mutation_branches(&material).unwrap();
+    assert_eq!(plan.flavor, IcebergWriteFlavor::RowMutationPositionDelete);
+    let [
+        IcebergWriteBranchPlan::Data {
+            plan: data,
+            route: Some(data_route),
+        },
+        IcebergWriteBranchPlan::Delete {
+            plan: positions,
+            route: Some(delete_route),
+        },
+    ] = plan.branches.as_slice()
+    else {
+        panic!("a replacement must have both write branches")
+    };
+    assert_eq!(data.input.fields().len(), 2);
+    assert!(matches!(
+        &positions.input,
+        ConnectorWriteInputShape::PositionDelete { .. }
+    ));
+    assert_eq!(
+        data_route
+            .input_ordinals()
+            .iter()
+            .map(ConnectorMutationRouteInput::input_ordinal)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(
+        delete_route
+            .input_ordinals()
+            .iter()
+            .map(ConnectorMutationRouteInput::input_ordinal)
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 5]
+    );
+}
+
+#[test]
 fn a_row_mutation_yields_one_routed_target_per_branch() {
     // A merge-on-read mutation carries both halves of a change event in one
     // row: the delete branch consumes the before-image identity and the data

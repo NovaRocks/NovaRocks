@@ -57,7 +57,7 @@ printf '%s\n' "$spark_out" | tr '\r' '\n' | grep -Fx 'SPARK_UPGRADE_NULL_LINEAGE
 -- query 3
 USE ice_rest_mv.${case_db};
 SELECT id, _row_id IS NULL AS missing_row_id,
-       _last_updated_sequence_number IS NULL AS missing_sequence
+       _last_updated_sequence_number AS file_sequence
 FROM ${case_db}.upgrade_lineage_${uuid0} ORDER BY id;
 
 -- query 4

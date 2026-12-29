@@ -242,6 +242,7 @@ pub(super) fn verify(
     ids: [String; 2],
     tokens: [&str; 2],
     usage: [Summary; 2],
+    sources: Option<super::client::Sources>,
 ) -> Result<()> {
     let log = context.handle().fe_log_contents()?;
     let mut events = Vec::new();
@@ -264,7 +265,9 @@ pub(super) fn verify(
         context
             .scenario_root()
             .join(format!("{}-admission.json", quota.source())),
-        serde_json::to_vec_pretty(&json!({"queries":ids,"statements":statements,"events":events}))?,
+        serde_json::to_vec_pretty(
+            &json!({"queries":ids,"statements":statements,"events":events,"holderSources":sources}),
+        )?,
     )?;
     ensure!(
         ids[0] != ids[1]
@@ -273,6 +276,16 @@ pub(super) fn verify(
         "queries shared an identity"
     );
     let limits = quota.limits();
+    if let Some(limit) = limits.hard_bytes {
+        let sources = sources.context("missing holder source counts")?;
+        let charged = usage[0].before_return.bytes;
+        ensure!(
+            sources.external < limit
+                && limit <= charged
+                && sources.cached <= usage[0].settled.bytes,
+            "expected hot input to cross the quota before return: {sources:?}, charged={charged}, limit={limit}"
+        );
+    }
     let mut requests = [None; 2];
     let mut applied = [Total::default(); 2];
     let mut spent = Total::default();

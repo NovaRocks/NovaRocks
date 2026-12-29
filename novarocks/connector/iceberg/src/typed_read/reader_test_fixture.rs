@@ -202,6 +202,7 @@ pub(super) fn fixture_table_split(
         deletes: Vec::new().into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(3),
+        added_snapshot_id: None,
         file_first_row_id: None,
         decryption_data: None,
         split_weight: SplitWeight::STANDARD,

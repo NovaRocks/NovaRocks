@@ -605,6 +605,7 @@ pub fn project_public_mv_storage(
             namespace: identity.namespace.clone(),
             table: identity.table.clone(),
         },
+        public_names: columns.iter().map(|c| c.name.to_string()).collect(),
         storage_ordinals: ordinals.into_boxed_slice(),
     });
     Ok(materialization)
@@ -1184,6 +1185,29 @@ mod tests {
                 .map(|view| view.storage_ordinals.as_ref()),
             Some([1, 0].as_slice())
         );
+        let mut table = projection.planner;
+        let ScanSource::Sql(source) = &mut table.source;
+        source.display_mv = source.mv_view.take().map(std::sync::Arc::new);
+        let scan = crate::planner::payload::PlanScanNode {
+            database: "private".into(),
+            table,
+            alias: None,
+            columns: vec![],
+            predicates: vec![],
+            required_columns: None,
+            mv_rewritten_from: None,
+        };
+        use crate::explain::visibility;
+        assert_eq!(visibility::table(&scan), ("ice", "public_schema", "a_view"));
+        assert_eq!(
+            visibility::column(&scan, "order_id").unwrap(),
+            "logical_first"
+        );
+        assert_eq!(
+            visibility::column(&scan, "physical_second").unwrap(),
+            "logical_second"
+        );
+        assert!(visibility::column(&scan, "unknown_helper").is_err());
         assert!(project_public_mv_storage(original, &public, &columns, &fields, 421).is_err());
     }
 

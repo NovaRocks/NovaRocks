@@ -179,7 +179,7 @@ pub(super) fn column() -> OutputColumn {
     }
 }
 
-pub(super) fn column_ref() -> TypedExpr {
+pub(in crate::compiler) fn column_ref() -> TypedExpr {
     TypedExpr {
         kind: ExprKind::ColumnRef {
             column_id: ColumnId(1),
@@ -190,14 +190,14 @@ pub(super) fn column_ref() -> TypedExpr {
     }
 }
 
-pub(super) fn integer(value: i64) -> TypedExpr {
+pub(in crate::compiler) fn integer(value: i64) -> TypedExpr {
     TypedExpr {
         kind: ExprKind::Literal(LiteralValue::Int(value)),
         value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
     }
 }
 
-pub(super) fn comparison(op: BinOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
+pub(in crate::compiler) fn comparison(op: BinOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
     crate::common::binary_operator::test_operator(
         op,
         left,
@@ -206,7 +206,7 @@ pub(super) fn comparison(op: BinOp, left: TypedExpr, right: TypedExpr) -> TypedE
     )
 }
 
-pub(super) fn scan(predicates: Vec<TypedExpr>) -> PlanScanNode {
+pub(in crate::compiler) fn scan(predicates: Vec<TypedExpr>) -> PlanScanNode {
     let binding = SqlTableBindingId::new(
         SqlTableBindingScopeId::new(NonZeroU64::new(1).expect("scope")),
         NonZeroU32::new(1).expect("ordinal"),

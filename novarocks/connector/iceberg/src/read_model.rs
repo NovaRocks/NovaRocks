@@ -79,6 +79,7 @@ pub struct IcebergReadFile {
     pub manifest_path: Option<String>,
     pub first_row_id: Option<i64>,
     pub data_sequence_number: Option<i64>,
+    pub added_snapshot_id: Option<i64>,
     pub manifest: Arc<IcebergDataFileMetadata>,
     /// Statistics may reduce required loads, but never the logical closure.
     pub deletes: LoadView,

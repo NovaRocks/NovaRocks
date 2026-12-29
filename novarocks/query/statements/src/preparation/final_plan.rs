@@ -34,7 +34,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use novarocks_sql::compiler::{
     ExplainRenderBudget, SqlAuthoredPhysicalPlan, SqlCompileError, SqlCompileProgress, SqlCompiler,
     SqlDisplayAnnotation, SqlDisplayIntent, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch,
-    render_completed_plan, render_completed_plan_tree_with_display,
+    SqlPlanningProgress, render_completed_plan, render_completed_plan_tree_with_display,
 };
 
 use super::runtime_access::{
@@ -283,7 +283,7 @@ pub trait SqlCompletionCpuPort: Send + Sync {
         compilation: novarocks_sql::compiler::SqlCompilation,
         facts: SqlFactBatch,
         control: novarocks_sql::compiler::SqlCompileControl,
-    ) -> SqlCompletionCpuResult<SqlCompileProgress>;
+    ) -> SqlCompletionCpuResult<SqlPlanningProgress>;
     async fn completed_candidate(
         &self,
         completed: novarocks_sql::compiler::SqlCompletedPlan,
@@ -309,8 +309,8 @@ impl SqlCompletionPureSteps {
         compilation: novarocks_sql::compiler::SqlCompilation,
         facts: SqlFactBatch,
         control: &novarocks_sql::compiler::SqlCompileControl,
-    ) -> Result<SqlCompileProgress, FinalPlanCompletionError> {
-        SqlCompiler::finish(compilation, facts, control).map_err(compiler_progress_error)
+    ) -> Result<SqlPlanningProgress, FinalPlanCompletionError> {
+        SqlCompiler::finish_planning(compilation, facts, control).map_err(compiler_progress_error)
     }
     pub fn completed_candidate(
         completed: novarocks_sql::compiler::SqlCompletedPlan,
@@ -377,7 +377,16 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
             return Ok(Err(governance_error(error)));
         }
         match cpu.start(request).await? {
-            Ok(progress) => self.drive(progress, control, scope, taken, cpu).await,
+            Ok(progress) => {
+                self.drive(
+                    SqlPlanningProgress::Step(progress),
+                    control,
+                    scope,
+                    taken,
+                    cpu,
+                )
+                .await
+            }
             Err(error) => Ok(Err(error)),
         }
     }
@@ -398,14 +407,15 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         }
         let cancellation = scope.cancellation();
         let mut progress = match cpu.start(request).await? {
-            Ok(progress) => progress,
+            Ok(progress) => SqlPlanningProgress::Step(progress),
             Err(error) => return Ok(Err(error)),
         };
         loop {
             if let Err(error) = scope.check() {
                 return Ok(Err(governance_error(error)));
             }
-            let SqlCompileProgress::Incomplete(compilation) = progress else {
+            let SqlPlanningProgress::Step(SqlCompileProgress::Incomplete(compilation)) = progress
+            else {
                 return Ok(Err(FinalPlanCompletionError::Compiler {
                     message: Arc::from("planning completed without a relation access check"),
                 }));
@@ -462,41 +472,100 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         }
     }
 
+    /// Resume the same authorized compilation through read negotiation. IO
+    /// stops before fragment construction and never needs a frozen candidate.
+    pub async fn plan_io(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &StatementContext,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<Box<novarocks_sql::compiler::IoFacts>> {
+        let AuthorizedCompletion {
+            compilation,
+            facts,
+            control,
+        } = authorized;
+        let compilation = match compilation
+            .with_worker_count(workers)
+            .and_then(|c| c.for_io())
+        {
+            Ok(compilation) => compilation,
+            Err(error) => return Ok(Err(compiler_error(error))),
+        };
+        let progress = match cpu.finish(compilation, facts, control.clone()).await? {
+            Ok(progress) => progress,
+            Err(error) => return Ok(Err(error)),
+        };
+        Ok(
+            match self
+                .drive_to_stop(progress, &control, scope, taken, cpu)
+                .await?
+            {
+                Ok(SqlPlanningProgress::Io(facts)) => Ok(facts),
+                Ok(SqlPlanningProgress::Step(_)) => Err(FinalPlanCompletionError::Compiler {
+                    message: Arc::from("IO compilation returned a physical plan"),
+                }),
+                Err(error) => Err(error),
+            },
+        )
+    }
+
     async fn drive(
         &self,
-        mut progress: SqlCompileProgress,
+        progress: SqlPlanningProgress,
         control: novarocks_sql::compiler::SqlCompileControl,
         scope: &StatementContext,
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
     ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
+        match self
+            .drive_to_stop(progress, &control, scope, taken, cpu)
+            .await?
+        {
+            Ok(SqlPlanningProgress::Step(SqlCompileProgress::Complete(completed))) => {
+                cpu.completed_candidate(completed, control).await
+            }
+            Ok(_) => Ok(Err(FinalPlanCompletionError::Compiler {
+                message: Arc::from("physical compilation ended without a completed plan"),
+            })),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    async fn drive_to_stop(
+        &self,
+        mut progress: SqlPlanningProgress,
+        control: &novarocks_sql::compiler::SqlCompileControl,
+        scope: &StatementContext,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<SqlPlanningProgress> {
         let cancellation = scope.cancellation();
         loop {
             if let Err(error) = scope.check() {
                 return Ok(Err(governance_error(error)));
             }
-            progress = match progress {
-                SqlCompileProgress::Complete(completed) => {
-                    return cpu.completed_candidate(completed, control).await;
-                }
-                SqlCompileProgress::Incomplete(compilation) => {
-                    let facts = match self
-                        .resolve(
-                            &cancellation,
-                            control.deadline(),
-                            compilation.needs(),
-                            taken,
-                        )
-                        .await
-                    {
-                        Ok(facts) => facts,
-                        Err(error) => return Ok(Err(error)),
-                    };
-                    match cpu.finish(compilation, facts, control.clone()).await? {
-                        Ok(progress) => progress,
-                        Err(error) => return Ok(Err(error)),
-                    }
-                }
+            let SqlPlanningProgress::Step(SqlCompileProgress::Incomplete(compilation)) = progress
+            else {
+                return Ok(Ok(progress));
+            };
+            let facts = match self
+                .resolve(
+                    &cancellation,
+                    control.deadline(),
+                    compilation.needs(),
+                    taken,
+                )
+                .await
+            {
+                Ok(facts) => facts,
+                Err(error) => return Ok(Err(error)),
+            };
+            progress = match cpu.finish(compilation, facts, control.clone()).await? {
+                Ok(progress) => progress,
+                Err(error) => return Ok(Err(error)),
             };
         }
     }
@@ -563,7 +632,7 @@ impl SqlCompletionCpuPort for PureSqlCompletionCpuFixture {
         compilation: novarocks_sql::compiler::SqlCompilation,
         facts: SqlFactBatch,
         control: novarocks_sql::compiler::SqlCompileControl,
-    ) -> SqlCompletionCpuResult<SqlCompileProgress> {
+    ) -> SqlCompletionCpuResult<SqlPlanningProgress> {
         Ok(SqlCompletionPureSteps::finish(compilation, facts, &control))
     }
     async fn completed_candidate(

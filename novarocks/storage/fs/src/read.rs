@@ -96,7 +96,7 @@ pub struct FileReadContext {
 /// One immutable, contiguous backing prepared for an exact authorized file.
 /// The retained capacity belongs to the original allocation, even when a
 /// decoder later borrows only a slice of its bytes.
-#[derive(Clone)]
+/// A clone is a private alias only. Move the original to transfer pending delivery.
 pub struct PreparedFileInput {
     access_domain: StorageAccessDomainId,
     identity: FileIdentity,
@@ -104,6 +104,26 @@ pub struct PreparedFileInput {
     end: u64,
     bytes: Bytes,
     retained_backing_capacity: usize,
+    pending: Option<PendingRead>,
+}
+
+struct PendingRead {
+    recorder: novarocks_connector_api::connector::ConnectorIoBytesRecorder,
+    bytes: usize,
+}
+
+impl Clone for PreparedFileInput {
+    fn clone(&self) -> Self {
+        Self {
+            access_domain: self.access_domain,
+            identity: self.identity.clone(),
+            offset: self.offset,
+            end: self.end,
+            bytes: self.bytes.clone(),
+            retained_backing_capacity: self.retained_backing_capacity,
+            pending: None,
+        }
+    }
 }
 
 impl Debug for PreparedFileInput {
@@ -120,7 +140,7 @@ impl Debug for PreparedFileInput {
 impl PreparedFileInput {
     pub fn new(file: &BoundFile, offset: u64, backing: BytesMut) -> FileResult<Self> {
         let capacity = backing.capacity();
-        Self::from_completed(file, offset, backing.freeze(), capacity)
+        Self::from_completed(file, offset, backing.freeze(), capacity, 0)
     }
 
     pub(crate) fn from_completed(
@@ -128,6 +148,7 @@ impl PreparedFileInput {
         offset: u64,
         bytes: Bytes,
         retained_backing_capacity: usize,
+        missing_bytes: usize,
     ) -> FileResult<Self> {
         if bytes.is_empty() {
             return Err(FileError::invalid("prepared file input must be nonempty"));
@@ -159,7 +180,27 @@ impl PreparedFileInput {
             end,
             bytes,
             retained_backing_capacity,
+            pending: file
+                .recorder()
+                .filter(|_| missing_bytes != 0)
+                .map(|recorder| PendingRead {
+                    recorder: recorder.clone(),
+                    bytes: missing_bytes,
+                }),
         })
+    }
+
+    /// Settle only the newly fetched bytes, at first reader consumption.
+    pub fn accept(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.recorder.record(pending.bytes as u64);
+        }
+    }
+
+    pub(crate) fn overlap(&self, range: Range<u64>) -> Option<Range<u64>> {
+        let start = range.start.max(self.offset);
+        let end = range.end.min(self.end);
+        (start < end).then_some(start..end)
     }
 
     pub fn access_domain(&self) -> StorageAccessDomainId {

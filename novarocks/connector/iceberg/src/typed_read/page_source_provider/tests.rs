@@ -180,6 +180,7 @@ fn staged_parquet_file(
         deletes: Vec::new().into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(3),
+        added_snapshot_id: None,
         file_first_row_id: None,
         decryption_data: None,
         split_weight: SplitWeight::STANDARD,
@@ -215,6 +216,19 @@ fn staged_parquet_file(
         novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
         io_spawner,
     );
+    use novarocks_connector_api::connector::{ConnectorIoBytes, ConnectorRequestContext};
+    let external = ConnectorIoBytes::default();
+    let accepted = ConnectorIoBytes::default();
+    let request = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(60),
+        novarocks_resource_api::stop::StopSource::new().view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_physical_read_bytes(
+        accepted.child_with_read_sources(ConnectorIoBytes::default(), external.clone()),
+    );
+    let binding = binding.for_request(request);
     let provider = IcebergPageSourceProvider::new(
         binding,
         context,
@@ -227,6 +241,7 @@ fn staged_parquet_file(
         },
     );
     let mut prepared = IcebergPreparedPageSource {
+        bound_file: None,
         verified: None,
         verification: None,
         sizing: crate::file_reader::default_parquet_reader_sizing(),
@@ -283,6 +298,12 @@ fn staged_parquet_file(
         .expect("Arrow hint");
     assert_eq!(last_hint.value.as_deref(), Some("not-an-arrow-schema"));
     assert_eq!(prepared.control.retained_input_bytes(), file_size);
+    assert_eq!(external.snapshot(), Some(file_size));
+    assert_eq!(
+        accepted.snapshot(),
+        Some(file_size),
+        "footer parsed before promotion"
+    );
     (runtime, directory, prepared, file_size)
 }
 
@@ -496,7 +517,14 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
 
 #[test]
 fn staged_small_file_preparation_parses_on_advance_and_promotes() {
-    let (runtime, _directory, prepared, _) = staged_small_file();
+    let (runtime, _directory, prepared, file_size) = staged_small_file();
+    let accepted = prepared
+        .access_binding
+        .request_context()
+        .unwrap()
+        .physical_read_bytes()
+        .unwrap()
+        .clone();
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
     let (host, turn) = connector_test_turn();
@@ -511,6 +539,11 @@ fn staged_small_file_preparation_parses_on_advance_and_promotes() {
     }
     assert_eq!(values, vec![1, 2, 3]);
     source.close().expect("close stream");
+    assert_eq!(
+        accepted.snapshot(),
+        Some(file_size),
+        "the reader reused the accepted footer backing"
+    );
 }
 
 #[test]

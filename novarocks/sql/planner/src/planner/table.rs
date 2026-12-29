@@ -308,6 +308,7 @@ fn table_name_matches_identity(expected: &str, table: &str, alias: Option<&str>)
 pub(crate) struct SqlMvViewProjection {
     pub(crate) identity: SqlTableIdentity,
     pub(crate) storage_ordinals: Box<[usize]>,
+    pub(crate) public_names: Box<[String]>,
 }
 
 /// The only scan source a SQL compiler artifact may expose to application
@@ -323,6 +324,7 @@ pub struct SqlScanSource {
     pub(crate) mv_view: Option<SqlMvViewProjection>,
     /// Indexes into the definition's view dependencies, outermost first.
     pub(crate) mv_view_path: Box<[usize]>,
+    pub(crate) display_mv: Option<std::sync::Arc<SqlMvViewProjection>>,
     mv_read_selection: SqlMvReadSelection,
     mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
@@ -342,6 +344,7 @@ impl SqlScanSource {
             mv_occurrence: None,
             mv_view: None,
             mv_view_path: Box::default(),
+            display_mv: None,
             mv_read_selection: SqlMvReadSelection::Current,
             mv_read_selection_key: None,
             ukfk_facts: SqlUkFkTableFacts::default(),

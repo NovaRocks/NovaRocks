@@ -46,7 +46,7 @@ under the License.
 
 | 操作 | 能迁移的条件 | 不满足时 |
 |---|---|---|
-| UPDATE、MERGE | Trino 484 的 [Iceberg 写入检查](https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergMetadata.java#L3394-L3423)要求至少 V2，另受表状态等条件限制。目标端需要可写的 V3，目标表不能带行过滤或列掩码 | 先在隔离副本上[评估格式升级](../connectors/iceberg/format-versions.md#版本升级)。V2 能写位置删除不等于能做 UPDATE |
+| UPDATE、MERGE | Trino 484 的 [Iceberg 写入检查](https://github.com/trinodb/trino/blob/484/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergMetadata.java#L3394-L3423)要求至少 V2，另受表状态等条件限制。NovaRocks 可直接写 V2 主分支或 V3 表，目标表不能带行过滤或列掩码 | 保留 V2 先试一条更新，核对影响行数和另一引擎读到的新值。需要命名分支或行血缘时再[评估格式升级](../connectors/iceberg/format-versions.md#版本升级) |
 | DELETE | 主分支可做符合条件的整文件删除。行级处理要求 V2 或 V3，指定分支写入要求 V3。省略 WHERE 仍受行过滤限制 | 子查询和 `WHERE v LIKE 'a%'` 都会被拒绝。先固定来源快照，按键核对重复与 NULL。只有能证明选中相同行集时，才考虑以唯一来源做 MERGE DELETE |
 | TRUNCATE TABLE | 有 DELETE 权即可清空主分支，行过滤和掩码不能保护不可见数据 | 不允许改用 TRUNCATE 兜底。见[管理员与受限用户对照](../sql-statements/delete.md#按两种身份核对三笔订单) |
 | 关联更新、多条 WHEN | 使用以表或带别名 SELECT 子查询为来源的 [MERGE](../sql-statements/merge-into.md)，最多一条 MATCHED 和一条 NOT MATCHED。目标也不接受 `UPDATE … FROM` | Trino [按顺序选择首个 WHEN](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/merge.md)。若既要更新又要删除已匹配行，拆句会引入中间状态，不能承诺等价 |

@@ -146,6 +146,7 @@ fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode 
             column_statistics: Default::default(),
             cost_estimate: None,
             reorder_cost: None,
+            estimate_facts: Default::default(),
         },
         probe_runtime_filters: vec![],
     }
@@ -2760,4 +2761,77 @@ fn same_value_view_fields_survive_access_and_physical_completion() {
             .collect::<Vec<_>>(),
         ["b", "a"]
     );
+}
+
+#[test]
+fn io_stops_before_fragmentation_with_or_without_negotiated_scans() {
+    use crate::compiler::SqlPlanningProgress;
+    let control = SqlCompileControl::unbounded();
+    for (sql, expected) in [
+        ("SELECT 1", 0),
+        ("SELECT order_key FROM orders", 1),
+        ("SELECT order_key FROM orders WHERE order_key >= 100", 1),
+    ] {
+        let seed = request_with_mv(
+            installed![Identity, Value],
+            sql,
+            SqlCompileIntent::Query,
+            false,
+        )
+        .require_relation_access()
+        .try_into_completion()
+        .unwrap();
+        let mut current = incomplete(SqlCompiler::start(seed, &control).unwrap());
+        let mut statistics = 0;
+        let mut scans = 0;
+        loop {
+            let facts = match current.needs() {
+                SqlNeedBatch::CatalogRelations(_) => catalog_facts(&current),
+                SqlNeedBatch::RelationAccess { id, .. } => {
+                    let fact = SqlFactBatch::RelationAccess(*id);
+                    current = current.for_io().unwrap();
+                    fact
+                }
+                SqlNeedBatch::Statistics(needs) => {
+                    statistics += needs.len();
+                    SqlFactBatch::Statistics(
+                        needs
+                            .iter()
+                            .map(|n| frozen_statistics_fact(n, available_statistics_evidence(12)))
+                            .collect(),
+                    )
+                }
+                SqlNeedBatch::ConnectorReads(needs) => {
+                    scans += needs.len();
+                    SqlFactBatch::ConnectorReads(
+                        needs
+                            .iter()
+                            .map(|n| {
+                                ConnectorReadFact::negotiated(n, connector_contract(n)).unwrap()
+                            })
+                            .collect(),
+                    )
+                }
+                other => panic!("unexpected IO need {other:?}"),
+            };
+            match SqlCompiler::finish_planning(current, facts, &control).unwrap() {
+                SqlPlanningProgress::Step(step) => current = incomplete(step),
+                SqlPlanningProgress::Io(io) => {
+                    assert_eq!((statistics, scans), (expected, expected), "{sql}");
+                    let doc: serde_json::Value =
+                        serde_json::from_str(&io.encode(&control).unwrap()).unwrap();
+                    let inputs = doc["inputTableColumnInfos"].as_array().unwrap();
+                    assert_eq!(inputs.len(), expected);
+                    if sql.contains("WHERE") {
+                        assert_eq!(
+                            inputs[0]["constraint"]["columnConstraints"][0]["domain"]["ranges"][0]
+                                ["low"]["value"],
+                            "100"
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }

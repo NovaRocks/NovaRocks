@@ -1,8 +1,8 @@
 -- query 3
--- types	bigint	boolean	boolean
-id	missing_row_id	missing_sequence
-1	true	true
-2	true	true
+-- types	bigint	boolean	bigint
+id	missing_row_id	file_sequence
+1	true	1
+2	true	1
 
 -- query 7
 -- types	bigint	integer	boolean	boolean

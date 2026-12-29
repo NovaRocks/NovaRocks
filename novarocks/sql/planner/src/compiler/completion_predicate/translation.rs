@@ -161,16 +161,16 @@ enum Resolver<'a> {
     },
 }
 
-pub(super) type Environment<'a> = Option<&'a Binding<'a>>;
+pub(in crate::compiler) type Environment<'a> = Option<&'a Binding<'a>>;
 pub(in crate::compiler) struct Binding<'a> {
-    id: LocalBindingId,
-    initializer: &'a TypedExpr,
-    defining: Environment<'a>,
+    pub(in crate::compiler) id: LocalBindingId,
+    pub(in crate::compiler) initializer: &'a TypedExpr,
+    pub(in crate::compiler) defining: Environment<'a>,
 }
 
 /// Follow the lexical parent of a definition, even when a later binding
 /// shadows the same address. No expression is cloned or rewritten.
-pub(super) fn resolve<'a>(
+pub(in crate::compiler) fn resolve<'a>(
     mut expr: &'a TypedExpr,
     mut env: Environment<'a>,
 ) -> Option<(&'a TypedExpr, Environment<'a>)> {
@@ -761,7 +761,11 @@ fn may_overflow(a: &Domain, b: &Domain) -> Result<bool, SqlCompileError> {
 
 /// Compare like ends. A closed low precedes an open low, and a closed high
 /// follows an open high. The same reversal applies to unbounded endpoints.
-fn compare_end(a: &Bound, b: &Bound, high: bool) -> Result<Ordering, SqlCompileError> {
+pub(in crate::compiler) fn compare_end(
+    a: &Bound,
+    b: &Bound,
+    high: bool,
+) -> Result<Ordering, SqlCompileError> {
     let direction = |order: Ordering| if high { order.reverse() } else { order };
     Ok(match (a.value(), b.value()) {
         (None, None) => Ordering::Equal,

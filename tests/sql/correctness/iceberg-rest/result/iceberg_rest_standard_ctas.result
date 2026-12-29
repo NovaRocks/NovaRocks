@@ -5,6 +5,12 @@ id	uname
 2	BOB
 
 -- query 7
+-- types	real	double
+narrow_pair	wide_pair
+NULL	0.0
+NULL	0.0
+
+-- query 10
 -- types	decimal(10, 2)	real	decimal(38, 2)
 mean_id	real_mean	total_id
 1.50	1.5	3.00

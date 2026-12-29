@@ -42,6 +42,7 @@ fn key(path: &str, offset: u64) -> Key<'_> {
     Key {
         domain: StorageAccessDomainId::from_bytes([1; 32]),
         path: Cow::Borrowed(path),
+        generation: Cow::Owned(FileGeneration::immutable([1; 16], 2)),
         file_size: 1024,
         modification_time: None,
         offset,

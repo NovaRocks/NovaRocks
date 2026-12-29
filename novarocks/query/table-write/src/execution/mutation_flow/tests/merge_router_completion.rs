@@ -206,7 +206,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
                 control.clone(),
             ),
             kind: DmlChangeStreamKind::Merge {
-                file_metadata: None,
+                layout: fixture_merge_layout(),
                 target_columns: columns,
                 matched_update: true,
                 matched_delete: false,
@@ -219,7 +219,9 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
                     requirements: Vec::new(),
                 })
                 .collect(),
-            pre_expand_keyed_assert: Some(mor_merge_pre_expand_assertion()),
+            pre_expand_keyed_assert: Some(
+                mor_merge_pre_expand_assertion(&fixture_merge_layout()).unwrap(),
+            ),
             shape: DmlWritePlanShape::Dataflow,
         },
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,

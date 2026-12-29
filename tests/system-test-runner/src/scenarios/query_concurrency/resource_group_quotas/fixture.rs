@@ -60,6 +60,7 @@ impl Fixture {
             role_template_dir: Some(template),
             ..Default::default()
         };
+        crate::scenarios::connector::apply_reader_cache(&mut launch.config_overlay);
         let catalogs = [RoleCatalogFixture {
             name: "quota_iceberg".into(),
             properties: [
@@ -117,6 +118,21 @@ pub(super) fn verify(context: &mut ScenarioContext) -> Result<()> {
         ids.len() == REQUIRED_BACKENDS,
         "expected three distinct live Workers: {ids:?}"
     );
+    let config: serde_json::Value =
+        serde_json::from_slice(context.effective_launch_config_evidence().artifact_bytes())?;
+    for index in 0..REQUIRED_BACKENDS {
+        use crate::scenarios::connector::{FILE_CACHE_BYTES, FILE_CACHE_KEY};
+        let worker = config["semantics"]["roles"]
+            .as_array()
+            .context("roles")?
+            .iter()
+            .find(|r| r["role"] == "worker" && r["backend_index"] == index)
+            .context("worker role")?;
+        ensure!(
+            crate::scenario::effective_unsigned(worker, FILE_CACHE_KEY)? == FILE_CACHE_BYTES,
+            "BE[{index}] did not start with the file cache budget"
+        );
+    }
     let builds = context.handle().build_information_evidence()?;
     let captures = builds
         .as_array()

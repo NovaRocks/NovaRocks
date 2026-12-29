@@ -687,9 +687,12 @@ fn aggregate_type_recipes_core<'a>(
         {
             (binary(), binary())
         }
-        "skewness" | "kurtosis" | "geometric_mean" | "regr_slope" | "regr_intercept" => {
+        "skewness" | "kurtosis" | "geometric_mean" | "regr_slope" | "regr_intercept"
+        | "covar_pop" | "covar_samp" | "corr" | "variance" | "var_pop" | "var_samp" | "stddev"
+        | "stddev_pop" | "stddev_samp" => {
             let valid = match name {
-                "skewness" | "kurtosis" => {
+                "skewness" | "kurtosis" | "variance" | "var_pop" | "var_samp" | "stddev"
+                | "stddev_pop" | "stddev_samp" => {
                     argument_count == 1 && matches!(first, DataType::Int64 | DataType::Float64)
                 }
                 "geometric_mean" => {
@@ -836,10 +839,7 @@ fn aggregate_type_recipes_core<'a>(
             (out, binary())
         }
         "max_by" | "min_by" => (existing(), binary()),
-        "covar_pop" | "covar_samp" | "corr" | "var_pop" | "var_samp" | "variance"
-        | "variance_pop" | "variance_samp" | "stddev" | "stddev_pop" | "stddev_samp" | "std" => {
-            (scalar(DataType::Float64), binary())
-        }
+        "variance_pop" | "variance_samp" | "std" => (scalar(DataType::Float64), binary()),
         "percentile_approx" | "percentile_approx_weighted" => {
             let index = if name == "percentile_approx" { 1 } else { 2 };
             (

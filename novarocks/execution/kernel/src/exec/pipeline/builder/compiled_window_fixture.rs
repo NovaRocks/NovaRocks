@@ -38,10 +38,11 @@ use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,
 };
 use novarocks_functions::{
-    AggregateKernelPhase, AggregatePreparationOptions, CallEffectInput, ConstantPool,
-    EngineFunctionCatalogBuilder, FunctionArgument, FunctionBindingRequest, FunctionKind,
-    FunctionResultType, InstalledPureKernel, PureCallPreparation, PureEngineFunctionCatalog,
-    ScopedRelationalEffects, WindowCallOptions,
+    AggregateKernelPhase, AggregatePreparationOptions, AggregateWindowPreparationOptions,
+    CallEffectInput, ConstantPool, EngineFunctionCatalogBuilder, FunctionArgument,
+    FunctionBindingRequest, FunctionKind, FunctionResultType, InstalledPureKernel,
+    PureCallPreparation, PureEngineFunctionCatalog, PureKernelAbi, ScopedRelationalEffects,
+    WindowCallOptions,
 };
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
@@ -1123,8 +1124,6 @@ fn build_window(
             children = children.join(effects);
         }
         let arguments = ScopedRelationalEffects::primitive(context, children);
-        // Prepare effects from the same state facts the local compiler reads.
-        // Aggregate-only owners still reach the window ABI check at compile time.
         let window = WindowCallOptions::try_new(
             source.frame.map(|frame| frame.shape()),
             source.ignore_nulls,
@@ -1139,7 +1138,7 @@ fn build_window(
                 order_keys: Arc::from([]),
                 state_input_type: None,
             };
-            let owner = catalog
+            let installed = catalog
                 .metadata()
                 .pure_overload_declaration_observed(
                     &function.function_id,
@@ -1148,7 +1147,8 @@ fn build_window(
                     &FixtureControl,
                 )
                 .unwrap();
-            if owner.implementation().abi == novarocks_functions::PureKernelAbi::AggregateV1 {
+            if installed.implementation().abi == PureKernelAbi::AggregateV1 {
+                // Let the negative fixture reach the compiler's missing window ABI check.
                 PureCallPreparation::Aggregate {
                     arguments,
                     options: aggregate,
@@ -1156,10 +1156,7 @@ fn build_window(
             } else {
                 PureCallPreparation::AggregateWindow {
                     arguments,
-                    options: novarocks_functions::AggregateWindowPreparationOptions {
-                        aggregate,
-                        window,
-                    },
+                    options: AggregateWindowPreparationOptions { aggregate, window },
                 }
             }
         } else {

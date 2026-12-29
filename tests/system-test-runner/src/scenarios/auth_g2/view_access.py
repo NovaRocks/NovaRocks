@@ -76,6 +76,8 @@ def basic(p):
                 c.as_user("etl").expect(sql, [[i, "etl", ["loaders"]] for i in (1, 2, 3)])
                 if mode == "inv":
                     c.reject("EXPLAIN (TYPE VALIDATE) " + sql, "orders")
+                    if c.nova:
+                        c.reject("EXPLAIN (TYPE IO) " + sql, "orders")
                     c.reject(sql, "orders")
                 else:
                     c.expect("EXPLAIN (TYPE VALIDATE) " + sql, [[True]])

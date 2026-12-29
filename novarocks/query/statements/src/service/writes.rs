@@ -44,7 +44,14 @@ pub struct WriteInput<'a> {
     pub compiler: &'a CoordinatorQueryCompiler,
     pub interpreter: &'a Arc<RequiredConstantInterpreter>,
 }
-pub struct ValidateInsertInput {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExplainInsertMode {
+    Validate,
+    Io,
+}
+
+pub struct ExplainInsertInput {
+    pub mode: ExplainInsertMode,
     pub source: Arc<str>,
     pub node: ast::TrinoInsert,
     pub input: CommandContextInput,
@@ -65,9 +72,9 @@ pub trait WriteStatements: WriteDescriptions {
         &self,
         write: WriteInput<'_>,
     ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError>;
-    fn validate_insert(
+    fn explain_insert(
         &self,
-        explain: ValidateInsertInput,
+        explain: ExplainInsertInput,
     ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError>;
     fn explain_delete(
         &self,

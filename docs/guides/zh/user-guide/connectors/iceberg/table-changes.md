@@ -90,7 +90,7 @@ GROUP BY id, amount, _change_type, _change_ordinal;
 | 观察 | 应采取的动作 |
 |---|---|
 | main 仍是上次处理的快照 | 不发同端点请求。同端点、端点丢失、起点不是严格祖先或中间历史已断会报 `INVALID_FUNCTION_ARGUMENT` |
-| 只有 replace 提交 | 合法窗口，返回零行。用[两次追加后整理](snapshot-audit.md#先看版本限制再执行整理)的整理前后 ID 单独查询，先确认确实新增了 replace 快照 |
+| 只有 replace 提交 | 合法窗口，返回零行。用[更新一行后整理](snapshot-audit.md#先更新一行再执行整理)的整理前后 ID 单独查询，先确认确实新增了 replace 快照 |
 | 历史数据文件加密、不是 Parquet 或无法读取 | 当前只处理可读取的未加密 Parquet 整文件事件。检查对象版本、生命周期和原始读取权限 |
 | 非 replace 快照中含删除清单 | `NOT_SUPPORTED`。即便是继承的清单、当前存活删除文件为零，也可能拒绝。见[写入后的续读检查](../../migration/lake.md#写入后还能续读吗) |
 | 作业身份未获授权 | 停止读取，按安全策略复核实际授权，不能用管理员查询成功代替 |

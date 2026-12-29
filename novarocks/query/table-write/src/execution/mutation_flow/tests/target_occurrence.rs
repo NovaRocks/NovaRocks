@@ -63,9 +63,15 @@ fn mutation_targets_keep_their_binding_and_offer_equivalent_folded_endpoints() {
             None,
         );
         let sql = format!("UPDATE t SET v = 99 WHERE {predicate}");
-        let (query, kind, assertion) =
-            build_update_mor_producer(&target, &prepared_update(&sql), None, &columns, "main")
-                .unwrap();
+        let (query, kind, assertion) = build_update_mor_producer(
+            &target,
+            &prepared_update(&sql),
+            None,
+            &columns,
+            "main",
+            MutationIdentity::Lineage,
+        )
+        .unwrap();
         let update_domains = target_scan_domains(&sealed, &sql, query, kind, assertion);
         [delete_domains, update_domains]
     };
@@ -97,9 +103,16 @@ fn mutation_targets_keep_their_binding_and_offer_equivalent_folded_endpoints() {
         let inserts =
             resolve_merge_insert_columns(&stmt.not_matched.as_ref().unwrap().action, &columns)
                 .unwrap();
-        let (query, kind, assertion) =
-            build_merge_mor_producer(&target, &stmt, None, &columns, Some(&inserts), "main")
-                .unwrap();
+        let (query, kind, assertion) = build_merge_mor_producer(
+            &target,
+            &stmt,
+            None,
+            &columns,
+            Some(&inserts),
+            "main",
+            MutationIdentity::Lineage,
+        )
+        .unwrap();
         target_scan_domains(&sealed, &sql, query, kind, assertion)
     };
     merge("FALSE");
@@ -385,13 +398,28 @@ fn deep_mutation_expressions_plan_or_are_refused_on_a_small_stack() {
         target.catalog = "default_catalog".into();
         target.namespace = novarocks_catalog_types::naming::DEFAULT_DATABASE.into();
         let (query, kind, assertion) = if sql.starts_with("UPDATE") {
-            build_update_mor_producer(&target, &prepared_update(sql), None, &columns, "main")
+            build_update_mor_producer(
+                &target,
+                &prepared_update(sql),
+                None,
+                &columns,
+                "main",
+                MutationIdentity::Lineage,
+            )
         } else {
             let stmt = prepared_merge(sql);
             let inserts =
                 resolve_merge_insert_columns(&stmt.not_matched.as_ref().unwrap().action, &columns)
                     .unwrap();
-            build_merge_mor_producer(&target, &stmt, None, &columns, Some(&inserts), "main")
+            build_merge_mor_producer(
+                &target,
+                &stmt,
+                None,
+                &columns,
+                Some(&inserts),
+                "main",
+                MutationIdentity::Lineage,
+            )
         }
         .unwrap();
         match compile_mutation_scans(&sealed, query, kind, assertion) {
@@ -593,6 +621,7 @@ async fn update_reads_only_user_references_even_when_replacing_the_whole_row() {
             Some("ice"),
             &[col("id"), col("v")],
             "main",
+            MutationIdentity::Lineage,
         )
         .unwrap();
         let reads = mutation_reads(query);
@@ -624,6 +653,7 @@ fn merge_keeps_the_user_source_occurrence_and_drops_generated_target_inputs() {
         &[col("id"), col("v")],
         None,
         "main",
+        MutationIdentity::Lineage,
     )
     .unwrap();
     let reads = mutation_reads(query);

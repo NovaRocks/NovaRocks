@@ -117,7 +117,7 @@ impl Fake {
                 }
             }),
         );
-        let batch = MySqlBatch::launch(root, resources, "sha256:bound", shop)?;
+        let batch = MySqlBatch::launch(root, resources, "sha256:bound", shop, None)?;
         assert_eq!(batch.host_address(), address);
         assert_eq!(batch.container_address(), "mysql:3306");
         assert_eq!(batch.server_version(), "8.4.13");

@@ -466,8 +466,18 @@ fn basic_window_compile_and_runtime_refusals_remain_primary() {
 
 #[test]
 fn basic_window_pairwise_moments_use_only_complete_pairs() {
-    let x: ArrayRef = Arc::new(Int64Array::from(vec![Some(1), Some(2), None, Some(3)]));
-    let y: ArrayRef = Arc::new(Int64Array::from(vec![Some(2), Some(4), Some(99), Some(6)]));
+    let x: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(1.0),
+        Some(2.0),
+        None,
+        Some(3.0),
+    ]));
+    let y: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(2.0),
+        Some(4.0),
+        Some(99.0),
+        Some(6.0),
+    ]));
     let arguments = [EvaluatedArgument::Column(&x), EvaluatedArgument::Column(&y)];
     let frames = ranges(&[(0, 0), (0, 1), (0, 3), (0, 4)]);
     let peers = whole(4);
@@ -482,8 +492,8 @@ fn basic_window_pairwise_moments_use_only_complete_pairs() {
         let fixture = Fixture::new_multi(
             name,
             &[
-                FunctionValueType::new(DataType::Int64, true),
-                FunctionValueType::new(DataType::Int64, true),
+                FunctionValueType::new(DataType::Float64, true),
+                FunctionValueType::new(DataType::Float64, true),
             ],
             DecimalOverflowPolicy::OutputNull,
         );
@@ -786,6 +796,14 @@ fn basic_window_every_numeric_overload_and_alias_has_independent_values() {
             ("stddev_pop", (2.0f64 / 3.0).sqrt()),
             ("stddev_samp", 1.0),
         ] {
+            if matches!(
+                name,
+                "variance" | "var_pop" | "var_samp" | "stddev" | "stddev_pop" | "stddev_samp"
+            ) && !matches!(input.data_type(), DataType::Int64 | DataType::Float64)
+            {
+                // Smaller inputs are coerced before the kernel sees them.
+                continue;
+            }
             let f = Fixture::new(
                 name,
                 FunctionValueType::from_legacy_declared_projection(
@@ -810,8 +828,11 @@ fn basic_window_every_numeric_overload_and_alias_has_independent_values() {
             }
         }
     }
-    for x in &inputs {
-        for y in &inputs {
+    for x in inputs
+        .iter()
+        .filter(|x| matches!(x.data_type(), DataType::Float32 | DataType::Float64))
+    {
+        for y in inputs.iter().filter(|y| y.data_type() == x.data_type()) {
             for (name, expected) in [("covar_pop", 2.0 / 3.0), ("covar_samp", 1.0), ("corr", 1.0)] {
                 let f = Fixture::new_multi(
                     name,
@@ -837,6 +858,11 @@ fn basic_window_every_numeric_overload_and_alias_has_independent_values() {
                     .unwrap()
                     .into_parts();
                 assert!(errors.is_empty());
+                if x.data_type() == &DataType::Float32 {
+                    assert_eq!(out.as_ref(), &Float32Array::from(vec![expected as f32; 3]));
+                    p.finish(&control).unwrap();
+                    continue;
+                }
                 let out = out.as_any().downcast_ref::<Float64Array>().unwrap();
                 for row in 0..3 {
                     assert!(
@@ -1197,5 +1223,100 @@ fn basic_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
         );
         assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
         assert_eq!(Arc::strong_count(&fixture.selected), original_owners);
+    }
+}
+
+#[test]
+fn distinct_moments_use_complete_tuples_in_first_occurrence_order() {
+    use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+
+    let y: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(1.),
+        Some(1.),
+        Some(1.),
+        Some(3.),
+        None,
+        Some(3.),
+        None,
+    ]));
+    let x: ArrayRef = Arc::new(Float64Array::from(vec![
+        Some(2.),
+        Some(3.),
+        Some(2.),
+        Some(4.),
+        Some(4.),
+        None,
+        None,
+    ]));
+    let args = [EvaluatedArgument::Column(&y), EvaluatedArgument::Column(&x)];
+    let frames = ranges(&[(0, 1), (0, 2), (0, 3), (1, 4), (2, 5), (3, 6), (4, 7)]);
+    let peers = whole(7);
+    for (name, arity, expected) in [
+        (
+            "var_pop",
+            1,
+            [
+                Some(0.),
+                Some(0.),
+                Some(0.),
+                Some(1.),
+                Some(1.),
+                Some(0.),
+                Some(0.),
+            ],
+        ),
+        (
+            "covar_samp",
+            2,
+            [None, Some(0.), Some(0.), Some(1.), Some(2.), None, None],
+        ),
+        (
+            "corr",
+            2,
+            [
+                None,
+                None,
+                None,
+                Some(3f64.sqrt() / 2.),
+                Some(1.),
+                None,
+                None,
+            ],
+        ),
+    ] {
+        let host = Arc::new(Host::default());
+        let control = control(&host, None);
+        let types = vec![FunctionValueType::new(DataType::Float64, true); arity];
+        let fixture = Fixture::new_multi(name, &types, DecimalOverflowPolicy::OutputNull);
+        let window = fixture
+            .try_window(None, false, true, &CompileControl::default())
+            .unwrap();
+        let full =
+            FullPartitionWindowInput::try_new(window.contract(), 7, &args[..arity], &[], &control)
+                .unwrap();
+        let input = WindowPartitionInput::try_new(full, &peers, &frames, &control).unwrap();
+        let mut p = WindowEvaluationPartition::begin_owned_evaluated(
+            window.clone(),
+            input,
+            WindowInvocationContext::partition(0, 0),
+            host.clone(),
+            &control,
+        )
+        .unwrap();
+        let (_, out, errors) = p
+            .evaluate(Selection::all(7), 7, &control)
+            .unwrap()
+            .into_parts();
+        assert!(errors.is_empty());
+        let out = out.as_any().downcast_ref::<Float64Array>().unwrap();
+        for (row, value) in expected.into_iter().enumerate() {
+            assert_eq!(out.is_null(row), value.is_none(), "{name} row {row}");
+            if let Some(v) = value {
+                assert!((out.value(row) - v).abs() < 1e-14, "{name} row {row}");
+            }
+        }
+        p.finish(&control).unwrap();
+        drop(p);
+        clean(&host);
     }
 }

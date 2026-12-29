@@ -333,13 +333,13 @@ fn literal_when_matrix_retains_truth_only_case_and_exact_action_tags() {
 
 #[test]
 fn insert_only_checks_matched_target_positions_without_synthetic_identity() {
-    let assertion = mor_merge_pre_expand_assertion();
+    let assertion = mor_merge_pre_expand_assertion(&fixture_merge_layout()).unwrap();
     assert_eq!(
         assertion.key_columns,
         vec![
-            ("__nr_file".into(), "_file".into()),
-            ("__nr_pos".into(), "_pos".into()),
-            ("__nr_merge_action".into(), "__nr_merge_action".into()),
+            (0, "_file".into()),
+            (1, "_pos".into()),
+            (6, "__nr_merge_action".into()),
         ]
     );
     assert!(

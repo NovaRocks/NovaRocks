@@ -763,6 +763,7 @@ pub struct IcebergSplitParams {
     pub deletes: IcebergSplitDeletes,
     pub file_statistics_domain: TupleDomain<IcebergColumnHandle>,
     pub data_sequence_number: Option<i64>,
+    pub added_snapshot_id: Option<i64>,
     pub file_first_row_id: Option<i64>,
     pub decryption_data: Option<ParquetFileDecryptionData>,
     pub split_weight: SplitWeight,
@@ -784,6 +785,7 @@ pub struct IcebergSplit {
     deletes: IcebergSplitDeletes,
     file_statistics_domain: TupleDomain<IcebergColumnHandle>,
     data_sequence_number: Option<i64>,
+    added_snapshot_id: Option<i64>,
     file_first_row_id: Option<i64>,
     decryption_data: Option<ParquetFileDecryptionData>,
     split_weight: SplitWeight,
@@ -805,6 +807,7 @@ impl IcebergSplit {
             deletes,
             file_statistics_domain,
             data_sequence_number,
+            added_snapshot_id,
             file_first_row_id,
             decryption_data,
             split_weight,
@@ -863,6 +866,7 @@ impl IcebergSplit {
             deletes,
             file_statistics_domain,
             data_sequence_number,
+            added_snapshot_id,
             file_first_row_id,
             decryption_data,
             split_weight,
@@ -919,6 +923,11 @@ impl IcebergSplit {
 
     pub const fn data_sequence_number(&self) -> Option<i64> {
         self.data_sequence_number
+    }
+
+    /// Snapshot that added the live data file, independent of the selected snapshot.
+    pub const fn added_snapshot_id(&self) -> Option<i64> {
+        self.added_snapshot_id
     }
 
     pub const fn file_first_row_id(&self) -> Option<i64> {
@@ -984,6 +993,7 @@ impl IcebergSplit {
                 .collect::<Result<Vec<_>, _>>()?,
             file_statistics_domain: Some(encode_tuple_domain(&self.file_statistics_domain)),
             data_sequence_number: self.data_sequence_number,
+            added_snapshot_id: self.added_snapshot_id,
             file_first_row_id: self.file_first_row_id,
             decryption_data: self
                 .decryption_data
@@ -1018,6 +1028,7 @@ impl IcebergSplit {
             deletes: deletes.into(),
             file_statistics_domain: decode_tuple_domain(file_statistics_domain)?,
             data_sequence_number: raw.data_sequence_number,
+            added_snapshot_id: raw.added_snapshot_id,
             file_first_row_id: raw.file_first_row_id,
             decryption_data: raw
                 .decryption_data
@@ -1210,6 +1221,7 @@ pub(crate) mod tests {
             deletes: Vec::new().into(),
             file_statistics_domain: TupleDomain::all(),
             data_sequence_number: Some(4),
+            added_snapshot_id: Some(47),
             file_first_row_id: Some(1000),
             decryption_data: None,
             split_weight: SplitWeight::STANDARD,
@@ -1492,6 +1504,7 @@ pub(crate) mod tests {
         assert_eq!(decoded.file_format(), split.file_format());
         assert_eq!(decoded.data_sequence_number(), split.data_sequence_number());
         assert_eq!(decoded.file_first_row_id(), split.file_first_row_id());
+        assert_eq!(decoded.added_snapshot_id(), split.added_snapshot_id());
         assert_eq!(
             ConnectorSplit::split_weight(&decoded),
             ConnectorSplit::split_weight(&split)

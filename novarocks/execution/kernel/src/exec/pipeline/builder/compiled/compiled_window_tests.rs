@@ -518,6 +518,46 @@ fn value_and_count_calls_each_keep_their_own_frame() {
 }
 
 #[test]
+fn distinct_variance_rebuilds_after_excluding_a_peer_group_and_resets_per_partition() {
+    use novarocks_scalar_types::WindowFrameExclusion;
+    let catalog = super::window_fixture::window_catalog(&[(
+        "var_samp",
+        novarocks_functions::FunctionKind::Aggregate,
+    )]);
+    let mut call = Call::aggregate("var_samp", &[Arg::Column(X)])
+        .framed(
+            WindowFrameUnits::Groups,
+            WindowBound::UnboundedPreceding,
+            WindowBound::CurrentRow,
+        )
+        .excluding(WindowFrameExclusion::Group);
+    call.distinct = true;
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![call],
+    };
+    let rows = [
+        [1, 1, 1],
+        [1, 1, 1],
+        [1, 2, 3],
+        [1, 3, 7],
+        [2, 1, 2],
+        [2, 2, 6],
+        [2, 3, 7],
+    ]
+    .map(|row| row.map(Some).to_vec());
+    let program = compile(package(&rows, 3, &shape, &catalog, 1), &catalog, 1);
+    let actual = table(&run(&program));
+    // On the last row only two different observations precede each group.
+    let values = actual.iter().map(|row| row[3].clone()).collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        vec![None, None, None, float(2.0), None, None, float(8.0)]
+    );
+}
+
+#[test]
 fn compiled_window_groups_and_exclusions_share_peers_across_multiple_partitions() {
     use WindowBound::{Following, Preceding};
     use novarocks_scalar_types::WindowFrameExclusion::*;

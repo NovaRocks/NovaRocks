@@ -385,6 +385,31 @@ fn bounds_disprove_matches_but_do_not_supply_ndv() {
 }
 
 #[test]
+fn scan_display_retains_real_zero_one_and_missing_counts_before_the_cost_floor() {
+    use crate::optimizer::statistics::{CostEstimate, SelectedEstimate};
+    let cost = CostEstimate {
+        cpu_cost: 12.25,
+        ..Default::default()
+    };
+    for count in [0, 1] {
+        let stats = derive(
+            scan("a", &["a"]),
+            [non_null_table("a", count, &[("a", 1.)])],
+        );
+        let selected = SelectedEstimate::freeze(&stats, &cost, true);
+        assert_eq!(stats.output_row_count, 1.);
+        assert_eq!(stats.reported_scan_rows, Some(count as f64));
+        assert_eq!(selected.rows, Some(count as f64));
+        assert_eq!(selected.bytes, Some(count as f64 * stats.avg_row_size()));
+        assert_eq!(selected.cost.cpu_cost, 12.25);
+    }
+    let missing = derive(scan("a", &["a"]), []);
+    let selected = SelectedEstimate::freeze(&missing, &cost, true);
+    assert_eq!(missing.reported_scan_rows, None);
+    assert_eq!((selected.rows, selected.bytes), (None, None));
+}
+
+#[test]
 fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
     let alias = project(scan("a", &["a"]), &[("k", col("a"))]);
     assert_eq!(
