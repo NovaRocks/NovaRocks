@@ -94,16 +94,16 @@ fn histories(
         );
         ensure!(lake.load(c, name)? == metadata);
     }
-    // Each full replacement adds two S snapshots and one T snapshot.
+    // Each full replacement adds one snapshot per table.
     // Every old snapshot is eligible. The last round leaves just this publication.
     let rounds = ids(&lake.load(c, &s)?)?.len();
     for _ in 0..rounds {
         let counts = round(c, a, lake, "backlog", Fault::None, [true, true])?;
-        if counts == [2, 1] {
+        if counts == [1, 1] {
             break;
         }
     }
-    ensure!(ids(&lake.load(c, &s)?)?.len() == 2 && ids(&lake.load(c, &t)?)?.len() == 1);
+    ensure!(ids(&lake.load(c, &s)?)?.len() == 1 && ids(&lake.load(c, &t)?)?.len() == 1);
     no_change(c, a, lake, "backlog")?;
     for (name, switches) in [
         ("storage_off", [false, true]),

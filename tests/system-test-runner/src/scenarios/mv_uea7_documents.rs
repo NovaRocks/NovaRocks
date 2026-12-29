@@ -1292,7 +1292,14 @@ fn run_expiry(
         let middle_graph = Graph::from_metadata(&middle)?;
         let before_graph = Graph::from_metadata(&before)?;
         ensure!(
-            snapshot_ids(&before)?.len() == 5
+            snapshot_ids(&before)?
+                == BTreeSet::from([
+                    first["current-snapshot-id"]
+                        .as_i64()
+                        .context("ref-race initial snapshot missing")?,
+                    middle_head,
+                    head,
+                ])
                 && head != middle_head
                 && carrier["parent-snapshot-id"].as_i64() == Some(middle_head)
                 && before_graph.versions == middle_graph.versions
