@@ -255,7 +255,13 @@ impl ManagedMvRestFixture {
         catalog: &str,
         rest_uri: &str,
     ) -> Result<ScenarioLaunchConfig> {
-        self.launch_catalog(declaration_root, catalog, rest_uri, None, BTreeMap::new())
+        self.launch_catalog(
+            declaration_root,
+            &[catalog],
+            rest_uri,
+            None,
+            BTreeMap::new(),
+        )
     }
 
     pub(super) fn object_store_endpoint(&self) -> Result<&str> {
@@ -288,29 +294,30 @@ impl ManagedMvRestFixture {
     ) -> Result<ScenarioLaunchConfig> {
         self.launch_catalog(
             declaration_root,
-            catalog,
+            &[catalog],
             rest_uri,
             Some(object_store_endpoint),
             properties,
         )
     }
 
-    fn launch_catalog(
+    pub(super) fn launch_catalog(
         &self,
         declaration_root: &Path,
-        catalog: &str,
+        catalogs: &[&str],
         rest_uri: &str,
         object_store_override: Option<&str>,
         properties: BTreeMap<String, String>,
     ) -> Result<ScenarioLaunchConfig> {
         std::fs::create_dir(declaration_root).context("create managed REST role input root")?;
+        let catalog = *catalogs.first().context("missing MV catalog name")?;
         let rest = match &self.rest {
             ManagedStorage::Compose(rest) => rest,
             ManagedStorage::Oss(storage) => {
                 return oss_launch(
                     &storage.0,
                     declaration_root,
-                    catalog,
+                    catalogs,
                     rest_uri,
                     object_store_override,
                     properties,
@@ -341,7 +348,11 @@ impl ManagedMvRestFixture {
             child_environment: Self::role_environment(rest),
             ..Default::default()
         };
-        install_role_local_catalogs(declaration_root, &mut launch, &[definition])?;
+        install_role_local_catalogs(
+            declaration_root,
+            &mut launch,
+            &catalog_definitions(catalogs, definition),
+        )?;
         Ok(launch)
     }
 
@@ -433,10 +444,20 @@ impl ManagedMvRestFixture {
     }
 }
 
+fn catalog_definitions(names: &[&str], template: RoleCatalogFixture) -> Vec<RoleCatalogFixture> {
+    names
+        .iter()
+        .map(|name| RoleCatalogFixture {
+            name: (*name).into(),
+            ..template.clone()
+        })
+        .collect()
+}
+
 fn oss_launch(
     storage: &OssWarehouse,
     root: &Path,
-    catalog: &str,
+    catalogs: &[&str],
     rest_uri: &str,
     proxy: Option<&str>,
     mut properties: BTreeMap<String, String>,
@@ -462,7 +483,7 @@ fn oss_launch(
     ]);
     let scope = "storage-scope.json";
     let definition = RoleCatalogFixture {
-        name: catalog.into(),
+        name: (*catalogs.first().context("missing MV catalog name")?).into(),
         properties,
         trino_compatible: true,
         extension: Some(BTreeMap::from([
@@ -478,6 +499,7 @@ fn oss_launch(
         ])),
     };
     let mut launch = ScenarioLaunchConfig::default();
+    let definitions = catalog_definitions(catalogs, definition);
     let scopes = BTreeMap::from([(scope.into(), vec![format!("{}/", storage.warehouse)])]);
     for (name, target, env) in [
         (
@@ -497,7 +519,7 @@ fn oss_launch(
         }
         let directory = PreparedRoleCatalogDirectory::prepare_with_scope_files(
             &root.join(name),
-            std::slice::from_ref(&definition),
+            &definitions,
             &scopes,
         )?;
         directory.apply_to_overlay(&mut launch.config_overlay, target);

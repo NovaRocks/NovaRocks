@@ -7,6 +7,7 @@ mod private_aggregate_concurrent;
 mod private_aggregate_maintenance;
 mod private_aggregate_withdrawal;
 mod reconciliation;
+mod refresh_source_roundtrip;
 mod rewrite_projection;
 mod same_fe;
 mod snapshot_expiration;
@@ -58,6 +59,7 @@ const TASK_EXECUTION_FAILURE_MARKER: &str =
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     let mut entries: Vec<Box<dyn Scenario>> = vec![
         Box::new(MvLakeRestart::default()),
+        Box::new(refresh_source_roundtrip::Roundtrip::default()),
         Box::new(MvExternallyTriggeredRefresh::default()),
         Box::new(private_aggregate::AggregateResetColdRecovery::default()),
         Box::new(MvConcurrentExternalRefresh::default()),
