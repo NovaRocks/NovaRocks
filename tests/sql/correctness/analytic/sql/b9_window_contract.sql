@@ -32,12 +32,14 @@ FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 3)) t(seq, v, k)
 ORDER BY seq;
 
 -- query 2
+-- @non_trino=Trino does not remove duplicates when a window aggregate orders by another key.
 -- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
 SELECT array_agg(DISTINCT v ORDER BY k, seq) OVER (
     ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k);
 
 -- query 3
+-- @non_trino=Trino does not remove duplicates when a window aggregate orders by another key.
 -- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
 SELECT listagg(DISTINCT v, ',') WITHIN GROUP (ORDER BY k, seq) OVER (
     ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)

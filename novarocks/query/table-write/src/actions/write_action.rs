@@ -500,6 +500,9 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
 }
 
 impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P> {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn poll_action(
         &mut self,
         owner: &mut GovernedActionContext<'_>,

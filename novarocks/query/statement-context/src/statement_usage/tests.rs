@@ -15,12 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public readings round CPU time. These tests also check the exact nanoseconds
-//! retained after each update and the allocation shared by readers and writers.
+//! Resource groups read rounded CPU time. These tests also check the exact
+//! nanoseconds of a sample and the allocation shared by readers and writers.
 
-use super::StatementUsageWriter;
+use super::{StatementSample, StatementUsageWriter, UsageSums};
 use novarocks_query_admission::{Usage, UsageSource};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Barrier};
 
 #[test]
@@ -37,7 +36,7 @@ fn reads_round_the_total_without_changing_the_nanoseconds() {
         let reading = reader.read();
         assert_eq!(reading.cpu_time_millis, millis);
         assert_eq!(reader.read(), reading);
-        assert_eq!(writer.0.cpu_time_nanos.load(Ordering::Relaxed), total);
+        assert_eq!(reader.sample().work.cpu_time_nanos, total);
     }
 }
 
@@ -63,24 +62,24 @@ fn concurrent_deltas_saturate_only_the_overflowing_counter() {
             start.wait();
             add(1, 4);
         });
-        let (large, small) = if cpu_first {
-            (&writer.0.cpu_time_nanos, &writer.0.physical_input_bytes)
-        } else {
-            (&writer.0.physical_input_bytes, &writer.0.cpu_time_nanos)
+        let readings = || {
+            let work = reader.sample().work;
+            if cpu_first {
+                (work.cpu_time_nanos, work.physical_input_bytes)
+            } else {
+                (work.physical_input_bytes, work.cpu_time_nanos)
+            }
         };
-        assert_eq!(large.load(Ordering::Relaxed), u64::MAX);
-        assert_eq!(small.load(Ordering::Relaxed), 17);
+        assert_eq!(readings(), (u64::MAX, 17));
         if cpu_first {
             assert_eq!(reader.read().cpu_time_millis, 18_446_744_073_710);
         } else {
             assert_eq!(reader.read().physical_input_bytes, u64::MAX);
         }
         add(1, u64::MAX - 17);
-        assert_eq!(large.load(Ordering::Relaxed), u64::MAX);
-        assert_eq!(small.load(Ordering::Relaxed), u64::MAX);
+        assert_eq!(readings(), (u64::MAX, u64::MAX));
         add(0, 1);
-        assert_eq!(large.load(Ordering::Relaxed), u64::MAX);
-        assert_eq!(small.load(Ordering::Relaxed), u64::MAX);
+        assert_eq!(readings(), (u64::MAX, u64::MAX));
     }
 }
 
@@ -101,8 +100,7 @@ fn last_reader_releases_the_shared_totals() {
     drop(writer);
     auxiliary.add(600_000, i64::MAX as u64 + 1);
     drop(auxiliary);
-    let totals = allocation.upgrade().unwrap();
-    assert_eq!(totals.cpu_time_nanos.load(Ordering::Relaxed), 1_200_000);
+    assert_eq!(reader.sample().work.cpu_time_nanos, 1_200_000);
     assert_eq!(reader.read().cpu_time_millis, 1);
     let bytes = i64::MAX as u64 + 9;
     assert_eq!(reader.read().physical_input_bytes, bytes);
@@ -113,7 +111,70 @@ fn last_reader_releases_the_shared_totals() {
             physical_bytes: bytes
         }
     );
-    drop(totals);
     drop(reader);
     assert!(allocation.upgrade().is_none());
+}
+
+#[test]
+fn shares_replace_what_is_held_and_keep_what_was_done() {
+    const MIB: i128 = 1 << 20;
+    let writer = StatementUsageWriter::new();
+    let reader = writer.reader();
+    assert_eq!(
+        reader.sample(),
+        StatementSample {
+            cumulative_user_memory_byte_millis: Some(0.0),
+            ..Default::default()
+        }
+    );
+    let share = |memory, runnable, blocked, rows| UsageSums {
+        user_memory_bytes: memory * MIB,
+        runnable_drivers: runnable,
+        blocked_drivers: blocked,
+        total_drivers: 4,
+        completed_drivers: 2,
+        processed_rows: rows,
+        unfinished_tasks: 1,
+        fully_blocked_tasks: i128::from(runnable == 0),
+        stages: 1,
+        ..Default::default()
+    };
+    let replace = |previous: &UsageSums, next: &UsageSums| {
+        let mut change = UsageSums::default();
+        change.replace(previous, next);
+        writer.apply(&change, true);
+        reader.sample()
+    };
+    let first = share(64, 1, 1, 10);
+    let sample = replace(&UsageSums::default(), &first);
+    assert_eq!(sample.user_memory_bytes, 64 << 20);
+    assert_eq!(sample.progress_percentage, Some(50.0));
+    assert_eq!(sample.running_percentage, Some(25.0));
+    assert!(sample.advanced && sample.scheduled && !sample.fully_blocked);
+
+    // An auxiliary execution adds its own share to the same statement.
+    let second = UsageSums {
+        tasks_without_activity: 1,
+        ..share(32, 0, 2, 5)
+    };
+    let sample = replace(&UsageSums::default(), &second);
+    assert_eq!(sample.user_memory_bytes, 96 << 20);
+    assert_eq!(sample.work.processed_rows, 15);
+    assert!(!sample.fully_blocked, "one Task can still run");
+    assert_eq!(sample.running_percentage, None);
+    assert_eq!(sample.progress_percentage, Some(50.0));
+
+    let sample = replace(&first, &share(16, 0, 2, 12));
+    assert!(sample.fully_blocked);
+    assert_eq!(sample.user_memory_bytes, 48 << 20);
+    assert_eq!(sample.peak_user_memory_bytes, 96 << 20);
+    assert_eq!(sample.work.processed_rows, 17);
+
+    let unscheduled = UsageSums {
+        stages: 1,
+        unscheduled_stages: 1,
+        ..Default::default()
+    };
+    let sample = replace(&UsageSums::default(), &unscheduled);
+    assert!(!sample.scheduled && sample.progress_percentage.is_none());
 }

@@ -514,6 +514,9 @@ impl StatementStatisticsAction {
     }
 }
 impl GovernedStatementAction for StatementStatisticsAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn poll_action(
         &mut self,
         owner: &mut GovernedActionContext<'_>,

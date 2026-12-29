@@ -330,6 +330,19 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                     after_gather: case == Case::AfterGather,
                 },
             )?;
+            let observation = query
+                .observation
+                .clone()
+                .context("missing original statement observation")?;
+            // After the gather no report but the held stop remains, so the
+            // settled summary has exactly the work of the accepted ones.
+            let settled = statement_usage::verify_settled_summary(
+                context,
+                &observation,
+                &selected.token,
+                "FINISHED",
+                case == Case::AfterGather,
+            )?;
             let detail = query.details.read(None)?.assert_success()?;
             ensure!(
                 detail["nova"]["releasedAt"].is_string(),
@@ -405,6 +418,14 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
             );
             if matches!(case, Case::AfterGather | Case::Complete) {
                 statement_usage::verify(context, &selected.token, Check::Complete)?;
+                let deadline = context.deadline();
+                let kept = context
+                    .handle()
+                    .statement_usage_summary(&observation, deadline)?;
+                ensure!(
+                    kept == settled,
+                    "a late stop changed the settled summary: {settled:?} -> {kept:?}"
+                );
                 ensure!(
                     stats["physicalWrittenBytes"] == 0
                         && stats["completedSplits"].is_u64()

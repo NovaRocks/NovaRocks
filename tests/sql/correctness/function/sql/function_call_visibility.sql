@@ -29,6 +29,7 @@ SELECT assert_true(TRUE);
 SELECT assert_true(FALSE, 'internal check');
 
 -- query 3
+-- @non_trino=Trino refuses this with FUNCTION_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @statement_stats=nodes=0
 SELECT assert_true(TRUE) OVER ();

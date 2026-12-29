@@ -1,5 +1,5 @@
 ---
-id: ADR-0452
+id: ADR-0454
 title: "Keep numeric aggregate order and result types"
 domain: [sql-compiler, pipeline-execution]
 status: active

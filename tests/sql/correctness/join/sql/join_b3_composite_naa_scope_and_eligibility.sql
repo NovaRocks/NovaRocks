@@ -19,6 +19,7 @@
 -- Hand-authored expected IDs distinguish C UNKNOWN from E UNKNOWN; duplicates are physical rows.
 
 -- query 1
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 WITH p AS (SELECT * FROM (VALUES
 ROW(1,1,1,10,0),ROW(2,1,NULL,10,NULL),ROW(3,1,2,20,0),ROW(4,2,NULL,20,NULL),
 ROW(5,NULL,1,10,0),ROW(6,3,NULL,99,NULL),ROW(7,2,9,90,0),ROW(7,2,9,90,0)) v(id,g,a,b,cutoff)),
@@ -28,6 +29,7 @@ ROW(NULL,1,10,1),ROW(3,1,10,1),ROW(3,NULL,30,1)) v(g,a,b,weight))
 SELECT p.id FROM p WHERE (p.a,p.b) NOT IN (SELECT b.a,b.b FROM b WHERE b.g=p.g) ORDER BY p.id;
 
 -- query 2
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 WITH p AS (SELECT * FROM (VALUES
 ROW(1,1,1,10,0),ROW(2,1,NULL,10,NULL),ROW(3,1,2,20,0),ROW(4,2,NULL,20,NULL),
 ROW(5,NULL,1,10,0),ROW(6,3,NULL,99,NULL),ROW(7,2,9,90,0),ROW(7,2,9,90,0)) v(id,g,a,b,cutoff)),
@@ -37,6 +39,7 @@ ROW(NULL,1,10,1),ROW(3,1,10,1),ROW(3,NULL,30,1)) v(g,a,b,weight))
 SELECT p.id FROM p WHERE (p.a,p.b) NOT IN (SELECT b.a,b.b FROM b WHERE b.g  IS NOT DISTINCT FROM  p.g) ORDER BY p.id;
 
 -- query 3
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 WITH p AS (SELECT * FROM (VALUES
 ROW(1,1,1,10,0),ROW(2,1,NULL,10,NULL),ROW(3,1,2,20,0),ROW(4,2,NULL,20,NULL),
 ROW(5,NULL,1,10,0),ROW(6,3,NULL,99,NULL),ROW(7,2,9,90,0),ROW(7,2,9,90,0)) v(id,g,a,b,cutoff)),
@@ -46,6 +49,7 @@ ROW(NULL,1,10,1),ROW(3,1,10,1),ROW(3,NULL,30,1)) v(g,a,b,weight))
 SELECT p.id FROM p WHERE (p.a,p.b) NOT IN (SELECT b.a,b.b FROM b WHERE b.g=p.g AND b.weight>p.cutoff) ORDER BY p.id;
 
 -- query 4
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 WITH p AS (SELECT * FROM (VALUES
 ROW(1,1,1,10,0),ROW(2,1,NULL,10,NULL),ROW(3,1,2,20,0),ROW(4,2,NULL,20,NULL),
 ROW(5,NULL,1,10,0),ROW(6,3,NULL,99,NULL),ROW(7,2,9,90,0),ROW(7,2,9,90,0)) v(id,g,a,b,cutoff)),
@@ -64,6 +68,7 @@ ROW(NULL,1,10,1),ROW(3,1,10,1),ROW(3,NULL,30,1)) v(g,a,b,weight))
 SELECT p.id FROM p WHERE (p.a,p.b) NOT IN (SELECT b.a,b.b FROM b WHERE b.g=p.g AND b.weight<0) ORDER BY p.id;
 
 -- query 6
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 WITH p AS (SELECT * FROM (VALUES
 ROW(1,1,1,10,0),ROW(2,1,NULL,10,NULL),ROW(3,1,2,20,0),ROW(4,2,NULL,20,NULL),
 ROW(5,NULL,1,10,0),ROW(6,3,NULL,99,NULL),ROW(7,2,9,90,0),ROW(7,2,9,90,0)) v(id,g,a,b,cutoff)),

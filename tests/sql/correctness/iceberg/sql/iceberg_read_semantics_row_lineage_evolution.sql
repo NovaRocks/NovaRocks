@@ -35,6 +35,7 @@ ALTER TABLE ${case_db}.read_sem_rl ALTER COLUMN total_amount SET DATA TYPE DOUBL
 INSERT INTO ${case_db}.read_sem_rl VALUES ROW(3, 30.5);
 
 -- query 2
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 SELECT id,
        total_amount,
        _row_id IS NOT NULL AS has_row_id,

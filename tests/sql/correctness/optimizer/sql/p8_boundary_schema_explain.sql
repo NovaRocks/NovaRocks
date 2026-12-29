@@ -15,6 +15,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
+-- query 1
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT k, SUM(v) AS total_v
@@ -25,6 +26,7 @@ FROM (
 ) t
 GROUP BY k;
 
+-- query 2
 -- @skip_result_check=true
 -- @result_contains=Planning:
 -- @result_contains=Rows: 1
@@ -39,6 +41,7 @@ FROM (
 ) t
 GROUP BY k;
 
+-- query 3
 -- @explain_contains=PLAN FRAGMENT
 -- @explain_contains=EXCHANGE ID:
 -- @explain_not_contains=Boundary Schemas:

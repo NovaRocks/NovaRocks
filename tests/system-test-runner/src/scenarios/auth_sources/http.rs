@@ -200,6 +200,7 @@ pub(super) fn controls(owner: &TrinoClient, other: &TrinoClient) -> Result<()> {
         let detail = owner.bind_query_details(&first)?;
         let active = owner.get(&first.next_uri()?.context("missing queued query")?)?;
         let cursor = active.next_uri()?.context("missing running query")?;
+        crate::scenarios::trino_protocol::await_running(&detail)?;
         let info = other.get(detail.uri())?.json()?;
         ensure!(info["queryId"] == detail.id() && info["state"] == "RUNNING");
         let expected = if kill {

@@ -872,6 +872,8 @@ fn a_pending_exit_parks_until_its_work_wakes_it() {
     assert_eq!(parked.total_drivers, Some(1));
     assert_eq!(parked.queued_drivers, Some(0));
     assert_eq!(parked.running_drivers, Some(1));
+    assert_eq!(parked.blocked_drivers, Some(1));
+    assert_eq!(parked.waiting_for_memory, Some(false));
     assert_eq!(parked.completed_drivers, Some(0));
 
     harness.work.finish();
@@ -883,6 +885,7 @@ fn a_pending_exit_parks_until_its_work_wakes_it() {
     assert_eq!(ended.total_drivers, Some(1));
     assert_eq!(ended.queued_drivers, Some(0));
     assert_eq!(ended.running_drivers, Some(0));
+    assert_eq!(ended.blocked_drivers, Some(0));
     assert_eq!(ended.completed_drivers, Some(1));
     executor.shutdown().expect("executor shutdown");
 }

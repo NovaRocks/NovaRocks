@@ -34,6 +34,7 @@ SELECT ARRAY[MAP_AGG(instant, measure)] FROM (
 ) AS seed(instant, measure);
 
 -- query 2
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."trc6c_map_output$snapshots";
 
 -- query 3
@@ -43,6 +44,7 @@ SELECT count(*) AS snapshots FROM ${case_db}."trc6c_map_output$snapshots";
 INSERT INTO ${case_db}.trc6c_map_output SELECT payload FROM ${case_db}.trc6c_map_input;
 
 -- query 4
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."trc6c_map_output$snapshots";
 
 -- query 5

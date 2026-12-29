@@ -72,6 +72,7 @@ WHERE p_partkey = l_partkey
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 15
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- B2 has one row. The scalar comparison is false and the last conjunct is not needed.
 -- @explain_not_contains=WINDOW [
 SELECT count(*)

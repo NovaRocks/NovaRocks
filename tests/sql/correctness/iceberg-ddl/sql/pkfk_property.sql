@@ -16,6 +16,9 @@
 -- under the License.
 
 -- Validate UK/FK-based table prune and aggregate elimination on Iceberg tables.
+
+-- @skip_trino=The case checks NovaRocks plans that use the unique_constraints and foreign_key_constraints properties.
+
 -- query 1
 -- @result_contains=TABLE: iceberg_pkfk_db_${uuid0}.txn
 -- @result_not_contains=TABLE: iceberg_pkfk_db_${uuid0}.payment

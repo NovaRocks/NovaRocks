@@ -136,6 +136,9 @@ pub(in crate::scenarios) struct OriginalQuery {
     pub(in crate::scenarios) details: QueryDetails,
     pub(in crate::scenarios) uri: String,
     pub(in crate::scenarios) open: bool,
+    /// Present while an authorized observation of this statement is armed.
+    pub(in crate::scenarios) observation:
+        Option<novarocks_cluster_harness::QueryLifecycleStatementObservation>,
 }
 
 impl OriginalQuery {
@@ -190,6 +193,7 @@ pub(in crate::scenarios) fn with_original_query<T>(
         details: actor.bind_query_details(&post)?,
         uri: post.next_uri()?.context("POST omitted original nextUri")?,
         open: true,
+        observation: None,
     };
     let outcome = (|| {
         ensure!(
@@ -496,6 +500,23 @@ fn running_cancel(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<
             "running query lost original compiler or heartbeat facts: {running:?}"
         );
         require_original_statement_held(context, "query-observation-running")?;
+        // Every reader names the phase of the same statement. An older page
+        // keeps what it said.
+        let uri = query.uri.clone();
+        let page = query.get(actor)?;
+        ensure!(
+            page.assert_success()?["stats"]["state"] == "RUNNING" && query.open,
+            "a new page disagrees with the running query"
+        );
+        ensure!(
+            actor.get(&uri)?.body == page.body,
+            "the running page changed on replay"
+        );
+        let pruned = query.details.read(Some(true))?.assert_success()?;
+        ensure!(
+            pruned["state"] == "RUNNING",
+            "pruned details disagree with the running query: {pruned}"
+        );
         with_original_query(
             actor,
             "SELECT BIGINT '233' AS independent_probe",

@@ -133,6 +133,7 @@ USE ${case_db};
 DROP TABLE IF EXISTS test_array_intersect;
 
 -- query 20
+-- @non_trino=Trino limits the array_intersect hash set to 4 MiB.
 -- Trino 484 exceeds its 4 MiB output check. All four values fit the host budget.
 SELECT cardinality(array_intersect(a, a)) AS intersect_count
 FROM (

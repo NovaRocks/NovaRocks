@@ -95,7 +95,7 @@ impl CatalogCommandConsumer for CatalogCommands {
             worker.cancellation,
             worker.owner,
             worker.window,
-            worker.timing,
+            worker.start,
             move || {
                 let mut constants = cpu_context.constant_port();
                 engine

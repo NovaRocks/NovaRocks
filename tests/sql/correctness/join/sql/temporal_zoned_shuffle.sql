@@ -29,6 +29,7 @@ SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 
+-- @non_trino=Trino replaces the compared value with an equal one that prints differently.
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 -- @explain_contains=PARTITION: HASH_PARTITIONED
 -- @statement_stage_exists=nodes>=2,processedRows>0

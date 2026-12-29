@@ -313,6 +313,7 @@ impl StepReplay {
             }
         };
         let statement = &self.statements[ordinal];
+        let refusal_declared = self.reference_check.declares_refusal(ordinal);
         let judged = [(Engine::NovaRocks, &target), (Engine::Trino, &reference)]
             .into_iter()
             .filter_map(|(engine, side)| {
@@ -321,6 +322,7 @@ impl StepReplay {
                     engine,
                     facts,
                     verdict,
+                    refusal_declared,
                 })
             })
             .collect::<Vec<_>>();

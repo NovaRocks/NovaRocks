@@ -208,6 +208,7 @@ SELECT value_at_quantile(qdigest_agg(v, w, a ORDER BY k), 0.5e0) AS median
 FROM (VALUES (2, 1, 0.01e0, 'c'), (7, 1, 0.01e0, 'b'), (9, 3, 0.01e0, 'a')) t(v,w,a,k);
 
 -- query 34
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT i, value_at_quantile(qdigest_agg(DISTINCT v ORDER BY k) OVER (ORDER BY i ROWS 2 PRECEDING), 0.5e0) AS median FROM (VALUES (1,2,'b'),(2,2,'b'),(3,9,'a')) t(i,v,k) ORDER BY i;
 
 -- query 35
@@ -289,6 +290,7 @@ CREATE TABLE ${case_db}.invalid_qdigest (sketch ARRAY(qdigest(real)));
 SELECT qdigest_agg(DISTINCT v ORDER BY i) FROM (VALUES (1, 7), (2, 9)) t(i,v);
 
 -- query 51
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- A repeated value with two different order keys contributes twice.
 SELECT i,
        value_at_quantile(qdigest_agg(DISTINCT v ORDER BY i DESC) OVER (ORDER BY i ROWS UNBOUNDED PRECEDING), 0.5e0) AS by_row,
@@ -335,11 +337,13 @@ SELECT merge(CAST(d AS qdigest(bigint)) ORDER BY k ASC NULLS LAST)
 FROM (VALUES (X'01',nan()),(X'00',1e0)) t(d,k);
 
 -- query 60
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT substr(to_hex(CAST(qdigest_agg(v,w,a ORDER BY k ASC NULLS FIRST) OVER () AS VARBINARY)),3,16) AS first_accuracy,
        substr(to_hex(CAST(qdigest_agg(v,w,a ORDER BY k ASC NULLS LAST) OVER () AS VARBINARY)),3,16) AS last_accuracy
 FROM (VALUES (BIGINT '2',BIGINT '1',0.1e0,1e0),(BIGINT '9',BIGINT '1',0.2e0,nan())) t(v,w,a,k);
 
 -- query 61
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 WITH d AS (
     SELECT i, qdigest_agg(v) AS sketch
     FROM (VALUES (1,BIGINT '2'),(2,BIGINT '9')) t(i,v) GROUP BY i

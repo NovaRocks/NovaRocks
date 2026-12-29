@@ -477,8 +477,12 @@ pub(super) fn await_original_visible_page(
                             .is_some_and(|row| row.len() == 1 && row[0].as_str() == Some("1")),
                     "original wanted=2 hold did not retain exactly the one complete public row 1"
                 );
+                // The first row can arrive before a Task's own status does.
                 ensure!(
-                    page["stats"]["state"] == "RUNNING",
+                    matches!(
+                        page["stats"]["state"].as_str(),
+                        Some("STARTING" | "RUNNING")
+                    ),
                     "visible-prefix page was not the original in-flight result"
                 );
                 return Ok((page, next));

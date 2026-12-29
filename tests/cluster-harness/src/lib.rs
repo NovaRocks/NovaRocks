@@ -108,6 +108,7 @@ struct StatementLifecycleObservationWire {
     rejected_feedback: Option<novarocks_dev_controls::target_binding::RejectedFeedback>,
     finish_invocations: Option<usize>,
     planned_statistics_requests: Option<usize>,
+    summary: Option<StatementUsageSummary>,
     schema_version: u8,
     run_token: String,
     work_id: Option<String>,
@@ -118,6 +119,28 @@ struct StatementLifecycleObservationWire {
     attempt_id: Option<u64>,
     snapshot: Option<LifecycleConvergenceWireSnapshot>,
     root_status: Option<StatementRootStatusWire>,
+}
+
+/// The light progress and usage summary that the FE keeps for one statement.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct StatementUsageSummary {
+    pub state: String,
+    pub cpu_time_nanos: u64,
+    pub physical_input_bytes: u64,
+    pub network_input_bytes: u64,
+    pub processed_rows: u64,
+    pub user_memory_bytes: u64,
+    pub peak_user_memory_bytes: u64,
+    pub total_drivers: u64,
+    pub queued_drivers: u64,
+    pub runnable_drivers: u64,
+    pub blocked_drivers: u64,
+    pub completed_drivers: u64,
+    pub fully_blocked: bool,
+    pub waiting_for_memory: bool,
+    pub scheduled: bool,
+    pub progress_percentage: Option<f64>,
+    pub running_percentage: Option<f64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -257,6 +280,7 @@ fn statement_binding_is_owned(
                 && wire.attempt_id.is_none()
                 && wire.snapshot.is_none()
                 && wire.root_status.is_none()
+                && wire.summary.is_none()
                 && wire.finish_invocations.is_none()
                 && wire.planned_statistics_requests.is_none(),
             "unbound statement observation carried execution attribution"
@@ -3177,6 +3201,14 @@ pub trait TestClusterOwner: Send {
     ) -> Result<usize> {
         bail!("statement planning observation is unsupported by this server mode")
     }
+    /// Read the original statement's own summary while its observation is armed.
+    fn statement_usage_summary(
+        &mut self,
+        _observation: &QueryLifecycleStatementObservation,
+        _deadline: Instant,
+    ) -> Result<StatementUsageSummary> {
+        bail!("statement usage summary is unsupported by this server mode")
+    }
     /// Read only a settled write session on the original statement, before its drain.
     fn statement_finish_invocations(
         &mut self,
@@ -5673,6 +5705,23 @@ impl TestClusterOwner for CrossProcessCluster {
         validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
         wire.planned_statistics_requests
             .context("statement has no completed plan statistics request count")
+    }
+
+    fn statement_usage_summary(
+        &mut self,
+        observation: &QueryLifecycleStatementObservation,
+        deadline: Instant,
+    ) -> Result<StatementUsageSummary> {
+        let value = self
+            .statement_observation_control(
+                "peek",
+                &serde_json::json!({"run_token":observation.token}),
+                deadline,
+            )?
+            .context("statement summary peek returned no document")?;
+        let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
+        validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
+        wire.summary.context("bound statement has no usage summary")
     }
 
     fn statement_finish_invocations(

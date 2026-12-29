@@ -1824,3 +1824,135 @@ fn dispatcher_visits_only_the_scheduler_that_was_marked_ready() {
     active.shutdown();
     dispatcher.shutdown_and_join();
 }
+
+#[test]
+fn a_parked_driver_is_counted_once_by_what_it_waits_for() {
+    use crate::runtime::runtime_state::RuntimeErrorState;
+    struct Waiting {
+        reason: Arc<Mutex<WaitReason>>,
+        event: Arc<Observable>,
+    }
+    impl OperatorLifecycle for Waiting {
+        fn name(&self) -> &str {
+            "WAITING_SOURCE"
+        }
+    }
+    impl SourceKernel for Waiting {
+        fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+            Ok(StepResult::new(
+                None,
+                NextStep::Wait(WaitFact {
+                    reason: *self.reason.lock().unwrap(),
+                    observable: Arc::clone(&self.event),
+                    observed_generation: self.event.generation(),
+                    deadline: None,
+                }),
+                0,
+            ))
+        }
+    }
+
+    let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+    let view = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution));
+    let task_key = Some((61, 62));
+    let runtime = Arc::new(RuntimeState::new(
+        None,
+        None,
+        None,
+        None,
+        None,
+        Arc::new(RuntimeErrorState::for_task(Arc::clone(&view))),
+    ));
+    let completion = DriverGroupCompletion::new(2, runtime.error_state());
+    let reason = Arc::new(Mutex::new(WaitReason::Input));
+    let event = Arc::new(Observable::new());
+    let runner = |driver_id| {
+        DriverRunner::new(
+            Driver::new(
+                driver_id,
+                vec![
+                    Box::new(Source::new(Waiting {
+                        reason: Arc::clone(&reason),
+                        event: Arc::clone(&event),
+                    })),
+                    Box::new(EarlyFinishSink {
+                        finished: Arc::new(AtomicBool::new(false)),
+                        early_finish: Arc::new(Observable::new()),
+                    }),
+                ],
+                None,
+                Vec::new(),
+                Arc::clone(&runtime),
+                task_key,
+            ),
+            Arc::clone(&completion),
+            Arc::new(TaskContext::new(
+                None,
+                Arc::clone(&runtime),
+                task_key,
+                None,
+                None,
+            )),
+            Duration::from_millis(10),
+        )
+    };
+    let counts = || {
+        let counters = view.execution_measurements().unwrap().snapshot();
+        (
+            counters.running_drivers.unwrap(),
+            counters.blocked_drivers.unwrap(),
+            counters.waiting_for_memory.unwrap(),
+        )
+    };
+    let scheduler = Arc::new(EventScheduler::new());
+    let executor = Arc::new(ExecutorShared::new());
+    assert!(scheduler.shared.set(Arc::clone(&executor)).is_ok());
+
+    let key = DriverKey::new(task_key, 1);
+    let mut task = runner(1);
+    for (wait, parked) in [
+        (WaitReason::Input, (1, 1, false)),
+        (WaitReason::PageRead, (1, 0, false)),
+        (WaitReason::Memory, (1, 1, true)),
+        (WaitReason::Dependency, (1, 1, false)),
+        (WaitReason::Finish, (1, 1, false)),
+        (WaitReason::Output, (1, 1, false)),
+    ] {
+        *reason.lock().unwrap() = wait;
+        event.notify_observers();
+        let DriverState::Blocked(blocked) = task.process_for_test(Duration::from_millis(10)) else {
+            panic!("the source waits");
+        };
+        assert_eq!(counts(), (1, 0, false), "not parked yet");
+        assert!(scheduler.add_blocked(task, blocked).is_ok());
+        assert_eq!(counts(), parked, "{wait:?}");
+        // Repeated notifications withdraw the park once. The woken driver is
+        // runnable before a worker takes it.
+        scheduler.enqueue(key);
+        scheduler.try_schedule_key(key);
+        scheduler.try_schedule_key(key);
+        assert_eq!(counts(), (1, 0, false), "{wait:?}");
+        task = executor.queue.lock().unwrap().pop_front().unwrap();
+        assert!(executor.queue.lock().unwrap().is_empty());
+    }
+
+    // A driver that never started leaves without ever counting as running.
+    let mut unstarted = runner(2);
+    assert!(step_exit(&mut unstarted).is_ready());
+    let mut unstarted = runner(3);
+    unstarted.set_in_blocked(true);
+    assert_eq!(counts(), (1, 0, false));
+    unstarted.set_in_blocked(false);
+
+    // A closing executor takes every parked driver back at once.
+    event.notify_observers();
+    let DriverState::Blocked(blocked) = task.process_for_test(Duration::from_millis(10)) else {
+        panic!("the source waits");
+    };
+    assert!(scheduler.add_blocked(task, blocked).is_ok());
+    assert_eq!(counts(), (1, 1, false));
+    let mut returned = scheduler.shutdown_and_take_blocked();
+    assert_eq!(counts(), (1, 0, false));
+    assert!(step_exit(&mut returned.pop().unwrap()).is_ready());
+    assert_eq!(counts(), (0, 0, false));
+}

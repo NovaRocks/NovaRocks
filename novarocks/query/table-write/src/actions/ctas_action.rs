@@ -1459,6 +1459,9 @@ impl CtasSource {
     }
 }
 impl GovernedStatementAction for CtasAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn poll_action(
         &mut self,
         owner: &mut GovernedActionContext<'_>,

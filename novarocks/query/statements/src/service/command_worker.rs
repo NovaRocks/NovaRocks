@@ -18,11 +18,11 @@
 //! Run blocking command stages under the original statement and delivery window.
 use crate::{
     api::CommandError,
-    cancellation::{QueryCancellationView, deadlines::StatementContext},
+    cancellation::{CommandStart, QueryCancellationView, deadlines::StatementContext},
     command_result::{RoutedExecutionError, product_command_error},
     cpu::{DispatchExecutor, ElasticPublishRefusal},
     protocol_delivery::QuerySessionOutput as StatementResult,
-    session_control::{ClientQueryTiming, GovernedStatementAction},
+    session_control::GovernedStatementAction,
     session_error::QueryServiceError,
     session_outcome::cancellation_error,
 };
@@ -37,7 +37,7 @@ pub struct WorkerInput {
     pub cancellation: QueryCancellationView,
     pub owner: StatementContext,
     pub window: Option<ResultWindowAlias>,
-    pub timing: Option<ClientQueryTiming>,
+    pub start: Option<CommandStart>,
 }
 
 /// Preparation hands back only the work to run under this statement.
@@ -56,7 +56,7 @@ pub async fn execute_synchronous_stage<T, F>(
     cancellation: QueryCancellationView,
     execution_owner: StatementContext,
     result_window: Option<ResultWindowAlias>,
-    control_timing: Option<ClientQueryTiming>,
+    start: Option<CommandStart>,
     call: F,
 ) -> Result<
     (
@@ -99,8 +99,8 @@ where
         let result = if let Some(reason) = cancellation.reason() {
             Err(cancelled(reason))
         } else {
-            if let Some(timing) = control_timing {
-                timing.start_control();
+            if let Some(start) = start {
+                start.begin();
             }
             call()
         };
@@ -176,7 +176,7 @@ pub async fn execute_prepared_dml_statement<P, Prepare, Execute>(
     cancellation: QueryCancellationView,
     execution_owner: StatementContext,
     result_window: Option<ResultWindowAlias>,
-    control_timing: Option<ClientQueryTiming>,
+    start: Option<CommandStart>,
     prepare: Prepare,
     execute: Execute,
 ) -> Result<
@@ -196,7 +196,7 @@ where
         cancellation.clone(),
         execution_owner,
         result_window,
-        control_timing,
+        start,
         prepare,
     )
     .await?;

@@ -16,13 +16,16 @@
 -- under the License.
 
 -- query 1
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 CREATE VIEW default_catalog.${case_db}.sequence_view AS
 SELECT sequential_number AS n FROM TABLE(sequence(stop => 1 + 2));
 
 -- query 2
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT n FROM default_catalog.${case_db}.sequence_view ORDER BY n;
 
 -- query 3
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @skip_result_check=true
 DROP VIEW default_catalog.${case_db}.sequence_view;

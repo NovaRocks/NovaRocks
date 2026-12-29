@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use novarocks_config_value::{
-    HeapSize, HeapSizeParseFailure, ValueParseFailure, parse_boolean, parse_duration, parse_enum,
-    parse_heap_size, parse_list,
+    DurationValue, HeapSize, HeapSizeParseFailure, ValueParseFailure, parse_boolean,
+    parse_duration, parse_enum, parse_heap_size, parse_list,
 };
 
 #[test]
@@ -153,5 +153,32 @@ fn heap_size_distinguishes_invalid_percentages_from_out_of_range_values() {
             Err(HeapSizeParseFailure::InvalidPercent),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn an_elapsed_time_is_shown_in_its_largest_fitting_unit() {
+    const SECOND: u64 = 1_000_000_000;
+    for (nanos, text) in [
+        (0, "0.00ns"),
+        (1, "1.00ns"),
+        (999, "999.00ns"),
+        (1_000, "1.00us"),
+        (999_890, "999.89us"),
+        (999_910, "1.00ms"),
+        (999_890_000, "999.89ms"),
+        (999_910_000, "1.00s"),
+        (1_234 * SECOND / 1_000, "1.23s"),
+        (59_990 * SECOND / 1_000, "59.99s"),
+        (59_995 * SECOND / 1_000, "1.00m"),
+        (90 * SECOND, "1.50m"),
+        (3_599 * SECOND, "59.98m"),
+        (3_600 * SECOND, "1.00h"),
+        (86_390 * SECOND, "24.00h"),
+        (86_392 * SECOND, "1.00d"),
+        (12 * 86_400 * SECOND, "12.00d"),
+    ] {
+        let elapsed = std::time::Duration::from_nanos(nanos);
+        assert_eq!(DurationValue::succinct(elapsed).canonical_text(), text);
     }
 }

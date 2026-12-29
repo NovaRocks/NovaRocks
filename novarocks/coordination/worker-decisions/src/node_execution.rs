@@ -73,7 +73,6 @@ pub struct Statistics {
     pub counters: Option<TaskExecutionCounters>,
     pub operators: Option<TerminalStatistics>,
     pub memory: Option<TaskResourceFacts>,
-    pub resources: Option<TaskResourceFacts>,
     pub writer: Option<TaskWriterFacts>,
 }
 

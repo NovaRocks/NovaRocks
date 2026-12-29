@@ -38,6 +38,7 @@ INSERT INTO ${case_db}.t1 VALUES
     ROW(BIGINT '8', TINYINT '-12', INTEGER '-214748364', BIGINT '-922337203685477580', DECIMAL '-17014118346046923173168730371588410572');
 
 -- query 2
+-- @non_trino=Trino returns a value outside DECIMAL(9,0) for the smallest BIGINT.
 SELECT k1,
        TRY_CAST(c_tinyint AS DECIMAL(9,0)),
        TRY_CAST(c_int AS DECIMAL(9,0)),
@@ -106,6 +107,7 @@ FROM ${case_db}.t1 ORDER BY k1;
 SELECT CAST(c_int AS DECIMAL(9,0)) FROM ${case_db}.t1 WHERE k1 = 1;
 
 -- query 13
+-- @non_trino=Trino returns a value outside DECIMAL(9,0) for the smallest BIGINT.
 -- Trino 484 admits this coefficient through an overflowing absolute value.
 -- A successful DECIMAL result must fit its declared precision.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR

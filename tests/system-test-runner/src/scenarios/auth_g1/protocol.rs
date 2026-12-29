@@ -764,6 +764,7 @@ pub(super) fn query_control(
         let running = owner.get(&cursor)?;
         running.assert_success()?;
         let next = running.next_uri()?.context("missing active cursor")?;
+        crate::scenarios::trino_protocol::await_running(&detail)?;
         for suffix in ["", "?pruned=true"] {
             let state = manager.get(&format!("{lookup}{suffix}"))?.json()?;
             ensure!(state["queryId"] == detail.id() && state["state"] == "RUNNING");

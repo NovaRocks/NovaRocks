@@ -272,11 +272,16 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     struct Pages {
         pages: VecDeque<SourcePage>,
         close_release: Option<futures::channel::oneshot::Receiver<()>>,
+        first_page_requested: bool,
     }
     impl Stream for Pages {
         type Item = Result<SourcePage, ConnectorError>;
 
-        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if !std::mem::replace(&mut self.first_page_requested, true) {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             if self.close_release.is_some() {
                 return Poll::Ready(Some(Err(ConnectorError::new(
                     ConnectorErrorKind::CorruptData,
@@ -296,6 +301,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         fn close(mut self: Pin<Box<Self>>) -> BoxFuture<'static, Result<(), ConnectorError>> {
             let release = self.close_release.take();
             Box::pin(async move {
+                tokio::task::yield_now().await;
                 if let Some(release) = release {
                     release.await.expect("test releases the provider close");
                     return Err(ConnectorError::new(
@@ -367,6 +373,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             Ok(Box::pin(Pages {
                 pages: [empty_page, first_nonempty, later_nonempty].into(),
                 close_release: self.close_release.lock().unwrap().take(),
+                first_page_requested: false,
             }))
         }
     }
@@ -457,9 +464,10 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                         ReceivedReadSplit::new(sequence, NODE, adapter.wrap_split(Split))
                     })
                     .into(),
-                true,
+                false,
             )
             .unwrap();
+        let split_queue = queues.queue(NODE).unwrap();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             StopSource::new().view(),
@@ -572,6 +580,14 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 #[cfg(novarocks_dev_controls)]
                 let expected_markers = usize::try_from(sequence).unwrap();
                 host.begin(Instant::now() + Duration::from_secs(3600));
+                if sequence == 2 {
+                    for step in ["the first split is closing", "the splits are switching"] {
+                        assert!(futures::poll!(stream.next()).is_pending());
+                        assert!(!stream.reads_current_page(), "{step}");
+                    }
+                }
+                assert!(futures::poll!(stream.next()).is_pending());
+                assert!(stream.reads_current_page());
                 assert!(stream.next().await.unwrap().unwrap().is_empty());
                 #[cfg(novarocks_dev_controls)]
                 assert_eq!(first_chunks.0.lock().unwrap().len(), expected_markers - 1);
@@ -646,6 +662,15 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 }
             }
             host.begin(Instant::now() + Duration::from_secs(3600));
+            for waiting_for in [
+                "the last split to close",
+                "its turn to switch",
+                "another split",
+            ] {
+                assert!(futures::poll!(stream.next()).is_pending());
+                assert!(!stream.reads_current_page(), "{waiting_for}");
+            }
+            split_queue.offer_splits(NODE, Vec::new(), true).unwrap();
             assert!(stream.next().await.is_none());
             stream.close().await.unwrap();
             assert_readers(2, 2);

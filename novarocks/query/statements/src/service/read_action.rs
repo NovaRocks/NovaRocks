@@ -660,6 +660,9 @@ impl ReadStatementAction {
     }
 }
 impl GovernedStatementAction for ReadStatementAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.preparation_health
             .clone()

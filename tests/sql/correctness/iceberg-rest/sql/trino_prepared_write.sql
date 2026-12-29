@@ -80,6 +80,7 @@ PREPARE invalid_assignment FROM INSERT INTO ice_rest.prepared_write_${uuid0}.ite
 DESCRIBE OUTPUT invalid_assignment;
 
 -- query 17
+-- @non_trino=Trino refuses this with INVALID_PARAMETER_USAGE.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE VIEW ice_rest.prepared_write_${uuid0}.prepared_view AS SELECT ? AS id;
 
@@ -99,6 +100,7 @@ SELECT id FROM ice_rest.prepared_write_${uuid0}.prepared_view;
 DROP VIEW ice_rest.prepared_write_${uuid0}.prepared_view;
 
 -- query 22
+-- @non_trino=Trino refuses this with INVALID_PARAMETER_USAGE.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE MATERIALIZED VIEW ice_rest.prepared_write_${uuid0}.prepared_mv AS SELECT ? AS id;
 

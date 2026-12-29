@@ -22,6 +22,7 @@ use super::execution_detail::{
     StatementDetailPlan, StatementDetailStage, StatementDetailTask,
 };
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_coordination::protocol_facts::StageProgress;
 use novarocks_coordination_types::{
     AttemptConvergenceClosure, AttemptNodeExecutionConvergence, CounterObservation,
 };
@@ -1622,20 +1623,20 @@ impl StageObservation {
 
     fn state(&self, observation_closed: bool) -> Option<StatementStageState> {
         let mut all_terminal = true;
-        let mut all_installed = true;
-        let mut active = false;
-        let mut rejected = false;
+        let mut progress = StageProgress {
+            tasks: self.tasks.len(),
+            ..Default::default()
+        };
         let mut aborting = false;
         let mut aborted = false;
         let mut canceled = false;
         for record in &self.tasks {
             if record.create == CreateEvidence::Rejected {
-                rejected = true;
+                progress.rejected += 1;
                 continue;
             }
             let Some(status) = record.status.as_ref() else {
                 all_terminal = false;
-                all_installed = false;
                 continue;
             };
             let state = status.state();
@@ -1645,8 +1646,8 @@ impl StageObservation {
                 return Some(StatementStageState::Failed);
             }
             all_terminal &= status.is_terminal();
-            all_installed &= status.installed() || status.is_terminal();
-            active |= state != TaskState::Planned;
+            progress.installed += usize::from(status.installed() || status.is_terminal());
+            progress.advanced += usize::from(state != TaskState::Planned);
             aborting |= state == TaskState::Aborting;
             aborted |= state == TaskState::Aborted;
             canceled |= state == TaskState::Canceled;
@@ -1657,19 +1658,19 @@ impl StageObservation {
         Some(if aborting || (aborted && !all_terminal) {
             StatementStageState::Aborting
         } else if all_terminal {
-            if aborted || rejected {
+            if aborted || progress.rejected != 0 {
                 StatementStageState::Aborted
             } else if canceled {
                 StatementStageState::Canceled
             } else {
                 StatementStageState::Finished
             }
-        } else if active {
-            StatementStageState::Running
-        } else if all_installed {
-            StatementStageState::Pending
-        } else {
+        } else if !progress.scheduled() {
             StatementStageState::Planned
+        } else if progress.advanced != 0 {
+            StatementStageState::Running
+        } else {
+            StatementStageState::Pending
         })
     }
 
@@ -1914,6 +1915,12 @@ impl Aggregation {
         );
         sum.physical_written_bytes = add(sum.physical_written_bytes, task.physical_written_bytes);
         sum.cpu_time_nanos = add(sum.cpu_time_nanos, task.cpu_time_nanos);
+        sum.blocked_drivers = add(sum.blocked_drivers, task.blocked_drivers);
+        sum.waiting_for_memory = match (sum.waiting_for_memory, task.waiting_for_memory) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        };
         if include_rows {
             sum.processed_rows = add(sum.processed_rows, task.processed_rows);
         }

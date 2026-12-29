@@ -116,7 +116,7 @@ impl<A: Bindings> Writer<A> {
                                 BackendEffect::RunAttempt { .. },
                                 BackendFact::RunCompleted { .. },
                             ) => {
-                                self.active().publications.note_unobserved_attempt();
+                                self.active().publications.attempt_started();
                                 self.attempt_input(AttemptInput::StartProtocol)?;
                             }
                             (

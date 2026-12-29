@@ -54,7 +54,7 @@ mod async_read;
 pub use async_explain::{ExplainPreparationPorts, PreparedAsyncExplain, PreparedAsyncProfile};
 pub use async_read::{ReadCompilerInput, ReadStatementInput};
 
-fn observe_plan_timing(
+fn observe_analysis_timing(
     control: novarocks_sql::compiler::SqlCompileControl,
     timing: Option<crate::session_control::ClientQueryTiming>,
 ) -> novarocks_sql::compiler::SqlCompileControl {
@@ -67,19 +67,16 @@ fn observe_plan_timing(
         let event = match event {
             SqlFinalPlanEvent::AnalysisStarted => ClientQueryEvent::AnalysisStarted,
             SqlFinalPlanEvent::AnalysisFinished => ClientQueryEvent::AnalysisFinished,
-            SqlFinalPlanEvent::PlanningStarted => ClientQueryEvent::PlanningStarted,
-            SqlFinalPlanEvent::PlanningFinished => ClientQueryEvent::PlanningFinished,
         };
         timing.record(event, ClientQueryTime::now());
     }))
 }
 
 /// Run one read planning segment under the statement's planning limit. The
-/// client timing closes with the segment, after encoding or rendering. A health
-/// failure keeps its own path and is never replaced by the planning limit.
+/// segment also covers encoding or rendering. A health failure keeps its own
+/// path and is never replaced by the planning limit.
 async fn plan_within_limit<T>(
     cancellation: &crate::cancellation::QueryCancellationView,
-    control: &novarocks_sql::compiler::SqlCompileControl,
     planning: impl Future<
         Output = Result<Result<T, CoordinatorQueryCompilerError>, StatementBackendHealthFailure>,
     >,
@@ -88,10 +85,7 @@ async fn plan_within_limit<T>(
         .within_planning_limit(
             async {
                 match planning.await {
-                    Ok(Ok(planned)) => {
-                        control.observe_planning_finished();
-                        Ok(planned)
-                    }
+                    Ok(Ok(planned)) => Ok(planned),
                     Ok(Err(error)) => Err(Ok(error)),
                     Err(health) => Err(Err(health)),
                 }
@@ -326,42 +320,6 @@ pub struct CoordinatorCompletionPorts<'a> {
 #[cfg(test)]
 mod compile_control_tests {
     use super::*;
-
-    #[tokio::test]
-    async fn client_planning_time_ends_after_the_last_planning_step_succeeds() {
-        use novarocks_sql::compiler::{SqlCompileControl, SqlFinalPlanEvent};
-        use std::sync::Mutex;
-
-        let cancellation = crate::cancellation::QueryCancellationSource::new().view();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let observed = Arc::clone(&events);
-        let control =
-            SqlCompileControl::unbounded().with_final_plan_observer(Arc::new(move |event| {
-                observed.lock().unwrap().push(event);
-            }));
-        let encoded = plan_within_limit(&cancellation, &control, async {
-            tokio::task::yield_now().await;
-            assert!(events.lock().unwrap().is_empty());
-            Ok(Ok("package"))
-        })
-        .await;
-        assert!(matches!(encoded, Ok(Ok("package"))));
-        assert_eq!(
-            *events.lock().unwrap(),
-            [SqlFinalPlanEvent::PlanningFinished]
-        );
-
-        events.lock().unwrap().clear();
-        let refused = plan_within_limit::<()>(&cancellation, &control, async {
-            Ok(Err(CoordinatorQueryCompilerError::Engine("refused".into())))
-        })
-        .await;
-        assert!(matches!(
-            refused,
-            Ok(Err(CoordinatorQueryCompilerError::Engine(_)))
-        ));
-        assert!(events.lock().unwrap().is_empty());
-    }
 
     use crate::api::ExecutionFailurePresentation;
     use novarocks_scalar_types::CompileControlError;

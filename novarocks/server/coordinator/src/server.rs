@@ -28,6 +28,7 @@ use tokio::runtime::Handle;
 
 #[cfg(novarocks_dev_controls)]
 mod root_observation_identity;
+mod web_ui;
 
 use crate::capabilities as core_capabilities;
 use novarocks_connector_api::connector::MvStorageObservationPort;
@@ -293,6 +294,12 @@ async fn build_coordinator_role_products(
         .as_ref()
         .and_then(|session| session.statement.as_ref())
     {
+        let queries = Arc::downgrade(&query_application_control);
+        owner
+            .install_summary_reader(Arc::new(move |query| {
+                queries.upgrade()?.observe_original_client_query(query)
+            }))
+            .map_err(CoordinatorApplicationError::server)?;
         // Retain the same actual session owner used by QueryControlService.
         // Each arm snapshots its token once; replacement never refreshes it.
         let observer = Arc::downgrade(owner);
@@ -809,6 +816,8 @@ pub struct CoordinatorManagementServer {
     serving_reader: Arc<LateBoundCoordinatorServingSnapshotReader>,
     cluster_reader: Arc<novarocks_query::worker_snapshot::LateBoundWorkerClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
+    /// Installed with the SQL routes. It stays readable after they leave.
+    query_reader: Arc<std::sync::OnceLock<novarocks_query::session_control::QueryControlService>>,
     #[cfg(test)]
     listener_error: Arc<std::sync::Mutex<Option<String>>>,
     metrics_http_server: PrimaryHttpServers,
@@ -833,20 +842,20 @@ pub fn start_coordinator_management_server(
         shutdown,
         drain_timeout,
         cleanup_timeout,
-        |_| axum::Router::new(),
+        web_ui::monitor_routes,
     )
 }
 
 /// `business` registers UI handlers relative to `/ui/api`, once per protocol
-/// of an enabled UI. Handlers capture late-bound readers and answer 503 until
-/// their service is installed.
+/// of an enabled UI. Both protocols share the readers, and a handler answers
+/// 503 until the ones it needs are installed.
 fn start_management_with_web_ui_business(
     config: &CoordinatorManagementConfig,
     host: &CoordinatorApplicationHost,
     shutdown: &RoleStop,
     drain_timeout: Duration,
     cleanup_timeout: Duration,
-    business: impl Fn(HttpAccess) -> axum::Router,
+    business: impl Fn(HttpAccess, web_ui::MonitorReaders) -> axum::Router,
 ) -> Result<CoordinatorManagementServer, CoordinatorApplicationError> {
     let metrics_registry = crate::metrics::CoordinatorMetricsRegistry::with_role_observations(
         config.process_memory.clone(),
@@ -887,6 +896,16 @@ fn start_management_with_web_ui_business(
         config.installation_id.clone(),
         host.coordinator_process_id(),
     ));
+    let monitor = web_ui::MonitorReaders {
+        identity: Arc::clone(&identity),
+        host: config.reference_host.clone(),
+        version: config.node_version.clone(),
+        environment: config.environment.clone(),
+        started_at: config.started_at,
+        serving: Arc::clone(&serving_reader),
+        workers: Arc::clone(&cluster_reader),
+        queries: Arc::default(),
+    };
     let info = NodeInfo::new(
         identity.node_id().to_owned(),
         config.node_version.as_str().to_owned(),
@@ -971,7 +990,7 @@ fn start_management_with_web_ui_business(
                 Arc::clone(web_ui),
                 Arc::clone(authentication),
                 Arc::clone(&user_groups),
-                business(primary_access),
+                business(primary_access, monitor.clone()),
             )),
             None => router,
         };
@@ -1034,6 +1053,7 @@ fn start_management_with_web_ui_business(
         serving_reader,
         cluster_reader,
         convergence_reader,
+        query_reader: monitor.queries,
         #[cfg(test)]
         listener_error: Arc::default(),
         metrics_http_server,
@@ -1270,6 +1290,8 @@ async fn run_client_listeners_with_supervision(
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
+        management_server.query_reader.set(query_control.clone())
+            .map_err(|_| CoordinatorApplicationError::server("coordinator query reader is already installed"))?;
         let metrics = management_server.metrics_registry.install_mv_reconciliation(reconciliation.count_entries())
             .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_query_history(query_control)

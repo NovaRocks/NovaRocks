@@ -3619,6 +3619,7 @@ dependencies = [
  "novarocks-catalog-types",
  "novarocks-cluster-types",
  "novarocks-collection-functions",
+ "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-coordination",

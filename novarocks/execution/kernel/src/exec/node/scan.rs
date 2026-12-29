@@ -32,6 +32,11 @@ use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 pub trait ScanChunkStream:
     Stream<Item = crate::runtime::task::ExecutionResult<Chunk>> + Send
 {
+    /// Whether the last `Poll::Pending` waits for the next page of the split
+    /// being read. Waiting for another split, for a close or for a turn is
+    /// not a page read, and neither is read-ahead for a later split.
+    fn reads_current_page(&self) -> bool;
+
     /// A pending poll can continue an admitted page only while its split is
     /// still held. Queue and capacity waits require a fresh intake decision.
     /// A dedicated stream owns its input until the end.
@@ -39,7 +44,8 @@ pub trait ScanChunkStream:
         true
     }
 
-    /// Ends this driver's delivery and asks its operations to stop.
+    /// Ends this driver's delivery and asks its operations to stop, before
+    /// returning.
     ///
     /// The returned future observes this driver's exit. The last driver also
     /// observes shared read-ahead. It reports the first error among them.

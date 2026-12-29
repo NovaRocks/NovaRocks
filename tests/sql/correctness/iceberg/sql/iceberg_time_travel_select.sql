@@ -30,6 +30,7 @@ CREATE TABLE t_tt_${uuid0} (id INT, v INT);
 INSERT INTO t_tt_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 3
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 CREATE BRANCH backup IN TABLE ice_rest.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
 
@@ -44,10 +45,12 @@ SELECT id, v FROM t_tt_${uuid0} ORDER BY id;
 SELECT id, v FROM t_tt_${uuid0} FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 7 FOR VERSION AS OF 'backup' sees only the pre-third-row state (2 rows).
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @nova_extension=iceberg version-reference reads
 SELECT id, v FROM t_tt_${uuid0} FOR VERSION AS OF 'backup' ORDER BY id;
 
 -- query 8 cross-ref join main (3 rows) LEFT JOIN backup (2 rows) on id.
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT
   m.id AS main_id, m.v AS main_v,
   b.id AS bak_id, b.v AS bak_v
@@ -57,7 +60,12 @@ SELECT
   ORDER BY m.id;
 
 -- query 9
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH backup IN TABLE ice_rest.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
+
+-- query 10
+-- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_tt_db_${uuid0}.t_tt_${uuid0};
 DROP SCHEMA ice_rest.iceberg_tt_db_${uuid0};
+

@@ -18,6 +18,8 @@
 -- @order_sensitive=true
 -- Denylist coverage: each reserved category errors clearly.
 
+-- @skip_trino=The case checks which table properties NovaRocks reserves.
+
 -- query 1
 CREATE SCHEMA ice_rest.tblprops_reject_${uuid0};
 USE ice_rest.tblprops_reject_${uuid0};

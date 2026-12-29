@@ -52,9 +52,6 @@ impl NodeExecutionCore {
         if let Some(memory) = statistics.memory {
             record.resources = record.resources.with_memory_report(memory);
         }
-        if let Some(resources) = statistics.resources {
-            record.resources = record.resources.with_non_memory_report(resources);
-        }
         if !changed && previous == record.resources {
             return Ok(());
         }

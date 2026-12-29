@@ -20,6 +20,8 @@
 -- not merely a frontend presentation. Each check lists the snapshots in commit order
 -- with the distinct counts that their own StatisticsFile registers.
 
+-- @skip_trino=The case checks when NovaRocks writes statistics files for a NovaRocks table property.
+
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest.nr_collect_on_write_${uuid0};

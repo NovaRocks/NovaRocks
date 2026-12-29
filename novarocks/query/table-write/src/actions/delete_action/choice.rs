@@ -277,6 +277,9 @@ impl DeleteChoice {
 }
 
 impl GovernedStatementAction for DeleteChoice {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         if let Some(action) = &self.action {
             return action.external_effect_disposition();
@@ -388,6 +391,10 @@ impl GovernedStatementAction for DeleteChoice {
                     if let Err(error) = self.prepare_commit(owner, original, condition, payload) {
                         self.answer = Some(Err(error));
                     } else {
+                        // The commit is all the work of this DELETE.
+                        if let Some(statement) = owner.decision() {
+                            statement.begin_execution();
+                        }
                         ready!(self.poll_commit(cx));
                     }
                 }

@@ -288,7 +288,6 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
                             .logical_estimates(bound, binding, result.summary)
                             .await,
                     )?;
-                    control.observe_planning_finished();
                     Ok(DisplayStatistics::Projected(estimates))
                 },
                 compile_error,

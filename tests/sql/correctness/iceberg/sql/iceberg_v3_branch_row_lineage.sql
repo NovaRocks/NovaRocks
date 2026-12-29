@@ -41,27 +41,33 @@ EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.ns_${uuid0}.brlineage VALUES (0, 0)
 INSERT INTO ice_rest.ns_${uuid0}.brlineage VALUES ROW(1, 10), ROW(2, 20), ROW(3, 30);
 
 -- query 4
+-- @skip_trino=Trino cannot create Iceberg tags. Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- Tag and branch off the initial state.
 ALTER TABLE ice_rest.ns_${uuid0}.brlineage EXECUTE create_tag(name => 'snap0', replace => false, if_not_exists => false);
 CREATE BRANCH feat IN TABLE ice_rest.ns_${uuid0}.brlineage;
 
 -- query 5
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.ns_${uuid0}.brlineage @feat VALUES (40, 40);
 
 -- query 6
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.ns_${uuid0}.brlineage @snap0 VALUES (41, 41);
 
 -- query 7
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 EXPLAIN (TYPE VALIDATE) INSERT INTO ice_rest.ns_${uuid0}.brlineage @missing VALUES (42, 42);
 
 -- query 8
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
 INSERT INTO ice_rest.ns_${uuid0}.brlineage @snap0 VALUES (43, 43);
 
 -- query 9
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 -- Mutate the branch only.
 INSERT INTO ice_rest.ns_${uuid0}.brlineage @feat VALUES (4, 40);
@@ -69,12 +75,14 @@ UPDATE ice_rest.ns_${uuid0}.brlineage @feat SET v = 99 WHERE id = 2;
 DELETE FROM ice_rest.ns_${uuid0}.brlineage @feat WHERE id = 3;
 
 -- query 10
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 -- main is unchanged: still 3 rows with their original row-lineage triples.
 -- @db=ice_rest.ns_${uuid0}
 SELECT count() AS n_main_rows, count(DISTINCT _row_id) AS n_main_unique
   FROM brlineage;
 
 -- query 11
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- main is identical to the snap0 tag (no diff in row-lineage triples).
 -- @db=ice_rest.ns_${uuid0}
 SELECT count(*) AS n_main_diverged
@@ -86,12 +94,14 @@ SELECT count(*) AS n_main_diverged
   ) diff;
 
 -- query 12
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- branch_feat sees: 1 (unchanged), 2 (UPDATEd, _row_id preserved), 4 (new).
 -- @db=ice_rest.ns_${uuid0}
 SELECT count() AS n_branch_rows, count(DISTINCT _row_id) AS n_branch_unique
   FROM brlineage FOR VERSION AS OF 'feat';
 
 -- query 13
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- The UPDATEd row on branch retains its main-side _row_id (V3 row-lineage
 -- preservation under UPDATE). Compare id=2's _row_id between snap0 and
 -- branch_feat — they must be identical.
@@ -103,6 +113,7 @@ SELECT
   AS row_id_preserved_under_branch_update;
 
 -- query 14
+-- @skip_trino=Trino cannot create Iceberg tags. Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.ns_${uuid0}.brlineage EXECUTE drop_tag(name => 'snap0', if_exists => false);
 DROP BRANCH feat IN TABLE ice_rest.ns_${uuid0}.brlineage;
