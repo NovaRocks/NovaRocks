@@ -1794,6 +1794,7 @@ fn details_list_the_slowest_rules_and_history_keeps_all_of_them() {
             .get_live(registration.id().as_str(), fixture.at(5).monotonic)
             .unwrap();
         let kept = row.detail(
+            fixture.control.process,
             ClientQueryColumns::default(),
             fixture.at(5),
             false,

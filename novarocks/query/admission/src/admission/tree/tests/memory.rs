@@ -266,3 +266,93 @@ fn recovery_and_the_operation_selecting_the_waiter_are_independent() {
     c.finish();
     a.finish();
 }
+
+#[test]
+fn waiting_observer_sees_only_final_balances_and_the_grant_in_the_same_update() {
+    use crate::MemoryEventKind::*;
+    let q=scheduler();
+    let path=[("parent",configured(Bytes(8),true)),("leaf",configured(Bytes(8),false))];
+    let mut a=active(&q,&path,1);
+    let mut b=active(&q,&path,2);
+    report(&q,1,30,9,3);
+    let place=q.statement();
+    let (tx,rx)=std::sync::mpsc::channel();
+    let original=q.clone();
+    place.observe_memory(move |e|{
+        // Delivery must run after both original locks have been released.
+        let _=original.snapshot();
+        tx.send((e.kind,e.path.update.sequence,e.path.groups[0].bytes,e.path.groups[1].quota.running)).unwrap();
+    });
+    let claim=place.submit(Binding::new(&path).schedule(1),None,Arc::new(Balance(3))).unwrap();
+    report(&q,2,30,3,9);
+    report(&q,3,30,3,0);
+    drop(claim);
+    let events=rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(events.iter().map(|e|e.0).collect::<Vec<_>>(),[Queued,Applied,Applied,Granted,Returned]);
+    assert_eq!(events[1].2,12);
+    assert_eq!(events[2].2,3);
+    assert_eq!(events[2].1,events[3].1);
+    assert_eq!((events[2].3,events[3].3,events[4].3),(2,3,2));
+    let groups=q.exported_groups();
+    assert_eq!(groups.len(),1);
+    assert_eq!(groups[0].stats.started,3);
+    a.finish();
+    b.finish();
+}
+
+#[tokio::test(start_paused=true)]
+async fn only_the_last_restriction_on_the_path_explains_eligibility() {
+    for memory_last in [true,false] {
+        let q=scheduler();
+        let mut parent=settings(4,2);
+        parent.quotas=QuotaSettings::default().with_cpu(None,10,1000);
+        let mut leaf=configured(Bytes(8),true);
+        leaf.quotas=QuotaSettings::default().with_scan(20,1000);
+        let path=[("parent",parent),("leaf",leaf)];
+        let mut held=active(&q,&path,1);
+        let (mut work,meter)=super::quotas::metered(&q,&path);
+        meter.set(10,20);
+        q.begin_quota_refresh().finish_with_memory(crate::MemorySummary::default(),&|_,_|9);
+        let mut w=submit(&q,&path,1);
+        w.pending();
+        let blocked=w.place.observation().snapshot().blocked.unwrap();
+        assert!(blocked.groups[0].quota.cpu_blocked && blocked.groups[1].quota.scan_blocked);
+        if !memory_last {report(&q,2,30,8,0); w.pending();}
+        tokio::time::advance(Duration::from_secs(1)).await;
+        q.refresh_quotas();
+        if memory_last {w.pending(); report(&q,3,30,8,0);}
+        let grant=w.place.observation().snapshot().grant.unwrap();
+        if memory_last {
+            assert!(grant.groups[0].relief.is_none());
+            assert!(grant.groups[1].relief.unwrap().cleared.memory);
+        } else {
+            assert!(grant.groups[0].relief.unwrap().cleared.cpu);
+            assert!(grant.groups[1].relief.unwrap().cleared.scan);
+        }
+        w.finish();
+        work.finish();
+        held.finish();
+    }
+}
+
+#[test]
+fn siblings_share_the_parent_balance_but_do_not_share_the_leaf_limit() {
+    for limit in [11,12] {
+        let q=scheduler();
+        let root=GroupSettings{max_queued:Some(2),hard_concurrency_limit:4,..configured(Bytes(limit),true)};
+        let left=[("p",root),("a",configured(Bytes(2),true))];
+        let right=[("p",root),("b",configured(Bytes(10),true))];
+        let mut a=active(&q,&left,1);
+        let mut b=active(&q,&right,2);
+        report(&q,1,30,3,9);
+        let mut aw=submit(&q,&left,1);
+        let mut bw=submit(&q,&right,1);
+        aw.pending();
+        if limit==11 {bw.pending();}else{bw.finish();}
+        a.finish();
+        assert_eq!(q.exported_groups()[0].stats.bytes,9);
+        if limit==11 {bw.finish();}
+        aw.finish();
+        b.finish();
+    }
+}
