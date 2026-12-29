@@ -247,6 +247,13 @@ fn data_file_admission_checks_every_nested_logical_type() {
             .build()
             .unwrap();
         validate_data_file_schema(&schema, 3, "ice.db.t").unwrap();
+        let refusal = validate_mv_storage_schema(&schema, "ice.db.t").unwrap_err();
+        assert_eq!(refusal.kind(), ConnectorErrorKind::Unsupported);
+        assert!(
+            refusal
+                .to_string()
+                .contains(&format!("column payload{suffix}"))
+        );
         assert!(
             crate::commit::frozen_write::validate_equality_key_type(
                 &schema.field_by_id(1).unwrap().field_type

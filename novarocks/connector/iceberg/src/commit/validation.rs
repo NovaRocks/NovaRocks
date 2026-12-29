@@ -60,6 +60,39 @@ pub(crate) fn validate_data_file_schema(
     Ok(())
 }
 
+/// A materialized view also needs its storage mapping and refresh
+/// expressions to agree on a representation for each logical domain.
+pub(crate) fn validate_mv_storage_schema(
+    schema: &crate::iceberg::spec::Schema,
+    table: &str,
+) -> Result<(), ConnectorError> {
+    use crate::iceberg::spec::{PrimitiveType, Type};
+    let field = schema
+        .field_id_to_fields()
+        .values()
+        .filter_map(|field| {
+            let kind = match field.field_type.as_ref() {
+                Type::Primitive(PrimitiveType::Uuid) => "UUID",
+                Type::Variant(_) => "VARIANT",
+                _ => return None,
+            };
+            Some((field.id, kind))
+        })
+        .min();
+    if let Some((id, kind)) = field {
+        let path = schema.name_by_field_id(id).ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::Internal,
+                format!("unnamed Iceberg field {id}"),
+            )
+        })?;
+        return Err(ConnectorError::new(ConnectorErrorKind::Unsupported,
+            format!("Iceberg materialized view storage does not support {kind}: table {table}, column {path}"))
+            .with_public_failure_detail());
+    }
+    Ok(())
+}
+
 /// The write type diagnostic may cross an existence read before it is admitted
 /// as a failure. Keep its original message in that preparation result.
 pub(crate) struct IcebergWriteTypeRefusal(String);

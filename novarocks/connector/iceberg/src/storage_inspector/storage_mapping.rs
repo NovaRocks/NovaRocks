@@ -131,9 +131,8 @@ impl IcebergStorageInspector {
                 "MV mapping differs from the originally observed Iceberg schema",
             ));
         }
-        crate::commit::validation::validate_data_file_schema(
+        crate::commit::validation::validate_mv_storage_schema(
             &schema,
-            table.format_version() as u8,
             &format!(
                 "{}.{}.{}",
                 metadata.identity.catalog_name.as_str(),

@@ -42,5 +42,13 @@ UPDATE ice_rest_add_files.${case_db}.java_variant_nested_${uuid0} SET id=11 WHER
 SELECT id, CAST(st.v AS INTEGER) AS n FROM ice_rest_add_files.${case_db}.java_variant_nested_${uuid0} ORDER BY id;
 
 -- query 6
+-- @result_contains=IRU9_NESTED_READBACK_OK
+shell: set -eu
+receipt_parent="${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/iceberg-variant"
+mkdir -p "$receipt_parent"
+receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
+"${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode observe --namespace ${case_db} --table java_variant_nested_${uuid0} --output "$receipt_dir"
+
+-- query 7
 -- @skip_result_check=true
 DROP TABLE ice_rest_add_files.${case_db}.java_variant_nested_${uuid0} ;

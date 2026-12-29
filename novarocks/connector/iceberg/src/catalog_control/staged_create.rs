@@ -336,6 +336,10 @@ fn prepare_mv_staged_table(
         storage.stateless_output_declarations(),
         aggregate_state,
     )?;
+    crate::commit::validation::validate_mv_storage_schema(
+        &prepared.schema,
+        &format!("{}.{}", request.table.namespace, request.table.table),
+    )?;
     if let Some(sort) = sort {
         prepared.sort_order = Some(bind_identity_sort(&prepared.schema, sort, control)?);
     }
