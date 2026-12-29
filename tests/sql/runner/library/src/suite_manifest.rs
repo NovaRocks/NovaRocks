@@ -271,24 +271,6 @@ pub enum CaseInputRecipe {
     HmsReadOnlyCompatibilityV1,
 }
 
-/// Versioned initial session inputs for every case in this suite.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct SuiteSessionDefaults {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pipeline_dop: Option<u32>,
-}
-
-impl SuiteSessionDefaults {
-    pub(crate) fn validate(&self) -> Result<()> {
-        anyhow::ensure!(
-            self.pipeline_dop != Some(0),
-            "suite session pipeline_dop must be positive"
-        );
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HeavyDeclaration {
@@ -682,27 +664,6 @@ heavy = { reason = "cost", detail = "" }
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn suite_session_defaults_are_explicit_positive_and_closed() {
-        let absent = SuiteManifest::parse("").unwrap();
-        assert_eq!(absent.conditions.session, None);
-        for dop in [1, 5, u32::MAX] {
-            let manifest =
-                validate_member(&format!("[conditions.session]\npipeline_dop = {dop}\n")).unwrap();
-            assert_eq!(manifest.conditions.session.unwrap().pipeline_dop, Some(dop));
-        }
-        for input in [
-            "[conditions.session]\npipeline_dop = 0\n",
-            "[conditions.session]\npipeline_dop = -1\n",
-            "[conditions.session]\npipeline_dop = 4294967296\n",
-            "[conditions.session]\npipeline_dop = 1.5\n",
-            "[conditions.session]\npipeline_dop = '5'\n",
-            "[conditions.session]\npipeline_dop = 5\nunknown = true\n",
-        ] {
-            assert!(validate_member(input).is_err(), "accepted {input:?}");
-        }
     }
 
     #[test]

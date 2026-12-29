@@ -36,7 +36,7 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
         TaskCreationFacts {
             identity,
             node_execution: node_execution(backend),
-            pipeline_dop: NonZeroUsize::new(1).unwrap(),
+            width: NonZeroUsize::new(1).unwrap().into(),
             split_plan_nodes: Vec::new(),
         },
         &crate::task_execution::creation::CREATION,

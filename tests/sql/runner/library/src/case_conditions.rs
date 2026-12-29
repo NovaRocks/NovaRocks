@@ -18,7 +18,7 @@
 use crate::parser::CaseSourceDefinition;
 use crate::preconfigured_catalogs::CatalogPurpose;
 use crate::suite_manifest::{
-    CaseInputRecipe, EnvInput, HeavyDeclaration, PreparedDatasetRequirement, SuiteSessionDefaults,
+    CaseInputRecipe, EnvInput, HeavyDeclaration, PreparedDatasetRequirement,
 };
 use anyhow::{Result, ensure};
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
@@ -63,8 +63,6 @@ pub struct CaseConditions {
     pub default_db: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_case_db: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<SuiteSessionDefaults>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -166,7 +164,6 @@ impl CaseConditions {
             default_catalog,
             default_db,
             auto_case_db,
-            session,
         );
         if case.is_some_and(|case| case.explicit_only == Some(false) && case.heavy.is_none()) {
             resolved.conditions.heavy = None;
@@ -210,9 +207,6 @@ impl CaseRequirements {
         );
         if let Some(heavy) = &c.heavy {
             ensure!(!heavy.detail.trim().is_empty(), "heavy requires detail");
-        }
-        if let Some(session) = &c.session {
-            session.validate()?;
         }
         if let Some(dataset) = &c.prepared_dataset {
             ensure!(
@@ -302,7 +296,6 @@ impl CaseRequirements {
         use_default!(query_timeout_secs, DEFAULT_QUERY_TIMEOUT_SECS);
         use_default!(auto_case_db, false);
         use_default!(explicit_only, false);
-        use_default!(session, SuiteSessionDefaults::default());
     }
 
     pub(crate) fn derive_from_source(
@@ -702,7 +695,6 @@ mod tests {
             auto_case_db = true
             heavy = { reason = "cost", detail = "long verification" }
             env_inputs = [{ name = "FIXTURE", kind = "value" }]
-            session = { pipeline_dop = 5 }
             "#,
         )
         .unwrap();
@@ -711,7 +703,6 @@ mod tests {
             explicit_only = false
             auto_case_db = false
             env_inputs = []
-            session = {}
             "#,
         )
         .unwrap();
@@ -721,10 +712,6 @@ mod tests {
         assert_eq!(resolved.conditions.auto_case_db, Some(false));
         assert_eq!(resolved.conditions.heavy, None);
         assert_eq!(resolved.conditions.env_inputs, Some(vec![]));
-        assert_eq!(
-            resolved.conditions.session,
-            Some(SuiteSessionDefaults::default())
-        );
         assert_eq!(
             resolved.sources["env_inputs"],
             vec![ConditionSource::Manifest {

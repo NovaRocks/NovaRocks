@@ -108,7 +108,7 @@ pub trait FrozenFragment: std::fmt::Debug + Send + Sync {
 #[derive(Debug)]
 pub struct TaskPlanFacts {
     pub fragment: Arc<dyn FrozenFragment>,
-    pub pipeline_dop: std::num::NonZeroUsize,
+    pub width: novarocks_execution_types::descriptor::TaskWidth,
 }
 
 /// Binds each static sink branch of one producer fragment to the logical edge
@@ -538,10 +538,7 @@ fn bind_creation_seed(
     facts: TaskPlanFacts,
     creation: &'static CreationServices,
 ) -> Result<TaskCreationSeed, GraphError> {
-    let TaskPlanFacts {
-        fragment,
-        pipeline_dop,
-    } = facts;
+    let TaskPlanFacts { fragment, width } = facts;
     if fragment.fragment_id() != node.fragment_id {
         return Err(GraphError::Schedule(format!(
             "task {} of fragment {} was handed the frozen plan of fragment {}",
@@ -561,7 +558,7 @@ fn bind_creation_seed(
         TaskCreationFacts {
             identity: node.identity,
             node_execution: node.node_execution,
-            pipeline_dop,
+            width,
             split_plan_nodes: node.split_plan_nodes.clone(),
         },
         creation,
@@ -788,7 +785,12 @@ pub fn build_task_graph_from_manifest(
                             "position-shard producer {producer} has no backend placement",
                         ))
                     })?;
-                u32::try_from(task.pipeline_dop.get())
+                let novarocks_execution_types::descriptor::TaskWidth::Bound(width) = task.width else {
+                    return Err(GraphError::Schedule(format!(
+                        "position-shard producer {producer} requires a bound width",
+                    )));
+                };
+                u32::try_from(width.get())
                     .ok()
                     .and_then(std::num::NonZeroU32::new)
                     .ok_or_else(|| {

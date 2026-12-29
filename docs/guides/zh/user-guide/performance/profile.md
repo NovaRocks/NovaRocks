@@ -93,6 +93,21 @@ RESET SESSION enable_dynamic_filtering;
 | 静态谓词和运行时过滤 | `novarocks_enable_connector_static_predicate_pushdown`、`enable_dynamic_filtering`。二者在不同阶段生效 |
 | 连接顺序 | [`join_reordering_strategy`](../configuration/session-usage.md#join_reordering_strategy)，做法见 [SSB 实验](ssb.md)。记录实际 Join 树 |
 | 缓存 | `novarocks_enable_scan_datacache` 控制读已有条目，`novarocks_enable_populate_datacache` 控制填充，分别记录冷、热状态 |
-| 并行度与改写 | `novarocks_pipeline_dop`、`novarocks_enable_materialized_view_rewrite`。调整前记录基线和当前可用资源 |
+| 并行度与改写 | `task_concurrency`、`max_drivers_per_task`、`novarocks_enable_materialized_view_rewrite`。调整前记录基线和当前可用资源 |
 
 如果结果的行数、类型、NULL 或金额变化，先暂停性能结论，保留两份原始查询与输出。完成后按[原例清理](README.md#清理与下一步)。
+
+## 扫描与计算并行度
+
+普通 EXPLAIN 给出计划允许的单路或多路及显式约束。要知道实际执行了几路，用 EXPLAIN ANALYZE 找到 `ScanParallelism`，按 Task 和扫描节点分别看。
+
+| 观察项 | 怎样解释 |
+|---|---|
+| `ConnectorSessionConcurrency`、`ConnectorSessionScanLimit` | 用户显式提出的计算和扫描请求。未设置时省略 |
+| `ConnectorWorkerConcurrency`、`ConnectorWorkerScanLimit` | Worker 的显式计算宽度与本机扫描上限。位置分片发送端另列 `ConnectorPositionSenderWidth` |
+| `ConnectorDriverThreads`、`ConnectorTaskLimit` | Worker 的 Driver 线程数以及部署与会话共同确定的 Task 扫描上限 |
+| `ConnectorScanWidth`、`ConnectorComputeWidth` | 安装的扫描路数、选定的计算宽度。部分下游流水线有自己的单路要求 |
+| `ConnectorPeakActiveSplits`、`ConnectorPeakActiveReaders` | 组内同时持有的 Split 和打开的 Reader 各自的峰值。等 I/O 或关闭也会占用名额 |
+| `ConnectorTaskPeakActiveSplits` | Task 所有扫描同时持有 Split 的峰值。不同节点的峰值可能出现在不同时刻，勿相加 |
+
+例如十核 Worker 上，计算自动请求可从同规格 FE 过去的 5 路变为 10 路。无分区 INSERT 和 CTAS 中，各个写入 Driver 可以分别开文件和缓冲行组。更多写者可能产生更多小文件并提高峰值内存。用相同输入比较文件数、平均大小、峰值内存和耗时，无法从宽度直接推算涨幅。[`max_drivers_per_task`](../configuration/session-usage.md#max_drivers_per_task) 只收紧扫描。需要限制写入侧计算宽度时，单独调整 [`task_concurrency`](../configuration/session-usage.md#task_concurrency)。

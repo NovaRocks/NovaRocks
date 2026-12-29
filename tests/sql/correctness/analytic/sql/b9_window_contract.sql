@@ -618,7 +618,7 @@ SELECT k, rn, partition_size FROM (
 ) counted WHERE rn=1 ORDER BY k;
 
 -- query 100
-WITH SESSION novarocks_pipeline_dop=4
+WITH SESSION task_concurrency=4
 SELECT k, n FROM (
     SELECT k, rn AS n FROM (
         SELECT k, row_number() OVER (PARTITION BY k) AS rn
@@ -627,7 +627,7 @@ SELECT k, n FROM (
 ) projected WHERE n IN (1,3) ORDER BY k,n;
 
 -- query 101
-WITH SESSION novarocks_pipeline_dop=4
+WITH SESSION task_concurrency=4
 SELECT a,b,c,
        lag(v) OVER (PARTITION BY a,b ORDER BY c) AS prev_asc,
        lag(v) OVER (PARTITION BY a,b ORDER BY c DESC) AS prev_desc
@@ -641,7 +641,7 @@ SELECT i, rank() OVER (PARTITION BY k ORDER BY d) AS r,
 FROM (VALUES (1,1,10),(1,1,20),(1,2,30)) t(k,d,i) ORDER BY i;
 
 -- query 103
-WITH SESSION novarocks_pipeline_dop=1
+WITH SESSION task_concurrency=1
 SELECT a, count(*) AS n, min(rn) AS first_number, max(rn) AS last_number,
        bool_and(r=a) AS correct_rank
 FROM (
@@ -654,7 +654,7 @@ FROM (
 ) ranked GROUP BY a ORDER BY a;
 
 -- query 104
-WITH SESSION novarocks_pipeline_dop=4
+WITH SESSION task_concurrency=4
 SELECT a, count(*) AS n, min(rn) AS first_number, max(rn) AS last_number,
        bool_and(r=a) AS correct_rank
 FROM (

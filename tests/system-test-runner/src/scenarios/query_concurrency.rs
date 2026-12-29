@@ -1092,8 +1092,8 @@ fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessCo
     // while isolating queue and credit behavior from host CPU saturation.
     overlay.set(
         RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+        RoleFile::Config,
+        "task.max-worker-threads",
         "1",
     );
     overlay

@@ -625,6 +625,20 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Time to retain terminal Task and node execution information";
     Server, "task.termination-timeout", Both, Supported(Duration), Trino("1m"),
         "Time to wait for local work to terminate before detaching it";
+    Server, "task.concurrency", Both, Supported(Text), DerivedByOwner("Available processors, at least two"),
+        "Local computation width request for this role";
+    Server, "task.max-worker-threads", Both, Supported(Text), DerivedByOwner("Available processors"),
+        "Driver threads on the worker, as a count or a multiple of available processors";
+    Server, "task.max-drivers-per-task", Both, Supported(Text), Trino("2147483647"),
+        "Maximum active scan splits per task on the worker";
+    Server, "task.min-drivers", Both, AcceptedNoEffect(Impact::Performance), Unavailable,
+        "Worker minimum driver target is not applied";
+    Server, "task.min-drivers-per-task", Both, AcceptedNoEffect(Impact::Performance), Unavailable,
+        "Per-task driver reservation is not applied";
+    Server, "task.initial-splits-per-node", Both, AcceptedNoEffect(Impact::Performance), Unavailable,
+        "Initial split target is not applied";
+    Server, "task.split-concurrency-adjustment-interval", Both, AcceptedNoEffect(Impact::Performance), Unavailable,
+        "Periodic split concurrency adjustment is not applied";
     Server, "shutdown.grace-period", Both, Supported(Duration), Trino("2m"),
         "Wait before and after in-flight work during a remote worker shutdown; no effect on the coordinator";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
@@ -813,8 +827,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Process memory bound";
     Sidecar, "novarocks.runtime.optimizer-query-mem-limit-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.pipeline-exec-thread-pool-thread-num", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
+    Sidecar, "novarocks.runtime.pipeline-exec-thread-pool-thread-num", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Coordinator CPU executor thread count";
     Sidecar, "novarocks.runtime.prefetch-input-bytes-per-stream", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
     Sidecar, "novarocks.runtime.prefetch-max-candidates", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

@@ -197,6 +197,7 @@ pub trait ReadRewriteInput: Send + Sync {
 pub enum CompletedReadCpuInput {
     Encoding(Box<ReadEncodingInput>),
     ExplainRender {
+        explicit_concurrency: bool,
         budget: ExplainRenderBudget,
         control: SqlCompileControl,
     },
@@ -553,13 +554,14 @@ impl PlanningCpuOriginal {
                 PlanningCpuOutput::Encoded(Box::new(Self::encode(body, *input)))
             }
             PlanningCpuInput::Completed(CompletedReadCpuInput::ExplainRender {
+                explicit_concurrency,
                 budget,
                 control,
             }) => PlanningCpuOutput::Rendered(
                 body.candidate
                     .as_ref()
                     .expect("original explain candidate")
-                    .render_explain_lines(budget, &control),
+                    .render_explain_lines(explicit_concurrency, budget, &control),
             ),
             PlanningCpuInput::LogicalCatalog(input) => {
                 let LogicalCatalogInput {

@@ -20,6 +20,7 @@
 -- 2. A child Sort that already provides the required ORDER BY for a
 --    non-partitioned window must not be wrapped in another equivalent Sort.
 -- query 1
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT SUM(v) OVER (ORDER BY id NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_sum
 FROM (
@@ -48,7 +49,7 @@ ORDER BY id NULLS FIRST;
 -- @result_contains=prefix=2, sort=Direct
 -- @result_not_contains=lane-input [
 -- @result_not_contains=SORT BY [
-EXPLAIN WITH SESSION novarocks_pipeline_dop = 4
+EXPLAIN WITH SESSION task_concurrency = 4
 SELECT rank() OVER (PARTITION BY a ORDER BY b)
 FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
       ORDER BY a NULLS FIRST,b LIMIT 100) s;
@@ -58,7 +59,7 @@ FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
 -- @skip_result_check=true
 -- @result_contains=prefix=1, sort=Incremental
 -- @result_not_contains=LOCAL EXCHANGE
-EXPLAIN WITH SESSION novarocks_pipeline_dop = 1
+EXPLAIN WITH SESSION task_concurrency = 1
 SELECT rank() OVER (PARTITION BY a ORDER BY b)
 FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
       ORDER BY a DESC LIMIT 100) s;

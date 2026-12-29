@@ -26,7 +26,7 @@ INSERT INTO ${case_db}.multicast_source
 SELECT sequential_number, sequential_number % 17, sequential_number % 12
 FROM TABLE(sequence(1, 13056));
 
-SET SESSION novarocks_pipeline_dop = 4;
+SET SESSION task_concurrency = 4;
 SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- @skip_result_check=true

@@ -138,8 +138,11 @@
 | [`sink.max-buffer-size`](query-keys.md#sinkmax-buffer-size) | worker | supported |
 | [`sql.forced-session-time-zone`](query-keys.md#sqlforced-session-time-zone) | coordinator | supported |
 | [`task.client.timeout`](query-keys.md#taskclienttimeout) | worker | supported |
+| [`task.concurrency`](runtime-keys.md#taskconcurrency) | coordinator, worker | supported |
 | [`task.info.max-age`](query-keys.md#taskinfomax-age) | worker | supported |
+| [`task.max-drivers-per-task`](runtime-keys.md#taskmax-drivers-per-task) | coordinator, worker | supported |
 | [`task.max-local-exchange-buffer-size`](query-keys.md#taskmax-local-exchange-buffer-size) | worker | supported |
+| [`task.max-worker-threads`](runtime-keys.md#taskmax-worker-threads) | coordinator, worker | supported |
 | [`task.termination-timeout`](query-keys.md#tasktermination-timeout) | coordinator, worker | supported |
 
 ## `node.properties`
@@ -214,7 +217,7 @@
 | [`novarocks.runtime.mem-limit`](query-keys.md#novarocksruntimemem-limit) | coordinator, worker | supported |
 | [`novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms`](runtime-keys.md#novarocksruntimemv-rewrite-index-reconciliation-interval-ms) | coordinator | supported |
 | [`novarocks.runtime.optimizer-query-mem-limit-bytes`](query-keys.md#novarocksruntimeoptimizer-query-mem-limit-bytes) | coordinator | supported |
-| [`novarocks.runtime.pipeline-exec-thread-pool-thread-num`](runtime-keys.md#novarocksruntimepipeline-exec-thread-pool-thread-num) | coordinator, worker | supported |
+| [`novarocks.runtime.pipeline-exec-thread-pool-thread-num`](runtime-keys.md#novarocksruntimepipeline-exec-thread-pool-thread-num) | coordinator | supported |
 | [`novarocks.runtime.prefetch-input-bytes-per-stream`](runtime-keys.md#novarocksruntimeprefetch-input-bytes-per-stream) | worker | supported |
 | [`novarocks.runtime.prefetch-max-candidates`](runtime-keys.md#novarocksruntimeprefetch-max-candidates) | worker | supported |
 | [`novarocks.runtime.prefetch-pause-release-ms`](runtime-keys.md#novarocksruntimeprefetch-pause-release-ms) | worker | supported |

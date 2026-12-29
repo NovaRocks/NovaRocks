@@ -29,7 +29,8 @@ pub struct QueryOptions {
     pub query_deadline: Option<InstalledQueryDeadline>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
-    pub pipeline_dop: Option<i32>,
+    pub task_concurrency: Option<i32>,
+    pub max_drivers_per_task: Option<i32>,
     pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
@@ -52,7 +53,8 @@ impl QueryOptions {
             query_deadline: None,
             enable_profile: parts.enable_profile,
             runtime_profile_report_interval: parts.runtime_profile_report_interval,
-            pipeline_dop: parts.pipeline_dop,
+            task_concurrency: parts.task_concurrency,
+            max_drivers_per_task: parts.max_drivers_per_task,
             query_memory_limit_per_node_bytes: parts.query_memory_limit_per_node_bytes,
             orc_use_column_names: parts.orc_use_column_names,
             enable_file_metacache: parts.enable_file_metacache,
@@ -66,8 +68,8 @@ impl QueryOptions {
         }
     }
 
-    pub const fn pipeline_dop(&self) -> Option<i32> {
-        self.pipeline_dop
+    pub const fn task_concurrency(&self) -> Option<i32> {
+        self.task_concurrency
     }
 
     pub const fn query_max_run_time_ms(&self) -> Option<u64> {

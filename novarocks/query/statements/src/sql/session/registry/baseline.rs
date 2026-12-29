@@ -34,6 +34,8 @@ pub struct SessionPropertyBaseline {
     pub(super) query_max_planning_time: PlanningTimeLimit,
     pub(super) query_max_planning_time_visibility: SessionPropertyDefaultVisibility,
     pub(super) worker_wait: WorkerWaitPolicy,
+    pub(super) task_concurrency: Option<i32>,
+    pub(super) task_concurrency_visibility: SessionPropertyDefaultVisibility,
     pub(super) required_workers_visibility: SessionPropertyDefaultVisibility,
     pub(super) required_workers_max_wait_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth: i32,
@@ -89,6 +91,8 @@ impl SessionPropertyBaseline {
             query_max_planning_time: PlanningTimeLimit::new(Duration::from_secs(600), "10.00m"),
             query_max_planning_time_visibility: SessionPropertyDefaultVisibility::Public,
             worker_wait: WorkerWaitPolicy::default(),
+            task_concurrency: None,
+            task_concurrency_visibility: SessionPropertyDefaultVisibility::Public,
             required_workers_visibility: SessionPropertyDefaultVisibility::Public,
             required_workers_max_wait_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth,
@@ -107,6 +111,16 @@ impl SessionPropertyBaseline {
             max_recursion_depth_visibility: SessionPropertyDefaultVisibility::Public,
             enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility::Public,
         })
+    }
+
+    pub fn with_task_concurrency(
+        mut self,
+        concurrency: i32,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.task_concurrency = Some(concurrency);
+        self.task_concurrency_visibility = visibility;
+        self
     }
 
     pub fn with_query_max_planning_time(
@@ -213,6 +227,7 @@ impl SessionPropertyBaseline {
     }
 
     pub(in crate::sql::session) fn project_into(&self, state: &mut SessionSqlState) {
+        state.execution_settings.coordinator_task_concurrency = self.task_concurrency;
         state.execution_settings.cluster_memory = self.cluster_memory;
         state
             .execution_settings

@@ -117,9 +117,7 @@ fn program(frame: Frame, task: TaskIdentity, binding: &QueryMemoryBinding) -> Ar
             compile_rpc_package_with_metadata_hosts_for_test(
                 &interpreter,
                 &bytes,
-                CompiledTaskOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                },
+                CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                 &Control,
                 &mut TypeMaterializationHost::new(&loan, &mut types),
                 &mut ProjectMetadataHost::new(&loan, &mut projections),

@@ -21,7 +21,7 @@
 CREATE TABLE ${case_db}.t_variant_relational_keys (id INTEGER, g INTEGER)
 WITH (format_version = 3, partitioning = ARRAY['id']);
 INSERT INTO ${case_db}.t_variant_relational_keys VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1);
-SET SESSION novarocks_pipeline_dop = 3;
+SET SESSION task_concurrency = 4;
 
 -- query 2
 WITH source AS (
@@ -153,5 +153,5 @@ ORDER BY id;
 
 -- query 12
 -- @skip_result_check=true
-RESET SESSION novarocks_pipeline_dop;
+RESET SESSION task_concurrency;
 DROP TABLE ${case_db}.t_variant_relational_keys;

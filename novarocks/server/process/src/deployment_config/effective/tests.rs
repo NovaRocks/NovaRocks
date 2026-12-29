@@ -17,6 +17,56 @@
 
 use super::super::{ContentOrigin, Source};
 use super::*;
+use crate::launch::tests::prepare_task_config;
+
+#[test]
+fn role_preview_distinguishes_worker_controls_and_inactive_tuning() {
+    let fixture = tempfile::tempdir().unwrap();
+    let registry = DeclarationRegistry::trino_484().unwrap();
+    let public = concat!(
+        "task.max-worker-threads=2C\ntask.max-drivers-per-task=3\n",
+        "task.min-drivers=1\ntask.min-drivers-per-task=2\n",
+        "task.initial-splits-per-node=3\ntask.split-concurrency-adjustment-interval=1000us\n",
+    );
+    let cores = std::thread::available_parallelism().unwrap().get();
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        let prepared = prepare_task_config(fixture.path(), role, public, "").unwrap();
+        let report = EffectiveRole::prepared(&prepared, registry);
+        let property = |key: &str| report.properties.iter().find(|row| row.key == key).unwrap();
+        for key in [
+            "task.min-drivers",
+            "task.min-drivers-per-task",
+            "task.initial-splits-per-node",
+            "task.split-concurrency-adjustment-interval",
+        ] {
+            let row = property(key);
+            assert_eq!(row.status, "accepted-no-effect");
+            assert_eq!(row.impact, Some("performance"));
+            assert_eq!(row.value.state, "accepted-no-effect");
+        }
+        let runtime = &prepared.config.runtime;
+        assert_eq!(runtime.task_concurrency, None);
+        for (key, expected) in [
+            ("task.max-worker-threads", (2 * cores).to_string()),
+            ("task.max-drivers-per-task", "3".to_owned()),
+        ] {
+            let row = property(key);
+            if role == ClusterRole::Worker {
+                assert_eq!(row.value.text.as_ref(), Some(&expected));
+            } else {
+                assert_eq!(row.status, "accepted-no-effect");
+                assert_eq!(row.value.text, None);
+            }
+        }
+        if role == ClusterRole::Worker {
+            assert_eq!(runtime.driver_threads, 2 * cores);
+            assert_eq!(runtime.max_drivers_per_task, 3);
+        } else {
+            assert_eq!(runtime.max_drivers_per_task, i32::MAX);
+            assert_eq!(runtime.driver_threads, cores);
+        }
+    }
+}
 
 fn unsupported(content: Option<ContentOrigin>) -> Diagnostic {
     Diagnostic {

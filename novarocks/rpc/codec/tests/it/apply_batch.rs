@@ -115,7 +115,7 @@ fn credential_descriptor(epoch: u64) -> novarocks::CredentialLeaseDescriptor {
 
 fn query_options(dop: i32) -> novarocks::QueryOptions {
     novarocks::QueryOptions {
-        pipeline_dop: dop,
+        task_concurrency: Some(dop),
         ..Default::default()
     }
 }
@@ -160,7 +160,7 @@ fn simple_descriptor(process: WorkerProcessId) -> novarocks::TaskDescriptor {
                 node_execution(process).coordinator_process_id(),
             ),
         ),
-        pipeline_dop: 4,
+        width: Some(novarocks::task_descriptor::Width::Bound(4)),
         topology: Some(novarocks::TaskExchangeTopology::default()),
     }
 }
@@ -178,7 +178,7 @@ fn deployment_charge_matches_the_wire_and_both_fields_are_required() {
     assert_eq!(
         novarocks_rpc_codec::creation::size::descriptor(
             descriptor.identity(),
-            descriptor.pipeline_dop().get(),
+            descriptor.width(),
             topology
         )
         .unwrap(),
@@ -585,14 +585,31 @@ fn a_descriptor_round_trips_its_own_structure() {
         decode_task_descriptor(&wire, FieldPath::root("descriptor")).expect("legal descriptor");
     assert_eq!(descriptor.identity(), identity(2, 3, process));
     assert_eq!(descriptor.task_key(), descriptor.identity().task_key());
-    assert_eq!(descriptor.pipeline_dop().get(), 4);
+    assert_eq!(
+        descriptor.width(),
+        std::num::NonZeroUsize::new(4).unwrap().into()
+    );
     assert_eq!(
         novarocks_rpc_codec::descriptor::encode_task_descriptor(&descriptor),
         wire
     );
 
     let mut zero_dop = wire.clone();
-    zero_dop.pipeline_dop = 0;
+    zero_dop.width = None;
+    assert!(decode_task_descriptor(&zero_dop, FieldPath::root("descriptor")).is_err());
+    zero_dop.width = Some(novarocks::task_descriptor::Width::WorkerLocal(
+        Default::default(),
+    ));
+    let local = decode_task_descriptor(&zero_dop, FieldPath::root("descriptor")).unwrap();
+    assert_eq!(
+        local.width(),
+        novarocks_execution_types::descriptor::TaskWidth::WorkerLocal
+    );
+    assert_eq!(
+        novarocks_rpc_codec::descriptor::encode_task_descriptor(&local),
+        zero_dop
+    );
+    zero_dop.width = Some(novarocks::task_descriptor::Width::Bound(0));
     assert_eq!(
         decode_task_descriptor(&zero_dop, FieldPath::root("descriptor"))
             .expect_err("parallelism is nonzero")

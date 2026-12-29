@@ -69,9 +69,7 @@ fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
     let compiled = interpreter_with_functions(Arc::clone(&functions))
         .compile(
             &bytes,
-            CompiledTaskOptions {
-                pipeline_dop: NonZeroUsize::MIN,
-            },
+            CompiledTaskOptions::Bound(NonZeroUsize::MIN),
             &mut creation,
             &scopes,
             &Unbounded,

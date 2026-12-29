@@ -29,9 +29,7 @@ use crate::difference::{
 use crate::execution_plan::{Engine, StepPolicy};
 use crate::recording::{Publication, Recording};
 use crate::results_record::CaseEvidence;
-use crate::session::replay::{
-    Effect, Omission, ReplayStatement, align_reference_session, prepare_step,
-};
+use crate::session::replay::{Effect, ReplayStatement, prepare_step};
 use crate::session::{StatementGate, TrinoCaseSession, split_trino_step_sql};
 use crate::types::{ResultSet, SqlCase, SqlStatementOutcome, SqlStep};
 use crate::{CaseOutcome, CaseStatus, SuiteRunContext};
@@ -125,7 +123,6 @@ pub(crate) struct ReferenceCase {
     ctx: SuiteRunContext,
     binding: CaseBinding,
     session: TrinoCaseSession,
-    omitted_defaults: Vec<Omission>,
 }
 
 impl ReferenceCase {
@@ -136,22 +133,17 @@ impl ReferenceCase {
             for database in &binding.databases {
                 binding.reset_database(ctx, database, "reference")?;
             }
-            let mut session = TrinoCaseSession::new_with_session_defaults(
-                &binding.session,
-                ctx.control_deadline(),
-                &ctx.session_defaults,
-            )
-            .context("create the reference session")?;
-            let omitted_defaults = align_reference_session(&mut session.state);
+            let mut session =
+                TrinoCaseSession::new_with_deadline(&binding.session, ctx.control_deadline())
+                    .context("create the reference session")?;
             session.set_namespace_guard(binding.guard(ctx, &binding.session, false));
-            Ok((session, omitted_defaults))
+            Ok(session)
         })();
         match opened {
-            Ok((session, omitted_defaults)) => Ok(Self {
+            Ok(session) => Ok(Self {
                 ctx: ctx.clone(),
                 binding,
                 session,
-                omitted_defaults,
             }),
             Err(error) => {
                 let mut error: anyhow::Error = error;
@@ -163,10 +155,6 @@ impl ReferenceCase {
                 Err(error)
             }
         }
-    }
-
-    pub(crate) fn omitted_defaults(&self) -> &[Omission] {
-        &self.omitted_defaults
     }
 
     pub(crate) fn begin_cleanup(&mut self) -> Result<()> {
@@ -709,13 +697,6 @@ impl CaseReplay {
             .map(|reference| lock(reference).drop_databases())
             .unwrap_or_default()
     }
-
-    pub(crate) fn omitted_defaults(&self) -> Vec<Omission> {
-        self.reference
-            .as_ref()
-            .map(|reference| lock(reference).omitted_defaults().to_vec())
-            .unwrap_or_default()
-    }
 }
 
 /// Runs one case on the reference alone.
@@ -855,21 +836,6 @@ pub(crate) fn conclude(
     evidence: &mut CaseEvidence,
     log: &mut String,
 ) -> bool {
-    let omitted = replay.omitted_defaults();
-    if !omitted.is_empty() {
-        let names = omitted
-            .iter()
-            .map(|omission| omission.property.as_str())
-            .collect::<Vec<_>>();
-        let _ = writeln!(
-            log,
-            "    session defaults not given to Trino: {}",
-            names.join(", ")
-        );
-        evidence.diagnostics.push(serde_json::json!({
-            "kind": "omitted_session_defaults", "omissions": omitted,
-        }));
-    }
     if let (Some(reason), false) = (replay.stopped(), blocked.is_empty()) {
         let _ = writeln!(
             log,

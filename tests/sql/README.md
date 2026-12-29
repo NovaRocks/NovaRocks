@@ -99,7 +99,7 @@ HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输
 
 字符串用单引号，界定标识符用双引号。关系有别名时，用该别名限定列。
 `WITH SESSION` 作用于整条根查询，也适用于被 `EXPLAIN ANALYZE` 解释的查询。例如
-`WITH SESSION novarocks_pipeline_dop = 1 SELECT CAST(1 AS integer) AS "value";`。
+`WITH SESSION task_concurrency = 1 SELECT CAST(1 AS integer) AS "value";`。
 
 ## 验证、录制与差分
 
@@ -292,7 +292,7 @@ time_zone = "Asia/Shanghai"
 
 声明缺失或有未知键即启动失败。runner 每次请求发送该时区，客户端能力固定为 `PARAMETRIC_DATETIME,VARIANT`。每个用例持有独立 catalog/schema/属性，逐页累积会话变化，成功结束才应用；每步覆盖 `query_timeout`。FE 重启后保留会话事实并重建 HTTP 连接池。固定请求时区不宣称已经交付新的 SQL 时区语义。
 
-[suite manifest](correctness/optimizer/suite.toml) 还可声明可选的初始会话输入，例如 optimizer 的 `[session] pipeline_dop = 5`。该正整数只影响声明它的 suite；缺省保留原默认，未知键和 0 明确拒绝。声明随原生 suite 输入及 hash 保留。Trino 将它写入每个用例的初始客户端属性，通过请求头发送，不插入隐藏的 SET；普通 SQL SET 可覆盖，重建 HTTP 连接池保留已经生效的值。历史 MySQL 基线适配曾读取同一版本化声明，当前 runner 仅使用 Trino。CLI 外加 `--target-session-sql` 仍属于 DIAGNOSTIC，不能代替这项语料输入。
+回归套件按连接配置初始化会话。需要固定计算宽度的用例在 SQL 中显式使用 `SET SESSION task_concurrency = 4` 或 `WITH SESSION task_concurrency = 4`。跨端重放对两端保留相同设置。CLI 外加 `--target-session-sql` 属于 DIAGNOSTIC。
 
 ### 旧格式块与转换
 

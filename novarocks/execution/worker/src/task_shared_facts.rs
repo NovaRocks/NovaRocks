@@ -110,6 +110,13 @@ pub fn final_runtime_filter_telemetry(
 pub fn query_options(payload: &dyn CodecOwnedContent) -> Result<QueryOptions, HostRejection> {
     let raw = stored_message::<proto::QueryOptions>(payload)
         .ok_or_else(|| carrier_mismatch(SharedFactCarrier::QueryOptions))?;
+    if raw
+        .task_concurrency
+        .is_some_and(|n| n <= 0 || !(n as u32).is_power_of_two())
+        || raw.max_drivers_per_task.is_some_and(|n| n <= 0)
+    {
+        return Err(carrier_mismatch(SharedFactCarrier::QueryOptions));
+    }
     Ok(decode_query_options(raw))
 }
 

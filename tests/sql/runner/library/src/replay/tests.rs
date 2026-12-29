@@ -271,6 +271,33 @@ fn each_statement_runs_on_both_engines_before_the_next_one_starts() {
 }
 
 #[test]
+fn both_sessions_apply_the_same_task_width_before_reading() {
+    let same = [
+        ("SET SESSION", Command("SET SESSION")),
+        ("SELECT", Rows(vec![1])),
+        ("RESET SESSION", Command("RESET SESSION")),
+    ];
+    let mut run = Run::new(&same, &same).recorded(&[(1, 1)]);
+    let report = run.step(&step(
+        1,
+        &[],
+        "SET SESSION task_concurrency = 4; SELECT 1; RESET SESSION task_concurrency",
+    ));
+    assert_eq!(report.outcome, StepOutcome::Agrees);
+    assert_eq!(
+        run.sent(),
+        [
+            "novarocks: SET SESSION task_concurrency = 4",
+            "trino: SET SESSION task_concurrency = 4",
+            "novarocks: SELECT 1",
+            "trino: SELECT 1",
+            "novarocks: RESET SESSION task_concurrency",
+            "trino: RESET SESSION task_concurrency",
+        ]
+    );
+}
+
+#[test]
 fn the_reference_selects_and_reads_its_own_database() {
     let same = [("SELECT", Rows(vec![1]))];
     let mut run = Run::new(&same, &same);

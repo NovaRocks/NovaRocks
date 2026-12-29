@@ -172,7 +172,7 @@ struct MergedOperator {
 }
 
 impl MergedOperator {
-    /// Sums the counting counters an operator's own subtree carries, including
+    /// Merges counts and declared high watermarks in an operator subtree, including
     /// the ones in `CommonMetrics` that the projected fields do not
     /// take.
     ///
@@ -218,7 +218,11 @@ impl MergedOperator {
             return;
         }
         let total = self.counters.entry(counter.name.clone()).or_default();
-        *total = total.saturating_add(counter.value);
+        if counter.strategy.aggregate_type() == crate::runtime::profile::CounterAggregateType::Max {
+            *total = (*total).max(counter.value);
+        } else {
+            *total = total.saturating_add(counter.value);
+        }
     }
 
     fn absorb(&mut self, common: &ProfileNode) {
@@ -591,6 +595,26 @@ mod tests {
         common.counter_set("ScanConjunctOutputRows", ProfileUnit::Unit, 500);
         let unique = operator.child("UniqueMetrics");
         unique.counter_set("ConnectorPageSourcesOpened", ProfileUnit::Unit, 2);
+        use crate::runtime::profile::{CounterAggregateType, CounterStrategy};
+        for (index, peak) in [(1, 2), (2, 3)] {
+            let sibling = fragment
+                .child("Pipeline (id=0)")
+                .child(format!("Driver (id={index})"))
+                .child("ConnectorScan (plan_node_id=2)");
+            sibling.child(super::COMMON_METRICS).counter_set(
+                OUTPUT_ROWS_COUNTER,
+                ProfileUnit::Unit,
+                0,
+            );
+            sibling
+                .child("UniqueMetrics")
+                .add_counter_with_strategy(
+                    "ConnectorPeakActiveReaders",
+                    ProfileUnit::Unit,
+                    CounterStrategy::new(CounterAggregateType::Max),
+                )
+                .set(peak);
+        }
 
         let projection = project_operator_stats(&fragment.to_tree());
         let entries = projection.statistics();
@@ -601,6 +625,7 @@ mod tests {
             .map(|counter| (counter.name().as_str().to_owned(), counter.value()))
             .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(carried.get("ConnectorPageSourcesOpened").copied(), Some(2));
+        assert_eq!(carried.get("ConnectorPeakActiveReaders").copied(), Some(3));
         assert_eq!(carried.get("ScanConjunctInputRows").copied(), Some(6_000));
         assert_eq!(carried.get("ScanConjunctOutputRows").copied(), Some(500));
         // The three projected counters have their own fields and must not be

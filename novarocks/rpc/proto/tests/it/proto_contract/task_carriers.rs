@@ -111,7 +111,8 @@ fn query_options() -> novarocks::QueryOptions {
     novarocks::QueryOptions {
         query_max_run_time_ms: Some(300_000),
         enable_profile: true,
-        pipeline_dop: 8,
+        task_concurrency: Some(8),
+        max_drivers_per_task: Some(3),
         query_memory_limit_per_node_bytes: Some(512 << 20),
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
@@ -152,8 +153,8 @@ fn query_options_runtime_consumed_fields_use_tags() {
 
     assert_eq!(
         fields,
-        (1..=31)
-            .filter(|tag| ![1, 2, 5, 6, 9, 10, 11, 12, 22, 29].contains(tag))
+        (1..=34)
+            .filter(|tag| ![1, 2, 4, 5, 6, 9, 10, 11, 12, 22, 29, 32].contains(tag))
             .collect::<Vec<_>>(),
         "QueryOptions must preserve the RPC tags and skip retired fields"
     );
@@ -203,7 +204,7 @@ fn task_topology_owns_runtime_endpoint_and_producer_sender_position() {
 fn creation_reuses_a_package_with_one_deployment_per_task() {
     let deployment = novarocks::TaskDescriptor {
         topology: Some(topology()),
-        pipeline_dop: 2,
+        width: Some(novarocks::task_descriptor::Width::Bound(2)),
         ..Default::default()
     };
     let request = novarocks::CreateTaskRequest {

@@ -41,6 +41,7 @@ ANALYZE ${case_db}.oq12_stats_and_chain;
 
 -- @explain_contains=oq12_stats_and_chain
 -- @explain_not_contains=Estimates: {rows: 1 (
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT payload
 FROM ${case_db}.oq12_stats_and_chain
 WHERE c1 BETWEEN 0 AND 80

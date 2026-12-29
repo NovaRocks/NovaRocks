@@ -190,6 +190,7 @@ impl CompletedPhysicalPlanCandidate {
     /// has no EXPLAIN text to give, and says so rather than inventing one.
     pub fn render_explain_lines(
         &self,
+        explicit_concurrency: bool,
         budget: ExplainRenderBudget,
         control: &novarocks_sql::compiler::SqlCompileControl,
     ) -> Result<Vec<String>, FinalPlanCompletionError> {
@@ -218,6 +219,7 @@ impl CompletedPhysicalPlanCandidate {
         } else {
             render_completed_plan_tree_with_display(
                 self.plan(),
+                explicit_concurrency,
                 &self.display_annotations,
                 level,
                 budget,
