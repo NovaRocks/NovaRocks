@@ -297,6 +297,9 @@ def main():
     rename = actions.add_parser("rename-column")
     rename.add_argument("column")
     rename.add_argument("to")
+    default = actions.add_parser("set-write-default", help="change only the write default")
+    default.add_argument("column")
+    default.add_argument("value", type=json.loads, help="Iceberg literal in JSON")
     widen = actions.add_parser("set-type")
     widen.add_argument("column")
     widen.add_argument("type")
@@ -334,6 +337,9 @@ def main():
         case "rename-column":
             table.change_schema(edit_column(
                 args.column, lambda fields, at: fields[at].update(name=args.to)))
+        case "set-write-default":
+            table.change_schema(edit_column(
+                args.column, lambda fields, at: fields[at].update({"write-default": args.value})))
         case "set-type":
             table.change_schema(edit_column(
                 args.column, lambda fields, at: fields[at].update(type=args.type)))

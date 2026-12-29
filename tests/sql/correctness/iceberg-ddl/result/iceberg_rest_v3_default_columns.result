@@ -11,25 +11,38 @@ a	b
 2	9
 3	9
 
--- query 17
+-- query 18
 -- types	bigint	uuid
 id	k
 7	406caec7-68b9-4778-81b2-a12ece70c8b1
 8	NULL
-9	406caec7-68b9-4778-81b2-a12ece70c8b1
+9	20050910-1330-11e9-ffff-2a86e4085a59
 
--- query 20
+-- query 21
 -- types	bigint	integer	uuid
 id	amount	k
 7	120	406caec7-68b9-4778-81b2-a12ece70c8b1
 8	101	NULL
-9	102	20050910-1330-11e9-ffff-2a86e4085a59
-10	103	406caec7-68b9-4778-81b2-a12ece70c8b1
+9	122	20050910-1330-11e9-ffff-2a86e4085a59
+10	103	20050910-1330-11e9-ffff-2a86e4085a59
 
 -- query 23
+-- types	bigint	integer	uuid
+id	amount	k
+7	120	406caec7-68b9-4778-81b2-a12ece70c8b1
+8	101	NULL
+9	122	20050910-1330-11e9-ffff-2a86e4085a59
+10	103	20050910-1330-11e9-ffff-2a86e4085a59
+
+-- query 24
+-- types	bigint
+delete_files
+0
+
+-- query 27
 -- types	bigint	uuid	uuid	uuid
 id	k	item	entry
 8	NULL	NULL	NULL
 9	20050910-1330-11e9-ffff-2a86e4085a59	20050910-1330-11e9-ffff-2a86e4085a59	20050910-1330-11e9-ffff-2a86e4085a59
-10	406caec7-68b9-4778-81b2-a12ece70c8b1	406caec7-68b9-4778-81b2-a12ece70c8b1	406caec7-68b9-4778-81b2-a12ece70c8b1
+10	20050910-1330-11e9-ffff-2a86e4085a59	20050910-1330-11e9-ffff-2a86e4085a59	20050910-1330-11e9-ffff-2a86e4085a59
 11	406caec7-68b9-4778-81b2-a12ece70c8b1	406caec7-68b9-4778-81b2-a12ece70c8b1	406caec7-68b9-4778-81b2-a12ece70c8b1
