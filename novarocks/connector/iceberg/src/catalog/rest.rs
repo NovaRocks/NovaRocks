@@ -148,7 +148,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         )))?;
         let namespace = self
             .listing
-            .run(context, self.endpoints.load_namespace(&namespace))
+            .run(context, self.endpoints.load_namespace_in(&namespace,&crate::rest_protocol::http::RequestContext::from_connector(context)))
             .await
             .map_err(|error| {
                 if error.kind() == ConnectorErrorKind::NotFound {
@@ -350,7 +350,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             };
             let exists = self
                 .listing
-                .run(&preparation, self.namespace_exists(namespace.clone()))
+                .run(&preparation, self.endpoints.namespace_exists_in(&super::delegate::namespace_ident(&namespace.clone())?,&crate::rest_protocol::http::RequestContext::from_connector(&preparation)))
                 .await?;
             if request.namespace_no_op(exists)? {
                 return Ok(super::publication_send::PreparedPublication::NoOp);
@@ -367,7 +367,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             let namespace = CatalogNamespaceName::new(Arc::clone(&table.namespace));
             if !self
                 .listing
-                .run(&preparation, self.namespace_exists(namespace))
+                .run(&preparation, self.endpoints.namespace_exists_in(&super::delegate::namespace_ident(&namespace)?,&crate::rest_protocol::http::RequestContext::from_connector(&preparation)))
                 .await?
             {
                 return Err(ConnectorError::new(
@@ -387,7 +387,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 ),
             ));
         }
-        let prepared = crate::rest_protocol::mutation::prepared::PreparedRestMutation::prepare(
+        let mut prepared = crate::rest_protocol::mutation::prepared::PreparedRestMutation::prepare(
             Arc::clone(&self.endpoints),
             route,
             &descriptor,
@@ -400,6 +400,11 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 .then_some(crate::rest_protocol::endpoints::VENDED_CREDENTIALS),
         )
         .await?;
+        if self.endpoints.owner().has_deployed_oauth()
+            && (request.stage_create || matches!(request.operation,CatalogOperation::CreateTable(CatalogCreateIntent::EmptyTable)|CatalogOperation::CreateView))
+            && let CatalogAdmissionTarget::Table(table)=&request.target {
+                prepared.created_object(self.endpoints.clone(),super::delegate::table_ident(table)?,request.operation==CatalogOperation::CreateView);
+            }
         if request.stage_create && self.endpoints.is_vended() {
             let binding = self.endpoints.established_binding().ok_or_else(|| {
                 ConnectorError::new(
@@ -889,7 +894,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 "Table existence requires an admitted request context",
             )
         })?;
-        let exists = self.listing.run(context, self.table_exists(table)).await?;
+        let exists = self.listing.run(context,self.endpoints.table_exists_in(&super::delegate::table_ident(&table)?,&crate::rest_protocol::http::RequestContext::from_connector(context))).await?;
         context.check_active()?;
         Ok(exists)
     }
@@ -1046,6 +1051,36 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         super::CatalogCommitBase::from_table(frozen.materialize(file_io)?)
     }
 
+    async fn load_commit_base_for_request(
+        &self,
+        table: CatalogTableName,
+        file_io: crate::iceberg::io::FileIO,
+        snapshots: super::SnapshotLoading,binding:crate::access_binding::IcebergReadBinding,
+    ) -> crate::iceberg::Result<super::CatalogCommitBase> {
+        let ident = super::delegate::table_ident(&table).map_err(|error| {
+            crate::iceberg::Error::new(crate::iceberg::ErrorKind::DataInvalid, error.to_string())
+                .with_source(error)
+        })?;
+        let frozen = self
+            .endpoints
+            .reload_commit_base(
+                &ident,
+                self.access_delegation == RestAccessDelegationMode::Vended,
+                snapshots,&crate::rest_protocol::http::RequestContext::for_binding(binding.request_context()),
+            )
+            .await
+            .map_err(|error| {
+                let kind = match error.kind() {
+                    ConnectorErrorKind::NotFound => crate::iceberg::ErrorKind::TableNotFound,
+                    _ => crate::iceberg::ErrorKind::Unexpected,
+                };
+                crate::iceberg::Error::new(kind, error.message().to_string())
+            })?;
+        // This reload consumes metadata only. The already-admitted operation
+        // retains its exact resolver and renews credentials through its owner.
+        super::CatalogCommitBase::from_table(frozen.materialize(file_io)?)
+    }
+
     async fn view_exists_for_request(
         &self,
         view: CatalogTableName,
@@ -1053,7 +1088,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     ) -> Result<bool, ConnectorError> {
         use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
-        let result = self.listing.run(&context, self.view_exists(view)).await?;
+        let result = self.listing.run(&context,self.endpoints.view_exists_in(&super::delegate::table_ident(&view)?,&crate::rest_protocol::http::RequestContext::from_connector(&context))).await?;
         context.check_active()?;
         Ok(result)
     }
@@ -1067,7 +1102,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         context.check_active()?;
         let result = self
             .listing
-            .run(&context, self.load_view_document(view))
+            .run(&context,self.endpoints.load_view_document_in(&super::delegate::table_ident(&view)?,&crate::rest_protocol::http::RequestContext::from_connector(&context)))
             .await?;
         context.check_active()?;
         Ok(result)
@@ -2748,7 +2783,7 @@ impl super::publication_send::PreparedCatalogSend for PreparedRestCatalogPublica
         // Moving already-read response data is infallible and performs no
         // materialization. Only the journal will record the conclusion.
         self.document.retain(result.document);
-        super::publication_send::CatalogSendCompletion::evidence(evidence)
+        super::publication_send::CatalogSendCompletion{evidence,finalization:result.finalization}
     }
 }
 #[async_trait]

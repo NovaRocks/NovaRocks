@@ -30,6 +30,7 @@ use super::{
 };
 use crate::catalog_config::IcebergOAuth2Credential;
 mod sessions;
+pub(crate) mod object;
 use sessions::{ChildGrant,UserSessions,UserSession};
 #[cfg(test)]
 use novarocks_cluster_types::ClusterRole;
@@ -110,13 +111,13 @@ impl RoleOAuth2 {
         }).await
     }
 
-    pub(super) async fn authorization(&self,owner:&RestAuthOwner,context:&RequestContext)->Result<HeaderValue,AttemptFailure>{
+    pub(super) async fn authorization(&self,owner:&RestAuthOwner,context:&RequestContext)->Result<Token,AttemptFailure>{
         let parent=self.service(owner,context).await?;
-        let Some((policy,config))=owner.effective.get() else{return Ok(parent.header)};
-        let Some(access)=owner.access.as_ref() else{return Ok(parent.header)};
+        let Some((policy,config))=owner.effective.get() else{return Ok(parent)};
+        let Some(access)=owner.access.as_ref() else{return Ok(parent)};
         if access.session()==crate::catalog_config::IcebergRestSession::User {
-            let Some(original)=context.connector() else{return Ok(parent.header)};
-            let Some(identity)=original.access_identity() else{return Ok(parent.header)};
+            let Some(original)=context.connector() else{return Ok(parent)};
+            let Some(identity)=original.access_identity() else{return Ok(parent)};
             let missing=||AttemptFailure::local(BindingFailure::InvalidServerConfig.into());
             let session=original.statement_session().ok_or_else(missing)?;
             let key=UserSession{
@@ -132,14 +133,14 @@ impl RoleOAuth2 {
                 version:original.node_version().ok_or_else(missing)?.to_owned(),
             },parent).await;
         }
-        if parent.shareable(Instant::now()){return Ok(parent.header)}
+        if parent.shareable(Instant::now()){return Ok(parent)}
         if let Some(token)=&self.policy.bearer{
             if token.is_expired(Instant::now()){
                 // Only the same credential source can renew an expired direct token.
-                if self.policy.credential.is_none() {return Ok(parent.header)}
+                if self.policy.credential.is_none() {return Ok(parent)}
                 return Err(AttemptFailure::local(token_expired()));
             }
-            return Ok(token.header.clone())
+            return Ok(token.clone())
         }
         let credential=self.policy.credential.as_ref().ok_or_else(||AttemptFailure::local(token_expired()))?;
         let mut headers=config.token_request_headers();
@@ -148,7 +149,7 @@ impl RoleOAuth2 {
         let started=Instant::now();
         let token=request_token(&owner.http,config,headers,form,context).await
             .and_then(|response|Token::from_response(response,started)).map_err(AttemptFailure::local)?;
-        Ok(token.header)
+        Ok(token)
     }
 }
 
@@ -277,7 +278,7 @@ fn basic_value(credential: &IcebergOAuth2Credential) -> Result<HeaderValue, Bind
 }
 
 #[derive(Clone)]
-struct Token {
+pub(crate) struct Token {
     value: SecretValue,
     header: HeaderValue,
     issued_type: String,

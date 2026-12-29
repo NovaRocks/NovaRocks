@@ -68,7 +68,10 @@ impl UserSessions{
     }
 }
 
+#[derive(Clone)]
 pub(super) enum ChildGrant {
+    Direct(Token),
+    Typed{subject:SecretValue,kind:&'static str},
     User {session:UserSession,catalog:String,version:String},
 }
 
@@ -80,7 +83,7 @@ pub(super) struct ChildSession {
 impl ChildSession{
     fn new(session_id:String)->Self{Self{session_id,token:AttemptCell::default()}}
 
-    pub(super) async fn authorize(&self,owner:&RestAuthOwner,context:&RequestContext,grant:ChildGrant,parent:Token)->Result<HeaderValue,AttemptFailure>{
+    pub(super) async fn authorize(&self,owner:&RestAuthOwner,context:&RequestContext,grant:ChildGrant,parent:Token)->Result<Token,AttemptFailure>{
         let (policy,config)=owner.effective.get().ok_or_else(||AttemptFailure::local(BindingFailure::InvalidServerConfig.into()))?;
         let refresh=policy.refresh && policy.exchange;
         let token=self.token.get_or_attempt_while(|t|t.reusable(Instant::now(),refresh),|id,previous|{
@@ -94,6 +97,15 @@ impl ChildSession{
                 let result=async {
                     if previous.is_some() && !refresh{return Err(token_expired())}
                     let (subject,kind)=match grant {
+                        ChildGrant::Direct(token)=>{
+                            if previous.is_none() {
+                                if token.is_expired(Instant::now()){return Err(token_expired())}
+                                return Ok(token);
+                            }
+                            if token.is_expired(Instant::now()){return Err(token_expired())}
+                            (token.value,ACCESS_TOKEN_TYPE)
+                        }
+                        ChildGrant::Typed{subject,kind}=>(subject,kind),
                         ChildGrant::User{session,catalog,version}=>{
                             debug_assert_eq!(session_id,session.id());
                             let issued=SystemTime::now().duration_since(UNIX_EPOCH)
@@ -120,7 +132,7 @@ impl ChildSession{
                 result.map_err(|cause|AttemptFailure::from_cause(id,cause))
             }.boxed()
         }).await?;
-        Ok(token.header)
+        Ok(token)
     }
 }
 
@@ -174,4 +186,3 @@ mod tests {
         assert!(!token.shareable(now+Duration::from_secs(3541)));
     }
 }
-

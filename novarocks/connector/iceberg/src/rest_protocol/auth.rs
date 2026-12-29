@@ -34,7 +34,7 @@ use novarocks_fs::SecretValue;
 use reqwest::Method;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 
-mod oauth2;
+pub(crate) mod oauth2;
 mod policy;
 pub(crate) use policy::SessionPolicy;
 use crate::catalog_config::IcebergRestDeploymentAccess;
@@ -411,6 +411,10 @@ impl RestAuthOwner {
         })
     }
 
+    pub(crate) fn has_deployed_oauth(&self)->bool{
+        matches!(self.credential,Credential::Deployment(_))
+    }
+
     pub(crate) fn is_anonymous(&self) -> bool {
         matches!(self.credential, Credential::Anonymous)
     }
@@ -437,7 +441,9 @@ impl RestAuthOwner {
             Credential::Anonymous => return Ok(None),
             Credential::Bearer(value) => return Ok(Some(value.clone())),
             Credential::Deployment(oauth2) => {
-                return oauth2.authorization(self, context).await.map(Some);
+                let token=oauth2.authorization(self, context).await?;
+                if self.effective.get().is_some(){ context.record_actor(token.clone()); }
+                return Ok(Some(token.header));
             }
             Credential::ClientCredentials {
                 client_id,

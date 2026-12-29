@@ -315,6 +315,7 @@ impl RestRequest {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct RequestContext {
+    actor:std::sync::Arc<std::sync::OnceLock<super::auth::oauth2::Token>>,
     mutation: Option<CatalogHandoff>,
     deadline: Option<Instant>,
     original: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
@@ -329,6 +330,13 @@ impl fmt::Debug for RequestContext {
     }
 }
 impl RequestContext {
+    pub(crate) fn record_actor(&self,actor:super::auth::oauth2::Token){
+        let _=self.actor.set(actor);
+    }
+    pub(crate) fn actor(&self)->Option<super::auth::oauth2::Token>{
+        self.actor.get().cloned()
+    }
+
     pub(crate) fn connector(&self) -> Option<&novarocks_connector_api::connector::ConnectorRequestContext>{
         self.original.as_ref()
     }
@@ -342,6 +350,7 @@ impl RequestContext {
     pub(crate) fn with_deadline(deadline: Instant) -> Self {
         Self {
             deadline: Some(deadline),
+            actor:Default::default(),
             mutation: None,
             original: None,
         }
@@ -351,6 +360,7 @@ impl RequestContext {
     ) -> Self {
         Self {
             deadline: Some(original.deadline().into()),
+            actor:Default::default(),
             mutation: None,
             original: Some(original.clone()),
         }

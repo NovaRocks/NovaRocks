@@ -268,6 +268,7 @@ impl AttributionPlan {
 pub(crate) enum RecoveryPrincipalScope {
     Anonymous,
     CatalogGeneration { generation: [u8; 16] },
+    Operation { generation: [u8;16], operation:[u8;16] },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,7 +293,7 @@ impl RecoveryBinding {
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
         if self.generation != generation
-            || matches!(&self.principal_scope, RecoveryPrincipalScope::CatalogGeneration { generation: principal } if *principal != generation)
+            || matches!(&self.principal_scope, RecoveryPrincipalScope::CatalogGeneration { generation: principal } | RecoveryPrincipalScope::Operation{generation:principal,..} if *principal != generation)
             || !matches!(self.method.as_str(), "POST" | "DELETE")
             || !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()

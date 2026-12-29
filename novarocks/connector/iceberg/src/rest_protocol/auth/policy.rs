@@ -113,4 +113,3 @@ pub(super) fn delegation(headers:&mut HeaderMap,enabled:bool) {
         headers.remove(X_ICEBERG_ACCESS_DELEGATION);
     }
 }
-
