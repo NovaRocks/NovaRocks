@@ -220,7 +220,7 @@ pub(crate) fn mv_binding_root(
             .copied()
             .ok_or_else(|| corrupt(&key, format!("missing MV {name} reference")))
     };
-    if binding.format().version() != 7 {
+    if binding.format().version() != 8 {
         return Err(corrupt(&key, "unsupported MV binding version").into());
     }
     let interpretation = document(reference("interpretation")?, "interpretation")?;

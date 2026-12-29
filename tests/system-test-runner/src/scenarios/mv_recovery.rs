@@ -6057,8 +6057,8 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == 7 && interpretation.format.version == 5,
-        "keyed MV did not use B7/L5"
+        binding.format.version == 8 && interpretation.format.version == 5,
+        "keyed MV did not use B8/L5"
     );
     ensure!(
         optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_none(),

@@ -198,9 +198,16 @@ fn install_management_binding(
     let source = &bytes[occurrence.clone()];
     ensure!(optional_protobuf_bytes_field(source, 15)?.is_none());
     let visibility = protobuf_bytes_field(source, 16)?;
+    let prefix_bytes = source[..visibility.start]
+        .strip_suffix(&[0x82, 1, 2])
+        .context("missing source visibility field")?;
     ensure!(
-        visibility.end == source.len() && source.ends_with(&[0x82, 1, 2, 24, 1]),
+        source[visibility] == [24, 1],
         "unexpected source endpoint visibility"
+    );
+    ensure!(
+        source[protobuf_bytes_field(source, 17)?] == [8, 1],
+        "expected implicit current"
     );
     let domain = b"novarocks.iceberg.mv-source-complete-name-mapping";
     let mapping = br#"[{"field-id":1,"names":["region"]},{"field-id":2,"names":["amount"]}]"#;
@@ -210,15 +217,15 @@ fn install_management_binding(
     fact.extend_from_slice(&1u32.to_be_bytes());
     fact.extend_from_slice(&(mapping.len() as u64).to_be_bytes());
     fact.extend_from_slice(mapping);
-    let mut replacement = source[..source.len() - 5].to_vec();
+    let mut replacement = prefix_bytes.to_vec();
     replacement.push(15 << 3 | 2);
     encode_varint(fact.len() as u64, &mut replacement);
     replacement.extend(fact);
-    replacement.extend_from_slice(&source[source.len() - 5..]);
-    let prefix = [8, 7, 3 << 3 | 2];
+    replacement.extend_from_slice(&source[prefix_bytes.len()..]);
+    let prefix = [8, 8, 3 << 3 | 2];
     ensure!(
         bytes.starts_with(&prefix),
-        "expected B7 and one source occurrence"
+        "expected B8 and one source occurrence"
     );
     let mut next = prefix.to_vec();
     encode_varint(replacement.len() as u64, &mut next);

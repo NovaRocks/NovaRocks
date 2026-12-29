@@ -421,7 +421,7 @@ pub(in crate::scenarios::mv_recovery) fn publication_inputs(
             .as_str()
             .context("missing durable B")?,
     )?;
-    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 7);
+    ensure!(version.id == binding && version.identity()? == binding && version.format.version == 8);
     let body = version.bytes()?;
     let anchor = crate::scenarios::mv_uea7_documents::wire::binding_view_anchor(&body)?;
     ensure!(anchor.active_layout, "join B has no active T layout");
