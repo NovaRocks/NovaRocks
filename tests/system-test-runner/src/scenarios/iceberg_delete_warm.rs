@@ -67,6 +67,7 @@ struct JavaRowRead {
 struct WarmFixture {
     rest: IsolatedIcebergRestFixture,
     input: Option<PreparedWarmInput>,
+    roles: tempfile::TempDir,
 }
 struct PreparedWarmInput {
     receipt_path: PathBuf,
@@ -121,7 +122,11 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             "warm delete fixture launched more than once"
         );
         let rest = IsolatedIcebergRestFixture::start_with_spark_until(root, deadline)?;
-        let fixture = slot.insert(WarmFixture { rest, input: None });
+        let fixture = slot.insert(WarmFixture {
+            rest,
+            input: None,
+            roles: tempfile::tempdir_in(root)?,
+        });
         let rest = &fixture.rest;
         fs::write(
             root.join("delete-fixture-runtime.json"),
@@ -148,7 +153,12 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             table_name(&case.table)?;
             cases.push(case.clone());
         }
-        let launch = delete_launch_config(root, rest, true, &rest.endpoints().minio_endpoint)?;
+        let launch = delete_launch_config(
+            fixture.roles.path(),
+            rest,
+            true,
+            &rest.endpoints().minio_endpoint,
+        )?;
         fixture.input = Some(PreparedWarmInput {
             receipt_path: generated.path,
             receipt_sha256: generated.sha256,
@@ -170,9 +180,6 @@ impl Scenario for IcebergDeleteWarmConcurrent {
         let baseline = resource_baseline(context)?;
         let mut control =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        control
-            .execute("SET SESSION novarocks_enable_scan_datacache = true")
-            .map(|_| ())?;
         require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
         let mut observations = Vec::new();
         for case in &input.cases {
@@ -329,10 +336,6 @@ fn concurrent_row_bags(
         .map(|(sql, expected)| {
             Box::new(
                 move |connection: &mut SqlSession, statements: &ActorStatements| -> Result<()> {
-                    statements.run(
-                        connection,
-                        "SET SESSION novarocks_enable_scan_datacache = true",
-                    )??;
                     verify_row_bag_result(statements.run(connection, &sql)??, &expected)
                 },
             ) as ConnectorCheck

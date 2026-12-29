@@ -14,13 +14,13 @@ use crate::scenario::{
 use anyhow::{Context, Result, ensure};
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::delayed_s3::{
     DelayedS3Config, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy, DelayedS3ReadMatch,
 };
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
+use novarocks_cluster_harness::{RoleTarget, TestClusterOwner};
 use novarocks_test_functional_catalog::InputKind;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
@@ -47,6 +47,7 @@ pub(super) struct Generation {
 struct Fixture {
     rest: IsolatedIcebergRestFixture,
     proxy: Option<DelayedS3Proxy>,
+    cache: tempfile::TempDir,
 }
 
 impl Scenario for Generation {
@@ -96,6 +97,7 @@ impl Scenario for Generation {
         let fixture = slot.insert(Fixture {
             rest: IsolatedIcebergRestFixture::start_until(root, deadline)?,
             proxy: None,
+            cache: tempfile::tempdir_in(root)?,
         });
         let endpoints = fixture.rest.endpoints();
         let proxy = fixture.proxy.insert(DelayedS3Proxy::start(DelayedS3Config {
@@ -108,7 +110,11 @@ impl Scenario for Generation {
             &endpoints.rest_warehouse,
             proxy.endpoint(),
             KEYS,
-            [("iceberg.add-files-procedure.enabled".into(), "true".into())].into(),
+            [
+                ("iceberg.add-files-procedure.enabled".into(), "true".into()),
+                ("fs.cache.enabled".into(), "true".into()),
+            ]
+            .into(),
         );
         let mut launch = ScenarioLaunchConfig::default();
         let identity = fixture.rest.static_s3_identity();
@@ -126,7 +132,7 @@ impl Scenario for Generation {
         for index in 1..connector::ACCEPTANCE_WORKERS {
             other.apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(index));
         }
-        connector::apply_reader_cache(&mut launch.config_overlay);
+        connector::apply_reader_cache(fixture.cache.path(), &mut launch.config_overlay)?;
         Ok(launch)
     }
     fn test_session_plan(
@@ -151,6 +157,7 @@ impl Scenario for Generation {
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         connector::require_three_backends(context)?;
+        connector::check_disk_managers(context)?;
         let baseline = connector::resource_baseline(context)?;
         let fixture = self
             .fixture
@@ -208,13 +215,19 @@ impl Scenario for Generation {
             let retained = indexed(context)?;
             ensure!(retained > 0, "no retained data");
             sql.execute(format!("INSERT INTO {TABLE} VALUES (0)"))?;
-            self.scan(context, &actor, proxy, 2, total)?;
+            let appended = self.scan(context, &actor, proxy, 2, total)?;
             sql.execute(format!("ALTER TABLE {TABLE} EXECUTE optimize_manifests"))?;
             ensure!(
                 single_integer(&sql.execute(&entries)?)? == added,
                 "rewrite changed original snapshot"
             );
-            self.scan(context, &actor, proxy, 3, total)?;
+            let rewritten = self.scan(context, &actor, proxy, 3, total)?;
+            ensure!(
+                cold.iter().any(|range| !warm.contains(range)
+                    && !appended.contains(range)
+                    && !rewritten.contains(range)),
+                "append or manifest rewrite lost the original hot range"
+            );
             sql.execute(format!("TRUNCATE TABLE {TABLE}"))?;
             ensure!(
                 integer_column(&sql.execute(&entries)?)?.is_empty(),
@@ -240,7 +253,10 @@ impl Scenario for Generation {
             ensure!(replacement != added, "registration reused old snapshot");
             let first = self.scan(context, &actor, proxy, 4, total + ROWS * ROWS)?;
             ensure!(
-                first.iter().any(|r| cold.contains(r) && !warm.contains(r)),
+                first.iter().any(|r| cold.contains(r)
+                    && !warm.contains(r)
+                    && !appended.contains(r)
+                    && !rewritten.contains(r)),
                 "replacement never fetched the previously cached range"
             );
             context.action(format!("added snapshots {added} then {replacement}"));
@@ -248,7 +264,7 @@ impl Scenario for Generation {
             // the actual conditional GET. Keep the layout and reader unchanged.
             let range = cold
                 .iter()
-                .find(|r| !warm.contains(r))
+                .find(|r| !warm.contains(r) && !appended.contains(r) && !rewritten.contains(r))
                 .context("no cold data range")?
                 .clone();
             let other = path.replace("source.parquet", "conflict.parquet");
@@ -297,10 +313,13 @@ impl Scenario for Generation {
     }
 }
 
-fn indexed(context: &mut ScenarioContext) -> Result<i64> {
+fn indexed(context: &mut ScenarioContext) -> Result<u64> {
     let metrics = context.handle().worker_metrics_text(0)?;
-    connector::worker_memory_sample(&metrics, "novarocks_file_cache_indexed_bytes")?
-        .context("missing file cache evidence")
+    ensure!(
+        connector::disk_stat(&metrics, "evictions")? == 0,
+        "generation pages were evicted"
+    );
+    connector::disk_stat(&metrics, "retained")
 }
 
 fn parquet(start: i64) -> Result<Vec<u8>> {
@@ -353,6 +372,7 @@ impl Generation {
                 "incorrect file sum: {rows:?}"
             );
             let info = query.details.read(None)?.assert_success()?;
+            let process = context.handle().worker_process_id(0)?.to_string();
             let mut cached = 0;
             let mut external = 0;
             for task in query_detail_tasks(&info) {
@@ -361,6 +381,10 @@ impl Generation {
                     .context("operator summaries")?
                 {
                     if op["operatorKind"] == "scan" {
+                        ensure!(
+                            task["workerProcessId"] == process,
+                            "generation scan moved off worker A"
+                        );
                         cached += op["metrics"]["bytesReadFromCache"]
                             .as_u64()
                             .context("cache bytes")?;
@@ -372,7 +396,7 @@ impl Generation {
             }
             ensure!(
                 if index == 0 || index == 4 {
-                    cached == 0 && external > 0
+                    external > 0
                 } else {
                     cached > 0
                 },

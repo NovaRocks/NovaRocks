@@ -134,17 +134,17 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
         let objects = rest.object_proxy()?;
-        let mut launch = rest.static_launch_with_properties(
+        let launch = rest.static_launch_with_properties(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
             proxy.entry.uri(),
             objects.endpoint(),
-            std::collections::BTreeMap::from([(
-                "iceberg.incremental-refresh-enabled".into(),
-                "true".into(),
-            )]),
+            {
+                let mut properties = source_read_properties();
+                properties.insert("iceberg.incremental-refresh-enabled".into(), "true".into());
+                properties
+            },
         )?;
-        disable_observation_caches(&mut launch);
         *self
             .fixture
             .lock()
@@ -637,13 +637,11 @@ impl Scenario for MvExternallyTriggeredRefresh {
     }
 }
 
-fn disable_observation_caches(launch: &mut ScenarioLaunchConfig) {
-    launch.config_overlay.set(
-        RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.cache.page-cache-capacity",
-        "0",
-    );
+fn source_read_properties() -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::from([
+        ("fs.cache.enabled".into(), "false".into()),
+        ("iceberg.metadata-cache.enabled".into(), "false".into()),
+    ])
 }
 
 fn require_read_only_catalog_requests(proxy: &FixtureControl, offset: usize) -> Result<()> {
@@ -967,13 +965,13 @@ impl Scenario for MvConcurrentExternalRefresh {
         let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
         let objects = rest.object_proxy()?;
-        let mut launch = rest.static_launch_with_s3(
+        let mut launch = rest.static_launch_with_properties(
             &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
             proxy.entry.uri(),
             objects.endpoint(),
+            source_read_properties(),
         )?;
-        disable_observation_caches(&mut launch);
         launch.rpc_trust_fixture = launch.rpc_trust_fixture.with_deployment_id("production")?;
         *self
             .fixture
@@ -1061,13 +1059,13 @@ impl Scenario for MvConcurrentExternalRefresh {
                 "actor-b",
             )?;
             let objects = rest.object_proxy()?;
-            let mut input = rest.static_launch_with_s3(
+            let input = rest.static_launch_with_properties(
                 &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
                 peer.entry.uri(),
                 objects.endpoint(),
+                source_read_properties(),
             )?;
-            disable_observation_caches(&mut input);
             (
                 rest.rest_uri().to_owned(),
                 proxy.entry.control()?,
@@ -4017,13 +4015,13 @@ impl MvRewriteBindingBarrier {
             )?;
         }
         let mut proxy = PublicationCatalogFixture::start(rest.clone())?;
-        let mut launch = fixture.rest.static_launch_with_s3(
+        let mut launch = fixture.rest.static_launch_with_properties(
             &root.join("rewrite-peer-catalog"),
             CATALOG,
             proxy.uri(),
             objects.endpoint(),
+            source_read_properties(),
         )?;
-        disable_observation_caches(&mut launch);
         launch.rpc_trust_fixture = launch
             .rpc_trust_fixture
             .with_deployment_id("mv_rewrite_earlier_writer")?;
@@ -4277,18 +4275,16 @@ impl Scenario for MvRewriteBindingBarrier {
             .selective_projection
             .then(|| rest.object_proxy())
             .transpose()?;
-        let mut launch = match &objects {
-            Some(proxy) => rest.static_launch_with_s3(
+        let launch = match &objects {
+            Some(proxy) => rest.static_launch_with_properties(
                 &scenario_root.join("managed-catalog"),
                 "system_mv_rewrite_binding",
                 endpoint,
                 proxy.endpoint(),
+                source_read_properties(),
             )?,
             None => rest.static_launch(scenario_root, "system_mv_rewrite_binding", endpoint)?,
         };
-        if objects.is_some() {
-            disable_observation_caches(&mut launch);
-        }
         let fixture = RewriteBindingFixture {
             reader_proxy,
             rest,
