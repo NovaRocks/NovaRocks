@@ -604,7 +604,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
 }
 
 #[test]
-fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
+fn data_rewrite_checks_payload_before_writing_plan_artifacts() {
     use crate::iceberg::spec::{
         FormatVersion, NestedField, PrimitiveType, Schema, Type, VariantType,
     };
@@ -699,12 +699,21 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
                 &mut layout,
                 &mut work,
             );
-        let error = adapter.plan_rewrite(request, &mut creation).unwrap_err();
-        let novarocks_connector_types::PureConnectorCompileError::Connector(error) = error else {
-            panic!("connector denial")
-        };
-        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-        assert!(error.message().contains("column payload"), "{error}");
+        let result = adapter.plan_rewrite(request, &mut creation);
+        if matches!(
+            *metadata.current_schema().field_by_id(1).unwrap().field_type,
+            Type::Primitive(PrimitiveType::Uuid)
+        ) {
+            result.unwrap();
+        } else {
+            let novarocks_connector_types::PureConnectorCompileError::Connector(error) =
+                result.unwrap_err()
+            else {
+                panic!("connector denial")
+            };
+            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+            assert!(error.message().contains("column payload"), "{error}");
+        }
         assert_eq!(
             files(warehouse.path()),
             before,

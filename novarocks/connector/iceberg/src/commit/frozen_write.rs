@@ -213,7 +213,6 @@ fn prepare_schema_core(
                 field.id
             )));
         }
-        validate_writer_type(&field.field_type).map_err(FrozenWriteSchemaError::Source)?;
         fields.push(field);
     }
     let writer_schema = Arc::new(work.opaque_source(|| {
@@ -289,8 +288,8 @@ impl PreparedFrozenWriteSchema {
     }
 }
 
-/// Defensive file-boundary refusal, including nested writer targets.
-pub(crate) fn validate_writer_type(value: &Type) -> Result<(), String> {
+/// Equality deletes have a separate schema and retain their key restrictions.
+pub(crate) fn validate_equality_key_type(value: &Type) -> Result<(), String> {
     match value {
         Type::Variant(_) => {
             Err("NovaRocks does not support writing Iceberg Variant values".to_string())
@@ -300,14 +299,14 @@ pub(crate) fn validate_writer_type(value: &Type) -> Result<(), String> {
         }
         Type::Struct(value) => {
             for field in value.fields() {
-                validate_writer_type(&field.field_type)?;
+                validate_equality_key_type(&field.field_type)?;
             }
             Ok(())
         }
-        Type::List(value) => validate_writer_type(&value.element_field.field_type),
+        Type::List(value) => validate_equality_key_type(&value.element_field.field_type),
         Type::Map(value) => {
-            validate_writer_type(&value.key_field.field_type)?;
-            validate_writer_type(&value.value_field.field_type)
+            validate_equality_key_type(&value.key_field.field_type)?;
+            validate_equality_key_type(&value.value_field.field_type)
         }
         Type::Primitive(_) => Ok(()),
     }
@@ -789,22 +788,7 @@ mod pure_schema_tests {
         }
     }
     #[test]
-    fn frozen_writer_refuses_variant_uuid_unknown_duplicate_and_missing_partition_sources() {
-        for ty in [
-            serde_json::json!("variant"),
-            serde_json::json!("uuid"),
-            serde_json::json!({"type":"list","element-id":2,"element-required":false,"element":"uuid"}),
-        ] {
-            let data = facts(serde_json::json!([field(1, "v", ty, false)]));
-            assert!(
-                source(prepare_frozen_write_schema(
-                    &input(&["v"]),
-                    &data,
-                    &Control::default()
-                ))
-                .contains("does not support writing")
-            );
-        }
+    fn frozen_writer_refuses_unknown_duplicate_and_missing_partition_sources() {
         let mut data = facts(serde_json::json!([field(
             1,
             "id",

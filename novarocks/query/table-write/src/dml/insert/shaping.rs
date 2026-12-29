@@ -499,6 +499,11 @@ fn default_to_expr(
             ColumnDefault::Binary(value),
             DataType::Binary | DataType::LargeBinary | DataType::BinaryView,
         ) => binary(value),
+        (ColumnDefault::Uuid(bytes), DataType::FixedSizeBinary(16))
+            if matches!(logical, Some(SqlType::Uuid)) =>
+        {
+            typed_string("UUID", uuid::Uuid::from_bytes(*bytes).to_string())
+        }
         (ColumnDefault::Date { days_since_epoch }, DataType::Date32) => {
             typed_string("DATE", format_date(*days_since_epoch)?)
         }

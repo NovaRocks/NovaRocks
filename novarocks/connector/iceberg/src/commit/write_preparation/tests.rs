@@ -254,7 +254,7 @@ fn expect_prepared(outcome: ConnectorWritePreparationOutcome) -> ConnectorWriteP
 }
 
 #[test]
-fn variant_and_uuid_data_admission_denies_before_input_binding() {
+fn data_admission_precedes_input_binding() {
     for data_type in [
         Type::Variant(crate::iceberg::spec::VariantType),
         Type::Primitive(PrimitiveType::Uuid),
@@ -274,13 +274,20 @@ fn variant_and_uuid_data_admission_denies_before_input_binding() {
         .build()
         .unwrap()
         .metadata;
-        let denied = insert_intent_support_denial(
+        let denial = insert_intent_support_denial(
             &metadata,
             ConnectorWriteIntent::Append,
             "main",
             "ice.db.t",
-        )
-        .expect("data-file writes are denied");
+        );
+        if matches!(
+            *metadata.current_schema().field_by_id(1).unwrap().field_type,
+            Type::Primitive(PrimitiveType::Uuid)
+        ) {
+            assert!(denial.is_none());
+            continue;
+        }
+        let denied = denial.expect("unsupported data-file writes are denied");
         assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
         assert!(denied.message().contains("column payload"), "{denied}");
         let owner = owner();

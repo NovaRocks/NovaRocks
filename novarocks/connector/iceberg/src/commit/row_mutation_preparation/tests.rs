@@ -956,14 +956,6 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
         "Row-level changes require an Iceberg v2 or v3 table",
         None,
     );
-    let uuid_message = "Iceberg uuid writes are not supported yet: table ice.db.t, column payload";
-    let unsupported_uuid = (
-        ConnectorErrorKind::Unsupported,
-        FailureClass::Unsupported,
-        4,
-        uuid_message,
-        Some(uuid_message),
-    );
     let variant_message =
         "Iceberg Variant writes are not supported yet: table ice.db.t, column payload";
     let unsupported_variant = (
@@ -992,24 +984,6 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
             None,
             false,
             invalid_branch,
-        ),
-        (
-            "v3 uuid UPDATE",
-            FormatVersion::V3,
-            "main",
-            ConnectorRowMutationIntent::Update,
-            Some(Type::Primitive(PrimitiveType::Uuid)),
-            false,
-            unsupported_uuid,
-        ),
-        (
-            "v3 uuid insert-only MERGE",
-            FormatVersion::V3,
-            "main",
-            merge(&[ConnectorRowMutationEffect::Insert]),
-            Some(Type::Primitive(PrimitiveType::Uuid)),
-            false,
-            unsupported_uuid,
         ),
         (
             "v3 Variant UPDATE",

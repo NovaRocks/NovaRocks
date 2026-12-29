@@ -72,6 +72,64 @@ ALTER TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0}
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_def_db_${uuid0}.t_def_v2_${uuid0};
 
+-- UUID defaults survive missing fields, explicit nulls and row-level rewrites.
 -- query 12
+-- @skip_result_check=true
+CREATE TABLE ice_rest.iceberg_rest_def_db_${uuid0}.orders (id BIGINT, amount INTEGER) WITH (format_version = 3);
+
+-- query 13
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_def_db_${uuid0}.orders VALUES (7, 100);
+
+-- query 14
+-- @skip_result_check=true
+ALTER TABLE ice_rest.iceberg_rest_def_db_${uuid0}.orders ADD COLUMN k UUID DEFAULT UUID '406caec7-68b9-4778-81b2-a12ece70c8b1';
+
+-- query 15
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_def_db_${uuid0}.orders (id,amount,k) VALUES (8, 101, NULL);
+
+-- query 16
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_def_db_${uuid0}.orders (id,amount) VALUES (9, 102);
+
+-- query 17
+SELECT id,k FROM ice_rest.iceberg_rest_def_db_${uuid0}.orders ORDER BY id;
+
+-- query 18
+-- @skip_result_check=true
+UPDATE ice_rest.iceberg_rest_def_db_${uuid0}.orders SET amount = 120 WHERE id = 7;
+
+-- query 19
+-- @skip_result_check=true
+MERGE INTO ice_rest.iceberg_rest_def_db_${uuid0}.orders t
+USING (VALUES (9), (10)) s(id) ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET k = UUID '20050910-1330-11e9-ffff-2a86e4085a59'
+WHEN NOT MATCHED THEN INSERT (id,amount) VALUES (s.id,103);
+
+-- query 20
+SELECT id,amount,k FROM ice_rest.iceberg_rest_def_db_${uuid0}.orders ORDER BY id;
+
+-- query 21
+-- @skip_result_check=true
+CREATE TABLE ice_rest.iceberg_rest_def_db_${uuid0}.copies WITH (format_version = 2) AS
+SELECT id, CAST(ROW(k) AS ROW(k UUID)) AS details, ARRAY[k] AS items, MAP(ARRAY['k'], ARRAY[k]) AS lookup FROM ice_rest.iceberg_rest_def_db_${uuid0}.orders;
+
+-- query 22
+-- @skip_result_check=true
+UPDATE ice_rest.iceberg_rest_def_db_${uuid0}.copies SET id = 11 WHERE id = 7;
+
+-- query 23
+SELECT id, details.k AS k, items[1] AS item, lookup['k'] AS entry FROM ice_rest.iceberg_rest_def_db_${uuid0}.copies ORDER BY id;
+
+-- query 24
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_def_db_${uuid0}.copies;
+
+-- query 25
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_def_db_${uuid0}.orders;
+
+-- query 26
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_def_db_${uuid0};

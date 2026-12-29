@@ -50,12 +50,9 @@ fn deny_type(
     path: &str,
     table: &str,
 ) -> Result<(), ConnectorError> {
-    use crate::iceberg::spec::{PrimitiveType, Type};
+    use crate::iceberg::spec::Type;
     match data_type {
         Type::Variant(_) => return Err(unwritable_error("Variant", table, path)),
-        Type::Primitive(PrimitiveType::Uuid) => {
-            return Err(unwritable_error("uuid", table, path));
-        }
         Type::Struct(fields) => {
             for field in fields.fields() {
                 deny_type(&field.field_type, &format!("{path}.{}", field.name), table)?;

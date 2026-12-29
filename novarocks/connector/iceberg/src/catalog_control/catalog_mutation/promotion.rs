@@ -117,4 +117,5 @@ impl Promotion {
 }
 
 #[cfg(test)]
+#[path = "promotion/tests.rs"]
 mod tests;

@@ -138,6 +138,7 @@ fn lower_semantic_default_literal(
         CommandLiteral::Bool(value) => DefaultLiteral::Bool(*value),
         CommandLiteral::Number(value) => lower_typed_numeric_default(value, data_type)?,
         CommandLiteral::String(value) => lower_typed_string_default(value, data_type)?,
+        CommandLiteral::Uuid(bytes) => DefaultLiteral::Uuid(*bytes),
         CommandLiteral::Binary(value) => {
             if !matches!(data_type, SqlType::Binary) {
                 return Err(format!(
@@ -233,7 +234,7 @@ pub fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataType, Str
         SqlType::TDigest => return Err(unsupported("tdigest")),
         SqlType::SetDigest => return Err(unsupported("setdigest")),
         SqlType::Color => return Err(unsupported("color")),
-        SqlType::Uuid => return Err("UUID is an external source domain, not a SQL DDL type".into()),
+        SqlType::Uuid => ConnectorDataType::Uuid,
     })
 }
 
@@ -254,6 +255,7 @@ fn connector_default(value: &DefaultLiteral) -> Result<ConnectorDefaultValue, St
             data_type: *data_type,
             value: *value,
         },
+        DefaultLiteral::Uuid(bytes) => ConnectorDefaultValue::Uuid(*bytes),
         DefaultLiteral::Binary(value) => {
             ConnectorDefaultValue::Binary(Bytes::copy_from_slice(value))
         }
@@ -1090,6 +1092,7 @@ fn validate_typed_default_literal(
         | (DefaultLiteral::Int(_), SqlType::BigInt)
         | (DefaultLiteral::Float(_), SqlType::Float | SqlType::Double)
         | (DefaultLiteral::String(_), SqlType::String | SqlType::BoundedCharacter(_))
+        | (DefaultLiteral::Uuid(_), SqlType::Uuid)
         | (DefaultLiteral::Binary(_), SqlType::Binary)
         | (DefaultLiteral::Date(_), SqlType::Date)
         | (DefaultLiteral::DateTime(_), SqlType::DateTime | SqlType::DateTimeNs) => {}

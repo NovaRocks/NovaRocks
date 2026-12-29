@@ -3295,8 +3295,8 @@ pub(crate) fn equality_delete_recipe(
                     field.name()
                 )));
             }
-            crate::commit::frozen_write::validate_writer_type(&iceberg_field.field_type).map_err(
-                |message| {
+            crate::commit::frozen_write::validate_equality_key_type(&iceberg_field.field_type)
+                .map_err(|message| {
                     ConnectorError::new(
                         ConnectorErrorKind::Unsupported,
                         format!(
@@ -3304,8 +3304,7 @@ pub(crate) fn equality_delete_recipe(
                             iceberg_field.name
                         ),
                     )
-                },
-            )?;
+                })?;
             projected.push(iceberg_field.clone());
             IcebergEqualityDeleteColumnFacts::try_new(field.name().to_string(), iceberg_field.id)
         })
