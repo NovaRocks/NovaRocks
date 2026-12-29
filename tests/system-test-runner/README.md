@@ -498,3 +498,8 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 - 在 `memory-*.json` 中分别检查 `failure`、原观察与 `physical_coverage`。只有 `covered` 且执行、结果、退出和清理均成功才能计为专项通过。`not-covered` 表示联合条件未出现，空值不能证明覆盖。日常仲裁通过不能推出物理联合条件成立。
 
 设计与开销见 [ADR-0409](../../docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。
+
+### AWS 存储身份
+
+默认场景 `connector/aws-storage-identity` 使用预置的 Iceberg REST 镜像与回环 S3，核对 FE 和三台 BE 的本机授权及单台拒绝。
+提供 `NOVA_AWS_EMULATOR_RESULT` 时，场景先按[镜像回执](../../docker/fixture-inputs/README.md#aws-emulator-独立输入)启动独占模拟器，独立签名探测 STS、Glue 和 S3，保存脱敏的能力记录并回收容器。任一探测失败都会使场景失败。未提供回执的结果只覆盖回环服务。

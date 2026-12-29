@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
+    aws_emulator::{AwsEmulator, RESULT_ENV},
     isolated_iceberg_rest::{LocalWarehouseRestFixture, LoopbackS3RestStorage},
     loopback_s3::{LoopbackS3Config, LoopbackS3Fixture},
     preconfigured_catalog::RoleCatalogFixture,
@@ -19,8 +20,8 @@ use super::{
 };
 use crate::actors::sql::{SqlSession, integer_column};
 use crate::scenario::{
-    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
-    ScenarioLaunchConfig,
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv, ScenarioEnvRequirement,
+    ScenarioFeatures, ScenarioFixture, ScenarioLaunchConfig,
 };
 
 const KEYS: [&str; 5] = [
@@ -48,9 +49,23 @@ impl Scenario for AwsStorageIdentity {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
+            .with_environment(&[ScenarioEnv::new(
+                RESULT_ENV,
+                "file-content",
+                ScenarioEnvRequirement::Optional,
+                "AWS Emulator local image receipt for independent service probes",
+            )])
     }
 
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        if let Some(receipt) = std::env::var_os(RESULT_ENV) {
+            let emulator = AwsEmulator::start(
+                root,
+                Path::new(&receipt),
+                deadline.saturating_duration_since(Instant::now()),
+            )?;
+            emulator.finish()?;
+        }
         let storage = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key(KEYS[0]))?;
         storage.allow_test_principals(&KEYS);
         let rest = LocalWarehouseRestFixture::start_loopback_s3(
