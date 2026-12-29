@@ -146,6 +146,14 @@ k	n
 2	0
 4	0
 
+-- query 20
+-- types	integer	bigint
+k	n
+1	1
+1	1
+2	2
+4	4
+
 -- query 21
 -- types	integer	bigint
 k	n

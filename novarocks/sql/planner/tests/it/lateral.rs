@@ -19,7 +19,7 @@
 
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::testkit::bundle_metadata;
-use novarocks_physical_plan::{JoinKind, NodeKind};
+use novarocks_physical_plan::{JoinKind, NodeKind, PartitionTopNType, SortMode};
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
 use novarocks_sql::testkit::EmptyCatalog;
@@ -27,13 +27,13 @@ use novarocks_sql_parser::parser::parse_query;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
 use crate::fixtures::analyze_query;
-use crate::fixtures::authors::{Conversion, Numeric, Value};
+use crate::fixtures::authors::{Conversion, Numeric, Value, Window};
 
 /// The scans and joins of a plan. A hash join has keys.
 #[track_caller]
 fn joins(sql: &str) -> (usize, Vec<(&'static str, JoinKind)>) {
     let compiled = sql_source_with_declared_fields_in(
-        installed![Numeric, Value, Conversion],
+        installed![Numeric, Value, Conversion, Window],
         sql,
         &[
             Field::new("a", DataType::Int64, true),
@@ -87,7 +87,7 @@ fn rejection(sql: &str) -> AnalyzeError {
     match analyze_query(
         parse_query(sql).unwrap(),
         &SqlPlannerTableSnapshot::new(&EmptyCatalog),
-        &bundle_metadata(&[&Numeric, &Value, &Conversion]),
+        &bundle_metadata(&[&Numeric, &Value, &Conversion, &Window]),
         SqlCompileControl::unbounded(),
     ) {
         Err(SqlCompileError::Analyze(error)) => error,
@@ -146,7 +146,7 @@ fn only_a_lateral_query_after_the_relation_reads_it() {
 #[track_caller]
 fn aggregation(sql: &str) -> (Vec<(&'static str, JoinKind)>, Vec<usize>) {
     let compiled = sql_source_with_declared_fields_in(
-        installed![Aggregate, Numeric, Value, Conversion],
+        installed![Aggregate, Numeric, Value, Conversion, Window],
         sql,
         &[
             Field::new("a", DataType::Int64, true),
@@ -203,5 +203,63 @@ fn a_lateral_aggregate_joins_once_and_groups_by_the_left_row() {
             (vec![("hash", join)], vec![keys]),
             "{sql}"
         );
+    }
+}
+
+/// The scans and joins of a plan, and the limits of its partitioned sorts
+/// with the widths of their partition keys.
+#[track_caller]
+fn partition_limits(sql: &str) -> (usize, usize, Vec<(PartitionTopNType, u64, usize)>) {
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Aggregate, Numeric, Value, Conversion, Window],
+        sql,
+        &[
+            Field::new("a", DataType::Int64, true),
+            Field::new("b", DataType::Int64, true),
+        ],
+    );
+    let (mut scans, mut joins, mut limits) = (0, 0, Vec::new());
+    for fragment in compiled.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            match &node.kind {
+                NodeKind::Scan { .. } => scans += 1,
+                NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. } => joins += 1,
+                NodeKind::Sort {
+                    mode:
+                        SortMode::PartitionTopN {
+                            partition_by,
+                            limit,
+                            kind,
+                        },
+                    ..
+                } => limits.push((*kind, *limit, partition_by.len())),
+                _ => {}
+            }
+        }
+    }
+    (scans, joins, limits)
+}
+
+#[test]
+fn a_lateral_limit_ranks_the_rows_of_one_left_row() {
+    use PartitionTopNType::{Rank, RowNumber};
+    let query = "SELECT r.b FROM t r WHERE r.a = o.a ORDER BY r.b";
+    for (join, limit, plan) in [
+        ("CROSS", "LIMIT 2", (2, 1, vec![(RowNumber, 2, 1)])),
+        ("LEFT", "LIMIT 2", (2, 1, vec![(RowNumber, 2, 1)])),
+        (
+            "CROSS",
+            "FETCH FIRST 2 ROWS WITH TIES",
+            (2, 1, vec![(Rank, 2, 1)]),
+        ),
+        ("LEFT", "OFFSET 3 LIMIT 2", (2, 1, vec![(RowNumber, 5, 1)])),
+        // Without a last position every row is ranked.
+        ("CROSS", "OFFSET 3", (2, 1, vec![])),
+        // The right side is not read.
+        ("LEFT", "LIMIT 0", (1, 1, vec![])),
+    ] {
+        let on = if join == "LEFT" { " ON TRUE" } else { "" };
+        let sql = format!("SELECT o.b, u.b FROM t o {join} JOIN LATERAL ({query} {limit}) u{on}");
+        assert_eq!(partition_limits(&sql), plan, "{sql}");
     }
 }

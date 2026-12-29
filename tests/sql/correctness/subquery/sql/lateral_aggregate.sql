@@ -91,8 +91,6 @@ SELECT o.k, u.n, w.m FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT count
 SELECT o.k, u.n FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT count(*) AS n WHERE o.k = 1) u ORDER BY 1;
 
 -- query 20
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- UNNEST cannot read the left row yet.
 SELECT o.k, u.n FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT count(*) AS n FROM UNNEST(sequence(1, o.k)) t(x)) u ORDER BY 1;
 
 -- query 21
