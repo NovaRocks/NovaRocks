@@ -1345,8 +1345,7 @@ impl FileGeneration {
     /// The caller guarantees this location cannot change while referenced.
     pub fn immutable(table_uuid: [u8; 16], added_snapshot_id: i64) -> Self {
         Self {
-            table_uuid,
-            added_snapshot_id,
+            reference: FileReference::Snapshot(table_uuid, added_snapshot_id),
             condition: None,
         }
     }
