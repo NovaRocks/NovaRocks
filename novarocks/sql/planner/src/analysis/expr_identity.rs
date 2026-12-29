@@ -55,6 +55,18 @@ pub(crate) fn expression_can_share_evaluation(
     Ok(query.typed(expr)?.can_share())
 }
 
+/// Whether equally written occurrences always hold the same value on one row.
+pub(crate) fn expression_is_deterministic(
+    expr: &TypedExpr,
+    control: &dyn PureCompileControl,
+) -> Result<bool, SqlCompileError> {
+    let query = super::scalar_effects::ScalarEffectQuery {
+        functions: None,
+        control,
+    };
+    Ok(query.typed(expr)?.is_deterministic())
+}
+
 #[recursive::recursive]
 fn typed_expr_semantically_eq_with(
     left: &TypedExpr,

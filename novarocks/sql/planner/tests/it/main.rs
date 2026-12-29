@@ -35,6 +35,7 @@ mod exclude_columns;
 mod fixtures;
 mod fold_observation;
 mod function_catalogue;
+mod group_by_auto;
 mod iceberg;
 mod implementation_availability;
 mod json_grouping;

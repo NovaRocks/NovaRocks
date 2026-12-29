@@ -33,6 +33,7 @@ pub(crate) fn view_value_type(
 
 pub(crate) mod constant_expression;
 
+mod auto_grouping;
 pub(crate) mod functions;
 mod helpers;
 mod json_path;
@@ -94,6 +95,7 @@ use crate::analysis::{
     SubqueryInfo, TypedExpr,
 };
 
+use auto_grouping::is_auto_group_by;
 use helpers::{expr_display_name, extract_limit, extract_offset};
 use scope::AnalyzerScope;
 
@@ -755,6 +757,11 @@ struct GroupingAnalysis {
     /// Identity only, never dereferenced; the scoped immutable AST outlives this state.
     select: *const ast::Select,
     keys: Vec<ast::Expr>,
+    /// `GROUP BY AUTO` leaves `keys` empty until the SELECT list is analyzed.
+    auto: bool,
+    /// What an expression after `GROUP BY AUTO` can read: the derived keys and
+    /// the columns of enclosing queries.
+    auto_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
     repeat: bool,
     enabled: std::cell::Cell<bool>,
     next_mask_index: std::cell::Cell<usize>,
@@ -973,6 +980,8 @@ impl<'a> AnalyzerContext<'a> {
                 Ok(std::rc::Rc::new(GroupingAnalysis {
                     select,
                     keys,
+                    auto: is_auto_group_by(&select.group_by),
+                    auto_keys: std::cell::RefCell::new(None),
                     repeat: repeat.is_some(),
                     enabled: std::cell::Cell::new(false),
                     next_mask_index: std::cell::Cell::new(0),
@@ -1025,7 +1034,7 @@ impl<'a> AnalyzerContext<'a> {
         let state = self.grouping_scope.borrow().clone().ok_or_else(|| {
             AnalyzeError::invalid_argument("GROUPING requires a GROUP BY clause", input.span())
         })?;
-        if !state.enabled.get() || state.keys.is_empty() {
+        if !state.enabled.get() || (state.keys.is_empty() && !state.auto) {
             return Err(AnalyzeError::invalid_argument(
                 "GROUPING arguments must be grouping columns",
                 input.span(),
@@ -1879,8 +1888,10 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
 
+        let auto = group_by_override.is_none() && is_auto_group_by(&select.group_by);
         let group_by_exprs = match group_by_override {
             Some(expressions) => expressions.to_vec(),
+            None if auto => Vec::new(),
             None => simple_group_by_expressions(&select.group_by).ok_or_else(|| {
                 AnalyzeError::internal(
                     "internal error: repeat GROUP BY must be expanded before select analysis",
@@ -1888,10 +1899,12 @@ impl<'a> AnalyzerContext<'a> {
             })?,
         };
         let has_aggregation =
-            self.analyze_select_inputs(select, &scope, !group_by_exprs.is_empty())?;
-        // --- SELECT list (before GROUP BY so ordinals can reuse its items) ---
-        let (projection, mut output_columns) =
-            self.analyze_projection(&select.projection, &scope)?;
+            self.analyze_select_inputs(select, &scope, auto || !group_by_exprs.is_empty())?;
+        // --- SELECT list (before GROUP BY so ordinals and AUTO can reuse its items) ---
+        let (projection, mut output_columns, output_spans) = self
+            .analyze_spanned_projection(&select.projection, |items| {
+                self.analyze_projection(items, &scope)
+            })?;
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
             state.enabled.set(false);
@@ -1972,21 +1985,13 @@ impl<'a> AnalyzerContext<'a> {
             }
             group_by.push(typed);
         }
+        if auto {
+            group_by = self.derive_auto_group_keys(&projection, &output_spans, None)?;
+        }
 
         for (ordinal, gb) in group_by.iter().enumerate() {
-            if let Some(leaf) = gb.value_type.value_type().non_comparable_leaf() {
-                return Err(AnalyzeError::type_mismatch(
-                    format!("GROUP BY cannot use a non-comparable {leaf} key"),
-                    select.span,
-                ));
-            }
-            if gb.value_type.value_type().contains_json_leaf()
-                && gb.value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Json
-            {
-                return Err(AnalyzeError::unsupported_query_shape(
-                    format!("GROUP BY key {} contains a nested JSON value", ordinal + 1),
-                    select.span,
-                ));
+            if let Some(error) = group_key_type_error(ordinal, &gb.value_type, select.span) {
+                return Err(error);
             }
         }
 
@@ -2009,6 +2014,9 @@ impl<'a> AnalyzerContext<'a> {
             )?),
             None => None,
         };
+        if let (Some(having), Some(syntax)) = (&having, &select.having) {
+            self.check_auto_grouped(having, syntax.span())?;
+        }
 
         // --- DISTINCT ---
         self.validate_grouping_calls(&group_by)?;
@@ -2058,6 +2066,7 @@ impl<'a> AnalyzerContext<'a> {
             self.retain_select_items(&resolved_select.projection);
             let mut mutable_scope = scope;
             self.rewrite_subqueries(&mut resolved_select, &mut mutable_scope)?;
+            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
             sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
         }
 
@@ -2073,6 +2082,9 @@ impl<'a> AnalyzerContext<'a> {
         let Some(group_by) = &select.group_by else {
             return Ok(None);
         };
+        if is_auto_group_by(&select.group_by) {
+            return Ok(None);
+        }
         if group_by.distinct {
             return Err(AnalyzeError::unsupported_expression(
                 "GROUP BY DISTINCT is not supported",
@@ -2091,7 +2103,7 @@ impl<'a> AnalyzerContext<'a> {
         }
         let [ast::GroupingElement::Sets(sets)] = group_by.elements.as_slice() else {
             return Err(AnalyzeError::unsupported_expression(
-                "mixed or AUTO GROUP BY elements are not supported",
+                "GROUP BY can combine neither grouping sets nor AUTO with other elements",
                 group_by.span,
             ));
         };
@@ -2750,6 +2762,28 @@ impl<'a> AnalyzerContext<'a> {
 }
 
 #[recursive::recursive]
+/// Why a value cannot be a grouping key, counting keys from zero.
+fn group_key_type_error(
+    ordinal: usize,
+    value_type: &novarocks_scalar_types::FunctionValueType,
+    span: novarocks_sql_parser::Span,
+) -> Option<AnalyzeError> {
+    if let Some(leaf) = value_type.value_type().non_comparable_leaf() {
+        return Some(AnalyzeError::type_mismatch(
+            format!("GROUP BY cannot use a non-comparable {leaf} key"),
+            span,
+        ));
+    }
+    (value_type.value_type().contains_json_leaf()
+        && value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Json)
+        .then(|| {
+            AnalyzeError::unsupported_query_shape(
+                format!("GROUP BY key {} contains a nested JSON value", ordinal + 1),
+                span,
+            )
+        })
+}
+
 fn contains_subquery_placeholder(expr: &TypedExpr) -> bool {
     match &expr.kind {
         ExprKind::SubqueryPlaceholder { .. } => true,

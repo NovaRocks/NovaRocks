@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::analysis::expr_display::{agg_call_display_name_from_parts, typed_expr_display_name};
-use crate::analysis::walk::{Visit, walk_expression_observed};
+use crate::analysis::walk::{Visit, rewrite_expression, walk_expression_observed};
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
@@ -447,6 +447,102 @@ pub(super) fn project_raw_aggregate_group_keys(
             qualifier: None,
             column: name,
         };
+    }
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items,
+            output_qualifier: None,
+        }),
+        vec![current],
+        None,
+    ))
+}
+
+/// Give equally written volatile keys one input column each. Such keys draw
+/// their values independently, so they must not become one key.
+pub(super) fn separate_volatile_group_keys(
+    current: LogicalPlanNode,
+    select: &mut super::select::PlanningSelect,
+    factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    let mut repeated: Vec<Vec<usize>> = Vec::new();
+    for (index, key) in select.group_by.iter().enumerate() {
+        if crate::analysis::expr_identity::expression_is_deterministic(key, control)? {
+            continue;
+        }
+        let mut same = None;
+        for (position, keys) in repeated.iter().enumerate() {
+            if typed_expr_semantically_eq(&select.group_by[keys[0]], key, control)? {
+                same = Some(position);
+                break;
+            }
+        }
+        match same {
+            Some(position) => repeated[position].push(index),
+            None => repeated.push(vec![index]),
+        }
+    }
+    repeated.retain(|keys| keys.len() > 1);
+    if repeated.is_empty() {
+        return Ok(current);
+    }
+    let mut items = pass_through_input(&current)?;
+    for keys in repeated {
+        let written = select.group_by[keys[0]].clone();
+        for index in &keys {
+            let name = format!("__volatile_group_key_{index}");
+            let output_column_id = factory.create(None, name.clone(), written.value_type.clone());
+            items.push(ProjectItem {
+                expr: written.clone(),
+                output_name: name.clone(),
+                output_column_id,
+            });
+            select.group_by[*index].kind = ExprKind::ColumnRef {
+                column_id: output_column_id,
+                qualifier: None,
+                column: name,
+            };
+        }
+        // The outputs were written in the order of the keys that they own.
+        let mut owners = keys.iter();
+        for item in &mut select.projection {
+            if typed_expr_semantically_eq(&item.expr, &written, control)?
+                && let Some(index) = owners.next()
+            {
+                item.expr = select.group_by[*index].clone();
+            }
+        }
+        // Any other mention reads the first key.
+        let first = select.group_by[keys[0]].clone();
+        for expr in select
+            .projection
+            .iter_mut()
+            .map(|item| &mut item.expr)
+            .chain(select.having.as_mut())
+            .chain(select.sort_keys.iter_mut())
+        {
+            let mut failure = None;
+            rewrite_expression(expr, &mut |expr| {
+                if failure.is_some() || matches!(expr.kind, ExprKind::AggregateCall { .. }) {
+                    return false;
+                }
+                match typed_expr_semantically_eq(expr, &written, control) {
+                    Ok(true) => {
+                        *expr = first.clone();
+                        false
+                    }
+                    Ok(false) => true,
+                    Err(error) => {
+                        failure = Some(error);
+                        false
+                    }
+                }
+            });
+            if let Some(error) = failure {
+                return Err(error);
+            }
+        }
     }
     Ok(LogicalPlanNode::new(
         LogicalPlanKind::Project(PlanProjectNode {
