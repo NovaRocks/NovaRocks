@@ -842,6 +842,14 @@ pub fn for_subject(
     }
 }
 
+/// All table_changes windows refer to the first complete observation.
+/// Each subject still needs its own grant before opening that input.
+#[derive(Default)]
+pub struct TableChangesInputs {
+    pub first: Option<(Access, ConnectorTableMetadata)>,
+    pub readers: HashMap<Access, (ConnectorTableMetadata, ConnectorControlPlanningPin)>,
+}
+
 pub struct StatementTables<C: CatalogBindings> {
     allocator: Mutex<SqlTableBindingAllocator>,
     exact_binding_receipts: ExactBindingReceiptStore,
@@ -854,12 +862,7 @@ pub struct StatementTables<C: CatalogBindings> {
     pub catalog: C,
     pub observed_relations: tokio::sync::Mutex<C::Observations>,
     catalog_observations_sealed: AtomicBool,
-    pub table_changes_sources: tokio::sync::Mutex<
-        HashMap<
-            (novarocks_catalog_types::naming::TableIdentity, Access),
-            (ConnectorTableMetadata, ConnectorControlPlanningPin),
-        >,
-    >,
+    pub table_changes_sources: tokio::sync::Mutex<HashMap<novarocks_catalog_types::naming::TableIdentity,TableChangesInputs>>,
     pub table_changes_calls: tokio::sync::Mutex<
         Vec<(
             novarocks_sql::compiler::TableChangesInvocation,

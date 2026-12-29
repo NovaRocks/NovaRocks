@@ -1289,6 +1289,7 @@ impl ConnectorMetadata for IcebergMetadata {
         &self,
         first: &ConnectorTableMetadata,
         authorized: &ConnectorTableMetadata,
+        window: Option<novarocks_connector_types::ConnectorReadChangeWindow>,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
         creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
             '_,
@@ -1303,9 +1304,14 @@ impl ConnectorMetadata for IcebergMetadata {
         let current = reader.access.metadata();
         if first.identity != authorized.identity
             || frozen.uuid() != current.uuid()
-            || frozen
-                .current_snapshot_id()
-                .is_some_and(|id| current.snapshot_by_id(id).is_none())
+            || match window {
+                Some(window) => [window.from_snapshot_id(), window.to_snapshot_id()]
+                    .into_iter()
+                    .any(|id| current.snapshot_by_id(id).is_none()),
+                None => frozen
+                    .current_snapshot_id()
+                    .is_some_and(|id| current.snapshot_by_id(id).is_none()),
+            }
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unavailable,

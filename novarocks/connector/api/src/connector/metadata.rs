@@ -651,6 +651,7 @@ pub trait ConnectorMetadata: Send + Sync {
         &self,
         first: &ConnectorTableMetadata,
         authorized: &ConnectorTableMetadata,
+        _window: Option<novarocks_connector_types::ConnectorReadChangeWindow>,
         _context: &ConnectorRequestContext,
         _creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<

@@ -286,7 +286,7 @@ impl StatementRelationObservations {
                 let current = schema::with_schema_creation(&context, |creation| {
                     control
                         .metadata()
-                        .bind_observed_input(first, &original, &context, creation)
+                        .bind_observed_input(first, &original, None, &context, creation)
                 })
                 .map_err(schema::connector_schema_error)
                 .map_err(CatalogResolutionError::from_connector)?;

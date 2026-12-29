@@ -244,10 +244,14 @@ pub async fn prepare_change_read<M: Default>(
         .map_err(SqlCompileError::Compilation)?;
 
     let name = &selectors.relation;
+    let window = ConnectorReadChangeWindow::new(
+        selectors.start_snapshot_id,
+        selectors.end_snapshot_id,
+    );
     let (original, pin) = {
         let mut sources = bindings.table_changes_sources.lock().await;
-        let source_key = (name.clone(), subject.clone());
-        if let Some(pair) = sources.get(&source_key) {
+        let inputs = sources.entry(name.clone()).or_default();
+        let (authorized, pin) = if let Some(pair) = inputs.readers.get(subject) {
             pair.clone()
         } else {
             let catalogs = catalogs.ok_or_else(|| {
@@ -283,9 +287,26 @@ pub async fn prepare_change_read<M: Default>(
             bindings
                 .verify_table_changes_pin(need.catalog_binding(), catalogs, &pin)
                 .map_err(CatalogResolutionError::into_compile)?;
-            sources.insert(source_key, (original.clone(), pin.clone()));
+            inputs
+                .readers
+                .insert(subject.clone(), (original.clone(), pin.clone()));
             (original, pin)
-        }
+        };
+        let (first_reader, first) = inputs
+            .first
+            .get_or_insert_with(|| (subject.clone(), authorized.clone()));
+        let original = if first_reader == subject {
+            authorized
+        } else {
+            schema_creation::with_schema_creation(context, |creation| {
+                pin.binding().metadata().bind_observed_input(
+                    first, &authorized, Some(window), context, creation,
+                )
+            })
+            .map_err(schema_creation::connector_schema_error)
+            .map_err(connector_failure)?
+        };
+        (original, pin)
     };
     let read = controls
         .read_for_planning_pin(&pin)
@@ -306,12 +327,7 @@ pub async fn prepare_change_read<M: Default>(
     })?;
     let request = ConnectorReadRelationPreparationRequest::new(
         SchemaTableName::try_new(&name.namespace, &name.table).map_err(connector_failure)?,
-        ConnectorReadRelationPreparationKind::TableChanges {
-            window: ConnectorReadChangeWindow::new(
-                selectors.start_snapshot_id,
-                selectors.end_snapshot_id,
-            ),
-        },
+        ConnectorReadRelationPreparationKind::TableChanges { window },
     )
     .with_original_table(ConnectorReadOriginalTableObservation {
         table: original.table.clone(),
@@ -322,6 +338,7 @@ pub async fn prepare_change_read<M: Default>(
             "table_changes cannot recover its original table observation".into(),
         )
     };
+    let session = context.statement_session().unwrap_or(session);
     let preparation = metadata
         .prepare_relation(session, &request)
         .await

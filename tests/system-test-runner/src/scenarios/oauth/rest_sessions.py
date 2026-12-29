@@ -165,6 +165,15 @@ view = "peruser.personal.by_bob"
 join = f"SELECT a.v FROM {orders} a JOIN {view} b ON a.v=b.v ORDER BY 1"
 
 
+def change_joins():
+    start, end = json.loads((root / "window.json").read_text())
+    changes = (f"TABLE(peruser.system.table_changes('personal', 'orders', "
+               f"BIGINT '{start}', BIGINT '{end}'))")
+    saved = "peruser.personal.changes_by_bob"
+    for left, right in [(changes, saved), (saved, changes)]:
+        yield f"SELECT a.v FROM {left} a JOIN {right} b ON a.v=b.v ORDER BY 1"
+
+
 def seed():
     sql("etl", f"INSERT INTO {orders} VALUES (101), (102)")
     sql("bob", f"CREATE VIEW {view} SECURITY DEFINER AS SELECT v FROM {orders}")
@@ -176,6 +185,17 @@ def seed():
     sql("etl", f"INSERT INTO {orders} VALUES (103)")
     check(sql("alice", f"SELECT v FROM {orders} FOR VERSION AS OF {snapshots[0][0]} ORDER BY 1")
           == [[101], [102]], "historical selection")
+    start = snapshots[0][0]
+    newer = sql("alice", 'SELECT snapshot_id FROM peruser.personal."orders$snapshots" '
+                         f"WHERE snapshot_id <> BIGINT '{start}'")
+    check(len(newer) == 1, "second snapshot")
+    end = newer[0][0]
+    (root / "window.json").write_text(json.dumps([start, end]))
+    sql("bob", "CREATE VIEW peruser.personal.changes_by_bob SECURITY DEFINER AS "
+               "SELECT v FROM TABLE(peruser.system.table_changes('personal', 'orders', "
+               f"BIGINT '{start}', BIGINT '{end}'))")
+    for query in change_joins():
+        check(sql("alice", query) == [[103]], "same window through both readers")
     sql("etl", f"CREATE MATERIALIZED VIEW peruser.personal.material AS SELECT v FROM {orders}",
         catalog="peruser")
     sql("etl", "REFRESH MATERIALIZED VIEW peruser.personal.material", catalog="peruser")
@@ -215,6 +235,9 @@ if phase in ("configure", "start", "stop", "seed"):
     globals()[phase]()
 elif phase in ("alice", "bob"):
     sql("alice", join, denied=True)
+    sql("alice", f"SELECT b.v FROM {view} a JOIN {orders} b ON a.v=b.v", denied=True)
+    for query in change_joins():
+        sql("alice", query, denied=True)
     if phase == "alice":
         check(["orders"] not in sql("alice", "SHOW TABLES FROM peruser.personal"), "listing")
         check(sql("alice", f"SELECT count(*) FROM {view}") == [[3]], "owner authorization")
