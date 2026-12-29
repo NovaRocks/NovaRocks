@@ -37,6 +37,7 @@ pub(super) fn declare(declaration: &mut ScenarioDeclaration) {
         "leap.parquet",
         "overflow.orc",
         "overflow.parquet",
+        "wide.parquet",
     ] {
         declaration.owned_inputs.push(OwnedInput {
             path: format!("{FIXTURES}/{file}"),
@@ -183,8 +184,23 @@ async fn prepare(
     let record: Value = serde_json::from_str(WRITER)?;
     let rows = 2 * inputs.len();
     for (overflow, format) in inputs {
-        let (ext, bytes) = sample(overflow, format);
-        let source = &record[if overflow { "overflow" } else { "leap" }];
+        let wide = matches!(layout, Layout::Wide) && overflow;
+        let (ext, bytes) = if wide {
+            (
+                "parquet",
+                include_bytes!("../../../fixtures/iceberg-complex-defaults/wide.parquet")
+                    .as_slice(),
+            )
+        } else {
+            sample(overflow, format)
+        };
+        let source = &record[if wide {
+            "wide"
+        } else if overflow {
+            "overflow"
+        } else {
+            "leap"
+        }];
         let day = if overflow { 120530i32 } else { 11016 };
         let bound = u32::from_be_bytes(day.to_le_bytes());
         ensure!(
@@ -203,9 +219,15 @@ async fn prepare(
             .partition(Struct::empty())
             .content(DataContentType::Data)
             .value_counts(HashMap::from([(1, 2)]))
-            .null_value_counts(HashMap::from([(1, 1)]))
+            .null_value_counts(HashMap::from([(1, u64::from(!wide))]))
             .upper_bounds(bounds.clone());
-        if !matches!(layout, Layout::MissingLow) {
+        if wide {
+            ensure!(
+                source["lower-days"] == 11016 && source["lower-bound-le"] == "082b0000",
+                "DATE lower bound mismatch"
+            );
+            file.lower_bounds(HashMap::from([(1, Datum::date(11016))]));
+        } else if !matches!(layout, Layout::MissingLow) {
             file.lower_bounds(bounds);
         }
         writer.add_file(file.build()?, 1)?;

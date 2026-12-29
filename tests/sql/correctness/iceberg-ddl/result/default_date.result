@@ -13,7 +13,7 @@ id	name	d	dt
 
 -- query 12
 -- types	bigint
-changed_files
+changed_manifests
 0
 
 -- query 13
@@ -34,7 +34,7 @@ id	d	dt
 
 -- query 24
 -- types	bigint
-changed_files
+changed_manifests
 0
 
 -- query 26

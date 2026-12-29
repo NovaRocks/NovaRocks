@@ -27,5 +27,20 @@
       "orc": "9ce99d2c022acd42c9349f30565d5ec1d086779248d3b12ba9b3edf3e2284664",
       "parquet": "499ed8217bf1e34c067e9ec9868e5968882588f9d8651f41ee5952a90c2b1f61"
     }
+  },
+  "wide": {
+    "field": 1,
+    "type": "date",
+    "values": [
+      "2000-02-29",
+      "2300-01-01"
+    ],
+    "days": 120530,
+    "lower-days": 11016,
+    "bound-le": "d2d60100",
+    "lower-bound-le": "082b0000",
+    "sha256": {
+      "parquet": "bb3ad1c830fc567706e617e32985e49e3bedcabda38f266a704540ff24b17527"
+    }
   }
 }
