@@ -219,7 +219,7 @@ pub(super) fn verify(context: &mut ScenarioContext, controls: &controls::Owner) 
 
 /// Compare adjacent planning passes on an unchanged table. These samples
 /// cover the coordinator, independently of the original worker scan totals.
-pub(super) fn metadata(context: &mut ScenarioContext, catalog: &str) -> Result<(u64, u64)> {
+pub(super) fn metadata(context: &mut ScenarioContext, catalog: &str) -> Result<(u64, u64, u64)> {
     let port = context.handle().runtime().fe_http_port;
     let body = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(5))
@@ -229,12 +229,12 @@ pub(super) fn metadata(context: &mut ScenarioContext, catalog: &str) -> Result<(
         .send()?
         .error_for_status()?
         .text()?;
-    let read = |kind: &str| -> Result<u64> {
+    let read = |metric: &str, label: &str, kind: &str| -> Result<u64> {
         let sample = body.lines().find(|line| {
-            line.starts_with("novarocks_file_system_cache_bytes{")
+            line.starts_with(&format!("novarocks_file_system_cache_{metric}{{"))
                 && line.contains("manager=\"memory\"")
                 && line.contains(&format!("catalog=\"{catalog}\""))
-                && line.contains(&format!("kind=\"{kind}\""))
+                && line.contains(&format!("{label}=\"{kind}\""))
         });
         let Some(sample) = sample else { return Ok(0) };
         Ok(sample
@@ -243,10 +243,14 @@ pub(super) fn metadata(context: &mut ScenarioContext, catalog: &str) -> Result<(
             .context("missing metadata sample")?
             .parse()?)
     };
-    let result = (read("cache")?, read("external")?);
+    let result = (
+        read("bytes", "kind", "cache")?,
+        read("bytes", "kind", "external")?,
+        read("operations", "outcome", "hit")?,
+    );
     context.action(format!(
-        "FE memory {catalog} cached={} external={}",
-        result.0, result.1
+        "FE memory {catalog} cached={} external={} hits={}",
+        result.0, result.1, result.2
     ));
     Ok(result)
 }

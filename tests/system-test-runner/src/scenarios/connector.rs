@@ -561,7 +561,7 @@ impl Scenario for IcebergScanData {
             check_cache_read(context, &mut control, &query, "warm", CacheRead::Hit)?;
             let after = scan_metrics::metadata(context, CATALOG)?;
             ensure!(
-                before.1 > 0 && after.0 > before.0 && after.1 == before.1,
+                before.1 > 0 && after.0 > before.0 && after.1 == before.1 && after.2 > before.2,
                 "repeated planning did not reuse immutable metadata: {before:?} -> {after:?}"
             );
             set_cache_permissions(&mut control, Some(false))?;
@@ -612,7 +612,7 @@ impl Scenario for IcebergScanData {
                 );
             }
             ensure!(
-                scan_metrics::metadata(context, direct)? == (0, 0),
+                scan_metrics::metadata(context, direct)? == (0, 0, 0),
                 "disabled metadata reads entered the memory manager"
             );
             context.action("assert splits reached more than one backend process");

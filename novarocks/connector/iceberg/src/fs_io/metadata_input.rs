@@ -176,11 +176,13 @@ impl PreparedRead {
                 .await
                 .map_err(|e| self.failure("fs metadata range failed", e))?
                 .to_bytes();
-            self.store.record_read(catalog, 0, data.len() as u64);
             self.store.record_bypass(catalog);
             if data.len() as u64 != span.end - span.start {
+                self.store.record_failure(catalog);
+                self.store.record_failed_bytes(catalog, data.len() as u64);
                 return Err(invalid_range());
             }
+            self.store.record_read(catalog, 0, data.len() as u64);
             check_read_active(control, "metadata range")?;
             return Ok(data);
         }
@@ -190,12 +192,17 @@ impl PreparedRead {
             .map_err(|e| self.failure("fs metadata read failed", e))?
             .to_bytes();
         let size = data.len() as u64;
+        self.remember_size(size).inspect_err(|_| {
+            self.store.record_failed_bytes(catalog, size);
+        })?;
         self.store.record_read(catalog, 0, size);
-        self.remember_size(size)?;
         let result = slice(&data, range)?;
         check_read_active(control, "metadata read")?;
         drop(expansion);
         if self.store.accepts(size) {
+            // A cold whole-file load delivers the requested slice through
+            // the cache too. Lookup hits and delivered bytes are distinct.
+            self.store.record_read(catalog, result.len() as u64, 0);
             self.store.publish(self.key.clone(), data.clone());
             let _ = self.bytes.set(data);
         } else {
