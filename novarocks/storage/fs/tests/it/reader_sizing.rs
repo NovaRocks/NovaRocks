@@ -162,27 +162,16 @@ fn orc_dictionary_batches_follow_expanded_values_and_keep_positions() {
 fn single_row(cancel: bool) {
     use arrow::array::Float64Array;
     use novarocks_fs::{FileErrorKind, open_orc_footer_read, read_orc_footer_async};
-    fn sample(event: &str) {
-        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-            let values = status
-                .lines()
-                .filter(|v| v.starts_with("VmRSS:") || v.starts_with("VmHWM:"))
-                .collect::<Vec<_>>();
-            eprintln!("ORC {event} {values:?}");
-        }
-    }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/writer-corpus/orc/ranges.orc");
     let file = Fixture::from_path(tempfile::tempdir().unwrap(), path);
     let handle = file.io.handle();
     let req = file.request(FileFormat::Orc, FileProjection::All, 1, 0);
     let stop = req.context.cancellation.clone();
-    sample("before");
     let footer = handle.block_on(read_orc_footer_async(req)).unwrap();
     let mut reader =
         open_orc_footer_read(footer, FileProjection::RootIndices(vec![0]), false).unwrap();
     let one = handle.block_on(reader.next_batch()).unwrap().unwrap();
-    sample("batch");
     assert!(one.physical_row_positions.is_none());
     if cancel {
         stop.cancel();
@@ -192,7 +181,6 @@ fn single_row(cancel: bool) {
         );
     }
     reader.close().unwrap();
-    sample("close");
     let metrics = reader.metrics_snapshot();
     assert_eq!(metrics.rows_decoded, 1);
     assert_eq!(metrics.batches_delivered, 1);
@@ -207,18 +195,17 @@ fn single_row(cancel: bool) {
         1.
     );
     drop(one);
-    sample("released");
     assert!(handle.block_on(reader.next_batch()).unwrap().is_none());
     reader.close().unwrap();
     assert_eq!(metrics, reader.metrics_snapshot());
 }
 
 #[test]
-fn orc_residency_close() {
+fn orc_first_batch_survives_close() {
     single_row(false);
 }
 
 #[test]
-fn orc_residency_cancel() {
+fn orc_first_batch_survives_cancellation() {
     single_row(true);
 }

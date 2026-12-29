@@ -1167,3 +1167,34 @@ fn orc_footer_differentiates_optional_statistics_and_decoder_failures() {
         assert_eq!(inspect("orders_zlib").unwrap().row_count(), 4);
     }
 }
+
+#[test]
+fn orc_continuation_can_omit_positions_and_read_all_rows() {
+    use novarocks_fs::{open_orc_footer_read, read_orc_footer_async};
+    let file = crate::common::orc::fixture("orders");
+    let handle = file.io.handle();
+    for positions in [true, false] {
+        let footer = handle
+            .block_on(read_orc_footer_async(crate::common::orc::request(&file)))
+            .unwrap();
+        let mut reader =
+            open_orc_footer_read(footer, FileProjection::RootIndices(vec![2]), positions).unwrap();
+        let mut result = Vec::new();
+        while let Some(b) = handle.block_on(reader.next_batch()).unwrap() {
+            assert_eq!(b.physical_row_positions.is_some(), positions);
+            let values = b
+                .batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            result.extend_from_slice(values.values());
+        }
+        assert_eq!(result, [11, 12, 13, 14]);
+    }
+    assert!(
+        orc_batches("empty", FileProjection::All, FileReadRange::WholeFile)
+            .unwrap()
+            .is_empty()
+    );
+}

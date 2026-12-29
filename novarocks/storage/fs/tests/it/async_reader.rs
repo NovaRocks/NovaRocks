@@ -909,3 +909,29 @@ fn orc_zero_columns_and_small_files_do_not_trigger_extra_reads() {
         assert_eq!(actual.lock().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn orc_exact_range_cache_is_reused_across_independent_reads() {
+    let local = crate::common::orc::fixture("ranges");
+    let file = with_range_cache(&local.file);
+    let handle = local.io.handle();
+    for cold in [true, false] {
+        let mut request = crate::common::orc::request(&local);
+        request.file = file.clone();
+        request.cache = Some(cache_policy(true, true));
+        request.projection = FileProjection::RootIndices(vec![0]);
+        let mut reader = handle
+            .block_on(open_file_reader_async(request, None))
+            .unwrap();
+        let first = handle.block_on(reader.next_batch()).unwrap().unwrap();
+        assert_eq!(first.physical_row_positions.unwrap().value(1), 1);
+        let stats = reader.metrics_snapshot();
+        if cold {
+            assert_eq!(stats.cache_hits, 0);
+            assert_eq!(stats.bytes_read, 16384 + 73 + 524288);
+        } else {
+            assert_eq!(stats.cache_hits, 2);
+            assert_eq!(stats.bytes_read, 16384);
+        }
+    }
+}
