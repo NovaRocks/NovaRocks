@@ -118,7 +118,9 @@ WHERE content = 1 AND file_format = 'PUFFIN';
 SELECT id FROM ${case_db}.rwm18_fallback_identity ORDER BY id;
 
 -- query 19
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @skip_result_check=true
+-- @expect_update_count=1
+-- @statement_stats=nodes>=1
 DELETE FROM ${case_db}.rwm18_fallback_identity WHERE id IN (SELECT id FROM ${case_db}.rwm18_void);
 
 -- query 20

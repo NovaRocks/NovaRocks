@@ -83,6 +83,7 @@ async fn prepare_phase(
             mutation_flow::prepare_mutation_facts_async(
                 &input.kernel,
                 &input.statement,
+                &input.sql,
                 &input.target,
                 &input.reference,
                 input.request.session().current_catalog(),

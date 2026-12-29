@@ -115,20 +115,12 @@ impl WriteDescriptions for WriteEngines {
                 }
             }
             preparation @ (WriteSyntax::Update(_) | WriteSyntax::Merge(_)) => {
-                let (statement, target_span) = match preparation {
+                let statement = match preparation {
                     WriteSyntax::Update(node) => {
-                        let span = node.table.span;
-                        (
-                            crate::dml::mutation::prepare_trino_update_shape(node, source),
-                            span,
-                        )
+                        crate::dml::mutation::prepare_trino_update_shape(node, source)
                     }
                     WriteSyntax::Merge(node) => {
-                        let span = node.target.span();
-                        (
-                            crate::dml::mutation::prepare_trino_merge_shape(node, source),
-                            span,
-                        )
+                        crate::dml::mutation::prepare_trino_merge_shape(node, source)
                     }
                     _ => unreachable!("already matched UPDATE or MERGE preparation"),
                 };
@@ -143,7 +135,6 @@ impl WriteDescriptions for WriteEngines {
                     connector: connector.clone(),
                     control: control.clone(),
                     source: source.clone(),
-                    target_span,
                 };
                 let prepared = if merge {
                     self.mutation_engine.describe_merge(input).await

@@ -16,10 +16,8 @@ use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_api::connector::{
     ConnectorRowMutationIntent, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteOperationId};
-use novarocks_query::session_error::QueryServiceError;
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_sql::analyze_error::AnalyzeError;
 
 pub(super) struct DescribedMutationTarget {
     pub(super) target: ResolvedTableTarget,
@@ -55,30 +53,9 @@ pub(super) async fn admit_described_mutation_target(
         &target,
         pin,
         &input.connector,
+        &input.source,
     )
-    .await
-    .map_err(|error| {
-        if let DmlExecutionError::Application(service) = &error
-            && let Some(cause) = service.failure_cause()
-            && cause
-                .downcast_ref::<ConnectorError>()
-                .is_some_and(|cause| cause.kind() == ConnectorErrorKind::NotFound)
-        {
-            return QueryServiceError::from_user_error_with_cause(
-                AnalyzeError::unknown_table(
-                    format!(
-                        "Table '{}.{}.{}' does not exist",
-                        target.catalog, target.namespace, target.table
-                    ),
-                    input.target_span,
-                )
-                .to_user_error(Some(&input.source)),
-                cause.clone(),
-            )
-            .into();
-        }
-        error
-    })?;
+    .await?;
     input
         .control
         .checkpoint(CompilePhase::Validate, 0)

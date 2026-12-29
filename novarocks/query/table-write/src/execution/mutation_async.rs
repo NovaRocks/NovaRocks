@@ -46,6 +46,7 @@ pub enum PreparedMutationFacts {
 pub async fn prepare_mutation_facts_async(
     state: &crate::kernel::DmlExecutionKernel,
     statement: &OwnedMutationStatement,
+    source: &str,
     target: &Target,
     target_ref: &str,
     current_catalog: Option<&str>,
@@ -61,6 +62,7 @@ pub async fn prepare_mutation_facts_async(
         target,
         planning_pin,
         connector_context,
+        source,
     )
     .await?;
     // The same pure signers own strategy, base, complete target types and
@@ -99,12 +101,43 @@ pub(super) async fn load_authorized_mutation_target(
     target: &Target,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
+    source: &str,
 ) -> Result<crate::write_target::ConnectorWriteTargetBinding, DmlError> {
-    let mutation = match statement {
-        OwnedMutationStatement::Update(_) => crate::protection::WriteMutation::Update,
-        OwnedMutationStatement::Merge(_) => crate::protection::WriteMutation::Merge,
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_query::session_error::QueryServiceError;
+    use novarocks_sql::analyze_error::AnalyzeError;
+    let (mutation, span) = match statement {
+        OwnedMutationStatement::Update(update) => {
+            (crate::protection::WriteMutation::Update, update.table.span)
+        }
+        OwnedMutationStatement::Merge(merge) => {
+            (crate::protection::WriteMutation::Merge, merge.table.span)
+        }
     };
-    let binding = load_row_mutation_target(target, planning_pin, connector_context).await?;
+    let binding = load_row_mutation_target(target, planning_pin, connector_context)
+        .await
+        .map_err(|error| {
+            if let DmlError::Application(service) = &error
+                && let Some(cause) = service.failure_cause()
+                && cause
+                    .downcast_ref::<ConnectorError>()
+                    .is_some_and(|cause| cause.kind() == ConnectorErrorKind::NotFound)
+            {
+                return QueryServiceError::from_user_error_with_cause(
+                    AnalyzeError::unknown_table(
+                        format!(
+                            "Table '{}.{}.{}' does not exist",
+                            target.catalog, target.namespace, target.table
+                        ),
+                        span,
+                    )
+                    .to_user_error(Some(source)),
+                    cause.clone(),
+                )
+                .into();
+            }
+            error
+        })?;
     state.protection().check_admitted(
         binding.planning_pin(),
         target,
