@@ -272,7 +272,7 @@ pub(super) fn verify(
                 == [vec![
                     TrinoValue::Text(STORE.into()),
                     TrinoValue::Integer(COLD_ROWS + 1),
-                    TrinoValue::Text(cold_total + 7.to_string()),
+                    TrinoValue::Text((cold_total + 7).to_string()),
                 ]]
     );
 
