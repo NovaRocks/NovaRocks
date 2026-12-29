@@ -44,6 +44,7 @@ pub(super) fn insert_into(
         changes: seed.changes().clone(),
         dependencies: Vec::new(),
         protocol: CommitProtocol::Append {
+            schema: Arc::clone(metadata.current_schema()),
             output_spec_id: metadata.default_partition_spec_id(),
         },
         shape: RequestShape::SnapshotProducing,
@@ -54,7 +55,7 @@ pub(super) fn insert_into(
 }
 
 #[tokio::test]
-async fn insert_does_not_assert_the_writer_schema() {
+async fn insert_rechecks_compatible_additions_and_fences_each_observed_schema() {
     let fixture = Fixture::new();
     let original = fixture.metadata(FormatVersion::V2);
     let intent = insert_intent(&fixture, &original);
@@ -105,7 +106,15 @@ async fn insert_does_not_assert_the_writer_schema() {
         evolved_schema
     );
     let requests = publisher.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1]["requirements"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({
+                "type": "assert-current-schema-id", "current-schema-id": evolved_schema,
+            }))
+    );
     let requirements = requests[0]["requirements"].as_array().unwrap();
     let requirement_types: Vec<_> = requirements
         .iter()
@@ -116,9 +125,70 @@ async fn insert_does_not_assert_the_writer_schema() {
         [
             "assert-table-uuid",
             "assert-ref-snapshot-id",
+            "assert-current-schema-id",
             "assert-default-spec-id"
         ]
     );
+}
+
+#[tokio::test]
+async fn insert_rejects_reused_ids_with_an_incompatible_type_on_load_and_retry() {
+    use crate::iceberg::spec::{ListType, StructType};
+    for raced in [false, true] {
+        let fixture = Fixture::new();
+        let original = fixture.metadata(FormatVersion::V2);
+        let intent = insert_intent(&fixture, &original);
+        let element = Type::Struct(StructType::new(vec![Arc::new(NestedField::optional(
+            3,
+            "field",
+            Type::Primitive(PrimitiveType::String),
+        ))]));
+        let changed = NestedField::required(
+            1,
+            "id",
+            Type::List(ListType::new(Arc::new(NestedField::optional(
+                2, "element", element,
+            )))),
+        );
+        let schema = Schema::builder()
+            .with_fields([Arc::new(changed)])
+            .build()
+            .unwrap();
+        let replaced = original
+            .clone()
+            .into_builder(None)
+            .add_current_schema(schema)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let publisher = if raced {
+            ControlledPublisher::new(
+                &fixture,
+                original,
+                SendScenario::UpdateBeforeRequirements(Box::new(replaced)),
+            )
+        } else {
+            ControlledPublisher::new(&fixture, replaced, SendScenario::Commit)
+        };
+        let report = run(
+            &fixture.operation,
+            &intent,
+            &PreparedChange::default(),
+            &[&FastAppendPreparer],
+            &publisher,
+            policy(),
+        )
+        .await;
+        let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
+            panic!("A previous BIGINT file cannot be read as an array")
+        };
+        assert_eq!(
+            failure.failure_fact().reason(),
+            ICEBERG_COMMIT_VALIDATION_CONFLICT
+        );
+        assert_eq!(publisher.requests.lock().unwrap().len(), usize::from(raced));
+    }
 }
 
 #[tokio::test]

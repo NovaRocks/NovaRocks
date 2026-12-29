@@ -630,6 +630,7 @@ impl<'a> WriteRecipe<'a> {
             WriteSessionCommitProtocol::Append => (
                 Vec::new(),
                 CommitProtocol::Append {
+                    schema: Arc::clone(self.source.current_schema()),
                     output_spec_id: self.writer.default_spec_id,
                 },
             ),

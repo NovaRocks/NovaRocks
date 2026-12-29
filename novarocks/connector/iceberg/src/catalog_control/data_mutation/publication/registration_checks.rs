@@ -27,9 +27,12 @@ use crate::commit::RegisteredPaths;
 use crate::commit::model::OperationIntent;
 use crate::commit::staging::{PreparedChange, Preparer, StagedView};
 
+use crate::iceberg::{TableRequirement, spec::Schema};
+
 use super::format_error;
 
 pub(super) struct RegistrationChecks<'a> {
+    pub(super) original_schema: &'a Schema,
     pub(super) table_uuid: Uuid,
     pub(super) partition_spec_id: i32,
     pub(super) paths: &'a RegisteredPaths,
@@ -50,10 +53,19 @@ impl Preparer for RegistrationChecks<'_> {
         if base.uuid() != self.table_uuid {
             return Err(format_error(commit_error("Target table was replaced")));
         }
-        if base.partition_spec_by_id(self.partition_spec_id).is_none() {
+        if base.default_partition_spec_id() != self.partition_spec_id {
             return Err(format_error(commit_error(
-                "Registered partition spec disappeared",
+                "Registered files no longer match the default partition spec",
             )));
+        }
+        // The path cache concerns duplicates only. Schema-only commits do
+        // not necessarily change main, and files can bind different leaves.
+        if self.original_schema.as_struct() != base.current_schema().as_struct() {
+            for ids in self.paths.field_sets() {
+                artifacts.check_active()?;
+                crate::commit::append_schema::validate(self.original_schema, base, Some(ids))
+                    .map_err(|message| format_error(commit_error(message)))?;
+            }
         }
         let main = base
             .snapshot_for_ref("main")
@@ -82,6 +94,16 @@ impl Preparer for RegistrationChecks<'_> {
                 format_error(commit_error("Registration snapshot check lock failed"))
             })? = main;
         }
-        Ok(PreparedChange::default())
+        Ok(PreparedChange {
+            requirements: vec![
+                TableRequirement::CurrentSchemaIdMatch {
+                    current_schema_id: base.current_schema_id(),
+                },
+                TableRequirement::DefaultSpecIdMatch {
+                    default_spec_id: self.partition_spec_id,
+                },
+            ],
+            ..Default::default()
+        })
     }
 }

@@ -148,6 +148,7 @@ pub(crate) enum CommitProtocol {
     CreateTable,
     Truncate,
     Append {
+        schema: crate::iceberg::spec::SchemaRef,
         output_spec_id: i32,
     },
     Delete,
@@ -229,7 +230,7 @@ impl CommitProtocol {
 
     pub(crate) const fn output_spec_requirement(&self) -> Option<TableRequirement> {
         match self {
-            Self::Append { output_spec_id } | Self::RewriteFiles { output_spec_id, .. } => {
+            Self::Append { output_spec_id, .. } | Self::RewriteFiles { output_spec_id, .. } => {
                 Some(TableRequirement::DefaultSpecIdMatch {
                     default_spec_id: *output_spec_id,
                 })

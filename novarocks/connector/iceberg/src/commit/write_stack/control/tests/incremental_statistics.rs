@@ -19,6 +19,7 @@
 //! a commit attempt publishes, before either reaches a plan or a catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow::datatypes::Field;
@@ -521,6 +522,7 @@ fn intent(
 
 fn insert(metadata: &TableMetadata) -> CommitProtocol {
     CommitProtocol::Append {
+        schema: Arc::clone(metadata.current_schema()),
         output_spec_id: metadata.default_partition_spec_id(),
     }
 }
