@@ -564,6 +564,12 @@ impl IcebergReadBinding {
             ClusterRole::Worker => CatalogCredentialPurpose::ObjectStoreData,
         };
         let (kind, material) = match storage.authority() {
+            IcebergS3DeploymentAuthority::DefaultChain
+            | IcebergS3DeploymentAuthority::WebIdentity
+            | IcebergS3DeploymentAuthority::Anonymous
+            | IcebergS3DeploymentAuthority::AssumeRole { .. } => {
+                return Err(invalid("AWS storage identity is not installed"));
+            }
             IcebergS3DeploymentAuthority::Unbound => return Ok(()),
             IcebergS3DeploymentAuthority::Static(material) => {
                 ("static", DeploymentS3Material::Static(material.clone()))
@@ -3152,6 +3158,12 @@ mod deployment_tests {
             region: Some("local-signing-region"),
             path_style_access: Some(true),
             protocol: None,
+            auth_type: None,
+            iam_role: None,
+            role_session_name: None,
+            external_id: None,
+            sts_endpoint: None,
+            sts_region: None,
             access_key: None,
             secret_key: None,
             session_token: None,

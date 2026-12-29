@@ -35,6 +35,12 @@ pub struct IcebergS3DeploymentInput<'a> {
     pub region: Option<&'a str>,
     pub protocol: Option<&'a str>,
     pub path_style_access: Option<bool>,
+    pub auth_type: Option<&'a str>,
+    pub iam_role: Option<&'a str>,
+    pub role_session_name: Option<&'a str>,
+    pub external_id: Option<&'a str>,
+    pub sts_endpoint: Option<&'a str>,
+    pub sts_region: Option<&'a str>,
     pub access_key: Option<&'a str>,
     pub secret_key: Option<&'a str>,
     pub session_token: Option<&'a str>,
@@ -57,8 +63,19 @@ pub struct IcebergS3Deployment {
 
 #[derive(Clone)]
 pub enum IcebergS3DeploymentAuthority {
-    /// The filesystem is enabled but has no admitted credential source.
+    /// Native OSS without a configured signing source.
     Unbound,
+    DefaultChain,
+    WebIdentity,
+    Anonymous,
+    AssumeRole {
+        arn: String,
+        session_name: String,
+        external_id: Option<String>,
+        sts_endpoint: Option<String>,
+        sts_region: Option<String>,
+        base: Option<ObjectStoreSecretMaterial>,
+    },
     Static(ObjectStoreSecretMaterial),
     Ecs(AliyunEcsRamRoleConfig),
     Vended,
@@ -139,12 +156,24 @@ pub fn prepare_s3_deployment(
         .map(|_| ROLE)
         .or_else(|| input.ecs_scopes.map(|_| SCOPE));
 
+    let first_aws = [
+        ("s3.auth-type", input.auth_type),
+        ("s3.iam-role", input.iam_role),
+        ("s3.role-session-name", input.role_session_name),
+        ("s3.external-id", input.external_id),
+        ("s3.sts.endpoint", input.sts_endpoint),
+        ("s3.sts.region", input.sts_region),
+    ]
+    .into_iter()
+    .find_map(|(key, value)| value.map(|_| key));
+
     if !input.enabled {
         let specified = input
             .vended
             .then_some(VENDING)
             .or_else(|| input.credential_source.map(|_| SOURCE))
             .or(first_static)
+            .or(first_aws)
             .or(role_setting)
             .or_else(|| input.endpoint.map(|_| "s3.endpoint"))
             .or_else(|| input.region.map(|_| "s3.region"))
@@ -175,6 +204,42 @@ pub fn prepare_s3_deployment(
         }
         Some(_) => return Err(Error::new(PROTOCOL, "requires s3 or oss")),
     };
+
+    let auth = novarocks_config_value::parse_enum(
+        input.auth_type.unwrap_or("DEFAULT"),
+        super::declarations::S3_AUTH_TYPES,
+    )
+    .map_err(|_| {
+        Error::new(
+            "s3.auth-type",
+            "requires DEFAULT, IAM_ROLE, WEB_IDENTITY or ANONYMOUS",
+        )
+    })?;
+    if (auth == "IAM_ROLE") != input.iam_role.is_some() {
+        return Err(Error::new(
+            "s3.iam-role",
+            "must be set if and only if s3.auth-type=IAM_ROLE",
+        ));
+    }
+    if matches!(auth, "WEB_IDENTITY" | "ANONYMOUS") {
+        if let Some(key) = first_static
+            .or_else(|| input.external_id.map(|_| "s3.external-id"))
+            .or_else(|| input.sts_endpoint.map(|_| "s3.sts.endpoint"))
+            .or_else(|| input.sts_region.map(|_| "s3.sts.region"))
+        {
+            return Err(Error::new(key, "conflicts with the S3 authentication mode"));
+        }
+    }
+    if auth != "DEFAULT"
+        && (input.vended
+            || input.credential_source.is_some()
+            || protocol == ObjectStoreProtocol::Oss)
+    {
+        return Err(Error::new(
+            "s3.auth-type",
+            "conflicts with the selected storage authority",
+        ));
+    }
 
     let authority = match (input.vended, input.credential_source, first_static) {
         (true, Some(_), _) | (true, None, Some(_)) => {
@@ -218,20 +283,45 @@ pub fn prepare_s3_deployment(
                     "requires s3.credential-source=aliyun-ecs-ram-role",
                 ));
             }
-            if static_setting.is_some() {
+            let base = if static_setting.is_some() {
                 let access_key_id = secret(input.access_key, ACCESS)?;
                 let access_key_secret = secret(input.secret_key, SECRET)?;
                 let session_token = input
                     .session_token
                     .map(|text| secret(Some(text), TOKEN))
                     .transpose()?;
-                IcebergS3DeploymentAuthority::Static(ObjectStoreSecretMaterial {
+                Some(ObjectStoreSecretMaterial {
                     access_key_id,
                     access_key_secret,
                     session_token,
                 })
             } else {
-                IcebergS3DeploymentAuthority::Unbound
+                None
+            };
+            use IcebergS3DeploymentAuthority as Authority;
+            match (auth, input.iam_role, base) {
+                ("IAM_ROLE", Some(arn), base) => Authority::AssumeRole {
+                    arn: arn.to_owned(),
+                    session_name: input
+                        .role_session_name
+                        .unwrap_or("trino-filesystem")
+                        .to_owned(),
+                    external_id: input.external_id.map(str::to_owned),
+                    sts_endpoint: input
+                        .sts_endpoint
+                        .map(normalize_s3_endpoint)
+                        .transpose()
+                        .map_err(|_| {
+                            Error::new("s3.sts.endpoint", "requires a valid STS endpoint")
+                        })?,
+                    sts_region: input.sts_region.map(str::to_owned),
+                    base,
+                },
+                ("WEB_IDENTITY", _, _) => Authority::WebIdentity,
+                ("ANONYMOUS", _, _) => Authority::Anonymous,
+                (_, _, Some(material)) => Authority::Static(material),
+                (_, _, None) if protocol == ObjectStoreProtocol::Oss => Authority::Unbound,
+                _ => Authority::DefaultChain,
             }
         }
     };
@@ -273,109 +363,4 @@ fn secret(input: Option<&str>, key: &'static str) -> Result<SecretValue, Iceberg
             key,
             "requires a nonempty value when configuring static S3 credentials",
         ))
-}
-
-#[cfg(test)]
-mod tests {
-    use novarocks_fs::AliyunEcsStorageScope;
-
-    use super::*;
-
-    fn inputs() -> IcebergS3DeploymentInput<'static> {
-        IcebergS3DeploymentInput {
-            role: ClusterRole::Coordinator,
-            enabled: true,
-            vended: false,
-            endpoint: None,
-            region: None,
-            path_style_access: None,
-            protocol: None,
-            access_key: None,
-            secret_key: None,
-            session_token: None,
-            credential_source: None,
-            role_name: None,
-            ecs_scopes: None,
-        }
-    }
-
-    #[test]
-    fn admits_a_static_pair_without_inventing_an_endpoint() {
-        let local = prepare_s3_deployment(IcebergS3DeploymentInput {
-            access_key: Some("configured-access"),
-            secret_key: Some("configured-secret"),
-            session_token: Some("configured-session"),
-            region: Some("us-west-2"),
-            ..inputs()
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(local.endpoint(), None);
-        assert_eq!(local.region(), Some("us-west-2"));
-        assert!(!local.path_style_access());
-        let IcebergS3DeploymentAuthority::Static(key) = local.authority() else {
-            panic!("expected the configured static pair");
-        };
-        assert_eq!(key.access_key_id.expose_secret(), "configured-access");
-        assert_eq!(
-            key.session_token.as_ref().unwrap().expose_secret(),
-            "configured-session"
-        );
-    }
-
-    #[test]
-    fn rejects_partial_static_credentials_and_conflicting_sources() {
-        for (input, key) in [
-            (
-                IcebergS3DeploymentInput {
-                    access_key: Some("private-access"),
-                    ..inputs()
-                },
-                "s3.aws-secret-key",
-            ),
-            (
-                IcebergS3DeploymentInput {
-                    vended: true,
-                    access_key: Some("private-access"),
-                    ..inputs()
-                },
-                "iceberg.rest-catalog.vended-credentials-enabled",
-            ),
-            (
-                IcebergS3DeploymentInput {
-                    credential_source: Some("aliyun-ecs-ram-role"),
-                    secret_key: Some("private-secret"),
-                    ..inputs()
-                },
-                "s3.aws-secret-key",
-            ),
-        ] {
-            let error = prepare_s3_deployment(input).err().unwrap();
-            assert_eq!(error.property_key(), key);
-            assert!(!error.to_string().contains("private-"));
-        }
-    }
-
-    #[test]
-    fn binds_only_the_frozen_scope_for_the_local_role() {
-        let scopes = IcebergEcsStorageScopes {
-            metadata: AliyunEcsStorageScope::try_new(&["s3://bucket/metadata/".into()]).unwrap(),
-            data: AliyunEcsStorageScope::try_new(&["s3://bucket/data/".into()]).unwrap(),
-        };
-        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
-            let deployment = prepare_s3_deployment(IcebergS3DeploymentInput {
-                role,
-                credential_source: Some("aliyun-ecs-ram-role"),
-                role_name: Some("test-role"),
-                ecs_scopes: Some(&scopes),
-                ..inputs()
-            })
-            .unwrap()
-            .unwrap();
-            let IcebergS3DeploymentAuthority::Ecs(ecs) = deployment.authority() else {
-                panic!("expected the configured ECS role");
-            };
-            assert_eq!(ecs.scope_prefixes(), scopes.for_role(role).prefixes());
-        }
-    }
 }

@@ -60,3 +60,199 @@ fn refresh_expiry_validates_properties_and_deployment_at_load_time() {
         assert_eq!(before, config.session_defaults());
     }
 }
+
+mod s3 {
+    use novarocks_cluster_types::ClusterRole;
+    use novarocks_fs::AliyunEcsStorageScope;
+    use novarocks_iceberg::catalog_config::{
+        IcebergEcsStorageScopes, IcebergS3DeploymentAuthority, IcebergS3DeploymentInput,
+        prepare_s3_deployment,
+    };
+
+    fn inputs() -> IcebergS3DeploymentInput<'static> {
+        IcebergS3DeploymentInput {
+            role: ClusterRole::Coordinator,
+            enabled: true,
+            vended: false,
+            endpoint: None,
+            region: None,
+            path_style_access: None,
+            protocol: None,
+            auth_type: None,
+            iam_role: None,
+            role_session_name: None,
+            external_id: None,
+            sts_endpoint: None,
+            sts_region: None,
+            access_key: None,
+            secret_key: None,
+            session_token: None,
+            credential_source: None,
+            role_name: None,
+            ecs_scopes: None,
+        }
+    }
+
+    #[test]
+    fn admits_a_static_pair_without_inventing_an_endpoint() {
+        let local = prepare_s3_deployment(IcebergS3DeploymentInput {
+            access_key: Some("configured-access"),
+            secret_key: Some("configured-secret"),
+            session_token: Some("configured-session"),
+            region: Some("us-west-2"),
+            ..inputs()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(local.endpoint(), None);
+        assert_eq!(local.region(), Some("us-west-2"));
+        assert!(!local.path_style_access());
+        let IcebergS3DeploymentAuthority::Static(key) = local.authority() else {
+            panic!("expected the configured static pair");
+        };
+        assert_eq!(key.access_key_id.expose_secret(), "configured-access");
+        assert_eq!(
+            key.session_token.as_ref().unwrap().expose_secret(),
+            "configured-session"
+        );
+    }
+
+    #[test]
+    fn rejects_partial_static_credentials_and_conflicting_sources() {
+        for (input, key) in [
+            (
+                IcebergS3DeploymentInput {
+                    access_key: Some("private-access"),
+                    ..inputs()
+                },
+                "s3.aws-secret-key",
+            ),
+            (
+                IcebergS3DeploymentInput {
+                    vended: true,
+                    access_key: Some("private-access"),
+                    ..inputs()
+                },
+                "iceberg.rest-catalog.vended-credentials-enabled",
+            ),
+            (
+                IcebergS3DeploymentInput {
+                    credential_source: Some("aliyun-ecs-ram-role"),
+                    secret_key: Some("private-secret"),
+                    ..inputs()
+                },
+                "s3.aws-secret-key",
+            ),
+        ] {
+            let error = prepare_s3_deployment(input).err().unwrap();
+            assert_eq!(error.property_key(), key);
+            assert!(!error.to_string().contains("private-"));
+        }
+    }
+
+    #[test]
+    fn binds_only_the_frozen_scope_for_the_local_role() {
+        let scopes = IcebergEcsStorageScopes {
+            metadata: AliyunEcsStorageScope::try_new(&["s3://bucket/metadata/".into()]).unwrap(),
+            data: AliyunEcsStorageScope::try_new(&["s3://bucket/data/".into()]).unwrap(),
+        };
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            let deployment = prepare_s3_deployment(IcebergS3DeploymentInput {
+                role,
+                credential_source: Some("aliyun-ecs-ram-role"),
+                role_name: Some("test-role"),
+                ecs_scopes: Some(&scopes),
+                ..inputs()
+            })
+            .unwrap()
+            .unwrap();
+            let IcebergS3DeploymentAuthority::Ecs(ecs) = deployment.authority() else {
+                panic!("expected the configured ECS role");
+            };
+            assert_eq!(ecs.scope_prefixes(), scopes.for_role(role).prefixes());
+        }
+    }
+
+    #[test]
+    fn chooses_local_s3_identity_before_any_credential_lookup() {
+        use IcebergS3DeploymentAuthority as Authority;
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            let prepare = |auth_type| {
+                prepare_s3_deployment(IcebergS3DeploymentInput {
+                    role,
+                    auth_type,
+                    role_session_name: Some("session"),
+                    ..inputs()
+                })
+                .unwrap()
+                .unwrap()
+            };
+            assert!(matches!(prepare(None).authority(), Authority::DefaultChain));
+            assert!(matches!(
+                prepare(Some("anonymous")).authority(),
+                Authority::Anonymous
+            ));
+            assert!(matches!(
+                prepare(Some("WEB_IDENTITY")).authority(),
+                Authority::WebIdentity
+            ));
+            let assumed = prepare_s3_deployment(IcebergS3DeploymentInput {
+                role,
+                auth_type: Some("IAM_ROLE"),
+                iam_role: Some("arn:aws:iam::123456789012:role/test"),
+                access_key: Some("base"),
+                secret_key: Some("secret"),
+                external_id: Some("external"),
+                sts_region: Some("us-west-2"),
+                ..inputs()
+            })
+            .unwrap()
+            .unwrap();
+            let Authority::AssumeRole {
+                session_name,
+                base,
+                external_id,
+                sts_region,
+                ..
+            } = assumed.authority()
+            else {
+                panic!("expected AssumeRole")
+            };
+            assert_eq!(session_name, "trino-filesystem");
+            assert_eq!(base.as_ref().unwrap().access_key_id.expose_secret(), "base");
+            assert_eq!(external_id.as_deref(), Some("external"));
+            assert_eq!(sts_region.as_deref(), Some("us-west-2"));
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_s3_identities_without_disclosing_values() {
+        for input in [
+            IcebergS3DeploymentInput {
+                auth_type: Some("IAM_ROLE"),
+                ..inputs()
+            },
+            IcebergS3DeploymentInput {
+                iam_role: Some("private-role"),
+                ..inputs()
+            },
+            IcebergS3DeploymentInput {
+                auth_type: Some("WEB_IDENTITY"),
+                external_id: Some("private-external"),
+                ..inputs()
+            },
+            IcebergS3DeploymentInput {
+                auth_type: Some("ANONYMOUS"),
+                sts_endpoint: Some("private-sts"),
+                ..inputs()
+            },
+            IcebergS3DeploymentInput {
+                auth_type: Some("private-type"),
+                ..inputs()
+            },
+        ] {
+            let error = prepare_s3_deployment(input).err().unwrap();
+            assert!(!error.to_string().contains("private-"));
+        }
+    }
+}
