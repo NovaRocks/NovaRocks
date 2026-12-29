@@ -1409,19 +1409,25 @@ fn append_checks_the_kind_of_the_named_reference_before_opening_a_writer() {
     use crate::iceberg::spec::{
         Operation, Snapshot, SnapshotReference, SnapshotRetention, Summary,
     };
+    let metadata = metadata();
     let snapshot = Snapshot::builder()
         .with_snapshot_id(42)
         .with_sequence_number(1)
-        .with_timestamp_ms(1000)
+        .with_timestamp_ms(metadata.last_updated_ms() + 1)
         .with_manifest_list("memory://list".to_owned())
         .with_summary(Summary {
             operation: Operation::Append,
             additional_properties: HashMap::new(),
         })
         .build();
-    let metadata = metadata()
+    let metadata = metadata
         .into_builder(None)
         .add_snapshot(snapshot)
+        .unwrap()
+        .set_ref(
+            "main",
+            SnapshotReference::new(42, SnapshotRetention::branch(None, None, None)),
+        )
         .unwrap()
         .upgrade_format_version(FormatVersion::V3)
         .unwrap()
