@@ -40,7 +40,7 @@ pub(super) const MAX_BODY: usize = 16 * 1024 * 1024;
 const REDIRECTS: usize = 8;
 
 enum Response {
-    Body(Vec<u8>),
+    Body(StatusCode, Vec<u8>),
     Redirect(Url),
     Status(StatusCode),
 }
@@ -68,15 +68,12 @@ enum Operation<'a> {
     Token { basic: &'a str, form: &'a str },
 }
 
-pub(crate) async fn exchange_code(
+pub(crate) async fn token_response(
     url: &Url,
     basic: &str,
     form: &str,
-) -> Result<Vec<u8>, &'static str> {
-    match request(url, None, Operation::Token { basic, form }).await? {
-        (StatusCode::OK, body) => Ok(body),
-        _ => Err("OAuth2 token endpoint rejected request"),
-    }
+) -> Result<(StatusCode, Vec<u8>), &'static str> {
+    request(url, None, Operation::Token { basic, form }).await
 }
 
 async fn request(
@@ -103,7 +100,7 @@ async fn request(
                 result = exchange(&url, stream, &operation) => result?,
             };
             match response {
-                Response::Body(body) => return Ok((StatusCode::OK, body)),
+                Response::Body(status, body) => return Ok((status, body)),
                 Response::Status(status) => return Ok((status, Vec::new())),
                 Response::Redirect(_) if matches!(operation, Operation::Token { .. }) => {
                     return Err("Unexpected OAuth2 token redirect");
@@ -190,7 +187,12 @@ async fn exchange(
             .await
             .map_err(|_| "HTTP request failed")?;
         match response.status() {
-            StatusCode::OK => {
+            // OAuth error responses carry a protocol result even on HTTP 400/401.
+            status
+                if status == StatusCode::OK
+                    || (matches!(operation, Operation::Token { .. })
+                        && !status.is_redirection()) =>
+            {
                 let mut chunks = Body::new(response.into_body()).into_data_stream();
                 let mut body = Vec::new();
                 while let Some(chunk) = chunks.next().await {
@@ -200,7 +202,7 @@ async fn exchange(
                     }
                     body.extend_from_slice(&chunk);
                 }
-                Ok(Response::Body(body))
+                Ok(Response::Body(status, body))
             }
             StatusCode::MOVED_PERMANENTLY
             | StatusCode::FOUND

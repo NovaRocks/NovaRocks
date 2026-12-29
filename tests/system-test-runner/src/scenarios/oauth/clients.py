@@ -64,16 +64,21 @@ def configure(directory, phase):
             options["end-session-url"] = issuer + "/logout"
         if phase == "local-rotated":
             options["jwt-type"] = "at+jwt"
-    if phase.startswith("browser-"):
+    if phase.startswith(("browser-", "refresh-")):
         options.update({"auth-url": endpoints["token"].removesuffix("/token") + "/authorize",
                         "token-url": endpoints["token"].replace("auth.test", "127.0.0.1"),
                         "domain-hint": "example.com"})
-        if phase == "browser-prefix":
+        if phase in ("browser-prefix", "refresh-root"):
             properties["http-server.process-forwarded"] = "ACCEPT"
-        if phase == "browser-local":
+        if phase == "browser-local" or phase.startswith("refresh-local"):
             del options["userinfo-url"]
-        if phase == "browser-plain":
+        if phase in ("browser-plain", "refresh-plain", "refresh-restart"):
             options["scopes"] = "email"
+        if phase.startswith("refresh-"):
+            options["refresh-tokens"] = "false" if phase.endswith("-off") else "true"
+            if phase == "refresh-job":
+                # The job client reaches the provider through the private Docker network.
+                options["token-url"] = endpoints["token"]
         if phase == "browser-timeout":
             options["challenge-timeout"] = "5s"
     if phase in ORDERS:
@@ -153,7 +158,7 @@ def request(directory, port, method, path, body=b"", headers=None):
 def stock(probe):
     """Use a separate table on the private REST network and the bound 484 image."""
     directory, lake = probe.directory, probe.lake
-    mount = directory / "stock"
+    mount = directory / ("stock-" + probe.phase)
     mount.mkdir()
     for name in ("server.pem", "ca.pem", "groups", "rules.json", "internal.secret", "server.secret"):
         (mount / name).write_bytes((directory / name).read_bytes())
@@ -178,9 +183,11 @@ s3.aws-secret-key={lake['secret']}
                        "http-server.https.keystore.path": "/probe/server.pem",
                        "http-server.authentication.allow-insecure-over-http": "false",
                        "web-ui.enabled": "false"})
-    if probe.phase == "browser-root":
+    if probe.phase == "browser-root" or probe.phase.startswith("refresh-"):
         properties[PREFIX + "auth-url"] = probe.authorize
         properties["http-server.process-forwarded"] = "true"
+        if probe.phase.startswith("refresh-local"):
+            del properties[PREFIX + "userinfo-url"]
     (mount / "extra").write_text("\n" + "".join(f"{k}={v}\n" for k, v in properties.items()))
     # Trino runs as its image user. Only the bind mount needs to be readable
     # by that UID. Its parent remains private to the scenario on the host.
@@ -199,7 +206,7 @@ export INTERNAL_SECRET=$(cat /probe/internal.secret)
 export SQL_OAUTH_CLIENT_SECRET=$(cat /probe/server.secret)
 cd /usr/lib/trino
 exec bin/launcher run --etc-dir /tmp/oauth"""
-    if probe.phase == "browser-root":
+    if probe.phase == "browser-root" or probe.phase.startswith("refresh-"):
         boot = boot.replace("cd /tmp/oauth", """cd /tmp/oauth
 keytool -importcert -noprompt -alias provider -file /probe/ca.pem -keystore /tmp/provider.jks -storepass changeit
 printf '\\n-Djavax.net.ssl.trustStore=/tmp/provider.jks\\n-Djavax.net.ssl.trustStorePassword=changeit\\n' >> jvm.config""")
@@ -239,11 +246,14 @@ class Edge(BaseHTTPRequestHandler):
         headers = {key: value for key, value in self.headers.items() if key.lower() not in skip}
         headers["Accept-Encoding"] = "identity"
         flow = probe.flow
+        observe = probe.observe(self.command, self.path, headers, body) if probe.observe else None
         upstream = flow.before(self.command, self.path, headers) if flow else self.path
         status, response, data = request(probe.directory, probe.port, self.command, upstream,
                                          body, headers)
         if flow:
             flow.after(self.command, self.path, status, response, data)
+        if observe:
+            observe(status, response, data)
         item = dict(method=self.command, status=status, user="X-Trino-User" in self.headers,
                     original="X-Trino-Original-User" in self.headers,
                     bearer=self.headers.get("Authorization", "").startswith("Bearer "))
@@ -323,6 +333,7 @@ class Probe:
         self.monitor = (directory / "monitor.jwt").read_text()
         self.calls = []
         self.flow = None
+        self.observe = None
         self.leaked = False
         self.nova = True
 
@@ -553,7 +564,19 @@ class Probe:
         check(self.pages(SQL, token(self.directory, current, typ=typ)) == [["etl"]], "local mapping")
 
     def run(self):
-        if self.phase.startswith("browser-"):
+        if self.phase.startswith("refresh-"):
+            from refresh import exercise
+            self.authorize = read(self.directory / "properties.json")[PREFIX + "auth-url"]
+            self.endpoint = read(self.directory / "properties.json")[PREFIX + "token-url"]
+            with edge(self) as origin:
+                exercise(self, origin)
+            self.endpoint = read(self.directory / "endpoints.json")["token"]
+            self.port = stock(self)
+            self.nova = False
+            self.report = self.report.setdefault("reference", {})
+            with edge(self) as origin:
+                exercise(self, origin)
+        elif self.phase.startswith("browser-"):
             from browser import exercise
             if self.phase == "browser-root":
                 version = docker(*self.run_args, "--rm", "--entrypoint", "/usr/bin/trino",

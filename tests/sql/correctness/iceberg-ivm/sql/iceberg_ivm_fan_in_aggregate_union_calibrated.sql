@@ -24,19 +24,20 @@
 -- Scope: Exact signed fan-in maintenance after a small append. The other
 -- branch owns a large unchanged file, while the cold rows share one T group.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.fact_east (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT,
+  amount DECIMAL(20,0),
   ballast VARBINARY
 ) WITH (format_version = 3);
 CREATE TABLE ice_rest.ns_${uuid0}.fact_west (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 USE ice_rest.ns_${uuid0};
 
@@ -46,7 +47,7 @@ INSERT INTO ice_rest.ns_${uuid0}.fact_east (id, region, amount) VALUES
   ROW(1, 'east', 10),
   ROW(2, 'west', 7);
 INSERT INTO ice_rest.ns_${uuid0}.fact_east (id, region, amount, ballast)
-SELECT n + 100, 'cold', CAST(NULL AS BIGINT), sha512(to_utf8(CAST(n AS VARCHAR)))
+SELECT n + 100, 'cold', CAST(NULL AS DECIMAL(20,0)), sha512(to_utf8(CAST(n AS VARCHAR)))
 FROM TABLE(sequence(1, 196608)) AS cold(n);
 INSERT INTO ice_rest.ns_${uuid0}.fact_west VALUES
   ROW(3, 'east', 5),

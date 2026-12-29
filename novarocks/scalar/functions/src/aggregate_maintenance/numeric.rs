@@ -16,9 +16,8 @@
 // under the License.
 
 use super::{
-    AggregateMaintenanceAdmission, AggregateMaintenanceContract, AggregateMaintenanceError,
-    AggregateMaintenanceValue, AggregateReproducibility, AggregateStateInconsistency,
-    DecimalAverageReproducibilityUnproven, Operation,
+    AggregateMaintenanceContract, AggregateMaintenanceError, AggregateMaintenanceValue,
+    AggregateStateInconsistency, Operation,
 };
 use crate::{
     KernelEvaluationControl, KernelFailure,
@@ -306,39 +305,12 @@ impl AggregateMaintenanceContract {
         })
     }
 
-    /// Check the ordinary DECIMAL accumulator over every possible subset
-    /// and merge of a complete group, including its final rescale.
-    pub fn require_complete_numeric_reproducibility(
-        &self,
-        state: AggregateNumericState,
-    ) -> Result<(), KernelFailure> {
-        if self.admission()
-            != AggregateMaintenanceAdmission::RequiresReproducibility(
-                AggregateReproducibility::DecimalAverageOrdinarySum,
-            )
-        {
-            return Ok(());
-        }
-        let AggregateNumericState::SumI256 { non_nulls, .. } = state else {
-            return Err(invalid(
-                "MV DECIMAL AVG proof lost its exact non-null count",
-            ));
-        };
-        if !self.decimal_average_group_count_is_exact(non_nulls) {
-            return Err(KernelFailure::from_domain(
-                DecimalAverageReproducibilityUnproven { non_nulls },
-            ));
-        }
-        Ok(())
-    }
-
     pub fn finish_numeric(
         &self,
         state: AggregateNumericState,
         group_rows: i64,
     ) -> Result<AggregateNumericResult, AggregateMaintenanceError> {
         let state = self.numeric_delta()?.apply(state, group_rows, group_rows)?;
-        self.require_complete_numeric_reproducibility(state)?;
         Ok(match (self.0.operation, state) {
             (Operation::Count { .. }, AggregateNumericState::Count(value)) => {
                 AggregateNumericResult::Count(value)
@@ -361,7 +333,10 @@ impl AggregateMaintenanceContract {
                 let value = if non_nulls == 0 {
                     None
                 } else {
-                    sum_owner::finish_decimal(sum.0, self.0.overflow)?
+                    sum_owner::finish_decimal(
+                        sum.0,
+                        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
+                    )?
                 };
                 AggregateNumericResult::Decimal128(value)
             }
@@ -375,13 +350,9 @@ impl AggregateMaintenanceContract {
                 let value = if non_nulls == 0 {
                     None
                 } else {
-                    let sum = sum
-                        .0
-                        .to_i128()
-                        .ok_or(AggregateStateInconsistency::OrdinaryAverageSumOutOfRange)?;
                     Some(
                         Decimal128AverageRounding::new(input_scale, output_scale)?
-                            .finish(sum, non_nulls)?,
+                            .finish(sum.0, non_nulls)?,
                     )
                 };
                 AggregateNumericResult::Decimal128(value)
@@ -409,6 +380,15 @@ impl AggregateMaintenanceContract {
 }
 
 impl AggregateNumericDelta {
+    /// Check each input and partial merge of an original positive aggregation.
+    /// A signed difference is not an ordinary SUM and can be wider.
+    pub fn check_positive_sum(&self) -> Result<(), KernelFailure> {
+        if let Delta::SumI128(total, _) = self.delta {
+            sum_owner::finish_bigint(total)?;
+        }
+        Ok(())
+    }
+
     pub fn add(
         &mut self,
         input: Option<AggregateMaintenanceValue<'_>>,

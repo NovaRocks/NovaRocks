@@ -109,6 +109,29 @@ impl BrowserLogin {
         sensitive(&challenge)
     }
 
+    pub(crate) async fn renew_challenge(
+        &self,
+        origin: &PublicOrigin,
+        renewal: super::refresh::Renewal,
+    ) -> Result<Option<HeaderValue>, novarocks_http_access::AuthenticationError> {
+        use novarocks_http_access::AuthenticationError::{InvalidOrigin, Unavailable};
+        let base = public_base(origin).ok_or(InvalidOrigin)?;
+        let outcome = tokio::select! {
+            biased;
+            _=self.results.stop.cancelled()=>return Err(Unavailable),
+            result=self.provider.renew(renewal)=>result,
+        };
+        let Some(outcome) = outcome else {
+            return Ok(None);
+        };
+        let id = Uuid::new_v4().to_string();
+        let header =
+            sensitive(format!(r#"Bearer x_token_server="{base}/oauth2/token/{id}""#).as_bytes())
+                .ok_or(InvalidOrigin)?;
+        self.results.publish(&hash(&id), outcome);
+        Ok(Some(header))
+    }
+
     pub(crate) fn routes(self: &Arc<Self>, access: HttpAccess) -> Router {
         let router = access.route(
             Router::new(),
@@ -193,9 +216,11 @@ impl BrowserLogin {
                 None
             };
             let code = query.code.filter(|v| !v.is_empty())?;
-            self.provider
+            let grant = self
+                .provider
                 .redeem(&code, &format!("{base}{CALLBACK}"), nonce.as_deref())
-                .await
+                .await?;
+            self.provider.deliver(&grant).await
         };
         tokio::select! {
             biased;

@@ -378,7 +378,7 @@ fn verify_creation(
     let full = format!("{CATALOG}.{ns}");
     b.execute(format!("CREATE SCHEMA {full}"))?;
     b.execute(format!(
-        "CREATE TABLE {full}.source (k BIGINT) WITH (format_version=3)"
+        "CREATE TABLE {full}.source (k DECIMAL(38,0)) WITH (format_version=3)"
     ))?;
     b.execute(format!("INSERT INTO {full}.source VALUES (10),(20)"))?;
     let before = if replace {
@@ -533,8 +533,9 @@ fn verify_creation(
     ensure!(bound == name && s["table-uuid"] == uuid && t["table-uuid"] == bound_uuid);
     b.execute(format!("REFRESH MATERIALIZED VIEW {full}.v"))?;
     ensure!(
-        crate::actors::sql::single_integer(&b.execute(format!("SELECT total FROM {full}.v"))?)?
-            == 30
+        crate::actors::sql::single_integer(
+            &b.execute(format!("SELECT CAST(total AS BIGINT) FROM {full}.v"))?
+        )? == 30
     );
     Ok(())
 }

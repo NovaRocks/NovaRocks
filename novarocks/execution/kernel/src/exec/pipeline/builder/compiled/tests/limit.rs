@@ -20,13 +20,14 @@ use super::super::{
     aggregate_fixture::{CallSpec, add_aggregate, bind, compile, finish, packages, values},
     aggregate_tests::{result_port, sum_catalog},
     family_fixture::{
-        FixtureControl, cell,
-        constant_sources::{FragmentBuilder, PlanBuilder, Sources},
-        int64, int64_rows,
+        FixtureControl,
+        constant_sources::{FragmentBuilder, PlanBuilder, Sources, decimal128},
     },
 };
 use super::time_slice::collect_profiled_batches;
 use crate::exec::pipeline::binding::ScanBindings;
+use arrow::array::Decimal128Array;
+use arrow::datatypes::DataType;
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_program::LocalProgram;
@@ -34,7 +35,7 @@ use novarocks_physical_plan::{
     AggregateCallId, AggregateGrouping, AggregatePhase, FragmentId, FragmentSink, LimitPhase,
     PlanVersionId, ValueOrigin,
 };
-use novarocks_scalar_types::{EvaluationDemand, SemanticParameters};
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
 fn grouped_sum_limit(project: bool, limit: u64) -> Arc<LocalProgram> {
@@ -44,9 +45,12 @@ fn grouped_sum_limit(project: bool, limit: u64) -> Arc<LocalProgram> {
     let fragment = FragmentId::new(1);
     let mut builder = FragmentBuilder::new(fragment, &sources);
     let source = builder.reserve_node_id().unwrap();
-    let rows = [1, 2, 3, i64::MAX, i64::MAX].map(|v| vec![cell(Some(v))]);
-    let columns = values(&mut builder, source, &[int64(true)], &rows);
-    let sum = bind(&catalog, "sum", &[int64(true)]);
+    // A delayed overflow must originate in finalization, after input is consumed.
+    let max = 10_i128.pow(38) - 1;
+    let rows = [1, 2, 3, max, max].map(|v| vec![decimal128(v)]);
+    let ty = FunctionValueType::new(DataType::Decimal128(38, 0), false);
+    let columns = values(&mut builder, source, std::slice::from_ref(&ty), &rows);
+    let sum = bind(&catalog, "sum", std::slice::from_ref(&ty));
     let (mut input, fields) = add_aggregate(
         &mut builder,
         source,
@@ -60,7 +64,7 @@ fn grouped_sum_limit(project: bool, limit: u64) -> Arc<LocalProgram> {
         }],
         AggregateGrouping::Complete,
     );
-    let types = [int64(true), sum.result_type()];
+    let types = [ty, sum.result_type()];
     if project {
         let node = builder.reserve_node_id().unwrap();
         let mut expressions = Vec::new();
@@ -154,7 +158,13 @@ fn limit_withdrawal_can_skip_only_unrequested_sum_pages() {
                 Ok(delivery) => {
                     assert_eq!((limit, rows), (1, 3));
                     assert_eq!(delivery.eof, 1);
-                    assert_eq!(int64_rows(&delivery.chunks), [vec![Some(1), Some(1)]]);
+                    assert_eq!(delivery.chunks.len(), 1);
+                    let columns = delivery.chunks[0].columns();
+                    assert_eq!(columns.len(), 2);
+                    for column in columns {
+                        let values = column.as_any().downcast_ref::<Decimal128Array>().unwrap();
+                        assert!(values.iter().eq([Some(1)]));
+                    }
                 }
                 Err(error) => {
                     assert!(
@@ -162,7 +172,9 @@ fn limit_withdrawal_can_skip_only_unrequested_sum_pages() {
                         "direct Limit must retire its input: {error}"
                     );
                     assert!(
-                        error.to_string().contains("sum result overflows BIGINT"),
+                        error
+                            .to_string()
+                            .contains("sum result overflows DECIMAL(38)"),
                         "{error}"
                     );
                 }

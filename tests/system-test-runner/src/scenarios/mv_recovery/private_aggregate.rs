@@ -149,8 +149,8 @@ fn calibrate(
     )?;
     ensure!(
         positive.rows
-            == [vec![TrinoValue::Integer(
-                (1..=196608).map(|n| n % 8191).sum()
+            == [vec![TrinoValue::Text(
+                (1..=196608).map(|n| n % 8191).sum::<i64>().to_string()
             )]]
     );
     let recorded = objects.events();
@@ -390,12 +390,12 @@ fn verify_cold_successors(
                     vec![
                         TrinoValue::Text("east".into()),
                         TrinoValue::Integer(if add { 3 } else { 2 }),
-                        TrinoValue::Integer(if add { 60 } else { 30 }),
+                        TrinoValue::Text((if add { 60 } else { 30 }).to_string()),
                     ],
                     vec![
                         TrinoValue::Text("west".into()),
                         TrinoValue::Integer(196608),
-                        TrinoValue::Integer((1..=196608).map(|n| n % 8191).sum()),
+                        TrinoValue::Text((1..=196608).map(|n| n % 8191).sum::<i64>().to_string()),
                     ],
                 ];
                 ensure!(read.rows == expected && oracle.rows == expected);
@@ -540,7 +540,11 @@ fn verify_fresh_full_refresh(
         "SELECT orders, total FROM system_mv_external.ns.aggregate_orders_mv WHERE region = 'east'",
     )?;
     ensure!(
-        east.rows == [vec![TrinoValue::Integer(3), TrinoValue::Integer(60)]],
+        east.rows
+            == [vec![
+                TrinoValue::Integer(3),
+                TrinoValue::Text(60.to_string())
+            ]],
         "fresh complete refresh returned the wrong visible row: {:?}",
         east.rows
     );
@@ -585,7 +589,7 @@ pub(super) fn seed_history(
         context,
         conn,
         "create the isolated source table",
-        "CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount BIGINT) WITH (format_version=3)",
+        "CREATE TABLE system_mv_external.ns.aggregate_orders (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version=3)",
     )?;
     let source_storage = load_metadata(context, rest, "ns", "aggregate_orders")?;
     let history_offset = objects.events().len();
@@ -1024,7 +1028,7 @@ fn verify_pre_state_and_confirmed_result(
                             == Some(&vec![
                                 TrinoValue::Text("east".into()),
                                 TrinoValue::Integer(3),
-                                TrinoValue::Integer(60)
+                                TrinoValue::Text(60.to_string())
                             ])
                 );
                 fs::write(
@@ -1166,7 +1170,7 @@ fn verify_new_window(
                 let expected_east = vec![
                     TrinoValue::Text("east".into()),
                     TrinoValue::Integer(4),
-                    TrinoValue::Integer(67),
+                    TrinoValue::Text(67.to_string()),
                 ];
                 ensure!(
                     visible.rows == oracle.rows && visible.rows.first() == Some(&expected_east)

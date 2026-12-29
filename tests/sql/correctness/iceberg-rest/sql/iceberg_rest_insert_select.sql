@@ -76,8 +76,27 @@ DROP TABLE ice_rest.iceberg_rest_io_db_${uuid0}.moments_${uuid0};
 
 -- query 12
 -- @skip_result_check=true
-DROP TABLE ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
+CREATE TABLE ice_rest.iceberg_rest_io_db_${uuid0}.numeric_${uuid0} (mean_id DECIMAL(10,2), real_mean REAL, total_id DECIMAL(38,2));
 
 -- query 13
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_io_db_${uuid0}.numeric_${uuid0}
+  SELECT avg(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS mean_id,
+         avg(DISTINCT CAST(id AS REAL)) OVER () AS real_mean,
+         sum(DISTINCT CAST(id AS DECIMAL(10,2))) OVER () AS total_id
+  FROM ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0} WHERE id <= 2;
+
+-- query 14
+SELECT * FROM ice_rest.iceberg_rest_io_db_${uuid0}.numeric_${uuid0};
+
+-- query 15
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_io_db_${uuid0}.numeric_${uuid0};
+
+-- query 16
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_io_db_${uuid0}.t_io_${uuid0};
+
+-- query 17
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_io_db_${uuid0};

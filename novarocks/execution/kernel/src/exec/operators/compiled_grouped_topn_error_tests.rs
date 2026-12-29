@@ -29,6 +29,10 @@ use crate::exec::pipeline::{
 use crate::runtime::layout_probe::LayoutProbe;
 
 pub(super) fn populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
+    try_populated(f, tracker).unwrap()
+}
+
+fn try_populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> ExecutionResult<GroupedTopNStep> {
     let factory = GroupedTopNOperatorFactory::try_new(
         f.program.clone(),
         f.grouped,
@@ -47,12 +51,15 @@ pub(super) fn populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNSt
     // Independent Partial processors preserve each original contribution.
     for offset in 0..f.input.len() {
         for chunk in partial_chunks(f, offset, 1) {
-            calls.input_without_output(chunk).unwrap();
+            if let Err(error) = calls.input_without_output(chunk) {
+                exit_now(calls.operator_mut(), ExitReason::Failed).unwrap();
+                return Err(error);
+            }
         }
     }
     assert!(matches!(calls.next(), NextStep::NeedInput));
     drop(calls);
-    operator
+    Ok(operator)
 }
 
 fn drain(operator: &mut GroupedTopNStep) -> Vec<Chunk> {
@@ -97,12 +104,12 @@ fn sum_fixture(rows: &[(i64, i64)]) -> Fixture {
 fn compiled_grouped_topn_sum_intermediate_remains_exact_before_final_and_eviction() {
     for (rows, expected) in [
         (
-            vec![(1, i64::MAX), (1, 1), (1, -2)],
+            vec![(1, i64::MAX), (1, -2), (1, 1)],
             (Some(1), 3, Some(i64::MAX - 1), Some(-2), Some(i64::MAX)),
         ),
-        // Evict an exact but out-of-BIGINT-range state before Final output.
+        // Evict an in-range boundary state before Final output.
         (
-            vec![(2, i64::MAX), (2, 1), (1, 5)],
+            vec![(2, i64::MAX), (2, -1), (1, 5)],
             (Some(1), 1, Some(5), Some(5), Some(5)),
         ),
     ] {
@@ -119,35 +126,33 @@ fn compiled_grouped_topn_sum_intermediate_remains_exact_before_final_and_evictio
 }
 
 #[test]
-fn compiled_grouped_topn_retained_sum_overflow_is_only_a_final_data_failure() {
-    let f = sum_fixture(&[(1, i64::MAX), (1, 1), (2, 5)]);
-    let tracker = LayoutProbe::new("grouped-overflowing-sum-intermediate");
-    let mut operator = populated(&f, tracker.clone());
-    let intermediate = drain(&mut operator);
-    assert_eq!(
-        intermediate.len(),
-        1,
-        "Intermediate must emit the exact state"
-    );
-    let final_tracker = LayoutProbe::new("grouped-sum-overflow-final");
-    let error = try_final_chunks_tracked(&f, intermediate, final_tracker.clone()).unwrap_err();
-    use novarocks_failure_types::FailureProjection;
-    assert_eq!(
-        error.failure_fact(),
-        novarocks_functions::DataFailureReason::NumericOutOfRange.failure_fact()
-    );
-    assert_eq!(error.detail(), "sum result overflows BIGINT");
-    let ExecutionFailureCause::Kernel(KernelFailure::Source(original)) = error.cause() else {
-        panic!("SUM must retain its domain-owned source: {error:?}");
-    };
-    assert_eq!(original.failure_fact(), error.failure_fact());
-    let source = std::error::Error::source(original).expect("original SUM domain cause");
-    assert_eq!(source.to_string(), "sum result overflows BIGINT");
-    drop(error);
-    drop(operator);
-    drop(f);
-    assert_eq!(tracker.current(), 0);
-    assert_eq!(final_tracker.current(), 0);
+fn compiled_grouped_topn_checks_each_merge_before_cancellation_or_eviction() {
+    for rows in [
+        [(1, i64::MAX), (1, 1), (2, 5)],
+        [(1, i64::MAX), (1, 1), (1, -2)],
+        [(2, i64::MAX), (2, 1), (1, 5)],
+    ] {
+        let f = sum_fixture(&rows);
+        let tracker = LayoutProbe::new("grouped-overflowing-sum-intermediate");
+        let Err(error) = try_populated(&f, tracker.clone()) else {
+            panic!("intermediate merge must report overflow");
+        };
+        use novarocks_failure_types::FailureProjection;
+        assert_eq!(
+            error.failure_fact(),
+            novarocks_functions::DataFailureReason::NumericOutOfRange.failure_fact()
+        );
+        assert_eq!(error.detail(), "sum result overflows BIGINT");
+        let ExecutionFailureCause::Kernel(KernelFailure::Source(original)) = error.cause() else {
+            panic!("SUM must retain its domain-owned source: {error:?}");
+        };
+        assert_eq!(original.failure_fact(), error.failure_fact());
+        let source = std::error::Error::source(original).expect("original SUM domain cause");
+        assert_eq!(source.to_string(), "sum result overflows BIGINT");
+        drop(error);
+        drop(f);
+        assert_eq!(tracker.current(), 0);
+    }
 }
 
 #[path = "compiled_grouped_topn/tests/output_boundaries.rs"]

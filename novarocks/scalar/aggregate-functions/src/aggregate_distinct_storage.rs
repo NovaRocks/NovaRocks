@@ -47,6 +47,9 @@ pub(super) struct NumericDistinctState {
         DefaultHashBuilder,
         HostAggregateAllocator,
     >,
+    // Checked integer SUM must replay first contributions in the same order
+    // after table growth and when this state is sent to a merge stage.
+    ordered: Option<(usize, HostVec<u8, HostAggregateAllocator>)>,
     key_backing_bytes: usize,
     pub(super) failed: bool,
 }
@@ -56,13 +59,19 @@ impl NumericDistinctState {
         Ok(Self {
             values: HashSet::with_hasher_in(DefaultHashBuilder::default(), allocator.clone()),
             allocator,
+            ordered: None,
             key_backing_bytes: 0,
             failed: false,
         })
     }
+    pub(super) fn preserve_order(mut self, width: usize) -> Self {
+        self.ordered = Some((width, HostVec::new_in(self.allocator.clone())));
+        self
+    }
     pub(super) fn retained_bytes(&self) -> usize {
         self.allocator.metadata_bytes()
             + self.values.raw_table().allocation_info().1.size()
+            + self.ordered.as_ref().map_or(0, |(_, keys)| keys.capacity())
             + self.key_backing_bytes
     }
     pub(super) fn insert(
@@ -96,8 +105,15 @@ impl NumericDistinctState {
             .checked_add(key.capacity())
             .ok_or(KernelFailure::ResourceExhausted)?;
         work.flush()?;
+        if let Some((_, keys)) = &mut self.ordered {
+            keys.try_reserve(bytes.len())
+                .map_err(|_| keys.allocator().take_failure())?;
+        }
         // No allocation follows: the original reservation holds this entry.
         if self.values.insert(ScalarSlice::from_exact(key)) {
+            if let Some((_, keys)) = &mut self.ordered {
+                keys.extend_from_slice(bytes);
+            }
             self.key_backing_bytes = next;
         }
         work.flush()?;
@@ -114,7 +130,17 @@ impl NumericDistinctSet for NumericDistinctState {
         self.values.len()
     }
     fn keys(&self) -> impl Iterator<Item = &[u8]> {
-        self.values.iter().map(|value| value.as_slice())
+        let ordered = self
+            .ordered
+            .iter()
+            .flat_map(|(width, keys)| keys.chunks_exact(*width));
+        let unordered = self
+            .ordered
+            .is_none()
+            .then_some(&self.values)
+            .into_iter()
+            .flat_map(|values| values.iter().map(|value| value.as_slice()));
+        ordered.chain(unordered)
     }
 }
 pub(super) struct NumericBuffer {

@@ -33,7 +33,7 @@ const BASE: &str = "https://sql.example:9443/lake";
 async fn login(mut s: OAuth2Settings) -> (Arc<BrowserLogin>, Router) {
     s.domain_hint = Some("example.org".into());
     let provider = Arc::new(provider(s));
-    provider.initialize().await.unwrap();
+    provider.initialize("test-version").await.unwrap();
     let login = Arc::new(BrowserLogin::new(provider));
     let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
     let router = access.finish(login.routes(access));
@@ -188,7 +188,7 @@ async fn public_http_conflict_refuses_handshake_even_with_tls() {
     }
 }
 
-async fn grant(listener: &TcpListener, body: Value) {
+pub(super) async fn grant(listener: &TcpListener, body: Value) {
     let (mut stream, _) = timeout(Duration::from_secs(5), listener.accept())
         .await
         .unwrap()
@@ -431,4 +431,33 @@ async fn stopping_the_role_interrupts_an_outstanding_exchange_and_poll() {
         assert!(result.get("error").is_some());
     };
     timeout(Duration::from_secs(5), scenario).await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_userinfo_principal_fails_at_issuance_only_when_refresh_is_enabled() {
+    let idp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", idp.local_addr().unwrap());
+    let mut s = settings(&issuer);
+    s.refresh = Some(super::session::refresh_settings());
+    s.userinfo_url = Some(Url::parse(&format!("{issuer}/info")).unwrap());
+    s.scopes = vec!["email".into()];
+    let (login, app) = login(s).await;
+    let (start, path) = endpoints(&login);
+    let params = redirect(&send(&app, request(&start), StatusCode::SEE_OTHER).await);
+    let callback = format!("/oauth2/callback?code=synthetic&state={}", params["state"]);
+    let serve = async {
+        grant(
+            &idp,
+            json!({"access_token":"opaque","token_type":"Bearer","expires_in":120}),
+        )
+        .await;
+        for _ in 0..2 {
+            reply(&idp, "/info", 200, json!({"sub":"person"})).await;
+        }
+    };
+    tokio::join!(
+        send(&app, request(&callback), StatusCode::BAD_REQUEST),
+        serve
+    );
+    assert!(poll(&app, &path).await.get("error").is_some());
 }

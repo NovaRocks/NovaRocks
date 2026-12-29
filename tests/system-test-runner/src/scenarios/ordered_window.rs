@@ -360,6 +360,7 @@ struct Case {
     sort: &'static str,
     sql: String,
     expected: Vec<Value>,
+    types: &'static [&'static str],
     exchanges: usize,
     distribution: Distribution,
 }
@@ -389,6 +390,7 @@ fn queries() -> Vec<Case> {
             let mut tags = [left, right];
             tags.sort();
             cases.push(Case {
+                types: &[],
                 sort: "Full",
                 sql: format!(
                     "SELECT tag, count(*) OVER w, rank() OVER w FROM {SAMPLES}
@@ -405,6 +407,7 @@ fn queries() -> Vec<Case> {
         }
     }
     cases.push(Case {
+        types: &[],
         sort: "Full",
         sql: format!(
             "SELECT tag, count(*) OVER w, rank() OVER w FROM {CHAR_INPUT}
@@ -446,6 +449,7 @@ fn queries() -> Vec<Case> {
             })
             .collect();
         cases.push(Case {
+            types: &[],
             sort: "Full",
             sql,
             expected,
@@ -474,6 +478,7 @@ fn queries() -> Vec<Case> {
             })
             .collect();
         cases.push(Case {
+            types: &[],
             sort: "Full",
             sql,
             expected,
@@ -489,6 +494,7 @@ fn queries() -> Vec<Case> {
     // becomes the representative after the first occurrence leaves.
     cases.push(Case {
         sort: "Full",
+        types: &["bigint", "double", "double", "double", "real"],
         sql: format!(
             "SELECT id, var_pop(DISTINCT y) OVER w, covar_samp(DISTINCT y,x) OVER w,
                     round(covar_pop(DISTINCT y,x) OVER w, 6),
@@ -509,8 +515,31 @@ fn queries() -> Vec<Case> {
         exchanges: 1,
         distribution: Distribution::DistributedHash,
     });
+    // One input row per file and tenant. The first duplicate leaves the
+    // three-row frame on the last quote, while the second still contributes.
+    cases.push(Case {
+        sort: "Full",
+        sql: format!(
+            "SELECT id, sum(DISTINCT price) OVER w, avg(DISTINCT price) OVER w,
+                    sum(DISTINCT CAST(price AS REAL)) OVER w, avg(DISTINCT CAST(price AS REAL)) OVER w,
+                    sum(DISTINCT CAST(price AS DECIMAL(10,2))) OVER w,
+                    avg(DISTINCT CAST(price AS DECIMAL(10,2))) OVER w
+             FROM (SELECT id, tenant, CASE v WHEN 8 THEN NULL WHEN 4 THEN 3 ELSE 1 END price FROM {LEDGER}) s
+             WINDOW w AS (PARTITION BY tenant ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+             ORDER BY id"
+        ),
+        types: &["bigint","bigint","double","real","real","decimal(38, 2)","decimal(10, 2)"],
+        expected: (0..4*TENANTS).map(|id| if id % 4 < 2 {
+            json!([id,1,1.0,1.0,1.0,"1.00","1.00"])
+        } else {
+            json!([id,4,2.0,4.0,2.0,"4.00","2.00"])
+        }).collect(),
+        exchanges: 1,
+        distribution: Distribution::DistributedHash,
+    });
     // Final TopN establishes a single, ordered producer without an H.
     cases.push(Case {
+            types: &[],
         sort:"Full",
         sql:format!("SELECT id,sum(v) OVER (PARTITION BY tenant,account_id),sum(v) OVER (PARTITION BY tenant,merchant_id)
                      FROM (SELECT * FROM {LEDGER} ORDER BY id LIMIT 100) s ORDER BY id"),
@@ -522,6 +551,7 @@ fn queries() -> Vec<Case> {
         exchanges:0,distribution: Distribution::Hash,
     });
     cases.push(Case {
+            types: &[],
         sort:"None",
         sql:format!("SELECT tenant,n FROM (SELECT tenant,row_number() OVER (PARTITION BY tenant) AS n FROM {LEDGER}) s WHERE n <= 2 ORDER BY tenant,n"),
         expected:(0..TENANTS).flat_map(|t|[json!([t,1]),json!([t,2])]).collect(),exchanges:1,distribution: Distribution::DistributedHash,
@@ -543,6 +573,7 @@ fn queries() -> Vec<Case> {
             }
         }
         cases.push(Case {
+            types: &[],
             sort:"PartitionTopN",
             sql:format!("SELECT tenant,id,r FROM
                 (SELECT tenant,id,{function}() OVER (PARTITION BY tenant ORDER BY score DESC{suffix}) AS r FROM
@@ -552,6 +583,7 @@ fn queries() -> Vec<Case> {
         });
     }
     cases.push(Case {
+        types: &[],
         sort: "Full",
         sql: format!(
             "SELECT tenant,v,sum(CASE v WHEN 1 THEN 7 WHEN 2 THEN -2 ELSE 4 END)
@@ -569,6 +601,7 @@ fn queries() -> Vec<Case> {
         ("DESC", "Incremental", [Some(2), None, Some(8), None]),
     ] {
         cases.push(Case {
+            types: &[],
             sort,
             sql:format!("SELECT id,lag(v) OVER (PARTITION BY tenant,account_id ORDER BY id {direction})
                 FROM (SELECT * FROM {LEDGER} ORDER BY tenant,account_id,id LIMIT 100) s ORDER BY id"),
@@ -706,7 +739,20 @@ impl OrderedWindow {
         )]);
         let selected = self.intent.take(index * 2)?;
         let pages = observe_statement(context, &client, &selected, &case.sql)?;
-        let (_, rows) = read_typed_pages(&pages, "ordered window")?;
+        let (columns, rows) = read_typed_pages(&pages, "ordered window")?;
+        if !case.types.is_empty() {
+            let metadata = columns.as_array().context("missing window metadata")?;
+            ensure!(
+                metadata.len() == case.types.len(),
+                "unexpected columns {columns}"
+            );
+            for (column, expected) in metadata.iter().zip(case.types) {
+                ensure!(
+                    column["type"] == *expected,
+                    "expected {expected}, got {column}"
+                );
+            }
+        }
         ensure!(
             rows == case.expected,
             "window {index} changed its output: {rows:?}"

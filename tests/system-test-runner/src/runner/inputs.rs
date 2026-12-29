@@ -6,7 +6,10 @@ use super::{LaunchBatch, Scenario, scenario_id};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    isolated_iceberg_rest::{ImageIssue, PrivateRestInputs, inspect_local_image, oss::OssConfig},
+    isolated_iceberg_rest::{
+        ImageIssue, PrivateRestInputs, inspect_local_image, oss::OssConfig,
+        shared_minio::SharedMinio,
+    },
     reference_inputs::{self, ReferenceInput, ResolvedReference},
     role_template_digest,
 };
@@ -139,6 +142,15 @@ impl Checks {
                 self.input = "private OSS catalog".into();
                 OssConfig::check_inputs()?;
                 facts["storage"] = json!("aliyun-oss");
+            } else if matches!(
+                fixture,
+                ScenarioFixture::PrivateMvRest
+                    | ScenarioFixture::PrivateAggregateRest
+                    | ScenarioFixture::PrivateStockRest
+            ) {
+                self.input = "shared MinIO warehouse".into();
+                SharedMinio::load()?;
+                facts["storage"] = json!("minio");
             }
             if let Some(profile) = private_profile(fixture, oss) {
                 if matches!(
@@ -305,13 +317,10 @@ fn executable(path: &Path) -> bool {
 fn private_profile(fixture: ScenarioFixture, oss: bool) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
-        PrivateStockRest if oss => Some(PrivateRestInputs::Local),
-        PrivateMvRest | PrivateAggregateRest | PrivateWarehouseRest if oss => {
-            Some(PrivateRestInputs::LocalMv)
-        }
-        PrivateRest | PrivateStockRest | PrivateMvRest | PrivateAggregateRest => {
-            Some(PrivateRestInputs::Compose)
-        }
+        PrivateStockRest => Some(PrivateRestInputs::Local),
+        PrivateMvRest | PrivateAggregateRest => Some(PrivateRestInputs::LocalMv),
+        PrivateWarehouseRest if oss => Some(PrivateRestInputs::LocalMv),
+        PrivateRest => Some(PrivateRestInputs::Compose),
         PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
         PrivateWarehouseRest
         | PrivateLocalWarehouseRest
@@ -338,19 +347,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_scenarios_can_use_shared_oss_without_private_minio_images() {
+    fn default_scenarios_do_not_require_private_object_store_images() {
         let registry = crate::scenarios::all();
         for scenario in super::super::list_scenarios(&registry, true) {
             let fixture = scenario.declaration().fixture;
-            let profile = private_profile(fixture, fixture.uses_selected_object_store());
-            assert!(
-                matches!(
-                    profile,
-                    None | Some(PrivateRestInputs::Local | PrivateRestInputs::LocalMv)
-                ),
-                "{} requires {profile:?} on OSS",
-                scenario.name()
-            );
+            for oss in [false, true] {
+                let profile = private_profile(fixture, oss);
+                assert!(
+                    matches!(
+                        profile,
+                        None | Some(PrivateRestInputs::Local | PrivateRestInputs::LocalMv)
+                    ),
+                    "{} requires {profile:?} with oss={oss}",
+                    scenario.name()
+                );
+            }
         }
     }
 

@@ -184,6 +184,28 @@ impl ScenarioDeclaration {
         if matches!(fixture, ScenarioFixture::PrivateRestWithSpark) {
             self.programs.push("bash");
         }
+        if matches!(
+            fixture,
+            ScenarioFixture::PrivateMvRest
+                | ScenarioFixture::PrivateAggregateRest
+                | ScenarioFixture::PrivateStockRest
+        ) {
+            self = self.with_environment(&[
+                ScenarioEnv::optional_value("AWS_S3_ENDPOINT", "shared MinIO endpoint"),
+                ScenarioEnv::optional_value(
+                    "NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE",
+                    "shared MV warehouse",
+                ),
+                ScenarioEnv::optional_value(
+                    "NOVA_FIXTURE_SHARED_OSS_AK",
+                    "shared fixture access key",
+                ),
+                ScenarioEnv::optional_value(
+                    "NOVA_FIXTURE_SHARED_OSS_SK",
+                    "shared fixture secret key",
+                ),
+            ]);
+        }
         if fixture.uses_selected_object_store() {
             for path in [
                 "tests/system-test-runner/src/scenarios/mv_uea7.rs",

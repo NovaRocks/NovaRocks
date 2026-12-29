@@ -1,5 +1,5 @@
 ---
-id: ADR-0457
+id: ADR-0458
 title: "Merge ordered Exchange inputs before the final window"
 domain: [pipeline-execution]
 status: active

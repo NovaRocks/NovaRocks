@@ -1,7 +1,7 @@
 -- query 2
--- types	varchar	bigint	bigint	double	double	decimal(38, 8)
+-- types	varchar	bigint	bigint	double	double	decimal(10, 2)
 g	n	total	distinct_avg	ordinary_avg	decimal_avg
-a	3	12	4.0	3.2	1.51500000
+a	3	12	4.0	3.2	1.52
 b	0	NULL	NULL	NULL	NULL
 
 -- query 3
@@ -15,7 +15,7 @@ expression_avg
 5.0
 
 -- query 5
--- types	double	decimal(38, 8)
+-- types	double	decimal(10, 2)
 empty_avg	empty_decimal_avg
 NULL	NULL
 
@@ -28,3 +28,8 @@ rounded_positive	rounded_negative
 -- types	double
 signed_zero_avg
 2.0
+
+-- query 8
+-- types	real	varchar	decimal(16, 8)
+real_mean	decimal_type	widened
+4.0	decimal(10,2)	1.51500000

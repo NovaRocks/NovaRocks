@@ -30,7 +30,7 @@ fn output_type_rollup_fixture(
     count: bool,
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> (Memo, MExpr, MvRewriteCandidate, OutputColumn) {
-    output_type_rollup_fixture_with_shape(count, policy, false, false)
+    output_type_rollup_fixture_with_shape(count, policy, false, false, "amount")
 }
 
 fn output_type_rollup_fixture_with_shape(
@@ -38,6 +38,7 @@ fn output_type_rollup_fixture_with_shape(
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
     grouped: bool,
     count_expression: bool,
+    measure_name: &str,
 ) -> (Memo, MExpr, MvRewriteCandidate, OutputColumn) {
     fn count_argument(arg: &OutputColumn, out: &OutputColumn) -> AggregateCall {
         AggregateCall {
@@ -54,14 +55,21 @@ fn output_type_rollup_fixture_with_shape(
     }
     let mv_a = col(100, "a");
     let mv_b = col(101, "b");
-    let mv_measure = col(102, "nullable_measure");
+    let mv_measure = col(
+        102,
+        if count {
+            "nullable_measure"
+        } else {
+            measure_name
+        },
+    );
     let mut mv_value = col(110, "materialized_aggregate");
     let mut mv_call = if count && count_expression {
         count_argument(&mv_measure, &mv_value)
     } else if count {
         count_star(&mv_value)
     } else {
-        sum_call(&mv_a, &mv_value)
+        sum_call(&mv_measure, &mv_value)
     };
     mv_call.source = crate::binding::AggregateArgumentSource::uncertified(
         mv_call.source.arguments().to_vec(),
@@ -124,14 +132,21 @@ fn output_type_rollup_fixture_with_shape(
     };
 
     let a = col(1, "a");
-    let measure = col(2, "nullable_measure");
+    let measure = col(
+        2,
+        if count {
+            "nullable_measure"
+        } else {
+            measure_name
+        },
+    );
     let mut published = col(3, "query_published_name");
     let mut call = if count && count_expression {
         count_argument(&measure, &published)
     } else if count {
         count_star(&published)
     } else {
-        sum_call(&a, &published)
+        sum_call(&measure, &published)
     };
     call.source = crate::binding::AggregateArgumentSource::uncertified(
         call.source.arguments().to_vec(),
@@ -415,8 +430,13 @@ fn grouped_count_star_and_expression_rollups_preserve_exact_nonnull_outputs() {
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
         ] {
-            let (mut memo, expr, mut candidate, published) =
-                output_type_rollup_fixture_with_shape(true, policy, true, count_expression);
+            let (mut memo, expr, mut candidate, published) = output_type_rollup_fixture_with_shape(
+                true,
+                policy,
+                true,
+                count_expression,
+                "amount",
+            );
             candidate.target_table.columns[2].nullable = true;
             assert!(!published.value_type.nullable());
             let Operator::LogicalAggregate(original) = &expr.op else {
@@ -489,5 +509,24 @@ fn grouped_count_star_and_expression_rollups_preserve_exact_nonnull_outputs() {
                 published.column_id
             );
         }
+    }
+}
+
+#[test]
+fn reject_rollup_of_checked_integer_and_rounded_real_sums() {
+    for measure in ["integer_amount", "real_amount"] {
+        let (mut memo, expr, candidate, _) = output_type_rollup_fixture_with_shape(
+            false,
+            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
+            false,
+            false,
+            measure,
+        );
+        assert!(
+            MvRewriteRule::new(vec![candidate])
+                .apply(&expr, &mut memo, crate::optimizer::test_optimizer_control())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

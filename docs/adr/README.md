@@ -167,6 +167,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 - [ADR-0438](ADR-0438-keep-boundary-peers-by-rank-in-topn.md) — FETCH FIRST WITH TIES 为何按 rank 保留候选，哪些 TopN 优化可以沿用、哪些必须停用（active）
@@ -203,7 +204,7 @@ code-anchors:
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
 - [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active，已绑定实参的逐批复查由 ADR-0432 替代，严格位置规则保留）
 - [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 各函数族如何一次登记签名、效应、依赖与实现，按原重载传递身份、诊断及聚合语义（active，受检安装见 ADR-0285，第 5 条中普通未知调用的诊断顺序由 ADR-0348 替代，重载选择、参数上限和排序规则保留）
-- [ADR-0457](ADR-0457-merge-ordered-exchange-inputs-before-the-final-window.md) — 归并接收端怎样取得每路必要头，按有序位置交付并在截断后仅关闭独占输入（active，扩展 ADR-0311 的共享信用）
+- [ADR-0458](ADR-0458-merge-ordered-exchange-inputs-before-the-final-window.md) — 归并接收端怎样取得每路必要头，按有序位置交付并在截断后仅关闭独占输入（active，扩展 ADR-0311 的共享信用）
 - [ADR-0434](ADR-0434-split-oversized-exchange-batches-before-encoding.md) — 发送端为何先按已知字节切开超限批次，再由编码长度复核（active，部分替代 ADR-0363 第 1 条的切分时机）
 - [ADR-0363](ADR-0363-let-exchange-receivers-bound-delivery.md) — 生产端如何独立切批，接收端如何给出合包目标并执行投递上限（active，部分替代 ADR-0319 第 4 条，首次切分的时机见 ADR-0434）
 - [ADR-0319](ADR-0319-share-partitioned-output-batches.md) — Exchange 如何按目的流和顺序要求积累、共享广播载荷并逐步刷尾（active，细化 ADR-0313 的发送收尾粒度，重切条件由 ADR-0363 替代，普通无序 Gather 的构建器与封批见 ADR-0422，流协调与其他分发规则保留）
@@ -512,6 +513,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
 - [ADR-0449](ADR-0449-group-lateral-aggregates-by-a-row-key.md) — 读左列的 LATERAL 聚合为何按左行编号分组，空明细、参数错误和 LEFT 补行怎样处理（active）
 - [ADR-0448](ADR-0448-rewrite-lateral-queries-into-joins.md) — 读左列的 LATERAL 为何在构建逻辑计划时改写成连接，左连接的命中和求值范围怎样保住（active）
@@ -711,6 +713,7 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 - [ADR-0357](ADR-0357-own-directory-logins-and-verification-keys-per-role.md) — 角色如何共享目录登录、选择验签资源及监督密钥轮换与退出（active，补充 ADR-0334）
 - [ADR-0444](ADR-0444-authenticate-oauth2-access-tokens-at-the-coordinator.md) — FE 如何区分 OAuth2 与 JWT，保留挑战顺序并交接已映射身份（active）
 - [ADR-0447](ADR-0447-deliver-browser-login-results-on-the-original-coordinator.md) — CLI 与 JDBC 如何从原 FE 取得浏览器授权结果并独立重发 SQL（active）
+- [ADR-0457](ADR-0457-renew-coordinator-sessions-before-sql-admission.md) — FE 怎样验证会话、按需续期并把重发留给客户端（active）
 - [ADR-0334](ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md) — 角色主监听怎样取得客户端身份、冻结语句用户和组并隔离节点公告与数据源凭据（active，部分替代 ADR-0203、0217、角色配置 0282 和 0310）（保留认证和登记，冒充及查询权限见 ADR-0362）
 
 领域哲学：生产运行时只由 FE/BE 角色组成。FE 拥有 SQL admission 和

@@ -28,38 +28,17 @@ use novarocks_scalar_types::DecimalOverflowPolicy;
 /// Largest DECIMAL(38, s) magnitude, 10^38 - 1, as an unscaled value.
 pub const MAX_DECIMAL38: i128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
 
-/// How one SUM accumulates. An exact domain's result never depends on the
-/// order of its inputs; an unordered one may round differently by order, so
-/// its oracles fix the order or compare within a tolerance. This is the
-/// owner's declaration; no host consults it yet.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SumAccumulation {
-    Exact,
-    Unordered,
-}
-
 /// The selected input domain of one prepared SUM.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SumDomain {
-    /// BOOLEAN, TINYINT .. BIGINT: i128 state, BIGINT result.
+    /// BOOLEAN, TINYINT .. BIGINT: checked BIGINT state and result.
     Integer,
     /// LARGEINT: i256 state, LARGEINT result.
     LargeInt,
     /// DECIMAL(p, s) up to 128 bits: i256 state, DECIMAL(38, s) result.
     Decimal,
-    /// FLOAT and DOUBLE: f64 state, DOUBLE result.
+    /// REAL and DOUBLE: f64 state, result in the input type.
     Float,
-}
-
-impl SumDomain {
-    #[allow(dead_code)]
-    pub const fn accumulation(self) -> SumAccumulation {
-        match self {
-            Self::Float => SumAccumulation::Unordered,
-            Self::Integer | Self::LargeInt | Self::Decimal => SumAccumulation::Exact,
-        }
-    }
 }
 
 /// The SUM owner authors numeric value failures at the actual operation.
@@ -68,6 +47,7 @@ impl SumDomain {
 pub enum SumNumericFailure {
     ExactState,
     BigInt(std::num::TryFromIntError),
+    BigIntArithmetic,
     LargeInt,
     Decimal38,
 }
@@ -75,7 +55,7 @@ impl std::fmt::Display for SumNumericFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::ExactState => "sum exact state overflow",
-            Self::BigInt(_) => "sum result overflows BIGINT",
+            Self::BigInt(_) | Self::BigIntArithmetic => "sum result overflows BIGINT",
             Self::LargeInt => "sum result overflows LARGEINT",
             Self::Decimal38 => "sum result overflows DECIMAL(38)",
         })

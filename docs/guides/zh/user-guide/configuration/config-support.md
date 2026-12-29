@@ -735,11 +735,11 @@
 | `http-server.authentication.oauth2.oidc.discovery.timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Discovery retry window |
 | `http-server.authentication.oauth2.oidc.use-userinfo-endpoint` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Use the discovered or explicit UserInfo endpoint |
 | `http-server.authentication.oauth2.principal-field` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 User identity claim |
-| `http-server.authentication.oauth2.refresh-tokens` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.issued-token.audience` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `http-server.authentication.oauth2.refresh-tokens.secret-key` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `http-server.authentication.oauth2.refresh-tokens` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Enable refresh tokens for interactive login |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.audience` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Audience for coordinator tokens |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Issuer prefix for versioned coordinator tokens |
+| `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Lifetime of each issued token |
+| `http-server.authentication.oauth2.refresh-tokens.secret-key` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Base64 AES key for issued tokens |
 | `http-server.authentication.oauth2.scopes` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Requested scopes |
 | `http-server.authentication.oauth2.state-key` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 State signing secret |
 | `http-server.authentication.oauth2.token-url` | `config.properties` | coordinator | supported |  | novarocks-server-process | OAuth2 Token endpoint |

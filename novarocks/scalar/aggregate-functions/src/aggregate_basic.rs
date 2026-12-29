@@ -16,10 +16,12 @@
 // under the License.
 
 //! Inline selected lifecycle for AVG, COUNT_IF, Boolean folds and moments.
+//! Decimal AVG uses the same wide total for input, partial merge and finalization.
 //! SQL moments keep double-precision state even for REAL results.
 
 mod window;
 
+use super::aggregate_window_adapter::{FrameChange, FrameState};
 use arrow_array::*;
 use arrow_buffer::i256;
 use arrow_schema::DataType;
@@ -156,6 +158,7 @@ pub(super) fn validate_contract(
                     .ok_or_else(|| invalid("AVG decimal type is unsupported"))?
             }
             Some(t @ DataType::Decimal256(..)) => t.clone(),
+            Some(DataType::Float32) => DataType::Float32,
             _ => DataType::Float64,
         }
     } else if op.arity() == 2 && types().all(|t| *t == DataType::Float32) {
@@ -183,7 +186,6 @@ pub struct BasicState {
     pub seen: bool,
     pub boolean: bool,
     pub sum: f64,
-    pub decimal: i128,
     pub wide: i256,
     pub x: f64,
     pub y: f64,
@@ -191,6 +193,35 @@ pub struct BasicState {
     pub m2x: f64,
     pub m2y: f64,
 }
+impl BasicState {
+    fn add_decimal(
+        &mut self,
+        mut value: i256,
+        input_scale: i8,
+        state_scale: Option<i8>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        if let Some(target) = state_scale.filter(|&target| target != input_scale) {
+            let diff = i32::from(target) - i32::from(input_scale);
+            let mut factor = i256::ONE;
+            for _ in 0..diff.unsigned_abs() {
+                factor = factor
+                    .checked_mul(i256::from_i128(10))
+                    .ok_or_else(numeric_overflow)?;
+                work.step()?;
+            }
+            value = if diff > 0 {
+                value.checked_mul(factor)
+            } else {
+                value.checked_div(factor)
+            }
+            .ok_or_else(numeric_overflow)?;
+        }
+        self.wide = self.wide.checked_add(value).ok_or_else(numeric_overflow)?;
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct BasicKernel {
     pub(super) contract: Arc<AggregateCallContract>,
@@ -214,6 +245,52 @@ fn add_count(s: &mut BasicState, n: i64) -> Result<(), KernelFailure> {
 impl super::aggregate_window_adapter::InlineAggregateWindowKernel for BasicKernel {
     fn copy_state(&self, state: &BasicState) -> Result<BasicState, KernelFailure> {
         Ok(*state)
+    }
+
+    fn supports_window_distinct(&self) -> bool {
+        self.operation == BasicOperation::Avg
+    }
+
+    fn can_retract(&self) -> bool {
+        self.operation == BasicOperation::Avg
+            && matches!(
+                &self.contract.call().selected().argument_types[0],
+                FunctionArgumentType::Value(t)
+                    if matches!(t.data_type(), DataType::Float32 | DataType::Float64)
+            )
+    }
+
+    fn can_remove(&self, state: &BasicState) -> bool {
+        state.sum.is_finite()
+    }
+
+    fn change_frame_row(
+        &self,
+        state: &mut FrameState<BasicState>,
+        prepared: &Self::PreparedUpdateBatch<'_>,
+        ordinal: usize,
+        change: FrameChange,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        if matches!(change, FrameChange::Add) {
+            return self.update_row(&mut state.value, prepared, ordinal, control);
+        }
+        observed(control, |w| {
+            let row = prepared
+                .selection()
+                .row(ordinal)
+                .ok_or_else(|| invalid("AVG selected ordinal is out of bounds"))?;
+            let arg = &prepared.logical_arguments()[0];
+            let value = read_basic_value(arg.array().as_ref(), arg.value_row(ordinal, row), w)?;
+            if let Some(value) = value {
+                let BasicValue::Float(v) = value else {
+                    return Err(internal("AVG retraction requires a floating-point value"));
+                };
+                state.value.sum -= v;
+                state.value.count -= 1;
+            }
+            Ok(())
+        })
     }
 }
 impl PreparedAggregateKernel for BasicKernel {
@@ -565,35 +642,11 @@ impl BasicComputation<'_> {
             } else if self.operation == BasicOperation::Avg {
                 match value {
                     BasicValue::Float(v) => next.sum += v,
-                    BasicValue::Decimal128(mut v, input_scale) => {
-                        let target = state_scale.unwrap_or(input_scale);
-                        let diff = i32::from(target) - i32::from(input_scale);
-                        let factor = 10i128
-                            .checked_pow(diff.unsigned_abs())
-                            .ok_or_else(numeric_overflow)?;
-                        if diff > 0 {
-                            v = v.checked_mul(factor).ok_or_else(numeric_overflow)?;
-                        } else if diff < 0 {
-                            v /= factor;
-                        }
-                        next.decimal += v;
+                    BasicValue::Decimal128(v, input_scale) => {
+                        next.add_decimal(i256::from_i128(v), input_scale, state_scale, w)?;
                     }
-                    BasicValue::Decimal256(mut v, input_scale) => {
-                        let target = state_scale.unwrap_or(input_scale);
-                        let diff = i32::from(target) - i32::from(input_scale);
-                        let mut factor = i256::ONE;
-                        for _ in 0..diff.unsigned_abs() {
-                            factor = factor
-                                .checked_mul(i256::from_i128(10))
-                                .ok_or_else(numeric_overflow)?;
-                            w.step()?;
-                        }
-                        if diff > 0 {
-                            v = v.wrapping_mul(factor);
-                        } else if diff < 0 {
-                            v = v.checked_div(factor).ok_or_else(numeric_overflow)?;
-                        }
-                        next.wide = next.wide.wrapping_add(v);
+                    BasicValue::Decimal256(v, input_scale) => {
+                        next.add_decimal(v, input_scale, state_scale, w)?;
                     }
                     _ => return Err(internal("AVG value domain differs")),
                 }
@@ -675,7 +728,7 @@ impl BasicComputation<'_> {
                 s.count = integer(a.column(1).as_ref(), row)?;
                 match value {
                     Some(BasicValue::Float(v)) => s.sum = v,
-                    Some(BasicValue::Decimal128(v, _)) => s.decimal = v,
+                    Some(BasicValue::Decimal128(v, _)) => s.wide = i256::from_i128(v),
                     Some(BasicValue::Decimal256(v, _)) => s.wide = v,
                     _ => return Err(internal("AVG state sum carrier differs").into()),
                 };
@@ -707,12 +760,7 @@ impl BasicComputation<'_> {
                 ))
             })?;
             match self.domain {
-                BasicStateDomain::Decimal128 => {
-                    s.decimal = sum
-                        .parse()
-                        .map_err(|e| contextual_state_decode(e, label, "sum", sum))?
-                }
-                BasicStateDomain::Decimal256 => {
+                BasicStateDomain::Decimal128 | BasicStateDomain::Decimal256 => {
                     s.wide = sum
                         .parse()
                         .map_err(|e| contextual_state_decode(e, label, "sum", sum))?
@@ -802,7 +850,7 @@ impl BasicComputation<'_> {
         let mut s = BasicState::default();
         if self.operation == BasicOperation::Avg {
             let (width, label) = match self.domain {
-                BasicStateDomain::Decimal128 => (24, "avg decimal"),
+                BasicStateDomain::Decimal128 => (40, "avg decimal"),
                 BasicStateDomain::Decimal256 => (40, "avg decimal256"),
                 _ => (16, "avg"),
             };
@@ -813,7 +861,6 @@ impl BasicComputation<'_> {
                 )));
             }
             match width {
-                24 => s.decimal = i128::from_le_bytes(bytes[..16].try_into().unwrap()),
                 40 => s.wide = i256::from_le_bytes(bytes[..32].try_into().unwrap()),
                 _ => s.sum = f64::from_le_bytes(bytes[..8].try_into().unwrap()),
             };
@@ -912,9 +959,14 @@ impl BasicComputation<'_> {
             return add_count(s, incoming.count);
         }
         if self.operation == BasicOperation::Avg {
-            s.sum += incoming.sum;
-            s.decimal += incoming.decimal;
-            s.wide = s.wide.wrapping_add(incoming.wide);
+            if self.domain == BasicStateDomain::Plain {
+                s.sum += incoming.sum;
+            } else {
+                s.wide = s
+                    .wide
+                    .checked_add(incoming.wide)
+                    .ok_or_else(numeric_overflow)?;
+            }
             return add_count(s, incoming.count);
         }
         if self.operation.variance() && incoming.count <= 0
@@ -1042,10 +1094,9 @@ impl BasicComputation<'_> {
                     } else {
                         Some(if self.operation == BasicOperation::Avg {
                             match self.domain {
-                                BasicStateDomain::Decimal128 => {
-                                    format!("{},{}", s.decimal, s.count)
+                                BasicStateDomain::Decimal128 | BasicStateDomain::Decimal256 => {
+                                    format!("{},{}", s.wide, s.count)
                                 }
-                                BasicStateDomain::Decimal256 => format!("{},{}", s.wide, s.count),
                                 _ => format!("{},{}", s.sum, s.count),
                             }
                         } else if self.operation.variance() {
@@ -1068,12 +1119,7 @@ impl BasicComputation<'_> {
                         let mut bytes = [0u8; 48];
                         let len = if self.operation == BasicOperation::Avg {
                             match self.domain {
-                                BasicStateDomain::Decimal128 => {
-                                    bytes[..16].copy_from_slice(&s.decimal.to_le_bytes());
-                                    bytes[16..24].copy_from_slice(&s.count.to_le_bytes());
-                                    24
-                                }
-                                BasicStateDomain::Decimal256 => {
+                                BasicStateDomain::Decimal128 | BasicStateDomain::Decimal256 => {
                                     bytes[..32].copy_from_slice(&s.wide.to_le_bytes());
                                     bytes[32..40].copy_from_slice(&s.count.to_le_bytes());
                                     40
@@ -1114,7 +1160,11 @@ impl BasicComputation<'_> {
                         let (p, s) = self.decimal_sum_info()?;
                         Arc::new(
                             Decimal128Array::from(collect(&snapshot, w, |s| {
-                                Ok((s.count != 0).then_some(s.decimal))
+                                if s.count == 0 {
+                                    Ok(None)
+                                } else {
+                                    Ok(Some(s.wide.to_i128().ok_or_else(numeric_overflow)?))
+                                }
                             })?)
                             .with_precision_and_scale(p, s)
                             .map_err(BasicStateError::StateArrow)?,
@@ -1166,7 +1216,7 @@ impl BasicComputation<'_> {
                     if s.count == 0 {
                         return Ok(None);
                     }
-                    Ok(Some(rounding.finish(s.decimal, s.count)?))
+                    Ok(Some(rounding.finish(s.wide, s.count)?))
                 })?;
                 Arc::new(
                     Decimal128Array::from(values)
