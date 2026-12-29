@@ -539,7 +539,11 @@ impl SourceKernel for StreamScanSourceOperator {
                     NextStep::Runnable
                 } else {
                     NextStep::Wait(WaitFact {
-                        reason: WaitReason::Input,
+                        reason: if stream.reads_current_page() {
+                            WaitReason::PageRead
+                        } else {
+                            WaitReason::Input
+                        },
                         observable: self.readiness.observable(),
                         observed_generation: generation,
                         deadline: None,

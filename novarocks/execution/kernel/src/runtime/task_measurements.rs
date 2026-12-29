@@ -35,7 +35,7 @@ use novarocks_execution_types::{
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
 
 pub struct TaskExecutionMeasurements {
-    counters: Mutex<TaskExecutionCounters>,
+    counters: Mutex<LiveCounters>,
     cpu_time_nanos: AtomicU64,
     #[cfg(test)]
     cpu_readings: OnceLock<Mutex<std::collections::VecDeque<Option<u64>>>>,
@@ -51,10 +51,9 @@ pub struct TaskExecutionMeasurements {
 impl Default for TaskExecutionMeasurements {
     fn default() -> Self {
         Self {
-            counters: Mutex::new(TaskExecutionCounters {
-                blocked_drivers: None,
-                waiting_for_memory: None,
-                ..TaskExecutionCounters::no_work()
+            counters: Mutex::new(LiveCounters {
+                reported: TaskExecutionCounters::no_work(),
+                memory_waits: 0,
             }),
             cpu_time_nanos: AtomicU64::new(0),
             #[cfg(test)]
@@ -68,6 +67,13 @@ impl Default for TaskExecutionMeasurements {
             memory_samples: Mutex::new(MemorySamples::default()),
         }
     }
+}
+
+/// Driver positions change together, so one lock covers them all.
+struct LiveCounters {
+    reported: TaskExecutionCounters,
+    /// Blocked drivers that wait for memory.
+    memory_waits: u64,
 }
 
 #[derive(Default)]
@@ -208,7 +214,13 @@ impl TaskExecutionMeasurements {
     }
 
     pub fn snapshot(&self) -> TaskExecutionCounters {
-        let mut counters = *self.counters.lock().expect("Task execution counters");
+        let mut counters = {
+            let live = self.counters.lock().expect("Task execution counters");
+            TaskExecutionCounters {
+                waiting_for_memory: Some(live.memory_waits > 0),
+                ..live.reported
+            }
+        };
         counters.cpu_time_nanos = Some(self.cpu_time_nanos.load(Ordering::Relaxed));
         counters.physical_input_bytes = self.physical_input.snapshot();
         counters.physical_written_bytes = self.physical_written.snapshot();
@@ -216,21 +228,21 @@ impl TaskExecutionMeasurements {
     }
 
     pub(crate) fn driver_created(&self) {
-        let mut counters = self.counters.lock().expect("Task driver counters");
+        let counters = &mut self.counters.lock().expect("Task driver counters").reported;
         counters.total_drivers = counters
             .total_drivers
             .and_then(|total| total.checked_add(1));
     }
 
     pub(crate) fn driver_queued(&self) {
-        let mut counters = self.counters.lock().expect("Task driver counters");
+        let counters = &mut self.counters.lock().expect("Task driver counters").reported;
         counters.queued_drivers = counters
             .queued_drivers
             .and_then(|queued| queued.checked_add(1));
     }
 
     pub(crate) fn driver_started(&self, was_queued: bool) {
-        let mut counters = self.counters.lock().expect("Task driver counters");
+        let counters = &mut self.counters.lock().expect("Task driver counters").reported;
         if was_queued {
             counters.queued_drivers = counters
                 .queued_drivers
@@ -242,7 +254,7 @@ impl TaskExecutionMeasurements {
     }
 
     pub(crate) fn driver_retired(&self, started: bool, completed: bool) {
-        let mut counters = self.counters.lock().expect("Task driver counters");
+        let counters = &mut self.counters.lock().expect("Task driver counters").reported;
         if started {
             counters.running_drivers = counters
                 .running_drivers
@@ -259,15 +271,35 @@ impl TaskExecutionMeasurements {
         }
     }
 
+    /// A started driver parked without a page read of its own.
+    pub(crate) fn driver_blocked(&self, for_memory: bool) {
+        let mut live = self.counters.lock().expect("Task driver counters");
+        live.reported.blocked_drivers = live
+            .reported
+            .blocked_drivers
+            .and_then(|blocked| blocked.checked_add(1));
+        live.memory_waits += u64::from(for_memory);
+    }
+
+    /// Withdraws exactly one earlier `driver_blocked` with the same reason.
+    pub(crate) fn driver_unblocked(&self, for_memory: bool) {
+        let mut live = self.counters.lock().expect("Task driver counters");
+        live.reported.blocked_drivers = live
+            .reported
+            .blocked_drivers
+            .and_then(|blocked| blocked.checked_sub(1));
+        live.memory_waits -= u64::from(for_memory);
+    }
+
     pub(crate) fn record_input_rows(&self, rows: u64) {
-        let mut counters = self.counters.lock().expect("Task input counters");
+        let counters = &mut self.counters.lock().expect("Task input counters").reported;
         counters.processed_rows = counters
             .processed_rows
             .and_then(|total| total.checked_add(rows));
     }
 
     pub fn record_exchange_bytes(&self, bytes: u64) {
-        let mut counters = self.counters.lock().expect("Task input counters");
+        let counters = &mut self.counters.lock().expect("Task input counters").reported;
         counters.internal_network_input_bytes = counters
             .internal_network_input_bytes
             .and_then(|total| total.checked_add(bytes));

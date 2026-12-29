@@ -326,6 +326,8 @@ pub struct Driver {
     event_sink: Option<Arc<dyn TaskEventSink>>,
     progress: ProgressEndpoint,
     measurement_phase: DriverMeasurementPhase,
+    /// Counted as blocked while parked, and whether that is for memory.
+    measured_block: Option<bool>,
     task_input_pipeline: bool,
     state: DriverState,
     blocked_since: Option<(Instant, DriverBlockedKind)>,
@@ -672,6 +674,7 @@ impl Driver {
             event_sink: Some(event_sink),
             progress,
             measurement_phase: DriverMeasurementPhase::Prepared,
+            measured_block: None,
             task_input_pipeline,
             state: DriverState::Ready,
             blocked_since: None,
@@ -767,8 +770,37 @@ impl Driver {
             .try_mark_readiness_observer_registered(observable)
     }
 
-    pub(crate) fn set_in_blocked(&self, value: bool) {
+    pub(crate) fn set_in_blocked(&mut self, value: bool) {
         self.schedule_state.set_in_blocked(value);
+        let block = if value { self.parked_block() } else { None };
+        if block == self.measured_block {
+            return;
+        }
+        let control = self.runtime_state.error_state();
+        let Some(measurements) = control.execution_measurements() else {
+            return;
+        };
+        if let Some(for_memory) = self.measured_block {
+            measurements.driver_unblocked(for_memory);
+        }
+        if let Some(for_memory) = block {
+            measurements.driver_blocked(for_memory);
+        }
+        self.measured_block = block;
+    }
+
+    /// Why a parked driver counts as blocked: `Some(true)` for memory. A
+    /// driver that never started is not running, and one whose current page
+    /// is still being read has work under way. An exit waits for its operators
+    /// without a data wait of its own.
+    fn parked_block(&self) -> Option<bool> {
+        use super::step::WaitReason;
+        let started = matches!(
+            self.measurement_phase,
+            DriverMeasurementPhase::Running | DriverMeasurementPhase::Completed
+        );
+        let waits_for = |reason| self.frontier_waits.iter().any(|wait| wait.reason == reason);
+        (started && !waits_for(WaitReason::PageRead)).then(|| waits_for(WaitReason::Memory))
     }
 
     /// Tells the source when the downstream starts or stops refusing its

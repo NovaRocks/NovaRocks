@@ -277,3 +277,48 @@ fn split_dequeue_without_rows_wakes_the_writer_and_seal_reads_the_final_queue() 
     sampler.sample();
     assert_eq!(inbox.sender.snapshot().messages, 0);
 }
+
+#[test]
+fn blocked_drivers_are_reported_on_schedule_while_no_other_measurement_moves() {
+    struct Parked(Mutex<TaskExecutionCounters>);
+    impl TaskMeasurements for Parked {
+        fn observes_memory(&self) -> bool {
+            true
+        }
+        fn sample_memory(&self) -> Option<TaskResourceFacts> {
+            Some(TaskResourceFacts::empty().with_memory_reservation_bytes(64))
+        }
+        fn snapshot(&self) -> TaskExecutionCounters {
+            *self.0.lock().unwrap()
+        }
+    }
+    let running = TaskExecutionCounters {
+        total_drivers: Some(2),
+        running_drivers: Some(2),
+        ..TaskExecutionCounters::no_work()
+    };
+    let parked = |blocked, memory| TaskExecutionCounters {
+        blocked_drivers: Some(blocked),
+        waiting_for_memory: Some(memory),
+        ..running
+    };
+    let measurements = Arc::new(Parked(Mutex::new(running)));
+    let (mut inbox, producer, finalizer) = measured(measurements.clone());
+    let sampler = producer
+        .memory_sampler()
+        .expect("every Task observes memory");
+    sampler.sample();
+    assert_eq!(take(&mut inbox, &producer).counters, Some(running));
+    for counters in [parked(1, false), parked(2, false), parked(2, true), running] {
+        *measurements.0.lock().unwrap() = counters;
+        sampler.sample();
+        assert_eq!(take(&mut inbox, &producer).counters, Some(counters));
+        sampler.sample();
+        assert_eq!(inbox.sender.snapshot().messages, 0, "nothing changed");
+    }
+    let (_, _, _, sealed) = finalizer.seal_execution(sample(0, false));
+    assert_eq!(sealed, running);
+    *measurements.0.lock().unwrap() = parked(2, true);
+    sampler.sample();
+    assert_eq!(inbox.sender.snapshot().messages, 0, "sealed");
+}

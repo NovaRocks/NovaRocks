@@ -649,6 +649,11 @@ impl Stream for ConnectorScanStream {
 }
 
 impl ScanChunkStream for ConnectorScanStream {
+    fn reads_current_page(&self) -> bool {
+        // Every pending poll keeps the step it waits in.
+        matches!(self.step, SplitStep::Reading(_))
+    }
+
     fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, ExecutionResult<()>> {
         let this = *Pin::into_inner(self);
         let runtime = this.shared.stream_host.runtime().clone();

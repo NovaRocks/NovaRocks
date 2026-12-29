@@ -77,6 +77,8 @@ struct StreamControl {
     termination_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     backpressure_release_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     ended: AtomicBool,
+    /// Whether an empty poll waits for a page instead of a split.
+    reading_page: AtomicBool,
     waker: Mutex<Option<Waker>>,
     /// On the next empty poll, make `staged` available and wake the
     /// task before returning `Pending`, as work finishing mid-poll does.
@@ -150,6 +152,10 @@ impl Stream for ScriptedStream {
 }
 
 impl ScanChunkStream for ScriptedStream {
+    fn reads_current_page(&self) -> bool {
+        self.control.reading_page.load(Ordering::Acquire)
+    }
+
     fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, ExecutionResult<()>> {
         let check = self.control.close_check.lock().unwrap().take();
         if let Some(check) = check {

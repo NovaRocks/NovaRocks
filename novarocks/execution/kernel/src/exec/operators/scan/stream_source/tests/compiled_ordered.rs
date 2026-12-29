@@ -124,6 +124,10 @@ impl Stream for PageStream {
     }
 }
 impl ScanChunkStream for PageStream {
+    fn reads_current_page(&self) -> bool {
+        true
+    }
+
     fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, ExecutionResult<()>> {
         self.pages.closes.fetch_add(1, Ordering::SeqCst);
         self.pages.exit.request_stop();
