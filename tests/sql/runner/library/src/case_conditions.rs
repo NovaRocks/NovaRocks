@@ -112,7 +112,7 @@ pub(crate) struct CaseRequirements {
     pub fault_profile: bool,
     pub publication_proxy: bool,
     pub mv_hook: bool,
-    pub requires_minio_static_credentials: bool,
+    pub orphan_fixture: bool,
     pub sources: BTreeMap<&'static str, Vec<ConditionSource>>,
 }
 
@@ -447,18 +447,15 @@ impl CaseRequirements {
                 self.source("exclusive", &at("publication service hold slot"));
                 self.source("runner_cross_process", &at("publication service hold"));
             }
+            if meta.iceberg_orphan_fixture.is_some() {
+                self.orphan_fixture = true;
+                self.source("orphan_fixture", &at("Iceberg orphan fixture"));
+            }
             if meta.mv_rest_document_graph.is_some() {
                 self.conditions.rest_isolation = Some(RestIsolation::Mv);
                 self.source("rest_isolation", &at("MV document graph"));
                 self.publication_proxy = true;
                 self.source("publication_proxy", &at("MV REST mutation counts"));
-            }
-            if meta.iceberg_orphan_fixture.is_some() {
-                self.requires_minio_static_credentials = true;
-                self.source(
-                    "requires_minio_static_credentials",
-                    &at("Iceberg orphan fixture"),
-                );
             }
         }
         if let (Some(exact), Some(minimum)) = (self.conditions.real_backends, self.minimum_backends)
@@ -550,6 +547,18 @@ mod tests {
             .derive_from_source(Path::new("case.sql"), sql, &definition)
             .unwrap();
         result
+    }
+
+    #[test]
+    fn orphan_observation_uses_the_selected_store() {
+        let req = derive(
+            "-- query 1\n-- @iceberg_orphan_fixture=ice_rest.ns.t\n-- @iceberg_orphan_fixture_absent=true\nALTER TABLE ice_rest.ns.t EXECUTE remove_orphan_files(retention_threshold => '7d');",
+            None,
+        );
+        assert!(req.orphan_fixture);
+        let choices = crate::run_variant::fixture_by_storage(&req);
+        assert_eq!(choices["aliyun-oss"], "shared-rest");
+        assert_eq!(choices["minio"], "shared-rest");
     }
 
     #[test]

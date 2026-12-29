@@ -806,7 +806,8 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
-    private_mv_rest: Option<(String, config::FixtureStorageKind)>,
+    private_mv_rest: Option<String>,
+    fixture_storage: config::FixtureStorageKind,
     publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
 }
@@ -2940,7 +2941,7 @@ fn check_mv_rest_document_graph(
     let mut failed = false;
     if let Some(directive) = step.meta.mv_rest_document_graph.as_deref() {
         let graph_result = (|| -> anyhow::Result<_> {
-            let (rest_uri, storage) = ctx.private_mv_rest.as_ref().context(
+            let rest_uri = ctx.private_mv_rest.as_ref().context(
                 "MV REST document oracle requires the runner-owned private MV REST fixture",
             )?;
             let control = ctx.publication_catalog_control.as_ref().context(
@@ -2949,7 +2950,7 @@ fn check_mv_rest_document_graph(
             let report = mv_rest_document_graph::assert_graph(
                 rest_uri,
                 directive,
-                *storage,
+                ctx.fixture_storage,
                 &ctx.shell_environment,
                 ctx.work_deadline(),
             )?;
@@ -3995,6 +3996,7 @@ fn run_case_observed(
         let orphan_fixture = match step.meta.iceberg_orphan_fixture.as_deref() {
             Some(table) => match iceberg_orphan_fixture::install(
                 table,
+                ctx.fixture_storage,
                 &binding.guard(ctx, &case_target_conn, step.meta.cleanup),
                 step_deadline,
             ) {
@@ -6314,12 +6316,7 @@ fn check_selected_run_inputs(
                     "{error:#}; effective storage is {}",
                     effective_storage.label()
                 ),
-                &[
-                    "prepared_dataset",
-                    "rest_isolation",
-                    "requires_minio_static_credentials",
-                    "mv_hook",
-                ],
+                &["prepared_dataset", "rest_isolation", "mv_hook"],
             );
         }
         if let Err(error) = &profile_variant {
@@ -6333,6 +6330,17 @@ fn check_selected_run_inputs(
         }
         if let (Ok(mut variant), Ok(profile)) = (storage_variant, profile_variant) {
             variant.profile = profile.profile;
+            if req.orphan_fixture
+                && effective_storage == FixtureStorageKind::NodeLocal
+                && !cli.dry_run
+                && let Err(error) =
+                    novarocks_cluster_harness::isolated_iceberg_rest::oss::OssConfig::check_inputs()
+            {
+                reject(
+                    format!("OSS orphan fixture: {error:#}"),
+                    &["orphan_fixture"],
+                );
+            }
             if let Err(error) = FixtureEndpoints::check_source_storage(effective_storage, file) {
                 reject(format!("{error:#}"), &[]);
             }
@@ -7271,9 +7279,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
-                let private_mv_rest = variant
-                    .exclusive()
-                    .then(|| (mv_rest.clone(), variant.storage));
+                let fixture_storage = variant.storage;
+                let private_mv_rest = variant.exclusive().then(|| mv_rest.clone());
                 if let Some(control) = &publication_catalog_control {
                     let path = results_writer.publication_request_log(index + 1);
                     control.begin_request_recording(&path)?;
@@ -8158,6 +8165,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             failure_artifacts: Arc::clone(&failure_artifacts),
                             publication_catalog_control: publication_catalog_control.clone(),
                             private_mv_rest: private_mv_rest.clone(),
+                            fixture_storage,
                             publication_service_control: publication_service_control.clone(),
                             results: Some(Arc::new({
                                 let (config, fact) = &suite_facts[&suite.name];
@@ -10213,6 +10221,7 @@ mod tests {
             failure_artifacts: artifacts,
             publication_catalog_control: None,
             private_mv_rest: None,
+            fixture_storage: crate::config::FixtureStorageKind::Minio,
             publication_service_control: None,
             results: None,
         };

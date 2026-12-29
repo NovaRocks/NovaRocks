@@ -36,7 +36,8 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 
 每个场景使用 `--timeout-secs` 的原期限。活跃场景把该期限传给实际私有 fixture 和角色启动，
 执行中沿用原控制授权，收尾保留实际子进程退出、资源拆除和失败响应。
-Iceberg 私有场景拥有自己的 Compose 项目及 MinIO。vended 场景在该项目中创建并核对
+默认场景可以在独立的 REST 目录中使用任务共享的 OSS，或直接使用本地文件仓库。
+需要私有 Compose 的显式 vended 场景在该项目中创建并核对
 真实双 STS identity。使用共享服务的参照场景从所选 `runtime/local/env.sh` 和明确提供的
 角色目录或参照回执读取输入。
 
@@ -122,9 +123,9 @@ BE，再核对新进程、集群就绪与分布式 SQL。版本不符的放置�
 `exchange/unit-replay` 继续检查原生 BE 数据面的未知路由拒绝和有序重放。
 
 Most scenarios build their Iceberg warehouse on the local filesystem under
-the harness runtime directory. The vended credential scenarios and the default
-`table-maintenance/target-replacement` scenario start an isolated Iceberg REST
-and MinIO fixture and require the prepared fixture inputs and Docker service.
+the harness runtime directory. On an OSS development host,
+`table-maintenance/target-replacement` uses the installed stock REST image
+with its own warehouse prefix on the shared store.
 Target replacement uses REST because it deliberately overlaps a held
 OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
@@ -342,10 +343,11 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
-### MV 聚合恢复的 OSS 环境
+### 独立 REST 目录与共享 OSS
 
 在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
-`private-aggregate-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
+`private-aggregate-rest`、`private-mv-rest` 和 `private-warehouse-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
+`private-stock-rest` 使用普通 REST 镜像。双目录的索引场景分别绑定独立的仓库前缀和访问范围。
 每个场景独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
 同一场景重启前后的 FE 和对端共享该目录。角色使用 ECS RAM 身份，测试代理记录对象请求，
 独立 SDK 复核文件。场景收尾关闭私有 REST，清理本场景前缀下的对象和未完成分片上传。
