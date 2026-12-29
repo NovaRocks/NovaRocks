@@ -131,7 +131,7 @@ FROM ice_rest.ns_${uuid0}.sales_data GROUP BY category_l1 ORDER BY category_l1;
 CREATE TABLE ice_rest.ns_${uuid0}.part_sales (
   region VARCHAR,
   day VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (partitioning = ARRAY['region'], format_version = 3);
 
 -- query 19
