@@ -1,5 +1,5 @@
 ---
-id: ADR-0453
+id: ADR-0455
 title: "Explain IO at the selected scan boundary"
 domain: [sql-compiler]
 status: active

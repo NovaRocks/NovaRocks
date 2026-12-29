@@ -123,7 +123,7 @@ struct WarningCode {
     name: &'static str,
 }
 
-// Design: ADR-0455 (docs/adr/ADR-0455-map-display-ids-once-per-distributed-plan.md)
+// Design: ADR-0456 (docs/adr/ADR-0456-map-display-ids-once-per-distributed-plan.md)
 const LOGICAL_DEPRECATION: &[TrinoWarning] = &[TrinoWarning {
     warning_code: WarningCode {
         code: 5,
