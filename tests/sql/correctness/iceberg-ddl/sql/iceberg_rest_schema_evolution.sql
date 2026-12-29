@@ -80,6 +80,42 @@ SELECT id, val
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_se_db_${uuid0}.t_se_${uuid0};
 
+-- A missing field, an explicit NULL and an omitted write survive promotion.
 -- query 14
+-- @skip_result_check=true
+CREATE TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings (id BIGINT) WITH (format_version = 3);
+
+-- query 15
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_se_db_${uuid0}.ratings VALUES (7);
+
+-- query 16
+-- @skip_result_check=true
+ALTER TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings ADD COLUMN score INTEGER DEFAULT 7;
+
+-- query 17
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_se_db_${uuid0}.ratings (id, score) VALUES (8, NULL);
+
+-- query 18
+-- @skip_result_check=true
+ALTER TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings RENAME COLUMN score TO rating;
+
+-- query 19
+-- @skip_result_check=true
+ALTER TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings ALTER COLUMN rating SET DATA TYPE BIGINT;
+
+-- query 20
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_se_db_${uuid0}.ratings (id) VALUES (9);
+
+-- query 21
+SELECT id, rating, typeof(rating) AS rating_type FROM ice_rest.iceberg_rest_se_db_${uuid0}.ratings ORDER BY id;
+
+-- query 22
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings;
+
+-- query 23
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_se_db_${uuid0};
