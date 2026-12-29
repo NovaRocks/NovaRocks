@@ -598,3 +598,123 @@ fn a_recording_stops_where_either_engine_changes_state_against_the_script() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     }
 }
+
+#[test]
+fn reference_mysql_readback_runs_after_an_expected_refusal_and_gates_publication() {
+    use crate::types::{MySqlDatabase, MySqlNative};
+
+    let mut setup = step(
+        1,
+        &[],
+        "SET sql_mode=''; CREATE TABLE `t` (n BIGINT UNSIGNED);",
+    );
+    setup.meta.mysql_native = Some(MySqlNative::Prepare);
+    let mut read = step(4, &[], "SELECT n FROM `t`;");
+    read.meta.mysql_native = Some(MySqlNative::Read {
+        db: MySqlDatabase::Case,
+        columns: vec!["n".into()],
+        rows: Vec::new(),
+    });
+    let case = SqlCase {
+        expected_variables: HashMap::new(),
+        namespace_rewrites: BTreeMap::new(),
+        auto_db: "db".into(),
+        source_file: "case.sql".into(),
+        case_id: "case".into(),
+        case_dbs: Vec::new(),
+        sequential: false,
+        steps: vec![
+            setup,
+            step(2, &[], READ),
+            step(
+                3,
+                &["@expect_trino_error=NOT_SUPPORTED,USER_ERROR"],
+                "INSERT INTO t VALUES 41",
+            ),
+            read,
+            step(5, &["@skip_result_check=true"], "SELECT 42"),
+        ],
+    };
+    let inputs = CaseInputs {
+        case: &case,
+        expectation: CaseExpectation::Recording,
+        order_sensitive_default: false,
+        float_epsilon_default: None,
+        reference_names: None,
+    };
+    for mismatch in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("case.result");
+        let original = "-- query 2\n-- types\tbigint\nn\n0\n";
+        std::fs::write(&path, original).unwrap();
+        let mut run = Run::new(
+            &[],
+            &[
+                (READ, Rows(vec![41])),
+                ("INSERT", Refused("NOT_SUPPORTED")),
+                ("SELECT 42", Rows(vec![42])),
+            ],
+        );
+        run.replay.with_target = false;
+        let recording = crate::recording::tests::recording(&path, &[Engine::Trino], &case.steps);
+        let failed = run_reference_steps(
+            run.replay.recording(Some(recording)),
+            &inputs,
+            &mut run.evidence,
+            &mut run.log,
+            Some(|engine, step: &SqlStep| {
+                assert_eq!(engine, Engine::Trino);
+                lock(&run.sent).push(format!("mysql: {}", step.query_number));
+                ensure!(!mismatch || step.query_number != 4, "unexpected row");
+                Ok(())
+            }),
+        );
+        assert_eq!(failed, mismatch, "{}", run.log);
+        let mut expected = vec![
+            "mysql: 1",
+            "trino: SELECT n FROM t",
+            "trino: INSERT INTO t VALUES 41",
+            "mysql: 4",
+        ];
+        if !mismatch {
+            expected.push("trino: SELECT 42");
+        }
+        assert_eq!(*lock(&run.sent), expected);
+        let comparisons = run
+            .evidence
+            .diagnostics
+            .iter()
+            .filter(|record| record["kind"] == "step_comparison")
+            .map(|record| record["step"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        if mismatch {
+            assert_eq!(comparisons, vec![2, 3]);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        } else {
+            assert_eq!(comparisons, vec![2, 3, 5]);
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "-- query 2\n-- types\tbigint\nn\n41\n"
+            );
+        }
+    }
+
+    // A failed single-side verification also stops before any later writes.
+    let mut run = Run::new(&[], &[(READ, Rows(vec![41]))]).recorded(&[(2, 0)]);
+    run.replay.with_target = false;
+    let verify = CaseInputs {
+        expectation: CaseExpectation::Recorded(run.expectation.take().unwrap()),
+        ..inputs
+    };
+    assert!(run_reference_steps(
+        run.replay,
+        &verify,
+        &mut run.evidence,
+        &mut run.log,
+        Some(|_, step: &SqlStep| {
+            assert_eq!(step.query_number, 1);
+            Ok(())
+        }),
+    ));
+    assert_eq!(*lock(&run.sent), ["trino: SELECT n FROM t"]);
+}

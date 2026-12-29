@@ -1,0 +1,17 @@
+-- query 4
+-- types	integer	timestamp(0)
+id	dt
+1	NULL
+2	NULL
+3	2024-02-29 23:59:59
+
+-- query 7
+-- types	integer
+id
+1
+2
+
+-- query 11
+-- types	bigint
+present_count
+1
