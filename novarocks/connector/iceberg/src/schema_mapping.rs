@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Connector-owned Parquet field-identity and Iceberg name-mapping helpers.
+//! Connector-owned file field-identity and Iceberg name-mapping helpers.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -348,9 +348,23 @@ pub fn apply_name_mapping_to_schema(
 pub(crate) fn apply_name_mapping(
     schema: &SchemaRef,
     name_mapping: &NameMapping,
+    observe: impl FnMut(&[&str], Option<i32>),
+) -> Result<SchemaRef, String> {
+    apply_name_mapping_with(schema, name_mapping, observe, |field| {
+        is_variant_struct_data_type(field.data_type())
+    })
+}
+
+/// A physical VARIANT's children belong to the encoding, not the mapping.
+/// The file format determines how this encoding is identified.
+pub(crate) fn apply_name_mapping_with(
+    schema: &SchemaRef,
+    name_mapping: &NameMapping,
     mut observe: impl FnMut(&[&str], Option<i32>),
+    opaque_variant: fn(&Field) -> bool,
 ) -> Result<SchemaRef, String> {
     let mut resolver = NameMappingResolver {
+        opaque_variant,
         observe: &mut observe,
         used_ids: HashSet::new(),
     };
@@ -491,6 +505,7 @@ fn scan_list_child(field: &Field, frozen: &IcebergSchemaFieldDef) -> Result<Fiel
 }
 
 struct NameMappingResolver<'a, F> {
+    opaque_variant: fn(&Field) -> bool,
     observe: &'a mut F,
     used_ids: HashSet<i32>,
 }
@@ -534,12 +549,14 @@ impl<F: FnMut(&[&str], Option<i32>)> NameMappingResolver<'_, F> {
         mappings: &[Arc<MappedField>],
         path: &mut Vec<&'a str>,
     ) -> Result<DataType, String> {
+        if (self.opaque_variant)(field) {
+            return Ok(field.data_type().clone());
+        }
         let mut resolve = |child: &'a Field, name: &'a str| {
             self.resolve(child, name, mappings.iter().map(Arc::as_ref), path)
                 .map(Arc::new)
         };
         Ok(match field.data_type() {
-            data_type if is_variant_struct_data_type(data_type) => data_type.clone(),
             DataType::Struct(children) => DataType::Struct(
                 children
                     .iter()

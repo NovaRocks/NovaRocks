@@ -323,13 +323,25 @@ async fn an_hour_range_proves_the_entire_microsecond_or_nanosecond_span() {
         // 7730941132800000000 microseconds has logical hour 2^31.
         let wrapped = manifest(spec.spec_id(), vec![singleton(Datum::int(i32::MIN))]);
         let ordinary = manifest(spec.spec_id(), vec![singleton(Datum::int(24))]);
-        assert_eq!(
-            selected(&mut selector, spec, &wrapped).await,
-            include_wrapped
-        );
+        assert!(selected(&mut selector, spec, &wrapped).await);
         assert!(selected(&mut selector, spec, &ordinary).await);
         let earlier = manifest(spec.spec_id(), vec![singleton(Datum::int(-2))]);
-        assert!(!selected(&mut selector, spec, &earlier).await);
+        assert!(selected(&mut selector, spec, &earlier).await);
+        let projection = selector.projections.loaded(spec.spec_id()).unwrap();
+        for (hour, kept) in [(i32::MIN, include_wrapped), (24, true), (-2, false)] {
+            let values = Struct::from_iter([Some(Datum::int(hour).into())]);
+            assert_eq!(
+                projection
+                    .file_may_match(Some(&values), DataFileFormat::Parquet)
+                    .unwrap(),
+                kept
+            );
+            assert!(
+                projection
+                    .file_may_match(Some(&values), DataFileFormat::Orc)
+                    .unwrap()
+            );
+        }
     }
 }
 
@@ -378,7 +390,7 @@ async fn historical_field_ordinals_preserve_the_standard_and_legacy_negative_day
         .await
     );
     assert!(
-        !selected(
+        selected(
             &mut selector,
             old,
             &manifest(0, vec![singleton(Datum::int(7)), singleton(Datum::int(1))])
@@ -399,13 +411,38 @@ async fn historical_field_ordinals_preserve_the_standard_and_legacy_negative_day
         );
     }
     assert!(
-        !selected(
+        selected(
             &mut selector,
             new,
             &manifest(1, vec![singleton(Datum::date(2)), singleton(Datum::int(7))])
         )
         .await
     );
+
+    assert!(
+        !selected(
+            &mut selector,
+            old,
+            &manifest(0, vec![singleton(Datum::int(9)), singleton(Datum::int(-1))])
+        )
+        .await
+    );
+    let previous = selector.projections.loaded(0).unwrap();
+    let later = selector.projections.loaded(1).unwrap();
+    let month = Struct::from_iter([Some(Datum::int(7).into()), Some(Datum::int(1).into())]);
+    let day = Struct::from_iter([Some(Datum::date(2).into()), Some(Datum::int(7).into())]);
+    for (projection, partition) in [(previous, month), (later, day)] {
+        assert!(
+            !projection
+                .file_may_match(Some(&partition), DataFileFormat::Parquet)
+                .unwrap()
+        );
+        assert!(
+            projection
+                .file_may_match(Some(&partition), DataFileFormat::Orc)
+                .unwrap()
+        );
+    }
 }
 
 #[tokio::test]
@@ -667,8 +704,18 @@ async fn each_spec_is_projected_once_and_keeps_its_own_values() {
             (1, Datum::date(20_575), false),
         ] {
             let spec = metadata.partition_spec_by_id(id).unwrap();
-            let manifest = manifest(id, vec![singleton(value)]);
-            assert_eq!(selected(&mut selector, spec, &manifest).await, expected);
+            let manifest = manifest(id, vec![singleton(value.clone())]);
+            assert!(selected(&mut selector, spec, &manifest).await);
+            let partition = Struct::from_iter([Some(value.into())]);
+            assert_eq!(
+                selector
+                    .projections
+                    .loaded(id)
+                    .unwrap()
+                    .file_may_match(Some(&partition), DataFileFormat::Parquet)
+                    .unwrap(),
+                expected
+            );
         }
     }
     assert_eq!(selector.loads, 2);
@@ -737,9 +784,22 @@ async fn files_reuse_the_projection_of_their_manifest() {
             .for_files(spec.spec_id(), || panic!("the spec was already resolved"))
             .unwrap();
         let partition = Struct::from_iter([Some(Datum::int(value).into())]);
-        assert_eq!(projection.file_may_match(Some(&partition)).unwrap(), kept);
-        assert!(projection.file_may_match(None).unwrap());
-        assert!(projection.file_may_match(Some(&Struct::empty())).unwrap());
+        assert_eq!(
+            projection
+                .file_may_match(Some(&partition), DataFileFormat::Parquet)
+                .unwrap(),
+            kept
+        );
+        assert!(
+            projection
+                .file_may_match(None, DataFileFormat::Parquet)
+                .unwrap()
+        );
+        assert!(
+            projection
+                .file_may_match(Some(&Struct::empty()), DataFileFormat::Parquet)
+                .unwrap()
+        );
     }
     assert_eq!(selector.loads, 1);
 }

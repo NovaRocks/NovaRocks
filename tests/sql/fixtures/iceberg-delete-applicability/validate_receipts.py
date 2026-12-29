@@ -245,6 +245,77 @@ def validate_large_reads(records: list, mode: str, artifacts: list) -> dict:
     return cases
 
 
+def validate_orc(records: list, artifacts: list) -> dict:
+    scans = [r for r in records if r["record"] == "orc-scan"]
+    cases = {r["case"]: r for r in scans}
+    names = {"full", "partial", "absent", "mixed", "twice", "p_delete", "empty", "days"}
+    if len(scans) != len(names) or set(cases) != names:
+        raise ValueError("Incomplete ORC scan matrix")
+    # The independent writer's directory (offset, rows) is (3, 2), (189, 2).
+    # Check the exact bytes retrieved from storage, not the split hints.
+    sources = {item["path"]: item for item in artifacts}
+    for label, entry in cases.items():
+        files = entry["files"]
+        formats = sorted(row["file"]["format"] for row in files)
+        expected = ["ORC"]
+        if label in {"mixed", "days", "p_delete"}:
+            expected.append("PARQUET")
+        if label == "twice":
+            expected.append("ORC")
+        if not entry["snapshot"] or formats != expected:
+            raise ValueError(f"{label}: missing snapshot or unexpected formats {formats}")
+        if label != "days" and not any(f["name"] == "amount" and f["id"] == 17
+                                       for f in entry["schema"]["fields"]):
+            raise ValueError(f"{label}: expected amount with ID 17")
+        for row in files:
+            file = row["file"]
+            if row["manifest"] not in sources:
+                raise ValueError(f"{label}: missing manifest bytes")
+            if file["format"] != "ORC":
+                if file["record_count"] != 1:
+                    raise ValueError(f"{label}: unexpected Parquet count")
+                continue
+            digest = "61b5e2bd3aeaef61323545d90020b2bcdb2256a10c71cc885a866e21c98863b9"
+            offsets, count = [3, 189], 4
+            if label == "empty":
+                digest = "d5048d62c738443c0dc75691ab36b472a8ab35606689fab0f6c6d945e288d7a8"
+                offsets, count = [], 0
+            if label == "days":
+                digest = "118d2ca48cc123bc42b3a2a366066a171aedad56f12e7dae44d73ea45a0a87b1"
+                offsets, count = [], 1
+                if row["partition_day"] != -1 or len({r["manifest"] for r in files}) != 2:
+                    raise ValueError("Expected a dedicated pre-epoch ORC manifest")
+                for key in ("lower_bounds_base64", "upper_bounds_base64"):
+                    bound = base64.b64decode(file[key]["2"], validate=True)
+                    if int.from_bytes(bound, "little", signed=True) != -999999:
+                        raise ValueError("Unexpected writer timestamp bound")
+            if label == "absent":
+                offsets = []
+            if label == "partial":
+                offsets = [189]
+            source = sources[file["path"]]
+            if (source["sha256"] != digest or source["size"] != file["file_size"]
+                    or (row["offsets"] or []) != offsets or file["record_count"] != count):
+                raise ValueError(f"{label}: unexpected physical input or manifest hints")
+    entries = [r for r in records if r["record"] == "orc-default"]
+    defaults = {r["case"]: r["schema"]["fields"][1] for r in entries}
+    if len(entries) != 6 or set(defaults) != {
+            "us_initial", "us_write", "ns_initial", "ns_write", "us_whole", "us_positive"}:
+        raise ValueError("Incomplete external defaults matrix")
+    for label, field in defaults.items():
+        unit, kind = label.split("_")
+        key = "write-default" if kind == "write" else "initial-default"
+        expected = "1969-12-31T23:59:59." + ("999999999" if unit == "ns" else "999999")
+        if kind == "whole":
+            expected = "1969-12-31T23:59:59"
+        if kind == "positive":
+            expected = "1970-01-01T00:00:00.000001"
+        if (field["type"] != ("timestamptz_ns" if unit == "ns" else "timestamptz")
+                or field[key] not in (expected + "Z", expected + "+00:00")):
+            raise ValueError(f"{label}: unexpected external default {field}")
+    return {"cases": cases, "defaults": defaults, "stripes": [[3, 2], [189, 2]]}
+
+
 def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
              lineage_phase: Optional[str] = None, lineage_seed: Optional[pathlib.Path] = None,
              mutation_seed: Optional[pathlib.Path] = None) -> dict:
@@ -261,7 +332,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning"):
+    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -371,6 +442,8 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
     if mode in LARGE_READ_GROUPS:
         receipt["large_reads"] = validate_large_reads(records, mode, artifacts)
+    if mode == "orc-scan":
+        receipt["orc"] = validate_orc(records, artifacts)
     if mode == "manifest-pruning":
         visits = [r for r in records if r["record"] == "manifest-pruning"]
         if {case["case"] for case in visits} != {"historical", "current", "missing-summary"} or len(visits) != 3:
@@ -473,7 +546,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
+    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

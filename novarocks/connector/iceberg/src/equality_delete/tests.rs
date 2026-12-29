@@ -79,7 +79,7 @@ fn equality_delete_reader_ignores_bad_arrow_hint_and_binds_real_ids() {
             &fields,
             &access,
             &context,
-            crate::file_reader::default_parquet_reader_sizing(),
+            crate::file_reader::default_reader_sizing(),
             |batch| {
                 rows += batch.num_rows();
                 keys.extend(bound_equality_keys(&batch, &fields).unwrap());

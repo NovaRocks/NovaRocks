@@ -44,8 +44,8 @@ use novarocks_fs::FileCancellation;
 
 use super::super::preparation::{SuccessorPreparationGroup, first_exit_error};
 use super::{
-    AdmittedSplit, IcebergPageSourceRequest, IcebergParquetPageSource,
-    IcebergPartitionOnlyPageSource, ParquetSplitRequest, admit_split, partition_only_source,
+    AdmittedSplit, DataSplitRequest, IcebergDataPageSource, IcebergPageSourceRequest,
+    IcebergPartitionOnlyPageSource, admit_split, partition_only_source,
 };
 
 /// Build the page stream for one Iceberg data split, polled with `turn`.
@@ -93,7 +93,7 @@ pub(in crate::typed_read) fn create_verified_stream(
             request.pending_preparation_control,
         ));
     }
-    parquet_page_stream(ParquetSplitRequest::of(request), admitted, turn)
+    data_page_stream(DataSplitRequest::of(request), admitted, turn)
 }
 
 pub(super) fn partition_only_page_stream(
@@ -109,8 +109,8 @@ pub(super) fn partition_only_page_stream(
     })
 }
 
-pub(super) fn parquet_page_stream(
-    mut request: ParquetSplitRequest,
+pub(super) fn data_page_stream(
+    mut request: DataSplitRequest,
     admitted: AdmittedSplit,
     turn: &ConnectorTurn,
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
@@ -123,9 +123,9 @@ pub(super) fn parquet_page_stream(
     let successor_control = Arc::new(SuccessorPreparationGroup::new());
     // A promoted split holds its prepared input from here on.
     let retained_base_bytes = request.retained_base_bytes();
-    Ok(Box::pin(IcebergParquetPageStream {
+    Ok(Box::pin(IcebergDataPageStream {
         pending_preparation_control: request.pending_preparation_control.clone(),
-        step: StreamStep::Unopened(Box::new(ParquetStreamInit {
+        step: StreamStep::Unopened(Box::new(DataStreamInit {
             request,
             admitted,
             successor_control: Arc::clone(&successor_control),
@@ -140,14 +140,14 @@ pub(super) fn parquet_page_stream(
 }
 
 /// What the first poll opens the split from.
-struct ParquetStreamInit {
-    request: ParquetSplitRequest,
+struct DataStreamInit {
+    request: DataSplitRequest,
     admitted: AdmittedSplit,
     successor_control: Arc<SuccessorPreparationGroup>,
 }
 
-impl ParquetStreamInit {
-    async fn open(mut self) -> Result<Box<IcebergParquetPageSource>, ConnectorError> {
+impl DataStreamInit {
+    async fn open(mut self) -> Result<Box<IcebergDataPageSource>, ConnectorError> {
         let delete_filter = if let Some(snapshot) = &self.request.snapshot {
             Some(
                 snapshot
@@ -175,15 +175,15 @@ impl ParquetStreamInit {
 }
 
 type StepOutcome = (
-    Option<Box<IcebergParquetPageSource>>,
+    Option<Box<IcebergDataPageSource>>,
     Result<Option<SourcePage>, ConnectorError>,
 );
 
 enum StreamStep {
     /// Created; nothing is open yet.
-    Unopened(Box<ParquetStreamInit>),
+    Unopened(Box<DataStreamInit>),
     /// Between steps: the host may advance successors and read metrics.
-    Idle(Box<IcebergParquetPageSource>),
+    Idle(Box<IcebergDataPageSource>),
     /// One step in flight, holding the split until it ends.
     Running(BoxFuture<'static, StepOutcome>),
     /// Opening failed or the stream ended without a split to keep.
@@ -191,7 +191,7 @@ enum StreamStep {
 }
 
 /// One Iceberg data split read as a page stream.
-pub struct IcebergParquetPageStream {
+pub struct IcebergDataPageStream {
     step: StreamStep,
     turn: ConnectorTurn,
     stop: FileCancellation,
@@ -205,15 +205,15 @@ pub struct IcebergParquetPageStream {
     retained_base_bytes: u64,
 }
 
-impl IcebergParquetPageStream {
-    fn observe(&mut self, source: &IcebergParquetPageSource) {
+impl IcebergDataPageStream {
+    fn observe(&mut self, source: &IcebergDataPageSource) {
         self.metrics = source.metrics();
         self.first_file_batch = source.first_file_batch;
         self.retained_base_bytes = source.retained_base_bytes();
     }
 }
 
-impl Stream for IcebergParquetPageStream {
+impl Stream for IcebergDataPageStream {
     type Item = Result<SourcePage, ConnectorError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -262,7 +262,7 @@ impl Stream for IcebergParquetPageStream {
     }
 }
 
-impl ConnectorPageStream for IcebergParquetPageStream {
+impl ConnectorPageStream for IcebergDataPageStream {
     fn metrics(&self) -> PageSourceMetrics {
         self.metrics
     }

@@ -125,3 +125,65 @@ async fn manifest_preflight_agrees_with_sdk_writer_reader_at_struct_boundary() {
         }
     }
 }
+
+#[test]
+fn external_zoned_defaults_are_checked_before_serializing_the_schema() {
+    for (ty, bad, whole, after) in [
+        (
+            "timestamptz",
+            "1969-12-31T23:59:59.999999+00:00",
+            "1969-12-31T23:59:59+00:00",
+            "1970-01-01T00:00:00.000001+00:00",
+        ),
+        (
+            "timestamptz_ns",
+            "1969-12-31T23:59:59.999999999+00:00",
+            "1969-12-31T23:59:59+00:00",
+            "1970-01-01T00:00:00.000000001+00:00",
+        ),
+    ] {
+        for name in ["initial-default", "write-default"] {
+            for value in [bad, whole, after] {
+                let schema:Schema=serde_json::from_value(serde_json::json!({
+                    "type":"struct","schema-id":17,"fields":[{"id":1,"name":"amounts","required":false,
+                    "type":{"type":"struct","fields":[{"id":2,"name":"ts","type":ty,"required":false,(name):value}]}}]
+                })).unwrap();
+                if value == bad {
+                    let err = admit_schema(&schema).unwrap_err();
+                    assert_eq!(err.kind(), ConnectorErrorKind::Unsupported);
+                    let message = err.to_string();
+                    assert!(
+                        message.contains("17")
+                            && message.contains("amounts.ts")
+                            && message.contains(name),
+                        "{message}"
+                    );
+                } else {
+                    admit_schema(&schema).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn composite_defaults_follow_the_element_declaration() {
+    use crate::iceberg::spec::Literal;
+    for ty in [PrimitiveType::Timestamp, PrimitiveType::Timestamptz] {
+        let list = ListType::new(Arc::new(NestedField::list_element(
+            2,
+            Type::Primitive(ty.clone()),
+            false,
+        )));
+        let field = NestedField::optional(1, "events", Type::List(list))
+            .with_initial_default(Literal::List(vec![None, Some(Literal::long(-1))]));
+        let schema = Schema::builder()
+            .with_fields([Arc::new(field)])
+            .build()
+            .unwrap();
+        assert_eq!(
+            check_defaults(&schema).is_err(),
+            ty == PrimitiveType::Timestamptz
+        );
+    }
+}

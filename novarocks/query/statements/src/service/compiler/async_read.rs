@@ -158,11 +158,12 @@ impl CoordinatorQueryCompiler {
                 })?,
             )
             .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
-            .with_statement_time(execution.sql_semantics().statement_time())
-            .with_ordinary_query_reads(
-                matches!(&query, ReadCompilerInput::Query(_))
-                    && execution.prepared_parameters().is_none(),
-            )
+            .with_statement_time(execution.sql_semantics().statement_time());
+            let facts = if matches!(&query, ReadCompilerInput::Query(_)) {
+                facts.with_query_scan(execution.prepared_parameters().is_some())
+            } else {
+                facts
+            }
             .with_snapshot_planning(
                 sql_compile_control_from_execution(execution),
                 execution.cancellation().clone(),

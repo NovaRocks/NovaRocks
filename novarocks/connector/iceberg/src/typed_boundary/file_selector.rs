@@ -84,7 +84,8 @@ impl<'scan> FileSelector<'scan> {
             return Ok(None);
         }
         if let Some(projection) = projection
-            && !projection.file_may_match(file.partition_values.as_ref())?
+            && !projection
+                .file_may_match(file.partition_values.as_ref(), file.manifest.file_format)?
         {
             return Ok(None);
         }

@@ -25,6 +25,7 @@ use crate::iceberg::spec::{Schema, TableMetadata};
 use serde_json::Value;
 
 pub(crate) fn canonical_schema_json(schema: &Schema) -> serde_json::Result<String> {
+    crate::schema_capability::check_defaults(schema).map_err(invalid)?;
     let mut value = serde_json::to_value(schema)?;
     normalize_schema(&mut value)?;
     value.sort_all_objects();
@@ -36,6 +37,7 @@ pub(crate) fn canonical_metadata_json(metadata: &TableMetadata) -> serde_json::R
 }
 
 pub(crate) fn canonical_metadata_value(metadata: &TableMetadata) -> serde_json::Result<Value> {
+    crate::schema_capability::check_metadata_defaults(metadata).map_err(invalid)?;
     let mut value = serde_json::to_value(metadata)?;
     normalize_metadata(&mut value)?;
     value.sort_all_objects();

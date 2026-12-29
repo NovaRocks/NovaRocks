@@ -21,8 +21,9 @@ use std::sync::Arc;
 use novarocks_connector_types::{ConnectorError, Domain, Range, TupleDomain};
 
 use crate::iceberg::spec::{
-    Datum, FieldSummary, FormatVersion, Literal, ManifestContentType, ManifestFile, PartitionSpec,
-    PrimitiveLiteral, PrimitiveType, Schema, Struct, StructType, TableMetadata, Transform, Type,
+    DataFileFormat, Datum, FieldSummary, FormatVersion, Literal, ManifestContentType, ManifestFile,
+    PartitionSpec, PrimitiveLiteral, PrimitiveType, Schema, Struct, StructType, TableMetadata,
+    Transform, Type,
 };
 use crate::read_snapshot::owned_backing::ScanBacking;
 use crate::typed_read::IcebergColumnHandle;
@@ -33,6 +34,32 @@ use super::partition_types::legal_partition_type_join;
 
 mod projection;
 pub(crate) use projection::{project_partition, promote};
+
+/// ORC writers can record a negative fractional timestamp in a different
+/// second from the value returned by the reader. A manifest summary has no
+/// per-file format, so it cannot rule out such files.
+pub(crate) fn bounds_describe_read_values(
+    ty: &PrimitiveType,
+    format: Option<DataFileFormat>,
+) -> bool {
+    !matches!(format, None | Some(DataFileFormat::Orc))
+        || !matches!(
+            ty,
+            PrimitiveType::Timestamp
+                | PrimitiveType::TimestampNs
+                | PrimitiveType::Timestamptz
+                | PrimitiveType::TimestamptzNs
+        )
+}
+
+/// Identity partition values supply the actual read value for timestamps.
+pub(crate) fn partition_describes_read_values(
+    ty: &PrimitiveType,
+    transform: Transform,
+    format: Option<DataFileFormat>,
+) -> bool {
+    transform == Transform::Identity || bounds_describe_read_values(ty, format)
+}
 
 /// The partition values that can satisfy one predicate of a scan, kept per
 /// partition spec for as long as the scan selects manifests and files.
@@ -61,6 +88,7 @@ pub(crate) struct SpecProjection {
 struct ProjectedField {
     index: usize,
     source: i32,
+    declared: PrimitiveType,
     transform: Transform,
     partition: PrimitiveType,
     domain: Domain,
@@ -125,6 +153,9 @@ impl PartitionProjections {
             return Ok(true);
         }
         for field in &spec.fields {
+            if !partition_describes_read_values(&field.declared, field.transform, None) {
+                continue;
+            }
             let encoding = match self.encodings.get(&field.source) {
                 Some(encoding) => encoding,
                 None => {
@@ -222,6 +253,7 @@ impl PartitionProjections {
             projection.fields.push(ProjectedField {
                 index,
                 source: field.source_id,
+                declared: declared.clone(),
                 transform: field.transform,
                 partition: resolved.clone(),
                 domain,
@@ -249,6 +281,7 @@ impl SpecProjection {
     pub(crate) fn file_may_match(
         &self,
         partition: Option<&Struct>,
+        format: DataFileFormat,
     ) -> Result<bool, ConnectorError> {
         let Some(values) = partition.map(Struct::fields) else {
             return Ok(true);
@@ -257,7 +290,9 @@ impl SpecProjection {
             return Ok(true);
         }
         for field in &self.fields {
-            if field.transform == Transform::Identity {
+            if field.transform == Transform::Identity
+                || !partition_describes_read_values(&field.declared, field.transform, Some(format))
+            {
                 continue;
             }
             let value = match &values[field.index] {

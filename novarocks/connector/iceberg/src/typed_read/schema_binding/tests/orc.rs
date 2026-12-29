@@ -1,0 +1,436 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Inspect original physical-root slots and the binding's choice of sources
+//! before a page source hides field IDs and the projection order.
+
+use arrow::array::{AsArray, Float32Array, Int8Array, Int16Array};
+use arrow::datatypes::{Float64Type, Int32Type, Int64Type};
+use novarocks_connector_types::ConnectorErrorKind::{CorruptData, Unsupported};
+use novarocks_fs::{OrcFileFacts, OrcType};
+
+use super::*;
+
+fn node(kind: i32, id: Option<i32>) -> OrcType {
+    OrcType {
+        kind,
+        subtypes: vec![],
+        field_names: vec![],
+        maximum_length: None,
+        precision: None,
+        scale: None,
+        attributes: id
+            .into_iter()
+            .map(|n| (Some("iceberg.id".to_owned()), Some(n.to_string())))
+            .collect(),
+    }
+}
+
+fn structure(id: Option<i32>, children: &[(&str, u32)]) -> OrcType {
+    OrcType {
+        subtypes: children.iter().map(|c| c.1).collect(),
+        field_names: children.iter().map(|c| c.0.to_owned()).collect(),
+        ..node(12, id)
+    }
+}
+
+fn attribute(column: &mut OrcType, key: &str, value: &str) {
+    column
+        .attributes
+        .push((Some(key.to_owned()), Some(value.to_owned())));
+}
+
+fn file(types: Vec<OrcType>) -> Result<SchemaRef, ConnectorError> {
+    orc_file_schema(&OrcFileFacts {
+        version: vec![0, 12],
+        writer: None,
+        writer_version: None,
+        software_version: None,
+        calendar: None,
+        compression: None,
+        compression_block_size: None,
+        types,
+        stripes: vec![],
+    })
+}
+
+fn split() -> IcebergSplitFacts<'static> {
+    IcebergSplitFacts {
+        path: "orders.orc",
+        file_first_row_id: None,
+        data_sequence_number: None,
+    }
+}
+
+#[test]
+fn binds_renamed_and_reordered_roots_without_using_names_or_decoder_ids() {
+    let table = IcebergSchema::builder()
+        .with_fields([
+            NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::optional(2, "amount", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::optional(3, "delta", Type::Primitive(PrimitiveType::Int)).into(),
+            NestedField::optional(4, "price", Type::Primitive(PrimitiveType::Double)).into(),
+        ])
+        .build()
+        .unwrap();
+    let mut number = node(1, Some(1));
+    attribute(&mut number, "iceberg.required", "true");
+    let schema = file(vec![
+        structure(
+            None,
+            &[
+                ("id", 1),
+                ("future", 2),
+                ("old_id", 3),
+                ("discount", 4),
+                ("price", 5),
+            ],
+        ),
+        node(1, Some(2)),
+        node(99, Some(9)),
+        number,
+        node(2, Some(3)),
+        node(5, Some(4)),
+    ])
+    .unwrap();
+    assert!(!schema.field(2).is_nullable());
+    let columns = [1, 2, 1, 3, 4].map(|id| handle(&table, id));
+    admit_orc_columns(&columns).unwrap();
+    let binding = bind_orc_columns(empty_binding_request(&table, &schema, &columns)).unwrap();
+    assert_eq!(binding.root_projection(), &[0, 2, 3, 4]);
+    let batch = RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int8Array::from(vec![Some(99), None])) as ArrayRef,
+        ),
+        (
+            "old_id",
+            Arc::new(Int8Array::from(vec![-128, 127])) as ArrayRef,
+        ),
+        (
+            "discount",
+            Arc::new(Int16Array::from(vec![-32768, 32767])) as ArrayRef,
+        ),
+        (
+            "price",
+            Arc::new(Float32Array::from(vec![0.25, 0.5])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let result = binding.materialize(&batch, None, &split()).unwrap();
+    assert_eq!(result[0].as_primitive::<Int64Type>().values(), &[-128, 127]);
+    assert!(Arc::ptr_eq(&result[0], &result[2]));
+    assert_eq!(result[1].as_primitive::<Int64Type>().value(0), 99);
+    assert!(result[1].is_null(1));
+    assert_eq!(
+        result[3].as_primitive::<Int32Type>().values(),
+        &[-32768, 32767]
+    );
+    assert_eq!(
+        result[4].as_primitive::<Float64Type>().values(),
+        &[0.25, 0.5]
+    );
+}
+
+#[test]
+fn physical_null_identity_null_mapping_and_defaults_have_distinct_sources() {
+    let table = IcebergSchema::builder()
+        .with_fields([
+            NestedField::optional(1, "id", Type::Primitive(PrimitiveType::Long))
+                .with_initial_default(IcebergLiteral::long(42))
+                .into(),
+            NestedField::optional(2, "region", Type::Primitive(PrimitiveType::String)).into(),
+        ])
+        .build()
+        .unwrap();
+    let spec = PartitionSpec::builder(table.clone())
+        .with_spec_id(7)
+        .add_partition_field("id", "id", Transform::Identity)
+        .unwrap()
+        .build()
+        .unwrap();
+    let known_null = IcebergStruct::from_iter([None]);
+    let known_value = IcebergStruct::from_iter([Some(IcebergLiteral::long(7))]);
+    let mapping: NameMapping =
+        serde_json::from_str(r#"[{"names":["legacy"],"field-id":1}]"#).unwrap();
+    let columns = [handle(&table, 1), handle(&table, 2)];
+    let legacy = file(vec![structure(None, &[("legacy", 1)]), node(4, None)]).unwrap();
+    let identified = file(vec![structure(None, &[("legacy", 1)]), node(4, Some(1))]).unwrap();
+    let bind =
+        |schema: &SchemaRef, identity: Option<&IcebergStruct>, mapping: Option<&NameMapping>| {
+            bind_orc_columns(IcebergSchemaBindingRequest {
+                name_mapping: mapping.cloned().map(Arc::new),
+                partition_spec: identity.map(|_| &spec),
+                partition_values: identity,
+                ..empty_binding_request(&table, schema, &columns)
+            })
+            .unwrap()
+        };
+    let physical = bind(&identified, Some(&known_value), None);
+    let batch = RecordBatch::try_from_iter([(
+        "legacy",
+        Arc::new(Int64Array::from(vec![None::<i64>])) as ArrayRef,
+    )])
+    .unwrap();
+    assert!(physical.materialize(&batch, None, &split()).unwrap()[0].is_null(0));
+    let identity = bind(&legacy, Some(&known_null), Some(&mapping));
+    assert!(identity.root_projection().is_empty());
+    assert!(matches!(
+        identity.columns()[0].source(),
+        IcebergColumnSource::IdentityPartitionConstant(None)
+    ));
+    assert_eq!(bind(&legacy, None, Some(&mapping)).root_projection(), &[0]);
+    let missing = bind(&legacy, None, None);
+    assert!(missing.root_projection().is_empty());
+    let result = missing
+        .materialize(&rows_without_stored_lineage(2), None, &split())
+        .unwrap();
+    assert_eq!(result[0].as_primitive::<Int64Type>().values(), &[42, 42]);
+    assert_eq!(result[1].null_count(), 2);
+    let required = table_schema();
+    assert_eq!(
+        bind_orc_columns(empty_binding_request(
+            &required,
+            &legacy,
+            &[handle(&required, 1)]
+        ))
+        .unwrap_err()
+        .kind(),
+        CorruptData
+    );
+}
+
+#[test]
+fn only_explicit_variant_markers_exempt_the_two_encoding_children() {
+    let table = table_schema();
+    let columns = [handle(&table, 1)];
+    let variant = IcebergColumnHandle::base_column(&NestedField::optional(
+        2,
+        "payload",
+        Type::Variant(crate::iceberg::spec::VariantType),
+    ))
+    .unwrap();
+    assert_eq!(
+        admit_orc_columns(&[variant]).unwrap_err().kind(),
+        Unsupported
+    );
+    let sample = |marker: Option<(&str, &str)>, value_kind| {
+        let mut payload = structure(Some(2), &[("metadata", 2), ("value", 3)]);
+        if let Some((key, value)) = marker {
+            attribute(&mut payload, key, value);
+        }
+        file(vec![
+            structure(None, &[("payload", 1), ("id", 4)]),
+            payload,
+            node(8, None),
+            node(value_kind, None),
+            node(4, Some(1)),
+        ])
+    };
+    for marker in [
+        ("iceberg.struct-type", "VARIANT"),
+        ("iceberg.variant-type", "true"),
+    ] {
+        let schema = sample(Some(marker), 8).unwrap();
+        let binding = bind_orc_columns(empty_binding_request(&table, &schema, &columns)).unwrap();
+        assert_eq!(binding.root_projection(), &[1]);
+        assert_eq!(binding.coverage(), FileFieldIdCoverage::Complete);
+        assert_eq!(
+            bind_orc_columns(empty_binding_request(&table, &schema, &[handle(&table, 2)]))
+                .unwrap_err()
+                .kind(),
+            Unsupported
+        );
+        assert_eq!(sample(Some(marker), 7).unwrap_err().kind(), CorruptData);
+    }
+    assert_eq!(sample(None, 8).unwrap_err().kind(), CorruptData);
+    assert_eq!(
+        file(vec![
+            structure(None, &[("payload", 1), ("id", 4)]),
+            structure(None, &[("metadata", 2), ("value", 3)]),
+            node(8, Some(3)),
+            node(8, Some(4)),
+            node(4, Some(1))
+        ])
+        .unwrap_err()
+        .kind(),
+        CorruptData
+    );
+}
+
+#[test]
+fn mapping_visits_identically_shaped_ordinary_struct_members() {
+    let mapping: NameMapping = serde_json::from_str(
+        r#"[{"names":["payload"],"field-id":2,"fields":[
+            {"names":["metadata"],"field-id":3},{"names":["value"],"field-id":4}
+        ]}]"#,
+    )
+    .unwrap();
+    for marked in [true, false] {
+        let mut payload = structure(None, &[("metadata", 2), ("value", 3)]);
+        if marked {
+            attribute(&mut payload, "iceberg.variant-type", "true");
+        }
+        let schema = file(vec![
+            structure(None, &[("payload", 1)]),
+            payload,
+            node(8, None),
+            node(8, None),
+        ])
+        .unwrap();
+        let (_, mapped) = super::super::orc::resolve(&schema, Some(&mapping)).unwrap();
+        let DataType::Struct(children) = mapped.field(0).data_type() else {
+            panic!("payload")
+        };
+        for (child, id) in children.iter().zip([3, 4]) {
+            assert_eq!(
+                field_id_for_arrow_field(child).unwrap(),
+                (!marked).then_some(id)
+            );
+        }
+    }
+}
+
+#[test]
+fn duplicate_ids_and_malformed_attributes_are_data_errors() {
+    let root = || structure(None, &[("id", 1)]);
+    for (key, value) in [
+        ("iceberg.id", "2"),
+        ("iceberg.binary-type", "BINARY"),
+        ("iceberg.required", "yes"),
+    ] {
+        let mut id = node(4, Some(1));
+        attribute(&mut id, key, value);
+        assert_eq!(file(vec![root(), id]).unwrap_err().kind(), CorruptData);
+    }
+    assert_eq!(
+        file(vec![
+            root(),
+            structure(Some(1), &[("child", 2)]),
+            node(4, Some(1))
+        ])
+        .unwrap_err()
+        .kind(),
+        CorruptData
+    );
+    let mut time = node(4, Some(1));
+    attribute(&mut time, "iceberg.long-type", "TIME");
+    let schema = file(vec![root(), time]).unwrap();
+    let table = table_schema();
+    assert_eq!(
+        bind_orc_columns(empty_binding_request(&table, &schema, &[handle(&table, 1)]))
+            .unwrap_err()
+            .kind(),
+        Unsupported
+    );
+}
+
+#[test]
+fn declaration_rejects_nested_paths_even_if_the_leaf_has_a_default() {
+    for parent_default in [None, Some(IcebergLiteral::Struct(IcebergStruct::empty()))] {
+        let tier = NestedField::optional(2, "tier", Type::Primitive(PrimitiveType::Int))
+            .with_initial_default(IcebergLiteral::int(1));
+        let mut parent =
+            NestedField::optional(1, "buyer", Type::Struct(StructType::new(vec![tier.into()])));
+        if let Some(value) = parent_default {
+            parent = parent.with_initial_default(value);
+        }
+        let buyer = IcebergColumnHandle::base_column(&parent).unwrap();
+        let tier = buyer.dereference(&[2]).unwrap();
+        for column in [buyer, tier] {
+            assert_eq!(
+                admit_orc_columns(&[column]).unwrap_err().kind(),
+                Unsupported
+            );
+        }
+    }
+    let date = IcebergColumnHandle::base_column(&NestedField::optional(
+        1,
+        "date",
+        Type::Primitive(PrimitiveType::Date),
+    ))
+    .unwrap();
+    assert_eq!(admit_orc_columns(&[date]).unwrap_err().kind(), Unsupported);
+}
+
+#[test]
+fn stored_lineage_retains_the_original_reserved_id_without_using_its_name() {
+    let schema = file(vec![
+        structure(None, &[("_row_id", 1), ("renamed", 2)]),
+        node(4, Some(1)),
+        node(4, Some(ICEBERG_RESERVED_FIELD_ID_ROW_ID)),
+    ])
+    .unwrap();
+    let table = table_schema();
+    let columns = [
+        metadata_handle(IcebergMetadataColumn::RowId),
+        metadata_handle(IcebergMetadataColumn::LastUpdatedSequenceNumber),
+    ];
+    admit_orc_columns(&columns).unwrap();
+    let binding = bind_orc_columns(empty_binding_request(&table, &schema, &columns)).unwrap();
+    assert!(binding.requires_row_positions());
+    assert_eq!(binding.root_projection(), &[1]);
+    let batch = RecordBatch::try_from_iter([(
+        "renamed",
+        Arc::new(Int64Array::from(vec![None, Some(900)])) as ArrayRef,
+    )])
+    .unwrap();
+    let facts = IcebergSplitFacts {
+        file_first_row_id: Some(1000),
+        data_sequence_number: Some(5),
+        ..split()
+    };
+    let result = binding
+        .materialize(&batch, Some(&UInt64Array::from(vec![2, 3])), &facts)
+        .unwrap();
+    assert_eq!(result[0].as_primitive::<Int64Type>().values(), &[1002, 900]);
+    assert_eq!(result[1].as_primitive::<Int64Type>().values(), &[5, 5]);
+    let missing = binding
+        .materialize(&batch, Some(&UInt64Array::from(vec![2, 3])), &split())
+        .unwrap();
+    assert!(missing.iter().all(|a| a.null_count() == 2));
+}
+
+#[test]
+fn collection_field_ids_include_elements_and_both_map_sides() {
+    let nested = |id| {
+        file(vec![
+            structure(None, &[("items", 1)]),
+            OrcType {
+                subtypes: vec![2],
+                ..node(10, Some(1))
+            },
+            OrcType {
+                subtypes: vec![3, 4],
+                ..node(11, Some(2))
+            },
+            node(7, Some(3)),
+            node(4, id),
+        ])
+    };
+    let schema = nested(Some(4)).unwrap();
+    let DataType::List(child) = schema.field(0).data_type() else {
+        panic!("list")
+    };
+    let DataType::Map(entries, _) = child.data_type() else {
+        panic!("map")
+    };
+    assert_eq!(field_id_for_arrow_field(child).unwrap(), Some(2));
+    assert_eq!(field_id_for_arrow_field(entries).unwrap(), None);
+    assert_eq!(nested(None).unwrap_err().kind(), CorruptData);
+    assert_eq!(nested(Some(3)).unwrap_err().kind(), CorruptData);
+}

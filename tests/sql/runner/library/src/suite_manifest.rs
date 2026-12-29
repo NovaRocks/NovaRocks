@@ -19,7 +19,7 @@ use crate::case_conditions::{CaseConditions, CaseRequirements};
 use crate::execution_plan::VerifyProfile;
 use crate::types::SuiteConfig;
 use anyhow::{Context, Result, bail};
-use novarocks_test_functional_catalog::{Member, Selection, catalog};
+use novarocks_test_functional_catalog::{Member, OwnedInput, Selection, catalog};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -31,6 +31,8 @@ use std::path::Path;
 #[serde(default, deny_unknown_fields)]
 pub struct SuiteManifest {
     pub functional: SuiteFeatures,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub case_fixture_inputs: BTreeMap<String, Vec<OwnedInput>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub case_functions: BTreeMap<String, CaseFeatureOverride>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -160,6 +162,22 @@ pub(crate) fn functional_members(
                     "{} [case_functions.{case}]: no such case",
                     manifest_path.display()
                 ));
+            }
+        }
+        for (case, inputs) in &manifest.case_fixture_inputs {
+            if !cases.contains_key(case) {
+                violations.push(format!(
+                    "{} [case_fixture_inputs.{case}]: no such case",
+                    manifest_path.display()
+                ));
+            }
+            for input in inputs {
+                let path = &input.path;
+                if path.contains(['\\', ':'])
+                    || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+                {
+                    violations.push(format!("{} [case_fixture_inputs.{case}]: expected repository-relative path, got {path:?}", manifest_path.display()));
+                }
             }
         }
         for case in manifest.case_conditions.keys() {

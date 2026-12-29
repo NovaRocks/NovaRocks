@@ -1743,7 +1743,14 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         relation: relation.clone(),
         version: ConnectorReadVersionNeed::Current,
     });
-    let mut prepared = begin_one_read(data, &host, &bindings, &context, true).unwrap();
+    let mut prepared = begin_one_read(
+        data,
+        &host,
+        &bindings,
+        &context,
+        ConnectorReadRelationPurpose::OrdinaryBaseTableScan,
+    )
+    .unwrap();
     assert_eq!(
         prepared.opening.purpose,
         ConnectorReadRelationPurpose::FullObservation
@@ -1793,7 +1800,14 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         to_snapshot_id: 41,
     };
     let exact = need(delta_relation.clone());
-    let exact = prepare_read_opening(&exact, &host, &bindings, &context, true).unwrap();
+    let exact = prepare_read_opening(
+        &exact,
+        &host,
+        &bindings,
+        &context,
+        ConnectorReadRelationPurpose::OrdinaryBaseTableScan,
+    )
+    .unwrap();
     assert!(
         matches!(exact.admitted,AdmittedRead::PreparedSource(ref value) if value.projection==P::Delta)
     );
@@ -1859,7 +1873,16 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         ConnectorReadVersionNeed::Snapshot(42),
     ] {
         let wrong = rewrite_need(version);
-        assert!(prepare_read_opening(&wrong, &host, &bindings, &context, true).is_err());
+        assert!(
+            prepare_read_opening(
+                &wrong,
+                &host,
+                &bindings,
+                &context,
+                ConnectorReadRelationPurpose::OrdinaryBaseTableScan
+            )
+            .is_err()
+        );
     }
     *connector.table.lock().unwrap() = Some(table.clone());
     let mut rewrite_read = begin_one_read(
@@ -1867,7 +1890,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         &host,
         &bindings,
         &context,
-        true,
+        ConnectorReadRelationPurpose::OrdinaryBaseTableScan,
     )
     .unwrap();
     futures::executor::block_on(prepare_observation(&mut rewrite_read, &session)).unwrap();
@@ -1888,7 +1911,16 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         from_snapshot_id: 39,
         to_snapshot_id: 41,
     });
-    assert!(prepare_read_opening(&missing, &host, &bindings, &context, true).is_err());
+    assert!(
+        prepare_read_opening(
+            &missing,
+            &host,
+            &bindings,
+            &context,
+            ConnectorReadRelationPurpose::OrdinaryBaseTableScan
+        )
+        .is_err()
+    );
     assert_eq!(connector.source_prepares.load(Ordering::Acquire), 1);
     let admitted = bindings.binding(id).unwrap();
     assert!(
@@ -1947,7 +1979,14 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
         None,
     )
     .unwrap();
-    let mut ordinary = begin_one_read(delta, &host, &ordinary, &context, true).unwrap();
+    let mut ordinary = begin_one_read(
+        delta,
+        &host,
+        &ordinary,
+        &context,
+        ConnectorReadRelationPurpose::OrdinaryBaseTableScan,
+    )
+    .unwrap();
     assert!(matches!(
         ordinary.opening.admitted,
         AdmittedRead::Relation(_)

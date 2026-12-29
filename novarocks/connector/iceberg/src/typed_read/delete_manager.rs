@@ -320,7 +320,7 @@ impl DeleteManager {
             schema,
             bindings,
             mode,
-            crate::file_reader::default_parquet_reader_sizing(),
+            crate::file_reader::default_reader_sizing(),
             &self.context,
             None,
         )

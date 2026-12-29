@@ -514,7 +514,7 @@ fn position_path_predicate_reads_related_groups_and_reports_layout_degradation()
                     &target,
                     context,
                     (
-                        default_parquet_reader_sizing(),
+                        default_reader_sizing(),
                         FileReaderOptions {
                             coalesce_reads: coalesce,
                             ..Default::default()
@@ -693,7 +693,7 @@ fn small_position_file_reports_whole_probe_even_when_one_group_matches() {
                 "/data/007.parquet",
                 context,
                 (
-                    default_parquet_reader_sizing(),
+                    default_reader_sizing(),
                     FileReaderOptions {
                         coalesce_reads: coalesce,
                         ..Default::default()
@@ -786,7 +786,7 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
                 Some(size),
                 FileProjection::All,
                 context.clone(),
-                default_parquet_reader_sizing(),
+                default_reader_sizing(),
                 |_| Ok(()),
             ))
             .unwrap_err();
@@ -803,7 +803,7 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
             Some(size),
             FileProjection::All,
             context.clone(),
-            default_parquet_reader_sizing(),
+            default_reader_sizing(),
             |_| Ok(()),
         ))
         .unwrap_err();
@@ -816,7 +816,7 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
             None,
             FileProjection::All,
             context,
-            default_parquet_reader_sizing(),
+            default_reader_sizing(),
             |_| Ok(()),
         ))
         .unwrap_err();
@@ -895,7 +895,7 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
             Some(size),
             FileProjection::All,
             context,
-            default_parquet_reader_sizing(),
+            default_reader_sizing(),
             |_| Ok(()),
         ))
         .unwrap_err();
@@ -971,7 +971,7 @@ fn positions_for(
             None,
             target,
             context,
-            (default_parquet_reader_sizing(), Default::default()),
+            (default_reader_sizing(), Default::default()),
             |batch| {
                 let paths = batch.batch.column(0).as_any();
                 let paths = paths.downcast_ref::<StringArray>().unwrap();

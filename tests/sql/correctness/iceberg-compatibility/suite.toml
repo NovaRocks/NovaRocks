@@ -287,3 +287,43 @@ primary = "table-maintenance"
 
 [case_functions.spark_v3_optimize_preserves_row_ids]
 primary = "table-maintenance"
+
+[case_conditions.spark_rest_minio_orc_scan]
+spark = true
+explicit_only = true
+catalogs = ["ice_rest_add_files"]
+sequential_reason = { kind = "cluster", detail = "Spark publishes snapshots in the shared REST warehouse" }
+heavy = { reason = "fixture", detail = "Spark registers physical ORC stripes and Parquet files" }
+
+[case_fixture_inputs]
+spark_rest_delete_applicability = [
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/generate.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py", kind = "container" },
+]
+spark_rest_delete_materialization = [
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/generate.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/mutation.scala", kind = "member" },
+]
+spark_rest_manifest_historical_encoding = [
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/generate.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/avro.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/row_lineage.scala", kind = "container" },
+]
+spark_rest_manifest_lineage_mixed = [
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/generate.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/avro.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/row_lineage.scala", kind = "container" },
+]
+spark_rest_minio_orc_scan = [
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/generate.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/orc-scan.scala", kind = "member" },
+]
