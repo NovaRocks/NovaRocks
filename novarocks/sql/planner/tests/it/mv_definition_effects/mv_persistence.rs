@@ -98,7 +98,9 @@ fn capture(
                     uuid,
                     version_id: 1,
                 };
-                view.execution_mode = ViewExecutionMode::Definer { owner: owner.into() };
+                view.execution_mode = ViewExecutionMode::Definer {
+                    owner: owner.into(),
+                };
                 let mut fact = CatalogRelationFact::view(need, view.into()).unwrap();
                 fact.set_view_owner(ConnectorIdentity::new(owner, vec!["reports".into()]).unwrap());
                 fact
