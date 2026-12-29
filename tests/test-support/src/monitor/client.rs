@@ -856,8 +856,17 @@ impl OwnedMonitor {
     /// Capture consumes that failure fact with the original output; ordinary
     /// wait still projects it as PayloadLifetimeExpired.
     pub(crate) fn wait_for_observed_exit(&mut self, deadline: Instant) -> Result<Final> {
+        self.wait_unless_cancelled(deadline, || false)
+    }
+
+    pub(crate) fn wait_unless_cancelled(
+        &mut self,
+        deadline: Instant,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Final> {
         let mut diagnostic = None;
         loop {
+            ensure!(!cancelled(), "managed command cancelled");
             ensure!(
                 Instant::now() < deadline,
                 "original deadline expired waiting for managed process; diagnostics={}",

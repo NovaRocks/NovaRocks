@@ -207,20 +207,19 @@ pub(crate) struct FeatureSelection {
 }
 
 pub(crate) fn select_features(
-    requested: &[String],
-    requested_members: &[String],
+    cli: &crate::Cli,
     members: &FunctionalMembers<'_>,
     suites: &BTreeMap<String, SuiteConfig>,
 ) -> Result<FeatureSelection> {
     let report = Selection::expand(
-        requested,
-        requested_members,
+        &cli.feature,
+        &cli.member,
         members.iter().flat_map(|(&suite, cases)| {
             cases.iter().map(move |(case, features)| Member {
                 id: format!("sql-case:{suite}/{case}"),
                 primary: features.primary,
                 secondary: features.secondary.clone(),
-                paused_reason: suites[suite].manifest.disabled_reason.as_deref(),
+                paused_reason: suites[suite].manifest.paused_reason(case, cli),
             })
         }),
     )?;
@@ -366,6 +365,29 @@ impl SuiteManifest {
             .resolve(self.case_conditions.get(case), manifest_path, case)
     }
 
+    /// Apply the same invocation to suite, feature and member selections.
+    /// Listing without a version shows every applicable line.
+    pub(crate) fn paused_reason(&self, case: &str, cli: &crate::Cli) -> Option<&str> {
+        if let Some(reason) = self.disabled_reason.as_deref() {
+            return Some(reason);
+        }
+        let conditions = self.case_conditions.get(case);
+        if let Some(reason) = conditions
+            .and_then(|c| c.engine_scope.as_ref())
+            .or(self.conditions.engine_scope.as_ref())
+            .and_then(|scope| scope.paused_reason(cli))
+        {
+            return Some(reason);
+        }
+        let conditions = conditions?;
+        let versions = conditions.mysql_versions.as_ref()?;
+        if !cli.mysql_version.is_empty() && !cli.mysql_version.iter().any(|v| versions.contains(v))
+        {
+            return conditions.mysql_version_reason.as_deref();
+        }
+        None
+    }
+
     pub(crate) fn case_is_explicit(&self, case: &str) -> bool {
         self.case_conditions
             .get(case)
@@ -402,6 +424,14 @@ impl SuiteManifest {
 
     pub fn parse(content: &str) -> Result<Self> {
         let manifest: Self = toml::from_str(content).context("failed to parse suite manifest")?;
+        anyhow::ensure!(
+            manifest.conditions.mysql_versions.is_none()
+                && manifest.conditions.mysql_version_reason.is_none(),
+            "declare mysql_versions and mysql_version_reason in case_conditions"
+        );
+        if let Some(scope) = &manifest.conditions.engine_scope {
+            scope.validate()?;
+        }
         anyhow::ensure!(
             manifest
                 .selection_groups

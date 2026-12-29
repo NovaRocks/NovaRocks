@@ -79,7 +79,7 @@ struct DeltaLiteral {
 
 impl TrinoNamespaceAuthor {
     pub(super) fn inspect(source: &str) -> Result<Self> {
-        let masked = trino_catalog_source(source);
+        let masked = trino_catalog_source(source)?;
         let mut author = Self::default();
         for frame in parser::frame_statements(&masked).context("frame Trino namespace input")? {
             ensure!(frame.lexical_failure.is_none(), "lex Trino namespace input");

@@ -261,6 +261,35 @@ fn reference_lock(repo_root: &Path) -> Result<serde_json::Value> {
     Ok(lock)
 }
 
+/// Selected fixture recipe. The input check binds its alias to a local image
+/// ID separately, before the first batch starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MySqlImageRef {
+    pub name: String,
+    pub alias: String,
+    pub version: String,
+    pub platform: String,
+}
+
+pub fn mysql_image(repo_root: &Path, line: u8) -> Result<MySqlImageRef> {
+    ensure!(matches!(line, 8 | 9), "unsupported MySQL line {line}");
+    let lock = reference_lock(repo_root)?;
+    let name = format!("mysql-{line}");
+    check_image_recipe(&lock, &name)?;
+    let recipe = image_recipe(&lock, &name)?;
+    ensure!(
+        recipe.version.starts_with(&format!("{line}.")),
+        "fixture {name} declares a different MySQL line: {}",
+        recipe.version
+    );
+    Ok(MySqlImageRef {
+        name,
+        alias: recipe.alias,
+        version: recipe.version,
+        platform: host_platform()?.into(),
+    })
+}
+
 /// Validate the selected supply recipes without inspecting a cache or invoking a builder.
 pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) -> Result<()> {
     if inputs.is_empty() {

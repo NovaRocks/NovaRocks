@@ -1,0 +1,10 @@
+-- query 3
+-- types	integer
+customer_id
+7
+
+-- query 4
+-- types	decimal(20, 0)	integer
+order_id	customer_id
+1	7
+2	7

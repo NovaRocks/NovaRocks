@@ -163,6 +163,24 @@ Trino 执行时略过 `novarocks_` 开头的会话属性，其余设置与查询
 
 来源、停写与比较规则见 [ADR-0433](../../docs/adr/ADR-0433-record-sql-expectations-from-the-engine-that-owns-each-step.md)。
 
+## MySQL 兼容性用例
+
+[MySQL 语料](correctness/mysql/README.md)记录每种输入的手算预期与待校准项。当前用例属于显式重项，只有指定 Trino 的验证和录制可执行。首次运行前按[镜像供给说明](../../docker/fixture-inputs/README.md#mysql-参照环境)准备对应平台的本地别名。只查声明时不需要服务。
+
+```bash
+"$sql_runner" --feature mysql --engine trino --list-declarations
+"$sql_runner" --mode verify --engine trino --member sql-case:mysql/orders \
+  --mysql-version 8 --mysql-version 9 --check-run-inputs
+```
+
+预检通过后去掉 `--check-run-inputs` 执行。两次订单验证共用同一个成员 ID 和行答案，JSONL 的批次、镜像 ID 与服务版本区分两条线。同一选择中的普通用例仍只跑一次。纯 MySQL 用例无需 REST 环境，`cross_catalog` 使用已准备的 REST 环境。录制每次只选一条版本线，使用独立结果目录。录制不会改动原生步骤的断言。
+
+用例作者在 `[conditions]` 声明目录与 `engine_scope`。单端使用 `{ engines = ["trino"], reason = "..." }` 并给出原因。产品支持某一例后，在对应的 `[case_conditions.<case>]` 覆盖为 `engine_scope = { engines = ["novarocks", "trino"] }`。省略该字段会继承原限制。只有确实依赖某一版本的用例才填写 `mysql_versions = [9]` 和 `mysql_version_reason`。
+
+参照 [receipt.sql](correctness/mysql/sql/receipt.sql) 连续编号。每个 `-- @mysql_native` JSON 指令紧跟 `-- query N`，正文到下一个编号为止。`prepare` 使用 `case/setup` 在私库准备数据。引擎 SQL 以 `${mysql_db}` 引用本端私库，`${case_db}` 仍归 Iceberg。`read` 使用 `case/observer` 或 `shop/observer` 的新连接，按顺序精确核对表头和字符串行，空集写 `"rows":[]`。需要区分 SQL NULL、文本 NULL 和二进制值时用 `IS NULL`、`HEX` 或 `OCTET_LENGTH` 明确表达。
+
+失败时先按成员和批次查 `oracle.mysql_native` 中的步骤、执行端及实际值，再看引擎的 `step_comparison`。原生写入失联后结果未知，不重发。该例停止且不能发布候选。服务仍可用时继续其他用例。批末分别检查 `reference_exit` 和 `mysql_exit`，所有私库随当批数据卷回收。
+
 ## Trino 错误断言
 
 ```sql

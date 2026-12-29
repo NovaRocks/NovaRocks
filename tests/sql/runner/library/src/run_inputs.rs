@@ -211,7 +211,15 @@ pub(crate) fn member_config(
     .into_iter()
     .flatten()
     {
-        for capture in PLACEHOLDER.captures_iter(&fs::read(path)?) {
+        let bytes = fs::read(path)?;
+        let engine;
+        let content = if case["source"].as_str().map(Path::new) == Some(path) {
+            engine = crate::parser::engine_source(std::str::from_utf8(&bytes)?)?;
+            engine.as_bytes()
+        } else {
+            &bytes
+        };
+        for capture in PLACEHOLDER.captures_iter(content) {
             let key = std::str::from_utf8(&capture[1])?;
             if let Some((name, value)) = values.get_key_value(key) {
                 used.insert(name, value);

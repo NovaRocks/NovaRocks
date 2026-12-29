@@ -128,6 +128,18 @@ class TrinoTests(unittest.TestCase):
                 for name in re.findall(r"\$\{ENV:([^}]+)\}", path.read_text())}
         self.assertEqual(used, set(env))
 
+    def test_mysql_reference_uses_only_the_selected_networks(self):
+        self.add_mv_endpoints()
+        mixed, env = self.start_and_capture(publish_http=True, mysql_network="shop-net")
+        self.assertEqual([mixed[i+1] for i, arg in enumerate(mixed) if arg == "--network"],
+                         ["selected-network", "shop-net"])
+        self.assertIn("NOVA_TRINO_REST_URI", env)
+        self.env = None
+        pure, env = self.start_and_capture(publish_http=True, mysql_network="shop-net")
+        self.assertEqual([pure[i+1] for i, arg in enumerate(pure) if arg == "--network"], ["shop-net"])
+        self.assertEqual(env, {})
+        self.assertEqual(pure[pure.index("--publish") + 1], "127.0.0.1::8080")
+
     def test_published_exclusive_start_keeps_stock_on_the_original_service(self):
         self.add_mv_endpoints()
         with self.env.open("a") as output:
