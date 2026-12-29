@@ -97,6 +97,7 @@ num-traits = "0.2"
 once_cell = "1.19"
 opendal = { version = "=0.59.5", default-features = false, features = ["executors-tokio", "layers-concurrent-limit", "layers-retry", "layers-timeout"] }
 p521 = "0.13.3"
+orc-rust = { version = "=0.9.0", default-features = false, features = ["async"] }
 parquet = "60.2.0"
 percent-encoding = "=2.3.2"
 prometheus = "0.13"
@@ -278,6 +279,8 @@ debug-assertions = false
 # Only the entries below are allowed; none of them exists to meter allocations
 # inside a third-party crate. Design: ADR-0170
 # (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
+# Manifest-only alignment with Arrow and compression dependencies (ADR-0445).
+orc-rust = { path = "vendor/orc-rust-0.9.0" }
 iceberg = { path = "vendor/iceberg-0.11.0" }
 # The property macro, the HMS catalog and the dev-only REST SDK use unmodified
 # crates.io packages. The HMS read fallbacks are recorded in ADR-0216.

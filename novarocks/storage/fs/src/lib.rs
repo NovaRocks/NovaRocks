@@ -92,12 +92,13 @@ pub use object_store_settings::ObjectStoreRetrySettings;
 pub use physical_reader::{
     AsyncFileBatchReader, MAX_PARQUET_INSPECTION_PHYSICAL_COLUMNS,
     MAX_PARQUET_INSPECTION_ROW_GROUPS, MAX_PARQUET_INSPECTION_STATISTIC_CELLS,
-    MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES, ParquetColumnStatistics, ParquetFooterRead,
-    ParquetMetadataInspection, ParquetPhysicalColumn, ParquetPhysicalType, ParquetRowGroupLayout,
-    ParquetStatisticsSortOrder, ParquetStatisticsValue, inspect_parquet_metadata,
-    inspect_parquet_metadata_async, inspect_parquet_metadata_from_prepared, open_file_reader,
-    open_file_reader_async, open_file_reader_with_parquet_inspection, open_footer_read,
-    parquet_footer_range, plan_parquet_input_ranges, read_parquet_footer_async,
+    MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES, OrcFileFacts, OrcFooterRead, OrcStripe, OrcType,
+    ParquetColumnStatistics, ParquetFooterRead, ParquetMetadataInspection, ParquetPhysicalColumn,
+    ParquetPhysicalType, ParquetRowGroupLayout, ParquetStatisticsSortOrder, ParquetStatisticsValue,
+    inspect_parquet_metadata, inspect_parquet_metadata_async,
+    inspect_parquet_metadata_from_prepared, open_file_reader, open_file_reader_async,
+    open_file_reader_with_parquet_inspection, open_footer_read, parquet_footer_range,
+    plan_parquet_input_ranges, read_orc_footer_async, read_parquet_footer_async,
 };
 pub use predicate::ParquetLeafPredicate;
 pub use range_operation::FileRangeOperation;
