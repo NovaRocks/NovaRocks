@@ -75,14 +75,29 @@ pub(super) async fn prepare(
         table["table-uuid"] = json!(uuid::Uuid::now_v7().to_string());
         table["schemas"] = case["schemas"].clone();
         let schemas = case["schemas"].as_array().context("buyer schemas")?;
-        table["current-schema-id"] = schemas.last().context("target")?["schema-id"].clone();
-        table["last-column-id"] = json!(
-            if schemas.last().unwrap()["fields"][1]["type"]["fields"][0]["name"] == "tier" {
-                4
-            } else {
-                5
-            }
-        );
+        let current = schemas.last().context("target")?;
+        table["current-schema-id"] = current["schema-id"].clone();
+        let buyer = &current["fields"][1];
+        let fields = buyer["type"]["fields"].as_array().context("buyer fields")?;
+        table["last-column-id"] = fields.last().context("latest member")?["id"].clone();
+        match label.as_str() {
+            "absent" | "present" => ensure!(
+                buyer["initial-default"]
+                    == if label == "present" {
+                        json!({})
+                    } else {
+                        Value::Null
+                    }
+                    && fields[0]["initial-default"] == 1,
+                "missing-parent declaration {label}"
+            ),
+            "city_6" | "city_9" => ensure!(
+                fields[1]["initial-default"] == "2024-02-29T00:00:00"
+                    && fields[1]["write-default"] == "2024-03-01T00:00:00",
+                "promoted defaults {label}"
+            ),
+            _ => {}
+        }
         let schema: Schema = serde_json::from_value(schemas[0].clone())?;
         let mut writer = ManifestWriterBuilder::new(
             io.new_output(format!("{location}/data.avro"))?,
@@ -162,12 +177,31 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
             format!("SELECT count(*) FROM {name} WHERE buyer.tier = 1"),
             vec![vec![Integer(if present { 4 } else { 0 })]],
         )?;
+        check(
+            sql,
+            format!("SELECT order_id FROM {name} WHERE buyer.tier IS NULL ORDER BY order_id"),
+            if present {
+                vec![]
+            } else {
+                vec![
+                    vec![Integer(11)],
+                    vec![Integer(11)],
+                    vec![Integer(12)],
+                    vec![Integer(12)],
+                ]
+            },
+        )?;
     }
     let empty = table("empty");
     check(
         sql,
         format!("SELECT order_id FROM {empty} ORDER BY order_id"),
         vec![vec![Integer(11)], vec![Integer(12)]],
+    )?;
+    check(
+        sql,
+        format!("SELECT count(*) FROM {empty}"),
+        vec![vec![Integer(2)]],
     )?;
     for query in ["buyer", "buyer.tier"] {
         dates::fails(
@@ -203,6 +237,19 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
                     format!("SELECT order_id FROM {name} WHERE buyer.city = 'CN'"),
                     vec![vec![Integer(11)]; 2],
                 )?;
+                for (day, expected) in [
+                    ("2024-02-29", vec![vec![Integer(11)]; 2]),
+                    ("2024-03-01", vec![]),
+                ] {
+                    check(
+                        sql,
+                        format!(
+                            "SELECT order_id FROM {name} WHERE buyer.joined = TIMESTAMP '{day} 00:00:00.{}'",
+                            "0".repeat(precision)
+                        ),
+                        expected,
+                    )?;
+                }
             }
             let result = sql.execute(&single).with_context(|| single.clone())?;
             ensure!(
