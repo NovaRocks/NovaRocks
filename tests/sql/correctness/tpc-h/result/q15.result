@@ -1,4 +1,4 @@
 -- query 1
 -- types	integer	varchar	varchar	varchar	decimal(38, 4)
 s_suppkey	s_name	s_address	s_phone	total_revenue
-263	Supplier#000000263	7Vdou,WjHE	24-203-272-3139	1738371.8073
+8449	Supplier#000008449	Wp34zim9qYFbVctdW	20-469-856-8873	1772627.2087

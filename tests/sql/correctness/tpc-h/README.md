@@ -21,6 +21,16 @@ under the License.
 
 本 suite 在正常 SQL correctness runner 中执行完整查询及现有独立 expected；不是性能实验。`suite.toml` 声明 `explicit_only = true` 与 `tpc-h` / scale `1` 的 prepared dataset。查询数量与选择只以当前 suite manifest 和实际 discovery 为准。
 
+## SQL 来源
+
+`q2` 到 `q22` 取自 Trino 仓库提交 `bbef87d7675` 的 [trino-product-tests](https://github.com/trinodb/trino/tree/bbef87d7675/testing/trino-product-tests/src/test/resources/sql-tests/testcases/hive_tpch)，答案由 Trino 录制。更新查询时从同一来源取，不自行改写。
+
+`q15` 在原文中先建视图。共享数据集只读，这里把视图定义改为 `WITH` 子句。`q2` 和 `q17` 另外断言计划中的窗口改写。`lineitem_calendar_pruning` 是 NovaRocks 自己的用例。
+
+`q1` 暂时保留原有 SQL。`AVG(DECIMAL)` 的返回类型与 Trino 不同，对齐后再换成 Trino 的版本。
+
+## 数据与运行
+
 输入由既有 Spark/REST/MinIO producer 显式准备，消费者只 check READY，核对准确 dataset key、manifest、warehouse与publication identity/ETag。缺输入或校验失败非零退出，不自动 ensure。详细准备、失败材料和cleanup步骤见 [SQL入口](../../README.md)。
 
 ```bash
