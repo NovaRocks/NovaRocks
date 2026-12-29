@@ -4,3 +4,15 @@ id	total_amount	has_row_id	has_seq
 1	10.5	true	true
 2	20.5	true	true
 3	30.5	true	true
+
+-- query 5
+-- types	bigint	boolean	bigint
+id	missing_id	seq
+1	true	1
+2	true	2
+
+-- query 7
+-- types	bigint	integer	boolean	bigint
+id	v	has_id	seq
+1	11	true	3
+2	20	true	2

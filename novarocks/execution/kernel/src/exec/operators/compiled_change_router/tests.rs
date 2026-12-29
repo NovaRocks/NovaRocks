@@ -113,6 +113,15 @@ fn routes() -> Arc<[StaticRouterRoute]> {
 }
 #[test]
 fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_boundaries() {
+    assert_change_counts(&[3, 2, 1, 2, 1, 3, 1, 2, 1], [2, 3, 4]);
+}
+
+#[test]
+fn replacing_and_inserting_route_three_physical_rows_but_count_two_actions() {
+    assert_change_counts(&[Effect::Replace as i8, Effect::Insert as i8], [1, 1, 0]);
+}
+
+fn assert_change_counts(events: &[i8], expected: [i64; 3]) {
     for dop in [1, 3, 4] {
         let summary =
             TaskSummaryState::new(novarocks_result_types::SummaryKind::WriteCounts, dop).unwrap();
@@ -135,7 +144,6 @@ fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_bo
         .unwrap();
         assert!(factory.bind_pipeline_dop(dop as i32 + 1).is_err());
         factory.bind_pipeline_dop(dop as i32).unwrap();
-        let events = [3, 2, 1, 2, 1, 3, 1, 2, 1];
         for driver in 0..dop {
             let state = RuntimeState::default();
             let mut operator = factory.create(dop as i32, driver as i32);
@@ -187,7 +195,7 @@ fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_bo
                     .unwrap()
                     .value(0))
                 .collect::<Vec<_>>(),
-            [2, 3, 4]
+            expected
         );
     }
 }

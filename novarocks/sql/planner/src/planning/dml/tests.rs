@@ -53,6 +53,21 @@ use novarocks_connector_types::{
     StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
 };
 
+fn mor_test_layout() -> super::DmlMatchLayout {
+    super::DmlMatchLayout {
+        file: 0,
+        position: 1,
+        row_id: Some(2),
+        file_metadata: None,
+        action: Some(3),
+        columns: vec![super::DmlMatchColumn {
+            before: 4,
+            update: Some(5),
+            insert: Some(6),
+        }],
+    }
+}
+
 fn mor_match_producer() -> crate::optimizer::OptimizedOperatorNode {
     use crate::optimizer::operator::{Operator, ValuesOp};
     use arrow::datatypes::DataType;
@@ -181,7 +196,10 @@ fn mor_update_and_merge_carry_old_file_slots_only_on_deletion() {
         producer.clone(),
         &targets,
         &control,
-        file_metadata,
+        super::DmlMatchLayout {
+            file_metadata,
+            ..mor_test_layout()
+        },
     )
     .unwrap();
     let (merge, _) = super::build_merge_change_event_expand(
@@ -191,7 +209,10 @@ fn mor_update_and_merge_carry_old_file_slots_only_on_deletion() {
         true,
         true,
         &control,
-        file_metadata,
+        super::DmlMatchLayout {
+            file_metadata,
+            ..mor_test_layout()
+        },
         sql_catalog![Value],
     )
     .unwrap();
@@ -304,7 +325,14 @@ fn mor_replacement_binds_new_partition_value_and_old_row_identity_once() {
                 false,
                 false,
                 &crate::compiler::SqlCompileControl::unbounded(),
-                None,
+                super::DmlMatchLayout {
+                    columns: vec![super::DmlMatchColumn {
+                        before: 7,
+                        update: Some(8),
+                        insert: None,
+                    }],
+                    ..mor_test_layout()
+                },
                 sql_catalog![Value],
             )
             .unwrap()
@@ -314,7 +342,14 @@ fn mor_replacement_binds_new_partition_value_and_old_row_identity_once() {
                 input,
                 &columns,
                 &crate::compiler::SqlCompileControl::unbounded(),
-                None,
+                super::DmlMatchLayout {
+                    columns: vec![super::DmlMatchColumn {
+                        before: 7,
+                        update: Some(8),
+                        insert: None,
+                    }],
+                    ..mor_test_layout()
+                },
             )
             .unwrap()
         };
@@ -379,7 +414,7 @@ fn mor_update_replace_inherits_actual_commit_sequence() {
         mor_match_producer(),
         &columns,
         &crate::compiler::SqlCompileControl::unbounded(),
-        None,
+        mor_test_layout(),
     )
     .unwrap();
     assert_replace_inherits_sequence_and_preserves_row_id(&producer);
@@ -401,7 +436,7 @@ fn mor_merge_replace_inherits_actual_commit_sequence() {
         true,
         true,
         &crate::compiler::SqlCompileControl::unbounded(),
-        None,
+        mor_test_layout(),
         sql_catalog![Value],
     )
     .unwrap();
@@ -454,9 +489,13 @@ fn mor_update_assertion_uses_physical_position_and_file_colocation() {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let columns = [column("id")];
     for renamed_child_outputs in [false, true] {
-        let producer =
-            super::build_update_change_event_expand(mor_match_producer(), &columns, &control, None)
-                .unwrap();
+        let producer = super::build_update_change_event_expand(
+            mor_match_producer(),
+            &columns,
+            &control,
+            mor_test_layout(),
+        )
+        .unwrap();
         let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
             &producer,
             crate::optimizer::test_optimizer_control(),
@@ -474,10 +513,7 @@ fn mor_update_assertion_uses_physical_position_and_file_colocation() {
             &PreExpandKeyedAssertSpec {
                 declared_violation: None,
                 applicability_output_ordinal: None,
-                key_columns: vec![
-                    ("__nr_file".into(), "_file".into()),
-                    ("__nr_pos".into(), "_pos".into()),
-                ],
+                key_columns: vec![(0, "_file".into()), (1, "_pos".into())],
                 message_prefix: "duplicate UPDATE target".into(),
             },
         )
@@ -518,7 +554,7 @@ fn mor_merge_assertion_checks_no_action_rows_before_event_selection() {
             matched_delete,
             true,
             &control,
-            None,
+            mor_test_layout(),
             sql_catalog![Value],
         )
         .unwrap();
@@ -588,9 +624,9 @@ fn mor_merge_assertion_checks_no_action_rows_before_event_selection() {
                 declared_violation: None,
                 applicability_output_ordinal: Some(applicability_ordinal),
                 key_columns: vec![
-                    ("__nr_file".into(), "_file".into()),
-                    ("__nr_pos".into(), "_pos".into()),
-                    ("__nr_merge_action".into(), "__nr_merge_action".into()),
+                    (0, "_file".into()),
+                    (1, "_pos".into()),
+                    (3, "__nr_merge_action".into()),
                 ],
                 message_prefix: "duplicate MERGE target".into(),
             },
@@ -653,7 +689,17 @@ fn mor_merge_id_update_keeps_unchanged_variant_declaration_and_writer_null_oblig
         false,
         false,
         &crate::compiler::SqlCompileControl::unbounded(),
-        None,
+        super::DmlMatchLayout {
+            columns: vec![
+                mor_test_layout().columns.remove(0),
+                super::DmlMatchColumn {
+                    before: 7,
+                    update: None,
+                    insert: None,
+                },
+            ],
+            ..mor_test_layout()
+        },
         sql_catalog![Value],
     )
     .unwrap();
@@ -1872,7 +1918,7 @@ fn actual_dml_output_interning_preserves_control_categories() {
             let result = super::output_expr(
                 &mut arena,
                 &[column],
-                "payload",
+                0,
                 "DML payload",
                 crate::column_id::ColumnId(2),
                 &control,
@@ -1965,9 +2011,20 @@ fn actual_update_selected_new_column_skips_unused_fallback_interning() {
             &mut node,
             std::sync::Arc::new(crate::optimizer::scalar::ScalarArena::new()),
         );
-        let expanded =
-            super::build_update_change_event_expand(node, &[column("k")], &RefuseUnusedWide, None)
-                .expect("selected new value skips missing or refused old value");
+        let expanded = super::build_update_change_event_expand(
+            node,
+            &[column("k")],
+            &RefuseUnusedWide,
+            super::DmlMatchLayout {
+                columns: vec![super::DmlMatchColumn {
+                    before: 4,
+                    update: Some(3),
+                    insert: None,
+                }],
+                ..mor_test_layout()
+            },
+        )
+        .expect("selected new value skips missing or refused old value");
         let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &expanded.op
         else {
             panic!("expected change-event expansion");

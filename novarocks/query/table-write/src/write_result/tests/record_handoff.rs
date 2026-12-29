@@ -53,3 +53,27 @@ fn only_complete_records_handoff_the_borrowed_fragment_before_end() {
     assert_eq!(prepared.fragment_count, 2);
     assert!(prepared.fragments().is_empty());
 }
+
+#[test]
+fn one_logical_count_survives_interleaved_position_and_data_fragments() {
+    let mut decoder = new_decoder(2);
+    let mut seen = Vec::new();
+    let body = records(vec![
+        fragment(1, 5),
+        fragment(0, 7),
+        fragment(0, 3),
+        summary(2),
+    ])
+    .concat();
+    decoder
+        .apply_relay_body_with(&body, |_, target, bytes| {
+            seen.push((target.get(), bytes.len()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [(1, 5), (0, 7), (0, 3)]);
+    decoder.check_relay_end(4).unwrap();
+    let result = finish(decoder).unwrap();
+    assert_eq!(result.row_count(), 2);
+    assert_eq!(result.fragment_count, 3);
+}

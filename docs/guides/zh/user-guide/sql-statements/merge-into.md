@@ -21,7 +21,7 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-把一批源记录与 V3 目标表按条件匹配，更新、删除或插入。
+把一批源记录与 V2 主分支或 V3 目标表按条件匹配，更新、删除或插入。
 
 来源应用读取策略。目标有行过滤或列掩码时返回 `NOT_SUPPORTED`。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
 
@@ -73,6 +73,6 @@ WHEN MATCHED THEN DELETE;
 SELECT * FROM lake.demo_shop.sales ORDER BY id;
 ```
 
-MERGE 的计数为 1，保留 (1,9)。如果来源只用于筛选，这种形式可以避免在 DELETE 谓词中直接放入当前不支持的子查询。仍需满足 V3 要求并先排除重复匹配。
+MERGE 的计数为 1，保留 (1,9)。如果来源只用于筛选，这种形式可以避免在 DELETE 谓词中直接放入当前不支持的子查询。请先排除重复匹配。
 
 参见[文本金额写入实测](../connectors/iceberg/dml.md#文本金额会写成什么)，对照 NaN、无穷值、无法解析的文本与必填列拒绝时的快照。

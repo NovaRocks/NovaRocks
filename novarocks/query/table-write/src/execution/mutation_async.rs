@@ -227,6 +227,7 @@ impl PreparedMutationFacts {
                         p.current_catalog.as_deref(),
                         &p.target_columns,
                         &p.target_ref,
+                        MutationIdentity::from_contract(facts.signed()?.match_contract())?,
                     )?,
                     Self::Merge(p) => build_merge_mor_producer(
                         &p.target,
@@ -235,6 +236,7 @@ impl PreparedMutationFacts {
                         &p.target_columns,
                         p.insert_columns_resolved.as_deref(),
                         &p.target_ref,
+                        MutationIdentity::from_contract(facts.signed()?.match_contract())?,
                     )?,
                 })
             })
@@ -540,8 +542,6 @@ impl MutationWriteTypeError {
 }
 
 /// Bind generated match-query occurrences to the original routed declarations.
-/// The ordinal formulas belong to the UPDATE/MERGE query constructors above;
-/// names only identify which already-resolved target column an alias denotes.
 fn mutation_write_assignments(
     query: &ast::Query,
     kind: &DmlChangeStreamKind,
@@ -554,35 +554,38 @@ fn mutation_write_assignments(
     use novarocks_scalar_types::PureCompileControl;
     use novarocks_sql::compiler::SqlCompileError;
     let invalid = |detail: &str| SqlCompileError::InvalidRequest(detail.into());
-    let declaration =
-        |column: &novarocks_catalog_types::schema::ColumnDef| -> Result<_, SqlCompileError> {
-            let mut declared = None;
-            for route in routes {
-                control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)?;
-                for (name, input, storage) in route.sink.write_field_declarations() {
-                    if name != column.name {
-                        continue;
-                    }
-                    let input = input
-                        .declared_value_type_observed::<MutationWriteTypeError>(|| {
-                            control
-                                .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
-                                .map_err(MutationWriteTypeError::Control)
-                        })
-                        .map_err(MutationWriteTypeError::into_compile)?;
-                    let next = (input, storage.cloned());
-                    if declared.as_ref().is_some_and(|previous| previous != &next) {
-                        return Err(invalid(
-                            "mutation target has ambiguous routed write declarations",
-                        ));
-                    }
-                    declared = Some(next);
+    let declaration = |ordinal: usize| -> Result<_, SqlCompileError> {
+        let mut declared = None;
+        for route in routes {
+            control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)?;
+            for (source, (_, input, storage)) in route
+                .input_ordinals
+                .iter()
+                .zip(route.sink.write_field_declarations())
+            {
+                if source.input_ordinal() as usize != ordinal {
+                    continue;
                 }
+                let input = input
+                    .declared_value_type_observed::<MutationWriteTypeError>(|| {
+                        control
+                            .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
+                            .map_err(MutationWriteTypeError::Control)
+                    })
+                    .map_err(MutationWriteTypeError::into_compile)?;
+                let next = (input, storage.cloned());
+                if declared.as_ref().is_some_and(|previous| previous != &next) {
+                    return Err(invalid(
+                        "mutation target has ambiguous routed write declarations",
+                    ));
+                }
+                declared = Some(next);
             }
-            declared.ok_or_else(|| {
-                invalid("mutation target is absent from its original routed write declarations")
-            })
-        };
+        }
+        declared.ok_or_else(|| {
+            invalid("mutation target is absent from its original routed write declarations")
+        })
+    };
     bind_mutation_write_assignments(query, kind, control, false, declaration)
 }
 
@@ -597,21 +600,17 @@ pub fn describe_mutation_write_assignments(
 > {
     use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use novarocks_sql::compiler::SqlCompileError;
-    bind_mutation_write_assignments(query, kind, control, true, |column| {
-        for field in signed.after_fields() {
-            control.checkpoint(CompilePhase::Validate, 1)?;
-            if field.field().name() == &column.name {
-                let input = field.execution_type().ok_or_else(|| {
-                    SqlCompileError::InvalidRequest(
-                        "Mutation target field has no signed write type".into(),
-                    )
-                })?;
-                return Ok((input.clone(), field.storage_type().cloned()));
-            }
-        }
-        Err(SqlCompileError::InvalidRequest(
-            "Mutation assignment has no signed target declaration".into(),
-        ))
+    bind_mutation_write_assignments(query, kind, control, true, |ordinal| {
+        control.checkpoint(CompilePhase::Validate, 1)?;
+        let field = signed.after_fields().get(ordinal).ok_or_else(|| {
+            SqlCompileError::InvalidRequest(
+                "Mutation assignment has no signed target declaration".into(),
+            )
+        })?;
+        let input = field.execution_type().ok_or_else(|| {
+            SqlCompileError::InvalidRequest("Mutation target field has no signed write type".into())
+        })?;
+        Ok((input.clone(), field.storage_type().cloned()))
     })
 }
 
@@ -621,7 +620,7 @@ fn bind_mutation_write_assignments(
     control: &novarocks_sql::compiler::SqlCompileControl,
     describe: bool,
     mut declaration: impl FnMut(
-        &novarocks_catalog_types::schema::ColumnDef,
+        usize,
     ) -> Result<
         (
             novarocks_scalar_types::FunctionValueType,
@@ -633,93 +632,45 @@ fn bind_mutation_write_assignments(
     Option<Arc<novarocks_sql::compiler::SqlWriteAssignments>>,
     novarocks_sql::compiler::SqlCompileError,
 > {
-    use novarocks_scalar_types::PureCompileControl;
     use novarocks_sql::compiler::{SqlCompileError, SqlWriteAssignmentSite, SqlWriteAssignments};
-    let (columns, old_start, wildcard) = match kind {
-        DmlChangeStreamKind::Delete { .. } => return Ok(None),
-        DmlChangeStreamKind::Update { target_columns, .. } => (target_columns, 6, true),
-        DmlChangeStreamKind::Merge {
+    let layout = match kind {
+        DmlChangeStreamKind::Delete { .. }
+        | DmlChangeStreamKind::Merge {
             matched_update: false,
             not_matched_insert: false,
             ..
         } => return Ok(None),
-        DmlChangeStreamKind::Merge { target_columns, .. } => (target_columns, 7, false),
+        DmlChangeStreamKind::Update { layout, .. } | DmlChangeStreamKind::Merge { layout, .. } => {
+            layout
+        }
     };
     let invalid = |detail: &str| SqlCompileError::InvalidRequest(detail.into());
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
         return Err(invalid("generated mutation lost its exact SELECT source"));
     };
     let mut sites = Vec::new();
-    if !describe {
-        for (ordinal, column) in columns.iter().enumerate() {
-            let (input, storage) = declaration(column)?;
+    for (target, column) in layout.columns.iter().enumerate() {
+        if !describe {
+            let (input, storage) = declaration(target)?;
             sites.push(SqlWriteAssignmentSite::try_new(
-                old_start + ordinal,
+                column.before,
                 input,
                 storage,
                 control,
             )?);
         }
-    }
-    let first_assignment = if wildcard {
-        7
-    } else {
-        old_start + columns.len()
-    };
-    if wildcard {
-        let valid = if let Some(ast::SelectItem::AllColumns(columns)) = select.projection.get(6) {
-            if columns.aliases.is_empty() {
-                if let Some(target) = &columns.target {
-                    ast::identifier_chain_observed(target, |_| {
-                        control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
-                    })?
-                    .is_some()
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !valid {
-            return Err(invalid(
-                "generated UPDATE lost its target wildcard occurrence",
-            ));
+        for ordinal in [column.update, column.insert].into_iter().flatten() {
+            let Some(ast::SelectItem::SingleColumn(item)) = select.projection.get(ordinal) else {
+                return Err(invalid("mutation assignment lost its exact projection"));
+            };
+            let (input, storage) = declaration(target)?;
+            sites.push(
+                SqlWriteAssignmentSite::try_new(ordinal, input, storage, control)?
+                    .with_source_span(item.expression.span()),
+            );
         }
     }
-    for (index, item) in select.projection.iter().enumerate().skip(first_assignment) {
-        let ast::SelectItem::SingleColumn(single_column) = item else {
-            return Err(invalid("mutation assignment lost its exact output alias"));
-        };
-        let Some(alias) = &single_column.alias else {
-            return Err(invalid("mutation assignment lost its exact output alias"));
-        };
-        let expr = &single_column.expression;
-
-        let name = alias
-            .value
-            .strip_prefix("__nr_new_")
-            .or_else(|| alias.value.strip_prefix("__nr_ins_"))
-            .ok_or_else(|| invalid("mutation assignment has an unknown generated output kind"))?;
-        let column = columns
-            .iter()
-            .find(|column| column.name == name)
-            .ok_or_else(|| {
-                invalid("mutation assignment alias differs from its resolved target column")
-            })?;
-        let ordinal = if wildcard {
-            6 + columns.len() + index - first_assignment
-        } else {
-            index
-        };
-        let (input, storage) = declaration(column)?;
-        sites.push(
-            SqlWriteAssignmentSite::try_new(ordinal, input, storage, control)?
-                .with_source_span(expr.span()),
-        );
-    }
+    sites.sort_unstable_by_key(SqlWriteAssignmentSite::output_ordinal);
     let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), control)?;
     let assignments = if describe {
         assignments.for_mutation_description()
@@ -730,146 +681,5 @@ fn bind_mutation_write_assignments(
 }
 
 #[cfg(test)]
-mod typed_assignment_tests {
-    use super::*;
-    use arrow::datatypes::DataType;
-    use novarocks_scalar_types::FunctionValueType;
-    fn route(width: i32) -> DmlChangeStreamRoute {
-        use novarocks_connector_api::connector::write_stack::{
-            ConnectorWriteColocation, ConnectorWriteLayoutPreference,
-            ConnectorWriteRouteRequirements,
-        };
-        use novarocks_connector_types::WriteTargetOrdinal;
-        use novarocks_sql::planning::dml::{
-            ConnectorWriteInputBinding, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
-            DmlWriteTargetField,
-        };
-        let column = novarocks_catalog_types::schema::ColumnDef::from_value_type(
-            "v".into(),
-            FunctionValueType::new(DataType::Binary, false),
-            None,
-        )
-        .unwrap();
-        let binding = novarocks_sql::binding::SqlTableBindingAllocator::new_unique()
-            .unwrap()
-            .allocate()
-            .unwrap();
-        let target = DmlWriteTarget {
-            binding,
-            catalog: "ice".into(),
-            namespace: "db".into(),
-            table: "t".into(),
-            fields: vec![DmlWriteTargetField {
-                token: novarocks_connector_types::ConnectorWriteFieldToken::from_bytes([1; 32]),
-                column: column.clone(),
-                storage_type: Some(FunctionValueType::new(
-                    DataType::FixedSizeBinary(width),
-                    false,
-                )),
-                is_hidden: false,
-            }],
-        };
-        let sink = DmlWritePlanInput::try_new(
-            DmlWriteSinkMode::Data,
-            target,
-            vec![column],
-            ConnectorWriteInputBinding::RootOutputByOrdinal,
-        )
-        .unwrap();
-        DmlChangeStreamRoute {
-            route_id: novarocks_connector_types::ConnectorWriteRouteId::from_bytes([1; 32]),
-            write_target_ordinal: WriteTargetOrdinal::try_new(1).unwrap(),
-            accepted_effects: vec![novarocks_connector_types::ConnectorRowMutationEffect::Replace],
-            input_ordinals: Vec::new(),
-            requirements: ConnectorWriteRouteRequirements {
-                colocation: ConnectorWriteColocation::None,
-                layout: ConnectorWriteLayoutPreference::None,
-            },
-            sink,
-        }
-    }
-    fn query(sql: &str) -> ast::Query {
-        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        query.clone()
-    }
-    fn source_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
-        vec![
-            novarocks_catalog_types::schema::ColumnDef::from_value_type(
-                "v".into(),
-                FunctionValueType::new(DataType::FixedSizeBinary(4), false),
-                None,
-            )
-            .unwrap(),
-        ]
-    }
-    #[test]
-    fn update_generated_occurrences_retain_original_storage_and_user_span() {
-        let query = query("SELECT 1, 2, 3, 4, 5, 6, t.*, NULL AS __nr_new_v FROM t");
-        let assignments = mutation_write_assignments(
-            &query,
-            &DmlChangeStreamKind::Update {
-                file_metadata: Some([4, 5]),
-                target_columns: source_columns(),
-            },
-            &[route(4)],
-            &novarocks_sql::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            assignments
-                .sites()
-                .iter()
-                .map(|site| site.output_ordinal())
-                .collect::<Vec<_>>(),
-            [6, 7]
-        );
-        assert_eq!(
-            assignments.sites()[0].input().data_type(),
-            &DataType::Binary
-        );
-        assert_eq!(
-            assignments.sites()[0].storage().unwrap().data_type(),
-            &DataType::FixedSizeBinary(4)
-        );
-        let ast::SetExpr::Select(select) = query.body.as_ref() else {
-            panic!("SELECT");
-        };
-        let ast::SelectItem::SingleColumn(single_column) = &select.projection[7] else {
-            panic!("assignment");
-        };
-        let Some(_) = &single_column.alias else {
-            panic!("assignment");
-        };
-        let expr = &single_column.expression;
-
-        assert_eq!(assignments.sites()[1].source_span(), Some(expr.span()));
-    }
-    #[test]
-    fn merge_delete_only_has_no_data_projection_and_ambiguous_data_declarations_reject() {
-        let query = query("SELECT 1, 2, 3, 4, 5, 6, 0, NULL AS v, NULL AS __nr_new_v FROM t");
-        let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
-        let delete = DmlChangeStreamKind::Merge {
-            file_metadata: Some([4, 5]),
-            target_columns: source_columns(),
-            matched_update: false,
-            matched_delete: true,
-            not_matched_insert: false,
-        };
-        assert!(
-            mutation_write_assignments(&query, &delete, &[], &control)
-                .unwrap()
-                .is_none()
-        );
-        let update = DmlChangeStreamKind::Merge {
-            file_metadata: Some([4, 5]),
-            target_columns: source_columns(),
-            matched_update: true,
-            matched_delete: false,
-            not_matched_insert: false,
-        };
-        assert!(
-            mutation_write_assignments(&query, &update, &[route(4), route(8)], &control).is_err()
-        );
-    }
-}
+#[path = "mutation_async/typed_assignment_tests.rs"]
+mod typed_assignment_tests;

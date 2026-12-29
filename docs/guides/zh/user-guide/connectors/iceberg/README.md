@@ -38,9 +38,9 @@ under the License.
 | 建表、追加、查询 | 支持 | 支持 | 支持 | CTAS 需要 REST 支持暂存建表。检查[类型](data-types.md)和目标列约束。 |
 | 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [`add_files`](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
 | 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 有行过滤时走行级删除，V1 无法执行。有列掩码时拒绝。[无策略的主分支](dml.md#-delete-from)可在证明整文件匹配后移除文件引用。 |
-| 更新、合并 | 不支持 | 不支持 | 有条件 | 使用合并读取（MOR）。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
+| 更新、合并 | 不支持 | 主分支 | 主分支和命名分支 | V2 使用位置删除，V3 按文件合并删除位置。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |
 | 读取已有快照 | 按已有快照 | 按已有快照 | 按已有快照 | [时间旅行](time-travel.md)使用真实快照 ID 或引用名，保留期会影响可读性。 |
-| 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，在 `"t$refs"` 确认 dev 类型为 BRANCH 再写 `t @dev`。遇到 TAG 就停下，[误写可能移动标签](branches-and-tags.md#标签可能被误写)。 |
+| 指定分支写入 | 不支持 | 不支持 | 有条件 | 先[创建分支](branches-and-tags.md)，在 `"t$refs"` 确认 dev 类型为 BRANCH 再写 `t @dev`。遇到 TAG 就停下，[并发更换引用有风险](branches-and-tags.md#标签保护与并发限制)。 |
 | 列默认值、行血缘 | 不支持 | 不支持 | 有条件 | [字面量默认值](default-values.md)与[行血缘](row-lineage.md)分别影响读旧文件和追踪更新。 |
 | 提升格式版本 | 可请求升级，须验证目录及旧文件 | 可升 V3 | 不可降级 | [升级示例](format-versions.md#版本升级)使用 SQL 属性 `format_version`，不能写保留键 `format-version`。 |
 

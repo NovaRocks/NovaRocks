@@ -22,7 +22,7 @@ mod truncate;
 
 use super::super::fast_append::FastAppendPreparer;
 use super::super::model::{
-    AddedContent, Dependency, FileChanges, OperationIntentParts, TableTarget,
+    AddedContent, CommitProtocol, Dependency, FileChanges, OperationIntentParts, TableTarget,
 };
 use super::super::overwrite::preparer_tests::{Fixture, data};
 use super::*;

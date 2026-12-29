@@ -313,6 +313,10 @@ impl ConnectorReservationBackend for LocalReservation {
 }
 
 pub(crate) fn table_facts() -> IcebergWriteTableFacts {
+    table_facts_with_version(3)
+}
+
+pub(crate) fn table_facts_with_version(version: u8) -> IcebergWriteTableFacts {
     IcebergWriteTableFacts::try_new(
         "6f7c3a0e-0000-4000-8000-000000000001".to_string(),
         "db".to_string(),
@@ -324,7 +328,7 @@ pub(crate) fn table_facts() -> IcebergWriteTableFacts {
         4,
         1,
         0,
-        3,
+        version,
     )
     .expect("table facts")
 }

@@ -5,6 +5,10 @@ domain: [provider-spi, frontend-dml]
 status: active
 supersedes: [ADR-0063]
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0452
+    scope: "Minimum format version for row changes and the V2 position delete branch"
+    link: "ADR-0452-bind-iceberg-row-changes-to-the-target-version.md"
 partially-supersedes:
   - id: ADR-0049
     scope: "COW selection, activation routes and cohorts retire; Provider strategy and identity ownership, exact preparation and remaining write-stack routes remain active"

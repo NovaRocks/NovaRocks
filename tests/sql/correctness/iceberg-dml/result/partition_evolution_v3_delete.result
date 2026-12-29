@@ -10,3 +10,15 @@ id	user_id	score
 3	30	300
 4	40	400
 6	60	600
+
+-- query 7
+-- types	bigint	bigint	integer
+id	user_id	score
+7	71	120
+9	90	300
+10	100	500
+
+-- query 8
+-- types	bigint	integer
+deleted	old_spec
+1	0

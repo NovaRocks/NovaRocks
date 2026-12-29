@@ -1380,6 +1380,27 @@ fn expire(catalog: &str, table: &str) -> String {
         "ALTER TABLE {catalog}.ns.{table} EXECUTE expire_snapshots(retention_threshold => '0s', retain_last => 1)"
     )
 }
+/// Delay the original SQL commit until the independent catalog change has finished.
+/// Keep actor cancellation, terminal evidence and proxy release in one place.
+pub(super) fn run_held_table_commit<T>(
+    context: &ScenarioContext,
+    name: &str,
+    guard: novarocks_cluster_harness::publication_catalog::FixtureFaultGuard,
+    statement: String,
+    competing_change: impl FnOnce() -> Result<T>,
+) -> Result<(T, Result<StatementResult, String>)> {
+    let (query, guard) = proxy_sql(context, name, guard, statement, new_session(context)?)?;
+    let phase = guard
+        .wait_until_entered(context.deadline())
+        .and_then(|()| competing_change());
+    let (changed, outcome) = finish_proxy(context, name, guard, phase, query)?;
+    let settled = match outcome {
+        Ok(result) => Ok(result),
+        Err(error) => Err(public_sql_error(&error)?.message.clone()),
+    };
+    Ok((changed, settled))
+}
+
 fn finish_proxy<T>(
     context: &ScenarioContext,
     name: &str,
