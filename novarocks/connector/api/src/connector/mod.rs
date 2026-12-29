@@ -92,7 +92,7 @@ pub use credential_lease::{
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
     ConnectorVendedS3CredentialLeaseRefresher, CredentialLeaseDescriptor, CredentialLeaseId,
     CredentialLeaseProvider, CredentialLeaseSecretEnvelope, CredentialRenewalPath,
-    CredentialRoutingContext, CredentialRoutingHeader, CredentialTableIdentity,
+    CredentialRoutingContext, CredentialSessionPolicy, CredentialRoutingHeader, CredentialTableIdentity,
     MAX_CREDENTIAL_IDENTIFIER_BYTES, MAX_CREDENTIAL_LEASE_ID_BYTES, MAX_CREDENTIAL_LEASE_PREFIXES,
     MAX_CREDENTIAL_LEASE_SECRET_ENVELOPE_BYTES, MAX_CREDENTIAL_LEASE_SECRET_SCALAR_BYTES,
     MAX_CREDENTIAL_LEASES_PER_QUERY, MAX_CREDENTIAL_NAMESPACE_LEVELS,

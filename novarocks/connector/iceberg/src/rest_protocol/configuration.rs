@@ -202,6 +202,7 @@ pub(crate) async fn establish_in(
     );
     binding.set_capabilities(config.endpoints, capability(config.lifetime.as_deref()))?;
     owner.establish_policy(&merged,binding.uri())?;
+    binding.policy=owner.effective_policy().cloned();
     Ok(binding)
 }
 

@@ -225,6 +225,20 @@ message CredentialRoutingContext {
   // At most 16, sorted and unique by lowercase name; names plus values at
   // most 4 KiB.
   repeated CredentialRoutingHeader headers = 2;
+  CredentialSessionPolicy session_policy = 3;
+}
+
+// Explicit fields preserve zero timeouts and absent optional parameters.
+// Service credentials and OAuth endpoints remain local to each role.
+message CredentialSessionPolicy {
+  uint64 timeout_ms = 1;
+  bool refresh = 2;
+  bool exchange = 3;
+  optional int64 expires_in_ms = 4;
+  optional string scope = 5;
+  optional string audience = 6;
+  optional string resource = 7;
+  optional string catalog_uri_override = 8;
 }
 
 message CredentialRoutingHeader {

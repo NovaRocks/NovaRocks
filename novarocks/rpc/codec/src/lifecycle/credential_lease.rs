@@ -102,6 +102,16 @@ fn encode_routing_context(
 ) -> novarocks::CredentialRoutingContext {
     novarocks::CredentialRoutingContext {
         url: routing.url().to_owned(),
+        session_policy:routing.session_policy().map(|policy|novarocks::CredentialSessionPolicy{
+            timeout_ms:policy.timeout_ms,
+            refresh:policy.refresh,
+            exchange:policy.exchange,
+            expires_in_ms:policy.expires_in_ms,
+            scope:policy.scope.clone(),
+            audience:policy.audience.clone(),
+            resource:policy.resource.clone(),
+            catalog_uri_override:policy.catalog_uri_override.clone(),
+        }),
         headers: routing
             .headers()
             .iter()
@@ -149,7 +159,19 @@ fn decode_routing_context(
             "credential routing headers must be strictly sorted and unique by name",
         ));
     }
-    Ok(routing)
+    Ok(match raw.session_policy{
+        Some(policy)=>routing.with_session_policy(novarocks_connector_api::connector::CredentialSessionPolicy{
+            timeout_ms:policy.timeout_ms,
+            refresh:policy.refresh,
+            exchange:policy.exchange,
+            expires_in_ms:policy.expires_in_ms,
+            scope:policy.scope,
+            audience:policy.audience,
+            resource:policy.resource,
+            catalog_uri_override:policy.catalog_uri_override,
+        }),
+        None=>routing,
+    })
 }
 
 /// Decode one advertised acquisition path.
@@ -634,7 +656,11 @@ mod tests {
                 ("x-project-id", "project-canary"),
                 ("polaris-realm", "realm-canary"),
             ],
-        );
+        ).with_session_policy(novarocks_connector_api::connector::CredentialSessionPolicy{
+            timeout_ms:0,refresh:false,exchange:true,expires_in_ms:Some(0),
+            scope:None,audience:Some("catalog".into()),resource:Some("https://rest/warehouse".into()),
+            catalog_uri_override:Some("https://rest/v1".into()),
+        });
         for path in [
             CredentialRenewalPath::CredentialsEndpoint {
                 routing: routing.clone(),

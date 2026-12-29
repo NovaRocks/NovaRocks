@@ -25,17 +25,7 @@ const REFRESH: &str = "token-refresh-enabled";
 const EXCHANGE: &str = "token-exchange-enabled";
 const EXPIRES: &str = "token-expires-in-ms";
 
-#[derive(Clone)]
-pub(crate) struct SessionPolicy {
-    pub(crate) timeout_ms: u64,
-    pub(crate) refresh: bool,
-    pub(crate) exchange: bool,
-    pub(crate) expires_in_ms: Option<i64>,
-    // None means to use the local deployment value, including private scope.
-    pub(crate) scope: Option<String>,
-    pub(crate) audience: Option<String>,
-    pub(crate) resource: Option<String>,
-}
+pub(crate) use novarocks_connector_api::connector::CredentialSessionPolicy as SessionPolicy;
 
 impl RestAuthOwner {
     pub(crate) fn client_parameters(&self, merged: &mut HashMap<String,Option<String>>) {
@@ -78,6 +68,7 @@ impl RestAuthOwner {
         };
         let scope=merged.get(PROP_SCOPE).map_or(DEFAULT_SCOPE,String::as_str);
         let policy=SessionPolicy {
+            catalog_uri_override:(uri!=persistent.uri()).then(||uri.to_string()),
             timeout_ms:merged.get(TIMEOUT).map(|s|s.parse::<u64>()).transpose().map_err(|_|invalid)?.unwrap_or(3_600_000),
             refresh:flag(REFRESH)?,
             exchange:flag(EXCHANGE)?,
@@ -101,7 +92,13 @@ impl RestAuthOwner {
         if let Some(scope)=&policy.scope {config.scope=SecretValue::new(scope.as_str());}
         config.audience=policy.audience.clone();
         config.resource=policy.resource.clone();
-        self.effective.set((policy,Arc::new(config))).map_err(|_|BindingFailure::InvalidServerConfig)
+        let (installed,_)=self.effective.get_or_init(||(policy.clone(),Arc::new(config)));
+        if installed!=&policy{return Err(BindingFailure::InvalidServerConfig)}
+        Ok(())
+    }
+
+    pub(crate) fn effective_policy(&self)->Option<&SessionPolicy>{
+        self.effective.get().map(|entry|&entry.0)
     }
 }
 

@@ -106,6 +106,7 @@ impl fmt::Debug for BoundHeader {
 /// from. Immutable for the generation once established.
 #[derive(Clone)]
 pub(crate) struct SessionBinding {
+    pub(crate) policy:Option<super::auth::SessionPolicy>,
     uri: String,
     prefix: Option<String>,
     deployment_uri: bool,
@@ -206,6 +207,7 @@ impl SessionBinding {
             return Err(BindingFailure::InvalidServerConfig);
         }
         Ok(Self {
+            policy:None,
             uri,
             prefix: merged.get(PROP_PREFIX).cloned(),
             deployment_uri: false,

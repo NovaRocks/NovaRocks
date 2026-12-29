@@ -1152,12 +1152,7 @@ pub(crate) async fn acquire_routed_with_access(
         };
         headers.insert(name, value);
     }
-    if load_table {
-        headers.insert(
-            crate::rest_protocol::binding::X_ICEBERG_ACCESS_DELEGATION,
-            VENDED_CREDENTIALS,
-        );
-    }
+    headers.insert(crate::rest_protocol::binding::X_ICEBERG_ACCESS_DELEGATION,VENDED_CREDENTIALS);
     owner
         .authorize_in(&mut headers, context)
         .await

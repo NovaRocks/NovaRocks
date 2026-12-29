@@ -2036,3 +2036,18 @@ fn shared_runtime_filter_diagnostics_do_not_travel_on_release_or_subscription() 
         );
     }
 }
+
+#[test]
+fn credential_routes_carry_only_the_effective_public_session_parameters(){
+    let pool=DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let route=pool.get_message_by_name("novarocks.CredentialRoutingContext").unwrap();
+    assert_eq!(route.get_field_by_name("session_policy").unwrap().number(),3);
+    let policy=pool.get_message_by_name("novarocks.CredentialSessionPolicy").unwrap();
+    let names=["timeout_ms","refresh","exchange","expires_in_ms","scope","audience","resource","catalog_uri_override"];
+    assert_eq!(policy.fields().count(),names.len());
+    for (index,name) in names.into_iter().enumerate(){
+        let field=policy.get_field_by_name(name).unwrap();
+        assert_eq!(field.number() as usize,index+1);
+        if index>=3{assert!(field.supports_presence())}
+    }
+}
