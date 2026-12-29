@@ -570,15 +570,20 @@ impl CatalogCompletionState {
         self.all_needs.extend(needs.iter().cloned());
         self.needs = needs;
         self.next_need_ordinal = next;
-        self.finish_round(control)
+        self.finish_round(0, control)
     }
 
-    fn finish_round(&mut self, control: &super::SqlCompileControl) -> Result<(), SqlCompileError> {
+    /// The first `reserved` needs were already issued and still await answers.
+    fn finish_round(
+        &mut self,
+        reserved: usize,
+        control: &super::SqlCompileControl,
+    ) -> Result<(), SqlCompileError> {
         if self.needs.is_empty() {
             self.request_policies(control)?;
         }
         if let Some(tracking) = &mut self.tracking {
-            tracking.reserve_catalog(&self.needs, self.discovery_round)?;
+            tracking.reserve_catalog(&self.needs[reserved..], self.discovery_round)?;
         }
         control.check()?;
         Ok(())

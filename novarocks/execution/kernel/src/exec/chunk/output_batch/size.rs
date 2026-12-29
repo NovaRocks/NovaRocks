@@ -102,6 +102,10 @@ impl BatchSize {
         }
     }
 
+    pub(super) fn compact_bytes(self) -> u128 {
+        self.compact
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub(super) fn logical_bytes(self) -> u128 {
         self.expanded

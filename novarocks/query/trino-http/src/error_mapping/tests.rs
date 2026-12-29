@@ -2754,20 +2754,46 @@ fn insert_policy_failure_does_not_depend_on_remote_detail() {
         FailureClass::Data,
         novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
     );
-    let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
+    let input = ExecutionFailureInput::new(
         fact,
         SafeDetail::truncating("worker detail"),
         ExecutionFailureSite::Coordinator,
-    ));
-    let wire = query_error(TrinoErrorSource::Execution {
-        error: &error,
-        sql: "INSERT INTO orders VALUES (1)",
-    });
-    assert_wire(&wire, "PERMISSION_DENIED");
-    assert_eq!(
-        wire.message,
-        "Access Denied: Cannot insert row that does not match a row filter"
     );
+    let sql = "INSERT INTO orders VALUES (1)";
+    let execution = QueryExecutionError::from_execution(input.clone());
+    // A write reports its failure through the service with its known effect.
+    let service = QueryServiceError::from_execution_failure(input)
+        .attach_external_effect_disposition(StatementExternalEffectDisposition::KnownUncommitted);
+    let session = StatementSessionError::Service(service.clone());
+    let message = "Access Denied: Cannot insert row that does not match a row filter";
+    let uncommitted = format!("{message} (external effect disposition=KnownUncommitted)");
+    for (source, expected) in [
+        (
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql,
+            },
+            message,
+        ),
+        (
+            TrinoErrorSource::Service {
+                error: &service,
+                sql,
+            },
+            uncommitted.as_str(),
+        ),
+        (
+            TrinoErrorSource::Session {
+                error: &session,
+                sql,
+            },
+            uncommitted.as_str(),
+        ),
+    ] {
+        let wire = query_error(source);
+        assert_wire(&wire, "PERMISSION_DENIED");
+        assert_eq!(wire.message, expected);
+    }
 }
 
 #[test]

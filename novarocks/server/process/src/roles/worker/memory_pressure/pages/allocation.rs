@@ -200,11 +200,19 @@ impl Layout {
         &self,
         mut current: impl FnMut() -> io::Result<()>,
         mut check: impl FnMut() -> io::Result<()>,
+        before_largest: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Vec<Vec<u8>>> {
+        let mut before_largest = Some(before_largest);
         let mut held = Vec::new();
         held.try_reserve_exact(self.chunks.len())
             .map_err(io::Error::other)?;
-        for chunk in &self.chunks {
+        for (index, chunk) in self.chunks.iter().enumerate() {
+            // The extents ascend, so the last one is the largest.
+            if index + 1 == self.chunks.len()
+                && let Some(before_largest) = before_largest.take()
+            {
+                before_largest()?;
+            }
             current()?;
             let mut data = Vec::new();
             data.try_reserve_exact(chunk.request)

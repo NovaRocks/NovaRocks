@@ -776,7 +776,7 @@ fn materialized_view_policy_effects_do_not_change_definition_lineage() {
         })
         .unwrap();
         assert_eq!(policy.non_deterministic, volatile, "{filter}");
-        assert_eq!(policy.simple_scan, !subquery);
+        assert_eq!(policy.simple_scan, !subquery && !volatile, "{filter}");
         if subquery {
             assert_eq!(
                 policy.bindings,

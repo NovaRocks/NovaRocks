@@ -14,6 +14,10 @@ pub(super) fn id(query: &Value) -> Result<(i64, i64)> {
     ))
 }
 
+/// The first Root batch of each statement. Exchange cuts these inputs at
+/// 2 MiB, so every wide row arrives alone.
+const FIRST_ROOT_BYTES: [u64; 3] = [2 * MIB, MIB, MIB];
+
 pub(super) fn initial(h: &History, action: &Value) -> Result<()> {
     let initial = action["initial"]
         .as_array()
@@ -27,8 +31,6 @@ pub(super) fn initial(h: &History, action: &Value) -> Result<()> {
     );
     let mut previous = u64::MAX;
     for (index, row) in initial.iter().enumerate() {
-        let rows = if index == 2 { 1 } else { ROWS };
-        let position = format!("AcceptedRoot({rows})");
         let held = h
             .events
             .iter()
@@ -39,15 +41,21 @@ pub(super) fn initial(h: &History, action: &Value) -> Result<()> {
             })
             .context("no original Root hold")?;
         ensure!(
-            held["point"] == position && row["query"] == *h.id(index) && row["attempt"] == 1,
+            held["point"] == "AcceptedRoot(1)"
+                && row["query"] == *h.id(index)
+                && row["attempt"] == 1,
             "different original or split Root batch"
         );
         let bytes = num(row, "q")?
             .checked_sub(num(row, "f")?)
             .context("negative initial materialized use")?;
-        let minimum = rows as u64 * MIB * if index == 0 { 2 } else { 1 };
+        // The query still owns every row that has not reached the Root.
+        let rows = if index == 2 { 1 } else { ROWS as u64 };
+        let minimum = rows * FIRST_ROOT_BYTES[index];
         ensure!(
-            num(held, "backing_bytes")? == minimum && bytes >= minimum && bytes < previous,
+            num(held, "backing_bytes")? == FIRST_ROOT_BYTES[index]
+                && bytes >= minimum
+                && bytes < previous,
             "missing independent materialized Root input"
         );
         previous = bytes;
@@ -68,7 +76,7 @@ pub(super) fn retained(h: &History, action: &Value, first: u64, second: u64) -> 
             })
             .with_context(|| format!("missing original Root {name}"))?;
         ensure!(
-            num(event, "backing_bytes")? == 2 * ROWS as u64 * MIB,
+            num(event, "backing_bytes")? == FIRST_ROOT_BYTES[0],
             "wrong retained Root size"
         );
         num(event, "at_ns")

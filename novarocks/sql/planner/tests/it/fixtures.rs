@@ -587,6 +587,7 @@ pub(super) mod authors {
     pub(crate) use novarocks_conversion_functions::ConversionFunctions as Conversion;
     pub(crate) use novarocks_digest_functions::DigestFunctions as Digest;
     pub(crate) use novarocks_json_functions::JsonFunctions as Json;
+    pub(crate) use novarocks_mv_functions::MvFunctions as Mv;
     pub(crate) use novarocks_numeric_functions::NumericFunctions as Numeric;
     pub(crate) use novarocks_string_functions::StringFunctions as Text;
     pub(crate) use novarocks_system_functions::SystemFunctions as System;

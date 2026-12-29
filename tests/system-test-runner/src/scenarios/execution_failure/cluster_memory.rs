@@ -266,7 +266,7 @@ impl Scenario for ClusterMemory {
         } else {
             limits::queries()
         };
-        let statements = queries
+        let mut statements: Vec<_> = queries
             .iter()
             .map(|sql| {
                 let mut statement = observed_statement(sql);
@@ -280,6 +280,11 @@ impl Scenario for ClusterMemory {
                 statement
             })
             .collect();
+        if self.pressure {
+            // Bound separately to place the first original. It never takes
+            // part in the probe grant.
+            statements.push(observed_statement("SELECT 484"));
+        }
         Ok(Some(self.intent.freeze_memory(
             statements,
             &control::cluster_plan(self.pressure),
@@ -359,6 +364,15 @@ impl Scenario for ClusterMemory {
 
         let result = (|| {
             if self.pressure {
+                // The first original may hold memory on A alone, so its
+                // gather must run there as well.
+                probe::place_next_singleton(
+                    context,
+                    &mut session,
+                    &check.workers,
+                    0,
+                    self.intent.take(2)?,
+                )?;
                 check.exercise(
                     context,
                     &self.intent,

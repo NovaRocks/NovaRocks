@@ -19,9 +19,14 @@ pub(super) fn declaration() -> ScenarioDeclaration {
 pub(super) const LAYOUT: Layout = Layout(410, 24, 340);
 use novarocks_dev_controls::memory::{PagePlan, PageWindow};
 
-// The physical fixtures target a Linux Worker built with 4 KiB pages. The
-// Worker must confirm both page granularities and the linked size classes.
-const PAGE: u64 = 4096;
+/// The runner and its Workers share one host. The Worker still confirms this
+/// against both its own page granularities and the linked size classes.
+pub(super) fn host_page() -> u64 {
+    // SAFETY: sysconf reads the fixed host page size and writes no memory.
+    let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    u64::try_from(bytes).expect("the host reports its page size")
+}
+
 const MIN_SUBMISSION_NS: u64 = 500_000_000;
 
 pub(super) fn page_window(
@@ -31,8 +36,27 @@ pub(super) fn page_window(
     requested: u64,
     other_bytes: u64,
 ) -> Result<PageWindow> {
+    let page = host_page();
+    window_of(
+        page,
+        plan,
+        backend_index,
+        process_bytes,
+        requested,
+        other_bytes,
+    )
+}
+
+fn window_of(
+    page: u64,
+    plan: PagePlan,
+    backend_index: usize,
+    process_bytes: u64,
+    requested: u64,
+    other_bytes: u64,
+) -> Result<PageWindow> {
     ensure!(
-        requested > 0 && requested.is_multiple_of(PAGE),
+        requested > 0 && requested.is_multiple_of(page),
         "invalid physical page request"
     );
     let mut remaining = requested;
@@ -44,7 +68,7 @@ pub(super) fn page_window(
     }
     // One page for the bounded descriptor array plus a page per extent
     // for allocator padding. The Worker confirms actual allocation sizes.
-    let overhead = PAGE * (1 + chunks.len() as u64);
+    let overhead = page * (1 + chunks.len() as u64);
     let budget_bytes = requested
         .checked_add(overhead)
         .context("physical page budget overflow")?;
@@ -59,14 +83,14 @@ pub(super) fn page_window(
         PagePlan::Overlap => ensure!(
             total < process_bytes
                 && u128::from(requested)
-                    == 9 * u128::from(process_bytes) / (10 * u128::from(PAGE)) * u128::from(PAGE),
+                    == 9 * u128::from(process_bytes) / (10 * u128::from(page)) * u128::from(page),
             "invalid overlapping purge budget"
         ),
         _ => ensure!(
             requested
                 == process_bytes
-                    .div_ceil(PAGE)
-                    .checked_mul(PAGE)
+                    .div_ceil(page)
+                    .checked_mul(page)
                     .context("process layout overflow")?,
             "wrong process page count"
         ),
@@ -78,7 +102,7 @@ pub(super) fn page_window(
         root: Default::default(),
         participants: Vec::new(),
         process_bytes,
-        page_bytes: PAGE,
+        page_bytes: page,
         chunks,
         budget_bytes,
         other_bytes,
@@ -86,7 +110,7 @@ pub(super) fn page_window(
 }
 
 // Each rpad result stays within the one MiB scalar limit. Different fill
-// characters force independent wide columns in the first accepted batch.
+// characters force independent wide columns in every accepted batch.
 fn wide(two_columns: bool) -> Query {
     let extra = if two_columns {
         ", rpad(CAST(row_no AS VARCHAR), width, 'y')"
@@ -246,7 +270,7 @@ pub(super) fn verify(h: &History, name: &str) -> Result<()> {
         .as_array()
         .context("missing allocation list")?;
     ensure!(
-        allocation["page_bytes"] == PAGE
+        allocation["page_bytes"] == window.page_bytes
             && allocation["x"] == p
             && allocation["y"] == p
             && allocation["m"] == window.budget_bytes - p

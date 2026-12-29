@@ -361,20 +361,17 @@ mod tests {
         )
     }
 
-    #[test]
-    fn analysis_consumes_the_exact_table_fact_and_has_no_catalog_fallback() {
-        let input = || SqlStatementInput::parsed_query(Box::new(query("SELECT 1 FROM orders")));
-        let source = prepare(input());
-        assert_eq!(source.needs().len(), 1);
-        let need = &source.needs()[0];
-        assert_eq!(need.relation().fqn(), "ice.db.orders");
+    fn resolved(
+        need: &CatalogRelationNeed,
+        columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
+    ) -> CatalogRelationFact {
         let identity = need.relation();
         let table = TableDef {
             name: identity.table.clone(),
-            columns: Vec::new(),
+            columns,
             iceberg_row_lineage_metadata_columns: Vec::new(),
             source: ScanSource::Sql(SqlScanSource::new(
-                crate::binding::SqlTableBindingId::new_for_test(1),
+                crate::binding::SqlTableBindingId::new_for_test(1 + need.id().get()),
                 SqlTableIdentity::try_new(
                     identity.catalog.clone(),
                     identity.namespace.clone(),
@@ -391,7 +388,17 @@ mod tests {
             &identity.namespace,
             table,
         );
-        let fact = CatalogRelationFact::resolved(need, table).unwrap();
+        CatalogRelationFact::resolved(need, table).unwrap()
+    }
+
+    #[test]
+    fn analysis_consumes_the_exact_table_fact_and_has_no_catalog_fallback() {
+        let input = || SqlStatementInput::parsed_query(Box::new(query("SELECT 1 FROM orders")));
+        let source = prepare(input());
+        assert_eq!(source.needs().len(), 1);
+        let need = &source.needs()[0];
+        assert_eq!(need.relation().fqn(), "ice.db.orders");
+        let fact = resolved(need, Vec::new());
         assert!(analyze(source, &[fact]).is_ok());
         assert!(matches!(analyze(prepare(input()), &[]),
             Err(SqlCompileError::Compilation(message))
@@ -611,35 +618,94 @@ mod tests {
         )])
     }
 
+    fn filtered_assignment(filter: &str) -> Arc<super::super::SqlWriteAssignments> {
+        use super::super::{RelationPolicyFacts, SelectedPolicy, SqlInsertPolicy};
+        let mut write = bigint_assignment();
+        Arc::make_mut(&mut write).set_insert_policy(Arc::new(SqlInsertPolicy {
+            relation: novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "orders"),
+            caller: novarocks_access_control::AccessSubject::new("alice", vec![]).unwrap(),
+            columns: vec!["id".into()],
+            hidden: vec![(
+                "_file".into(),
+                FunctionValueType::new(arrow::datatypes::DataType::Utf8, false),
+            )],
+            branch: None,
+            facts: RelationPolicyFacts {
+                filters: vec![SelectedPolicy {
+                    sql: filter.to_string(),
+                    subject: None,
+                }],
+                ..Default::default()
+            },
+        }));
+        write
+    }
+
+    #[test]
+    fn insert_policy_joins_the_unanswered_requests_of_a_table_source() {
+        for (source, filter, tables) in [
+            ("SELECT id FROM src", "id IS NOT NULL", &["src"][..]),
+            (
+                "SELECT id FROM src",
+                "id IN (SELECT id FROM permitted)",
+                &["src", "permitted"],
+            ),
+            ("SELECT id FROM src", "id IN (SELECT id FROM src)", &["src"]),
+            (
+                "VALUES (1)",
+                "id IN (SELECT id FROM permitted)",
+                &["permitted"],
+            ),
+        ] {
+            let input = SqlStatementInput::parsed_query(Box::new(query(source)));
+            let mut step = prepare(input)
+                .with_write_assignments(filtered_assignment(filter))
+                .unwrap_or_else(|error| panic!("{source} into {filter}: {error}"));
+            let mut requested = step
+                .needs()
+                .iter()
+                .map(|need| need.relation().table.as_str())
+                .collect::<Vec<_>>();
+            requested.dedup();
+            assert_eq!(requested, tables, "{source} into {filter}");
+            while !step.needs().is_empty() {
+                let facts = step
+                    .needs()
+                    .iter()
+                    .map(|need| match need.policy_request() {
+                        Some(_) => CatalogRelationFact::policies(need, Default::default()),
+                        None => resolved(
+                            need,
+                            vec![novarocks_catalog_types::schema::ColumnDef {
+                                name: "id".into(),
+                                data_type: arrow::datatypes::DataType::Int64,
+                                nullable: true,
+                                write_default: None,
+                                logical_type: None,
+                            }],
+                        ),
+                    })
+                    .collect();
+                step = step.continue_catalog(facts).unwrap();
+            }
+            let installation = installation![Collection, Value, System, Numeric, Aggregate];
+            step.analyze(
+                &[],
+                installation.metadata(),
+                installation.clone(),
+                crate::constant::test_constant_policy(),
+            )
+            .unwrap_or_else(|error| panic!("{source} into {filter}: {error}"));
+        }
+    }
+
     #[test]
     fn insert_checks_the_assigned_row_and_rejects_only_required_hidden_values() {
-        use super::super::{RelationPolicyFacts, SelectedPolicy, SqlInsertPolicy};
-        use arrow::datatypes::DataType;
         let check = |sql: &str| {
-            let mut write = bigint_assignment();
-            Arc::make_mut(&mut write).set_insert_policy(Arc::new(SqlInsertPolicy {
-                relation: novarocks_catalog_types::naming::TableIdentity::new(
-                    "ice", "db", "orders",
-                ),
-                caller: novarocks_access_control::AccessSubject::new("alice", vec![]).unwrap(),
-                columns: vec!["id".into()],
-                hidden: vec![(
-                    "_file".into(),
-                    FunctionValueType::new(DataType::Utf8, false),
-                )],
-                branch: None,
-                facts: RelationPolicyFacts {
-                    filters: vec![SelectedPolicy {
-                        sql: sql.to_string(),
-                        subject: None,
-                    }],
-                    ..Default::default()
-                },
-            }));
             let source = prepare(SqlStatementInput::parsed_query(Box::new(query(
                 "VALUES (1), (NULL)",
             ))))
-            .with_write_assignments(write)?;
+            .with_write_assignments(filtered_assignment(sql))?;
             let installation = installation![Collection, Value, System, Numeric];
             source.analyze(
                 &[],

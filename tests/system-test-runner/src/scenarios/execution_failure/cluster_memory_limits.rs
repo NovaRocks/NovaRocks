@@ -9,10 +9,20 @@ pub(super) fn declaration() -> ScenarioDeclaration {
 
 pub(super) const LIMIT_MB: u64 = 14 * UNIT_BYTES / (1 << 20);
 
+/// Count the rows of one catalog behind a projection of its input.
+///
+/// Each Worker serves one catalog, so a branch must end its scan fragment
+/// before the union. Grouping by the projected value does that and keeps the
+/// projection as its own operator, where the Task is held. The value is
+/// always one, so each branch still returns a single row.
+pub(super) fn projected_branch(catalog: &str) -> String {
+    format!(
+        "SELECT count(*) AS hits FROM {catalog}.ns.input GROUP BY strpos(rpad('x', width, 'x'), 'x')"
+    )
+}
+
 pub(super) fn queries() -> Vec<String> {
-    let inputs = ["memory_a", "memory_b", "memory_c"].map(|catalog| {
-        format!("SELECT strpos(rpad('x', width, 'x'), 'x') AS hits FROM {catalog}.ns.input")
-    });
+    let inputs = ["memory_a", "memory_b", "memory_c"].map(projected_branch);
     let body = format!(
         "SELECT sum(hits) AS hits FROM ({}) branches",
         inputs.join(" UNION ALL ")

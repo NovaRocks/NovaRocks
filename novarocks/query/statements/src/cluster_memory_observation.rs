@@ -170,6 +170,27 @@ fn stage_name(stage: Stage) -> &'static str {
 
 #[cfg(novarocks_dev_controls)]
 impl Evidence {
+    fn submission(
+        &mut self,
+        candidate: MemoryCandidate,
+        reason: ClusterMemoryFailure,
+        result: &str,
+        returned_us: u64,
+    ) {
+        let stage = match reason {
+            ClusterMemoryFailure::Pressure => Stage::Pressure,
+            _ => Stage::Limit,
+        };
+        self.body["requests"].as_array_mut().unwrap().push(json!({
+            "id": [candidate.query.high(), candidate.query.low()],
+            "stage": stage_name(stage),
+            "generation": candidate.generation,
+            "reason": label(reason),
+            "result": result,
+            "returned_us": returned_us,
+        }));
+    }
+
     fn traversal(&mut self, stage: Stage, scores: &Scores, candidates: &[MemoryCandidate]) {
         // A partial list could look like the complete ranking. Do not
         // disclose any missing identity, score, or count.
@@ -348,18 +369,12 @@ impl RoundObserver for Telemetry {
             probes.ends.push(end.clone());
         }
         #[cfg(novarocks_dev_controls)]
+        let returned_us = self.time_us(Instant::now());
+        #[cfg(novarocks_dev_controls)]
         if let Some(e) = &mut self.evidence
             && e.queries.contains(&candidate.query)
         {
-            let stage = match reason {
-                ClusterMemoryFailure::Pressure => Stage::Pressure,
-                _ => Stage::Limit,
-            };
-            e.body["requests"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"id":[candidate.query.high(),candidate.query.low()],
-                "stage":stage_name(stage), "generation":candidate.generation,"reason":label(reason),"result":result}));
+            e.submission(candidate, reason, result, returned_us);
         }
     }
 
@@ -470,6 +485,28 @@ impl Telemetry {
 mod tests {
     use super::*;
     use novarocks_coordination::memory::ClusterMemoryLimits;
+
+    #[test]
+    fn a_submission_keeps_its_original_candidate_and_return_time() {
+        let candidate = MemoryCandidate {
+            query: QueryId::new(3, 5),
+            generation: 71,
+            limits: ClusterMemoryLimits {
+                user_bytes: 30,
+                total_bytes: 40,
+            },
+        };
+        let mut e = Evidence {
+            queries: BTreeSet::from([candidate.query]),
+            body: json!({"requests": []}),
+        };
+        e.submission(candidate, ClusterMemoryFailure::Pressure, "requested", 90);
+        assert_eq!(
+            e.body["requests"],
+            json!([{"id":[3,5], "stage":"pressure", "generation":71, "reason":"pressure",
+                "result":"requested", "returned_us":90}])
+        );
+    }
 
     #[test]
     fn cluster_memory_actual_traversals_distinguish_empty_partial_and_skipped_coverage() {

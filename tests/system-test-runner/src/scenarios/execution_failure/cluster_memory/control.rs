@@ -259,13 +259,14 @@ pub(super) fn probe_plan(loads: &[probe::Load]) -> Result<MemorySchedule> {
                     add(index, 0, BeforeBlock, if index == high { 8 } else { 5 });
                 }
                 if load.name.starts_with("overlap") {
-                    let p = budget::overlap_layout().0 * MIB * 9 / 10;
+                    let page = process_memory::host_page();
+                    let p = budget::overlap_layout(page).0 * MIB * 9 / 10;
                     schedule.pages.push((
                         process_memory::page_window(
                             PagePlan::Overlap,
                             0,
                             p,
-                            p * 9 / 10 / 4096 * 4096,
+                            p * 9 / 10 / page * page,
                             UNIT_BYTES,
                         )?,
                         start..end,

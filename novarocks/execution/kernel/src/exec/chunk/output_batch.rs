@@ -709,6 +709,15 @@ impl OutputBatchBuilder {
 }
 
 impl SealedParts {
+    /// The measured size of the accepted rows, with each dictionary value
+    /// counted once per window.
+    pub(crate) fn selected_bytes(&self) -> u128 {
+        std::iter::once(&self.head)
+            .chain(&self.tail)
+            .fold(BatchSize::default(), |size, window| size.add(window.size))
+            .compact_bytes()
+    }
+
     pub(crate) fn assemble(
         mut self,
         factory: &dyn InputConstructionFactory,

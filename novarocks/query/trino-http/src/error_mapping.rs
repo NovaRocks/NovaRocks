@@ -871,6 +871,7 @@ fn service_error(
             || catalog_ddl_failure_code(input).is_some()
             || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
+            || is_insert_row_filter_violation(input)
         {
             return project_message(query_id, code, message, None, combined_effect);
         }
@@ -987,10 +988,15 @@ fn is_legacy_interval_key_collision(input: &ExecutionFailureInput) -> bool {
         && fact.reason() == novarocks_result_render::LEGACY_INTERVAL_MAP_KEY_COLLISION
 }
 
+fn is_insert_row_filter_violation(input: &ExecutionFailureInput) -> bool {
+    let fact = input.fact();
+    fact.class() == FailureClass::Data
+        && fact.reason()
+            == novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION
+}
+
 fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage<'_> {
-    if input.fact().reason()
-        == novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION
-    {
+    if is_insert_row_filter_violation(input) {
         return PublicMessage::Borrowed(
             novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_MESSAGE,
         );
@@ -1040,6 +1046,9 @@ fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
 }
 
 fn execution_code(input: &ExecutionFailureInput) -> Code {
+    if is_insert_row_filter_violation(input) {
+        return Code::PermissionDenied;
+    }
     if is_legacy_interval_key_collision(input) {
         return Code::NotSupported;
     }
@@ -1075,10 +1084,6 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     };
     use novarocks_execution_types::failure::sql_reason::OPTIMIZER_TIMEOUT;
     match (fact.class(), fact.reason()) {
-        (
-            FailureClass::Data,
-            novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
-        ) => return Code::PermissionDenied,
         (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
         (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,
         (FailureClass::Data, JSON_VALUE_RESULT_ERROR) => return Code::JsonValueResult,
