@@ -41,24 +41,28 @@ fn source_table(selected_catalog_name: &CatalogName) -> ConnectorTableIdentity {
 fn seed_source(setup: &ConnectorCatalogMutationSession, selected_catalog_name: &CatalogName) {
     let columns = vec![
         ConnectorColumnDefinition {
+            comment: None,
             name: "id".into(),
             data_type: ConnectorDataType::BigInt,
             nullable: false,
             default: Some(ConnectorDefaultValue::Int(7)),
         },
         ConnectorColumnDefinition {
+            comment: None,
             name: "narrow".into(),
             data_type: ConnectorDataType::SmallInt,
             nullable: true,
             default: None,
         },
         ConnectorColumnDefinition {
+            comment: None,
             name: "bytes".into(),
             data_type: ConnectorDataType::Binary,
             nullable: false,
             default: None,
         },
         ConnectorColumnDefinition {
+            comment: None,
             name: "items".into(),
             data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::BigInt)),
             nullable: true,
@@ -199,24 +203,28 @@ async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_
         .unwrap();
     let expected = vec![
         TableColumnDef {
+            comment: None,
             name: "id".into(),
             data_type: SqlType::BigInt,
             nullable: false,
-            default: None,
+            default: Some(novarocks_sql::semantic::DefaultLiteral::Int(7)),
         },
         TableColumnDef {
+            comment: None,
             name: "narrow".into(),
             data_type: SqlType::SmallInt,
             nullable: true,
             default: None,
         },
         TableColumnDef {
+            comment: None,
             name: "bytes".into(),
             data_type: SqlType::Binary,
             nullable: false,
             default: None,
         },
         TableColumnDef {
+            comment: None,
             name: "items".into(),
             data_type: SqlType::Array(Box::new(SqlType::BigInt)),
             nullable: true,
@@ -282,7 +290,7 @@ async fn like_columns_and_create_publish_with_one_original_metadata_admission() 
     .unwrap();
     let (mut action, _) = fixture
         .action_for(
-            "CREATE TABLE ice.atomic.events (LIKE ice.atomic.like_source)",
+            "CREATE TABLE ice.atomic.events (LIKE ice.atomic.like_source) WITH (format_version = 3)",
             Some(columns),
             Some(io),
         )
@@ -310,7 +318,7 @@ async fn like_columns_and_create_publish_with_one_original_metadata_admission() 
         ["id", "narrow", "bytes", "items"]
     );
     assert!(fields[0].required);
-    assert!(fields[0].write_default.is_none());
+    assert_eq!(fields[0].write_default, Some(super::Literal::long(7)));
     fixture.close(action, false).await;
     assert!(original_io.upgrade().is_none());
 }

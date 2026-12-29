@@ -1182,10 +1182,7 @@ mod tests {
 
     #[test]
     fn unsupported_create_options_are_rejected_from_their_real_nodes() {
-        use crate::sql::{
-            dml_admission::DmlAdmissionError,
-            property_evaluation::table::validate_trino_create_table,
-        };
+        use crate::sql::property_evaluation::table::validate_trino_create_table;
         use novarocks_sql::compiler::SqlCompileControl;
 
         let error = admit("CREATE OR REPLACE TABLE t (id BIGINT)").unwrap_err();
@@ -1194,33 +1191,16 @@ mod tests {
         assert_eq!(user.message(), "CREATE OR REPLACE TABLE is not supported");
 
         let control = SqlCompileControl::unbounded();
-        for (sql, message) in [
-            (
-                "CREATE TABLE t (LIKE s INCLUDING PROPERTIES)",
-                "CREATE TABLE LIKE INCLUDING PROPERTIES is not supported",
-            ),
-            (
-                "CREATE TABLE t (id BIGINT, LIKE s)",
-                "CREATE TABLE LIKE must be the only table element",
-            ),
+        for sql in [
+            "CREATE TABLE t (LIKE s INCLUDING PROPERTIES)",
+            "CREATE TABLE t (id BIGINT, LIKE s)",
         ] {
             let TrinoStatementAction::Prepare(TrinoStatementPreparation::CreateTable(table)) =
                 admit(sql).unwrap()
             else {
                 panic!("CREATE TABLE must reach target preparation: {sql}");
             };
-            let ast::TrinoTableElement::Like(like) = table.elements.last().unwrap() else {
-                panic!("expected the original LIKE element: {sql}");
-            };
-            let error = validate_trino_create_table(sql, &table, &control).unwrap_err();
-            assert_eq!(
-                error.user_error(),
-                Some(
-                    &DmlAdmissionError::CreateTableUnsupportedForm
-                        .to_user_error(sql, like.span, message)
-                ),
-                "{sql}"
-            );
+            validate_trino_create_table(sql, &table, &control).unwrap();
         }
     }
 }

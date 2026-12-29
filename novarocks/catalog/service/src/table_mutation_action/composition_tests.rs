@@ -408,7 +408,13 @@ impl Fixture {
             (TrinoTablePropertyOutput::Mutation(prepared), None) => prepared,
             (TrinoTablePropertyOutput::Like(table), Some(columns)) => tokio::time::timeout(
                 Duration::from_secs(10),
-                source.evaluate(move || table.finish(columns)),
+                source.evaluate(move || {
+                    let output = table.append(columns, Vec::new())?;
+                    let TrinoTablePropertyOutput::Mutation(prepared) = output else {
+                        panic!("Test requires exactly one source");
+                    };
+                    Ok::<_, novarocks_query::session_error::QueryServiceError>(prepared)
+                }),
             )
             .await
             .unwrap()
@@ -821,6 +827,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
                         table: Arc::from("events"),
                     },
                     columns: vec![ConnectorColumnDefinition {
+                        comment: None,
                         name: Arc::from("id"),
                         data_type: ConnectorDataType::BigInt,
                         nullable: false,

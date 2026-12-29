@@ -420,6 +420,7 @@ fn execute_alter_iceberg_schema(
             position,
         } => {
             let column = TableColumnDef {
+                comment: None,
                 name,
                 data_type,
                 nullable: true,
@@ -626,11 +627,88 @@ pub fn create_like_column(
         .declared_value_type()
         .map_err(|error| error.to_string())?;
     Ok(TableColumnDef {
+        comment: None,
         name: column.name.clone(),
         data_type: novarocks_sql::column_value_type::sql_type_from_value_type(&declared)
             .map_err(|error| error.to_string())?,
         nullable: column.nullable,
-        default: None,
+        default: column
+            .write_default
+            .as_ref()
+            .map(like_default)
+            .transpose()?,
+    })
+}
+
+fn like_default(
+    value: &novarocks_catalog_types::schema::ColumnDefault,
+) -> Result<novarocks_sql::semantic::DefaultLiteral, String> {
+    use novarocks_catalog_types::schema::ColumnDefault as Source;
+    use novarocks_scalar_types::{
+        TemporalMicros, TemporalPrecision as Precision, TemporalType, TemporalValue, TimeZoneKey,
+    };
+    use novarocks_sql::semantic::DefaultLiteral as Target;
+    let timestamp = |raw: i64, precision: Precision, zoned: bool| {
+        let picos = i128::from(raw) * i128::from(precision.picosecond_step());
+        let instant =
+            TemporalMicros::from_picos(picos).ok_or("Timestamp default is out of range")?;
+        Ok::<_, String>(if zoned {
+            Target::Temporal {
+                data_type: TemporalType::TimestampWithTimeZone(precision),
+                value: TemporalValue::TimestampWithTimeZone {
+                    instant,
+                    zone: TimeZoneKey::UTC,
+                },
+            }
+        } else {
+            Target::Temporal {
+                data_type: TemporalType::Timestamp(precision),
+                value: TemporalValue::Timestamp(instant),
+            }
+        })
+    };
+    Ok(match value {
+        Source::Null => Target::Null,
+        Source::Boolean(v) => Target::Bool(*v),
+        Source::Int32(v) => Target::Int(i64::from(*v)),
+        Source::Int64(v) => Target::Int(*v),
+        Source::Float32 { bits } => Target::Float(f64::from(f32::from_bits(*bits))),
+        Source::Float64 { bits } => Target::Float(f64::from_bits(*bits)),
+        Source::Decimal {
+            unscaled, scale, ..
+        } => Target::Decimal {
+            unscaled: *unscaled,
+            scale: *scale,
+        },
+        Source::String(v) => Target::String(v.clone()),
+        Source::Uuid(v) => Target::Uuid(*v),
+        Source::Binary(v) | Source::Fixed { bytes: v, .. } => Target::Binary(v.clone()),
+        Source::Date { days_since_epoch } => Target::Date(*days_since_epoch),
+        Source::TimeMicros {
+            micros_since_midnight,
+        } => Target::Temporal {
+            data_type: TemporalType::Time(Precision::MICROSECONDS),
+            value: TemporalValue::Time(
+                micros_since_midnight
+                    .checked_mul(1_000_000)
+                    .ok_or("Time default is out of range")?,
+            ),
+        },
+        Source::TimestampMicros { micros_since_epoch } => {
+            timestamp(*micros_since_epoch, Precision::MICROSECONDS, false)?
+        }
+        Source::TimestamptzMicros { micros_since_epoch } => {
+            timestamp(*micros_since_epoch, Precision::MICROSECONDS, true)?
+        }
+        Source::TimestampNanos { nanos_since_epoch } => {
+            timestamp(*nanos_since_epoch, Precision::NANOSECONDS, false)?
+        }
+        Source::TimestamptzNanos { nanos_since_epoch } => {
+            timestamp(*nanos_since_epoch, Precision::NANOSECONDS, true)?
+        }
+        Source::Array(items) if items.is_empty() => Target::String("[]".into()),
+        Source::Map(items) if items.is_empty() => Target::String("{}".into()),
+        _ => return Err("CREATE TABLE LIKE cannot represent this nested column default".into()),
     })
 }
 
@@ -1006,6 +1084,7 @@ mod tests {
                         segments: Vec::new(),
                     },
                     column: novarocks_connector_types::ConnectorColumnDefinition {
+                        comment: None,
                         name: "payload".into(),
                         data_type: novarocks_connector_types::ConnectorDataType::Variant,
                         nullable: true,

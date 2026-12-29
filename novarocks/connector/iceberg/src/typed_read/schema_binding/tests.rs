@@ -1087,6 +1087,7 @@ async fn list_and_map_binary_sdk_file_preserves_nested_values_and_storage() {
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     let column = |name: &str, data_type| ConnectorColumnDefinition {
+        comment: None,
         name: name.into(),
         data_type,
         nullable: true,

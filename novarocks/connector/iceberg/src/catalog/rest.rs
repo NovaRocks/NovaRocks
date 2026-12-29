@@ -1942,6 +1942,7 @@ mod tests {
             ConnectorCatalogMutationOperation::CreateTable {
                 table: table("present"),
                 columns: vec![ConnectorColumnDefinition {
+                    comment: None,
                     name: Arc::from("id"),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,

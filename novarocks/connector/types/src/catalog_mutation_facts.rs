@@ -228,6 +228,7 @@ pub enum ConnectorDefaultValue {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConnectorColumnDefinition {
+    pub comment: Option<Arc<str>>,
     pub name: Arc<str>,
     pub data_type: ConnectorDataType,
     pub nullable: bool,

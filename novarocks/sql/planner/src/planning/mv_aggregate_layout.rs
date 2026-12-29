@@ -73,6 +73,7 @@ pub struct SqlMvAggregateStateColumn {
 impl SqlMvAggregateStateColumn {
     pub(super) fn new(name: String, value_type: FunctionValueType) -> Result<Self, String> {
         let ddl = TableColumnDef {
+            comment: None,
             name,
             data_type: mv_value_type_to_sql_type(&value_type)?,
             nullable: value_type.nullable(),
@@ -406,6 +407,7 @@ fn physical_column(
 ) -> SqlMvAggregatePhysicalColumn {
     SqlMvAggregatePhysicalColumn::new(
         TableColumnDef {
+            comment: None,
             name,
             data_type,
             nullable,

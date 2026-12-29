@@ -41,10 +41,10 @@ CREATE TABLE p14_bad_table (id bigint WITH (p = 1));
 
 -- query 6
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE TABLE p14_bad_table (LIKE p14_source INCLUDING PROPERTIES);
+CREATE TABLE p14_bad_table (LIKE p14_source INCLUDING PROPERTIES, LIKE p14_source INCLUDING PROPERTIES);
 
 -- query 7
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
 CREATE TABLE p14_bad_table (LIKE p14_source, id bigint);
 
 -- query 8

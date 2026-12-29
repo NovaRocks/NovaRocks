@@ -142,18 +142,15 @@ fn table_like(
                 after_columns += 1;
             }
             TrinoTableElement::Like(like) => {
-                if statement.elements.len() != 1 {
+                if like.properties_option == Some(LikePropertiesOption::Including)
+                    && sources
+                        .iter()
+                        .any(|source: &LikeSource| source.including_properties)
+                {
                     return Err(unsupported(
                         source,
                         like.span,
-                        "CREATE TABLE LIKE must be the only table element",
-                    ));
-                }
-                if like.properties_option == Some(LikePropertiesOption::Including) {
-                    return Err(unsupported(
-                        source,
-                        like.span,
-                        "CREATE TABLE LIKE INCLUDING PROPERTIES is not supported",
+                        "Only one LIKE clause can specify INCLUDING PROPERTIES",
                     ));
                 }
                 for part in &like.table_name.parts {
@@ -736,13 +733,8 @@ mod tests {
         let control = SqlCompileControl::unbounded();
         for (source, message, anchor) in [
             (
-                "CREATE TABLE lake.ns.t (LIKE lake.ns.src INCLUDING PROPERTIES)",
-                "CREATE TABLE LIKE INCLUDING PROPERTIES is not supported",
-                "LIKE",
-            ),
-            (
-                "CREATE TABLE lake.ns.t (id bigint, LIKE lake.ns.src)",
-                "CREATE TABLE LIKE must be the only table element",
+                "CREATE TABLE lake.ns.t (LIKE lake.ns.src INCLUDING PROPERTIES, LIKE lake.ns.other INCLUDING PROPERTIES)",
+                "Only one LIKE clause can specify INCLUDING PROPERTIES",
                 "LIKE",
             ),
             (

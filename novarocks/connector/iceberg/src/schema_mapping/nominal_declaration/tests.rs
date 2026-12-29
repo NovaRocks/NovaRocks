@@ -233,6 +233,7 @@ fn assigned_ids_follow_matched_columns_in_schema_order() {
         .build()
         .unwrap();
     let column = |name: &str, data_type| ConnectorColumnDefinition {
+        comment: None,
         name: name.into(),
         data_type,
         nullable: true,

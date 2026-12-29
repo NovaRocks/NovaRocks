@@ -275,6 +275,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     let replacement = ConnectorAggregateStateFieldReplacement {
         original_field_id: Bytes::copy_from_slice(&2_i32.to_be_bytes()),
         column: ConnectorColumnDefinition {
+            comment: None,
             name: "_mv_state_0_0".into(),
             data_type: ConnectorDataType::Binary,
             nullable: false,
@@ -307,12 +308,14 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
         let definition = ConnectorAggregateStateLayoutDefinition {
             columns: vec![
                 ConnectorColumnDefinition {
+                    comment: None,
                     name: "id".into(),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,
                     default: None,
                 },
                 ConnectorColumnDefinition {
+                    comment: None,
                     name: state_field.into(),
                     ..replacement.column
                 },

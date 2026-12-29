@@ -55,10 +55,7 @@ use novarocks_query::{
     internal_result_cpu::InternalResultCpu, io_admission::MetadataIoAdmission,
     planning_cpu::CoordinatorPlanningCpuSource,
 };
-use novarocks_sql::{
-    compiler::SqlCompileControl,
-    semantic::{ObjectName, TableColumnDef},
-};
+use novarocks_sql::{compiler::SqlCompileControl, semantic::ObjectName};
 use novarocks_sql_parser::ast::{StatementSaveMode, TrinoCreateTable};
 use std::{
     future::Future,
@@ -106,20 +103,7 @@ pub async fn authorize_create(
         TableName::new(table.namespace.as_ref(), table.table.as_ref())
     };
     if let Some((source, schema)) = like {
-        // LIKE observes the whole source declaration before the copying step
-        // removes hidden fields.
-        access
-            .check_select_from_columns(
-                source.catalog_name.as_str(),
-                name(source),
-                None,
-                schema
-                    .fields()
-                    .iter()
-                    .map(|field| field.name().clone())
-                    .collect(),
-            )
-            .await?;
+        authorize_like(access, source, schema, false).await?;
     }
     access
         .check_catalog(
@@ -129,8 +113,37 @@ pub async fn authorize_create(
         .await
 }
 
+async fn authorize_like(
+    access: &StatementAccess,
+    source: &ConnectorTableIdentity,
+    schema: &arrow::datatypes::Schema,
+    properties: bool,
+) -> AccessResult {
+    let name = || TableName::new(source.namespace.as_ref(), source.table.as_ref());
+    access
+        .check_select_from_columns(
+            source.catalog_name.as_str(),
+            name(),
+            None,
+            schema
+                .fields()
+                .iter()
+                .map(|field| field.name().clone())
+                .collect(),
+        )
+        .await?;
+    if properties {
+        access
+            .check_catalog(
+                source.catalog_name.as_str(),
+                CatalogAction::ShowCreateTable(name()),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 enum Prepared {
-    Like(Vec<TableColumnDef>),
     Table(PreparedTableMutationInput),
     Trino(TrinoTablePropertyOutput),
 }
@@ -229,7 +242,6 @@ enum Phase {
     TrinoProperties,
     NoOp,
     Read,
-    LikeColumns,
     Properties,
 }
 struct Action {
@@ -431,7 +443,15 @@ impl Action {
                             self.phase = Phase::Properties;
                         }
                         TrinoTablePropertyOutput::Like(input) => {
-                            self.start_like(&input.table.likes[0].table)?;
+                            if let Some(read) = tail.read.as_mut() {
+                                self.continued_io =
+                                    Some(read.take_completed_io().ok_or_else(|| {
+                                        internal_error(
+                                            "LIKE read lost its original I/O continuation",
+                                        )
+                                    })?);
+                            }
+                            self.start_like(&input.next().table)?;
                             self.trino_like = Some(input);
                         }
                     }
@@ -444,51 +464,71 @@ impl Action {
                             .expect("original LIKE read")
                             .poll_read(owner, cx)
                     )?;
+                    let table = self.trino_like.take().expect("original typed LIKE input");
+                    let include = table.next().including_properties;
+                    let target = self
+                        .create_target
+                        .clone()
+                        .expect("CREATE TABLE LIKE target");
+                    if include && target.catalog_name != metadata.identity.catalog_name {
+                        return Poll::Ready(Err(unsupported_statement(
+                            &self.source,
+                            novarocks_sql_parser::SYNTHETIC,
+                            "LIKE INCLUDING PROPERTIES across catalogs",
+                        )));
+                    }
+                    let planning = tail
+                        .read
+                        .as_ref()
+                        .expect("original LIKE read")
+                        .planning()
+                        .clone();
+                    let command = self
+                        .command
+                        .as_ref()
+                        .expect("original table command")
+                        .clone();
                     let input = LikeColumnsCpuInput {
                         metadata,
                         control: self.control.clone(),
                     };
                     let cpu = tail.cpu.clone();
                     let access = self.access.clone();
-                    let target = self.create_target.take().expect("CREATE TABLE LIKE target");
                     let cancellation = self.cancellation.clone();
                     tail.preparation = Some(Box::pin(async move {
                         let result = tokio::select! {
                             biased;
-                            reason = cancellation.cancelled() => Err(cancellation_error(reason)),
-                            checked = authorize_create(
-                                &access,
-                                &target,
-                                Some((&input.metadata.identity, input.metadata.schema())),
-                            ) => checked.map_err(QueryServiceError::from),
+                            reason = cancellation.cancelled()=>Err(cancellation_error(reason)),
+                            checked=authorize_like(&access,&input.metadata.identity,input.metadata.schema(),include)=>checked.map_err(QueryServiceError::from),
                         };
                         if let Err(error) = result {
                             return Ok(Err(error));
                         }
-                        cpu.evaluate(move || input.run())
-                            .await
-                            .map(|r| r.map(Prepared::Like))
+                        let output=cpu.evaluate(move || {
+                            let inherited=if include {
+                                let context=novarocks_query::preparation::request::context_for_planning_pin_typed(
+                                    &planning,command.connector_context().clone()
+                                ).map_err(crate::like_source_read::connector)?;
+                                planning.binding().metadata().table_definition_properties(&input.metadata,&context)
+                                    .map_err(crate::like_source_read::connector)?
+                            } else {
+                                Vec::new()
+                            };
+                            table.append(input.run()?,inherited)
+                        }).await?;
+                        if let Ok(TrinoTablePropertyOutput::Mutation(_)) = &output {
+                            let result = tokio::select! {
+                                biased;
+                                reason=cancellation.cancelled()=>Err(cancellation_error(reason)),
+                                checked=authorize_create(&access,&target,None)=>checked.map_err(QueryServiceError::from),
+                            };
+                            if let Err(error) = result {
+                                return Ok(Err(error));
+                            }
+                        }
+                        Ok(output.map(Prepared::Trino))
                     }));
-                    self.phase = Phase::LikeColumns;
-                }
-                Phase::LikeColumns => {
-                    let tail = self.tail.as_mut().expect("same table residual");
-                    std::task::ready!(tail.poll_turn(cx));
-                    let prepared = tail
-                        .prepared
-                        .take()
-                        .expect("original LIKE column CPU response")?;
-                    let Prepared::Like(columns) = prepared else {
-                        unreachable!("same finite LIKE CPU case")
-                    };
-                    let table = self.trino_like.take().expect("original typed LIKE input");
-                    let cpu = tail.cpu.clone();
-                    tail.preparation = Some(Box::pin(async move {
-                        cpu.evaluate(move || table.finish(columns))
-                            .await
-                            .map(|r| r.map(Prepared::Table))
-                    }));
-                    self.phase = Phase::Properties;
+                    self.phase = Phase::TrinoProperties;
                 }
                 Phase::Properties => {
                     let tail = self.tail.as_mut().expect("same table residual");

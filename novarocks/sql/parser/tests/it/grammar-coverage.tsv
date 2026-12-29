@@ -2006,7 +2006,7 @@ alternative	columnDefinition	1		g1.b1	CREATE TABLE lake.ns.t (id bigint DEFAULT 
 alternative	columnDefinition	1		g2.b1	CREATE TABLE lake.ns.t (id bigint NOT NULL)	supported	accept	reviewed-grammar-path	none
 alternative	columnDefinition	1		g3.b1	CREATE TABLE lake.ns.t (id bigint COMMENT 'note')	supported	accept	reviewed-grammar-path	none
 alternative	columnDefinition	1		g4.b1	CREATE TABLE lake.ns.t (id bigint WITH (example_option = 1))	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	likeClause	1		g1.b1.g1.b1	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table INCLUDING PROPERTIES)	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	likeClause	1		g1.b1.g1.b1	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table INCLUDING PROPERTIES)	supported	accept	reviewed-grammar-path	none
 alternative	likeClause	1		g1.b1.g1.b2	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table EXCLUDING PROPERTIES)	supported	accept	reviewed-grammar-path	none
 alternative	likeClause	1		g1.b1	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table EXCLUDING PROPERTIES)	supported	accept	reviewed-grammar-path	none
 alternative	propertyAssignments	1		g1.b1	CREATE TABLE lake.ns.t (id bigint) WITH (format = 'PARQUET', format_version = 3)	supported	accept	reviewed-grammar-path	none

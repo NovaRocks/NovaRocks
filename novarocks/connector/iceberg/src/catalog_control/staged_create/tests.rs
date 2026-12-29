@@ -393,6 +393,7 @@ fn stateless_mv_output_declaration_preserves_nested_required_fields() {
     use crate::iceberg::spec::Type;
 
     let columns = [ConnectorColumnDefinition {
+        comment: None,
         name: "payload".into(),
         data_type: ConnectorDataType::Struct(vec![
             ConnectorStructField {
@@ -485,12 +486,14 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
 
     let columns = [
         ConnectorColumnDefinition {
+            comment: None,
             name: "sum_state".into(),
             data_type: ConnectorDataType::Binary,
             nullable: false,
             default: None,
         },
         ConnectorColumnDefinition {
+            comment: None,
             name: "group_items".into(),
             data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Binary)),
             nullable: true,
@@ -547,6 +550,7 @@ fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
         }]);
     }
     let columns = vec![ConnectorColumnDefinition {
+        comment: None,
         name: "deep".into(),
         data_type,
         nullable: true,
@@ -638,6 +642,7 @@ fn json_columns_and_shredding_properties_refuse_ctas_before_any_request() {
     ] {
         let mut request = stage_http_request(&adapter, context());
         request.columns = vec![ConnectorColumnDefinition {
+            comment: None,
             name: Arc::from("payload"),
             data_type,
             nullable: true,
@@ -740,6 +745,7 @@ pub(super) fn stage_http_request(
                 table: Arc::from("t"),
             },
             vec![ConnectorColumnDefinition {
+                comment: None,
                 name: Arc::from("id"),
                 data_type: novarocks_connector_types::ConnectorDataType::BigInt,
                 nullable: false,
@@ -1260,6 +1266,7 @@ fn ordinary_ctas_binds_narrow_integers_to_target_field_ids() {
         ("tiny", ConnectorDataType::TinyInt),
     ] {
         request.columns.push(ConnectorColumnDefinition {
+            comment: None,
             name: name.into(),
             data_type,
             nullable: true,

@@ -6128,6 +6128,7 @@ mod tests {
             connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: false,
@@ -6256,6 +6257,7 @@ mod tests {
                     table: "events".into(),
                 },
                 columns: vec![ConnectorColumnDefinition {
+                    comment: None,
                     name: "id".into(),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,
@@ -7497,6 +7499,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: true,
@@ -7590,6 +7593,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: true,
@@ -7855,6 +7859,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: false,
@@ -7936,6 +7941,7 @@ mod tests {
         let change = ConnectorSchemaChange::AddColumn {
             parent: ConnectorColumnPath { segments: vec![] },
             column: ConnectorColumnDefinition {
+                comment: None,
                 name: "name".into(),
                 data_type: ConnectorDataType::String,
                 nullable: true,
@@ -8764,6 +8770,7 @@ mod tests {
             &ConnectorSchemaChange::AddColumn {
                 parent: ConnectorColumnPath { segments: vec![] },
                 column: ConnectorColumnDefinition {
+                    comment: None,
                     name: "renamed".into(),
                     data_type: ConnectorDataType::Int,
                     nullable: true,
@@ -8864,6 +8871,7 @@ mod tests {
             table: "fresh".into(),
         };
         let column = |name: &str, data_type| ConnectorColumnDefinition {
+            comment: None,
             name: name.into(),
             data_type,
             nullable: true,
@@ -8936,6 +8944,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "t".into(),
                 data_type: ConnectorDataType::TinyInt,
                 nullable: true,
@@ -9016,6 +9025,7 @@ mod tests {
                 &connector,
                 &table,
                 &[ConnectorColumnDefinition {
+                    comment: None,
                     name: "id".into(),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,
@@ -9080,6 +9090,7 @@ mod tests {
                 changes: vec![ConnectorSchemaChange::AddColumn {
                     parent: ConnectorColumnPath { segments: vec![] },
                     column: ConnectorColumnDefinition {
+                        comment: None,
                         name: "extra".into(),
                         data_type: ConnectorDataType::Int,
                         nullable: true,
@@ -9365,6 +9376,7 @@ mod tests {
             alter(ConnectorSchemaChange::AddColumn {
                 parent: ConnectorColumnPath { segments: parent },
                 column: ConnectorColumnDefinition {
+                    comment: None,
                     name: name.into(),
                     data_type: json.clone(),
                     nullable: true,
@@ -9463,6 +9475,7 @@ mod tests {
                 };
             }
             ConnectorColumnDefinition {
+                comment: None,
                 name: "deep".into(),
                 data_type,
                 nullable: true,
@@ -11790,6 +11803,7 @@ mod tests {
                 &connector,
                 &table,
                 &[ConnectorColumnDefinition {
+                    comment: None,
                     name: "id".into(),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,
@@ -13388,6 +13402,7 @@ mod tests {
             table: "t".into(),
         };
         let column = ConnectorColumnDefinition {
+            comment: None,
             name: "id".into(),
             data_type: ConnectorDataType::Int,
             nullable: false,

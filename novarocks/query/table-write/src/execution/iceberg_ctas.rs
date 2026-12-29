@@ -55,6 +55,7 @@ pub fn source_column_to_table_column_def(
     let data_type = novarocks_sql::column_value_type::sql_type_from_value_type(value)
         .map_err(|error| format!("CTAS: source type not supported: {error}"))?;
     Ok(TableColumnDef {
+        comment: None,
         name: name.to_owned(),
         data_type,
         nullable: value.nullable(),

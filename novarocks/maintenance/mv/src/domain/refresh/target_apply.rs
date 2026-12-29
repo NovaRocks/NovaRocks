@@ -32,6 +32,7 @@ pub(crate) fn join_apply_key_table_column() -> TableColumnDef {
 fn internal_target_column(kind: SqlMvInternalTargetColumn) -> TableColumnDef {
     let facts = mv_internal_target_column(kind);
     TableColumnDef {
+        comment: None,
         name: facts.name,
         data_type: facts.data_type,
         nullable: facts.nullable,

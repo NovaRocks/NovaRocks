@@ -66,3 +66,37 @@ ALTER TABLE IF EXISTS ${case_db}.dst DROP COLUMN IF EXISTS remark;
 
 -- query 8
 SELECT id, name, v FROM ${case_db}.dst ORDER BY id;
+
+-- query 9
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.extra (n BIGINT DEFAULT 7 NOT NULL COMMENT 'copied') WITH (format_version = 3);
+CREATE TABLE ${case_db}.combined (
+  prefix_col INTEGER,
+  LIKE ${case_db}.src,
+  middle_col INTEGER,
+  LIKE ${case_db}.extra EXCLUDING PROPERTIES,
+  suffix_col VARCHAR
+) WITH (format_version = 3);
+INSERT INTO ${case_db}.combined (prefix_col, id, name, v, middle_col, suffix_col)
+VALUES (1, 2, 'three', 4, 5, 'last');
+
+-- query 10
+SELECT * FROM ${case_db}.combined;
+
+-- query 11
+-- @result_contains=COMMENT 'copied'
+SHOW CREATE TABLE ${case_db}.combined;
+
+-- query 12
+-- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
+CREATE TABLE ${case_db}.collision (LIKE ${case_db}.src, LIKE ${case_db}.dst);
+
+-- query 13
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.inherited (LIKE ${case_db}.extra INCLUDING PROPERTIES)
+WITH (location = '${iceberg_rest_warehouse}/${case_db}/inherited');
+INSERT INTO ${case_db}.inherited VALUES (42);
+
+-- query 14
+-- @result_contains=format_version = 3
+SHOW CREATE TABLE ${case_db}.inherited;
