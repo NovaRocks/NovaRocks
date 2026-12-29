@@ -80,10 +80,6 @@ impl Purpose {
             (Self::Io, Statement::Insert(insert)) => Ok(Prepare(Preparation::IoInsert(insert))),
             (Self::Text, Statement::Query(query)) => Ok(Query(TrinoQueryAction::Explain(query))),
             (Self::Text, Statement::Delete(delete)) => {
-                if let Some(predicate) = &delete.predicate {
-                    crate::sql::dml_admission::admit_delete_predicate(source, predicate)
-                        .map_err(QueryServiceError::from_user_error)?;
-                }
                 Ok(Prepare(Preparation::ExplainDelete(delete)))
             }
             (Self::Text, Statement::RefreshMaterializedView(refresh)) => Ok(Prepare(
