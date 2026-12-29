@@ -524,6 +524,8 @@ impl ClientQueryObservation {
 
 #[derive(Debug)]
 pub struct ClientQueryDetail {
+    pub process: novarocks_cluster_types::CoordinatorProcessId,
+    pub current_group: Option<novarocks_query_admission::AdmissionPath>,
     pub failure_message: Option<ClientQueryText>,
     pub observation: ClientQueryObservation,
     pub execution_started: Option<SystemTime>,
@@ -1508,7 +1510,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 || (StatementExecutionSnapshot::default(), Box::default(), true),
                 |execution| execution.detail_observation(pruned),
             );
-            return ClientQueryDetailLookup::Found(ClientQueryDetail {
+            let admission = live.registration.0.admission.get().map(|a| a.admission.clone());
+            let mut detail = ClientQueryDetail {
+                process: self.process,
+                current_group: None,
                 failure_message: None,
                 observation: live.observe(COLUMNS, now),
                 execution_started: live
@@ -1531,7 +1536,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 },
                 pruned,
                 storage_unavailable,
-            });
+            };
+            drop(state);
+            detail.current_group = admission.and_then(|a| a.active_path());
+            return ClientQueryDetailLookup::Found(detail);
         }
         let Some(row) = queries.history.get_live(expected.as_str(), now.monotonic) else {
             return ClientQueryDetailLookup::Missing;
@@ -1540,6 +1548,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             return ClientQueryDetailLookup::Missing;
         }
         ClientQueryDetailLookup::Found(row.detail(
+            self.process,
             COLUMNS,
             now,
             pruned,

@@ -29,7 +29,7 @@ pub(crate) fn trace_shutdown_stage(stage: &'static str) {
     );
 }
 
-mod quota_refresh;
+pub(crate) mod quota_refresh;
 mod workload_progress;
 use workload_progress::WorkloadJob;
 
@@ -229,6 +229,8 @@ struct CoordinatorExecutionRuntimeOwner {
     supervision_joined: bool,
     deadline_supervisor: WorkloadJob,
     quota_refresh: WorkloadJob,
+    memory_handoff: Option<tokio::sync::oneshot::Sender<quota_refresh::memory::Source>>,
+    applied_memory: quota_refresh::Applied,
     dispatcher: DispatchExecutorOwner,
     cpu: CoordinatorCpuExecutorOwner,
     /// The original strong pool capability outlives the worker owner.
@@ -281,6 +283,9 @@ impl CoordinatorExecutionRuntimeOwner {
                 )
             })?;
         let (dispatch, notifications) = WorkloadJob::channel();
+        let (memory_handoff, input) = resource_groups.as_ref()
+            .map(|_| tokio::sync::oneshot::channel()).unzip();
+        let applied_memory = quota_refresh::Applied::default();
         let mut statements = match resource_groups {
             Some(manager) => StatementService::with_manager(manager, dispatch),
             None => StatementService::new(workload_config.clone(), dispatch).map_err(|error| {
@@ -355,6 +360,8 @@ impl CoordinatorExecutionRuntimeOwner {
             quota_refresh::run(
                 statements.admission.clone(),
                 stopped,
+                input,
+                applied_memory.clone(),
                 #[cfg(test)]
                 refresh_gate,
             )
@@ -371,6 +378,8 @@ impl CoordinatorExecutionRuntimeOwner {
             supervision_joined: false,
             deadline_supervisor,
             quota_refresh,
+            memory_handoff,
+            applied_memory,
             dispatcher,
             cpu,
             _retained_internal_result_cpu_runtime: internal_result_cpu_runtime,
@@ -1472,6 +1481,7 @@ impl CoordinatorApplicationHost {
         if let Some(executions) = &self.executions {
             executions.running.stop_accepting();
         }
+        self.execution_runtime_owner.quota_refresh.request_stop();
         if let Some(manager) = &self.memory_manager {
             manager.stop();
         }
@@ -1556,7 +1566,19 @@ impl CoordinatorApplicationHost {
                 .as_mut()
                 .and_then(|s| s.memory_probes.take()),
         ));
-        self.execution_runtime_owner.statement_control_installed = true;
+        let runtime = &mut self.execution_runtime_owner;
+        if let Some(sender) = runtime.memory_handoff.take() {
+            let subscription = self.memory_manager.as_ref().unwrap().subscribe();
+            if let Err(error) = runtime.applied_memory.install(
+                &runtime.statements.admission,
+                quota_refresh::memory::Source::new(subscription),
+                sender,
+            ) {
+                runtime.close_admission();
+                return Err(CoordinatorApplicationError::server(error));
+            }
+        }
+        runtime.statement_control_installed = true;
         Ok(())
     }
 
@@ -1684,6 +1706,10 @@ impl CoordinatorApplicationHost {
     /// connector contracts are not asynchronous yet.
     pub(crate) fn dispatch_executor(&self) -> DispatchExecutor {
         self.execution_runtime_owner.dispatch_executor()
+    }
+
+    pub(crate) fn applied_memory(&self) -> quota_refresh::Applied {
+        self.execution_runtime_owner.applied_memory.clone()
     }
 
     pub(crate) fn cluster_memory_metrics(&self) -> crate::cluster_memory::Metrics {

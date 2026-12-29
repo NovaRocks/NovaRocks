@@ -838,7 +838,7 @@ fn start_management_with_web_ui_business(
     )
     .map_err(CoordinatorApplicationError::server)?;
     metrics_registry
-        .install_cluster_memory(host.cluster_memory_metrics())
+        .install_cluster_memory(host.cluster_memory_metrics(),host.applied_memory())
         .map_err(CoordinatorApplicationError::server)?;
     host.install_executor_observations(&metrics_registry)
         .map_err(CoordinatorApplicationError::server)?;

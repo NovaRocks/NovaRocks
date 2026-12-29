@@ -225,3 +225,17 @@ impl StatementAdmission {
         Some(queue.path_stats(target, None))
     }
 }
+
+impl AdvanceSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Recovery => "quota_recovery",
+            Self::Refresh => "refresh",
+            Self::Membership => "membership",
+            Self::Withdrawal => "withdrawal",
+            Self::UnclaimedReturn => "unclaimed_return",
+            Self::Return => "return",
+        }
+    }
+}

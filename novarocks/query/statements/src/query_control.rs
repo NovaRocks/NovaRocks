@@ -58,6 +58,7 @@ pub type ClientStatementRegistrationObserver =
     Arc<dyn Fn(&ClientQueryId, SessionToken) + Send + Sync>;
 
 pub struct QueryApplicationControl {
+    process: novarocks_cluster_types::CoordinatorProcessId,
     termination_timeout: std::time::Duration,
     query_ids: crate::client_query_id::ClientQueryIdGenerator,
     #[cfg(novarocks_dev_controls)]
@@ -301,6 +302,7 @@ impl QueryApplicationControl {
                 ..QueryControlState::default()
             }),
             termination_timeout: novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT,
+            process,
             query_ids: crate::client_query_id::ClientQueryIdGenerator::new(process),
             rule_totals: Arc::default(),
             #[cfg(novarocks_dev_controls)]
