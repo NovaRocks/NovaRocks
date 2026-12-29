@@ -78,7 +78,7 @@ impl MonitorReaders {
 }
 
 /// Relative to `/ui/api`. None of these shows a query, so a viewer is enough.
-// Design: ADR-0436 (docs/adr/ADR-0436-report-statement-progress-and-usage-from-the-original-statement.md)
+// Design: ADR-0437 (docs/adr/ADR-0437-report-statement-progress-and-usage-from-the-original-statement.md)
 pub(super) fn monitor_routes(access: HttpAccess, readers: MonitorReaders) -> Router {
     let mut routes = Router::new();
     for (path, methods) in [

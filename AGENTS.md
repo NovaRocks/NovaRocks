@@ -219,6 +219,8 @@ SQL client
   提供浏览器页面、界面登录与会话，业务处理器用 `QueryAccess` 取得本次请求的组和策略。
   `novarocks/server/process/src/deployment_config/web_ui.rs` 准备唯一的 `PreparedWebUi`，
   `novarocks/server/coordinator/src/server.rs::start_management_with_web_ui_business` 把它接到两个主监听。
+  `novarocks/server/coordinator/src/server/web_ui.rs::monitor_routes` 提供首页统计、节点列表和版本五个接口，读取器后装，
+  累计与活动语句在 `novarocks/query/statements/src/query_control/client_lifecycle/summary.rs` 的登记锁内一起读取。
   产品启动目前不启用界面，`web-ui.*` 配置仍被拒绝。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
 
 - `novarocks/server/process/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
@@ -392,6 +394,9 @@ SQL client
   `novarocks/coordination/worker/src/coordination/statistics.rs` 在接纳普通样本与封存时取数，实际停止另读原计量源。
   FE 的 `novarocks/coordination/host/src/protocol_facts.rs` 按冻结 Task 槽补差，`novarocks/query/statement-context/src/statement_usage.rs`
   独立于可选详情提供原语句 CPU 毫秒和物理输入字节。见 [ADR-0416](docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)。
+  同一份计量还保管 Driver、内存和完全阻塞的判断。语句状态由
+  `novarocks/query/statements/src/query_control/client_lifecycle.rs` 的 `StatementProgress` 按已发生的事件得出，
+  系统表、详情和新分页都从这里读，见 [ADR-0437](docs/adr/ADR-0437-report-statement-progress-and-usage-from-the-original-statement.md)。
 
 - `novarocks/query/statements/src/session_control.rs::queue_original_query` 提交原语句的选择。
   `novarocks/query/admission/src/admission.rs::StatementPlace::submit` 正式接收时发布分段路径。
