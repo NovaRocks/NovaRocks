@@ -33,7 +33,7 @@ const BASE: &str = "https://sql.example:9443/lake";
 async fn login(mut s: OAuth2Settings) -> (Arc<BrowserLogin>, Router) {
     s.domain_hint = Some("example.org".into());
     let provider = Arc::new(provider(s));
-    provider.initialize().await.unwrap();
+    provider.initialize("test-version").await.unwrap();
     let login = Arc::new(BrowserLogin::new(provider));
     let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
     let router = access.finish(login.routes(access));

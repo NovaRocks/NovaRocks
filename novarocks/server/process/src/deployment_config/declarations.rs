@@ -587,6 +587,16 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "OAuth2 Authorization challenge lifetime";
     Server, "http-server.authentication.oauth2.domain-hint", Fe, Supported(Text), Unavailable,
         "OAuth2 Account selection domain";
+    Server, "http-server.authentication.oauth2.refresh-tokens", Fe, Supported(Boolean), Trino("false"),
+        "OAuth2 Enable refresh tokens for interactive login";
+    Server, "http-server.authentication.oauth2.refresh-tokens.secret-key", Fe, Supported(Text), Unavailable,
+        "OAuth2 Base64 AES key for issued tokens", true;
+    Server, "http-server.authentication.oauth2.refresh-tokens.issued-token.timeout", Fe, Supported(Duration), Trino("1h"),
+        "OAuth2 Lifetime of each issued token";
+    Server, "http-server.authentication.oauth2.refresh-tokens.issued-token.issuer", Fe, Supported(NonEmptyText), Trino("Trino_coordinator"),
+        "OAuth2 Issuer prefix for versioned coordinator tokens";
+    Server, "http-server.authentication.oauth2.refresh-tokens.issued-token.audience", Fe, Supported(NonEmptyText), Trino("Trino_coordinator"),
+        "OAuth2 Audience for coordinator tokens";
     Server, "http-server.authentication.oauth2.oidc.discovery", Fe, Supported(Boolean), Trino("true"),
         "OAuth2 Discover OpenID Connect endpoints";
     Server, "http-server.authentication.oauth2.oidc.discovery.timeout", Fe, Supported(Duration), Trino("30s"),

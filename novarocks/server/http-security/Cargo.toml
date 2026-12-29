@@ -19,6 +19,7 @@ hex.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+josekit = "0.10.3"
 ldap3 = { workspace = true, features = ["tls-rustls-ring"] }
 p521 = { workspace = true, features = ["ecdsa"] }
 p256 = "0.13"

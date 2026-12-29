@@ -187,9 +187,9 @@ impl PreparedAuthentication {
     }
 
     /// The role owns this future before any listener or periodic work exists.
-    pub async fn initialize(&self) -> Result<(), String> {
+    pub async fn initialize(&self, node_version: &str) -> Result<(), String> {
         if let Some(provider) = &self.0.oauth2 {
-            provider.initialize().await?;
+            provider.initialize(node_version).await?;
         }
         if let Some((jwt, _)) = &self.0.jwt {
             jwt.initialize().await?;

@@ -1211,6 +1211,7 @@ async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
     cfg.oauth2 = Some(OAuth2Settings {
         issuer: url.to_string(),
         client_id: "fe".into(),
+        refresh: None,
         state_key: None,
         challenge_timeout: std::time::Duration::from_secs(900),
         domain_hint: None,
@@ -1231,7 +1232,7 @@ async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
     });
     let prepared = PreparedAuthentication::prepare(cfg).unwrap();
     assert!(prepared.start(0).is_err());
-    prepared.initialize().await.unwrap();
+    prepared.initialize("test-version").await.unwrap();
     let role = prepared.start(0).unwrap();
     use axum::{Extension, Router, body::Body, routing::get};
     use novarocks_http_access::{

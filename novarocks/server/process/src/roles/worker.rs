@@ -75,7 +75,7 @@ pub(crate) async fn run_until_shutdown(
     })?;
     if !config
         .primary_http
-        .initialize_authentication(shutdown)
+        .initialize_authentication(config.node_version.as_str(), shutdown)
         .await
         .map_err(|e| WorkerApplicationError::new(WorkerApplicationErrorKind::Start, e))?
     {
