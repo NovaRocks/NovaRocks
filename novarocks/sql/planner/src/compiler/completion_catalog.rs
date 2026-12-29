@@ -1044,9 +1044,21 @@ impl<'a> CatalogNeedCollector<'a> {
                 }
                 self.collect_json_table_columns(&node.columns, scope)
             }
-            ast::Relation::PatternRecognition(_)
-            | ast::Relation::Pivot(_)
-            | ast::Relation::Nearest(_) => {
+            ast::Relation::Pivot(node) => {
+                self.collect_relation(&node.input, scope)?;
+                for expression in &node.pivot_columns {
+                    self.collect_expr(expression, scope)?;
+                }
+                for value in node.value_groups.iter().flat_map(|group| &group.values) {
+                    self.collect_expr(value, scope)?;
+                }
+                self.collect_group_by(&node.group_by, scope)?;
+                for aggregation in &node.aggregations {
+                    self.collect_expr(&aggregation.expression, scope)?;
+                }
+                Ok(())
+            }
+            ast::Relation::PatternRecognition(_) | ast::Relation::Nearest(_) => {
                 Err(crate::analyze_error::AnalyzeError::unsupported_expression(
                     "relation profile is not supported",
                     relation.span(),

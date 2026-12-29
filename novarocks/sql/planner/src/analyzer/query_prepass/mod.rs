@@ -175,12 +175,6 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                         node.span,
                     ))
                 }
-                ast::Relation::Pivot(_) => {
-                    self.0 = Some(AnalyzeError::unsupported_expression(
-                        "PIVOT is not supported",
-                        relation.span(),
-                    ))
-                }
                 ast::Relation::Nearest(_) => {
                     self.0 = Some(AnalyzeError::unsupported_expression(
                         "NEAREST is not supported",

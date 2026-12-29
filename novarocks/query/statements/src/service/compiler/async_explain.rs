@@ -129,7 +129,7 @@ impl CoordinatorQueryCompiler {
             Ok(bound) => bound,
             Err(error) => return Ok(Err(error)),
         };
-        // Design: ADR-0441 (docs/adr/ADR-0441-validate-statements-at-the-authorized-analysis-boundary.md)
+        // Design: ADR-0446 (docs/adr/ADR-0446-validate-statements-at-the-authorized-analysis-boundary.md)
         if matches!(target, ExplainTarget::Validate) {
             connector_source
                 .finish_analysis(authorized, bindings.as_ref())

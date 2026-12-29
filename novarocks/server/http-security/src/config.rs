@@ -57,6 +57,7 @@ pub struct AuthenticationConfig {
     pub password_mapping: Mapping,
     pub passwords: Vec<PasswordConfig>,
     pub jwt: Option<JwtConfig>,
+    pub oauth2: Option<OAuth2Settings>,
     pub groups: Option<GroupFile>,
 }
 
@@ -117,4 +118,31 @@ pub enum JwtKeySource {
     Static(PathBuf),
     Template(PathBuf),
     Remote(url::Url),
+}
+
+/// A role-local, statically checked provider. Network discovery starts with the listener.
+#[derive(Clone)]
+pub struct OAuth2Settings {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: novarocks_secret::SecretValue,
+    pub discovery: Option<Discovery>,
+    pub auth_url: Option<url::Url>,
+    pub token_url: Option<url::Url>,
+    pub jwks_url: Option<url::Url>,
+    pub userinfo_url: Option<url::Url>,
+    pub end_session_url: Option<url::Url>,
+    pub access_token_issuer: Option<String>,
+    pub scopes: Vec<String>,
+    pub principal_field: String,
+    pub additional_audiences: Vec<String>,
+    pub jwt_type: Option<String>,
+    pub max_clock_skew: Duration,
+    pub mapping: Mapping,
+}
+
+#[derive(Clone)]
+pub struct Discovery {
+    pub timeout: Duration,
+    pub use_userinfo: bool,
 }

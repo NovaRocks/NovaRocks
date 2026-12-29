@@ -70,6 +70,7 @@ fn scalar_context<'a>(
         next_subquery_id: Cell::new(0),
         collected_subqueries: RefCell::new(Vec::new()),
         cte_registry: RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     }
 }
 

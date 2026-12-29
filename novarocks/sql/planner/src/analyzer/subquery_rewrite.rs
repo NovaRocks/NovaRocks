@@ -1429,6 +1429,7 @@ impl<'a> AnalyzerContext<'a> {
                 ),
             }),
             using: Vec::new(),
+            lateral: None,
         }));
 
         let replacement = TypedExpr {
@@ -1494,6 +1495,7 @@ impl<'a> AnalyzerContext<'a> {
             join_type: JoinKind::Cross,
             condition: None,
             using: Vec::new(),
+            lateral: None,
         }));
 
         let replacement = TypedExpr {
@@ -1738,6 +1740,7 @@ impl<'a> AnalyzerContext<'a> {
                 join_type,
                 condition: join_condition,
                 using: Vec::new(),
+                lateral: None,
             },
         )));
 
@@ -1826,6 +1829,7 @@ impl<'a> AnalyzerContext<'a> {
                     ),
                 }),
                 using: Vec::new(),
+                lateral: None,
             },
         )));
 
@@ -2215,6 +2219,7 @@ impl<'a> AnalyzerContext<'a> {
                 join_type: JoinKind::LeftOuter,
                 condition: Some(eq_cond),
                 using: Vec::new(),
+                lateral: None,
             }));
             let (joined_from, null_exists) = match null_marker {
                 Some((null_rel, null_exists)) => (
@@ -2225,6 +2230,7 @@ impl<'a> AnalyzerContext<'a> {
                         join_type: JoinKind::LeftOuter,
                         condition: Some(bool_literal(true)),
                         using: Vec::new(),
+                        lateral: None,
                     })),
                     Some(null_exists),
                 ),
@@ -2239,6 +2245,7 @@ impl<'a> AnalyzerContext<'a> {
                         join_type: JoinKind::LeftOuter,
                         condition: Some(bool_literal(true)),
                         using: Vec::new(),
+                        lateral: None,
                     })),
                     Some(any_exists),
                 ),
@@ -2341,6 +2348,7 @@ impl<'a> AnalyzerContext<'a> {
                     join_type,
                     condition: Some(eq_cond),
                     using: Vec::new(),
+                    lateral: None,
                 },
             )));
             Self::remove_placeholder_from_filter(&mut select.filter, sq_info.id);
@@ -2834,6 +2842,7 @@ impl<'a> AnalyzerContext<'a> {
                 join_type,
                 condition: join_cond,
                 using: Vec::new(),
+                lateral: None,
             },
         )));
 
@@ -2943,6 +2952,7 @@ impl<'a> AnalyzerContext<'a> {
                     join_type: JoinKind::LeftOuter,
                     condition: corr_join_conds,
                     using: Vec::new(),
+                    lateral: None,
                 },
             )));
 
@@ -2992,6 +3002,7 @@ impl<'a> AnalyzerContext<'a> {
                     join_type: JoinKind::Cross,
                     condition: None,
                     using: Vec::new(),
+                    lateral: None,
                 },
             )));
 
@@ -3048,6 +3059,7 @@ impl<'a> AnalyzerContext<'a> {
             next_subquery_id: std::cell::Cell::new(self.next_subquery_id.get()),
             collected_subqueries: std::cell::RefCell::new(Vec::new()),
             cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
+            enclosing: None,
         };
 
         let result = child_ctx.analyze_query_with_outer_scope_inner(query, outer_scope)?;
@@ -4264,6 +4276,7 @@ fn attach_aux_join(
         join_type: JoinKind::LeftOuter,
         condition,
         using: Vec::new(),
+        lateral: None,
     }));
 }
 

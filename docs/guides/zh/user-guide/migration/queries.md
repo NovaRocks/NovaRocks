@@ -31,7 +31,7 @@ under the License.
 | `UNNEST(a)`，a 是行数组 | 每个顶层字段占一列。原先的 `u.r.id` 改为 `UNNEST(a) AS u(id)` 后读 `u.id` | 需要完整 ROW 时用 `UNNEST(transform(a, e -> ROW(e))) AS u(r)`。先[复核存量视图](../connectors/iceberg/row-unnest-upgrade.md) |
 | `UNNEST(m)`，m 是 MAP | 用 `UNNEST(m) AS u(k,v)` 依次取得键和值 | [和数组混用](../functions/collections.md#unnest)时，每个 MAP 占两列，一个条目只占一个位置。短 MAP 的键和值一起补 NULL。需要按键排序时写 ORDER BY |
 | `UNNEST(a,b) WITH ORDINALITY` | 独立或关联调用都按最长输入展开，短输入补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
-| `CROSS JOIN LATERAL (SELECT t.x AS y)` | 这个相关引用不可用。只计算一列就直接投影 `t.x AS y`。[不引用左边的子查询](../sql-statements/join.md#选择连接形式)可独立验证 | 如果子查询可能返回零行或多行，改成投影会改变行数 |
+| `CROSS JOIN LATERAL (SELECT t.x AS y)` | 投影、过滤和连接中的左列引用可直接使用，也支持 [LEFT JOIN LATERAL](../sql-statements/join.md#lateral-子查询) | 读取左列的子查询含聚合、DISTINCT、窗口、LIMIT 或集合运算时报 `NOT_SUPPORTED`。先分组或排名，再用普通 JOIN 连接 |
 | `NEAREST` | 不支持。可以先按匹配条件连接候选，再按左行唯一标识分区，按离边界最近的方向排序取 `row_number() = 1` | 保留无匹配行时用 LEFT JOIN，候选条件放在 ON 中。并列时需要业务认可的决胜规则。重复左行缺少唯一标识时不要按业务键合并 |
 | `row_expression.* AS (a,b)` | 不支持计算出的 ROW 星号展开。先给 ROW 字段命名，再逐列投影。`t.*` 仍可展开关系 | 按字段位置核对列顺序和类型，不能把一个结构列直接交给期待两列的客户端 |
 
@@ -82,7 +82,7 @@ ORDER BY region, item NULLS LAST;
 
 应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。加上 DISTINCT 会改变输出。
 
-[Trino PIVOT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/pivot.md) 在目标端不可用。对于固定的 x、y 两列及求和，可分别写 `sum(n) FILTER (WHERE item='x')` 和 `sum(n) FILTER (WHERE item='y')`，再按 region 分组。B 的 y 应为 NULL，不能擅自补成零。每个非聚合列、透视值集合、输出列名和空组规则都要与原查询核对。
+[PIVOT](../sql-statements/query-forms.md#把取值转成列)支持元组取值、多个聚合、逐聚合的 FILTER，以及 GROUPING SETS、ROLLUP 和 CUBE。聚合内的相关 EXISTS 返回 `NOT_SUPPORTED`，可以改写为 PIVOT 输入子查询中的连接。列名和空值规则与 Trino 484 相同，没有别名的列以取值文本命名，例如 `'x'`。
 
 ## 窗口、分页和集合
 

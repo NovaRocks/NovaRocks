@@ -1,0 +1,104 @@
+-- query 2
+-- types	integer	varchar(1)
+k	label
+1	a
+1	a
+1	b
+1	b
+2	NULL
+NULL	NULL
+
+-- query 3
+-- types	integer	integer	varchar	integer
+k	c	label	v
+1	7	a	10
+1	7	a	10
+1	7	b	20
+1	7	b	20
+2	NULL	NULL	NULL
+3	7	NULL	NULL
+NULL	NULL	NULL	NULL
+
+-- query 4
+-- types	integer	integer	integer
+k	c	v
+1	7	20
+1	7	20
+2	NULL	NULL
+3	NULL	NULL
+NULL	NULL	NULL
+
+-- query 5
+-- types	integer	integer	integer
+k	c	v
+1	NULL	NULL
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+NULL	NULL	NULL
+
+-- query 6
+-- types	integer	integer
+k	d
+1	11
+1	11
+1	21
+1	21
+2	NULL
+3	8
+NULL	NULL
+
+-- query 7
+-- types	integer	integer
+k	n
+1	2
+1	2
+2	3
+3	4
+NULL	1
+
+-- query 8
+-- types	integer	integer
+k	d
+0	NULL
+2	5
+
+-- query 9
+-- types	integer	integer
+k	d
+1	1
+2	NULL
+
+-- query 10
+-- types	integer	varchar	varchar(1)
+k	label	w
+1	a	p
+1	a	p
+1	b	p
+1	b	p
+2	NULL	NULL
+3	NULL	NULL
+NULL	NULL	NULL
+
+-- query 11
+-- types	integer	integer	varchar(1)
+k	v	p
+1	10	a
+1	10	a
+1	20	NULL
+1	20	NULL
+3	NULL	NULL
+
+-- query 12
+-- types	integer	boolean
+k	c
+1	true
+2	NULL
+
+-- query 13
+-- types	integer	integer
+k	v
+NULL	0
+1	10
+2	20
+NULL	NULL

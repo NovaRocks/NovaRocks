@@ -85,6 +85,26 @@
 | [`http-server.authentication.jwt.required-issuer`](http-keys.md#http-serverauthenticationjwtrequired-issuer) | coordinator, worker | supported |
 | [`http-server.authentication.jwt.user-mapping.file`](http-keys.md#http-serverauthenticationjwtuser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.jwt.user-mapping.pattern`](http-keys.md#http-serverauthenticationjwtuser-mappingpattern) | coordinator, worker | supported |
+| [`http-server.authentication.oauth2.access-token-issuer`](http-keys.md#http-serverauthenticationoauth2access-token-issuer) | coordinator | supported |
+| [`http-server.authentication.oauth2.additional-audiences`](http-keys.md#http-serverauthenticationoauth2additional-audiences) | coordinator | supported |
+| [`http-server.authentication.oauth2.audience`](http-keys.md#http-serverauthenticationoauth2audience) | coordinator | supported |
+| [`http-server.authentication.oauth2.auth-url`](http-keys.md#http-serverauthenticationoauth2auth-url) | coordinator | supported |
+| [`http-server.authentication.oauth2.client-id`](http-keys.md#http-serverauthenticationoauth2client-id) | coordinator | required |
+| [`http-server.authentication.oauth2.client-secret`](http-keys.md#http-serverauthenticationoauth2client-secret) | coordinator | required |
+| [`http-server.authentication.oauth2.end-session-url`](http-keys.md#http-serverauthenticationoauth2end-session-url) | coordinator | supported |
+| [`http-server.authentication.oauth2.issuer`](http-keys.md#http-serverauthenticationoauth2issuer) | coordinator | required |
+| [`http-server.authentication.oauth2.jwks-url`](http-keys.md#http-serverauthenticationoauth2jwks-url) | coordinator | supported |
+| [`http-server.authentication.oauth2.jwt-type`](http-keys.md#http-serverauthenticationoauth2jwt-type) | coordinator | supported |
+| [`http-server.authentication.oauth2.max-clock-skew`](http-keys.md#http-serverauthenticationoauth2max-clock-skew) | coordinator | supported |
+| [`http-server.authentication.oauth2.oidc.discovery`](http-keys.md#http-serverauthenticationoauth2oidcdiscovery) | coordinator | supported |
+| [`http-server.authentication.oauth2.oidc.discovery.timeout`](http-keys.md#http-serverauthenticationoauth2oidcdiscoverytimeout) | coordinator | supported |
+| [`http-server.authentication.oauth2.oidc.use-userinfo-endpoint`](http-keys.md#http-serverauthenticationoauth2oidcuse-userinfo-endpoint) | coordinator | supported |
+| [`http-server.authentication.oauth2.principal-field`](http-keys.md#http-serverauthenticationoauth2principal-field) | coordinator | supported |
+| [`http-server.authentication.oauth2.scopes`](http-keys.md#http-serverauthenticationoauth2scopes) | coordinator | supported |
+| [`http-server.authentication.oauth2.token-url`](http-keys.md#http-serverauthenticationoauth2token-url) | coordinator | supported |
+| [`http-server.authentication.oauth2.user-mapping.file`](http-keys.md#http-serverauthenticationoauth2user-mappingfile) | coordinator | supported |
+| [`http-server.authentication.oauth2.user-mapping.pattern`](http-keys.md#http-serverauthenticationoauth2user-mappingpattern) | coordinator | supported |
+| [`http-server.authentication.oauth2.userinfo-url`](http-keys.md#http-serverauthenticationoauth2userinfo-url) | coordinator | supported |
 | [`http-server.authentication.password.user-mapping.file`](http-keys.md#http-serverauthenticationpassworduser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.password.user-mapping.pattern`](http-keys.md#http-serverauthenticationpassworduser-mappingpattern) | coordinator, worker | supported |
 | [`http-server.authentication.type`](http-keys.md#http-serverauthenticationtype) | coordinator, worker | supported |

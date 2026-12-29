@@ -131,6 +131,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/group_concat_persisted_semantics`
 - `sql-case:aggregate/grouping_sets_original_aggregate_input`
 - `sql-case:aggregate/ordered_aggregate_topn`
+- `sql-case:aggregate/pivot`
 - `sql-case:aggregate/pushdown_topn_to_preagg_result`
 - `sql-case:aggregate/scalar_integer_mutation_domain`
 - `sql-case:aggregate/scalar_integer_persistent_domain`
@@ -998,6 +999,7 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_inner_with_residual_predicate`
 - `sql-case:join/join_interleaving`
 - `sql-case:join/join_large_in_predicate`
+- `sql-case:join/join_lateral`
 - `sql-case:join/join_lazy_materialize`
 - `sql-case:join/join_left_anti_basic`
 - `sql-case:join/join_left_outer_null_fill`
@@ -1873,6 +1875,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
+- `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
 
@@ -2330,6 +2333,8 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/correlated_scalar_subquery_cardinality`
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
+- `sql-case:subquery/lateral`
+- `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
 
 **System secondary**
@@ -2493,6 +2498,7 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 
 ### `trino.protocol`
 
@@ -2503,6 +2509,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-2/jwt-keys` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g5/proxy` · [definition](../system-test-runner/src/scenarios/auth_g5/proxy.rs)
+- `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

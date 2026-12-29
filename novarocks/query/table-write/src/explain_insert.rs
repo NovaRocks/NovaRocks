@@ -72,7 +72,7 @@ pub(crate) fn prepare(
     })
 }
 
-// Design: ADR-0441 (docs/adr/ADR-0441-validate-statements-at-the-authorized-analysis-boundary.md)
+// Design: ADR-0446 (docs/adr/ADR-0446-validate-statements-at-the-authorized-analysis-boundary.md)
 async fn bind(
     kernel: &DmlExecutionKernel,
     explain: ValidateInsertInput,

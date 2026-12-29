@@ -15,5 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod challenges;
 mod node_state;
 mod web_ui;

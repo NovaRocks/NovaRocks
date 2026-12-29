@@ -38,6 +38,7 @@ fn config() -> AuthenticationConfig {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        oauth2: None,
         jwt: None,
         passwords: vec![],
         groups: None,
@@ -62,7 +63,7 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     assert_eq!(
         role.authenticate(&empty, false, Statement).await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     assert_eq!(
@@ -75,14 +76,14 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     assert_eq!(
         role.authenticate(&empty, true, ManagementRead).await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     assert_eq!(
         role.authenticate(&basic(b"alice:pw"), false, Statement)
             .await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     assert_eq!(
@@ -152,7 +153,7 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     assert_eq!(
         role.authenticate(&headers, false, Statement).await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     headers.insert("x-trino-original-user", "ALICE@acme".parse().unwrap());
@@ -176,7 +177,7 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
         role.authenticate(&basic(b"bob:wrong"), true, Statement)
             .await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     assert_eq!(
@@ -253,7 +254,7 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
     assert_eq!(
         role.authenticate(&login, true, Statement).await,
         Err(Error::Unauthorized(
-            novarocks_http_access::Challenges::Basic
+            novarocks_http_access::Challenges::basic()
         ))
     );
     role.shutdown().await;
@@ -638,7 +639,7 @@ async fn bind_once(listener: &tokio::net::TcpListener, code: u8) {
 
 #[tokio::test]
 async fn only_explicit_service_account_rejection_advances_to_the_password_file() {
-    use novarocks_http_access::Challenges::*;
+    use novarocks_http_access::Challenges;
     let dir = tempfile::tempdir().unwrap();
     let (jwt, bearer) = jwt_config(&dir.path().join("key"));
     let path = dir.path().join("passwords");
@@ -646,10 +647,14 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
     for (methods, all, attempted) in [
         (
             vec![Method::Jwt, Method::Password],
-            BearerThenBasic,
-            BearerThenBasic,
+            Challenges::for_methods(&[Method::Jwt, Method::Password], None),
+            Challenges::for_methods(&[Method::Jwt, Method::Password], None),
         ),
-        (vec![Method::Password, Method::Jwt], BasicThenBearer, Basic),
+        (
+            vec![Method::Password, Method::Jwt],
+            Challenges::for_methods(&[Method::Password, Method::Jwt], None),
+            Challenges::basic(),
+        ),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut ldap = directory(listener.local_addr().unwrap());
@@ -679,7 +684,7 @@ async fn only_explicit_service_account_rejection_advances_to_the_password_file()
         for headers in [HeaderMap::new(), basic(b"unknown")] {
             assert_eq!(
                 role.authenticate(&headers, true, Statement).await,
-                Err(Error::Unauthorized(all))
+                Err(Error::Unauthorized(all.clone()))
             );
         }
         assert_eq!(
@@ -767,7 +772,10 @@ async fn password_sources_supplied_for_another_entry_leave_sql_methods_unchanged
     assert_eq!(
         role.authenticate(&basic(b"alice@corp:password"), true, Statement)
             .await,
-        Err(Error::Unauthorized(Challenges::Bearer))
+        Err(Error::Unauthorized(Challenges::for_methods(
+            &[novarocks_http_access::Method::Jwt],
+            None
+        )))
     );
     assert_eq!(
         role.authenticate(&bearer, true, Statement)
@@ -1161,4 +1169,59 @@ fn concurrent_login_and_owner_lookup_share_one_expired_group_read() {
         assert_eq!(source.subject("etl").await.unwrap().groups(), ["later"]);
         role.shutdown().await;
     });
+}
+
+#[tokio::test]
+async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::OAuth2];
+    cfg.allow_insecure_http = false;
+    cfg.oauth2 = Some(OAuth2Settings {
+        issuer: url.to_string(),
+        client_id: "fe".into(),
+        client_secret: SecretValue::new("synthetic"),
+        discovery: None,
+        auth_url: Some(url.join("auth").unwrap()),
+        token_url: Some(url.join("token").unwrap()),
+        jwks_url: Some(url.join("keys").unwrap()),
+        userinfo_url: Some(url.join("info").unwrap()),
+        end_session_url: Some(url.join("end").unwrap()),
+        access_token_issuer: None,
+        scopes: vec!["openid".into()],
+        principal_field: "email".into(),
+        additional_audiences: vec![],
+        jwt_type: None,
+        max_clock_skew: Duration::from_secs(60),
+        mapping: Mapping::Pattern("^([^@]+)@example[.]com$".into()),
+    });
+    let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+    assert!(prepared.start(0).is_err());
+    prepared.initialize().await.unwrap();
+    let role = prepared.start(0).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer opaque".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&headers, false, Statement).await,
+        Err(Error::Disabled)
+    );
+    let endpoint = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        assert!(request.starts_with(b"GET /info "));
+        let body = r#"{"sub":"service","email":"etl@example.com"}"#;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(role.authenticate(&headers, true, Statement), endpoint);
+    let id = result.unwrap();
+    assert_eq!(id.method, Method::OAuth2);
+    assert_eq!(id.principal, "etl@example.com");
+    assert_eq!(id.mapped_user, "etl");
+    assert_eq!(id.user, "etl");
+    role.shutdown().await;
 }

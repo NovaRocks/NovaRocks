@@ -318,3 +318,50 @@ fn stopping_one_file_operation_preserves_its_source_and_sibling() {
     source.cancel();
     assert!(second.is_cancelled());
 }
+
+#[test]
+fn orc_footer_rejects_stopped_reads_and_foreign_prepared_bytes() {
+    use crate::common::orc::{bytes, fixture, request};
+    use novarocks_fs::{PreparedFileInput, read_orc_footer_async};
+    let file = fixture("orders");
+    let other = fixture("orders");
+    let inspect = |req| file.io.handle().block_on(read_orc_footer_async(req));
+    let cancelled = request(&file);
+    cancelled.context.cancellation.cancel();
+    assert_eq!(
+        inspect(cancelled).err().unwrap().kind(),
+        FileErrorKind::Cancelled
+    );
+    let mut expired = request(&file);
+    expired.context.deadline = Some(Instant::now());
+    assert_eq!(
+        inspect(expired).err().unwrap().kind(),
+        FileErrorKind::DeadlineExceeded
+    );
+    let mut foreign = request(&file);
+    foreign.prepared_input = Some(
+        PreparedFileInput::new(
+            &other.file,
+            0,
+            bytes::BytesMut::from(bytes("orders").as_slice()),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        inspect(foreign).err().unwrap().kind(),
+        FileErrorKind::Invalid
+    );
+    let mut prepared = request(&file);
+    prepared.prepared_input = Some(
+        PreparedFileInput::new(
+            &file.file,
+            0,
+            bytes::BytesMut::from(bytes("orders").as_slice()),
+        )
+        .unwrap(),
+    );
+    let read = inspect(prepared).unwrap();
+    assert_eq!(read.metrics_snapshot().bytes_read, 0);
+    drop(read);
+    assert_eq!(inspect(request(&file)).unwrap().row_count(), 4);
+}

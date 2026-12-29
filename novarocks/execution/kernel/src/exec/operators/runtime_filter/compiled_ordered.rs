@@ -444,12 +444,12 @@ impl CompiledOrderedScanEvaluator {
             let outcome = execution::evaluator::evaluate_rows_controlled(
                 snapshot.binding_id(),
                 snapshot.logical_version(),
-                snapshot.artifact_query().as_ref(),
+                snapshot.ordered()?,
                 &value,
                 self.factory.host.scalar_allocator(),
                 &self.control,
             )?;
-            let execution::RuntimeFilterRowEvaluation::Evaluated { mask, .. } =
+            let execution::RuntimeFilterRowEvaluation::Evaluated { mask, selected, .. } =
                 outcome.outcome().evaluation()
             else {
                 current = Some(input);
@@ -459,8 +459,9 @@ impl CompiledOrderedScanEvaluator {
                 .effect_controlled(&self.control)?
                 .ok_or_else(|| invalid("evaluated ordered mask has no effect"))?;
             let owner = self.control.construction_owner(input.chunk_schema())?;
-            current = input.filter_ordered_scan_controlled(
+            current = input.filter_counted_scan_controlled(
                 mask,
+                *selected,
                 self.factory.host.scalar_allocator(),
                 &self.control,
                 owner.as_ref(),

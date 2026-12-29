@@ -575,6 +575,44 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "PASSWORD identity mapping pattern", true;
     Server, "http-server.authentication.password.user-mapping.file", Both, Supported(NonEmptyText), Unavailable,
         "PASSWORD identity mapping rules", true;
+    Server, "http-server.authentication.oauth2.issuer", Fe, Supported(Text), Required,
+        "OAuth2 Provider issuer", true;
+    Server, "http-server.authentication.oauth2.client-id", Fe, Supported(Text), Required,
+        "OAuth2 Coordinator client identifier", true;
+    Server, "http-server.authentication.oauth2.client-secret", Fe, Supported(Text), Required,
+        "OAuth2 Coordinator client secret", true;
+    Server, "http-server.authentication.oauth2.oidc.discovery", Fe, Supported(Boolean), Trino("true"),
+        "OAuth2 Discover OpenID Connect endpoints";
+    Server, "http-server.authentication.oauth2.oidc.discovery.timeout", Fe, Supported(Duration), Trino("30s"),
+        "OAuth2 Discovery retry window";
+    Server, "http-server.authentication.oauth2.oidc.use-userinfo-endpoint", Fe, Supported(Boolean), Trino("true"),
+        "OAuth2 Use the discovered or explicit UserInfo endpoint";
+    Server, "http-server.authentication.oauth2.auth-url", Fe, Supported(Text), Unavailable,
+        "OAuth2 Authorization endpoint", true;
+    Server, "http-server.authentication.oauth2.token-url", Fe, Supported(Text), Unavailable,
+        "OAuth2 Token endpoint", true;
+    Server, "http-server.authentication.oauth2.jwks-url", Fe, Supported(Text), Unavailable,
+        "OAuth2 Public signing key endpoint", true;
+    Server, "http-server.authentication.oauth2.userinfo-url", Fe, Supported(Text), Unavailable,
+        "OAuth2 UserInfo endpoint", true;
+    Server, "http-server.authentication.oauth2.end-session-url", Fe, Supported(Text), Unavailable,
+        "OAuth2 Static end session endpoint", true;
+    Server, "http-server.authentication.oauth2.access-token-issuer", Fe, Supported(Text), Unavailable,
+        "OAuth2 Expected access token issuer", true;
+    Server, "http-server.authentication.oauth2.scopes", Fe, Supported(List), Trino("openid"),
+        "OAuth2 Requested scopes";
+    Server, "http-server.authentication.oauth2.principal-field", Fe, Supported(Text), Trino("sub"),
+        "OAuth2 User identity claim";
+    Server, "http-server.authentication.oauth2.user-mapping.file", Fe, Supported(NonEmptyText), Unavailable,
+        "OAuth2 User mapping rules", true;
+    Server, "http-server.authentication.oauth2.user-mapping.pattern", Fe, Supported(Text), Unavailable,
+        "OAuth2 User mapping pattern", true;
+    Server, "http-server.authentication.oauth2.additional-audiences", Fe, Supported(List), Unavailable,
+        "OAuth2 Additional trusted audiences";
+    Server, "http-server.authentication.oauth2.jwt-type", Fe, Supported(Text), Unavailable,
+        "OAuth2 Expected JWT type", true;
+    Server, "http-server.authentication.oauth2.max-clock-skew", Fe, Supported(Duration), Trino("1m"),
+        "OAuth2 Allowed clock skew";
     Server, "http-server.authentication.jwt.key-file", Both, Supported(NonEmptyText), Unavailable,
         "Verification key path, template or JWKS URL", true;
     Server, "http-server.authentication.jwt.principal-field", Both, Supported(NonEmptyText), Trino("sub"),

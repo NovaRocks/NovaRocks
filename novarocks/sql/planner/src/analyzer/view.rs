@@ -462,6 +462,7 @@ impl AnalyzerContext<'_> {
             next_subquery_id: Cell::new(self.next_subquery_id.get()),
             collected_subqueries: Default::default(),
             cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
+            enclosing: None,
         };
         let result = child.analyze_query(query);
         // CTE identities and counters remain globally unique. Caller CTE

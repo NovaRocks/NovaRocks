@@ -3918,6 +3918,7 @@ fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
         next_subquery_id: Default::default(),
         collected_subqueries: Default::default(),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
+        enclosing: None,
     };
     ctx.with_grouping_scope(Some(outer_select), false, |ctx| {
         let enclosing = ctx.grouping_scope.borrow().clone().unwrap();

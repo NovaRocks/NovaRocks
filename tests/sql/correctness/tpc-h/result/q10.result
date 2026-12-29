@@ -1,23 +1,23 @@
 -- query 1
 -- types	integer	varchar	decimal(38, 4)	decimal(15, 2)	varchar	varchar	varchar	varchar
 c_custkey	c_name	revenue	c_acctbal	n_name	c_address	c_phone	c_comment
-73558	Customer#000073558	724967.8779	1923.73	UNITED KINGDOM	49HEYlMY6fcqx7JDwzmULqc7	33-463-356-6222	final ideas sleep blithely final ideas. blithely final theodolites sleep fur
-28480	Customer#000028480	718443.1629	-572.23	CHINA	HSj7AFc4OyHImjgZrRMaj6C	28-719-299-2580	ely unusual deposits are. sly asy
-7849	Customer#000007849	686762.6298	6539.10	INDONESIA	MhwIrrgoSa9NX2ln	19-700-739-5553	ccounts. pending ideas engage quickly furiously silent asy
-12085	Customer#000012085	662208.8049	2755.79	CHINA	TfNy5d3AUMIFEL7Ko9eUKgZ2N1	28-996-962-6098	ly special foxes haggle. regular mul
-138487	Customer#000138487	634897.8562	7642.95	GERMANY	9PGMl d6EFQUguep ZD	17-762-567-5386	lly regular theodolites. even, bold ideas promise blithe
-54109	Customer#000054109	632691.3343	9297.59	VIETNAM	XspBR,UWAtw	31-932-764-9959	t carefully quickly even foxes. slyly express decoys cajole blithely along the even, ironic excuses. blithely specia
-46826	Customer#000046826	619714.0724	4528.75	JAPAN	MVXLzXvGdclreqsvrC2GBWv0XGHo1CFpTXsH	22-340-278-7157	e ironic instructions use above the express instructions. express, ironic accounts use blithely carefully sil
-48989	Customer#000048989	602629.2325	8018.37	RUSSIA	txgU0d5,xXPhKX0mIHzeG3P	32-303-196-3714	 of the final, bold grouches detect blithely careful deposits. carefully regular theodolites affix. quick
-48074	Customer#000048074	597806.5134	2147.80	ARGENTINA	PDyu1rK9qWKe2PgRSEQgRx47VQvjRmT2aV	11-117-417-8912	" excuses; even instructions sleep slyly silent deposits. furiously bold theodolites around "
-129955	Customer#000129955	597180.2221	3822.78	INDIA	c8hs1G3UlBhpLVZRUTVS20sQ96uacLfp h	18-915-267-2078	"final, final instructions. slyly busy pinto beans cajole permanently quick "
-35137	Customer#000035137	588862.6838	1361.40	UNITED STATES	OzLE9iO4fQByPQ9LR TkwrymlIlwGhp	34-781-872-3490	xcuses nag boldly. carefully even instructions inste
-88684	Customer#000088684	587836.8753	631.24	KENYA	EKXaOGt2m0C4XwrW	24-669-503-9939	thely regular deposits across the quiet ideas cajole depe
-52246	Customer#000052246	582976.9189	5987.14	FRANCE	nLoS nL26diXAYIGNRR9	16-854-786-6507	. evenly unusual packages integrate slyly after the blithely special pack
-77392	Customer#000077392	580058.2052	6896.13	ROMANIA	6ylZ7rvD83iGf1gyxIWR8l	29-439-208-4015	"slyly final sauternes cajole furiously. furiously "
-125612	Customer#000125612	572084.3758	3693.59	BRAZIL	J1AtXNfBBWa7T5	12-167-439-7017	ding, daring theodolites sleep among the slyly permanent accounts. furiously unusual accou
-15556	Customer#000015556	572041.5722	107.18	MOZAMBIQUE	nZI4qVTf5dUuCft80u9LnkNA6fJZ0	26-428-854-7147	posits across the pending requests nag carefully carefully
-147010	Customer#000147010	566672.4520	1523.63	INDIA	 LI7cwjF1ZtPBcBKRnBT	18-513-317-2773	 the carefully regular ideas. furious accounts cajole furiously abou
-70054	Customer#000070054	555493.0272	-244.35	JAPAN	HHDr2woIsC99Xh ku19z,qZxmk1vfP5jhr	22-764-678-5276	y pending deposits along the quickly bold foxes doze above the packages. fl
-23345	Customer#000023345	555442.7082	3828.12	JORDAN	bbIdISbeiFZGb	23-431-652-9983	long the final requests. quickly special packages haggle carefully. final theodolites are fluffily at the furiousl
-32479	Customer#000032479	553493.0438	8742.56	RUSSIA	DuQXUZdY,mG0uAQz30H2frv2Mtx	32-267-925-9380	ag blithely pending asymptotes. f
+57040	Customer#000057040	734235.2455	632.87	JAPAN	Eioyzjf4pp	22-895-641-3466	sits. slyly regular requests sleep alongside of the regular inst
+143347	Customer#000143347	721002.6948	2557.47	EGYPT	1aReFYv,Kw4	14-742-935-3718	ggle carefully enticing requests. final deposits use bold, bold pinto beans. ironic, idle re
+60838	Customer#000060838	679127.3077	2454.77	BRAZIL	64EaJ5vMAHWJlBOxJklpNc2RJiWE	12-913-494-9813	 need to boost against the slyly regular account
+101998	Customer#000101998	637029.5667	3790.89	UNITED KINGDOM	01c9CILnNtfOQYmZj	33-593-865-6378	ress foxes wake slyly after the bold excuses. ironic platelets are furiously carefully bold theodolites
+125341	Customer#000125341	633508.0860	4983.51	GERMANY	S29ODD6bceU8QSuuEJznkNaK	17-582-695-5962	arefully even depths. blithely even excuses sleep furiously. foxes use except the dependencies. ca
+25501	Customer#000025501	620269.7849	7725.04	ETHIOPIA	  W556MXuoiaYCCZamJI,Rn0B4ACUGdkQ8DZ	15-874-808-6793	he pending instructions wake carefully at the pinto beans. regular, final instructions along the slyly fina
+115831	Customer#000115831	596423.8672	5098.10	FRANCE	rFeBbEEyk dl ne7zV5fDrmiq1oK09wV7pxqCgIc	16-715-386-3788	l somas sleep. furiously final deposits wake blithely regular pinto b
+84223	Customer#000084223	594998.0239	528.65	UNITED KINGDOM	nAVZCs6BaWap rrM27N 2qBnzc5WBauxbA	33-442-824-8191	" slyly final deposits haggle regular, pending dependencies. pending escapades wake "
+54289	Customer#000054289	585603.3918	5583.02	IRAN	vXCxoCsU0Bad5JQI ,oobkZ	20-834-292-4707	ely special foxes are quickly finally ironic p
+39922	Customer#000039922	584878.1134	7321.11	GERMANY	Zgy4s50l2GKN4pLDPBU8m342gIw6R	17-147-757-8036	y final requests. furiously final foxes cajole blithely special platelets. f
+6226	Customer#000006226	576783.7606	2230.09	UNITED KINGDOM	8gPu8,NPGkfyQQ0hcIYUGPIBWc,ybP5g,	33-657-701-3391	"ending platelets along the express deposits cajole carefully final "
+922	Customer#000000922	576767.5333	3869.25	GERMANY	Az9RFaut7NkPnc5zSD2PwHgVwr4jRzq	17-945-916-9648	luffily fluffy deposits. packages c
+147946	Customer#000147946	576455.1320	2030.13	ALGERIA	iANyZHjqhyy7Ajah0pTrYyhJ	10-886-956-3143	ithely ironic deposits haggle blithely ironic requests. quickly regu
+115640	Customer#000115640	569341.1933	6436.10	ARGENTINA	Vtgfia9qI 7EpHgecU1X	11-411-543-4901	ost slyly along the patterns; pinto be
+73606	Customer#000073606	568656.8578	1785.67	JAPAN	xuR0Tro5yChDfOCrjkd2ol	22-437-653-6966	he furiously regular ideas. slowly
+110246	Customer#000110246	566842.9815	7763.35	VIETNAM	7KzflgX MDOq7sOkI	31-943-426-9837	egular deposits serve blithely above the fl
+142549	Customer#000142549	563537.2368	5085.99	INDONESIA	ChqEoK43OysjdHbtKCp6dKqjNyvvi9	19-955-562-2398	sleep pending courts. ironic deposits against the carefully unusual platelets cajole carefully express accounts.
+146149	Customer#000146149	557254.9865	1791.55	ROMANIA	s87fvzFQpU	29-744-164-6487	" of the slyly silent accounts. quickly final accounts across the "
+52528	Customer#000052528	556397.3509	551.79	ARGENTINA	NFztyTOR10UOJ	11-208-192-3205	 deposits hinder. blithely pending asymptotes breach slyly regular re
+23431	Customer#000023431	554269.5360	3381.86	ROMANIA	HgiV0phqhaIa9aydNoIlb	29-915-458-2654	nusual, even instructions: furiously stealthy n

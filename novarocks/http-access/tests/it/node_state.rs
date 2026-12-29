@@ -56,7 +56,7 @@ impl Authenticator for Authentication {
         assert_eq!(purpose, IdentityUse::ManagementWrite);
         let user = headers
             .get("x-trino-user")
-            .ok_or(AuthenticationError::Unauthorized(Challenges::Basic))?
+            .ok_or(AuthenticationError::Unauthorized(Challenges::basic()))?
             .to_str()
             .unwrap()
             .to_owned();

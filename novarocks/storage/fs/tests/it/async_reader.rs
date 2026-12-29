@@ -657,3 +657,81 @@ fn concurrent_ranges_of_a_small_file_share_one_whole_file_read() {
         assert_eq!(cached.file_cache().unwrap().indexed_bytes(), 0);
     }
 }
+
+#[test]
+fn orc_footer_uses_bound_ranges_and_preserves_permission_errors() {
+    use crate::common::orc::{Object, fixture, request};
+    use novarocks_fs::read_orc_footer_async;
+    let local = fixture("orders");
+    for (name, ranges) in [
+        ("orders", std::iter::once(0..961).collect()),
+        ("large_tail", vec![50127..66511, 527..50127]),
+    ] {
+        let object = Object::new(name, false);
+        let mut req = request(&local);
+        req.file = object.file.clone();
+        let read = local
+            .io
+            .handle()
+            .block_on(read_orc_footer_async(req))
+            .unwrap();
+        assert_eq!(read.row_count(), 4);
+        assert_eq!(
+            read.metrics_snapshot().bytes_read,
+            ranges.iter().map(|r| r.len() as u64).sum::<u64>()
+        );
+        let actual = Arc::clone(&object.requests);
+        drop(object);
+        assert_eq!(*actual.lock().unwrap(), ranges);
+    }
+    let object = Object::new("orders", true);
+    let mut req = request(&local);
+    req.file = object.file.clone();
+    let error = local
+        .io
+        .handle()
+        .block_on(read_orc_footer_async(req))
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), FileErrorKind::Permission);
+}
+
+#[test]
+fn orc_footer_stops_on_failed_prefix_read_or_cancellation() {
+    use crate::common::orc::{fixture, request};
+    use novarocks_fs::read_orc_footer_async;
+    let file = fixture("large_tail");
+    let handle = file.io.handle();
+    for cancel in [false, true] {
+        let gates = OrderedGateSpawner::new(handle.clone(), true);
+        gates.release(0);
+        if !cancel {
+            gates.fail_unrun(1);
+        }
+        let mut req = request(&file);
+        req.context.io_spawner = gates.clone();
+        let stop = req.context.cancellation.clone();
+        let reading = handle.spawn(read_orc_footer_async(req));
+        handle.block_on(gates.wait_for_pair());
+        if cancel {
+            stop.cancel();
+        }
+        gates.release(1);
+        let error = handle.block_on(reading).unwrap().err().unwrap();
+        assert_eq!(
+            error.kind(),
+            if cancel {
+                FileErrorKind::Cancelled
+            } else {
+                FileErrorKind::Internal
+            }
+        );
+        assert_eq!(
+            handle
+                .block_on(read_orc_footer_async(request(&file)))
+                .unwrap()
+                .row_count(),
+            4
+        );
+    }
+}

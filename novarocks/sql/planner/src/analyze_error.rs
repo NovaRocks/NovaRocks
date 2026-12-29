@@ -275,6 +275,11 @@ const DUPLICATE_COLUMN_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const MISSING_COLUMN_ALIASES: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.missing_column_aliases"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const MISMATCHED_COLUMN_ALIASES: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.mismatched_column_aliases"),
     phase: ErrorPhase::Analyze,
@@ -402,6 +407,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_QUERY_SHAPE,
     MISSING_COLUMN_NAME,
     DUPLICATE_COLUMN_NAME,
+    MISSING_COLUMN_ALIASES,
     MISMATCHED_COLUMN_ALIASES,
     INVALID_VIEW,
     VIEW_IS_STALE,
@@ -473,6 +479,7 @@ pub enum AnalyzeErrorKind {
     UnsupportedQueryShape,
     MissingColumnName,
     DuplicateColumnName,
+    MissingColumnAliases,
     MismatchedColumnAliases,
     InvalidView,
     ViewIsStale,
@@ -542,6 +549,7 @@ impl AnalyzeErrorKind {
             Self::UnsupportedQueryShape => UNSUPPORTED_QUERY_SHAPE,
             Self::MissingColumnName => MISSING_COLUMN_NAME,
             Self::DuplicateColumnName => DUPLICATE_COLUMN_NAME,
+            Self::MissingColumnAliases => MISSING_COLUMN_ALIASES,
             Self::MismatchedColumnAliases => MISMATCHED_COLUMN_ALIASES,
             Self::InvalidView => INVALID_VIEW,
             Self::ViewIsStale => VIEW_IS_STALE,

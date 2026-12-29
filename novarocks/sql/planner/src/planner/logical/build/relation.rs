@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::analysis::cte::{CTERegistry, CteDefinitionKind};
+use crate::analysis::cte::CTERegistry;
 use crate::analysis::*;
 use crate::column_id::ColumnRefFactory;
 use crate::column_value_type::ColumnValueType;
@@ -24,6 +24,7 @@ use crate::planner::logical::*;
 use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
+use super::lateral::LateralPlanner;
 use super::output::{
     adapt_plan_output, adapt_plan_output_with_qualifier, pass_through, plan_output_columns,
 };
@@ -161,6 +162,7 @@ pub(super) fn plan_relation_scoped(
                 join_type,
                 condition,
                 using,
+                lateral,
             } = join_rel.into_inner();
             match right {
                 Relation::Unnest(unnest) => {
@@ -185,15 +187,20 @@ pub(super) fn plan_relation_scoped(
                 right => {
                     let left = plan_relation_scoped(left, cte_registry, factory, control)?;
                     let right = plan_relation_scoped(right, cte_registry, factory, control)?;
-                    let join = LogicalPlanNode::new(
-                        LogicalPlanKind::Join(LogicalJoinNode {
-                            naa_author: naa_author.map(Box::new),
-                            join_type,
-                            condition,
-                        }),
-                        vec![left, right],
-                        None,
-                    );
+                    let join = LogicalJoinNode {
+                        naa_author: naa_author.map(Box::new),
+                        join_type,
+                        condition,
+                    };
+                    let join = match lateral {
+                        Some(span) => LateralPlanner::new(span, factory, control)
+                            .plan_join(left, right, join)?,
+                        None => LogicalPlanNode::new(
+                            LogicalPlanKind::Join(join),
+                            vec![left, right],
+                            None,
+                        ),
+                    };
                     let mut items: Vec<_> = using
                         .into_iter()
                         .filter(UsingColumn::is_computed)
@@ -247,10 +254,10 @@ pub(super) fn plan_relation_scoped(
             let output_columns = crate::analysis::schema::planner_columns(&output_columns);
             if let Some(input) = cte_registry
                 .get(cte_id)
-                .filter(|entry| entry.kind == CteDefinitionKind::IndependentRecursiveInput)
+                .filter(|entry| entry.kind.is_inlined())
             {
-                // Emit the original private recipe exactly at its use. An
-                // ordinary CTE producer would own a separately demanded stream.
+                // Emit the original recipe exactly at its use. An ordinary CTE
+                // producer would own a separately demanded stream.
                 control.checkpoint(novarocks_scalar_types::CompilePhase::LowerProgram, 1)?;
                 let input = plan_scoped_query(
                     input.resolved_query.clone(),

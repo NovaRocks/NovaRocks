@@ -1,5 +1,5 @@
 -- query 1
--- types	decimal(38, 2)	varchar	varchar	bigint	bigint
+-- types	decimal(38, 2)	varchar	varchar	integer	bigint
 total_sum	i_category	i_class	lochierarchy	rank_within_parent
 325552630.64	NULL	NULL	2	1
 33602545.41	Shoes	NULL	1	1
@@ -13,20 +13,6 @@ total_sum	i_category	i_class	lochierarchy	rank_within_parent
 31877378.15	Children	NULL	1	9
 31428816.29	Home	NULL	1	10
 935154.67	NULL	NULL	1	11
-476839.60	NULL	NULL	0	1
-88724.30	NULL	womens	0	2
-43184.49	NULL	glassware	0	3
-40345.26	NULL	flatware	0	4
-36841.11	NULL	baseball	0	5
-34642.53	NULL	swimwear	0	6
-33866.09	NULL	scanners	0	7
-32159.86	NULL	archery	0	8
-30361.13	NULL	outdoor	0	9
-29969.36	NULL	dresses	0	10
-25780.80	NULL	pants	0	11
-25714.74	NULL	sports-apparel	0	12
-21122.88	NULL	tennis	0	13
-15602.52	NULL	semi-precious	0	14
 2981755.34	Books	history	0	1
 2533681.90	Books	romance	0	2
 2513406.90	Books	computers	0	3
@@ -101,3 +87,17 @@ total_sum	i_category	i_class	lochierarchy	rank_within_parent
 98583.06	Jewelry	NULL	0	17
 8968117.21	Men	shirts	0	1
 8079270.31	Men	sports-apparel	0	2
+7734264.66	Men	accessories	0	3
+7451717.49	Men	pants	0	4
+9196797.97	Music	classical	0	1
+8755969.85	Music	pop	0	2
+8444376.89	Music	country	0	3
+6891047.77	Music	rock	0	4
+111525.32	Music	NULL	0	5
+8938639.40	Shoes	mens	0	1
+8290473.41	Shoes	kids	0	2
+8241359.70	Shoes	womens	0	3
+8132072.90	Shoes	athletic	0	4
+2530419.12	Sports	golf	0	1
+2513869.92	Sports	athletic shoes	0	2
+2340416.63	Sports	outdoor	0	3
