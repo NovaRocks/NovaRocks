@@ -22,7 +22,7 @@ pub mod receipts;
 pub mod statistics_file;
 
 use std::fs::File;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

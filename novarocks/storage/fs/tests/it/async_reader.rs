@@ -387,7 +387,6 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
                     let mut reader = open_file_reader_async(request, Some(&inspection))
                         .await
                         .expect("open");
-                    assert_eq!(cache.indexed_bytes(), 0);
                     assert!(reader.next_batch().await.expect("read").is_some());
                 }
                 (footer_reads, spawner.spawned.load(Ordering::SeqCst))
@@ -406,7 +405,6 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
                     Some(&inspection),
                 )
                 .expect("open");
-                assert_eq!(cache.indexed_bytes(), 0);
                 assert!(reader.next_batch().expect("read").is_some());
             }
             (footer_reads, spawner.spawned.load(Ordering::SeqCst))

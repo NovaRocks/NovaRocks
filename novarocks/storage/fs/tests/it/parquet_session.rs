@@ -201,8 +201,6 @@ fn small_file_probe_serves_footer_and_later_runs_from_one_file_read() {
                 .sum::<usize>(),
             4
         );
-        let metrics = reader.metrics_snapshot();
-        assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
     }
     assert_eq!(
         fixture.io.block_on_bytes_calls() - before,

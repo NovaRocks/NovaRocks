@@ -23,7 +23,7 @@ use bytes::BytesMut;
 use novarocks_connector_types::ConnectorValue;
 use novarocks_fs::{
     FileErrorKind, FileFormat, FileProjection, FileRangeScope, FileRangeService, FileReadRange,
-    FsAccessResolver, ParquetInterpretationPolicy, PreparedFileInput, inspect_parquet_metadata,
+    ParquetInterpretationPolicy, PreparedFileInput, inspect_parquet_metadata,
     open_file_reader, open_file_reader_async, open_file_reader_with_parquet_inspection,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -166,7 +166,6 @@ fn parquet_metadata_inspection_honors_cancel_and_deadline_before_footer_io() {
     assert_eq!(
         inspect_parquet_metadata(
             fixture.file.clone(),
-            None,
             cancelled.context,
             novarocks_fs::ParquetInterpretationPolicy::UseArrowHint
         )
@@ -185,7 +184,6 @@ fn parquet_metadata_inspection_honors_cancel_and_deadline_before_footer_io() {
     assert_eq!(
         inspect_parquet_metadata(
             fixture.file.clone(),
-            None,
             expired.context,
             novarocks_fs::ParquetInterpretationPolicy::UseArrowHint
         )
