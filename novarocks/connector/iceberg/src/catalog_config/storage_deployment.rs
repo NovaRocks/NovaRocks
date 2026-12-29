@@ -56,6 +56,7 @@ pub struct IcebergS3Deployment {
     role: ClusterRole,
     endpoint: Option<String>,
     region: Option<String>,
+    resolved_region: Option<novarocks_aws::Region>,
     protocol: ObjectStoreProtocol,
     path_style_access: bool,
     authority: IcebergS3DeploymentAuthority,
@@ -94,7 +95,7 @@ impl IcebergS3Deployment {
             return Ok(());
         }
         let region = novarocks_aws::resolve_region(self.region()).await?;
-        self.region = Some(region.as_ref().to_owned());
+        self.resolved_region = Some(region.clone());
         let identity = match &self.authority {
             Auth::DefaultChain => AwsIdentity::default_chain(region),
             Auth::WebIdentity => AwsIdentity::web_identity(region),
@@ -145,8 +146,16 @@ impl IcebergS3Deployment {
         self.endpoint.as_deref()
     }
 
+    /// Only an explicit region satisfies catalog settings that require s3.region.
     pub fn region(&self) -> Option<&str> {
         self.region.as_deref()
+    }
+
+    pub(crate) fn signing_region(&self) -> Option<&str> {
+        self.resolved_region
+            .as_ref()
+            .map(AsRef::as_ref)
+            .or(self.region())
     }
 
     pub const fn protocol(&self) -> ObjectStoreProtocol {
@@ -403,6 +412,7 @@ pub fn prepare_s3_deployment(
         role: input.role,
         endpoint,
         region,
+        resolved_region: None,
         protocol,
         path_style_access: input.path_style_access.unwrap_or(false),
         authority,

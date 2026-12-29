@@ -1714,7 +1714,7 @@ fn deployment_s3_endpoint(
     storage: &IcebergS3Deployment,
 ) -> Result<ObjectStoreEndpointConfig, ConnectorError> {
     let region = storage
-        .region()
+        .signing_region()
         .ok_or_else(|| invalid("Iceberg S3 region is unresolved"))?;
     let endpoint = match storage.endpoint() {
         Some(endpoint) => endpoint.to_owned(),
