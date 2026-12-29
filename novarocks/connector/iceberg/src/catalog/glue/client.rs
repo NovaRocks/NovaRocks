@@ -148,8 +148,7 @@ impl GlueClient {
         self.settings.catalog_id.clone()
     }
 
-    /// The SDK executes one attempt. Only reads can be replayed after a
-    /// transport failure. A publication owns its own reconciliation.
+    /// Unconditional mutations cannot be replayed on transport failure.
     pub(crate) async fn call<
         T,
         E: ProvideErrorMetadata,
@@ -157,8 +156,31 @@ impl GlueClient {
     >(
         &self,
         read: bool,
+        send: impl FnMut() -> F,
+    ) -> Result<T, Failure> {
+        self.attempts(read, false, send).await
+    }
+
+    /// All attempts use the same VersionId and candidate. The table owner
+    /// must evaluate a conflict against the entire attempt history.
+    pub(super) async fn conditional<
+        T,
+        E: ProvideErrorMetadata,
+        F: Future<Output = Result<T, SdkError<E>>>,
+    >(
+        &self,
+        send: impl FnMut() -> F,
+    ) -> Result<T, Failure> {
+        self.attempts(true, true, send).await
+    }
+
+    async fn attempts<T, E: ProvideErrorMetadata, F: Future<Output = Result<T, SdkError<E>>>>(
+        &self,
+        replayable: bool,
+        conditional: bool,
         mut send: impl FnMut() -> F,
     ) -> Result<T, Failure> {
+        let mut unknown = false;
         let mut backoff = 20_u64;
         let mut remaining = self.settings.attempts;
         loop {
@@ -169,12 +191,18 @@ impl GlueClient {
                 .expect("Glue admission remains open");
             let result = send().await;
             drop(permit);
-            let failure = match result {
+            let mut failure = match result {
                 Ok(value) => return Ok(value),
                 Err(error) => Failure::from_sdk(error),
             };
             remaining -= 1;
-            if remaining == 0 || !failure.retry || (!read && failure.uncertain) {
+            unknown |= failure.uncertain;
+            if remaining == 0
+                || !failure.retry
+                || (!replayable && unknown)
+                || (conditional && failure.code == "ConcurrentModificationException")
+            {
+                failure.uncertain = unknown;
                 return Err(failure);
             }
             let delay = rand::random::<u64>() % (backoff + 1);

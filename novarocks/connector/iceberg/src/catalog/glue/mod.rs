@@ -7,6 +7,7 @@ use novarocks_connector_api::connector::ConnectorListingPageSize;
 use novarocks_connector_types::ConnectorError;
 use std::sync::Arc;
 
+pub(crate) mod candidate;
 mod client;
 mod listing;
 pub(crate) mod projection;
@@ -14,6 +15,7 @@ mod publication;
 pub(crate) mod read;
 #[cfg(test)]
 mod tests;
+pub(crate) mod update;
 use crate::access_binding::IcebergReadBinding;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 pub(crate) mod create;
@@ -128,21 +130,36 @@ impl NovaRocksCatalog for GlueCatalog {
 
     async fn prepare_frozen_publication(
         &self,
-        _request: crate::commit::model::FrozenRequest,
-        _operation: crate::catalog::admission::CatalogOperation,
-        _staged_expectation: Option<crate::catalog::StagedPublicationExpectation>,
-        _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_connector_types::LocalConnectorBindingEpoch,
-        _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
+        request: crate::commit::model::FrozenRequest,
+        operation: crate::catalog::admission::CatalogOperation,
+        staged_expectation: Option<crate::catalog::StagedPublicationExpectation>,
+        descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> crate::catalog::publication_send::PreparationResult<
         crate::catalog::publication_send::PreparedPublication,
     > {
-        Err(crate::catalog::publication_send::PreparationFailure(
-            novarocks_connector_api::connector::ConnectorMutationFailure::new(
-                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
-                "Glue commit is unavailable",
-            ),
-        ))
+        use novarocks_connector_api::connector::ConnectorOperationControl;
+        preparation.check_active()?;
+        self.publication_generation.require(generation)?;
+        descriptor.validate_frozen(&request)?;
+        self.admit_operation(
+            &operation,
+            &CatalogTableName::from_identifier(request.identifier()).into(),
+        )
+        .map_err(super::admission::connector_unsupported)?;
+        if staged_expectation.is_some() {
+            return Err(read::invalid("Glue cannot publish a REST staged table").into());
+        }
+        if !request.has_updates() {
+            return Ok(super::publication_send::PreparedPublication::NoOp);
+        }
+        let crate::commit::publication_descriptor::AttributionPlan::Glue(facts) =
+            descriptor.attribution
+        else {
+            return Err(read::invalid("Missing Glue publication facts").into());
+        };
+        update::prepare(self.client.clone(), preparation, request, facts).await
     }
 
     fn positive_attribution_finalization(
@@ -177,7 +194,13 @@ impl NovaRocksCatalog for GlueCatalog {
             CatalogOperation::CreateNamespace
                 | CatalogOperation::DropNamespace
                 | CatalogOperation::DropTable
-                | CatalogOperation::CreateTable(super::CatalogCreateIntent::EmptyTable)
+                | CatalogOperation::CreateTable(
+                    super::CatalogCreateIntent::EmptyTable
+                        | super::CatalogCreateIntent::CreateTableAsSelect
+                )
+                | CatalogOperation::Append
+                | CatalogOperation::AlterSchema
+                | CatalogOperation::AlterProperties
         ) {
             return Ok(());
         }
