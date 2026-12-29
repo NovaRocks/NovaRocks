@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0439
+    scope: "Enable group memory limits and per-group exports. Retain selection, policy and grant lifetime."
+    link: "ADR-0439-apply-current-worker-memory-at-statement-admission.md"
   - id: ADR-0427
     scope: "Enable CPU and physical scan quotas and qualify grants by effective capacity. Retain selection, queue policy and permit lifetime."
     link: "ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md"

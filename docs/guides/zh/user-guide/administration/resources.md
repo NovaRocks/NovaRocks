@@ -187,12 +187,62 @@ X-Trino-Resource-Estimate: EXECUTION_TIME=2s,CPU_TIME=300ms,PEAK_MEMORY=64MB
 |---|---|
 | `hardCpuLimit`、`softCpuLimit` | 设置 CPU 硬限须在文件顶层写 `cpuQuotaPeriod`。软限可省略，填写时须有硬限且按舍入前的时长比较不能超过硬限 |
 | `hardPhysicalDataScanLimit` | 设置物理扫描硬限须在文件顶层写 `physicalDataScanQuotaPeriod` |
-| `softMemoryLimit` | 拒绝固定字节数及 100% 以外的比例。与 Trino 484 不同，省略或填 `"100%"` 都**不执行组内存软线** |
-| `jmxExport` | 拒绝 `true`，省略或填 `false` 不导出组统计 |
+| `softMemoryLimit` | 字节量（如 `"24GB"`、`"0B"`）或 0% 到 100% 的比例（如 `"80.5%"`）。省略等同 `"100%"` |
+| `jmxExport` | 布尔值。默认 `false`。只控制本级实际组的统计导出，父子互不继承 |
 
-例如给样例的根组加上 `"softMemoryLimit": "80%"`，诊断会指向 `rootGroups[0].softMemoryLimit`，
-并标明 `RG-07`，启用统计导出也会提示该标识。按需移除 JSON 中未开放的字段，再次预览。
-保留文件模式时，`resource-groups.properties` 中的两个键都必须保留。
+### 按组内存决定能否启动
+
+例如在共同父组写入 `"softMemoryLimit": "80%"`。三台 worker 各有 10 GiB 查询池，父组软线为 24 GiB。
+两条运行语句分散在这些进程上，一共用了 25 GiB。即使两个叶组各自都有余量，新语句也要等。
+刷新后合计降到 **24 GiB 或更低**，并发和配额都允许时，coordinator 可以直接唤醒等待者。
+达到等待上限再提交会报队满。运行中的语句继续执行，查询硬限和集群低内存取消仍单独生效。
+
+- 比例按集群查询池总容量换算，每一级都使用同一个基数。首次配置实际组时舍去不足一字节的部分。
+  后续容量通知按最近整字节取整，半字节向上。即使总容量相同，新通知也可能让已有组相差一字节。
+  固定字节数不随容量变化。零软线允许当前用量为零时启动。
+- coordinator 按原语句汇总各 worker 报告的执行余额，负值按零计。内部计算随原语句计入。
+  归还运行名额会扣除这条语句的当前余额。内存采样约每秒一次，调度作业在每轮结束约 100 ms 后复核。
+  多条语句可能在新用量可见前启动。客户端估计值不预扣余额。
+- 报告失败时，仍连续在册的进程保留最近一次成功的容量和明细。尚无成功报告的进程暂不贡献。
+  排空中的进程仍可贡献，成员离开会提前触发更新，重入要等新的成功报告。
+  有管理读取权限时，在 `/novarocks/v1/cluster` 的 `resource_group_memory` 核对已应用版本、
+  进程、成员代次、`retained` 和 `lastSuccessAgeMillis`。缺测时可能长时间等待，也可能低估用量。
+
+### 查看排队和授予原因
+
+有权查看原查询时，读取 `GET /v1/query/{id}?pruned=false`。路径见 `resourceGroupId`。
+`nova.resourceGroupBlocked` 保存首次阻塞，`nova.resourceGroupCurrent` 反映仍占位的当前路径，
+`nova.resourceGroupGrant` 保存授予前的每一级用量与限制。`lastRelief` 表示最后解除的限制，
+与实际推进选择的 `source` 可能不同。按同一 coordinator 的 `sequence` 关联。检查队满时也要看每级等待上限。
+
+标准排队时间从申请名额起算，到领取名额或先发生的失败为止。原期限胜出时截止到该期限。
+授予后未领取的活跃语句仍显示 `QUEUED`，此时已经占用运行位。新页的 `stats.queuedTimeMillis`、
+详情的 `queryStats.queuedTime` 和系统表的 `queued_time_ms` 按这一口径取值。尚未申请时为零。
+已发页重放保留原值。`nova.resourceGroupWaitMillis` 单独记录从实际入队到出队的时间，
+直入为零。可用 `queuedAt`、`dequeuedAt`、`grantedAt`、`claimedAt`、`releasedAt` 核对。
+领取之后等待 worker 会占运行位，不再增加这两段时间。
+
+### 导出组统计
+
+对需要观察的组设置 `"jmxExport": true`，重启后让查询命中该组。使用有管理读取权限的身份抓取
+coordinator 的 `/metrics`。指标前缀为 `novarocks_coordinator_resource_group_`，
+标签 `group_id` 与有权查询详情中的 `groupId` 对应。编号只在该 coordinator 进程内有效。
+重启会更换编号并重置累计值。未创建的组没有序列。动态路径越多，抓取消耗及时间序列数越大。
+
+| Trino 484 组属性 | 指标后缀和含义 |
+|---|---|
+| StartedQueries | `started_queries_total` 每次授予沿叶到根各加一，未领取就撤回仍保留一次。单纯入队、拒绝、归还和重放不增加 |
+| SchedulingWeight、SchedulingPolicy | `scheduling_weight` 是生效权重，默认 1。`scheduling_policy_info` 的 `policy` 表示生效策略，包括上级要求的策略 |
+| RunningQueries、QueuedQueries | `running_queries`、`queued_queries` 为占用的名额数，父级含未导出的后代 |
+| WaitingQueuedQueries | `waiting_queued_queries` 在叶组等于队长。父组仅汇总可运行的直接子组，每项取子树队长与剩余硬并发中的较小值 |
+| SoftConcurrencyLimit、HardConcurrencyLimit、MaxQueuedQueries | `soft_concurrency_limit`、`hard_concurrency_limit`、`max_queued_queries` 为名额数 |
+| MemoryUsageBytes、SoftMemoryLimitBytes | `memory_usage_bytes`、`soft_memory_limit_bytes` 为已应用用量与软线，单位为字节 |
+| CpuUsageMillis、SoftCpuLimitMillis、HardCpuLimitMillis | `cpu_usage_milliseconds`、`soft_cpu_limit_milliseconds`、`hard_cpu_limit_milliseconds` 为已耗额度与限额，单位为毫秒 |
+| PhysicalInputDataUsageBytes、HardPhysicalDataScanLimitBytes | `physical_input_data_usage_bytes`、`hard_physical_data_scan_limit_bytes` 为已耗额度与限额，单位为字节 |
+| CpuQuotaGenerationMillisPerSecond、PhysicalDataScanQuotaGenerationBytesPerSecond | `cpu_quota_generation_milliseconds_per_second`、`physical_data_scan_quota_generation_bytes_per_second` 为每秒恢复的毫秒数或字节数 |
+
+未配置的 CPU、扫描限额及恢复速率没有对应序列。只提供上述指标，不提供 JMX MBean、
+`TimeBetweenStartsSec` 或衰减窗口。关闭导出后有查看权限的用户仍可查看原查询的组诊断。
 
 ### 配置 CPU 与物理扫描配额
 

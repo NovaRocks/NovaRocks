@@ -87,6 +87,7 @@ pub(crate) struct MemoryInput {
 }
 
 impl MemoryInput {
+    // Design: ADR-0439 (docs/adr/ADR-0439-apply-current-worker-memory-at-statement-admission.md)
     fn take(previous: &mut Option<Coverage>, view: &ClusterMemoryView) -> Option<Self> {
         if previous.as_ref().is_some_and(|old| old.matches(view)) {
             return None;
