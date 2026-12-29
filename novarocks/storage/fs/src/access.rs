@@ -1556,7 +1556,8 @@ impl ObjectStoreEndpointIdentity {
         let region = config.region.as_deref().filter(|region| !region.is_empty());
         let (region, path_style_default) = match config.protocol {
             ObjectStoreProtocol::S3 => (
-                region.unwrap_or("us-east-1"),
+                region
+                    .ok_or_else(|| FileError::invalid("S3 storage requires a resolved region"))?,
                 !prefer_virtual_host_style(&endpoint),
             ),
             ObjectStoreProtocol::Oss => (
@@ -1830,13 +1831,41 @@ enum ObjectStoreCredentialProviderIdentity {
     Static(StaticCredentialReference),
     /// Static material owned by this role's installed catalog generation.
     DeploymentStatic(CatalogHandle),
+    Aws(CatalogHandle, ProviderInstance),
+    Anonymous(CatalogHandle),
     /// Identity derived from the authority that will sign the request.
     Authority(StorageAuthorityId),
 }
 
+/// One installed AWS provider can rotate its material across requests.
+pub trait AwsSigningProvider: Send + Sync {
+    fn credentials(&self) -> futures::future::BoxFuture<'_, FileResult<ObjectStoreSecretMaterial>>;
+}
+
+/// Keep the instance alive for the lifetime of a pool entry. A new installation
+/// can use different local credentials with an unchanged public catalog version.
+#[derive(Clone)]
+struct ProviderInstance(Arc<dyn AwsSigningProvider>);
+impl PartialEq for ProviderInstance {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for ProviderInstance {}
+impl std::hash::Hash for ProviderInstance {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Arc::as_ptr(&self.0).cast::<()>(), state);
+    }
+}
+impl Debug for ProviderInstance {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AwsSigningProvider")
+    }
+}
+
 /// What one object-store operator signs its requests with.
 ///
-/// The two arms differ in *when* the material is read, not only in where it
+/// The sources differ in *when* the material is read, not only in where it
 /// came from. Static material is welded into the operator at construction and
 /// is valid for as long as the binding that composed it. Authority-backed
 /// material is re-read at every signing boundary, which is what lets one
@@ -1851,6 +1880,8 @@ enum ObjectStoreCredentialSource {
         catalog: CatalogHandle,
         material: ObjectStoreSecretMaterial,
     },
+    Aws(CatalogHandle, ProviderInstance),
+    Anonymous(CatalogHandle),
     Authority(Arc<StorageAuthority>),
 }
 
@@ -1862,6 +1893,12 @@ impl ObjectStoreCredentialSource {
             }
             Self::DeploymentStatic { catalog, .. } => {
                 ObjectStoreCredentialProviderIdentity::DeploymentStatic(catalog.clone())
+            }
+            Self::Aws(catalog, provider) => {
+                ObjectStoreCredentialProviderIdentity::Aws(catalog.clone(), provider.clone())
+            }
+            Self::Anonymous(catalog) => {
+                ObjectStoreCredentialProviderIdentity::Anonymous(catalog.clone())
             }
             Self::Authority(authority) => {
                 ObjectStoreCredentialProviderIdentity::Authority(authority.id().clone())
@@ -1885,6 +1922,8 @@ impl Debug for ObjectStoreCredentialSource {
                 .debug_struct("DeploymentStatic")
                 .field("catalog", catalog)
                 .finish_non_exhaustive(),
+            Self::Aws(catalog, _) => f.debug_tuple("Aws").field(catalog).finish(),
+            Self::Anonymous(catalog) => f.debug_tuple("Anonymous").field(catalog).finish(),
             Self::Authority(authority) => f.debug_tuple("Authority").field(authority).finish(),
         }
     }
@@ -1925,6 +1964,31 @@ impl<'a> ObjectStoreAccessContext<'a> {
         Self {
             endpoint_config,
             credentials: ObjectStoreCredentialSource::DeploymentStatic { catalog, material },
+            provider_pool,
+        }
+    }
+
+    pub fn for_aws(
+        endpoint_config: ObjectStoreEndpointConfig,
+        catalog: CatalogHandle,
+        provider: Arc<dyn AwsSigningProvider>,
+        provider_pool: &'a ObjectStoreProviderPool,
+    ) -> Self {
+        Self {
+            endpoint_config,
+            credentials: ObjectStoreCredentialSource::Aws(catalog, ProviderInstance(provider)),
+            provider_pool,
+        }
+    }
+
+    pub fn for_anonymous_s3(
+        endpoint_config: ObjectStoreEndpointConfig,
+        catalog: CatalogHandle,
+        provider_pool: &'a ObjectStoreProviderPool,
+    ) -> Self {
+        Self {
+            endpoint_config,
+            credentials: ObjectStoreCredentialSource::Anonymous(catalog),
             provider_pool,
         }
     }
