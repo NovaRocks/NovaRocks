@@ -22,7 +22,7 @@ use crate::isolated_iceberg_rest::{
     aws_amz_timestamp, aws_v4_signing_key, hex_encode, hmac_sha256, run_docker_until, sha256_hex,
 };
 use crate::resource_registration::{Registration, register};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use novarocks_secret::SecretValue;
 use reqwest::{Method, blocking::Client};
 use serde::Deserialize;
