@@ -62,6 +62,30 @@ fn start(
 }
 
 #[test]
+fn distinct_text_extrema_keep_the_first_live_source_across_segments() {
+    use WindowFrameExclusion::NoOthers;
+    let source: ArrayRef = Arc::new(StringArray::from(vec!["unused", "z", "z", "a", "a", "z"]));
+    let texts = source.slice(1, 5);
+    for (name, positions) in [("min", [0, 0, 2, 2, 3]), ("max", [0, 0, 1, 1, 4])] {
+        let kernel = tracked_window(name, &[EvaluatedArgument::Column(&texts)], &[], true);
+        let host = Arc::new(TrackedHost::default());
+        let view = Segments::new(std::slice::from_ref(&texts), &[], 2);
+        let mut cursor = start(kernel, WindowClass::Partition, &host);
+        for (i, expected) in positions.into_iter().enumerate() {
+            let row = frame(i, [0, 0, 1, 1, 3][i], i + 1, NoOthers);
+            let WindowRowResult::Source { position, .. } =
+                step(cursor.as_mut(), &view, row).unwrap()
+            else {
+                panic!("missing text winner")
+            };
+            assert_eq!(position, expected);
+        }
+        drop(cursor);
+        assert_eq!(host.live(), 0);
+    }
+}
+
+#[test]
 fn suffix_and_current_row_exclusion_have_linear_updates_across_segments() {
     use WindowFrameExclusion::*;
     let n = 33;

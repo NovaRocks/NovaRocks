@@ -292,6 +292,10 @@ fn basic_window_boolean_frames_skip_null_inputs() {
             BooleanArray::from(vec![None, None, Some(true), Some(true)]),
         ),
         (
+            "every",
+            BooleanArray::from(vec![None, None, Some(true), Some(false)]),
+        ),
+        (
             "bool_and",
             BooleanArray::from(vec![None, None, Some(true), Some(false)]),
         ),
@@ -301,8 +305,13 @@ fn basic_window_boolean_frames_skip_null_inputs() {
             FunctionValueType::new(DataType::Boolean, true),
             DecimalOverflowPolicy::OutputNull,
         );
-        let output = run_window(&fixture.window(), &values, &frames).unwrap();
-        assert_eq!(output.as_ref(), &expected);
+        for distinct in [false, true] {
+            let kernel = fixture
+                .try_window(None, false, distinct, &CompileControl::default())
+                .unwrap();
+            let output = run_window(&kernel, &values, &frames).unwrap();
+            assert_eq!(output.as_ref(), &expected);
+        }
     }
     let fixture = Fixture::new(
         "count_if",

@@ -518,6 +518,55 @@ fn value_and_count_calls_each_keep_their_own_frame() {
 }
 
 #[test]
+fn distinct_extrema_exclude_whole_peer_groups_before_choosing_a_winner() {
+    use novarocks_scalar_types::WindowFrameExclusion;
+    let catalog = installed_catalog();
+    let calls = ["min", "max"].map(|name| {
+        let mut call = Call::aggregate(name, &[Arg::Column(X)])
+            .framed(
+                WindowFrameUnits::Groups,
+                WindowBound::UnboundedPreceding,
+                WindowBound::CurrentRow,
+            )
+            .excluding(WindowFrameExclusion::Group);
+        call.distinct = true;
+        call
+    });
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: calls.into(),
+    };
+    let rows = [
+        [1, 1, 4],
+        [1, 1, 4],
+        [1, 2, 2],
+        [1, 3, 9],
+        [2, 1, 7],
+        [2, 2, 8],
+    ]
+    .map(|row| row.map(Some).to_vec());
+    let program = compile(package(&rows, 3, &shape, &catalog, 1), &catalog, 1);
+    let actual = table(&run(&program));
+    let winners = actual
+        .iter()
+        .map(|r| [r[3].clone(), r[4].clone()])
+        .collect::<Vec<_>>();
+    let same = |v| [int(v), int(v)];
+    assert_eq!(
+        winners,
+        [
+            same(None),
+            same(None),
+            same(Some(4)),
+            [int(Some(2)), int(Some(4))],
+            same(None),
+            same(Some(7))
+        ]
+    );
+}
+
+#[test]
 fn distinct_variance_rebuilds_after_excluding_a_peer_group_and_resets_per_partition() {
     use novarocks_scalar_types::WindowFrameExclusion;
     let catalog = super::window_fixture::window_catalog(&[(

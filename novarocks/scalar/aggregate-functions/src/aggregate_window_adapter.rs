@@ -93,6 +93,11 @@ pub(super) enum FrameChange {
 pub(super) trait InlineAggregateWindowKernel: PreparedAggregateKernel {
     fn copy_state(&self, state: &Self::State) -> Result<Self::State, KernelFailure>;
 
+    /// True when feeding a later identical input cannot change the frame result.
+    fn ignores_repetitions(&self) -> bool {
+        false
+    }
+
     fn can_retract(&self) -> bool {
         false
     }
@@ -175,7 +180,7 @@ pub(super) fn prepare<K: InlineAggregateWindowKernel>(
         }
         let distinct = source.distinct();
         work.step().map_err(compile_failure)?;
-        if distinct {
+        if distinct && !aggregate.ignores_repetitions() {
             return Err(invalid("aggregate OVER DISTINCT has no window adapter"));
         }
         let ordered = !source.order_keys().is_empty();

@@ -1050,6 +1050,8 @@ pub enum AggregateSemantics {
     Or,
     Min,
     Max,
+    MinBy,
+    MaxBy,
     ApproximateDistinct { input: SketchInput, explicit: bool },
     CountIf,
     Array,
@@ -1094,6 +1096,12 @@ impl AggregateSemantics {
         matches!(
             self,
             Self::Count
+                | Self::And
+                | Self::Or
+                | Self::Min
+                | Self::Max
+                | Self::MinBy
+                | Self::MaxBy
                 | Self::CountIf
                 | Self::DistinctCount
                 | Self::VariantDistinctCount

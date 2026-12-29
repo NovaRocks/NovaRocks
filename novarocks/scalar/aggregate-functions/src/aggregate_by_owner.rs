@@ -16,7 +16,7 @@
 // under the License.
 
 //! One real immutable owner for the installed max_by/min_by aggregate identity.
-//! DISTINCT and encoded-source aggregate OVER retain separate obligations.
+//! BY windows keep the first best key and its original nullable payload.
 
 use super::{
     aggregate_by::{ByKernel, ByPreparationDomain, validate_contract},
@@ -48,8 +48,12 @@ pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use super::registration::Aggregate;
-    for name in ["min_by", "max_by"] {
+    for (name, meaning) in [
+        ("min_by", AggregateSemantics::MinBy),
+        ("max_by", AggregateSemantics::MaxBy),
+    ] {
         Aggregate::exact(name, 2, "(any,any)->any")
+            .meaning(meaning)
             .display(&[("V, K", "V")])
             .install(
                 builder,
@@ -134,6 +138,46 @@ impl FunctionBindingResolver for ByOwner {
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         self.resolver
             .select_at_overload_observed(overload, request, control)
+    }
+
+    fn admit_selected_lifecycle_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle {
+            if ordered {
+                return Err(FunctionBindingError::UnavailableImplementation(
+                    selected.overload.clone(),
+                ));
+            }
+            if distinct {
+                // Both arguments must be comparable. Only the key needs an order.
+                super::aggregate_window_adapter::admit_frame_modifiers(
+                    selected,
+                    logical_argument_count,
+                    distinct,
+                    ordered,
+                    control,
+                )?;
+                let Some(FunctionArgumentType::Value(key)) = selected.argument_types.get(1) else {
+                    return Err(FunctionBindingError::InvalidBinding(
+                        "BY requires a value and a key".into(),
+                    ));
+                };
+                if !novarocks_functions::position_order::is_orderable_type(
+                    key.value_type(),
+                    &mut || control.checkpoint(CompilePhase::FunctionSpecialization, 1),
+                )? {
+                    return Err(FunctionBindingError::UnavailableImplementation(
+                        selected.overload.clone(),
+                    ));
+                }
+            }
+        }
+        self.admit_selected_profile_observed(selected, logical_argument_count, control)
     }
 
     fn validate_selected(

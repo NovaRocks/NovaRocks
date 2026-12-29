@@ -181,6 +181,11 @@ fn unsupported_window_input(selected: &FunctionBindingSelection) -> Option<&'sta
 }
 
 impl InlineAggregateWindowKernel for PreparedExtrema {
+    // Strict replacement retains the first representation among equal keys.
+    fn ignores_repetitions(&self) -> bool {
+        true
+    }
+
     fn copy_state(&self, state: &ExtremaState) -> Result<ExtremaState, KernelFailure> {
         match (self, state) {
             (PreparedExtrema::Fixed(_), ExtremaState::Fixed(value)) => {
@@ -349,10 +354,10 @@ impl PureFunctionMetadataOwner for ExtremaOwner {
         lifecycle: PureCallLifecycle,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle else {
+        let PureCallLifecycle::AggregateWindow { ordered, .. } = lifecycle else {
             return self.admit_selected_profile_observed(selected, logical_argument_count, control);
         };
-        if distinct || ordered {
+        if ordered {
             return Err(FunctionBindingError::UnavailableImplementation(
                 selected.overload.clone(),
             ));

@@ -501,6 +501,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         Field::new("x", DataType::Float64, true),
     ];
     for sql in [
+        "SELECT bool_and(b ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT count_if(b) OVER (ORDER BY k), bool_and(b) OVER (ORDER BY k), every(b) OVER (ORDER BY k) FROM t",
         "SELECT count_if(DISTINCT b) OVER (ORDER BY k), count(DISTINCT v ORDER BY k) OVER () FROM t",
         "SELECT var_pop(x) OVER (ORDER BY k), stddev_pop(x) OVER (ORDER BY k) FROM t",
@@ -513,6 +514,19 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
     }
 
     for (expression, expected) in [
+        ("every(DISTINCT b ORDER BY k)", vec![DataType::Boolean]),
+        ("bool_and(DISTINCT b)", vec![DataType::Boolean]),
+        ("bool_or(DISTINCT b)", vec![DataType::Boolean]),
+        ("min(DISTINCT k ORDER BY x)", vec![DataType::Int64]),
+        ("max(DISTINCT x)", vec![DataType::Float64]),
+        (
+            "min_by(DISTINCT x, k)",
+            vec![DataType::Float64, DataType::Int64],
+        ),
+        (
+            "max_by(DISTINCT b, k ORDER BY x DESC)",
+            vec![DataType::Boolean, DataType::Int64],
+        ),
         ("var_samp(DISTINCT k ORDER BY x)", vec![DataType::Int64]),
         ("stddev(DISTINCT x)", vec![DataType::Float64]),
         ("covar_pop(DISTINCT k,k)", vec![DataType::Float32; 2]),
@@ -530,9 +544,9 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
                 NodeKind::Window(window) => Some((fragment, node, window)),
                 _ => None,
             })
-            .expect("statistical window");
+            .expect("aggregate window");
         let [call] = window.calls.as_ref() else {
-            panic!("one statistical call")
+            panic!("one aggregate call")
         };
         assert!(call.distinct);
         assert!(call.order_by.is_empty());
@@ -611,11 +625,6 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "SELECT min(k, 2) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::UnavailableImplementation,
             "min",
-        ),
-        (
-            "SELECT bool_and(b ORDER BY k) OVER (ORDER BY k) FROM t",
-            AnalyzeErrorKind::UnavailableImplementation,
-            "bool_and",
         ),
         (
             "SELECT array_agg(DISTINCT v ORDER BY k) FROM t",
