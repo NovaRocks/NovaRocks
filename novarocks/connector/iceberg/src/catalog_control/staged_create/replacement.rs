@@ -274,7 +274,7 @@ pub(super) async fn stage(
     context: &ConnectorRequestContext,
     proposed: PreparedStagedTable,
     original: &ConnectorReplacementTarget,
-) -> Result<super::RestStagedTableCreate, ConnectorError> {
+) -> Result<super::RestStagedTableCreate, super::ConnectorMutationFailure> {
     let loaded = runtime
         .observe_table_original_for_request_with_snapshots_async(
             &target.namespace,
@@ -282,14 +282,25 @@ pub(super) async fn stage(
             context,
             crate::catalog::SnapshotLoading::All,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.kind() == ConnectorErrorKind::NotFound {
+                changed_target()
+            } else {
+                super::failure_from_connector(error)
+            }
+        })?;
     let table = loaded.into_table();
-    let location = table
-        .metadata_location()
-        .ok_or_else(|| invalid("Missing replacement metadata location"))?;
+    let location = table.metadata_location().ok_or_else(|| {
+        super::failure_from_connector(invalid("Missing replacement metadata location"))
+    })?;
     validate_original(original, table.metadata())?;
-    let (change, preview) = prepare(&table, proposed, context).await?;
-    context.check_active()?;
+    let (change, preview) = prepare(&table, proposed, context)
+        .await
+        .map_err(super::failure_from_connector)?;
+    context
+        .check_active()
+        .map_err(super::failure_from_connector)?;
     let target = Table::builder()
         .runtime(
             runtime
@@ -303,7 +314,7 @@ pub(super) async fn stage(
         .metadata(preview)
         .metadata_location(location)
         .build()
-        .map_err(|error| invalid(error.to_string()))?;
+        .map_err(|error| super::failure_from_connector(invalid(error.to_string())))?;
     Ok(super::RestStagedTableCreate {
         table: target,
         initialization_updates: Vec::new(),
@@ -318,17 +329,24 @@ pub(super) async fn stage(
     })
 }
 
+fn changed_target() -> super::ConnectorMutationFailure {
+    super::ConnectorMutationFailure::new(
+        super::ConnectorMutationFailureKind::Conflict,
+        "Iceberg table changed during CREATE OR REPLACE",
+    )
+}
+
 fn validate_original(
     original: &ConnectorReplacementTarget,
     metadata: &TableMetadata,
-) -> Result<(), ConnectorError> {
+) -> Result<(), super::ConnectorMutationFailure> {
     if let ConnectorReplacementTarget::Existing { uuid, snapshot_id } = original
         && *uuid == metadata.uuid()
         && *snapshot_id == metadata.current_snapshot_id()
     {
         return Ok(());
     }
-    Err(invalid("Iceberg table changed during CREATE OR REPLACE"))
+    Err(changed_target())
 }
 
 #[cfg(test)]

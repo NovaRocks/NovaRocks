@@ -1431,10 +1431,11 @@ impl IcebergStagedCreateAdapter {
             .await
             {
                 Ok(staged) => staged,
-                Err(error) => {
-                    return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
-                        failure: failure_from_connector(error),
-                    });
+                Err(failure) if failure.kind() == ConnectorMutationFailureKind::Conflict => {
+                    return Ok(ConnectorStagedCreatePrepareOutcome::Conflict { failure });
+                }
+                Err(failure) => {
+                    return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure });
                 }
             };
             let handle = ConnectorStagedTableHandle::try_new(

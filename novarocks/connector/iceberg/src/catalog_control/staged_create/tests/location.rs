@@ -504,3 +504,39 @@ fn replace_missing_stages_even_when_rest_assigns_the_location() {
     assert_eq!(body["stage-create"], true);
     assert!(body["location"].is_null());
 }
+
+#[test]
+fn a_view_cannot_be_treated_as_an_absent_replacement_target() {
+    use novarocks_connector_api::connector::{
+        ConnectorMetadata, ConnectorTableRequest, ConnectorTableResolution,
+    };
+    let server = TestServer::start(
+        Script::new()
+            .on("GET", "/v1/config", Reply::config(&[], &[], None))
+            .on("GET", "/v1/namespaces/db/tables/t", Reply::status(404))
+            .on("HEAD", "/v1/namespaces/db/views/t", Reply::status(204)),
+    );
+    let (executor, adapter) = stage_http_adapter(&server);
+    let original = stage_http_request(&adapter, context());
+    let request = ConnectorTableRequest {
+        table: original.table,
+        resolution: ConnectorTableResolution::StrictBaseTable,
+        context: original.context,
+    };
+    let error = executor
+        .block_on(adapter.connector.replacement_target(request))
+        .unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+    assert!(error.to_string().contains("cannot replace a view"));
+    assert_eq!(
+        server
+            .requests_to("HEAD", "/v1/namespaces/db/views/t")
+            .len(),
+        1
+    );
+    assert!(
+        server
+            .requests_to("POST", "/v1/namespaces/db/tables")
+            .is_empty()
+    );
+}

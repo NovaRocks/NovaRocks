@@ -147,7 +147,7 @@ pub(in crate::catalog_control) async fn publish_definition(
     let staged = if let Some(original @ ConnectorReplacementTarget::Existing { .. }) = replacement {
         match replacement::stage(runtime, table, &request.context, proposed, original).await {
             Ok(staged) => staged,
-            Err(error) => return Ok(rejected(failure_from_connector(error))),
+            Err(failure) => return Ok(rejected(failure)),
         }
     } else {
         let target = NewTableRequest {

@@ -137,7 +137,10 @@ fn a_replacement_does_not_follow_a_recreated_or_changed_table() {
         uuid: metadata.uuid(),
         snapshot_id: Some(15),
     };
-    assert!(validate_original(&advanced, &metadata).is_err());
+    assert_eq!(
+        validate_original(&advanced, &metadata).unwrap_err().kind(),
+        super::super::ConnectorMutationFailureKind::Conflict
+    );
     assert!(validate_original(&ConnectorReplacementTarget::Absent, &metadata).is_err());
     let recreated = ConnectorReplacementTarget::Existing {
         uuid: uuid::Uuid::now_v7(),

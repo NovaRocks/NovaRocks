@@ -937,6 +937,19 @@ pub trait ConnectorMetadata: Send + Sync {
 
     fn table_exists(&self, request: ConnectorTableRequest) -> Result<bool, ConnectorError>;
 
+    /// Recover the version of an already admitted current read. This must
+    /// use the source's original observation, never a catalog reload.
+    fn replacement_source(
+        &self,
+        _source: &ConnectorTableMetadata,
+        _context: &ConnectorRequestContext,
+    ) -> Result<ConnectorReplacementTarget, ConnectorError> {
+        Err(ConnectorError::new(
+            super::ConnectorErrorKind::Unsupported,
+            "Connector does not support reading its own replacement target",
+        ))
+    }
+
     fn replacement_target(
         &self,
         _request: ConnectorTableRequest,

@@ -504,6 +504,46 @@ pub struct PlannedCtasSourceQuery {
     optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
 }
 
+impl PlannedCtasSourceQuery {
+    fn check_replacement_read(
+        &self,
+        target: &CoreStandardCtasTargetPreflight,
+        original: &novarocks_connector_api::connector::ConnectorReplacementTarget,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), CtasFailure> {
+        // Only a current base-table read participates. Explicit time travel
+        // and metadata relations keep their separately selected versions.
+        let name = &target.target;
+        let key = novarocks_query::preparation::bindings::QueryTableBindingKey::strict_base(
+            &name.catalog,
+            &name.namespace,
+            &name.table,
+        );
+        let Some(result) = self.table_bindings.resolved_lookup(&key) else {
+            return Ok(());
+        };
+        let id = result.map_err(|error| CtasFailure::from_compile(error.into_compile()))?;
+        let binding = self.table_bindings.binding(id).map_err(internal_failure)?;
+        let source = binding.source_metadata.as_ref().ok_or_else(|| {
+            internal_failure("A self-read replacement requires the admitted source metadata")
+        })?;
+        let observed = target
+            .planning_pin
+            .binding()
+            .metadata()
+            .replacement_source(source, context)
+            .map_err(connector_failure)?;
+        if &observed != original {
+            return Err(CtasFailure {
+                kind: CtasFailureKind::Conflict,
+                message: "The replacement target changed before the source was bound".into(),
+                user_error: None,
+            });
+        }
+        Ok(())
+    }
+}
+
 enum CoreCtasCatalogActionKind {
     StandardStage {
         preflight: Box<CoreStandardCtasTargetPreflight>,
@@ -1428,6 +1468,23 @@ impl DmlExecutionKernel {
             connector_source,
         )
         .await?;
+        if let Some(original) = request.command.storage.replacement() {
+            planned.check_replacement_read(preflight, original, &connector_context)?;
+            if matches!(
+                original,
+                novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }
+            ) {
+                self.protection()
+                    .check_target_async(
+                        &preflight.planning_pin,
+                        &target,
+                        crate::protection::WriteMutation::ReplaceTable,
+                        connector_context.clone(),
+                    )
+                    .await
+                    .map_err(CtasFailure::from_application)?;
+            }
+        }
         let cpu = WritePlanningCpu::new(self, &request.execution).map_err(internal_failure)?;
         let (planned, source_columns, output_columns) = cpu
             .run("ctas_columns", move |_| {

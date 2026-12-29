@@ -104,6 +104,7 @@ impl From<WriteMutation> for IcebergMvUserMutation {
             WriteMutation::Delete => Self::Delete,
             WriteMutation::Merge => Self::Merge,
             WriteMutation::Truncate => Self::Truncate,
+            WriteMutation::ReplaceTable => Self::AlterTable,
         }
     }
 }

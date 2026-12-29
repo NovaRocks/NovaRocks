@@ -865,6 +865,21 @@ impl ConnectorMetadata for IcebergMetadata {
         result.map_err(unavailable)
     }
 
+    fn replacement_source(
+        &self,
+        source: &ConnectorTableMetadata,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorReplacementTarget, ConnectorError>
+    {
+        let original = self.original_definition_metadata(source, context)?;
+        Ok(
+            novarocks_connector_api::connector::ConnectorReplacementTarget::Existing {
+                uuid: original.uuid(),
+                snapshot_id: original.current_snapshot_id(),
+            },
+        )
+    }
+
     fn replacement_target(
         &self,
         request: ConnectorTableRequest,
@@ -893,6 +908,25 @@ impl ConnectorMetadata for IcebergMetadata {
             let loaded = match observed {
                 Ok(loaded) => loaded,
                 Err(error) if error.kind() == ConnectorErrorKind::NotFound => {
+                    use novarocks_connector_api::connector::ConnectorViewMetadata;
+                    if self.view_capabilities(request.context.clone()).await?.load
+                        && self
+                            .runtime
+                            .novarocks_catalog()
+                            .view_exists_for_request(
+                                crate::catalog::CatalogTableName::new(
+                                    request.table.namespace.clone(),
+                                    request.table.table.clone(),
+                                ),
+                                request.context.clone(),
+                            )
+                            .await?
+                    {
+                        return Err(ConnectorError::new(
+                            ConnectorErrorKind::InvalidRequest,
+                            "CREATE OR REPLACE TABLE cannot replace a view",
+                        ));
+                    }
                     return Ok(ConnectorReplacementTarget::Absent);
                 }
                 Err(error) => return Err(error),
