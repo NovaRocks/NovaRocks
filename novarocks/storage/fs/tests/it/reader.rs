@@ -737,59 +737,256 @@ fn parquet_fill_only_preserves_lru_order_across_versions_and_domains() {
 // The bound fixture supplies authorized input only. Unsupported format dispatch
 // must refuse before interpreting its bytes, in both entry points.
 #[test]
-fn orc_physical_reads_are_refused_with_a_recovery_condition() {
-    let fixture = Fixture::parquet();
-    let request = fixture.request(FileFormat::Orc, FileProjection::All, 3, 1024 * 1024);
-    let error = match open_file_reader(request) {
-        Ok(_) => panic!("suspended ORC reads must be refused"),
-        Err(error) => error,
-    };
+fn synchronous_orc_reads_are_refused_without_io() {
+    let fixture = crate::common::orc::fixture("orders");
+    let error = open_file_reader(crate::common::orc::request(&fixture))
+        .err()
+        .unwrap();
     assert_eq!(error.kind(), FileErrorKind::Unsupported);
-    assert!(
-        error
-            .to_string()
-            .contains("ORC physical reads are suspended")
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("orc-rust releases Arrow 60 and Zstd 0.14 support")
-    );
+    assert_eq!(fixture.io.block_on_bytes_calls(), 0);
+}
+
+fn orc_batches(
+    name: &str,
+    projection: FileProjection,
+    range: FileReadRange,
+) -> novarocks_fs::FileResult<Vec<novarocks_fs::FileBatch>> {
+    let file = crate::common::orc::fixture(name);
+    let mut request = file.request(FileFormat::Orc, projection, 3, 1024 * 1024);
+    request.range = range;
+    file.io.handle().block_on(async {
+        let mut reader = open_file_reader_async(request, None).await?;
+        let mut batches = Vec::new();
+        while let Some(batch) = reader.next_batch().await? {
+            batches.push(batch);
+        }
+        assert!(reader.next_batch().await?.is_none());
+        Ok(batches)
+    })
+}
+
+#[test]
+fn orc_root_slots_and_positions_follow_physical_stripe_starts() {
+    let read = |range| {
+        let mut rows = Vec::new();
+        for b in orc_batches("orders", FileProjection::RootIndices(vec![2, 1, 2]), range).unwrap() {
+            assert!(std::sync::Arc::ptr_eq(b.batch.column(0), b.batch.column(2)));
+            let positions = b.physical_row_positions.unwrap();
+            assert_eq!(positions.null_count(), 0);
+            for i in 0..b.batch.num_rows() {
+                let value = |slot| {
+                    b.batch
+                        .column(slot)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .value(i)
+                };
+                rows.push((value(0), value(1), value(2), positions.value(i)));
+            }
+        }
+        rows
+    };
+    let expected = [
+        (11, 1100, 11, 0),
+        (12, 1200, 12, 1),
+        (13, 1300, 13, 2),
+        (14, 1400, 14, 3),
+    ];
+    assert_eq!(read(FileReadRange::WholeFile), expected);
+    for cut in [4, 265] {
+        assert_eq!(read(FileReadRange::bounded(0, cut).unwrap()), expected[..2]);
+        assert_eq!(
+            read(FileReadRange::bounded(cut, 961 - cut).unwrap()),
+            expected[2..]
+        );
+    }
+    assert!(read(FileReadRange::bounded(4, 261).unwrap()).is_empty());
+    assert!(read(FileReadRange::bounded(266, 695).unwrap()).is_empty());
+    let empty = orc_batches(
+        "orders",
+        FileProjection::RootIndices(vec![]),
+        FileReadRange::bounded(265, 696).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(empty[0].batch.num_columns(), 0);
+    assert_eq!(empty[0].batch.num_rows(), 2);
     assert_eq!(
-        fixture.io.block_on_bytes_calls(),
-        0,
-        "dispatch must not read the input"
+        empty[0].physical_row_positions.as_ref().unwrap().values(),
+        &[2, 3]
+    );
+    let named = orc_batches(
+        "orders_zlib",
+        FileProjection::RootNames(vec!["order_id".into()]),
+        FileReadRange::WholeFile,
+    )
+    .unwrap();
+    assert_eq!(
+        named.iter().map(|b| b.batch.num_rows()).collect::<Vec<_>>(),
+        [3, 1]
+    );
+    let nested = orc_batches("orders", FileProjection::All, FileReadRange::WholeFile).unwrap();
+    let buyer = nested
+        .last()
+        .unwrap()
+        .batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow::array::StructArray>()
+        .unwrap();
+    assert_eq!(
+        buyer
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap()
+            .value(buyer.len() - 1),
+        "Dan"
     );
 }
 
 #[test]
-fn awaited_orc_physical_reads_are_refused_with_a_recovery_condition() {
-    let fixture = Fixture::parquet();
-    let request = fixture.request(FileFormat::Orc, FileProjection::All, 3, 1024 * 1024);
-    let error = match fixture
-        .io
-        .handle()
-        .block_on(open_file_reader_async(request, None))
-    {
-        Ok(_) => panic!("suspended ORC reads must be refused"),
-        Err(error) => error,
-    };
-    assert_eq!(error.kind(), FileErrorKind::Unsupported);
-    assert!(
-        error
-            .to_string()
-            .contains("ORC physical reads are suspended")
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("orc-rust releases Arrow 60 and Zstd 0.14 support")
-    );
+fn orc_decoder_rejects_only_selected_unsupported_subtrees() {
+    use FileProjection::{All, RootIndices};
+    let read = |name: &str, projection| orc_batches(name, projection, FileReadRange::WholeFile);
+    for projection in [
+        RootIndices(vec![3]),
+        FileProjection::RootNames(vec!["ORDER_ID".into()]),
+    ] {
+        assert_eq!(
+            read("orders", projection).unwrap_err().kind(),
+            FileErrorKind::Invalid
+        );
+    }
     assert_eq!(
-        fixture.io.block_on_bytes_calls(),
-        0,
-        "dispatch must not read the input"
+        read("orders", FileProjection::FieldIds(vec![17]))
+            .unwrap_err()
+            .kind(),
+        FileErrorKind::Unsupported
     );
+    for name in [
+        "unknown_leaf",
+        "empty_struct",
+        "empty_child_plain",
+        "empty_child_short",
+        "nested_decimal",
+        "decimal_exact",
+        "decimal_up",
+        "decimal_down",
+        "decimal_negative",
+        "decimal_remainder",
+        "decimal_precision",
+        "decimal_overflow",
+        "decimal_null",
+        "present_stream",
+        "present_encoding",
+    ] {
+        assert_eq!(
+            read(name, All).unwrap_err().kind(),
+            FileErrorKind::Unsupported,
+            "{name}"
+        );
+        let good = read(name, RootIndices(vec![1])).unwrap();
+        let value = good[0]
+            .batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0);
+        assert_eq!(
+            value,
+            if name.starts_with("present_") { 12 } else { 11 },
+            "{name}"
+        );
+    }
+    for name in ["zone_empty", "zone_bad"] {
+        assert_eq!(
+            read(name, RootIndices(vec![1])).unwrap_err().kind(),
+            FileErrorKind::Unsupported
+        );
+        assert_eq!(
+            read(name, RootIndices(vec![])).unwrap()[0].batch.num_rows(),
+            1
+        );
+    }
+    for name in ["zone_utc", "zone_local", "zero_data", "zero_stream"] {
+        assert_eq!(read(name, All).unwrap()[0].batch.num_rows(), 1);
+    }
+    for name in ["present_valid", "present_default"] {
+        let values = read(name, All).unwrap();
+        assert_eq!(values.len(), 3);
+        for b in values {
+            assert_eq!(
+                b.batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values(),
+                &[11, 11, 11]
+            );
+        }
+    }
+    for name in ["present_truncated", "present_short", "present_missing"] {
+        assert_eq!(
+            read(name, All).unwrap_err().kind(),
+            FileErrorKind::Corrupt,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn orc_binary_direct_and_string_dictionaries_are_distinct() {
+    let read = |name: &str, indices| {
+        orc_batches(
+            name,
+            FileProjection::RootIndices(indices),
+            FileReadRange::WholeFile,
+        )
+    };
+    for suffix in ["", "_v2"] {
+        let binary = read(&format!("binary_direct{suffix}"), vec![0]).unwrap();
+        assert_eq!(
+            binary[0]
+                .batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<arrow::array::BinaryArray>()
+                .unwrap()
+                .value(0),
+            b"A"
+        );
+        let strings = read(&format!("string_dictionary{suffix}"), vec![0]).unwrap();
+        assert_eq!(
+            strings[0]
+                .batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap()
+                .value(0),
+            "A"
+        );
+        for name in ["binary_dictionary", "nested_binary"] {
+            let name = format!("{name}{suffix}");
+            assert_eq!(
+                read(&name, vec![0]).unwrap_err().kind(),
+                FileErrorKind::Corrupt
+            );
+            assert_eq!(read(&name, vec![1]).unwrap()[0].batch.num_rows(), 1);
+        }
+    }
+    let good = orc_batches(
+        "binary_change",
+        FileProjection::RootIndices(vec![0]),
+        FileReadRange::bounded(0, 20056).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(good.len(), 1);
+    assert_eq!(read("binary_change", vec![1]).unwrap().len(), 2);
+    assert_eq!(read("binary_change", vec![]).unwrap().len(), 2);
 }
 
 #[test]

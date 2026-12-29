@@ -17,8 +17,17 @@
 
 //! File facts use ORC type IDs. The connector decides what the attributes mean.
 
+mod cursor;
+mod decode;
 mod footer;
 mod input;
+mod present;
+mod projection;
+mod reader;
+mod sizing;
+mod streams;
+
+pub(super) use reader::Reader;
 
 use std::sync::Arc;
 
@@ -109,6 +118,11 @@ pub async fn read_orc_footer_async(request: FileReadRequest) -> FileResult<OrcFo
     if !matches!(request.format, FileFormat::Orc) {
         return Err(FileError::invalid(
             "reading an ORC footer requires ORC format",
+        ));
+    }
+    if request.row_groups.is_some() || !request.predicates.is_empty() {
+        return Err(FileError::invalid(
+            "ORC does not accept Parquet row groups or predicates",
         ));
     }
     request.context.check_active()?;
