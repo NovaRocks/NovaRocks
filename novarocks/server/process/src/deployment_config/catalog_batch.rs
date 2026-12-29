@@ -155,6 +155,7 @@ pub struct PreparedRoleIcebergCatalog {
 pub enum RoleIcebergCatalog {
     Rest(Box<PreparedIcebergRestDeployment>),
     Hive(Option<Box<IcebergCatalogConfiguration>>),
+    Glue(Option<Box<IcebergCatalogConfiguration>>),
 }
 
 /// Read the selected role's catalog deployment without starting a Connector.
@@ -421,6 +422,10 @@ fn prepare_role_iceberg(
                 inputs.prepare_storage()?,
             )
         }
+        IcebergCatalogKind::Glue => (
+            RoleIcebergCatalog::Glue(inputs.prepare_glue_control()?.map(Box::new)),
+            inputs.prepare_storage()?,
+        ),
         IcebergCatalogKind::Hive => (
             RoleIcebergCatalog::Hive(inputs.prepare_hms_control()?.map(Box::new)),
             inputs.prepare_storage()?,

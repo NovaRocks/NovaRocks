@@ -37,6 +37,8 @@ use super::{
 pub struct IcebergCatalogDeploymentSettings<'a> {
     pub max_partitions_per_writer: Option<&'a str>,
     pub target_max_file_size: Option<&'a str>,
+    pub unique_table_location: Option<&'a str>,
+    pub metadata_parallelism: Option<&'a str>,
     pub planning_threads: Option<&'a str>,
     pub split_manager_threads: Option<&'a str>,
     pub add_files_enabled: Option<&'a str>,
@@ -193,7 +195,18 @@ impl IcebergCatalogConfiguration {
                 }
             })?;
         }
+        if let Some(value) = settings.metadata_parallelism
+            && value.parse::<i32>().ok().is_none_or(|n| n < 1)
+        {
+            return Err(IcebergCatalogDeploymentSettingsError {
+                property_key: "iceberg.metadata.parallelism",
+            });
+        }
         for (property_key, value) in [
+            (
+                "iceberg.unique-table-location",
+                settings.unique_table_location,
+            ),
             (
                 REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
                 settings.rest_view_endpoints_enabled,
@@ -209,6 +222,14 @@ impl IcebergCatalogConfiguration {
             }
         }
         for (key, value) in [
+            (
+                "iceberg.unique-table-location",
+                settings.unique_table_location,
+            ),
+            (
+                "iceberg.metadata.parallelism",
+                settings.metadata_parallelism,
+            ),
             (EVIDENCE_TIMEOUT, settings.publication_evidence_timeout),
             (
                 REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
@@ -310,6 +331,8 @@ mod tests {
                 max_partitions_per_writer: Some("16385"),
                 target_max_file_size: Some("64MB"),
                 planning_threads: Some("7"),
+                unique_table_location: Some("false"),
+                metadata_parallelism: Some("1"),
                 split_manager_threads: Some("0"),
                 add_files_enabled: Some("true"),
                 expire_snapshots_min_retention: Some("9d"),
@@ -329,6 +352,12 @@ mod tests {
         assert_eq!(config.write.max_partitions_per_writer(), 16_385);
         assert_eq!(config.write.target_file_size_bytes, 64 << 20);
         assert_eq!(config.manifest_reads.planning, 7);
+        assert!(
+            config
+                .properties
+                .iter()
+                .any(|(k, v)| k == "iceberg.unique-table-location" && v == "false")
+        );
         assert_eq!(config.manifest_reads.split_manager, 0);
         assert!(config.add_files_enabled);
         assert_eq!(config.read.max_read_rows, 128);

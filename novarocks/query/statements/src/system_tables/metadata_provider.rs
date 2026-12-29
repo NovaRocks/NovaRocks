@@ -24,7 +24,7 @@ use novarocks_catalog_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTE
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryColumnProjection,
     DiscoveryProjection, DiscoveryRelationKind, DiscoveryTableColumnsUnavailable,
-    DiscoveryViewDomainUnavailable,
+    DiscoveryViewDomainUnavailable, ListedRelation, ListedRelationKind,
 };
 use novarocks_sql::system_table::SystemTableKeyValues;
 
@@ -41,6 +41,31 @@ struct DiscoveryOutput {
     table: DiscoveryTable,
     projection: DiscoveryProjection,
     jdbc: bool,
+}
+
+fn discovery_projection(
+    request: &SystemTableRequest<'_>,
+    table: DiscoveryTable,
+    jdbc: bool,
+) -> DiscoveryProjection {
+    DiscoveryProjection {
+        columns: (table == DiscoveryTable::Columns).then(|| {
+            if jdbc {
+                DiscoveryColumnProjection {
+                    data_type: [4, 5, 6, 8, 9, 15].into_iter().any(|n| request.requires(n)),
+                    comment: request.requires(11),
+                    default_expression: false,
+                }
+            } else {
+                DiscoveryColumnProjection {
+                    data_type: request.requires(7),
+                    comment: request.requires(8) || request.requires(10),
+                    default_expression: request.requires(5),
+                }
+            }
+        }),
+        view_definition: table == DiscoveryTable::ViewDefinitions && request.requires(3),
+    }
 }
 
 impl CoordinatorSystemTableProvider {
@@ -150,6 +175,7 @@ impl CoordinatorSystemTableProvider {
         } else {
             SystemTableBinding::Catalog(catalog.to_owned())
         };
+        let mut selected = Vec::new();
         if builtin {
             let schemas = self.registry.schemas(&binding);
             let names = schemas
@@ -162,8 +188,7 @@ impl CoordinatorSystemTableProvider {
                 .await?;
             for schema in names {
                 if visible.contains(schema) && request.key_constraint.allows(schema_key, schema) {
-                    self.discover_schema(batches, request, &binding, catalog, schema, table, jdbc)
-                        .await?;
+                    selected.push(schema.to_owned());
                 }
             }
         } else if let Some(SystemTableKeyValues::Values(values)) =
@@ -193,8 +218,7 @@ impl CoordinatorSystemTableProvider {
                         .is_some_and(|listed| listed.contains(schema))
                 };
                 if exists {
-                    self.discover_schema(batches, request, &binding, catalog, schema, table, jdbc)
-                        .await?;
+                    selected.push(schema.to_owned());
                 }
             }
         } else {
@@ -208,12 +232,122 @@ impl CoordinatorSystemTableProvider {
                 .await?;
             for schema in schemas {
                 if visible.contains(schema) && request.key_constraint.allows(schema_key, schema) {
-                    self.discover_schema(batches, request, &binding, catalog, schema, table, jdbc)
-                        .await?;
+                    selected.push(schema.to_owned());
                 }
             }
         }
+        // The statement owns a single I/O receiver. Submit all already
+        // authorized schemas together and let the connector schedule pages.
+        let mut inventory = None;
+        if !builtin
+            && (table == DiscoveryTable::Relations
+                || (table == DiscoveryTable::Columns
+                    && !matches!(
+                        request.key_constraint.values_for(2),
+                        Some(SystemTableKeyValues::Values(_))
+                    )))
+        {
+            let external = selected
+                .iter()
+                .filter(|name| name.as_str() != INFORMATION_SCHEMA)
+                .cloned()
+                .collect::<Vec<_>>();
+            if !external.is_empty() {
+                inventory = self
+                    .source
+                    .list_relations(catalog, &external, table == DiscoveryTable::Columns)
+                    .await?
+                    .map(|entries| {
+                        let mut grouped = std::collections::BTreeMap::<_, Vec<_>>::new();
+                        for entry in entries {
+                            grouped
+                                .entry(entry.identity.namespace.clone())
+                                .or_default()
+                                .push(entry);
+                        }
+                        grouped
+                    });
+            }
+        }
+        for schema in selected {
+            if let Some(grouped) = &mut inventory
+                && schema != INFORMATION_SCHEMA
+            {
+                let entries = grouped.remove(schema.as_str()).unwrap_or_default();
+                self.discover_listed_schema(
+                    batches, request, catalog, &schema, table, jdbc, entries,
+                )
+                .await?;
+            } else {
+                self.discover_schema(batches, request, &binding, catalog, &schema, table, jdbc)
+                    .await?;
+            }
+        }
         Ok(())
+    }
+
+    async fn discover_listed_schema(
+        &self,
+        batches: &mut Batches<'_>,
+        request: &SystemTableRequest<'_>,
+        catalog: &str,
+        schema: &str,
+        table: DiscoveryTable,
+        jdbc: bool,
+        mut entries: Vec<ListedRelation>,
+    ) -> Result<(), SystemTableError> {
+        entries.retain(|entry| {
+            let name = &entry.identity.table;
+            request.key_constraint.allows(2, name)
+                && !novarocks_connector_api::connector::is_private_mv_table_name(name)
+                && (table == DiscoveryTable::Relations || entry.kind == ListedRelationKind::Table)
+        });
+        let visible = batches
+            .listing()
+            .tables(
+                catalog,
+                schema,
+                entries
+                    .iter()
+                    .map(|e| e.identity.table.to_string())
+                    .collect(),
+            )
+            .await?;
+        let output = DiscoveryOutput {
+            table,
+            projection: discovery_projection(request, table, jdbc),
+            jdbc,
+        };
+        let mut pending = ColumnBatch::default();
+        for entry in entries {
+            let name = entry.identity.table.clone();
+            if !visible.contains(name.as_ref()) {
+                continue;
+            }
+            if table == DiscoveryTable::Relations {
+                // Trino exposes materialized views as tables in both listings.
+                let kind = if entry.kind == ListedRelationKind::View {
+                    DiscoveryRelationKind::View
+                } else {
+                    DiscoveryRelationKind::Table
+                };
+                emit_relation(batches, request, catalog, schema, &name, kind, jdbc).await?;
+            } else {
+                self.emit_observed(
+                    batches,
+                    request,
+                    catalog,
+                    schema,
+                    &name,
+                    Some(DiscoveryRelationKind::Table),
+                    output,
+                    &mut pending,
+                    Some(entry),
+                )
+                .await?;
+            }
+        }
+        pending.emit(batches, request, catalog, schema, jdbc).await
     }
 
     async fn discover_schema(
@@ -357,24 +491,7 @@ impl CoordinatorSystemTableProvider {
         let public = |name: &str| {
             !iceberg || !novarocks_connector_api::connector::is_private_mv_table_name(name)
         };
-        let projection = DiscoveryProjection {
-            columns: (table == DiscoveryTable::Columns).then(|| {
-                if jdbc {
-                    DiscoveryColumnProjection {
-                        data_type: [4, 5, 6, 8, 9, 15].into_iter().any(|n| request.requires(n)),
-                        comment: request.requires(11),
-                        default_expression: false,
-                    }
-                } else {
-                    DiscoveryColumnProjection {
-                        data_type: request.requires(7),
-                        comment: request.requires(8) || request.requires(10),
-                        default_expression: request.requires(5),
-                    }
-                }
-            }),
-            view_definition: table == DiscoveryTable::ViewDefinitions && request.requires(3),
-        };
+        let projection = discovery_projection(request, table, jdbc);
         let output = DiscoveryOutput {
             table,
             projection,
@@ -422,6 +539,7 @@ impl CoordinatorSystemTableProvider {
                         kind,
                         output,
                         &mut pending,
+                        None,
                     )
                     .await?;
                 } else {
@@ -518,6 +636,7 @@ impl CoordinatorSystemTableProvider {
                         Some(kind),
                         output,
                         &mut pending,
+                        None,
                     )
                     .await?;
                 }
@@ -664,17 +783,26 @@ impl CoordinatorSystemTableProvider {
         kind: Option<DiscoveryRelationKind>,
         output: DiscoveryOutput,
         pending: &mut ColumnBatch,
+        listed: Option<ListedRelation>,
     ) -> Result<(), SystemTableError> {
         let DiscoveryOutput {
             table,
             projection,
             jdbc,
         } = output;
-        let observed = match self
-            .source
-            .discover_relation(catalog, schema, name, kind, projection)
-            .await
-        {
+        let result = match listed {
+            Some(entry) => {
+                self.source
+                    .discover_listed_relation(entry, projection)
+                    .await
+            }
+            None => {
+                self.source
+                    .discover_relation(catalog, schema, name, kind, projection)
+                    .await
+            }
+        };
+        let observed = match result {
             Ok(Some(observed)) => observed,
             Ok(None) => return Ok(()),
             Err(SystemTableError::Connector(error))
@@ -969,3 +1097,7 @@ async fn emit_jdbc_type(
         ])
         .await
 }
+
+#[cfg(test)]
+#[path = "metadata_provider/tests.rs"]
+mod tests;

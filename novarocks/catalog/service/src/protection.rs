@@ -32,6 +32,15 @@ pub trait TableProtection: Send + Sync {
         target: &ResolvedTableTarget,
         context: ConnectorRequestContext,
     ) -> Result<(), String>;
+    fn check_prepared_drop(
+        &self,
+        _target: &ResolvedTableTarget,
+        _view: &novarocks_connector_api::connector::KeyedDocumentView,
+    ) -> Result<(), StorageGuardError> {
+        Err(StorageGuardError::Other(
+            "Prepared table protection is unavailable".into(),
+        ))
+    }
     fn check_drop(
         &self,
         pin: &ConnectorControlPlanningPin,

@@ -470,7 +470,24 @@ impl ConnectorMvSourceEvidence {
     }
 }
 
+/// The catalog retains the original source for this operation only.
+/// Damaged means the adapter verified a base table and its catalog markers.
+pub enum ConnectorDropPreparation {
+    Missing,
+    Ready(Box<super::KeyedDocumentView>),
+    Damaged,
+}
+
 pub trait ConnectorMetadata: Send + Sync {
+    fn prepare_table_drop(
+        &self,
+        _request: ConnectorTableRequest,
+        _operation: novarocks_connector_types::ConnectorMutationOperationId,
+        _handle: Option<super::CatalogHandle>,
+    ) -> Result<Option<ConnectorDropPreparation>, ConnectorError> {
+        Ok(None)
+    }
+
     /// Project visible DDL properties from the same table observation as its schema.
     /// No second table lookup or access to the raw property map is implied.
     fn table_definition_properties(
@@ -588,6 +605,36 @@ pub trait ConnectorMetadata: Send + Sync {
     /// Other spellings are matched against the original bounded inventory.
     fn can_probe_discovery_name(&self, _name: &str) -> bool {
         false
+    }
+
+    /// Return None when the original catalog only provides the individual
+    /// namespace discovery methods. An empty inventory is Some(empty).
+    fn list_relations_async(
+        &self,
+        _schemas: Vec<ConnectorNamespaceIdentity>,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
+        _columns: bool,
+        _context: ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<'_, Result<Option<Vec<super::ListedRelation>>, ConnectorError>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Complete an earlier observation after table authorization, without
+    /// looking up that name at a different catalog version.
+    fn discover_listed_table_async(
+        &self,
+        _request: ConnectorTableRequest,
+        _observed: ConnectorTablePreparation,
+        _projection: super::DiscoveryProjection,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
+    ) -> futures::future::BoxFuture<'_, Result<super::DiscoveredRelation, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector does not expose listed columns",
+            ))
+        })
     }
 
     /// Project only requested discovery facts from one original catalog load.

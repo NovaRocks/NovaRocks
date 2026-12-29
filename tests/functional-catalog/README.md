@@ -548,6 +548,10 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/trc6c_temporal_storage`
 - `sql-case:iceberg-ddl/trino_reject_provider_contract`
 
+**System primary**
+
+- `system-scenario:connector/glue-native-lifecycle` · [definition](../system-test-runner/src/scenarios/glue_native_lifecycle.rs)
+
 **System secondary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)

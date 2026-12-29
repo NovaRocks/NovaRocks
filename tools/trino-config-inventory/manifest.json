@@ -1414,7 +1414,7 @@
       },
       "binding_class": "io.trino.metastore.cache.CachingHiveMetastoreConfig",
       "domain": "catalog",
-      "scope": "catalog-hms"
+      "scope": "catalog-metastore"
     },
     {
       "binding": {
@@ -1424,7 +1424,7 @@
       },
       "binding_class": "io.trino.metastore.cache.ImpersonationCachingConfig",
       "domain": "catalog",
-      "scope": "catalog-hms"
+      "scope": "catalog-metastore"
     },
     {
       "binding": {
@@ -1578,6 +1578,26 @@
       "domain": "server",
       "prefix": "oauth2-jwk",
       "scope": "server-oauth2"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(GlueHiveMetastoreConfig.class",
+        "path": "plugin/trino-hive/src/main/java/io/trino/plugin/hive/metastore/glue/GlueMetastoreModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.hive.metastore.glue.GlueHiveMetastoreConfig",
+      "domain": "catalog",
+      "scope": "catalog-glue"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(IcebergGlueCatalogConfig.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/glue/IcebergGlueCatalogModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.catalog.glue.IcebergGlueCatalogConfig",
+      "domain": "catalog",
+      "scope": "catalog-glue"
     }
   ],
   "scopes": {
@@ -1597,11 +1617,32 @@
         "security.config-file": "http://127.0.0.1:1/rules"
       }
     },
+    "catalog-glue": {
+      "domain": "catalog",
+      "selectors": {
+        "iceberg.catalog.type": "glue"
+      }
+    },
     "catalog-hms": {
       "domain": "catalog",
       "selectors": {
         "iceberg.catalog.type": "hive_metastore"
       }
+    },
+    "catalog-metastore": {
+      "any": [
+        {
+          "selectors": {
+            "iceberg.catalog.type": "glue"
+          }
+        },
+        {
+          "selectors": {
+            "iceberg.catalog.type": "hive_metastore"
+          }
+        }
+      ],
+      "domain": "catalog"
     },
     "catalog-rest": {
       "domain": "catalog",

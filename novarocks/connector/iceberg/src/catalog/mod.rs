@@ -60,6 +60,8 @@ pub(crate) mod catalog_request;
 pub(crate) mod delegate;
 pub(crate) mod error;
 pub(crate) mod factory;
+pub(crate) mod glue;
+pub(crate) use glue::drop::{DropSource, PreparedTableDrop};
 pub(crate) mod hive;
 
 mod create_location;
@@ -110,6 +112,75 @@ impl From<TableLoadError> for ConnectorError {
     fn from(error: TableLoadError) -> Self {
         match error {
             TableLoadError::Target(original) | TableLoadError::Other(original) => original,
+        }
+    }
+}
+
+/// One listing observation, independent of SDK records. The original
+/// pointer is used only after table visibility has been established.
+pub(crate) struct CatalogListedRelation {
+    pub table: CatalogTableName,
+    pub kind: novarocks_connector_api::connector::ListedRelationKind,
+    pub columns: Option<CatalogListedColumns>,
+}
+
+pub(crate) struct CatalogListedColumns {
+    pub pointer: Option<String>,
+    pub cached: Option<Vec<CatalogListedColumn>>,
+}
+
+pub(crate) struct CatalogListedColumn {
+    pub name: String,
+    pub type_id: String,
+    pub not_null: bool,
+    pub comment: Option<String>,
+}
+
+impl CatalogListedColumns {
+    pub(crate) async fn resolve(
+        self,
+        binding: crate::access_binding::IcebergReadBinding,
+    ) -> Result<(String, ListedColumnSource), TableLoadError> {
+        let pointer = self.pointer.ok_or_else(|| {
+            TableLoadError::Target(ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::CorruptData,
+                "Iceberg entry has no metadata pointer",
+            ))
+        })?;
+        let source = if let Some(cached) = self.cached {
+            ListedColumnSource::Projection(cached)
+        } else {
+            ListedColumnSource::Metadata(Arc::new(
+                glue::read::read_metadata(&pointer, binding).await?,
+            ))
+        };
+        Ok((pointer, source))
+    }
+}
+
+pub(crate) enum ListedColumnSource {
+    Projection(Vec<CatalogListedColumn>),
+    Metadata(crate::iceberg::spec::TableMetadataRef),
+}
+
+impl ListedColumnSource {
+    pub(crate) fn columns(
+        &self,
+        projection: novarocks_connector_api::connector::DiscoveryColumnProjection,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
+    ) -> Result<
+        Vec<novarocks_connector_api::connector::DiscoveredColumn>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
+    > {
+        match self {
+            Self::Metadata(metadata) => {
+                crate::table_definition::discover_columns(metadata, projection, creation)
+            }
+            Self::Projection(cached) => {
+                glue::projection::discover_columns(cached, projection, creation)
+            }
         }
     }
 }
@@ -290,6 +361,10 @@ pub(crate) struct StagedPublicationExpectation {
 /// admission completes before the first side effect.
 #[async_trait]
 pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
+    fn prepared_drop(&self) -> Option<&dyn PreparedTableDrop> {
+        None
+    }
+
     /// Human-readable implementation name, for diagnostics and log lines only.
     ///
     /// This must never be consulted to decide whether an operation is
@@ -376,6 +451,14 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
             ));
         }
         Ok(explicit)
+    }
+
+    fn freeze_catalog_request(
+        &self,
+        request: catalog_request::CatalogPublicationRequest,
+        operation_id: [u8; 16],
+    ) -> crate::iceberg::Result<catalog_request::FrozenCatalogPublication> {
+        request.freeze(operation_id)
     }
 
     /// Freeze one ordinary create using the admitted owner's exact mechanism.
@@ -525,6 +608,15 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.list_tables(namespace, bound).await
+    }
+
+    async fn list_relations_for_read(
+        &self,
+        _schemas: Vec<Arc<str>>,
+        _columns: bool,
+        _context: novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<Option<Vec<CatalogListedRelation>>, ConnectorError> {
+        Ok(None)
     }
 
     async fn list_tables_page(

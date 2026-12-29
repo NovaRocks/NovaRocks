@@ -55,9 +55,25 @@ impl NovaRocksCatalogFactory {
                         endpoints,
                         client.rest_access_delegation(),
                     )
+                    .with_unique_location(
+                        configuration
+                            .properties
+                            .iter()
+                            .find(|(k, _)| k == "iceberg.unique-table-location")
+                            .map(|(_, v)| {
+                                novarocks_config_value::parse_boolean(v)
+                                    .map_err(|_| "Invalid iceberg.unique-table-location")
+                            })
+                            .transpose()?
+                            .unwrap_or(true),
+                    )
                     .with_evidence_policy(evidence_policy),
                 ))
             }
+            IcebergCatalogKind::Glue => Ok(Arc::new(super::glue::GlueCatalog::new(
+                client.glue.clone().ok_or("Glue client is missing")?,
+                evidence_policy,
+            ))),
             IcebergCatalogKind::Hive => {
                 let selected = configuration
                     .hms_uris

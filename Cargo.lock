@@ -666,6 +666,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-glue"
+version = "1.186.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "709102930f35febdf3dd1fb575e8edffe0214e137bddf10112cc449b20c689a3"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-sso"
 version = "1.123.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4568,6 +4593,8 @@ dependencies = [
  "apache-avro",
  "arrow",
  "async-trait",
+ "aws-credential-types",
+ "aws-sdk-glue",
  "base64 0.22.1",
  "bytes",
  "crc32fast",

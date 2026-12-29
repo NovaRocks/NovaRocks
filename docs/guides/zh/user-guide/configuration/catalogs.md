@@ -25,10 +25,10 @@ under the License.
 
 遇到 `iceberg.catalog.type` 报错时，先核对定义的位置和类型。静态角色文件与开发用 SQL 对 Hive Metastore 使用不同的拼写。
 
-| 定义位置 | Iceberg REST | Hive Metastore |
-|---|---|---|
-| 角色目录的 `catalog/<名称>.properties` | [`rest`](../connectors/iceberg/catalog.md#iceberg-rest-和独立凭据服务) | [`hive_metastore`](../connectors/iceberg/catalog.md#hive-metastore)，只读 |
-| [开发构建的 `CREATE CATALOG`](#开发动态目录) | `rest` | `hive`，只读 |
+| 定义位置 | Iceberg REST | Hive Metastore | AWS Glue |
+|---|---|---|---|
+| 角色目录的 `catalog/<名称>.properties` | [`rest`](../connectors/iceberg/catalog.md#iceberg-rest-和独立凭据服务) | [`hive_metastore`](../connectors/iceberg/catalog.md#hive-metastore)，只读 | [`glue`](../connectors/iceberg/catalog.md#aws-glue) |
+| [开发构建的 `CREATE CATALOG`](#开发动态目录) | `rest` | `hive`，只读 | 不支持 |
 
 两种方式都必须显式指定类型。使用静态文件时，把 `connector.name=iceberg` 和 `iceberg.catalog.type` 写在同一份公共定义中。`novarocks/catalog/` 仅用于 [Paimon](../connectors/paimon.md) 定义，不能放置 Iceberg 文件。
 

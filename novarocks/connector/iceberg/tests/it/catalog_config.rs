@@ -256,3 +256,45 @@ mod s3 {
         }
     }
 }
+
+#[test]
+fn glue_configuration_defers_credential_lookup_and_never_persists_secrets() {
+    use novarocks_iceberg::catalog_config::{
+        IcebergCatalogKind, prepare_glue_deployment_configuration,
+    };
+    let parse = |key: &'static str, value: &'static str| {
+        prepare_glue_deployment_configuration(|name| {
+            let value = match name {
+                "hive.metastore.glue.aws-access-key" => "secret-id",
+                "hive.metastore.glue.aws-secret-key" => "secret-value",
+                "hive.metastore.glue.external-id" => "secret-tenant",
+                k if k == key => value,
+                _ => return None,
+            };
+            Some(IcebergDeploymentText {
+                value,
+                sensitive: true,
+            })
+        })
+    };
+    let attempts = "hive.metastore.glue.max-error-retries";
+    let config = parse(attempts, "0").unwrap();
+    assert_eq!(config.kind, IcebergCatalogKind::Glue);
+    assert!(!format!("{config:?} {:?}", config.properties).contains("secret-"));
+    for (key, value) in [
+        (attempts, "-1"),
+        ("hive.metastore.glue.max-connections", "0"),
+        ("iceberg.metadata.parallelism", "0"),
+        ("iceberg.glue.cache-table-metadata", "invalid"),
+        (
+            "hive.metastore.glue.sts.endpoint",
+            "https://user:password@example.org",
+        ),
+    ] {
+        assert_eq!(parse(key, value).unwrap_err(), key);
+    }
+    assert_eq!(
+        parse("hive.metastore.glue.endpoint-url", "http://localhost:5000").unwrap_err(),
+        "hive.metastore.glue.region"
+    );
+}
