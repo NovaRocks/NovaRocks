@@ -1,5 +1,5 @@
 ---
-id: ADR-0448
+id: ADR-0457
 title: "Renew coordinator sessions before SQL admission"
 domain: [runtime-role, configuration]
 status: active
@@ -16,7 +16,7 @@ code-anchors:
   - "novarocks/query/trino-http/src/routes.rs"
 ---
 
-# ADR-0448：在 SQL 受理前续期协调节点会话
+# ADR-0457：在 SQL 受理前续期协调节点会话
 
 ## 问题
 

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Refresh credentials stay inside the role and are never part of a SQL identity.
-// Design: ADR-0448 (docs/adr/ADR-0448-renew-coordinator-sessions-before-sql-admission.md)
+// Design: ADR-0457 (docs/adr/ADR-0457-renew-coordinator-sessions-before-sql-admission.md)
 use super::{
     Provider,
     exchange::ExchangeFailure,
