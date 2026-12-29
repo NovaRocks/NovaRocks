@@ -536,7 +536,7 @@ impl CoordinatorQuerySession {
             (
                 state.explicit_catalog().map(ToOwned::to_owned),
                 caller.clone(),
-                state.property_inputs().clone(),
+                Arc::new(state.property_inputs().clone()),
             )
         };
         let connector_context = crate::preparation::request::statement_request_context(

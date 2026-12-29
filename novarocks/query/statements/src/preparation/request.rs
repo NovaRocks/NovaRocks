@@ -130,7 +130,7 @@ pub fn statement_request_context(
 
 pub(crate) fn with_connector_session(
     context: ConnectorRequestContext,
-    inputs: crate::sql::session::registry::SessionPropertyInputs,
+    inputs: Arc<crate::sql::session::registry::SessionPropertyInputs>,
     time_zone: Option<&str>,
 ) -> ConnectorRequestContext {
     if let Some(origin) = &inputs.origin {
