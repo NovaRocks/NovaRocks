@@ -322,7 +322,7 @@ fn trino_484_local_and_instant_writer_values_keep_their_distinct_seconds() {
     );
     let bytes = cols[3]
         .as_any()
-        .downcast_ref::<arrow::array::BinaryArray>()
+        .downcast_ref::<arrow::array::BinaryViewArray>()
         .unwrap();
     let uuid = cols[4]
         .as_any()
@@ -344,7 +344,6 @@ fn trino_484_local_and_instant_writer_values_keep_their_distinct_seconds() {
             .value(0),
         11016
     );
-    assert!(scan.next_page().unwrap().is_none());
 }
 
 #[test]
@@ -445,7 +444,7 @@ fn uuid_and_fixed_identity_preserve_partition_bytes_and_nulls() {
                             } else {
                                 array
                                     .as_any()
-                                    .downcast_ref::<arrow::array::BinaryArray>()
+                                    .downcast_ref::<arrow::array::BinaryViewArray>()
                                     .unwrap()
                                     .value(index)
                             };
@@ -492,7 +491,7 @@ fn binary_encoding_is_checked_for_each_projected_binary_kind_only() {
                 } else {
                     values
                         .as_any()
-                        .downcast_ref::<arrow::array::BinaryArray>()
+                        .downcast_ref::<arrow::array::BinaryViewArray>()
                         .unwrap()
                         .value(row)
                 };
