@@ -507,22 +507,28 @@ pub(crate) fn plan_row_mutation_branches(
     }
 }
 
-/// Merge-on-read: a deletion-vector branch and a data branch over one input.
-///
-/// Merge-on-read is admitted only on a row-lineage table, so its delete half is
-/// the v3 deletion-vector writer rather than a Parquet position-delete file.
+/// Route old locators and new data separately, then publish one row delta.
 fn plan_merge_on_read_branches(
     material: &IcebergSessionMaterial,
     data_fields: &[ConnectorWriteFieldBinding],
     row_identity_fields: &[ConnectorWriteFieldBinding],
     ordinals: &InputOrdinals,
 ) -> Result<IcebergSessionFlavorPlan, ConnectorError> {
-    if material.table.format_version() < 3 {
-        return Err(unsupported(
-            "Iceberg merge-on-read row mutation requires a format-version 3 table",
-        ));
-    }
-    let flavor = IcebergWriteFlavor::RowMutationDeletionVector;
+    let (flavor, branch) = match material.table.format_version() {
+        2 => (
+            IcebergWriteFlavor::RowMutationPositionDelete,
+            IcebergWriteBranch::PositionDelete,
+        ),
+        3 => (
+            IcebergWriteFlavor::RowMutationDeletionVector,
+            IcebergWriteBranch::DeletionVector,
+        ),
+        _ => {
+            return Err(unsupported(
+                "Iceberg merge-on-read requires format version 2 or 3",
+            ));
+        }
+    };
     let data_input = ConnectorWriteInputShape::Data {
         fields: data_fields.to_vec(),
     };
@@ -531,9 +537,18 @@ fn plan_merge_on_read_branches(
         [_, _, _, _] => (&row_identity_fields[..2], &row_identity_fields[2..]),
         fields => (fields, &[][..]),
     };
-    let delete_input = ConnectorWriteInputShape::DeletionVector {
-        identity_fields: identity_fields.to_vec(),
-        partition_source_fields: partition_fields.to_vec(),
+    let identity_fields = identity_fields.to_vec();
+    let partition_source_fields = partition_fields.to_vec();
+    let delete_input = if branch == IcebergWriteBranch::PositionDelete {
+        ConnectorWriteInputShape::PositionDelete {
+            identity_fields,
+            partition_source_fields,
+        }
+    } else {
+        ConnectorWriteInputShape::DeletionVector {
+            identity_fields,
+            partition_source_fields,
+        }
     };
     delete_input.validate()?;
     let data_route = route_facts(
@@ -549,23 +564,8 @@ fn plan_merge_on_read_branches(
             .partition_layout(&data_fields.iter().collect::<Vec<_>>())?
             .unwrap_or(ConnectorWriteLayoutPreference::None),
     )?;
-    // Every change event that touches one old data file has to reach one
-    // physical delete writer: Iceberg permits a single deletion vector per data
-    // file, and two writers each staging one for the same file is refused as a
-    // corrupt prepared set. Declaring no partition field made that true the
-    // blunt way -- one writer for the whole branch -- so a merge-on-read
-    // mutation over a partitioned table gathered every delete onto one driver.
-    //
-    // `_file` is the exclusivity key itself: it names the very file the deletion
-    // vector supersedes, so hashing by it puts every row of a file on one writer
-    // and spreads distinct files across all of them. Legacy hashed by the
-    // *before-image* partition columns and relied on "a data file lives in
-    // exactly one partition" to get the same guarantee -- this is that guarantee
-    // without the indirection, and finer grained. It is also the only key
-    // available: the signed row-lineage input carries after-image data columns
-    // and the row identity, and no before-image partition column at all, so
-    // hashing by partition here would route two rows of one file to two writers
-    // whenever an update moves a row across partitions.
+    // Hash by the original path so a file has one ordered position writer
+    // or one deletion vector, even when replacements change partitions.
     let file_identity = row_identity_fields
         .iter()
         .find(|field| field.field().name().eq_ignore_ascii_case(ICEBERG_FILE_COL))
@@ -575,7 +575,7 @@ fn plan_merge_on_read_branches(
         })?;
     let delete_route = route_facts(
         &material.table,
-        RouteKey::new(flavor, IcebergWriteBranch::DeletionVector, 1),
+        RouteKey::new(flavor, branch, 1),
         vec![
             ConnectorRowMutationEffect::Delete,
             ConnectorRowMutationEffect::Replace,
@@ -594,7 +594,7 @@ fn plan_merge_on_read_branches(
                 route: Some(data_route),
             },
             IcebergWriteBranchPlan::Delete {
-                plan: material.delete_plan(IcebergWriteBranch::DeletionVector, delete_input)?,
+                plan: material.delete_plan(branch, delete_input)?,
                 route: Some(delete_route),
             },
         ],

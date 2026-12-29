@@ -378,7 +378,7 @@ fn spi5m_row_delta_branch_write_is_left_to_row_mutation_admission() {
     let error = expect_error(prepare_write(request, &owner));
     assert_eq!(
         error.to_string(),
-        "InvalidRequest: iceberg ref: branch 'nightly' not found in table metadata",
+        "InvalidRequest: Iceberg target branch does not exist: nightly",
         "RowDelta must reach ref resolution, not the INSERT-shaped v3 guard"
     );
 }

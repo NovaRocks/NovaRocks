@@ -71,6 +71,7 @@ use super::writer_statement_actor;
 use writer_statement_actor::{WriterActor, retain_write_result};
 #[path = "distributed_writer/metrics.rs"]
 mod metrics;
+mod ref_change;
 #[path = "distributed_writer_row_level.rs"]
 mod row_level_contract;
 #[path = "distributed_writer_small_slots.rs"]
@@ -2744,7 +2745,11 @@ impl Scenario for DistributedWriterRowLevel {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "distributed-writer",
-            secondary: &["iceberg.dml"],
+            secondary: if self.small_slots {
+                &["iceberg.dml"]
+            } else {
+                &["iceberg.dml", "iceberg.refs"]
+            },
         }
     }
 
@@ -2759,7 +2764,7 @@ impl Scenario for DistributedWriterRowLevel {
         if self.small_slots {
             super::statement_usage::declare(declaration)
         } else {
-            declaration
+            ref_change::declare(declaration)
         }
     }
 
@@ -3101,6 +3106,43 @@ impl Scenario for DistributedWriterRowLevel {
             bail!("MERGE left {merged:?}");
         }
 
+        context.action("publish a V2 replacement and insert with existing position deletes");
+        let before = snapshot_count(&mut control, &positional)?;
+        let terminals = publication_terminals(context, MUTATION_FAMILY)?;
+        let result = control.execute(format!(
+            "MERGE INTO {positional} AS t USING {merge_source} AS s ON t.id = s.id \
+             WHEN MATCHED THEN UPDATE SET v = s.v \
+             WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)"
+        ))?;
+        row_level_contract::assert_affected(&result, 2, "V2 MERGE")?;
+        assert_committed_once(
+            terminals,
+            publication_terminals(context, MUTATION_FAMILY)?,
+            "V2 MERGE",
+        )?;
+        if snapshot_count(&mut control, &positional)? != before + 1 {
+            bail!("V2 MERGE must publish data and positions in one snapshot");
+        }
+        let rows = writer_bigint_pairs(
+            &control.execute(format!("SELECT id, v FROM {positional} ORDER BY id"))?,
+        )?;
+        if rows
+            != [
+                (2, 2000),
+                (3, 3),
+                (4, 4),
+                (6, 6),
+                (7, 7),
+                (8, 8),
+                (10, 10),
+                (11, 11),
+                (12, 12),
+                (99, 9900),
+            ]
+        {
+            bail!("V2 MERGE over existing position deletes left {rows:?}");
+        }
+
         let partition_diagnostic = if self.small_slots {
             Some((
                 self.observations
@@ -3128,6 +3170,9 @@ impl Scenario for DistributedWriterRowLevel {
             },
         )?;
 
+        if !self.small_slots {
+            ref_change::run(context, &mut control, &warehouse, CATALOG, DATABASE)?;
+        }
         await_resource_convergence(context, &baseline, "distributed row-level writes")?;
         if self.small_slots {
             small_slots::retain_idle_flow(context)?;

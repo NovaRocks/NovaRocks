@@ -73,7 +73,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | `EXPLAIN (TYPE IO)`、`TYPE VALIDATE`、`FORMAT JSON` | 对 SELECT 的这些选项返回 NOT_SUPPORTED | 先看文本计划和实际扫描指标，依赖 JSON 结构的工具需要单独适配 |
 | 用 CREATE OR REPLACE TABLE 替换表 | 返回 NOT_SUPPORTED，CTAS 也一样 | 建新表，校验内容与依赖后再安排切换。分步操作不提供原子替换。 |
 | 在 HMS 连接中写数据 | HMS 仅提供只读兼容访问 | 使用可写的 REST Catalog，按节点部署凭据。 |
-| 在 V2 上 UPDATE、MERGE | 需要 V3 目标表 | 先评估其他读写端能否使用 V3，再查 [Iceberg 表格式](../connectors/iceberg/README.md)的升级条件。不要直接编辑元数据文件 |
+| 在 V2 上 UPDATE、MERGE | 可写主分支 | 保持 V2，先核对下游对位置删除的支持。命名分支写入和行血缘另查 [Iceberg 表格式](../connectors/iceberg/README.md) |
 | UPDATE … FROM | 在 FROM 处报语法错误 | 使用已支持的 [MERGE 来源](../connectors/iceberg/dml.md#-merge-into)，保证同一目标行只有一个匹配。 |
 | 在 Iceberg optimize 中指定 sorted_by | 返回 NOT_SUPPORTED | 无排序需求时使用[支持的压缩参数](../connectors/iceberg/README.md#用三行数据核对维护参数)。指定排序没有等价替换。 |
 | SHOW BRANCHES | 返回 NOT_SUPPORTED | 在已有表查询 `"sales$refs"`，对照分支和标签。 |

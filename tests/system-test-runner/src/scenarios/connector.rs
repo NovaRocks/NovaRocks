@@ -6044,8 +6044,12 @@ fn catalog_sql_text(value: &str) -> String {
 }
 
 pub(super) fn local_rest_catalog_sql(catalog: &str, rest: &LocalWarehouseRestFixture) -> String {
-    let uri = catalog_sql_text(rest.uri());
-    let warehouse = catalog_sql_text(rest.warehouse_uri());
+    rest_catalog_sql(catalog, rest.uri(), rest.warehouse_uri())
+}
+
+pub(super) fn rest_catalog_sql(catalog: &str, uri: &str, warehouse: &str) -> String {
+    let uri = catalog_sql_text(uri);
+    let warehouse = catalog_sql_text(warehouse);
     format!(
         "CREATE CATALOG {catalog} USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', \"iceberg.rest-catalog.uri\" = '{uri}', \"iceberg.rest-catalog.warehouse\" = '{warehouse}')"
     )

@@ -141,6 +141,7 @@ pub async fn describe_update(
         input.request.session().current_catalog(),
         &columns,
         &reference,
+        super::MutationIdentity::from_contract(signed.match_contract())?,
     )?;
     let from = mutation_match_select(&mut query)?;
     let factor = match from {

@@ -39,6 +39,7 @@ pub async fn describe_merge(
         &target.columns,
         insert_columns.as_deref(),
         &target.reference,
+        super::MutationIdentity::from_contract(target.signed.match_contract())?,
     )?;
     let Relation::Join(join) = mutation_match_select(&mut query)? else {
         return Err("generated MERGE lost its match target join".into());

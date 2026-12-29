@@ -52,3 +52,33 @@ ORDER BY id;
 -- query 4
 -- @skip_result_check=true
 DROP TABLE ${case_db}.t_partition_evolution_v3_delete ;
+
+-- query 5
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.evolved_v2 (id BIGINT, user_id BIGINT, score INT)
+WITH (partitioning = ARRAY['bucket(user_id, 4)'], format_version = 2);
+INSERT INTO ${case_db}.evolved_v2 VALUES (7,70,100),(9,90,300);
+ALTER TABLE ${case_db}.evolved_v2 SET PROPERTIES partitioning = ARRAY[];
+ALTER TABLE ${case_db}.evolved_v2 SET PROPERTIES partitioning = ARRAY['bucket(user_id, 8)'];
+
+-- query 6
+-- @skip_result_check=true
+-- @expect_update_count=2
+MERGE INTO ${case_db}.evolved_v2 t
+USING (SELECT 7 AS id, 71 AS user_id, 120 AS score UNION ALL SELECT 10,100,500) s
+ON t.id=s.id
+WHEN MATCHED THEN UPDATE SET user_id=s.user_id, score=s.score
+WHEN NOT MATCHED THEN INSERT (id,user_id,score) VALUES (s.id,s.user_id,s.score);
+
+-- query 7
+SELECT id,user_id,score FROM ${case_db}.evolved_v2 ORDER BY id;
+
+-- query 8
+-- A full-file match still writes positions against the original spec.
+SELECT sum(record_count) AS deleted, min(spec_id) AS old_spec
+FROM ${case_db}."evolved_v2$files" WHERE content=1;
+
+-- query 9
+-- @cleanup=true
+-- @skip_result_check=true
+DROP TABLE IF EXISTS ${case_db}.evolved_v2;
