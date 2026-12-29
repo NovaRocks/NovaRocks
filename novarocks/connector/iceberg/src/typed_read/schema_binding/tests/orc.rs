@@ -613,3 +613,96 @@ fn orc_logical_markers_and_checked_leaf_values_precede_output() {
             .is_err()
     );
 }
+
+#[test]
+fn nested_identity_slots_override_only_their_eligible_sources() {
+    use arrow::array::{StructArray, TimestampMicrosecondArray};
+    use arrow::buffer::NullBuffer;
+    use arrow::datatypes::TimestampMicrosecondType;
+    let city = NestedField::optional(2, "city", PrimitiveType::String.into())
+        .with_initial_default(IcebergLiteral::string("US"));
+    let time = NestedField::optional(3, "at", PrimitiveType::Timestamp.into());
+    let buyer = NestedField::optional(
+        1,
+        "buyer",
+        Type::Struct(StructType::new(vec![city.into(), time.into()])),
+    );
+    let table = IcebergSchema::builder()
+        .with_fields([Arc::new(buyer)])
+        .build()
+        .unwrap();
+    let spec = PartitionSpec::builder(table.clone())
+        .with_spec_id(7)
+        .add_partition_field("buyer.city", "country", Transform::Identity)
+        .unwrap()
+        .add_partition_field("buyer.at", "event_time", Transform::Identity)
+        .unwrap()
+        .build()
+        .unwrap();
+    let buyer = handle(&table, 1);
+    let cols = [
+        buyer.clone(),
+        buyer.dereference(&[2]).unwrap(),
+        buyer.dereference(&[3]).unwrap(),
+    ];
+    let target = annotated_read_schema(&table).unwrap();
+    let DataType::Struct(children) = target.field(0).data_type() else {
+        panic!()
+    };
+    let values = IcebergStruct::from_iter([
+        Some(IcebergLiteral::string("CN")),
+        Some(IcebergLiteral::timestamp(-999_999)),
+    ]);
+    let nulls = IcebergStruct::from_iter([None, None]);
+    for has_city in [true, false] {
+        let mut fields = vec![children[1].clone()];
+        let mut arrays = vec![Arc::new(TimestampMicrosecondArray::from(vec![1, 1])) as ArrayRef];
+        if has_city {
+            fields.insert(0, children[0].clone());
+            arrays.insert(0, arrow::array::new_null_array(children[0].data_type(), 2));
+        }
+        let array = StructArray::new(
+            fields.into(),
+            arrays,
+            Some(NullBuffer::from(vec![true, false])),
+        );
+        let field = target
+            .field(0)
+            .clone()
+            .with_data_type(array.data_type().clone());
+        let file = Arc::new(ArrowSchema::new(vec![field]));
+        let batch = RecordBatch::try_new(file.clone(), vec![Arc::new(array)]).unwrap();
+        for (slots, city, time) in [
+            (Some(&values), Some("CN"), Some(-999_999)),
+            (Some(&nulls), None, None),
+            (None, Some("US"), Some(1)),
+        ] {
+            let binding = bind_orc_columns(IcebergSchemaBindingRequest {
+                partition_spec: slots.map(|_| &spec),
+                partition_values: slots,
+                ..empty_binding_request(&table, &file, &cols)
+            })
+            .unwrap();
+            let output = binding.materialize(&batch, None, &split()).unwrap();
+            assert!(output.iter().all(|array| array.is_null(1)));
+            let root = output[0].as_struct();
+            for array in [&output[2], root.column(1)] {
+                assert_eq!(
+                    array
+                        .as_primitive::<TimestampMicrosecondType>()
+                        .iter()
+                        .next()
+                        .unwrap(),
+                    time
+                );
+            }
+            for array in [&output[1], root.column(0)] {
+                let strings = arrow::compute::cast(array, &DataType::Utf8).unwrap();
+                assert_eq!(
+                    strings.as_string::<i32>().iter().next().unwrap(),
+                    if has_city { None } else { city }
+                );
+            }
+        }
+    }
+}

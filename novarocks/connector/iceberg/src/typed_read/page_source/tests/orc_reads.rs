@@ -19,6 +19,8 @@
 //! a temporary file and is driven through the normal connector stream.
 use super::*;
 
+mod nested;
+
 fn fixture(name: &str) -> Harness {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/orc")
