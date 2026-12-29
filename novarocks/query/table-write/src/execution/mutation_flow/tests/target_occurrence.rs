@@ -396,6 +396,7 @@ fn deep_mutation_expressions_plan_or_are_refused_on_a_small_stack() {
                 "main",
                 MutationIdentity::Lineage,
             )
+            .map_err(crate::dml::error::DmlExecutionError::from)
         } else {
             let stmt = prepared_merge(sql);
             build_merge_mor_producer(&target, &stmt, &columns, "main", MutationIdentity::Lineage)
