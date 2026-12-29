@@ -853,7 +853,7 @@ fn client_query_lifecycle_missing_phases_stay_null_and_generation_must_match() {
     ));
     assert!(!fixture.service.record_client_query_event(
         StatementToken::new(token.session(), token.generation() + 1),
-        ClientQueryEvent::PlanningStarted,
+        ClientQueryEvent::AnalysisStarted,
         fixture.at(1)
     ));
     assert!(fixture.service.record_client_query_event(
@@ -866,16 +866,141 @@ fn client_query_lifecycle_missing_phases_stay_null_and_generation_must_match() {
         ClientQueryEvent::AnalysisFinished,
         fixture.at(4)
     ));
-    assert!(fixture.service.record_client_query_event(
-        token,
-        ClientQueryEvent::PlanningStarted,
-        fixture.at(5)
-    ));
     let observed = fixture.observe(&registration, 8);
     assert_eq!(observed.queued, Duration::from_millis(2));
     assert_eq!(observed.analysis, Some(Duration::from_millis(2)));
-    assert_eq!(observed.planning, Some(Duration::from_millis(3)));
-    assert_eq!(observed.started, Some(fixture.at(5).wall_clock));
+    assert!(observed.planning.is_none());
+    assert!(observed.started.is_none());
+}
+
+/// This statement plans before it waits, as ANALYZE and OPTIMIZE can.
+#[tokio::test]
+async fn one_progress_record_gives_the_state_the_start_and_the_planning_time() {
+    use crate::statement_workers::{
+        StatementWorkers, WorkerRequirement, WorkerWaitPolicy, testkit::TestWorkerTopology,
+    };
+    use ClientQueryState::{Planning, Running, Starting, WaitingForResources};
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let lease = fixture.session(&registration);
+    let statement = fixture.begin(lease.token()).unwrap();
+    let progress = &statement.decision().progress;
+    let read = |at| {
+        let row = fixture.observe(&registration, at);
+        (row.state, row.planning, row.started)
+    };
+    let ms = |millis| Some(Duration::from_millis(millis));
+    let started = Some(fixture.at(5).wall_clock);
+    assert_eq!(read(4), (WaitingForResources, None, None));
+    progress.enter_planning(fixture.at(5));
+    assert_eq!(read(8), (Planning, ms(3), started));
+    progress.leave_planning(fixture.at(9));
+    assert_eq!(read(20), (Planning, ms(4), started));
+
+    let topology = TestWorkerTopology::new(0);
+    let workers = StatementWorkers::new(
+        topology.clone(),
+        WorkerWaitPolicy::default(),
+        None,
+        statement.query_cancellation(),
+    );
+    {
+        let ready = workers.ready(WorkerRequirement::One);
+        tokio::pin!(ready);
+        assert!(futures::poll!(&mut ready).is_pending());
+        assert_eq!(read(30), (WaitingForResources, ms(4), started));
+    }
+    assert_eq!(read(31).0, Planning, "an abandoned wait has ended");
+    let ready = workers.ready(WorkerRequirement::One);
+    tokio::pin!(ready);
+    assert!(futures::poll!(&mut ready).is_pending());
+    assert_eq!(read(32).0, WaitingForResources);
+    topology.set_active(1);
+    ready.await.unwrap();
+    assert_eq!(read(33), (Planning, ms(4), started));
+
+    progress.enter_planning(fixture.at(40));
+    assert_eq!(read(41), (Planning, ms(5), started));
+    progress.leave_planning(fixture.at(42));
+    progress.start_scheduling();
+    assert_eq!(read(50), (Starting, ms(6), started));
+    let usage = statement.decision().usage_writer();
+    usage.apply(&Default::default(), false);
+    assert_eq!(read(51).0, Starting, "a planned Task runs nothing yet");
+    usage.apply(&Default::default(), true);
+    assert_eq!(read(52).0, Running);
+    // A later computation of the same statement never moves it back.
+    progress.enter_planning(fixture.at(60));
+    let _waiting = progress.wait_for_workers();
+    assert_eq!(read(63), (Running, ms(9), started));
+}
+
+#[tokio::test]
+async fn every_way_out_of_a_planning_segment_ends_its_time() {
+    use novarocks_sql::compiler::SqlCompileError;
+    for limit in [None, Some("10m")] {
+        let fixture = Fixture::new(None);
+        let registration = fixture.post(None);
+        let lease = fixture.session(&registration);
+        let statement = fixture.begin(lease.token()).unwrap();
+        if let Some(limit) = limit {
+            statement.decision().freeze_planning_limit(
+                novarocks_query_admission::PlanningTimeLimit::new(Duration::from_secs(600), limit),
+            );
+        }
+        let cancellation = statement.query_cancellation();
+        let planning = |at| fixture.observe(&registration, at).planning;
+        // The clock of the reads is far ahead, so an open segment would show.
+        let ended = || {
+            let time = planning(60_000).unwrap();
+            assert!(time < Duration::from_secs(30), "{limit:?}: {time:?}");
+            assert_eq!(planning(120_000), Some(time), "{limit:?}");
+        };
+        let planned = cancellation.within_planning_limit(
+            async {
+                assert_ne!(planning(60_000), planning(120_000));
+                Ok::<_, SqlCompileError>(17)
+            },
+            |error| error,
+        );
+        assert_eq!(planned.await.unwrap(), 17);
+        ended();
+        let refused = cancellation.within_planning_limit(
+            async { Err::<(), _>(SqlCompileError::InvalidRequest("refused".into())) },
+            |error| error,
+        );
+        assert!(refused.await.is_err());
+        ended();
+        {
+            let abandoned = cancellation.within_planning_limit(
+                std::future::pending::<Result<(), SqlCompileError>>(),
+                |error| error,
+            );
+            tokio::pin!(abandoned);
+            assert!(futures::poll!(&mut abandoned).is_pending());
+            assert_ne!(planning(60_000), planning(120_000));
+        }
+        ended();
+    }
+}
+
+/// A command has no planning segment, so its start is where it does its work.
+#[test]
+fn a_command_without_tasks_starts_and_runs_at_its_work() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let lease = fixture.session(&registration);
+    let statement = fixture.begin(lease.token()).unwrap();
+    let progress = &statement.decision().progress;
+    let before = fixture.observe(&registration, 3);
+    assert_eq!(before.state, ClientQueryState::WaitingForResources);
+    assert!(before.started.is_none());
+    progress.begin_execution(fixture.at(4));
+    progress.begin_execution(fixture.at(9));
+    let running = fixture.observe(&registration, 10);
+    assert_eq!(running.state, ClientQueryState::Running);
+    assert_eq!(running.started, Some(fixture.at(4).wall_clock));
+    assert!(running.planning.is_none());
 }
 
 #[test]
@@ -1444,7 +1569,12 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     assert!(facts.dequeued_at().is_none());
     assert!(facts.granted_at().is_none());
     let granted = fixture.observe(&waiting, 4000);
-    assert_eq!(granted.state, ClientQueryState::Running);
+    assert_eq!(granted.state, ClientQueryState::WaitingForResources);
+    next.decision().begin_execution();
+    assert_eq!(
+        fixture.observe(&waiting, 4000).state,
+        ClientQueryState::Running
+    );
     let facts = granted.admission.unwrap();
     assert_eq!(facts.dequeued_at(), facts.granted_at());
     let duration = facts

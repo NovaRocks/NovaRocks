@@ -453,7 +453,7 @@ impl CoordinatorQuerySession {
             input.request,
             input.command,
             execution_owner,
-            statement.take_control_timing(),
+            statement.command_start(),
         )) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, worker)
             .await
@@ -499,7 +499,7 @@ impl CoordinatorQuerySession {
                 cancellation: cancellation.clone(),
                 owner: execution_owner,
                 window: window_alias,
-                timing: statement.take_control_timing(),
+                start: Some(statement.command_start()),
             },
         );
         self.finish_command_worker_with_unknown_count(
@@ -1112,13 +1112,11 @@ impl CoordinatorQuerySession {
             .expect("one original materialized view definition owner");
         let context = input.command.connector_context().clone();
         let mv = self.service.materialized_views.clone();
-        let timing = statement.take_control_timing();
+        let start = statement.command_start();
 
         let worker = Box::pin(async move {
-            if let Some(timing) = timing
-                && input.command.scope().check().is_ok()
-            {
-                timing.start_control();
+            if input.command.scope().check().is_ok() {
+                start.begin();
             }
             let result = mv
                 .show_create(binding, context, &source, node.span, producer)
@@ -1149,7 +1147,7 @@ impl CoordinatorQuerySession {
         let view = self.service.view.clone();
         let compiler = self.service.query_compiler.clone();
         let executor = self.service.dispatch_executor.clone();
-        let timing = statement.take_control_timing();
+        let start = statement.command_start();
 
         let access = self.access.clone();
         let worker = Box::pin(async move {
@@ -1174,9 +1172,7 @@ impl CoordinatorQuerySession {
                         name: &node.name,
                     },
                 };
-                if let Some(timing) = timing {
-                    timing.start_control();
-                }
+                start.begin();
                 view.execute_command(
                     command,
                     request.session().current_catalog(),
@@ -1347,13 +1343,11 @@ impl CoordinatorQuerySession {
             .expect("one original CALL owner");
         let specialized = self.service.materialized_views.clone();
         let executor = self.service.dispatch_executor.clone();
-        let timing = statement.take_control_timing();
+        let start = statement.command_start();
 
         let worker = Box::pin(async move {
-            if let Some(timing) = timing
-                && input.command.scope().check().is_ok()
-            {
-                timing.start_control();
+            if input.command.scope().check().is_ok() {
+                start.begin();
             }
             let result = run_product_command(
                 executor,
@@ -1466,7 +1460,7 @@ impl CoordinatorQuerySession {
                 cancellation: input.cancellation.clone(),
                 owner: execution_owner,
                 window: Some(window),
-                timing: statement.take_control_timing(),
+                start: Some(statement.command_start()),
             },
         );
         self.finish_command_worker(statement, input.cancellation, worker)
@@ -1617,7 +1611,7 @@ impl CoordinatorQuerySession {
                     owner: statement
                         .take_execution_owner()
                         .expect("same original table procedure owner"),
-                    timing: statement.take_control_timing(),
+                    start: Some(statement.command_start()),
                     window,
                 });
                 self.finish_command_worker(statement, input.cancellation, worker)

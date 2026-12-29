@@ -359,6 +359,12 @@ fn exit_failure() -> Health {
 }
 
 impl GovernedStatementAction for Action {
+    fn reports_progress(&self) -> bool {
+        self.sequence
+            .step
+            .as_ref()
+            .is_none_or(|step| step.action.reports_progress())
+    }
     fn external_effect_disposition(&self) -> Option<Effect> {
         Effect::combine(
             self.sequence.effect,

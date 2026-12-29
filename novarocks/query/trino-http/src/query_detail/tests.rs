@@ -335,7 +335,7 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
         )
         .unwrap();
     let live = serde_json::to_value(QueryInfo(&after)).unwrap();
-    assert_eq!(live["state"], "RUNNING");
+    assert_eq!(live["state"], "WAITING_FOR_RESOURCES");
     assert_eq!(live["resourceGroupId"], serde_json::json!(["global"]));
     assert_eq!(live["nova"]["resourceGroupWaitMillis"], 0);
     assert!(live["nova"]["grantedAt"].is_string());

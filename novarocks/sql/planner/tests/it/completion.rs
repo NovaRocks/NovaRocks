@@ -53,21 +53,7 @@ fn query_observation_timing_reports_only_stages_the_original_compiler_enters() {
     use novarocks_sql::compiler::SqlFinalPlanEvent::*;
     use std::sync::Mutex;
 
-    for (sql, expected) in [
-        (
-            "SELECT 1",
-            &[
-                AnalysisStarted,
-                AnalysisFinished,
-                PlanningStarted,
-                PlanningFinished,
-            ][..],
-        ),
-        (
-            "SELECT unbound_column",
-            &[AnalysisStarted, AnalysisFinished][..],
-        ),
-    ] {
+    for (sql, completes) in [("SELECT 1", true), ("SELECT unbound_column", false)] {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::clone(&observed);
         let control =
@@ -82,17 +68,18 @@ fn query_observation_timing_reports_only_stages_the_original_compiler_enters() {
             control.clone(),
         )
         .try_into_completion();
-        assert_eq!(result.is_ok(), expected.len() == 4, "{sql}");
-        if result.is_ok() {
-            control.observe_planning_finished();
-        }
-        assert_eq!(observed.lock().unwrap().as_slice(), expected, "{sql}");
+        assert_eq!(result.is_ok(), completes, "{sql}");
+        assert_eq!(
+            *observed.lock().unwrap(),
+            [AnalysisStarted, AnalysisFinished],
+            "{sql}"
+        );
     }
 }
 
 #[test]
 fn a_query_without_relations_still_ends_binding_before_planning_starts() {
-    use novarocks_sql::compiler::SqlFinalPlanEvent::PlanningStarted;
+    use novarocks_sql::compiler::SqlFinalPlanEvent::{AnalysisFinished, AnalysisStarted};
     use std::sync::Mutex;
 
     let observed = Arc::new(Mutex::new(Vec::new()));
@@ -118,14 +105,17 @@ fn a_query_without_relations_still_ends_binding_before_planning_starts() {
         panic!("binding ended without the access step");
     };
     assert!(relations.is_empty());
-    assert!(!observed.lock().unwrap().contains(&PlanningStarted));
+    // Analysis is over, and the plan still waits for the access check.
+    assert_eq!(
+        *observed.lock().unwrap(),
+        [AnalysisStarted, AnalysisFinished]
+    );
 
     let facts = SqlFactBatch::RelationAccess(*id);
     assert!(matches!(
         SqlCompiler::finish(compilation, facts, &control).unwrap(),
         SqlCompileProgress::Complete(_)
     ));
-    assert!(observed.lock().unwrap().contains(&PlanningStarted));
 }
 
 struct NeverCancelled;

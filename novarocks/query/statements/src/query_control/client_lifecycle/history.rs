@@ -66,7 +66,6 @@ pub(super) struct HistoricalQuery {
     ended: SystemTime,
     pub(super) created_at: Instant,
     pub(super) ended_at: Instant,
-    execution_started: Option<SystemTime>,
     storage_unavailable: bool,
     pruned: bool,
     core: StatementExecutionSnapshot,
@@ -89,7 +88,7 @@ impl HistoricalQuery {
         self.times.observation(
             self.id.clone(),
             now,
-            |_| state,
+            state,
             columns.user.then(|| self.user.clone()),
             self.source.as_ref().filter(|_| columns.source).cloned(),
             self.text.as_ref().filter(|_| columns.query).cloned(),
@@ -113,7 +112,6 @@ impl HistoricalQuery {
         ClientQueryDetail {
             failure_message: message.filter(|_| !pruned).cloned().flatten(),
             observation: self.observe(columns, now),
-            execution_started: self.execution_started,
             elapsed: self.ended_at.saturating_duration_since(self.created_at),
             execution,
             attempts,
@@ -364,10 +362,6 @@ impl RecentClientQueries {
             ended: time.wall_clock,
             created_at: live.created.monotonic,
             ended_at: time.monotonic,
-            execution_started: live
-                .events
-                .planning_started
-                .map(|started| started.wall_clock),
             storage_unavailable: unobserved_attempt,
             pruned: false,
             core,

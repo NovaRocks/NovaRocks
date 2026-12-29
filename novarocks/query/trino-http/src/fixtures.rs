@@ -173,6 +173,8 @@ pub(crate) struct FixtureState {
     pub(crate) completed: AtomicUsize,
     pub(crate) terminal_drops: AtomicUsize,
     execution_started: Notify,
+    /// The statement is admitted and has not started its work.
+    pub(crate) preparing: AtomicBool,
     pub(crate) release: Notify,
     pub(crate) held: AtomicBool,
     mode: OutputMode,
@@ -269,6 +271,7 @@ impl Fixture {
             completed: AtomicUsize::new(0),
             terminal_drops: AtomicUsize::new(0),
             execution_started: Notify::new(),
+            preparing: AtomicBool::new(false),
             release: Notify::new(),
             held: AtomicBool::new(held),
             mode,
@@ -620,6 +623,10 @@ impl QuerySession for Session {
             )
             .await
             .unwrap();
+        // This session stands for a command that does its work right away.
+        if !self.state.preparing.load(Ordering::Acquire) {
+            statement.observe_execution();
+        }
         let cancellation = QueryCancellationView::governed(
             statement.cancellation().clone(),
             self.state.deadline_ms,

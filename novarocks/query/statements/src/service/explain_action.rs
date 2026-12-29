@@ -243,6 +243,9 @@ pub struct ExplainStatementAction {
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 impl GovernedStatementAction for ExplainStatementAction {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn local_health_failure(&self) -> Option<crate::api::StatementBackendHealthFailure> {
         self.preparation_health
             .clone()
