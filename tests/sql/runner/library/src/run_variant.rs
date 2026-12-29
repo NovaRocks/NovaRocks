@@ -44,15 +44,10 @@ impl FixtureVariant {
             _ => RestFixture::Shared,
         };
         let exclusive = rest == RestFixture::Mv;
-        let minio = storage == FixtureStorageKind::Minio;
         ensure!(
             requirements.conditions.prepared_dataset.is_none()
                 || (!exclusive && storage == FixtureStorageKind::Minio),
             "prepared_dataset requires the shared MinIO fixture"
-        );
-        ensure!(
-            minio || !requirements.requires_minio_static_credentials,
-            "Iceberg orphan fixture requires MinIO static credentials"
         );
         Ok(Self {
             rest,
@@ -188,7 +183,5 @@ mod tests {
         let labels = fixture_by_storage(&req);
         assert_eq!(labels["minio"], "mv-rest+publication+mv-hook");
         assert_eq!(labels["aliyun-oss"], "mv-rest+publication+mv-hook");
-        req.requires_minio_static_credentials = true;
-        assert!(!fixture_by_storage(&req).contains_key("aliyun-oss"));
     }
 }

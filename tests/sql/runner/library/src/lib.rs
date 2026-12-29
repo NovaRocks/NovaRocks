@@ -807,6 +807,7 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
+    fixture_storage: config::FixtureStorageKind,
     private_mv_rest: Option<(String, config::FixtureStorageKind)>,
     publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
@@ -4032,6 +4033,8 @@ fn run_case_observed(
             Some(table) => match iceberg_orphan_fixture::install(
                 table,
                 &binding.guard(ctx, &case_target_conn, step.meta.cleanup),
+                ctx.fixture_storage,
+                &ctx.shell_environment,
                 step_deadline,
             ) {
                 Ok(fixture) => {
@@ -6350,12 +6353,7 @@ fn check_selected_run_inputs(
                     "{error:#}; effective storage is {}",
                     effective_storage.label()
                 ),
-                &[
-                    "prepared_dataset",
-                    "rest_isolation",
-                    "requires_minio_static_credentials",
-                    "mv_hook",
-                ],
+                &["prepared_dataset", "rest_isolation", "mv_hook"],
             );
         }
         if let Err(error) = &profile_variant {
@@ -8199,6 +8197,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             cluster_owner: Arc::clone(&cluster_owner),
                             failure_artifacts: Arc::clone(&failure_artifacts),
                             publication_catalog_control: publication_catalog_control.clone(),
+                            fixture_storage: variant.storage,
                             private_mv_rest: private_mv_rest.clone(),
                             publication_service_control: publication_service_control.clone(),
                             results: Some(Arc::new({
@@ -10255,6 +10254,7 @@ mod tests {
             cluster_owner: Arc::new(Mutex::new(Box::new(ArtifactCapableServer))),
             failure_artifacts: artifacts,
             publication_catalog_control: None,
+            fixture_storage: crate::config::FixtureStorageKind::Minio,
             private_mv_rest: None,
             publication_service_control: None,
             results: None,
