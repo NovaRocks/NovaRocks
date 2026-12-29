@@ -581,8 +581,10 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 let expected_markers = usize::try_from(sequence).unwrap();
                 host.begin(Instant::now() + Duration::from_secs(3600));
                 if sequence == 2 {
-                    assert!(futures::poll!(stream.next()).is_pending());
-                    assert!(!stream.reads_current_page(), "the first split is closing");
+                    for step in ["the first split is closing", "the splits are switching"] {
+                        assert!(futures::poll!(stream.next()).is_pending());
+                        assert!(!stream.reads_current_page(), "{step}");
+                    }
                 }
                 assert!(futures::poll!(stream.next()).is_pending());
                 assert!(stream.reads_current_page());
@@ -660,7 +662,11 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 }
             }
             host.begin(Instant::now() + Duration::from_secs(3600));
-            for waiting_for in ["the last split to close", "another split"] {
+            for waiting_for in [
+                "the last split to close",
+                "its turn to switch",
+                "another split",
+            ] {
                 assert!(futures::poll!(stream.next()).is_pending());
                 assert!(!stream.reads_current_page(), "{waiting_for}");
             }
