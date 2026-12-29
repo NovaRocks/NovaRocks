@@ -228,7 +228,7 @@ EXPLAIN (FORMAT GRAPHVIZ) SELECT 1 AS answer;
 
 -- query 46
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-EXPLAIN (FORMAT JSON) SELECT 1 AS answer;
+EXPLAIN (FORMAT JSON) INSERT INTO t SELECT 1 AS answer;
 
 -- query 47
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

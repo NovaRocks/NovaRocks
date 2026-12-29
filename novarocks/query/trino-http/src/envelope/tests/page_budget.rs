@@ -92,6 +92,7 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
     expected["nextUri"] = format!("{base}/v1/statement/executing/{id}/{slug}/{}", u64::MAX).into();
     let decoded: serde_json::Value = serde_json::from_slice(&actual).unwrap();
     assert_eq!(decoded, expected);
+    assert_eq!(decoded["warnings"], serde_json::json!([]));
     assert!(actual.len() as u64 <= uris.continuing_bytes);
     assert_eq!(decoded["stats"]["peakMemoryBytes"], u64::MAX);
     assert!(decoded["stats"].get("cpuTimeMillis").is_none());
@@ -190,4 +191,90 @@ fn uri_budget_counts_json_escaping_and_the_widest_successor() {
     let decoded: serde_json::Value = serde_json::from_slice(&chunks.concat()).unwrap();
     assert_eq!(decoded["infoUri"], info);
     assert_eq!(decoded["nextUri"], next);
+}
+
+#[test]
+fn logical_warning_fits_the_data_and_terminal_reserves_with_long_public_uris() {
+    use crate::paging::PagePipeline;
+    use novarocks_query::{api::LogicalDeprecation, cancellation::deadlines::StatementService};
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
+    use novarocks_result_types::BorrowedPayloadSpan;
+    use std::{num::NonZeroU32, sync::Arc};
+
+    let host = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    host.admission.open();
+    let (root, window) = host.test_window(ResultWindowClass::Local);
+    let alias = window.retain_alias();
+    let mut pipeline = PagePipeline::new(alias.clone(), Arc::new(tokio::sync::Notify::new()));
+    let columns = Bytes::from_static(
+        br#"[{"name":"Query Plan","type":"varchar(2)","typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":2}]}}]"#,
+    );
+    let row = br#"["{}"]"#;
+    pipeline
+        .append(BorrowedPayloadSpan {
+            starts_row: NonZeroU32::new(row.len() as u32),
+            bytes: row,
+            completes_row: true,
+        })
+        .unwrap();
+    let data = pipeline.take_rows().unwrap();
+    let terminal = BoundedJsonBytes::new(PAGE_ENVELOPE_RESERVE_BYTES).unwrap();
+    let base = format!("https://public.example/{}", "p".repeat(128 * 1024));
+    let id = "99991231_235959_99999_zzzzz";
+    let uris = PageUris::new(&base, id);
+    for (state, token, rows, storage, budget) in [
+        (
+            "RUNNING",
+            Some(u64::MAX),
+            Some(data.rows),
+            PageEnvelopeStorage::Data(data.envelope),
+            uris.continuing_bytes,
+        ),
+        (
+            "FINISHED",
+            None,
+            None,
+            PageEnvelopeStorage::Terminal(terminal),
+            uris.terminal_bytes(),
+        ),
+    ] {
+        let mut page = envelope(id, &uris.info, token.map(|n| (&uris, n)), state, None, None);
+        page.stats.elapsed_time_millis = u64::MAX;
+        page.stats.queued_time_millis = u64::MAX;
+        page.set_logical_deprecation(Some(LogicalDeprecation));
+        let metadata = serde_json::to_vec(&page).unwrap();
+        assert!(metadata.len() <= crate::paging::PAGE_ENVELOPE_METADATA_BYTES);
+        let separate_bytes = columns.len() + rows.as_ref().map_or(0, Bytes::len);
+        let chunks = page_chunks(page, Some(&columns), rows, None, storage);
+        let bytes = chunks.concat();
+        assert!((bytes.len() - separate_bytes) as u64 <= budget);
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            wire["warnings"],
+            serde_json::json!([{
+                "warningCode": {"code": 5, "name": "DEPRECATED_SYNTAX"},
+                "message": "EXPLAIN TYPE LOGICAL is deprecated. Please use EXPLAIN TYPE DISTRIBUTED instead."
+            }])
+        );
+        assert_eq!(wire["stats"]["state"], state);
+        assert_eq!(wire["columns"][0]["type"], "varchar(2)");
+        assert_eq!(wire["infoUri"], format!("{base}/v1/query/{id}"));
+        assert!(wire.get("error").is_none());
+        if let Some(token) = token {
+            assert_eq!(wire["data"], serde_json::json!([["{}"]]));
+            assert_eq!(
+                wire["nextUri"],
+                format!(
+                    "{base}/v1/statement/executing/{id}/{}/{token}",
+                    uris.slug(token)
+                )
+            );
+        } else {
+            assert!(wire.get("data").is_none());
+            assert!(wire.get("nextUri").is_none());
+        }
+    }
+    assert_eq!(alias.retained_payload_bytes(), 0);
+    root.statement.settle();
 }

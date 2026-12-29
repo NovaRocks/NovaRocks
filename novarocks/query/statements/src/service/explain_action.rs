@@ -214,6 +214,7 @@ async fn wait_profile_snapshot(mut input: ProfileDiagnosticInput) -> RenderProfi
 
 enum ExplainResult {
     Json(String),
+    LogicalJson(String),
     Valid,
     Lines(Vec<String>),
 }
@@ -396,6 +397,9 @@ impl ExplainStatementAction {
                     self.error.get_or_insert(error);
                 }
                 Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::LogicalJson(body),
+                }) => self.raw_result = Some(Ok(ExplainResult::LogicalJson(body))),
+                Ok(PreparedExplain {
                     value: PreparedAsyncExplain::Json(body),
                 }) => self.raw_result = Some(Ok(ExplainResult::Json(body))),
                 Ok(PreparedExplain {
@@ -560,6 +564,9 @@ impl ExplainStatementAction {
                         .and_then(|producer| match result {
                             ExplainResult::Valid => producer.boolean_result("Valid", true),
                             ExplainResult::Json(body) => producer.plan_cell(body),
+                            ExplainResult::LogicalJson(body) => producer
+                                .plan_cell(body)
+                                .map(|value| value.with_logical_deprecation()),
                             ExplainResult::Lines(lines) => {
                                 producer.string_result("Explain String", &lines)
                             }

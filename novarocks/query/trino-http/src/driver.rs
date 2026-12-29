@@ -572,6 +572,7 @@ fn initialize(
     entry: &QueryEntry,
     schema: &novarocks_result_types::ClientRenderSchema,
     window: novarocks_query_results::ResultWindowAlias,
+    logical_deprecation: Option<novarocks_query::api::LogicalDeprecation>,
 ) -> Result<(), QueryServiceError> {
     // These are immutable protocol metadata. The frozen presentation bounds
     // the column graph and its encoded shape independently of the result window.
@@ -616,6 +617,7 @@ fn initialize(
     if production.columns.is_none() {
         production.columns = Some(columns);
     }
+    production.logical_deprecation = logical_deprecation;
     production.pipeline = Some(pipeline);
     Ok(())
 }
@@ -823,10 +825,12 @@ async fn produce_local(
         )
     };
     let empty = local.row_count() == 0;
+    let logical_deprecation = local.logical_deprecation();
     let mut cursor = local.into_cursor();
     let window = cursor.retain_physical_guard();
     if empty {
-        return initialize(entry, cursor.client_render(), window).map_err(Into::into);
+        return initialize(entry, cursor.client_render(), window, logical_deprecation)
+            .map_err(Into::into);
     }
     let scratch = RootProfileV1::EMIT_BYTES_PER_TURN;
     let _scratch_receipt = window.track_payload_bytes(scratch as u64).map_err(|_| {
@@ -844,7 +848,7 @@ async fn produce_local(
         .into());
     }
     bytes.resize(scratch, 0);
-    initialize(entry, cursor.client_render(), window)?;
+    initialize(entry, cursor.client_render(), window, logical_deprecation)?;
     let mut frontier = ClientRowStreamCursor::new();
     let profile = ClientRowProfile::try_new(
         RootProfileV1::SEGMENT_BYTES,

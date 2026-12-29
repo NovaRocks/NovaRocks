@@ -329,6 +329,12 @@ pub struct AuthorizedCompletion {
 }
 
 impl AuthorizedCompletion {
+    pub(crate) fn for_distributed_json(
+        mut self,
+    ) -> Result<Self, novarocks_sql::compiler::SqlCompileError> {
+        self.compilation = self.compilation.for_distributed_json()?;
+        Ok(self)
+    }
     pub(crate) fn control(&self) -> &novarocks_sql::compiler::SqlCompileControl {
         &self.control
     }

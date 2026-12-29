@@ -114,6 +114,7 @@ impl CoordinatorQuerySession {
                             StatementKind::Query
                         }
                         TrinoQueryAction::Validate(_)
+                        | TrinoQueryAction::DistributedJson { .. }
                         | TrinoQueryAction::Io(_)
                         | TrinoQueryAction::Explain(_)
                         | TrinoQueryAction::ExplainAnalyze { .. } => StatementKind::Explain,

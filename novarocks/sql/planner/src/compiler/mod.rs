@@ -23,6 +23,7 @@
 // Design: ADR-0073 (docs/adr/ADR-0073-sql-compilation-freezes-statistics-after-analysis.md)
 // Design: ADR-0040 (docs/adr/ADR-0040-sql-compiler-dependency-inversion.md)
 
+pub use crate::explain::distributed_json::{DisplayIndex, DisplaySource, DistributedJson};
 pub use crate::explain::visibility::PlanNames;
 use std::fmt;
 use std::sync::Arc;

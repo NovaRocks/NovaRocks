@@ -78,9 +78,13 @@ def basic(p):
                     c.reject("EXPLAIN (TYPE VALIDATE) " + sql, "orders")
                     if c.nova:
                         c.reject("EXPLAIN (TYPE IO) " + sql, "orders")
+                        c.reject("EXPLAIN (FORMAT JSON) " + sql, "orders")
                     c.reject(sql, "orders")
                 else:
                     c.expect("EXPLAIN (TYPE VALIDATE) " + sql, [[True]])
+                    if c.nova:
+                        c.reject("EXPLAIN (FORMAT JSON) " + sql,
+                                 "Cannot display protected plan details")
                     c.expect(sql, [[i, "alice", ["analysts"]] for i in (1, 2, 3)])
         c.reject(f"SELECT id FROM {ORDERS}", "orders")
     for missing in ("etl", "alice"):

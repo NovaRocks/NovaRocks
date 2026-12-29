@@ -22,6 +22,7 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     let fixture = Fixture::standard();
     let (entry, queued) = fixture.register();
     assert_eq!(queued["stats"]["state"], "QUEUED");
+    assert_eq!(queued["warnings"], serde_json::json!([]));
     assert_eq!(queued["stats"]["scheduled"], false);
     assert_eq!(queued["stats"]["queued"], true);
     assert_eq!(queued["stats"]["queuedTimeMillis"], 0);
@@ -33,6 +34,7 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
         serde_json::json!([["row-one"], ["row-two"]])
     );
     assert_eq!(json(&data)["stats"]["state"], "RUNNING");
+    assert_eq!(json(&data)["warnings"], serde_json::json!([]));
     assert_eq!(json(&data)["stats"]["queued"], false);
     assert_eq!(json(&data)["stats"]["queuedTimeMillis"], 0);
     let token = next(&data);
@@ -99,6 +101,7 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     assert!(json(&terminal).get("data").is_none());
     assert!(json(&terminal).get("updateType").is_none());
     assert_eq!(json(&terminal)["stats"]["state"], "FINISHED");
+    assert_eq!(json(&terminal)["warnings"], serde_json::json!([]));
     assert_eq!(column_backing(&terminal).as_ptr(), columns.as_ptr());
     assert_eq!(
         fixture.state.capacity.snapshot().held_positions,
@@ -213,6 +216,7 @@ async fn admitted_count_rows_preserve_zero_unknown_data_ack_and_replay() {
         let data = get(&fixture.registry, &entry, token).await;
         let wire = json(&data);
         assert_eq!(wire["updateType"], "INSERT");
+        assert_eq!(wire["warnings"], serde_json::json!([]));
         assert_eq!(wire["data"], serde_json::json!([[cell]]));
         assert_eq!(wire.get("updateCount").and_then(Value::as_u64), count);
         fixture.assert_decided();
@@ -230,6 +234,7 @@ async fn admitted_count_rows_preserve_zero_unknown_data_ack_and_replay() {
         let wire = json(&terminal);
         assert_eq!(wire["stats"]["state"], "FINISHED");
         assert_eq!(wire["updateType"], "INSERT");
+        assert_eq!(wire["warnings"], serde_json::json!([]));
         assert_eq!(wire.get("updateCount").and_then(Value::as_u64), count);
         assert!(wire.get("data").is_none());
         assert!(wire.get("nextUri").is_none());
@@ -356,6 +361,115 @@ async fn long_public_base_survives_control_data_replay_terminal_and_refusal() {
     assert!(wire.get("nextUri").is_none());
     assert_eq!(wire["stats"]["state"], "FINISHED");
     assert_eq!(fixture.protocol_metrics(), (0, 1));
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn logical_plan_warning_is_published_once_per_success_page_and_replays_verbatim() {
+    const DOCUMENT: &str = r#"{"0":{"name":"表😀","details":["a\"b"]}}"#;
+    let fixture = Fixture::configured(
+        true,
+        false,
+        OutputMode::LogicalExplain(|| DOCUMENT.to_owned()),
+        Duration::from_secs(60),
+        None,
+    );
+    let (entry, queued) = fixture.register();
+    assert_eq!(queued["warnings"], serde_json::json!([]));
+    let pending = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(json(&pending)["warnings"], serde_json::json!([]));
+    let token = next(&pending);
+    let original = bytes(&pending);
+    fixture.release_execute();
+    let data = get(&fixture.registry, &entry, token).await;
+    assert_eq!(bytes(&pending), original);
+    drop(pending);
+    fixture.outcome(&entry).await;
+    fixture.assert_decided();
+
+    let warnings = serde_json::json!([{
+        "warningCode": {"code": 5, "name": "DEPRECATED_SYNTAX"},
+        "message": "EXPLAIN TYPE LOGICAL is deprecated. Please use EXPLAIN TYPE DISTRIBUTED instead."
+    }]);
+    let width = DOCUMENT.chars().count();
+    let columns = serde_json::json!([{
+        "name": "Query Plan",
+        "type": format!("varchar({width})"),
+        "typeSignature": {"rawType": "varchar", "arguments": [{"kind": "LONG", "value": width}]}
+    }]);
+    let check = |wire: &Value| {
+        assert_eq!(wire["warnings"], warnings);
+        assert_eq!(wire["columns"], columns);
+        assert!(wire.get("error").is_none());
+        assert!(wire.get("updateType").is_none());
+        assert!(wire.get("updateCount").is_none());
+    };
+    let wire = json(&data);
+    check(&wire);
+    assert_eq!(wire["data"], serde_json::json!([[DOCUMENT]]));
+    let terminal_token = next(&data);
+    let replay = get(&fixture.registry, &entry, token).await;
+    assert!(Arc::ptr_eq(&data, &replay));
+    assert_eq!(bytes(&data), bytes(&replay));
+    let terminal = get(&fixture.registry, &entry, terminal_token).await;
+    let wire = json(&terminal);
+    check(&wire);
+    assert_eq!(wire["stats"]["state"], "FINISHED");
+    assert!(wire.get("data").is_none());
+    assert!(wire.get("nextUri").is_none());
+    let repeated = get(&fixture.registry, &entry, terminal_token).await;
+    assert!(Arc::ptr_eq(&terminal, &repeated));
+    assert_eq!(bytes(&terminal), bytes(&repeated));
+    let retained = || fixture.state.capacity.snapshot().current_bytes[3];
+    assert_eq!(
+        retained(),
+        (bytes(&data).len() + bytes(&terminal).len()) as u64
+    );
+    drop((data, replay));
+    fixture.assert_released().await;
+    assert_eq!(retained(), bytes(&terminal).len() as u64);
+    drop((terminal, repeated));
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_plan_row_has_no_success_warning_or_partial_data() {
+    let fixture = Fixture::configured(
+        false,
+        false,
+        OutputMode::LogicalExplain(|| {
+            let limit = novarocks_result_types::RootProfileV1::ROW_PAYLOAD_BYTES as usize;
+            let document = r#"{"p":""}"#;
+            let fixed = serde_json::to_vec(&[document]).unwrap().len();
+            let mut body = String::with_capacity(limit);
+            body.push_str(document);
+            body.extend(std::iter::repeat_n(' ', limit + 1 - fixed));
+            body
+        }),
+        Duration::from_secs(60),
+        None,
+    );
+    let (entry, _) = fixture.register();
+    let mut token = 0;
+    loop {
+        let response = get(&fixture.registry, &entry, token).await;
+        let page = json(&response);
+        assert!(page.get("data").is_none());
+        assert_eq!(page["warnings"], serde_json::json!([]));
+        if page.get("nextUri").is_some() {
+            token = next(&response);
+            continue;
+        }
+        assert_eq!(page["stats"]["state"], "FAILED");
+        assert_eq!(page["error"]["errorName"], "GENERIC_INSUFFICIENT_RESOURCES");
+        assert!(page.get("columns").is_none());
+        assert_eq!(
+            bytes(&response),
+            bytes(get(&fixture.registry, &entry, token).await.as_ref())
+        );
+        break;
+    }
     fixture.assert_released().await;
     fixture.registry.finalize().await;
 }

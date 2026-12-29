@@ -253,6 +253,7 @@ pub enum TrinoQueryAction {
     Explain(ast::Query),
     Validate(ast::Query),
     Io(ast::Query),
+    DistributedJson { query: ast::Query, logical: bool },
     ExplainAnalyze { query: ast::Query, verbose: bool },
 }
 

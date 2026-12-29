@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Design: ADR-0453 (docs/adr/ADR-0453-explain-io-at-the-selected-scan-boundary.md)
+// Design: ADR-0455 (docs/adr/ADR-0455-explain-io-at-the-selected-scan-boundary.md)
 //! Collect input constraints from the chosen, unfragmented tree. Connector
 //! negotiation has finished, but exact terms have not yet been removed.
 use super::{

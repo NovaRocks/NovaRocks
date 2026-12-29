@@ -18,6 +18,7 @@ use crate::{session_error::QueryServiceError, session_value::PreparedStatementSn
 enum Purpose {
     Text,
     Io,
+    Json { logical: bool },
     Validate,
 }
 
@@ -52,9 +53,9 @@ impl Purpose {
                 span,
                 "EXPLAIN FORMAT GRAPHVIZ",
             )),
-            Some((Format::Json, span)) if matches!(purpose, Self::Text) => {
-                Err(unsupported_statement(source, span, "EXPLAIN FORMAT JSON"))
-            }
+            Some((Format::Json, _)) if matches!(purpose, Self::Text) => Ok(Self::Json {
+                logical: matches!(kind, Some((Type::Logical, _))),
+            }),
             Some((Format::Text | Format::Json, _)) | None => Ok(purpose),
         }
     }
@@ -75,6 +76,9 @@ impl Purpose {
             }
             (Self::Validate, Statement::Insert(insert)) => {
                 Ok(Prepare(Preparation::ValidateInsert(insert)))
+            }
+            (Self::Json { logical }, Statement::Query(query)) => {
+                Ok(Query(TrinoQueryAction::DistributedJson { query, logical }))
             }
             (Self::Io, Statement::Query(query)) => Ok(Query(TrinoQueryAction::Io(query))),
             (Self::Io, Statement::Insert(insert)) => Ok(Prepare(Preparation::IoInsert(insert))),
@@ -131,7 +135,9 @@ pub(super) fn admit_request(
         },
         // A prepared EXPLAIN may have checked its own USING list. Only an
         // EXECUTE directly inside EXPLAIN can supply values to its subject.
-        Purpose::Io | Purpose::Validate => prepare_subject(enclosing, statement, snapshot)?,
+        Purpose::Json { .. } | Purpose::Io | Purpose::Validate => {
+            prepare_subject(enclosing, statement, snapshot)?
+        }
     };
     let span = statement.span();
     let unbound = parameters

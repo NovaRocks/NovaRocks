@@ -284,6 +284,7 @@ def rewrite(p, c):
             return doc["inputTableColumnInfos"][0]["constraint"]
 
         io(query)
+        etl.reject("EXPLAIN (FORMAT JSON) " + query, "Cannot display protected plan details")
         filtered = query.replace(" GROUP BY", " WHERE region='east' GROUP BY")
         check("rewritten with mv: facts_mv" in str(etl.sql("EXPLAIN " + filtered)),
               "filtered read must use the same publication")
@@ -292,7 +293,11 @@ def rewrite(p, c):
         check("rewritten with mv: facts_mv" in str(etl.sql("EXPLAIN " + query)),
               "hiding metadata should not disable rewriting")
         etl.reject("EXPLAIN (TYPE IO) " + query, "Cannot display protected plan details")
+        etl.reject("EXPLAIN (FORMAT JSON) " + query, "Cannot display protected plan details")
         rules(p, grant("facts", "etl"), grant("facts_mv", "etl"))
+        tree = etl.sql("EXPLAIN (FORMAT JSON) " + query)[0][0]
+        check("facts_mv" in tree and "__novarocks_mv_" not in tree,
+              "expected only the public MV identity in the distributed plan")
         check(io(filtered)["columnConstraints"][0]["columnName"] == "region",
               "rewritten predicate lost its public column")
     rules(p, grant("facts", "etl", denied=["amount"]), grant("facts_mv", "etl"))

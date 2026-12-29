@@ -340,6 +340,10 @@ impl SqlPostAnalysisState<SqlBoundQuery> {
         &self.analyzed
     }
 
+    pub(super) fn explain_distributed_json(&mut self) {
+        self.catalog.common.display_intent = SqlDisplayIntent::DistributedJson;
+    }
+
     pub(super) fn explain_io(&mut self) {
         self.catalog.common.display_intent = SqlDisplayIntent::Io;
     }
@@ -882,6 +886,9 @@ fn optimize_and_prepare_connector(
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
+    if common.display_intent == SqlDisplayIntent::DistributedJson {
+        analyzed.factory.access.check_display_expressions(control)?;
+    }
     let filters = (common.display_intent == SqlDisplayIntent::Io
         && analyzed.factory.access.policy_applied())
     .then(|| analyzed.factory.access.reader_filters.clone());
@@ -1087,7 +1094,9 @@ fn connector_or_ready_step(
         offer_predicates,
         !matches!(
             common.display_intent,
-            SqlDisplayIntent::Io | SqlDisplayIntent::Explain { analyze: false, .. }
+            SqlDisplayIntent::Io
+                | SqlDisplayIntent::DistributedJson
+                | SqlDisplayIntent::Explain { analyze: false, .. }
         ),
         &effects,
     )?;
@@ -1122,6 +1131,8 @@ fn connector_or_ready_step(
         .map(Box::new)
         .map(CompilerStep::Io);
     }
+    let mut json = (common.display_intent == SqlDisplayIntent::DistributedJson)
+        .then(crate::explain::distributed_json::facts::Facts::default);
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
         &physical,
         common.version,
@@ -1132,13 +1143,18 @@ fn connector_or_ready_step(
         Arc::clone(&common.sealed_functions),
         common.constant_policy,
         control,
+        json.as_mut(),
     )
     .map_err(SqlCompileError::from)?;
+    let display = json
+        .into_iter()
+        .map(super::SqlDisplayAnnotation::distributed)
+        .collect::<Vec<_>>();
     Ok(CompilerStep::ready(
         common.version,
         draft,
         common.display_intent,
-        [],
+        display,
     ))
 }
 
@@ -1546,7 +1562,7 @@ pub(super) fn resume_connector_read(
         .map(Box::new)
         .map(CompilerStep::Io);
     }
-    let display = if matches!(
+    let mut display = if matches!(
         state.common.display_intent,
         SqlDisplayIntent::Explain { .. }
     ) && !state.needs.is_empty()
@@ -1560,6 +1576,8 @@ pub(super) fn resume_connector_read(
         Vec::new()
     };
     let reads = FinalizedConnectorReadSet::try_from_facts(facts.into_vec())?;
+    let mut json = (state.common.display_intent == SqlDisplayIntent::DistributedJson)
+        .then(crate::explain::distributed_json::facts::Facts::default);
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
         &state.physical,
         state.common.version,
@@ -1570,8 +1588,10 @@ pub(super) fn resume_connector_read(
         Arc::clone(&state.common.sealed_functions),
         state.common.constant_policy,
         control,
+        json.as_mut(),
     )
     .map_err(SqlCompileError::from)?;
+    display.extend(json.map(super::SqlDisplayAnnotation::distributed));
     Ok(CompilerStep::ready(
         state.common.version,
         draft,

@@ -439,6 +439,52 @@ impl CoordinatorCompletionCustody {
         system.check_plan_names(names).await
     }
 
+    pub(crate) async fn json_in(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &crate::cancellation::deadlines::StatementContext,
+        cpu: &dyn crate::preparation::SqlCompletionCpuPort,
+        bindings: &dyn crate::read_catalog::OriginalCatalog,
+    ) -> crate::preparation::SqlCompletionCpuResult<
+        crate::preparation::CompletedPhysicalPlanCandidate,
+    > {
+        let driver = FinalPlanCompletionDriver::new(self.installed_facts());
+        let loan = self.borrow_access();
+        let taken = loan
+            .body
+            .as_ref()
+            .and_then(|body| body.taken.as_ref())
+            .expect("the bound JSON request retains its read access");
+        let result = match authorized.for_distributed_json() {
+            Err(e) => Err(e.into()),
+            Ok(authorized) => match driver.plan(authorized, workers, scope, taken, cpu).await {
+                Ok(Ok(candidate)) => {
+                    let names = candidate
+                        .display_annotations()
+                        .iter()
+                        .find_map(|a| a.plan_names());
+                    match names {
+                        Some(names) => self
+                            .check_plan_names(names)
+                            .await
+                            .map(|()| candidate)
+                            .map_err(Into::into),
+                        None => Err(SqlCompileError::Compilation(
+                            "Missing distributed EXPLAIN facts".into(),
+                        )
+                        .into()),
+                    }
+                }
+                Ok(Err(error)) => Err(error),
+                Err(health) => return Err(self.select_health(health)),
+            },
+        };
+        drop(driver);
+        self.close_description(loan, bindings).await?;
+        Ok(result)
+    }
+
     pub(crate) async fn io_in(
         &self,
         authorized: AuthorizedCompletion,
