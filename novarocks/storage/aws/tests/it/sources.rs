@@ -71,7 +71,25 @@ async fn selects_local_region_and_credentials() {
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::scope(|scope| {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        scope.spawn(move || {
+            runtime.block_on(async move {
+                axum::serve(listener, service)
+                    .with_graceful_shutdown(async {
+                        let _ = stopped.await;
+                    })
+                    .await
+                    .unwrap();
+            })
+        });
+        run_source_cases(&endpoint);
+        stop.send(()).unwrap();
+    });
+}
+
+fn run_source_cases(endpoint: &str) {
     let home = tempfile::tempdir().unwrap();
     let token = home.path().join("token");
     fs::write(&token, "web-token").unwrap();
@@ -99,8 +117,8 @@ async fn selects_local_region_and_credentials() {
             .env(CASE, case)
             .env("AWS_PROFILE", "orders")
             .env("AWS_DEFAULT_REGION", "ignore")
-            .env("AWS_ENDPOINT_URL_STS", &endpoint)
-            .env("AWS_EC2_METADATA_SERVICE_ENDPOINT", &endpoint)
+            .env("AWS_ENDPOINT_URL_STS", endpoint)
+            .env("AWS_EC2_METADATA_SERVICE_ENDPOINT", endpoint)
             .env(
                 "AWS_EC2_METADATA_DISABLED",
                 if case == "missing" { "true" } else { "false" },
@@ -136,8 +154,6 @@ async fn selects_local_region_and_credentials() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    server.abort();
-    let _ = server.await;
 }
 
 async fn check(case: &str) {
