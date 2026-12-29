@@ -33,6 +33,7 @@
 //!    struct fields, array elements, and map values;
 //! 5. a typed null, and only for a nullable field.
 //!
+//! ORC timestamp identities take precedence over stored timestamps.
 //! A required field that reaches the end of that list is `ICEBERG_BAD_DATA`.
 //! There is no name fallback, no ordinal fallback, and no implicit widening
 //! outside the promotions Iceberg actually defines.
@@ -42,6 +43,7 @@ pub(crate) mod mutation_partition;
 mod orc;
 mod orc_scalar;
 pub(crate) mod registration;
+mod sources;
 pub(crate) use mutation_partition::MutationMetadataSchema;
 pub(super) use orc::{admit_orc_columns, orc_file_schema};
 
@@ -65,8 +67,7 @@ use crate::file_reader::field_identity::{
 };
 use crate::file_reader::variant::collapse_variant_struct_to_largebinary;
 use crate::iceberg::spec::{
-    Literal, NameMapping, NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Transform,
-    Type,
+    Literal, NameMapping, NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Type,
 };
 use crate::row_lineage_synth::{
     ICEBERG_FILE_PATH_COL, ICEBERG_LAST_UPDATED_SEQ_COL,
@@ -77,6 +78,7 @@ use crate::row_lineage_synth::{
 use crate::schema_mapping::{field_id_for_arrow_field, sql_read_schema_from_iceberg};
 
 use adaptation::{AdaptationError, FieldAdaptation};
+use sources::FieldSources;
 
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, parse_type, unsupported};
 
@@ -737,14 +739,12 @@ fn bind_columns(
         )?;
         (coverage, resolved)
     };
-    let physical = PhysicalIndex::build(request.file_schema)?;
-    let mapped_physical = (!Arc::ptr_eq(&resolved_schema, request.file_schema))
-        .then(|| PhysicalIndex::build(&resolved_schema))
-        .transpose()?;
-    let resolved_index = mapped_physical.as_ref().unwrap_or(&physical);
-
+    // IDs in the resolved tree are either all original or all mapped.
+    // Keep that distinction when comparing an occupied slot to an identity.
+    let resolved_index = PhysicalIndex::build(&resolved_schema)?;
     let read_schema = annotated_read_schema(request.table_schema)?;
-    let identity_partitions = identity_partition_values(
+    let sources = FieldSources::new(
+        coverage,
         request.partition_spec,
         request.partition_values,
         request.table_schema,
@@ -776,8 +776,9 @@ fn bind_columns(
                 handle,
                 &read_schema,
                 request.table_schema,
-                (input, &physical, mapped_physical.as_ref()),
-                &identity_partitions,
+                input,
+                &resolved_index,
+                &sources,
                 stored_row_lineage,
             )?
         };
@@ -1077,8 +1078,9 @@ fn bind_one_column(
     handle: &IcebergColumnHandle,
     read_schema: &SchemaRef,
     table_schema: &Schema,
-    indexes: (BindingInput, &PhysicalIndex, Option<&PhysicalIndex>),
-    identity_partitions: &HashMap<i32, Option<Literal>>,
+    input: BindingInput,
+    resolved_index: &PhysicalIndex,
+    sources: &FieldSources<'_>,
     stored_row_lineage: StoredRowLineageIndices,
 ) -> Result<IcebergBoundColumn, ConnectorError> {
     let base_field_id = handle.base_field_id();
@@ -1105,28 +1107,15 @@ fn bind_one_column(
         None => target,
     };
 
-    // Trino reads an ORC timestamp identity slot even when a physical
-    // value exists. The original partition value can differ near epoch.
-    let (input, physical, mapped_physical) = indexes;
-    let use_identity = matches!(input, BindingInput::Orc)
-        && handle.is_base_column()
-        && matches!(target.data_type(), DataType::Timestamp(_, _))
-        && identity_partitions.contains_key(&base_field_id);
-    if !use_identity && physical.index_of(base_field_id).is_some() {
-        return Ok(IcebergBoundColumn {
-            handle: handle.clone(),
-            target,
-            base_target,
-            source: IcebergColumnSource::Physical {
-                base_field_id,
-                dereference: handle.field_id_path().to_vec(),
-            },
-        });
-    }
-
-    // 2. an identity partition constant.
+    let has_slot = resolved_index.index_of(base_field_id).is_some();
+    // A nested identity cannot bypass its ancestors' validity.
     if handle.is_base_column()
-        && let Some(value) = identity_partitions.get(&base_field_id)
+        && let Some(value) = sources.preferred_identity(
+            base_field_id,
+            has_slot,
+            matches!(input, BindingInput::Orc)
+                && matches!(target.data_type(), DataType::Timestamp(_, _)),
+        )
     {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
@@ -1136,10 +1125,7 @@ fn bind_one_column(
         });
     }
 
-    // 3. a legacy name mapping, only for a file that identifies nothing.
-    if let Some(mapped) = mapped_physical
-        && mapped.index_of(base_field_id).is_some()
-    {
+    if has_slot {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
             target,
@@ -1409,43 +1395,6 @@ pub(crate) fn dereference_target_field(
         current = Arc::clone(child);
     }
     Ok(current)
-}
-
-fn identity_partition_values(
-    partition_spec: Option<&PartitionSpec>,
-    partition_values: Option<&Struct>,
-    table_schema: &Schema,
-) -> Result<HashMap<i32, Option<Literal>>, ConnectorError> {
-    let (Some(spec), Some(values)) = (partition_spec, partition_values) else {
-        return Ok(HashMap::new());
-    };
-    // The partition struct is positional against the spec's fields; a
-    // mismatched arity would silently shift every constant by one column.
-    if values.iter().len() != spec.fields().len() {
-        return Err(corrupt(format!(
-            "iceberg split carries {} partition values for a spec with {} fields",
-            values.iter().len(),
-            spec.fields().len()
-        )));
-    }
-    let mut result = HashMap::new();
-    for (index, field) in spec.fields().iter().enumerate() {
-        if field.transform != Transform::Identity {
-            continue;
-        }
-        // A partition source that no longer exists cannot be bound to an
-        // output column, so it is dropped rather than guessed at.
-        if table_schema
-            .as_struct()
-            .field_by_id(field.source_id)
-            .is_none()
-        {
-            continue;
-        }
-        let value = values.iter().nth(index).flatten().cloned();
-        result.insert(field.source_id, value);
-    }
-    Ok(result)
 }
 
 fn adapt_array(

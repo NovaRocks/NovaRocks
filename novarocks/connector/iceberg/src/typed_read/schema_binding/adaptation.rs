@@ -72,6 +72,7 @@ pub(super) struct FieldAdaptation {
     target: FieldRef,
     kind: Adaptation,
     needs_reachability: bool,
+    can_reuse: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +204,7 @@ impl FieldAdaptation {
                     target: Arc::clone(target),
                     kind: Adaptation::Orc(scalar),
                     needs_reachability: false,
+                    can_reuse: false,
                 });
             }
         }
@@ -219,6 +221,7 @@ impl FieldAdaptation {
                 target: Arc::clone(target),
                 kind: Adaptation::Leaf(IcebergPhysicalAdaptation::RepresentationCast),
                 needs_reachability: false,
+                can_reuse: false,
             });
         }
         Self::bind(source, target, table_schema, version)
@@ -252,6 +255,16 @@ impl FieldAdaptation {
                 Self::bind_present(source, &target, layout.child(), table_schema, version)?
             }
         };
+        // Equal types alone do not establish that all values come from
+        // their original slots. Decide reuse only after binding every child.
+        let can_reuse = match &kind {
+            Adaptation::Leaf(IcebergPhysicalAdaptation::Identity) => true,
+            Adaptation::Struct(children) => children.iter().enumerate().all(|(slot, member)| {
+                member.source_slot == Some(slot) && member.adaptation.can_reuse
+            }),
+            Adaptation::List(child) | Adaptation::Map(child) => child.can_reuse,
+            _ => false,
+        };
         let needs_reachability = match &kind {
             Adaptation::Struct(children) => children
                 .iter()
@@ -264,6 +277,7 @@ impl FieldAdaptation {
             target,
             kind,
             needs_reachability,
+            can_reuse,
         })
     }
 
@@ -276,17 +290,25 @@ impl FieldAdaptation {
     ) -> Result<Adaptation, AdaptationError> {
         let physical = source.data_type();
         let desired = target.data_type();
-        if physical == desired {
-            return Ok(Adaptation::Leaf(IcebergPhysicalAdaptation::Identity));
-        }
+        let logical_variant = target
+            .metadata()
+            .get(NR_LOGICAL_TYPE_KEY)
+            .and_then(|value| ValueLogicalType::from_metadata_value(value).ok())
+            == Some(ValueLogicalType::Variant);
         Ok(match (physical, desired) {
-            (DataType::Struct(source), DataType::Struct(target)) => Adaptation::Struct(
-                bind_struct_members(source, target, child_layout, table_schema, version)?,
-            ),
+            (DataType::Struct(source), DataType::Struct(target)) if !logical_variant => {
+                Adaptation::Struct(bind_struct_members(
+                    source,
+                    target,
+                    child_layout,
+                    table_schema,
+                    version,
+                )?)
+            }
             (DataType::List(source), DataType::List(target))
             | (DataType::LargeList(source), DataType::LargeList(target)) => {
                 Adaptation::List(Box::new(Self::bind_with_layout(
-                    same_id(source, target)?,
+                    Some(bind_role(source, target, "list element")?),
                     target,
                     child_layout,
                     table_schema,
@@ -295,7 +317,7 @@ impl FieldAdaptation {
             }
             (DataType::FixedSizeList(source, n), DataType::FixedSizeList(target, m)) if n == m => {
                 Adaptation::List(Box::new(Self::bind_with_layout(
-                    same_id(source, target)?,
+                    Some(bind_role(source, target, "list element")?),
                     target,
                     child_layout,
                     table_schema,
@@ -303,7 +325,12 @@ impl FieldAdaptation {
                 )?))
             }
             (DataType::Map(source, s), DataType::Map(target, t)) if s == t => {
-                // Entries carry two Iceberg fields, the key and the value.
+                // Unlike ordinary struct fields, map keys and values cannot
+                // change slots even when both carry the same physical type.
+                let (keys, values) = map_fields(source)?;
+                let (target_keys, target_values) = map_fields(target)?;
+                bind_role(keys, target_keys, "map key")?;
+                bind_role(values, target_values, "map value")?;
                 Adaptation::Map(Box::new(Self::bind_with_layout(
                     Some(source),
                     target,
@@ -343,11 +370,6 @@ impl FieldAdaptation {
                 Adaptation::Date(promotion)
             }
             _ => {
-                let logical_variant = target
-                    .metadata()
-                    .get(NR_LOGICAL_TYPE_KEY)
-                    .and_then(|value| ValueLogicalType::from_metadata_value(value).ok())
-                    == Some(ValueLogicalType::Variant);
                 let adaptation = physical_adaptation(physical, desired, logical_variant).map_err(
                     |read_error| AdaptationError::TypeMismatch {
                         field: target.name().clone(),
@@ -446,6 +468,11 @@ impl FieldAdaptation {
             Adaptation::TypedNull => return Ok(new_null_array(self.target.data_type(), len)),
             _ => source.ok_or_else(|| corrupt("iceberg reader lost a bound field"))?,
         };
+        // Name mapping and ORC field annotations belong to the binding
+        // schema. The actual decoder array can have different child fields.
+        if self.can_reuse && source.data_type() == self.target.data_type() {
+            return Ok(Arc::clone(source));
+        }
         let reachable = self
             .needs_reachability
             .then(|| NullBuffer::union(reachable, source.nulls()))
@@ -716,11 +743,29 @@ fn target_id(target: &Field) -> Result<i32, ConnectorError> {
         .ok_or_else(|| corrupt(format!("iceberg target field {} has no id", target.name())))
 }
 
-fn same_id<'a>(source: &'a Field, target: &Field) -> Result<Option<&'a Field>, ConnectorError> {
-    Ok(
-        (field_id_for_arrow_field(source).map_err(corrupt)? == Some(target_id(target)?))
-            .then_some(source),
-    )
+fn bind_role<'a>(
+    source: &'a Field,
+    target: &Field,
+    role: &str,
+) -> Result<&'a Field, ConnectorError> {
+    let id = target_id(target)?;
+    if field_id_for_arrow_field(source).map_err(corrupt)? != Some(id) {
+        return Err(corrupt(format!(
+            "iceberg {role} does not match field id {id}"
+        )));
+    }
+    Ok(source)
+}
+
+fn map_fields(entries: &Field) -> Result<(&Field, &Field), ConnectorError> {
+    if let DataType::Struct(fields) = entries.data_type()
+        && let [key, value] = fields.as_ref()
+    {
+        return Ok((key, value));
+    }
+    Err(corrupt(
+        "iceberg map entries must contain a key and a value",
+    ))
 }
 
 fn runtime_field(target: &FieldRef, array: &ArrayRef) -> FieldRef {
