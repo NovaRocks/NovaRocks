@@ -1455,6 +1455,24 @@ Materialized view storage identities, layout, and result read contracts
 - `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
+### `mysql`
+
+MySQL connector compatibility, remote reads, and write effects
+
+**SQL primary**
+
+- `sql-case:mysql/cross_catalog` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/decimal_filter` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/decimal_mapping` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/decimal_rounding` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/orders` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/receipt` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/source_types` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/time_filter` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/time_projection` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/zero_date` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/zero_filter` (paused: NovaRocks MySQL connector support is pending.)
+
 ### `object-storage`
 
 Object-store access and object read, write, and delete behavior

@@ -289,8 +289,15 @@ impl RunNames {
                     .file_stem()
                     .and_then(|v| v.to_str())
                     .context("invalid case identity")?;
-                let variables = crate::config::case_placeholder_variables(&variables, case)?;
+                let mut variables = crate::config::case_placeholder_variables(&variables, case)?;
                 let requirements = config_suite.manifest.requirements(&manifest_path, case);
+                if requirements.requires_mysql() {
+                    // This inventory parses SQL before a runtime case owns its database.
+                    variables.insert(
+                        "mysql_db".into(),
+                        novarocks_cluster_harness::mysql::private_database(),
+                    );
+                }
                 if requirements.conditions.case_input.is_some() {
                     ensure!(
                         case == crate::hms_case_input::CASE
