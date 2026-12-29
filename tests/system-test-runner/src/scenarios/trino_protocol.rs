@@ -505,7 +505,7 @@ fn require_detail_state(query: &QueryDetails, state: &str) -> Result<Value> {
     Ok(detail)
 }
 
-fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
+pub(super) fn require_detail_error(query: &QueryDetails, page: &Value) -> Result<Value> {
     let detail = require_detail_state(query, "FAILED")?;
     let error = &page["error"];
     ensure!(
@@ -1768,7 +1768,7 @@ pub(super) fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
         .with_context(|| format!("Task marker omitted {key}"))
 }
 
-struct MarkedTask<'a> {
+pub(super) struct MarkedTask<'a> {
     execution: String,
     attempt: u64,
     stage: u64,
@@ -1777,7 +1777,7 @@ struct MarkedTask<'a> {
 }
 
 impl<'a> MarkedTask<'a> {
-    fn parse(marker: &'a str) -> Result<Self> {
+    pub(super) fn parse(marker: &'a str) -> Result<Self> {
         let execution = marker_value(marker, "execution_id=")?;
         let pieces: Vec<_> = execution.split(':').collect();
         let [high, low, attempt] = pieces.as_slice() else {
@@ -1794,7 +1794,7 @@ impl<'a> MarkedTask<'a> {
         })
     }
 
-    fn find<'b>(&self, detail: &'b Value) -> Option<(&'b str, &'b Value)> {
+    pub(super) fn find<'b>(&self, detail: &'b Value) -> Option<(&'b str, &'b Value)> {
         let execution = detail["nova"]["executions"]
             .as_array()?
             .iter()
@@ -1820,7 +1820,7 @@ impl<'a> MarkedTask<'a> {
         Some((stage["stageId"].as_str()?, task))
     }
 
-    fn require_pending(&self, detail: &Value) -> Result<()> {
+    pub(super) fn require_pending(&self, detail: &Value) -> Result<()> {
         let (stage, task) = self
             .find(detail)
             .context("original Task is absent from details")?;
