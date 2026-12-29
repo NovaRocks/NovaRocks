@@ -54,52 +54,108 @@ impl super::staging::Preparer for CompactFullStateOverwrite {
                 requirement.check(Some(view.metadata()))?;
             }
         }
-        let stage = intent.compact_stage().ok_or_else(|| {
-            crate::iceberg::Error::new(
-                crate::iceberg::ErrorKind::Unexpected,
-                "Aggregate state overwrite is missing its compact write stage",
-            )
-        })?;
-        let (sources, live) = view.observe_live_sources().await?;
-        let removed = live.values().collect::<Vec<_>>();
-        let snapshot_id = view.stage_snapshot_id()?;
-        let (added, counters) = super::new_manifests::prepare_added_manifests(
-            &self.operation,
-            view,
-            stage,
-            snapshot_id,
-            None,
-        )
-        .await?;
-        let operation = if removed.is_empty() {
-            Operation::Append
-        } else if added.is_empty() {
-            Operation::Delete
-        } else {
-            Operation::Overwrite
-        };
-        let mut summary = snapshot_file_summary_with_mode(&[], &removed, true)?;
-        summary.extend(compact_append_summary(counters));
-        let manifests = super::manifest_transform::ordinary_manifests(
-            view,
-            snapshot_id,
-            sources.as_ref(),
-            &removed,
-            added,
-        )
-        .await?
-        .into_snapshot_manifests(&mut summary);
-        prepare_snapshot_change_with_summary(
+        prepare_replacement(
             view,
             intent,
-            snapshot_id,
-            operation,
-            manifests,
-            summary,
-            SnapshotSummaryMode::FullOverwrite(counters),
+            ReplacementFiles::Compact(&self.operation),
+            None,
         )
         .await
     }
+}
+
+pub(super) enum ReplacementFiles<'a> {
+    Compact(&'a super::operation::IcebergCommitOperation),
+    #[cfg(test)]
+    Intent,
+}
+
+#[cfg(test)]
+pub(crate) struct ReplacementFixture(pub(crate) Option<(String, String)>);
+
+#[cfg(test)]
+#[async_trait]
+impl super::staging::Preparer for ReplacementFixture {
+    async fn prepare(
+        &self,
+        view: &super::staging::StagedView<'_>,
+        intent: &super::model::OperationIntent,
+    ) -> crate::iceberg::Result<super::staging::PreparedChange> {
+        prepare_replacement(view, intent, ReplacementFiles::Intent, self.0.clone()).await
+    }
+}
+
+/// Rebuild all file effects against the same attempt parent and snapshot ID.
+pub(super) async fn prepare_replacement(
+    view: &super::staging::StagedView<'_>,
+    intent: &super::model::OperationIntent,
+    files: ReplacementFiles<'_>,
+    witness: Option<(String, String)>,
+) -> crate::iceberg::Result<super::staging::PreparedChange> {
+    let (sources, live) = view.observe_live_sources().await?;
+    let removed = live.values().collect::<Vec<_>>();
+    let snapshot_id = view.stage_snapshot_id()?;
+    let (added, counters) = match files {
+        ReplacementFiles::Compact(operation) => {
+            let stage = intent.compact_stage().ok_or_else(|| {
+                crate::iceberg::Error::new(
+                    crate::iceberg::ErrorKind::Unexpected,
+                    "MV overwrite is missing its compact write stage",
+                )
+            })?;
+            super::new_manifests::prepare_added_manifests(operation, view, stage, snapshot_id, None)
+                .await?
+        }
+        #[cfg(test)]
+        ReplacementFiles::Intent => {
+            use super::write_stack::receiving::compact::AddedCounters;
+            validate_added_data(intent)?;
+            let added = write_added_intent_data(view, intent, snapshot_id).await?;
+            let mut counts = AddedCounters::default();
+            for entry in &intent.changes().added {
+                counts.data.files += 1;
+                counts.data.rows += entry.file().record_count();
+                counts.data.bytes += entry.file().file_size_in_bytes();
+            }
+            (added, counts)
+        }
+    };
+    let operation = if removed.is_empty() {
+        Operation::Append
+    } else if added.is_empty() {
+        Operation::Delete
+    } else {
+        Operation::Overwrite
+    };
+    let mut summary = snapshot_file_summary_with_mode(&[], &removed, true)?;
+    summary.extend(compact_append_summary(counters));
+    if let Some((key, value)) = witness
+        && (intent.summary().contains_key(&key) || summary.insert(key, value).is_some())
+    {
+        return Err(crate::iceberg::Error::new(
+            crate::iceberg::ErrorKind::DataInvalid,
+            "Repartition witness conflicts with an existing snapshot fact",
+        ));
+    }
+    let manifests = super::manifest_transform::ordinary_manifests(
+        view,
+        snapshot_id,
+        sources.as_ref(),
+        &removed,
+        added,
+    )
+    .await?
+    .into_snapshot_manifests(&mut summary);
+    prepare_snapshot_change_with_summary(
+        view,
+        intent,
+        snapshot_id,
+        operation,
+        manifests,
+        summary,
+        SnapshotSummaryMode::FullOverwrite(counters),
+    )
+    .await
 }
 
 pub(crate) fn validate_added_data(
