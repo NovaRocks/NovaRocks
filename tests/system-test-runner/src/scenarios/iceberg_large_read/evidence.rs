@@ -732,63 +732,6 @@ pub(super) fn verify(
     write(root.join(format!("{name}-backends.json")), json!(results))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    const QUEUE: &str = "execution_id=4:9:1 stage=2 task=1 plan_node=3 attempt=1 backend=b0";
-
-    #[test]
-    fn adopts_only_the_same_nodes_dequeue_and_rejects_double_consumption() {
-        let offer = format!("{OFFER} {QUEUE} received=Some(8) sealed=true");
-        let dequeue = format!("{DEQUEUE} {QUEUE} dequeued=Some(8)");
-        let adopted = format!(
-            "{ADOPT} {QUEUE} version=6 received_through=Some(8) dequeued_through=Some(8) queued_items=0 queued_bytes=0"
-        );
-        let evidence = [offer.as_str(), dequeue.as_str()];
-        let control = std::slice::from_ref(&adopted);
-        assert_eq!(verify_delivery(&evidence, control, &dequeue).unwrap(), [8]);
-        assert!(verify_delivery(&[&offer, &dequeue, &dequeue], control, &dequeue).is_err());
-        assert!(
-            verify_delivery(&evidence, &[adopted.replace("node=3", "node=4")], &dequeue).is_err()
-        );
-        assert!(
-            verify_delivery(
-                &evidence,
-                &[adopted.replace("dequeued_through=Some(8)", "dequeued_through=None")],
-                &dequeue
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn replay_requires_the_same_complete_message_and_one_logical_seal() {
-        let terminal = format!(
-            "{WIRE} {QUEUE} first=3 last=3 operation=second fingerprint=d3 sealed=true request_bytes=17825844 operation_bytes=17825840"
-        );
-        let mut fe = vec![
-            format!(
-                "{SEND} {QUEUE} remaining=3 selected=2 sealed=false first=1 last=2 quote_bytes=35651600"
-            ),
-            format!(
-                "{SEND} {QUEUE} remaining=1 selected=1 sealed=true first=3 last=3 quote_bytes=17825844"
-            ),
-            format!(
-                "{WIRE} {QUEUE} first=1 last=2 operation=first fingerprint=d12 sealed=false request_bytes=35651600 operation_bytes=35651596"
-            ),
-            terminal.clone(),
-            terminal.clone(),
-        ];
-        let installed = "operation=second enqueued=1 duplicate=0 logical_seal=true";
-        let repeated = "operation=second enqueued=0 duplicate=1 logical_seal=false";
-        verify_replay(&fe, QUEUE, &[installed]).unwrap();
-        assert!(verify_replay(&fe, QUEUE, &[installed, repeated]).is_err());
-        assert!(verify_replay(&fe, QUEUE, &[installed, installed]).is_err());
-        fe[4] = terminal.replace("fingerprint=d3", "fingerprint=d4");
-        assert!(verify_replay(&fe, QUEUE, &[installed]).is_err());
-    }
-}
-
 /// A single held queue must retain its entire window while a real peer
 /// receives a range for which the held installation was the first choice.
 pub(super) fn overflow(
@@ -844,4 +787,61 @@ pub(super) fn overflow(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const QUEUE: &str = "execution_id=4:9:1 stage=2 task=1 plan_node=3 attempt=1 backend=b0";
+
+    #[test]
+    fn adopts_only_the_same_nodes_dequeue_and_rejects_double_consumption() {
+        let offer = format!("{OFFER} {QUEUE} received=Some(8) sealed=true");
+        let dequeue = format!("{DEQUEUE} {QUEUE} dequeued=Some(8)");
+        let adopted = format!(
+            "{ADOPT} {QUEUE} version=6 received_through=Some(8) dequeued_through=Some(8) queued_items=0 queued_bytes=0"
+        );
+        let evidence = [offer.as_str(), dequeue.as_str()];
+        let control = std::slice::from_ref(&adopted);
+        assert_eq!(verify_delivery(&evidence, control, &dequeue).unwrap(), [8]);
+        assert!(verify_delivery(&[&offer, &dequeue, &dequeue], control, &dequeue).is_err());
+        assert!(
+            verify_delivery(&evidence, &[adopted.replace("node=3", "node=4")], &dequeue).is_err()
+        );
+        assert!(
+            verify_delivery(
+                &evidence,
+                &[adopted.replace("dequeued_through=Some(8)", "dequeued_through=None")],
+                &dequeue
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn replay_requires_the_same_complete_message_and_one_logical_seal() {
+        let terminal = format!(
+            "{WIRE} {QUEUE} first=3 last=3 operation=second fingerprint=d3 sealed=true request_bytes=17825844 operation_bytes=17825840"
+        );
+        let mut fe = vec![
+            format!(
+                "{SEND} {QUEUE} remaining=3 selected=2 sealed=false first=1 last=2 quote_bytes=35651600"
+            ),
+            format!(
+                "{SEND} {QUEUE} remaining=1 selected=1 sealed=true first=3 last=3 quote_bytes=17825844"
+            ),
+            format!(
+                "{WIRE} {QUEUE} first=1 last=2 operation=first fingerprint=d12 sealed=false request_bytes=35651600 operation_bytes=35651596"
+            ),
+            terminal.clone(),
+            terminal.clone(),
+        ];
+        let installed = "operation=second enqueued=1 duplicate=0 logical_seal=true";
+        let repeated = "operation=second enqueued=0 duplicate=1 logical_seal=false";
+        verify_replay(&fe, QUEUE, &[installed]).unwrap();
+        assert!(verify_replay(&fe, QUEUE, &[installed, repeated]).is_err());
+        assert!(verify_replay(&fe, QUEUE, &[installed, installed]).is_err());
+        fe[4] = terminal.replace("fingerprint=d3", "fingerprint=d4");
+        assert!(verify_replay(&fe, QUEUE, &[installed]).is_err());
+    }
 }
