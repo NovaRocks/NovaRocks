@@ -558,7 +558,6 @@ pub struct PreparedUpdateStatement {
     pub source: Option<PreparedMutationSource>,
     pub selection: Option<novarocks_sql_parser::ast::Expr>,
 }
-impl PreparedUpdateStatement {}
 #[derive(Clone, Debug)]
 pub struct PreparedMergeStatement {
     pub table: super::mutation::RowMutationTarget,
@@ -601,7 +600,7 @@ pub enum PreparedMergeAction {
 }
 #[derive(Clone, Debug)]
 pub struct PreparedMergeNotMatchedAction {
-    pub columns: Vec<String>,
+    pub columns: Vec<ast::Ident>,
     pub values: Vec<novarocks_sql_parser::ast::Expr>,
 }
 
@@ -1059,6 +1058,7 @@ struct MergeProjection {
     values: Vec<(usize, ast::Expr)>,
 }
 
+// Design: ADR-0454 (docs/adr/ADR-0454-route-ordered-merge-actions-by-target-position.md)
 fn build_merge_match_query(
     target: ast::Relation,
     target_alias: ast::Ident,
@@ -1166,7 +1166,7 @@ fn build_merge_mor_producer(
         DmlChangeStreamKind,
         Option<DmlPreExpandKeyedAssert>,
     ),
-    String,
+    crate::dml::error::DmlExecutionError,
 > {
     let alias = stmt
         .target_alias
@@ -1177,24 +1177,17 @@ fn build_merge_mor_producer(
         let (effect, values) = match &clause.action {
             PreparedMergeAction::Delete => (MergeEffect::Delete, Vec::new()),
             PreparedMergeAction::Update { assignments } => {
-                validate_update_assignments(assignments, target_columns)
-                    .map_err(|e| e.message().to_owned())?;
-                let values = assignments
-                    .iter()
-                    .map(|a| {
-                        let target = target_columns
-                            .iter()
-                            .position(|col| col.name.eq_ignore_ascii_case(&a.column))
-                            .ok_or_else(|| {
-                                format!("Unknown MERGE UPDATE target column {}", a.column)
-                            })?;
-                        Ok((target, a.value.clone()))
-                    })
-                    .collect::<Result<_, String>>()?;
+                let values = validate_update_assignments(assignments, target_columns)
+                    .map_err(crate::dml::error::DmlExecutionError::Analyze)?
+                    .into_iter()
+                    .zip(assignments)
+                    .map(|(target, assignment)| (target, assignment.value.clone()))
+                    .collect();
                 (MergeEffect::Replace, values)
             }
             PreparedMergeAction::Insert(action) => {
-                let columns = resolve_merge_insert_columns(action, target_columns)?;
+                let columns = resolve_merge_insert_columns(action, clause.span, target_columns)
+                    .map_err(crate::dml::error::DmlExecutionError::Analyze)?;
                 let mut values = Vec::with_capacity(columns.len());
                 for (target, index) in columns.into_iter().enumerate() {
                     let column = &target_columns[target];
@@ -1252,107 +1245,94 @@ fn build_merge_mor_producer(
 fn validate_update_assignments(
     assignments: &[PreparedMutationAssignment],
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Result<(), novarocks_sql::analyze_error::AnalyzeError> {
-    use novarocks_sql::analyze_error::AnalyzeError;
-    let target_names = target_columns
-        .iter()
-        .map(|c| c.name.to_ascii_lowercase())
-        .collect::<std::collections::HashSet<_>>();
-    let mut seen = std::collections::HashSet::new();
-    for assignment in assignments {
-        let name = assignment.column.to_ascii_lowercase();
-        if matches!(
-            name.as_str(),
-            "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
-        ) {
-            return Err(AnalyzeError::unsupported_expression(
-                format!(
-                    "UPDATE cannot assign reserved Iceberg metadata column `{}`",
-                    assignment.column
-                ),
-                assignment.column_span,
-            ));
-        }
-        if !target_names.contains(&name) {
-            return Err(AnalyzeError::unknown_column(
-                format!(
-                    "UPDATE assignment references unknown target column `{}`",
-                    assignment.column
-                ),
-                assignment.column_span,
-            ));
-        }
-        if !seen.insert(name) {
-            return Err(AnalyzeError::invalid_argument(
-                format!(
-                    "UPDATE assignment lists target column `{}` more than once",
-                    assignment.column
-                ),
-                assignment.column_span,
-            ));
-        }
-    }
-    Ok(())
+) -> Result<Vec<usize>, novarocks_sql::analyze_error::AnalyzeError> {
+    resolve_assignment_columns(
+        "UPDATE",
+        assignments
+            .iter()
+            .map(|assignment| (assignment.column.as_str(), assignment.column_span)),
+        target_columns,
+    )
 }
 
-// ---------------------------------------------------------------------------
-// MERGE INTO
-// ---------------------------------------------------------------------------
+// Return target ordinals in SQL order. Names can recur across different
+// WHEN clauses, so the duplicate set belongs to one assignment list.
+fn resolve_assignment_columns<'a>(
+    operation: &str,
+    names: impl Iterator<Item = (&'a str, novarocks_sql_parser::Span)>,
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
+) -> Result<Vec<usize>, novarocks_sql::analyze_error::AnalyzeError> {
+    use novarocks_sql::analyze_error::AnalyzeError;
+    let targets = target_columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| (column.name.to_ascii_lowercase(), index))
+        .collect::<HashMap<_, _>>();
+    let mut seen = HashSet::new();
+    names
+        .map(|(column, span)| {
+            let name = column.to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
+            ) {
+                return Err(AnalyzeError::unsupported_expression(
+                    format!(
+                        "{operation} cannot assign reserved Iceberg metadata column `{column}`"
+                    ),
+                    span,
+                ));
+            }
+            let Some(&index) = targets.get(&name) else {
+                return Err(AnalyzeError::unknown_column(
+                    format!("{operation} assignment references unknown target column `{column}`"),
+                    span,
+                ));
+            };
+            if !seen.insert(index) {
+                return Err(AnalyzeError::invalid_argument(
+                    format!("{operation} assignment lists target column `{column}` more than once"),
+                    span,
+                ));
+            }
+            Ok(index)
+        })
+        .collect()
+}
 
 fn resolve_merge_insert_columns(
     action: &PreparedMergeNotMatchedAction,
+    clause: novarocks_sql_parser::Span,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Result<Vec<Option<usize>>, String> {
-    let target_names_lower: Vec<String> = target_columns
-        .iter()
-        .map(|c| c.name.to_ascii_lowercase())
-        .collect();
-
-    // Empty `INSERT VALUES (...)` (no column list) means "values match target
-    // schema in declaration order". Iceberg row-lineage columns (`_row_id`
-    // etc.) are reserved/owned and never appear in the user-visible target
-    // schema returned from `iceberg_table_columns`, so we don't have to
-    // filter them here.
+) -> Result<Vec<Option<usize>>, novarocks_sql::analyze_error::AnalyzeError> {
     if action.columns.is_empty() {
         if action.values.len() != target_columns.len() {
-            return Err(format!(
-                "MERGE WHEN NOT MATCHED INSERT VALUES count {} does not match target column count {}",
-                action.values.len(),
-                target_columns.len()
-            ));
+            return Err(
+                novarocks_sql::analyze_error::AnalyzeError::invalid_argument(
+                    format!(
+                        "MERGE WHEN NOT MATCHED INSERT VALUES count {} does not match target column count {}",
+                        action.values.len(),
+                        target_columns.len()
+                    ),
+                    clause,
+                ),
+            );
         }
         return Ok((0..target_columns.len()).map(Some).collect());
     }
-
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut by_target: HashMap<String, usize> = HashMap::new();
-    for (idx, raw_name) in action.columns.iter().enumerate() {
-        let lower = raw_name.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
-        ) {
-            return Err(format!(
-                "MERGE INSERT cannot assign reserved Iceberg metadata column `{raw_name}`"
-            ));
-        }
-        if !target_names_lower.contains(&lower) {
-            return Err(format!(
-                "MERGE INSERT references unknown target column `{raw_name}`"
-            ));
-        }
-        if !seen.insert(lower.clone()) {
-            return Err(format!(
-                "MERGE INSERT lists target column `{raw_name}` more than once"
-            ));
-        }
-        by_target.insert(lower, idx);
+    let indices = resolve_assignment_columns(
+        "MERGE INSERT",
+        action
+            .columns
+            .iter()
+            .map(|column| (column.value.as_str(), column.span)),
+        target_columns,
+    )?;
+    let mut by_target = vec![None; target_columns.len()];
+    for (value, target) in indices.into_iter().enumerate() {
+        by_target[target] = Some(value);
     }
-
-    Ok(target_names_lower
-        .iter()
-        .map(|name| by_target.get(name).copied())
-        .collect())
+    Ok(by_target)
 }
 
 /// Every matched target row participates, including rows for which no WHEN

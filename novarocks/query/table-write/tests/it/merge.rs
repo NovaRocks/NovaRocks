@@ -46,7 +46,9 @@ fn trino_merge_preserves_an_authored_derived_source_and_both_existing_actions() 
     let PreparedMergeAction::Insert(insert) = &other.action else {
         panic!("INSERT")
     };
-    assert_eq!(insert.columns, ["id"]);
+    assert_eq!(insert.columns[0].value, "id");
+    let span = insert.columns[0].span;
+    assert_eq!(&sql[span.start()..span.end()], "id");
     let span = insert.values[0].span();
     assert_eq!(&sql[span.start()..span.end()], "s.id");
 }

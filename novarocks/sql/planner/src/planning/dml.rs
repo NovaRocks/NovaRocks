@@ -2376,6 +2376,7 @@ fn build_update_change_event_expand(
     .map_err(crate::compiler::SqlCompileError::Compilation)
 }
 
+// Design: ADR-0454 (docs/adr/ADR-0454-route-ordered-merge-actions-by-target-position.md)
 fn build_merge_change_event_expand(
     optimized_tree: crate::optimizer::OptimizedOperatorNode,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],

@@ -121,6 +121,8 @@ staging 和 attempt 循环由 NovaRocks 拥有。正确性依据是规范语义�
 
 ## 裁决
 
+一条多子句 MERGE 沿用同一个提交意图。逻辑动作数与实际删除的位置数可以不同。见 [ADR-0454](ADR-0454-route-ordered-merge-actions-by-target-position.md)。
+
 ### 1. 操作语义与三类验证输入
 
 > 紧凑接收的新增文件表示由 [ADR-0239](ADR-0239-iceberg-compact-receiving-and-rolling-manifests.md) 更新。意图引用同一 operation 持有的新增文件 stage，写出前对应紧凑条目，写出后对应新增 manifest 与计数。整份保留的意图继续使用本节的完整新增文件事实。

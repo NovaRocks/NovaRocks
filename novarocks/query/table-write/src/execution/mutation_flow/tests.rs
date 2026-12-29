@@ -467,6 +467,41 @@ fn mor_generated_errors_point_to_user_expression_and_typed_assignment() {
 }
 
 #[test]
+fn invalid_merge_targets_keep_the_original_assignment_location() {
+    for (action, marker) in [
+        ("MATCHED AND FALSE THEN UPDATE SET missing = 2", "missing"),
+        ("MATCHED THEN UPDATE SET v = 3, V = 4", "V = 4"),
+        (
+            "NOT MATCHED THEN INSERT (id, missing) VALUES (1,2)",
+            "missing",
+        ),
+        ("NOT MATCHED THEN INSERT (id, ID) VALUES (1,2)", "ID)"),
+    ] {
+        let source = format!(
+            "MERGE INTO ice.db1.t t USING (SELECT 1 AS id) s ON t.id=s.id\nWHEN MATCHED AND s.id=0 THEN UPDATE SET v = 1\nWHEN {action}"
+        );
+        let prepared = prepared_merge(&source);
+        let Err(error) = build_merge_mor_producer(
+            &iceberg_target(),
+            &prepared,
+            &[col("id"), col("v")],
+            "main",
+            MutationIdentity::Lineage,
+        ) else {
+            panic!("expected an invalid target")
+        };
+        let error = error.into_dml_error(Some(&source));
+        let user = error.user_error().unwrap();
+        let location = user.location().unwrap();
+        assert_eq!(location.line(), 3);
+        assert_eq!(
+            location.column() as usize,
+            source.lines().last().unwrap().find(marker).unwrap() + 1
+        );
+    }
+}
+
+#[test]
 fn reject_reserved_update_columns() {
     let err = validate_update_assignments(
         &[prepared_assignment("_row_id", "1")],

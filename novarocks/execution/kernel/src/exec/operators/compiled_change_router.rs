@@ -134,6 +134,7 @@ impl OperatorFactory for CompiledChangeRouterFactory {
         ))
     }
 }
+// Design: ADR-0454 (docs/adr/ADR-0454-route-ordered-merge-actions-by-target-position.md)
 struct ChangeRouter {
     effect: SlotId,
     routes: Arc<[StaticRouterRoute]>,

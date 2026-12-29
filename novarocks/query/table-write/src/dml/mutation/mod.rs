@@ -149,7 +149,7 @@ pub fn prepare_trino_merge_shape(
                     span,
                     predicate: condition,
                     action: PreparedMergeAction::Insert(PreparedMergeNotMatchedAction {
-                        columns: columns.into_iter().map(|column| column.value).collect(),
+                        columns,
                         values: values.into_inner(),
                     }),
                 });

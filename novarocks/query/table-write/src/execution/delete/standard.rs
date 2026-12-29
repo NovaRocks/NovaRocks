@@ -144,10 +144,11 @@ pub(super) async fn describe_predicate_delete(
         target_ref,
     )?;
     let from = super::super::mutation_match_read::mutation_match_select(&mut query)?;
+    let isolate = matches!(from, ast::Relation::Aliased(_));
     let overlay = super::super::mutation_match_read::describe_mutation_match_read(
         target,
         from,
-        false,
+        isolate,
         &mutation,
         target_binding.metadata(),
         target_binding.planning_pin(),
@@ -215,10 +216,11 @@ pub(super) async fn prepare_delete_statement_async(
         })
         .await?;
     let from = super::super::mutation_match_read::mutation_match_select(&mut delete_query)?;
+    let isolate = matches!(from, ast::Relation::Aliased(_));
     let match_read = super::super::mutation_match_read::bind_mutation_match_read(
         target,
         from,
-        false,
+        isolate,
         &mutation,
         target_binding.metadata(),
         target_binding.planning_pin(),
@@ -371,13 +373,26 @@ fn delete_match_query(
         end: Some(ast::AstBox::new(build::string(target_ref))),
         span: SYNTHETIC,
     });
-    let select = build::select(
-        projection,
-        Some(build::table(name, version, None)),
-        where_clause.cloned(),
-        None,
-    )
-    .map_err(|error| format!("internal DELETE query construction failed: {error}"))?;
+    // A user subquery can read the same table from another reference.
+    // Only the generated target may use the signed mutation scan.
+    struct HasSubquery(bool);
+    impl ast::Visit for HasSubquery {
+        fn visit_query(&mut self, _: &Query) {
+            self.0 = true;
+        }
+    }
+    let mut subquery = HasSubquery(false);
+    if let Some(predicate) = where_clause {
+        ast::Visit::visit_expr(&mut subquery, predicate);
+    }
+    let table = build::table(name, version, None);
+    let target = if subquery.0 {
+        build::alias(table, build::ident(&target.table, true), None)
+    } else {
+        table
+    };
+    let select = build::select(projection, Some(target), where_clause.cloned(), None)
+        .map_err(|error| format!("internal DELETE query construction failed: {error}"))?;
     Ok(build::query(ast::SetExpr::Select(
         novarocks_sql_parser::ast::AstBox::new(select),
     )))
