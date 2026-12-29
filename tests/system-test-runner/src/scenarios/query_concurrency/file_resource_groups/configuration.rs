@@ -277,6 +277,8 @@ const GROUPS: &str = r#"{
     {"source":"inner","group":"private.public"},
     {"source":"jdbc.*","group":"global.interactive"},
     {"source":"batch","group":"global.batch"},
+    {"source":"prepared","queryText":"EXPLAIN .* EXECUTE p","queryType":"EXPLAIN","group":"text"},
+    {"source":"prepared","queryType":"EXPLAIN","group":"other"},
     {"source":"prepared","queryText":"EXECUTE p","queryType":"SELECT","group":"text"},
     {"source":"prepared","queryType":"SELECT","group":"other"},
     {"source":"tagged","clientTags":["a","A"],"group":"tags"},

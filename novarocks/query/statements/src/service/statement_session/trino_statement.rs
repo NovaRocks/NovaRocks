@@ -113,9 +113,9 @@ impl CoordinatorQuerySession {
                         TrinoQueryAction::Read(_) | TrinoQueryAction::Show(_) => {
                             StatementKind::Query
                         }
-                        TrinoQueryAction::Explain(_) | TrinoQueryAction::ExplainAnalyze { .. } => {
-                            StatementKind::Explain
-                        }
+                        TrinoQueryAction::Validate(_)
+                        | TrinoQueryAction::Explain(_)
+                        | TrinoQueryAction::ExplainAnalyze { .. } => StatementKind::Explain,
                     };
                     let result = self
                         .execute_trino_query_family(
@@ -776,13 +776,14 @@ impl CoordinatorQuerySession {
             Prep::ShowBranches(node) => {
                 table::lower_trino_show_branches(&source, &node).map(catalog)
             }
+            Prep::ValidateInsert(node) => {
+                return self
+                    .execute_trino_insert(source, node, true, CommandEntry { statement, input })
+                    .await;
+            }
             Prep::Insert(node) => {
                 return self
-                    .execute_trino_write(
-                        source,
-                        WriteSyntax::Insert(node),
-                        CommandEntry { statement, input },
-                    )
+                    .execute_trino_insert(source, node, false, CommandEntry { statement, input })
                     .await;
             }
             Prep::Delete(node) => {
@@ -990,18 +991,18 @@ impl CoordinatorQuerySession {
         Ok((result, window))
     }
 
-    async fn execute_trino_write(
+    async fn execute_trino_insert(
         &self,
         source: Arc<str>,
-        command: WriteSyntax,
+        node: ast::TrinoInsert,
+        validate: bool,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
         let CommandEntry {
             mut statement,
             mut input,
         } = entry;
-        if let WriteSyntax::Insert(node) = &command
-            && let Some(parameters) = input.request.execution().prepared_parameters().cloned()
+        if let Some(parameters) = input.request.execution().prepared_parameters().cloned()
             && !parameters.contextual_needs(&node.query).is_empty()
         {
             let window = input
@@ -1043,6 +1044,40 @@ impl CoordinatorQuerySession {
                 }
             }
         }
+        if validate {
+            let Some(family) = input.explain_family else {
+                return Ok(self.governed_typed_error(
+                    internal_error("client statement requires an explicit presentation"),
+                    statement,
+                ));
+            };
+            let action =
+                self.service
+                    .writes
+                    .validate_insert(crate::service::writes::ValidateInsertInput {
+                        source,
+                        node,
+                        input,
+                        family,
+                        environment: self.service.query_environment(),
+                    });
+            return self.run_trino_action(statement, action).await;
+        }
+        self.execute_trino_write(
+            source,
+            WriteSyntax::Insert(node),
+            CommandEntry { statement, input },
+        )
+        .await
+    }
+
+    async fn execute_trino_write(
+        &self,
+        source: Arc<str>,
+        command: WriteSyntax,
+        entry: CommandEntry,
+    ) -> Result<StatementResult, QueryServiceError> {
+        let CommandEntry { statement, input } = entry;
         let action = self.service.writes.prepare(WriteInput {
             source,
             command,

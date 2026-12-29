@@ -20,6 +20,7 @@ use super::{
     session_admit::SessionAdmitError,
 };
 
+mod explain;
 mod prepared;
 mod query_type;
 pub use prepared::{
@@ -250,6 +251,7 @@ pub enum TrinoQueryAction {
     Read(ast::Query),
     Show(TrinoShowAction),
     Explain(ast::Query),
+    Validate(ast::Query),
     ExplainAnalyze { query: ast::Query, verbose: bool },
 }
 
@@ -341,6 +343,7 @@ pub enum TrinoStatementPreparation {
     RefreshMaterializedView(ast::TrinoRefreshMaterializedView),
     ExplainRefreshMaterializedView(ast::TrinoRefreshMaterializedView, Span),
     ExplainDelete(ast::TrinoDelete),
+    ValidateInsert(ast::TrinoInsert),
     SetMaterializedViewProperties {
         name: ast::ObjectName,
         properties: ast::AstVec<ast::StatementProperty>,
@@ -473,7 +476,7 @@ fn select_trino_statement_owner(
             name: node.name,
             span,
         }),
-        Statement::Explain(node) => return admit_trino_explain(source, node),
+        Statement::Explain(node) => return explain::admit_direct(source, node),
         Statement::ExplainAnalyze(node) => Query(TrinoQueryAction::ExplainAnalyze {
             verbose: node.verbose,
             query: admit_trino_explain_analyze(source, node)?,
@@ -735,61 +738,6 @@ fn select_trino_statement_owner(
     Ok(action)
 }
 
-fn admit_explain_options(
-    source: &str,
-    options: &[ast::TrinoExplainOption],
-) -> Result<(), QueryServiceError> {
-    for option in options {
-        let unsupported = match option.kind {
-            ast::TrinoExplainOptionKind::Type(ast::TrinoExplainType::Validate) => {
-                "EXPLAIN TYPE VALIDATE"
-            }
-            ast::TrinoExplainOptionKind::Type(ast::TrinoExplainType::Io) => "EXPLAIN TYPE IO",
-            ast::TrinoExplainOptionKind::Format(ast::TrinoExplainFormat::Graphviz) => {
-                "EXPLAIN FORMAT GRAPHVIZ"
-            }
-            ast::TrinoExplainOptionKind::Format(ast::TrinoExplainFormat::Json) => {
-                "EXPLAIN FORMAT JSON"
-            }
-            ast::TrinoExplainOptionKind::Type(
-                ast::TrinoExplainType::Logical | ast::TrinoExplainType::Distributed,
-            )
-            | ast::TrinoExplainOptionKind::Format(ast::TrinoExplainFormat::Text) => continue,
-        };
-        return Err(unsupported_statement(source, option.span, unsupported));
-    }
-    Ok(())
-}
-
-fn admit_trino_explain(
-    source: &str,
-    explain: ast::TrinoExplain,
-) -> Result<TrinoStatementAction, QueryServiceError> {
-    admit_explain_options(source, &explain.options)?;
-    match explain.statement.into_inner() {
-        ast::TrinoStatement::Query(query) => Ok(TrinoStatementAction::Query(
-            TrinoQueryAction::Explain(query),
-        )),
-        ast::TrinoStatement::Delete(delete) => {
-            if let Some(predicate) = &delete.predicate {
-                super::dml_admission::admit_delete_predicate(source, predicate)
-                    .map_err(QueryServiceError::from_user_error)?;
-            }
-            Ok(TrinoStatementAction::Prepare(
-                TrinoStatementPreparation::ExplainDelete(delete),
-            ))
-        }
-        ast::TrinoStatement::RefreshMaterializedView(refresh) => Ok(TrinoStatementAction::Prepare(
-            TrinoStatementPreparation::ExplainRefreshMaterializedView(refresh, explain.span),
-        )),
-        statement => Err(unsupported_statement(
-            source,
-            statement.span(),
-            "EXPLAIN for this statement",
-        )),
-    }
-}
-
 fn admit_trino_explain_analyze(
     source: &str,
     explain: ast::TrinoExplainAnalyze,
@@ -1035,21 +983,6 @@ mod tests {
             refused.user_error().unwrap().code(),
             execution.user_error().unwrap().code()
         );
-    }
-
-    #[test]
-    fn explain_rejects_the_actual_option_before_the_statement_kind() {
-        for option in ["TYPE VALIDATE", "TYPE IO", "FORMAT GRAPHVIZ", "FORMAT JSON"] {
-            let sql = format!("EXPLAIN (FORMAT TEXT, {option}) SHOW TABLES");
-            let error = admit(&sql).unwrap_err();
-            let user = error.user_error().unwrap();
-            assert_eq!(user.code(), UNSUPPORTED_STATEMENT.code);
-            assert_eq!(user.message(), format!("EXPLAIN {option} is not supported"));
-            assert_eq!(
-                user.location().unwrap().column() as usize,
-                sql.find(option).unwrap() + 1
-            );
-        }
     }
 
     #[test]

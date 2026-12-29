@@ -100,6 +100,8 @@ fn original_input(t: &mut Trial<'_>) -> Result<()> {
         "p=WITH+SESSION+query_priority+%3D+7+SELECT+1",
     )]);
     t.select(&prepared, "EXECUTE p", &["text"])?;
+    t.select(&prepared, "EXPLAIN (TYPE VALIDATE) EXECUTE p", &["text"])?;
+    t.select(&prepared, "EXPLAIN (TYPE VALIDATE) EXECUTE p  ", &["other"])?;
     t.select(&prepared, "EXECUTE p  ", &["other"])?;
     t.select(&prepared, "EXECUTE p\n", &["other"])?;
     let cases: [(&str, Group); 5] = [

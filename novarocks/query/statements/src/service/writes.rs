@@ -44,6 +44,14 @@ pub struct WriteInput<'a> {
     pub compiler: &'a CoordinatorQueryCompiler,
     pub interpreter: &'a Arc<RequiredConstantInterpreter>,
 }
+pub struct ValidateInsertInput {
+    pub source: Arc<str>,
+    pub node: ast::TrinoInsert,
+    pub input: CommandContextInput,
+    pub family: novarocks_result_types::ClientPresentationFamily,
+    pub environment: QueryActionEnvironment,
+}
+
 pub struct ExplainDeleteInput {
     pub source: Arc<str>,
     pub node: ast::TrinoDelete,
@@ -56,6 +64,10 @@ pub trait WriteStatements: WriteDescriptions {
     fn prepare(
         &self,
         write: WriteInput<'_>,
+    ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError>;
+    fn validate_insert(
+        &self,
+        explain: ValidateInsertInput,
     ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError>;
     fn explain_delete(
         &self,

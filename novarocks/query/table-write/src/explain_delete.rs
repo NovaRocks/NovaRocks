@@ -352,10 +352,8 @@ async fn make_delete_explain_preparation(
                 .await?;
             let matching_read = match matching {
                 Ok(PreparedAsyncExplain::Lines(lines)) => lines,
-                Ok(PreparedAsyncExplain::Profile(_)) => {
-                    return Ok(Err(internal_error(
-                        "EXPLAIN DELETE acquired a Profile computation",
-                    )));
+                Ok(PreparedAsyncExplain::Profile(_) | PreparedAsyncExplain::Valid) => {
+                    return Ok(Err(internal_error("EXPLAIN DELETE expected a text plan")));
                 }
                 Err(error) => {
                     return Ok(Err(routed_execution_service_error(

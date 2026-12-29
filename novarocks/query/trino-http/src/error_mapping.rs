@@ -1334,15 +1334,14 @@ fn user_code(code: &str) -> Option<Code> {
 
 fn service_location(error: &QueryServiceError, sql: &str) -> Option<TrinoErrorLocation> {
     let user = error.user_error()?;
-    let Some(source) = error.trino_statement_source() else {
+    let Some(mut source) = error.trino_statement_source() else {
         return user_location(user, sql);
     };
     let mut location = user_location(user, source.sql())?;
-    if let Some(span) = source.immediate_literal_span() {
-        let anchor = utf16_location(
-            &span.to_user_error_location(source.request_sql()),
-            source.request_sql(),
-        )?;
+    // Each literal is anchored in the SQL containing that EXECUTE IMMEDIATE.
+    // An enclosing named definition has coordinates of its own.
+    while let Some((parent, span)) = source.immediate_literal() {
+        let anchor = utf16_location(&span.to_user_error_location(parent.sql()), parent.sql())?;
         let first_line = if matches!(user.phase(), ErrorPhase::Lex | ErrorPhase::Parse) {
             // Trino's parser exceptions use the outer line of the literal.
             anchor.line_number == 1
@@ -1357,6 +1356,7 @@ fn service_location(error: &QueryServiceError, sql: &str) -> Option<TrinoErrorLo
             .line_number
             .checked_sub(1)?
             .checked_add(location.line_number)?;
+        source = parent;
     }
     Some(location)
 }

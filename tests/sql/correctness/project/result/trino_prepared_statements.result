@@ -56,3 +56,28 @@ x	y
 -- query 14
 -- types	bigint	varchar
 Position	Type
+
+-- query 17
+-- types	boolean
+Valid
+true
+
+-- query 18
+-- types	boolean
+Valid
+true
+
+-- query 20
+-- types	boolean
+Valid
+true
+
+-- query 22
+-- types	boolean
+Valid
+true
+
+-- query 25
+-- types	boolean
+Valid
+true

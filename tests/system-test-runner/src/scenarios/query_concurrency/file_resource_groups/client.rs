@@ -359,7 +359,15 @@ impl<'a> Trial<'a> {
                 events(&info, Admission::Refused)?;
             } else {
                 events(&info, Admission::Released { waited: false })?;
-                if sql.starts_with("EXPLAIN ANALYZE") {
+                if sql.starts_with("EXPLAIN (TYPE VALIDATE)") {
+                    ensure!(rows == [json!([true])], "wrong validation result: {rows:?}");
+                    ensure!(
+                        info["nova"]["executions"]
+                            .as_array()
+                            .is_some_and(Vec::is_empty),
+                        "validation created a distributed execution: {info}"
+                    );
+                } else if sql.starts_with("EXPLAIN ANALYZE") {
                     ensure!(
                         rows.iter()
                             .any(|row| row[0].as_str().is_some_and(|s| s.contains(" / Rows: 4")))
