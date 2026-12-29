@@ -28,15 +28,11 @@ use crate::commit::model::{
     StagedCreateIdentity, TableTarget,
 };
 use crate::commit::preparation::{CapturedMergePolicy, ManifestMergePolicy, PreparationContext};
-use crate::iceberg::spec::{ManifestList, TableMetadata};
+use crate::iceberg::spec::{ManifestList, MetadataLog, TableMetadata};
 use crate::iceberg::{Error, ErrorKind, Result, TableIdent, TableRequirement, TableUpdate};
 use async_trait::async_trait;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The metadata snapshot is moved directly into staging; boxing it would add an allocation without avoiding a copy"
-)]
 #[derive(Clone)]
 pub enum StagingBase {
     Glue {
@@ -49,6 +45,7 @@ pub enum StagingBase {
         metadata_location: String,
     },
     Create {
+        native: bool,
         staged: StagedCreateIdentity,
         initialization_updates: Vec<TableUpdate>,
     },
@@ -72,6 +69,8 @@ pub trait Preparer: Send + Sync {
 // Canonical replay and requirement derivation are pure. Artifact-producing
 // preparers and metadata-only callers share this state without sharing I/O.
 struct StagingState {
+    native_create: bool,
+    expired_metadata_logs: Vec<MetadataLog>,
     glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     base: TableMetadata,
     identity: BaseIdentity,
@@ -85,6 +84,7 @@ struct StagingState {
 
 impl StagingState {
     fn begin(base: StagingBase, intent: &OperationIntent) -> Result<Self> {
+        let native_create = matches!(&base, StagingBase::Create { native: true, .. });
         let glue = match &base {
             StagingBase::Glue { baseline, .. } => {
                 if baseline.version.as_deref().is_none_or(str::is_empty) {
@@ -138,6 +138,7 @@ impl StagingState {
             StagingBase::Create {
                 staged,
                 initialization_updates,
+                ..
             } => {
                 if intent.shape() != RequestShape::Create || staged.operation() != intent.token() {
                     return Err(invalid(
@@ -188,6 +189,8 @@ impl StagingState {
         }
         let initialization_len = updates.len();
         Ok(Self {
+            native_create,
+            expired_metadata_logs: Vec::new(),
             glue,
             metadata: Arc::new(base.clone()),
             base,
@@ -220,17 +223,22 @@ impl StagingState {
         }
         let mut selections = self.selections.clone();
         let mut updates = self.updates.clone();
-        let mut metadata = Arc::clone(&self.metadata);
+        // Each replay starts at the original document. Keep only the last
+        // successful prefix, and publish neither field if a later update fails.
+        let mut replayed = None;
+        let replay = |updates: &[TableUpdate]| {
+            normalize::replay(
+                &self.base,
+                self.location.as_deref(),
+                &updates[self.initialization_len..],
+            )
+        };
         if intent.protocol().is_mv() && normalize::is_frozen_layout(&change.updates) {
             // These explicit IDs were allocated together on the exact
             // original schema/spec/sort base. Replaying a partial layout can
             // make an old default partition or sort invalid mid-stage.
             updates.extend(change.updates);
-            metadata = Arc::new(normalize::replay(
-                &self.base,
-                self.location.as_deref(),
-                &updates[self.initialization_len..],
-            )?);
+            replayed = Some(replay(&updates)?);
         } else {
             for update in change.updates {
                 if intent.shape() == RequestShape::DocumentExpiry {
@@ -247,19 +255,23 @@ impl StagingState {
                 {
                     return Err(invalid("Metadata-only staging cannot produce a snapshot"));
                 }
-                if let Some(update) = normalize::normalize(&metadata, update, &mut selections)? {
+                let metadata = replayed
+                    .as_ref()
+                    .map_or(self.metadata.as_ref(), |built| &built.metadata);
+                if let Some(update) = normalize::normalize(metadata, update, &mut selections)? {
                     updates.push(update);
-                    metadata = Arc::new(normalize::replay(
-                        &self.base,
-                        self.location.as_deref(),
-                        &updates[self.initialization_len..],
-                    )?);
+                    replayed = Some(replay(&updates)?);
                 }
             }
         }
         requirements::implicit(&self.base, intent.shape(), &updates, &mut requirements);
         self.updates = updates;
-        self.metadata = metadata;
+        if let Some(built) = replayed {
+            self.metadata = Arc::new(built.metadata);
+            if self.glue.is_some() {
+                self.expired_metadata_logs = built.expired_metadata_logs;
+            }
+        }
         self.selections = selections;
         self.requirements = requirements;
         Ok(())
@@ -279,10 +291,27 @@ impl StagingState {
             artifacts,
         })?
         .with_base_facts(&self.base)?;
-        request.glue = self.glue.map(|baseline| crate::commit::model::GlueCommit {
-            baseline,
-            metadata: self.metadata,
-        });
+        if self.native_create {
+            let location = crate::iceberg::MetadataLocation::try_new_with_metadata(&self.metadata)?;
+            request.create_metadata = Some((self.metadata, location.to_string()));
+        } else if let Some(baseline) = self.glue
+            && request.has_updates()
+        {
+            let previous = self
+                .location
+                .as_deref()
+                .ok_or_else(|| invalid("Missing Glue metadata location"))?;
+            let location =
+                crate::catalog::glue::candidate::next_location(&self.metadata, previous)?;
+            let expired =
+                super::metadata_history::removals(&self.metadata, &self.expired_metadata_logs);
+            request.glue = Some(crate::commit::model::GlueCommit {
+                baseline,
+                metadata: self.metadata,
+                location,
+                expired,
+            });
+        }
         Ok(request)
     }
 }

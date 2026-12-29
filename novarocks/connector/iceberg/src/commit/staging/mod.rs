@@ -19,6 +19,7 @@
 mod engine;
 mod initialization;
 mod manifests;
+mod metadata_history;
 mod normalize;
 mod requirements;
 mod snapshot_id;

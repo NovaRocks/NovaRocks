@@ -16,7 +16,7 @@
 // under the License.
 
 use super::invalid;
-use crate::iceberg::spec::TableMetadata;
+use crate::iceberg::spec::{TableMetadata, TableMetadataBuildResult};
 use crate::iceberg::{Result, TableUpdate};
 
 #[derive(Clone, Default)]
@@ -49,12 +49,12 @@ pub(super) fn replay(
     base: &TableMetadata,
     location: Option<&str>,
     updates: &[TableUpdate],
-) -> Result<TableMetadata> {
+) -> Result<TableMetadataBuildResult> {
     let mut builder = base.clone().into_builder(location.map(str::to_owned));
     for update in updates {
         builder = update.clone().apply(builder)?;
     }
-    Ok(builder.build()?.metadata)
+    builder.build()
 }
 
 pub(super) fn normalize(
