@@ -83,6 +83,7 @@ pub enum IcebergS3DeploymentAuthority {
 }
 
 impl IcebergS3Deployment {
+    // Design: ADR-0448 (docs/adr/ADR-0448-install-aws-storage-identities-per-role.md)
     /// Called on the role runtime before publishing the catalog. Previews
     /// only parse the declaration and never inspect AWS environment or IMDS.
     pub async fn install_storage(&mut self) -> Result<(), novarocks_aws::IdentityError> {
@@ -275,14 +276,13 @@ pub fn prepare_s3_deployment(
             "must be set if and only if s3.auth-type=IAM_ROLE",
         ));
     }
-    if matches!(auth, "WEB_IDENTITY" | "ANONYMOUS") {
-        if let Some(key) = first_static
+    if matches!(auth, "WEB_IDENTITY" | "ANONYMOUS")
+        && let Some(key) = first_static
             .or_else(|| input.external_id.map(|_| "s3.external-id"))
             .or_else(|| input.sts_endpoint.map(|_| "s3.sts.endpoint"))
             .or_else(|| input.sts_region.map(|_| "s3.sts.region"))
-        {
-            return Err(Error::new(key, "conflicts with the S3 authentication mode"));
-        }
+    {
+        return Err(Error::new(key, "conflicts with the S3 authentication mode"));
     }
     if auth != "DEFAULT"
         && (input.vended
