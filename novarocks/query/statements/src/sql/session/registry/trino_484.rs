@@ -91,6 +91,10 @@ impl Kind {
     }
 }
 
+pub(super) fn positive_power_of_two(value: i32) -> bool {
+    value > 0 && value.count_ones() == 1
+}
+
 impl Domain {
     fn validate(
         self,
@@ -110,9 +114,7 @@ impl Domain {
                 Ok(())
             }
             (Self::Double(min, max), _) => Err(format!("Expected a double from {min} to {max}")),
-            (Self::PowerOfTwo, V::Integer(number)) if *number > 0 && number.count_ones() == 1 => {
-                Ok(())
-            }
+            (Self::PowerOfTwo, V::Integer(number)) if positive_power_of_two(*number) => Ok(()),
             (Self::PowerOfTwo, _) => Err("Expected a positive power of two".into()),
             (Self::Bytes(min, max), _) if matches!(decoded, PropertyDomainValue::DataSize(bytes) if (min..=max).contains(&bytes)) => {
                 Ok(())

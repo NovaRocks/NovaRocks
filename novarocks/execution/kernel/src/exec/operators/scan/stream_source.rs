@@ -191,7 +191,7 @@ impl OperatorFactory for StreamScanSourceOperatorFactory {
         &self.name
     }
 
-    fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
+    fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
         let readiness = SourceReadiness::new();
         // A scan held at its runtime-filter gate waits on the same stable
         // source observable as a scan waiting for its stream.
@@ -199,6 +199,7 @@ impl OperatorFactory for StreamScanSourceOperatorFactory {
             forward_observable(&blocking.gate_observable(), &readiness.observable());
         }
         Box::new(Source::new(StreamScanSourceOperator {
+            slot: driver_id as usize,
             name: self.name.clone(),
             limit: self.limit,
             op: Arc::clone(&self.op),
@@ -285,6 +286,7 @@ fn catch_exit_panic<T>(
 }
 
 struct StreamScanSourceOperator {
+    slot: usize,
     name: String,
     /// Scan-level LIMIT: delivery ends once this many rows were emitted.
     limit: Option<usize>,
@@ -311,8 +313,13 @@ impl StreamScanSourceOperator {
     /// Ends delivery: the stream is closed, which stops its operations
     /// before returning, and only its close future is kept.
     fn end_delivery(&mut self) {
-        if let StreamStage::Open(stream) = std::mem::replace(&mut self.stage, StreamStage::Ended) {
-            match catch_exit_panic(ScanExitFault::CloseConstruction, || stream.close()) {
+        let stage = std::mem::replace(&mut self.stage, StreamStage::Ended);
+        if !matches!(stage, StreamStage::Ended) {
+            match catch_exit_panic(ScanExitFault::CloseConstruction, || match stage {
+                StreamStage::Open(stream) => stream.close(),
+                StreamStage::Unclaimed => self.source.close_unclaimed(self.slot),
+                StreamStage::Ended => unreachable!(),
+            }) {
                 Ok(closing) => self.closing = Some(closing),
                 Err(cause) => {
                     self.closing = Some(Box::pin(std::future::ready(Err(cause))));
@@ -325,7 +332,7 @@ impl StreamScanSourceOperator {
         }
         if std::mem::take(&mut self.downstream_paused)
             && let Err(cause) = catch_exit_panic(ScanExitFault::BackpressureRelease, || {
-                self.op.on_output_backpressure(false)
+                self.op.on_driver_backpressure(self.slot, false)
             })
         {
             self.report_cleanup(&cause);
@@ -359,7 +366,7 @@ impl StreamScanSourceOperator {
     fn set_downstream_paused(&mut self, paused: bool) {
         if self.downstream_paused != paused {
             self.downstream_paused = paused;
-            self.op.on_output_backpressure(paused);
+            self.op.on_driver_backpressure(self.slot, paused);
         }
     }
 
@@ -473,6 +480,8 @@ impl SourceKernel for StreamScanSourceOperator {
         let gate_generation = self.readiness.generation();
         if let Some(consumers) = self.filter.blocking()
             && !matches!(consumers.poll_gate(), RuntimeFilterGate::Open)
+            // A sibling may have opened the shared gate after our poll.
+            && let Some(deadline) = consumers.gate_deadline()
         {
             return Ok(StepResult::new(
                 None,
@@ -480,7 +489,7 @@ impl SourceKernel for StreamScanSourceOperator {
                     reason: WaitReason::Dependency,
                     observable: self.readiness.observable(),
                     observed_generation: gate_generation,
-                    deadline: consumers.gate_deadline(),
+                    deadline: Some(deadline),
                 }),
                 0,
             ));
@@ -503,7 +512,8 @@ impl SourceKernel for StreamScanSourceOperator {
                 .as_ref()
                 .expect("a bound scan owns its runtime failure state")
                 .clone();
-            self.stage = StreamStage::Open(self.source.claim(
+            self.stage = StreamStage::Open(self.source.claim_for_driver(
+                self.slot,
                 turn.clone(),
                 profile,
                 Arc::clone(construction),
@@ -526,7 +536,7 @@ impl SourceKernel for StreamScanSourceOperator {
         let yields_before = observation.yields();
         self.page_in_progress = true;
         let result = stream.as_mut().poll_next(&mut context);
-        self.page_in_progress = result.is_pending();
+        self.page_in_progress = result.is_pending() && stream.has_current_split();
         match result {
             Poll::Pending => {
                 let yielded = observation.yields() != yields_before;
@@ -559,6 +569,9 @@ impl SourceKernel for StreamScanSourceOperator {
                 // Connector close may run synchronous stop hooks. Publish
                 // the actual read cause before starting that cleanup.
                 ctx.report_failure(error.clone());
+                if let Err(cause) = self.request_termination() {
+                    self.report_cleanup(&cause);
+                }
                 self.end_delivery();
                 Err(error)
             }

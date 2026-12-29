@@ -528,15 +528,18 @@ fn set_prepares_typed_values_and_effects_without_optional_folding() {
         .unwrap();
     let prepared = fixture
         .input(
-            "SET SESSION novarocks_pipeline_dop = 1 + CASE WHEN false AND (1 / 0 = 1) THEN 0 ELSE 2 END",
+            "SET SESSION task_concurrency = 2 + CASE WHEN false AND (1 / 0 = 1) THEN 0 ELSE 2 END",
             state,
         )
         .run()
         .unwrap();
-    assert_eq!(prepared.staged.execution_settings().pipeline_dop(), Some(3));
+    assert_eq!(
+        prepared.staged.execution_settings().task_concurrency(),
+        Some(4)
+    );
     assert_eq!(
         prepared.effects.set_properties().collect::<Vec<_>>(),
-        vec![("novarocks_pipeline_dop".into(), "3".into())]
+        vec![("task_concurrency".into(), "4".into())]
     );
     assert!(fixture.window.retained_payload_bytes() > 0);
     drop(prepared);
@@ -555,12 +558,8 @@ fn refused_assignment_does_not_publish_session_state() {
         error.user_error().unwrap().code().as_str(),
         "sql.admit.invalid_session_property"
     );
-    assert_eq!(state.execution_settings().pipeline_dop(), None);
-    assert!(
-        state
-            .render_session_property("novarocks_pipeline_dop")
-            .is_none()
-    );
+    assert_eq!(state.execution_settings().task_concurrency(), None);
+    assert!(state.render_session_property("task_concurrency").is_none());
     assert!(error.user_error().unwrap().location().is_some());
     drop(error);
     fixture.close();
@@ -572,11 +571,11 @@ fn property_locations_distinguish_lookup_validation_and_required_evaluation() {
         ("SET SESSION trc_unknown = 1", true),
         ("SET SESSION decimal_overflow_to_double = 1 / 0", true),
         ("SET SESSION query_max_run_time = '-1s'", true),
-        ("SET SESSION novarocks_pipeline_dop = 1.5", false),
-        ("SET SESSION novarocks_pipeline_dop = NULL", true),
-        ("SET SESSION novarocks_pipeline_dop = missing_column", false),
-        ("SET SESSION novarocks_pipeline_dop = (SELECT 1)", false),
-        ("SET SESSION novarocks_pipeline_dop = 1 / 0", false),
+        ("SET SESSION task_concurrency = 1.5", false),
+        ("SET SESSION task_concurrency = NULL", true),
+        ("SET SESSION task_concurrency = missing_column", false),
+        ("SET SESSION task_concurrency = (SELECT 1)", false),
+        ("SET SESSION task_concurrency = 1 / 0", false),
     ] {
         let error = fixture
             .input(sql, SessionSqlState::default())

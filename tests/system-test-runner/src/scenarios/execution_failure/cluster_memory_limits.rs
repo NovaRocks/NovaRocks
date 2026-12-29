@@ -27,7 +27,7 @@ pub(super) fn queries() -> Vec<String> {
         "SELECT sum(hits) AS hits FROM ({}) branches",
         inputs.join(" UNION ALL ")
     );
-    let session = "WITH SESSION novarocks_pipeline_dop = 1";
+    let session = "WITH SESSION task_concurrency = 1";
     vec![
         format!("{session}, query_max_memory = '{LIMIT_MB}MB' {body}"),
         format!("{session}, query_max_total_memory = '{LIMIT_MB}MB' {body}"),

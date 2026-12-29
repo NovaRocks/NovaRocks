@@ -487,7 +487,10 @@ message QueryOptions {
   reserved 2, 5, 29;
   reserved "query_timeout", "query_mem_limit", "enable_parquet_reader_page_index";
   bool enable_profile = 3;
-  int32 pipeline_dop = 4;
+  reserved 4;
+  reserved "pipeline_dop";
+  optional int32 task_concurrency = 33;
+  optional int32 max_drivers_per_task = 34;
   optional int64 runtime_filter_scan_wait_time_ms = 7;
   optional int32 runtime_filter_wait_timeout_ms = 8;
   reserved 9, 10, 11, 12;
@@ -661,6 +664,9 @@ message TaskExchangeTopology {
   repeated TaskExchangeInbound inbound = 2;
 }
 
+// The Worker chooses a width from the fragment domain at installation.
+message WorkerLocalTaskWidth {}
+
 // The immutable creation contract of one task. A create replay is recognised
 // by the exact task identity under its exact query context and answered from
 // the lifecycle of the task that identity already names; a repeated body is
@@ -669,7 +675,12 @@ message TaskDescriptor {
   TaskIdentity identity = 1;
   reserved 2, 4, 6, 7;
   reserved "task_key", "split_plan_nodes", "fragment", "catalog_handles";
-  uint32 pipeline_dop = 3; // nonzero
+  reserved 3;
+  reserved "pipeline_dop";
+  oneof width {
+    WorkerLocalTaskWidth worker_local = 9;
+    uint32 bound = 10; // nonzero, frozen before routing position shards
+  }
   TaskExchangeTopology topology = 5;
   CoordinatorProcessId coordinator_process_id = 8;
 }

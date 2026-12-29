@@ -21,7 +21,8 @@
 -- 2. Validate PERCENT_RANK() window function similarly.
 -- 3. Validate combining CUME_DIST/PERCENT_RANK with other window functions (ROW_NUMBER, RANK, LAG, etc.).
 -- 4. Validate combining CUME_DIST/PERCENT_RANK with frame-based aggregation (SUM, AVG, MIN over rows).
--- Note: ORDER BY k1, k2 added to unordered SELECT * queries for deterministic result snapshots.
+-- The (10, 2) pair ties on k1, k2 and v2. Break presentation ties with v1
+-- in the recorded direction, keeping all window peers and rankings intact.
 
 -- query 1
 -- @skip_result_check=true
@@ -92,83 +93,83 @@ VALUES ROW(1, 10, 15, 2.5, DATE '2023-01-01', 'apple'),
 
 -- query 2
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 3
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v2 DESC) AS cume_dist_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v2 DESC) AS cume_dist_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 4
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v3 NULLS FIRST) AS cume_dist_v3 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v3 NULLS FIRST) AS cume_dist_v3 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 5
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v4 NULLS FIRST) AS cume_dist_v4 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v4 NULLS FIRST) AS cume_dist_v4 FROM ${case_db}.cume_test ORDER BY k1, k2, v1 DESC;
 
 -- query 6
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 7
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 8
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v3 DESC) AS percent_rank_v3 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v3 DESC) AS percent_rank_v3 FROM ${case_db}.cume_test ORDER BY k1, k2, v1 DESC;
 
 -- query 9
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v4 NULLS FIRST) AS percent_rank_v4 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v4 NULLS FIRST) AS percent_rank_v4 FROM ${case_db}.cume_test ORDER BY k1, k2, v1 DESC;
 
 -- query 10
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v1 DESC) AS cume_dist_v1 FROM ${case_db}.cume_test WHERE v1 IS NOT NULL ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v1 DESC) AS cume_dist_v1 FROM ${case_db}.cume_test WHERE v1 IS NOT NULL ORDER BY k1, k2, v1 DESC;
 
 -- query 11
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v2) AS cume_dist_v2 FROM ${case_db}.cume_test WHERE v2 IS NOT NULL ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v2) AS cume_dist_v2 FROM ${case_db}.cume_test WHERE v2 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 12
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v3) AS cume_dist_v3 FROM ${case_db}.cume_test WHERE v3 IS NOT NULL ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v3) AS cume_dist_v3 FROM ${case_db}.cume_test WHERE v3 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 13
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v4) AS cume_dist_v4 FROM ${case_db}.cume_test WHERE v4 IS NOT NULL ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v4) AS cume_dist_v4 FROM ${case_db}.cume_test WHERE v4 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 14
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v1) AS percent_rank_v1 FROM ${case_db}.cume_test WHERE v1 IS NOT NULL ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v1) AS percent_rank_v1 FROM ${case_db}.cume_test WHERE v1 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 15
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v2) AS percent_rank_v2 FROM ${case_db}.cume_test WHERE v2 IS NOT NULL ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v2) AS percent_rank_v2 FROM ${case_db}.cume_test WHERE v2 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 16
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v3) AS percent_rank_v3 FROM ${case_db}.cume_test WHERE v3 IS NOT NULL ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v3) AS percent_rank_v3 FROM ${case_db}.cume_test WHERE v3 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 17
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v4 DESC) AS percent_rank_v4 FROM ${case_db}.cume_test WHERE v4 IS NOT NULL ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v4 DESC) AS percent_rank_v4 FROM ${case_db}.cume_test WHERE v4 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 18
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY k1, k2) AS cume_dist_k1_k2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY k1, k2) AS cume_dist_k1_k2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 19
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY k1 ASC, k2 DESC) AS cume_dist_k1_asc_k2_desc FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY k1 ASC, k2 DESC) AS cume_dist_k1_asc_k2_desc FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 20
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY k1, k2) AS percent_rank_k1_k2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY k1, k2) AS percent_rank_k1_k2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 21
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY k1 DESC, k2 ASC) AS percent_rank_k1_desc_k2_asc FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY k1 DESC, k2 ASC) AS percent_rank_k1_desc_k2_asc FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 22
 -- @order_sensitive=true
@@ -184,7 +185,7 @@ SELECT *, CUME_DIST() OVER (PARTITION BY k1 ORDER BY k2) AS cume_dist_k1_partiti
 
 -- query 25
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (PARTITION BY v4 ORDER BY v3 NULLS FIRST) AS cume_dist_v4_partition_v3 FROM ${case_db}.cume_test ORDER BY v2 DESC, k1, k2;
+SELECT *, CUME_DIST() OVER (PARTITION BY v4 ORDER BY v3 NULLS FIRST) AS cume_dist_v4_partition_v3 FROM ${case_db}.cume_test ORDER BY v2 DESC, k1, k2, v1 DESC;
 
 -- query 26
 -- @order_sensitive=true
@@ -192,7 +193,7 @@ SELECT *, PERCENT_RANK() OVER (PARTITION BY v1 ORDER BY v3 NULLS FIRST) AS perce
 
 -- query 27
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (PARTITION BY v2 ORDER BY v4 NULLS FIRST) AS percent_rank_v2_partition_v4 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (PARTITION BY v2 ORDER BY v4 NULLS FIRST) AS percent_rank_v2_partition_v4 FROM ${case_db}.cume_test ORDER BY k1, k2, v1 DESC;
 
 -- query 28
 -- @order_sensitive=true
@@ -200,116 +201,116 @@ SELECT *, PERCENT_RANK() OVER (PARTITION BY k2 ORDER BY k1) AS percent_rank_k2_p
 
 -- query 29
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (PARTITION BY v4 ORDER BY v2 NULLS FIRST) AS percent_rank_v4_partition_v2 FROM ${case_db}.cume_test ORDER BY v2 DESC, k1, k2;
+SELECT *, PERCENT_RANK() OVER (PARTITION BY v4 ORDER BY v2 NULLS FIRST) AS percent_rank_v4_partition_v2 FROM ${case_db}.cume_test ORDER BY v2 DESC, k1, k2, v1 DESC;
 
 -- query 30
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, ROW_NUMBER() OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS row_number_v1_v3 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, ROW_NUMBER() OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS row_number_v1_v3 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 31
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, RANK() OVER (ORDER BY v1 NULLS FIRST) AS rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, RANK() OVER (ORDER BY v1 NULLS FIRST) AS rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 32
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v3 NULLS FIRST) AS cume_dist_v3, DENSE_RANK() OVER (ORDER BY v1 NULLS FIRST) AS dense_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v3 NULLS FIRST) AS cume_dist_v3, DENSE_RANK() OVER (ORDER BY v1 NULLS FIRST) AS dense_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 33
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v4 NULLS FIRST) AS cume_dist_v4, NTILE(5) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS ntile_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v4 NULLS FIRST) AS cume_dist_v4, NTILE(5) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS ntile_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 34
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, LAG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lag_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, LAG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lag_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 35
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, LEAD(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lead_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, LEAD(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lead_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 36
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v3 NULLS FIRST) AS cume_dist_v3, FIRST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS first_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v3 NULLS FIRST) AS cume_dist_v3, FIRST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS first_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 37
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v4 NULLS FIRST) AS cume_dist_v4, LAST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v4 NULLS FIRST) AS cume_dist_v4, LAST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 38
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, ROW_NUMBER() OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS row_number_v1_v3 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, ROW_NUMBER() OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS row_number_v1_v3 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 39
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2, RANK() OVER (ORDER BY v1 NULLS FIRST) AS rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2, RANK() OVER (ORDER BY v1 NULLS FIRST) AS rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 40
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v3 NULLS FIRST) AS percent_rank_v3, DENSE_RANK() OVER (ORDER BY v1 NULLS FIRST) AS dense_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v3 NULLS FIRST) AS percent_rank_v3, DENSE_RANK() OVER (ORDER BY v1 NULLS FIRST) AS dense_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 41
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v4 NULLS FIRST) AS percent_rank_v4, NTILE(5) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS ntile_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v4 NULLS FIRST) AS percent_rank_v4, NTILE(5) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS ntile_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 42
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, LAG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lag_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, LAG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lag_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 43
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2, LEAD(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lead_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2, LEAD(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS lead_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 44
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v3 NULLS FIRST) AS percent_rank_v3, FIRST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS first_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v3 NULLS FIRST) AS percent_rank_v3, FIRST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST) AS first_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 45
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v4 NULLS FIRST) AS percent_rank_v4, LAST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v4 NULLS FIRST) AS percent_rank_v4, LAST_VALUE(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_value_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 46
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, PERCENT_RANK() OVER (ORDER BY v3 NULLS FIRST) AS percent_rank_v3 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, PERCENT_RANK() OVER (ORDER BY v3 NULLS FIRST) AS percent_rank_v3 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 47
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 48
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v3) AS cume_dist_v3, PERCENT_RANK() OVER (ORDER BY v3) AS percent_rank_v3 FROM ${case_db}.cume_test WHERE v3 IS NOT NULL ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v3) AS cume_dist_v3, PERCENT_RANK() OVER (ORDER BY v3) AS percent_rank_v3 FROM ${case_db}.cume_test WHERE v3 IS NOT NULL ORDER BY k1, k2, v1;
 
 -- query 49
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v4 DESC) AS cume_dist_v4, PERCENT_RANK() OVER (ORDER BY v1 DESC) AS percent_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v4 DESC) AS cume_dist_v4, PERCENT_RANK() OVER (ORDER BY v1 DESC) AS percent_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1 DESC;
 
 -- query 50
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (PARTITION BY k1 ORDER BY k2) AS percent_rank_k1_partition_k2, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (PARTITION BY k1 ORDER BY k2) AS percent_rank_k1_partition_k2, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 51
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (PARTITION BY v3 ORDER BY v4 NULLS FIRST) AS percent_rank_v3_partition_v4, PERCENT_RANK() OVER (PARTITION BY v4 ORDER BY v3 NULLS FIRST) AS percent_rank_v4_partition_v3 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (PARTITION BY v3 ORDER BY v4 NULLS FIRST) AS percent_rank_v3_partition_v4, PERCENT_RANK() OVER (PARTITION BY v4 ORDER BY v3 NULLS FIRST) AS percent_rank_v4_partition_v3 FROM ${case_db}.cume_test ORDER BY k1, k2, v1 DESC;
 
 -- query 52
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, AVG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS avg_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, AVG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS avg_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 53
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, SUM(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sum_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v2 NULLS FIRST) AS cume_dist_v2, SUM(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sum_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 54
 -- @order_sensitive=true
-SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, MIN(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS min_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, CUME_DIST() OVER (ORDER BY v1 NULLS FIRST) AS cume_dist_v1, MIN(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS min_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 55
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, AVG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS avg_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, AVG(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS avg_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 56
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2, SUM(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sum_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v2 NULLS FIRST) AS percent_rank_v2, SUM(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sum_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;
 
 -- query 57
 -- @order_sensitive=true
-SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, MIN(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS min_v2 FROM ${case_db}.cume_test ORDER BY k1, k2;
+SELECT *, PERCENT_RANK() OVER (ORDER BY v1 NULLS FIRST) AS percent_rank_v1, MIN(v2) OVER (ORDER BY v1 NULLS FIRST, v3 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS min_v2 FROM ${case_db}.cume_test ORDER BY k1, k2, v1;

@@ -67,7 +67,7 @@ pub(super) fn raw_operation_envelope(max_wait_millis: u64) -> proto::TaskOperati
 
 fn raw_query_options() -> proto::QueryOptions {
     proto::QueryOptions {
-        pipeline_dop: 2,
+        task_concurrency: Some(2),
         ..Default::default()
     }
 }

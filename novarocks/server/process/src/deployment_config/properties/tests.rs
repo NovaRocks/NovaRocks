@@ -15,9 +15,46 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observe decoded private bytes and physical origins before declaration lookup.
+//! Observe decoded bytes and the original property locations for diagnostics.
 
 use super::{PropertyError, PropertyErrorKind, read};
+
+#[test]
+fn invalid_task_inputs_are_rejected_at_the_role_property_on_both_roles() {
+    use crate::deployment_config::{Diagnostic, DiagnosticKind, FilePurpose};
+    use crate::launch::tests::prepare_task_config;
+    use novarocks_cluster_types::ClusterRole;
+    let fixture = tempfile::tempdir().unwrap();
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        for (name, values) in [
+            ("task.concurrency", &["0", "3", "-1", "2147483648"][..]),
+            (
+                "task.max-worker-threads",
+                &["0", "-1", "0C", "C", "2c", "1.5C", "2147483648C"][..],
+            ),
+            ("task.max-drivers-per-task", &["0", "-1", "2147483648"][..]),
+            ("task.min-drivers", &["0", "1C"][..]),
+            ("task.min-drivers-per-task", &["-1", "2147483648"][..]),
+            ("task.initial-splits-per-node", &["0", "1.5"][..]),
+            (
+                "task.split-concurrency-adjustment-interval",
+                &["0ms", "999us", "1"][..],
+            ),
+        ] {
+            for value in values {
+                let property = format!("{name}={value}\n");
+                let Err(error) = prepare_task_config(fixture.path(), role, &property, "") else {
+                    panic!("accepted {property}");
+                };
+                let diagnostic = error.downcast_ref::<Diagnostic>().unwrap();
+                assert_eq!(diagnostic.kind, DiagnosticKind::InvalidValue, "{property}");
+                assert_eq!(diagnostic.source.key.as_deref(), Some(name));
+                assert_eq!(diagnostic.source.purpose, FilePurpose::Server);
+                assert!(diagnostic.source.line.is_some());
+            }
+        }
+    }
+}
 
 #[test]
 fn matches_java_input_stream_and_airlift_trim() {

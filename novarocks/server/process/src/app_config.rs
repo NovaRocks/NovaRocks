@@ -324,7 +324,12 @@ pub struct RuntimeConfig {
     pub io_coalesce_read_enable: bool,
     pub io_coalesce_read_max_buffer_size: u64,
     pub io_coalesce_read_max_distance_size: u64,
+    /// Coordinator CPU executor only.
     pub pipeline_exec_thread_pool_thread_num: usize,
+    /// Driver pool size and task defaults owned by the worker.
+    pub driver_threads: usize,
+    pub task_concurrency: Option<i32>,
+    pub max_drivers_per_task: i32,
     /// Already resolved separately for each role, including automatic sizing.
     pub coordination_runtime_worker_threads: std::num::NonZeroUsize,
     pub data_runtime_worker_threads: usize,
@@ -896,6 +901,8 @@ fn default_object_storage_retry_log_first_n() -> u32 {
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
+        let parallelism =
+            std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN);
         Self {
             task_termination_timeout_ms: default_task_termination_timeout_ms(),
             shutdown_grace_period_ms: default_shutdown_grace_period_ms(),
@@ -947,8 +954,10 @@ impl Default for RuntimeConfig {
             io_coalesce_read_max_buffer_size: default_io_coalesce_read_max_buffer_size(),
             io_coalesce_read_max_distance_size: default_io_coalesce_read_max_distance_size(),
             pipeline_exec_thread_pool_thread_num: default_pipeline_exec_thread_pool_thread_num(),
-            coordination_runtime_worker_threads: std::thread::available_parallelism()
-                .unwrap_or(std::num::NonZeroUsize::MIN),
+            driver_threads: parallelism.get(),
+            task_concurrency: None,
+            max_drivers_per_task: i32::MAX,
+            coordination_runtime_worker_threads: parallelism,
             data_runtime_worker_threads: default_data_runtime_worker_threads(),
             data_runtime_max_blocking_threads: default_data_runtime_max_blocking_threads(),
             scan_io_worker_threads: default_scan_io_worker_threads(),
@@ -1100,7 +1109,7 @@ impl RuntimeConfig {
         .with_context(|| format!("resolve runtime.mem_limit '{}'", self.mem_limit))
     }
 
-    /// Get the actual number of executor threads.
+    /// Get the actual number of coordinator CPU executor threads.
     /// Returns CPU cores if configured as 0.
     pub fn actual_exec_threads(&self) -> usize {
         if self.pipeline_exec_thread_pool_thread_num > 0 {

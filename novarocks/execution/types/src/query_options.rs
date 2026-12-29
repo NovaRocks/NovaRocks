@@ -22,7 +22,11 @@ pub struct QueryOptions {
     pub query_max_run_time_ms: Option<u64>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
-    pub pipeline_dop: Option<i32>,
+    /// Explicit session requests. Omission leaves the worker's own settings in force.
+    pub task_concurrency: Option<i32>,
+    pub max_drivers_per_task: Option<i32>,
+    /// FE deployment input for planning and position-shard routing only.
+    pub coordinator_task_concurrency: Option<i32>,
     pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,

@@ -51,6 +51,8 @@ fn unused_port() -> u16 {
 fn execution_runtime_config() -> ExecutionRuntimeConfig {
     ExecutionRuntimeConfig {
         driver_threads: 1,
+        task_concurrency: None,
+        max_drivers_per_task: i32::MAX,
         driver_time_slice:
             novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
         exchange_send_buffer_bytes: 1,
@@ -946,7 +948,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     let deployment = protocol::TaskDescriptor {
         identity: Some(encode_task_identity(identity)),
         coordinator_process_id: encode_node_execution_ref(node_execution).coordinator_process_id,
-        pipeline_dop: 1,
+        width: Some(protocol::task_descriptor::Width::Bound(1)),
         topology: Some(Default::default()),
     };
     // Exercise the composed decoder under an actual RPC ingress permit

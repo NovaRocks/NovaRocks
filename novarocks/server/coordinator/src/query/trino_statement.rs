@@ -833,7 +833,7 @@ async fn only_executed_session_assignments_require_a_fresh_set_decision() {
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         async |mut service, workload, request| {
             service.set_test_topology(super::tests::ready_statement_topology());
-            let definition = "WITH SESSION novarocks_pipeline_dop = 2 SELECT 1";
+            let definition = "WITH SESSION task_concurrency = 2 SELECT 1";
             let snapshot = PreparedStatementSnapshot::new(vec![(
                 "p".into(),
                 PreparedStatementDefinition::new(Arc::from(definition)),
@@ -841,15 +841,15 @@ async fn only_executed_session_assignments_require_a_fresh_set_decision() {
             .unwrap();
             for (source, requires_set) in [
                 (
-                    "PREPARE q FROM WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
+                    "PREPARE q FROM WITH SESSION task_concurrency = 2 SELECT 1",
                     false,
                 ),
-                ("RESET SESSION novarocks_pipeline_dop", false),
-                ("SET SESSION novarocks_pipeline_dop = 2", true),
+                ("RESET SESSION task_concurrency", false),
+                ("SET SESSION task_concurrency = 2", true),
                 (definition, true),
                 ("EXECUTE p", true),
                 (
-                    "EXECUTE IMMEDIATE 'WITH SESSION novarocks_pipeline_dop = 2 SELECT 1'",
+                    "EXECUTE IMMEDIATE 'WITH SESSION task_concurrency = 2 SELECT 1'",
                     true,
                 ),
                 ("DESCRIBE INPUT p", true),
@@ -877,7 +877,7 @@ async fn only_executed_session_assignments_require_a_fresh_set_decision() {
                         .iter()
                         .filter(|(_, call)| *call
                             == Call::System(SystemAction::SetSystemSessionProperty(
-                                "novarocks_pipeline_dop".into()
+                                "task_concurrency".into()
                             )))
                         .count(),
                     usize::from(requires_set),
@@ -920,7 +920,7 @@ async fn only_executed_session_assignments_require_a_fresh_set_decision() {
                     session
                         .session_state()
                         .property_inputs()
-                        .raw_system_value("novarocks_pipeline_dop")
+                        .raw_system_value("task_concurrency")
                         .is_none()
                 );
                 session.close();

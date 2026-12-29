@@ -102,9 +102,7 @@ fn receive_and_run(
             compile_rpc_package_with_metadata_hosts_for_test(
                 &compiler,
                 bytes,
-                CompiledTaskOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                },
+                CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                 control,
                 &mut type_host,
                 &mut project_host,
@@ -123,6 +121,8 @@ fn receive_and_run(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                task_concurrency: None,
+                max_drivers_per_task: i32::MAX,
                 driver_time_slice:
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1 << 20,

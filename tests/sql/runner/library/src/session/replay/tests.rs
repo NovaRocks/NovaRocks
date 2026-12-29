@@ -80,10 +80,10 @@ fn an_omitted_setting_keeps_the_positions_of_the_statements_after_it() {
         prepared[0].omissions,
         [Omission {
             property: "novarocks_sql_mode".into(),
-            form: OmittedForm::SetSession
+            form: OmittedForm::Set
         }]
     );
-    assert_eq!(prepared[2].omissions[0].form, OmittedForm::ResetSession);
+    assert_eq!(prepared[2].omissions[0].form, OmittedForm::Reset);
     let target = prepare_step(Engine::NovaRocks, sql, None).unwrap();
     assert!(target.iter().all(
         |statement| statement.submit.as_ref() == Some(&statement.original)
@@ -105,6 +105,10 @@ fn a_mixed_session_prefix_loses_only_its_novarocks_properties() {
         ),
         ("WITH SESSION novarocks_a = 1 SELECT 1", "SELECT 1"),
         (
+            "WITH SESSION novarocks_explain_detail = 'VERBOSE', task_concurrency = 4, max_drivers_per_task = 1 SELECT 1",
+            "WITH SESSION task_concurrency = 4, max_drivers_per_task = 1 SELECT 1",
+        ),
+        (
             "/* keep */ WITH SESSION novarocks_a = 1 WITH t AS (SELECT 1 x) SELECT x FROM t -- novarocks_a",
             "/* keep */ WITH t AS (SELECT 1 x) SELECT x FROM t -- novarocks_a",
         ),
@@ -116,15 +120,29 @@ fn a_mixed_session_prefix_loses_only_its_novarocks_properties() {
         let prepared = reference(sql);
         assert_eq!(prepared[0].submit.as_deref(), Some(expected), "{sql}");
         assert_eq!(prepared[0].original, sql);
-        assert_eq!(prepared[0].omissions[0].form, OmittedForm::WithSession);
+        assert_eq!(prepared[0].omissions[0].form, OmittedForm::With);
         parse_statement(expected).unwrap();
+    }
+}
+
+#[test]
+fn standard_task_requests_are_never_omitted() {
+    for sql in [
+        "SET SESSION task_concurrency = 4",
+        "RESET SESSION task_concurrency",
+        "SET SESSION max_drivers_per_task = 1",
+        "RESET SESSION max_drivers_per_task",
+        "WITH SESSION task_concurrency = 1 SELECT 42",
+    ] {
+        assert_eq!(submitted(sql), [Some(sql.to_owned())]);
+        assert!(reference(sql)[0].omissions.is_empty());
     }
 }
 
 #[test]
 fn text_that_only_mentions_a_novarocks_setting_is_submitted_unchanged() {
     for sql in [
-        "EXECUTE IMMEDIATE 'WITH SESSION novarocks_pipeline_dop = ? SELECT 42 AS value' USING 1",
+        "EXECUTE IMMEDIATE 'WITH SESSION task_concurrency = ? SELECT 42 AS value' USING 1",
         "SELECT 'SET SESSION novarocks_sql_mode = 1' AS novarocks_text",
         "SET SESSION ice_rest.novarocks_like = 1",
         "SET SESSION query_max_run_time = 'novarocks_x'",
@@ -144,21 +162,8 @@ fn text_that_only_mentions_a_novarocks_setting_is_submitted_unchanged() {
 }
 
 #[test]
-fn suite_session_defaults_reach_the_reference_without_novarocks_headers() {
-    let mut session = novarocks_test_trino_client::ClientSession::new("UTC");
-    for (name, value) in [
-        ("novarocks_pipeline_dop", "4"),
-        ("query_max_run_time", "9s"),
-    ] {
-        session.properties.insert(name.into(), value.into());
-    }
-    let omitted = align_reference_session(&mut session);
-    assert_eq!(omitted.len(), 1);
-    assert_eq!(omitted[0].form, OmittedForm::SessionHeader);
-    assert_eq!(
-        session.properties.keys().collect::<Vec<_>>(),
-        ["query_max_run_time"]
-    );
+fn reference_session_advertises_capabilities_and_time_zone() {
+    let session = novarocks_test_trino_client::ClientSession::new("UTC");
     let headers = session.request_headers().unwrap();
     assert_eq!(
         headers["x-trino-client-capabilities"],

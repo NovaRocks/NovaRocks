@@ -855,8 +855,8 @@ fn replay_next(actor: &TrinoClient, uri: &str) -> Result<Option<String>> {
 }
 fn single_statement_admission(actor: &TrinoClient) -> Result<()> {
     for sql in [
-        "SET SESSION novarocks_pipeline_dop = 3; SELECT 1",
-        "SET SESSION novarocks_pipeline_dop = 3; SELECT 'unterminated",
+        "SET SESSION task_concurrency = 4; SELECT 1",
+        "SET SESSION task_concurrency = 4; SELECT 'unterminated",
     ] {
         // The raw Trino actor sends the complete text in one POST.
         let pages = actor.execute(sql)?;
@@ -1140,10 +1140,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
         "USE failed to replace dropped current schema"
     );
     for (sql, expected_effect) in [
-        (
-            "SET SESSION novarocks_pipeline_dop = 1 + 2",
-            "novarocks_pipeline_dop=3",
-        ),
+        ("SET SESSION task_concurrency = 2 + 2", "task_concurrency=4"),
         (
             "SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 1",
             "novarocks_global_runtime_filter_probe_min_selectivity=1.0",
@@ -1214,7 +1211,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
-            "NOVAROCKS_PIPELINE_DOP=1",
+            "TASK_CONCURRENCY=1",
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
@@ -1226,7 +1223,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (
-            "novarocks_pipeline_dop=abc",
+            "task_concurrency=abc",
             (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
         ),
         (

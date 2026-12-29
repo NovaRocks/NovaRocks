@@ -52,11 +52,11 @@ impl TaskNodeExecutionFacts for ClosedPreparationFacts {
         assert_eq!(execution, self.0.execution());
         Ok(EstablishedQueryOptions::new(
             Arc::new(QueryOptions {
-                pipeline_dop: Some(1),
+                task_concurrency: Some(1),
                 ..Default::default()
             }),
             query_options_fingerprint(proto::QueryOptions {
-                pipeline_dop: 1,
+                task_concurrency: Some(1),
                 ..Default::default()
             }),
             crate::connector_scan_test_support::test_support::operation_identity(),

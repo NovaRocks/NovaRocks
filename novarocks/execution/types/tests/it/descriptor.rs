@@ -395,5 +395,8 @@ fn the_descriptor_exposes_its_typed_facts() {
         node.query_execution_id(),
         descriptor.identity().query_execution_id()
     );
-    assert_eq!(descriptor.pipeline_dop().get(), 4);
+    assert_eq!(
+        descriptor.width(),
+        std::num::NonZeroUsize::new(4).unwrap().into()
+    );
 }

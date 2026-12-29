@@ -146,6 +146,7 @@ marker_registry! {
     CATALOG_RUNTIME_MATERIALIZED => ("NOVAROCKS_CATALOG_RUNTIME_MATERIALIZED", Catalog, Observation(CatalogMaterialization), ["catalog"]),
     CONNECTOR_PAGE_SOURCE_CLOSE => ("NOVAROCKS_CONNECTOR_PAGE_SOURCE_CLOSE", Reader, Observation(ReaderMarker), ["plan_node", "sequence"]),
     CONNECTOR_PAGE_SOURCE_OPEN => ("NOVAROCKS_CONNECTOR_PAGE_SOURCE_OPEN", Reader, Observation(ReaderMarker), ["plan_node", "sequence"]),
+    CONNECTOR_SCAN_OUTPUT_PRESSURE => ("NOVAROCKS_CONNECTOR_SCAN_OUTPUT_PRESSURE", Reader, Observation(ReaderMarker), ["plan_node", "slot", "paused"]),
     CONNECTOR_SCAN_FIRST_CHUNK => ("NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK", Reader, Observation(ReaderMarker), ["connector_name", "plan_node", "scheduled_split_sequence_id", "rows"]),
     CONNECTOR_UNIT_READER_CLOSE => ("NOVAROCKS_CONNECTOR_UNIT_READER_CLOSE", Reader, Observation(ReaderMarker), ["batches_delivered", "catalog_name", "catalog_version", "connector_name", "page_index_attempts", "page_index_rows_pruned", "rows_decoded", "scheduled_split_sequence_id"]),
     CONNECTOR_READER_CLOSE_HELD => ("NOVAROCKS_CONNECTOR_READER_CLOSE_HELD", Reader, FaultInjection, ["backend", "execution_id", "plan_node", "split_sequence", "stage", "task", "token"]),

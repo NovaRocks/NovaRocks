@@ -126,12 +126,17 @@ pub fn inbound_header(node: i32, delivery: ExchangeDeliveryRequirement) -> usize
 }
 pub fn descriptor(
     identity: TaskIdentity,
-    dop: usize,
+    width: novarocks_execution_types::descriptor::TaskWidth,
     topology: usize,
 ) -> Result<usize, CreationSizeOverflow> {
     let coordinator = message(1, 16)?;
+    use novarocks_execution_types::descriptor::TaskWidth;
+    let choice = match width {
+        TaskWidth::WorkerLocal => message(9, 0)?,
+        TaskWidth::Bound(dop) => uint(10, dop.get() as u64),
+    };
     add(
-        add(message(1, task(identity)?)?, uint(3, dop as u64))?,
+        add(message(1, task(identity)?)?, choice)?,
         add(message(5, topology)?, message(8, coordinator)?)?,
     )
 }

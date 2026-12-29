@@ -78,7 +78,7 @@ HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输
 
 `--list-suites` 列出注册套件，包括 explicit-only。`--list-declarations` 输出 schema 1，包含成员及其功能、自有输入、环境输入、重项依据和暂停原因。列举不启动集群。`--suite all` 按原生 manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合。`--list-extensions` 列出 runner 指令。执行前提供选中套件所需配置与 fixture，隔离 REST 套件仍由 runner 启停私有 fixture。 [SQL 文法扩展](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md) · [fixture 操作](../../docker/iceberg-rest/README.md)
 
-一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务。独占 MV 成员可使用 [OSS 独占项目](../../docker/iceberg-rest/README.md#阿里云-oss-开发机)，例如 `iceberg-ivm/iceberg_mv_demand_filter`。此时按独占配置绑定角色凭据和存储类型。要求 READY 数据集、静态 MinIO 凭据或发布 hook 的成员仍需相应输入。
+一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务。独占 MV 成员可使用 [OSS 独占项目](../../docker/iceberg-rest/README.md#阿里云-oss-开发机)，例如 `iceberg-ivm/iceberg_mv_demand_filter`。此时按独占配置绑定角色凭据和存储类型。孤儿文件用例按批次选择存储，经 REST 确认原表路径后，在 OSS 上使用任务 SDK 写入并核实对象已删除。要求 READY 数据集或发布 hook 的成员仍需相应输入。
 
 `-- @tags=test-capability:mv-index-first-scan-hold` 仅用于本用例明确重启的 FE。runner 在该代启动前授权，首轮在读取目录名单前等待。把标签放在需要冷索引或独占前台故障的首、末步骤上，单步只标一次。该代最后一个标记步骤后释放，下一代须独立声明。自动发现和后台发布顺序由 System 场景验证。
 
@@ -99,7 +99,7 @@ HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输
 
 字符串用单引号，界定标识符用双引号。关系有别名时，用该别名限定列。
 `WITH SESSION` 作用于整条根查询，也适用于被 `EXPLAIN ANALYZE` 解释的查询。例如
-`WITH SESSION novarocks_pipeline_dop = 1 SELECT CAST(1 AS integer) AS "value";`。
+`WITH SESSION task_concurrency = 1 SELECT CAST(1 AS integer) AS "value";`。
 
 ## 验证、录制与差分
 
@@ -310,7 +310,7 @@ time_zone = "Asia/Shanghai"
 
 声明缺失或有未知键即启动失败。runner 每次请求发送该时区，客户端能力固定为 `PARAMETRIC_DATETIME,VARIANT`。每个用例持有独立 catalog/schema/属性，逐页累积会话变化，成功结束才应用；每步覆盖 `query_timeout`。FE 重启后保留会话事实并重建 HTTP 连接池。固定请求时区不宣称已经交付新的 SQL 时区语义。
 
-[suite manifest](correctness/optimizer/suite.toml) 还可声明可选的初始会话输入，例如 optimizer 的 `[session] pipeline_dop = 5`。该正整数只影响声明它的 suite；缺省保留原默认，未知键和 0 明确拒绝。声明随原生 suite 输入及 hash 保留。Trino 将它写入每个用例的初始客户端属性，通过请求头发送，不插入隐藏的 SET；普通 SQL SET 可覆盖，重建 HTTP 连接池保留已经生效的值。历史 MySQL 基线适配曾读取同一版本化声明，当前 runner 仅使用 Trino。CLI 外加 `--target-session-sql` 仍属于 DIAGNOSTIC，不能代替这项语料输入。
+回归套件按连接配置初始化会话。需要固定计算宽度的用例在 SQL 中显式使用 `SET SESSION task_concurrency = 4` 或 `WITH SESSION task_concurrency = 4`。跨端重放对两端保留相同设置。CLI 外加 `--target-session-sql` 属于 DIAGNOSTIC。
 
 ### 旧格式块与转换
 

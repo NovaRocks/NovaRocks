@@ -157,6 +157,9 @@ impl CoordinatorQueryCompiler {
             if let Err(error) = connector_source.handoff_completed_in(
                 planning_cpu,
                 &mut Some(CompletedReadCpuInput::ExplainRender {
+                    explicit_concurrency: query_options
+                        .as_ref()
+                        .is_some_and(|o| o.task_concurrency.is_some()),
                     budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
                     control: control.clone(),
                 }),

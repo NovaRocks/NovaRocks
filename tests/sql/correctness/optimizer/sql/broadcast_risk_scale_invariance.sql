@@ -39,11 +39,13 @@ SET SESSION join_max_broadcast_table_size = '100MB';
 -- @explain_contains=HASH JOIN (BROADCAST
 SELECT COUNT() AS cnt FROM probe_1x p JOIN build_1x b ON p.k = b.k;
 
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT() AS cnt FROM probe_1x p JOIN build_1x b ON p.k = b.k;
 
 -- @explain_contains=HASH JOIN (BROADCAST
 SELECT COUNT() AS cnt FROM probe_10x p JOIN build_10x b ON p.k = b.k;
 
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT() AS cnt FROM probe_10x p JOIN build_10x b ON p.k = b.k;

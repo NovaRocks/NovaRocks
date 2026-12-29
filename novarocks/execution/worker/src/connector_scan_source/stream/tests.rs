@@ -203,7 +203,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     use novarocks_local_program::SlotId;
     use novarocks_resource_api::stop::StopSource;
     use novarocks_scalar_types::FunctionValueType;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::time::{Duration, Instant, SystemTime};
 
     const NODE: i32 = 17;

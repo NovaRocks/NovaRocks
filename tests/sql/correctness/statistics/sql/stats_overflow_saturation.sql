@@ -33,6 +33,7 @@ ANALYZE ${case_db}.oq12_stats_big_b;
 -- @explain_contains=oq12_stats_big_b
 -- @explain_not_contains=rows=>=
 -- @explain_not_contains=9223372036854775807
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT COUNT(*)
 FROM ${case_db}.oq12_stats_big_a a
 CROSS JOIN ${case_db}.oq12_stats_big_b b;

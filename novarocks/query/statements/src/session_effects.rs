@@ -170,7 +170,7 @@ mod tests {
         let registry = SessionPropertyRegistry::new().unwrap();
         let mut effects = SessionEffects::property(
             registry
-                .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Integer(-2))
+                .prepare_sql("task_concurrency", SessionPropertyValue::Integer(2))
                 .unwrap(),
         );
         effects.append(SessionEffects::property(
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(
             effects.set_properties().collect::<Vec<_>>(),
             [
-                ("novarocks_pipeline_dop".into(), "-2".into()),
+                ("task_concurrency".into(), "2".into()),
                 ("query_max_run_time".into(), "7s".into()),
                 ("query_max_run_time".into(), "11s".into())
             ]
@@ -200,12 +200,10 @@ mod tests {
         let mut state = SessionSqlState::default();
         state.apply_effects(&effects).unwrap();
         assert_eq!(
-            state
-                .render_session_property("novarocks_pipeline_dop")
-                .as_deref(),
-            Some("-2")
+            state.render_session_property("task_concurrency").as_deref(),
+            Some("2")
         );
-        assert_eq!(state.execution_settings().pipeline_dop(), None);
+        assert_eq!(state.execution_settings().task_concurrency(), Some(2));
         assert_eq!(
             state.execution_settings().query_max_run_time(),
             Some(std::time::Duration::from_secs(11))

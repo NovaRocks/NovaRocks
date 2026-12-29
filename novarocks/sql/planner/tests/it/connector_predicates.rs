@@ -206,6 +206,7 @@ fn explain(level: ExplainLevel) -> SqlCompileIntent {
 fn tree(completed: &SqlCompletedPlan, level: ExplainLevel) -> Vec<String> {
     render_completed_plan_tree_with_display(
         completed.plan(),
+        false,
         completed.display_annotations(),
         level,
         ExplainRenderBudget::default(),
@@ -513,6 +514,7 @@ fn explain_long_in_uses_the_existing_tree_and_contract_budgets() {
     let small = ExplainRenderBudget::try_new(1024, constraint.len() - 1).unwrap();
     let error = render_completed_plan_tree_with_display(
         completed.plan(),
+        false,
         completed.display_annotations(),
         ExplainLevel::Normal,
         small,

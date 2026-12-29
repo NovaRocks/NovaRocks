@@ -211,8 +211,8 @@ mod tests {
                 ResultWindowClass::Local,
             ),
             (
-                "EXPLAIN ANALYZE VERBOSE WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
-                "WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
+                "EXPLAIN ANALYZE VERBOSE WITH SESSION task_concurrency = 2 SELECT 1",
+                "WITH SESSION task_concurrency = 2 SELECT 1",
                 ResultWindowClass::Internal,
             ),
         ] {

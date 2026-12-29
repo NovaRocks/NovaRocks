@@ -45,7 +45,7 @@ under the License.
 
 | 按原名查 | 当前判断 | 业务影响 |
 |---|---|---|
-| `task.concurrency`、`task_concurrency` | 部署显式设置被拒。会话接受 4，3 校验失败，合法值也无执行效果 | [同一连接验证](cutover.md)。不能用 SHOW SESSION 的变化证明并行度变化 |
+| `task.concurrency`、`task_concurrency` | 两端接受 4，3 校验失败。会话请求优先，普通扫描路数另定 | [同一连接验证](cutover.md)。不能用 SHOW SESSION 的变化证明并行度变化 |
 | `query.max-run-time`、`query_max_run_time` | 有效。会话确定后按总时限约束，含排队和等待计算节点 | 比较[时限](../configuration/session-usage.md#query_max_run_time)、排队时间与终页。等待可能耗尽可执行时间 |
 | `query.max-execution-time`、`query_max_execution_time` | 不支持，合法的会话时长 `'1s'` 也被拒 | [Trino 的执行时限](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/properties-query-management.md#querymax-execution-time)排除规划和排队。改成总时限会提前终止部分请求 |
 | `query.max-cpu-time`、`query.max-scan-physical-bytes`、`query.max-write-physical-size` | 显式配置被拒。会话形式 `query_max_cpu_time`、`query_max_scan_physical_bytes`、`query_max_write_physical_size` 也不支持 | 观察到 CPU 或物理输入统计无法代替强制限额。依赖上限保护成本或租户的作业须先具备等价保护 |

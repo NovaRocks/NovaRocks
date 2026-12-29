@@ -1451,6 +1451,11 @@ pub trait ConnectorPageSourceProvider: Send + Sync {
 /// let _ = factory.create_page_source_provider(request, request.clone(), options);
 /// ```
 pub trait ConnectorPageSourceProviderFactory: Send + Sync {
+    /// Independent splits of one unordered table scan may share the provider.
+    fn supports_parallel_table_scan(&self) -> bool {
+        false
+    }
+
     /// Exact catalog generation whose task-owned connector this factory opens.
     fn binding(&self) -> &ConnectorReadBinding;
 
