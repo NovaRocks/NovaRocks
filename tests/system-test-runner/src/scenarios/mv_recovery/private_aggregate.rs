@@ -96,9 +96,9 @@ pub(super) fn with_successor<T>(
                     )
                 })
                 .into_iter()
+                .chain(source_read_properties())
                 .collect(),
         )?;
-        disable_observation_caches(&mut launch);
         launch.rpc_trust_fixture = launch
             .rpc_trust_fixture
             .with_deployment_id(&peer_name.replace('-', "_"))?;

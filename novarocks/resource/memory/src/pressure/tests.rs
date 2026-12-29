@@ -132,10 +132,10 @@ fn ratio_and_query_subtraction_widen_before_arithmetic() {
     let mut reading = sample(u64::MAX, u64::MAX);
     reading.accounted_bytes = Some(i64::MIN);
     reading.outstanding_growth_bytes = Some(u64::MAX);
-    assert_eq!(target(layout, &reading, 0), Some(0));
+    assert_eq!(target(layout, &reading), Some(0));
     reading.accounted_bytes = Some(i64::MAX);
     reading.outstanding_growth_bytes = Some(1);
-    assert_eq!(target(layout, &reading, 0), Some(i64::MAX as u64 - 1));
+    assert_eq!(target(layout, &reading), Some(i64::MAX as u64 - 1));
 }
 
 #[test]
