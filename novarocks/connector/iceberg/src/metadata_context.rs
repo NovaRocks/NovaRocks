@@ -926,20 +926,14 @@ impl IcebergMetadataContext {
         request_context: &ConnectorRequestContext,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         ConnectorOperationControl::check_active(request_context)?;
-        let renewal = loaded.attempt_access_if_vended();
         let binding = self
             .resources
             .planning_binding()
             .for_request(request_context.clone());
-        let mut scoped = IcebergPhysicalTable::request_scoped(
-            &loaded.table,
+        crate::loaded_table::IcebergAttemptTableAccess::freeze(loaded).reacquired_request_scoped(
             binding,
             self.resources.catalog_runtime().iceberg_runtime().clone(),
-        )?;
-        if let Some(renewal) = renewal {
-            scoped = scoped.with_attempt_access(renewal);
-        }
-        Ok(scoped)
+        )
     }
 
     /// Request-scoped variant retaining connector error classification for the
@@ -1330,20 +1324,7 @@ impl IcebergMetadataContext {
         };
         // A control-generation cache hit retains its generation FileIO. Rebuild
         // only this operation's table view before any manifest read can use it.
-        let renewal = loaded.attempt_access_if_vended();
-        let binding = self
-            .resources
-            .planning_binding()
-            .for_request(request_context.clone());
-        let mut scoped = IcebergPhysicalTable::request_scoped(
-            &loaded.table,
-            binding,
-            self.resources.catalog_runtime().iceberg_runtime().clone(),
-        )?;
-        if let Some(renewal) = renewal {
-            scoped = scoped.with_attempt_access(renewal);
-        }
-        Ok(scoped)
+        self.scope_original_observed_table(loaded, request_context)
     }
 
     fn load_table_original_unbound(

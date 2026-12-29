@@ -1100,38 +1100,6 @@ impl IcebergPhysicalTable {
     pub fn into_table(self) -> crate::iceberg::table::Table {
         self.table
     }
-
-    /// Rebuild a REST-vended table's FileIO from the request-local resolver.
-    ///
-    /// This copies only immutable metadata identity, never the source table's
-    /// FileIO. A later action can therefore derive its table from persisted
-    /// staged metadata without cloning or reusing the prepare action's
-    /// request-local object-store capability.
-    pub(crate) fn request_scoped(
-        table: &crate::iceberg::table::Table,
-        binding: crate::access_binding::IcebergReadBinding,
-        runtime: crate::iceberg::Runtime,
-    ) -> Result<Self, ConnectorError> {
-        let metadata_location = table.metadata_location().map(str::to_owned);
-        let file_io_location = metadata_location
-            .as_deref()
-            .unwrap_or_else(|| table.metadata().location());
-        let mut builder = crate::iceberg::table::Table::builder()
-            .runtime(runtime)
-            .identifier(table.identifier().clone())
-            .metadata(table.metadata_ref())
-            .readonly(table.readonly())
-            .file_io(crate::fs_io::metadata_file_io(file_io_location, binding));
-        if let Some(metadata_location) = metadata_location {
-            builder = builder.metadata_location(metadata_location);
-        }
-        builder.build().map(Self::new).map_err(|error| {
-            ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                format!("rebuild request-scoped Iceberg table: {error}"),
-            )
-        })
-    }
 }
 
 /// Per-control-generation cache of connector-private physical table state.
