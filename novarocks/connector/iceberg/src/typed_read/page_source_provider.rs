@@ -203,11 +203,7 @@ impl IcebergPreparedPageSource {
             .as_ref()
             .ok_or_else(|| invalid("iceberg preparation planned data without its parsed footer"))?;
         let planned = plan_iceberg_prepared_input(PreparedInputRequest {
-            hidden: &self
-                .verified
-                .as_ref()
-                .expect("prepared split verified")
-                .hidden,
+            verified: self.verified.as_ref().expect("prepared split verified"),
             relation: &relation,
             split: &self.split,
             columns: &self.columns,

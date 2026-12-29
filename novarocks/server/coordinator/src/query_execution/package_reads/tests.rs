@@ -54,7 +54,7 @@ use novarocks_query::preparation::package_reads::FrozenReadEncoding;
 use novarocks_query::preparation::package_reads::author_frozen_reads;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct FixtureColumn;
+struct FixtureColumn(u8);
 impl ColumnHandle for FixtureColumn {}
 
 #[derive(Debug)]
@@ -109,6 +109,15 @@ fn fixture() -> (
     PhysicalPlan,
     BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) {
+    fixture_columns(&[("c", 3)])
+}
+
+fn fixture_columns(
+    projected: &[(&str, u8)],
+) -> (
+    PhysicalPlan,
+    BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
+) {
     let selected_catalog_name = CatalogName::parse("fixture_catalog").unwrap();
     let adapter = ReadRuntimeAdapter::new(Arc::new(FixtureRuntime {
         binding: novarocks_connector_types::ConnectorReadBinding::new(
@@ -117,9 +126,12 @@ fn fixture() -> (
         ),
     }));
     let binding = adapter.binding();
-    let column = ConnectorColumnReference {
-        column_payload: encoded(binding, ConnectorCodecCategory::ReadColumn, 3),
-    };
+    let columns: Vec<_> = projected
+        .iter()
+        .map(|&(_, id)| ConnectorColumnReference {
+            column_payload: encoded(binding, ConnectorCodecCategory::ReadColumn, id),
+        })
+        .collect();
     let input_version = ConnectorReadInputVersion::try_new(vec![9]).unwrap();
     let relation = Relation::Data(DataRelation {
         read: ConnectorReadReference {
@@ -132,10 +144,13 @@ fn fixture() -> (
             ),
         },
         selection_digest: [8; 32],
-        schema: Box::from([RelationField {
-            column: column.clone(),
-            ty: ValueType::new(DataType::Int32, true),
-        }]),
+        schema: columns
+            .iter()
+            .map(|column| RelationField {
+                column: column.clone(),
+                ty: ValueType::new(DataType::Int32, true),
+            })
+            .collect(),
         provided_properties: PhysicalProperties {
             local: novarocks_physical_plan::LocalLayout::Unknown,
             distribution: Distribution::Unconstrained,
@@ -146,25 +161,34 @@ fn fixture() -> (
     let occurrence = ConnectorReadOccurrenceId::new(1);
     let mut fragment = FragmentBuilder::new(FragmentId::new(1));
     let scan = fragment.reserve_node_id().unwrap();
-    let value = fragment
-        .add_value(
-            ValueType::new(DataType::Int32, true),
-            ValueOrigin::ConnectorField {
-                scan_node: scan,
-                field: column.clone(),
-            },
-        )
-        .unwrap();
+    let values: Vec<_> = columns
+        .iter()
+        .map(|column| {
+            fragment
+                .add_value(
+                    ValueType::new(DataType::Int32, true),
+                    ValueOrigin::ConnectorField {
+                        scan_node: scan,
+                        field: column.clone(),
+                    },
+                )
+                .unwrap()
+        })
+        .collect();
     fragment
         .add_scan(
             scan,
             NodeKind::Scan {
                 occurrence,
                 relation: Box::new(relation),
-                connector_outputs: Box::from([(column.clone(), value)]),
+                connector_outputs: columns
+                    .iter()
+                    .cloned()
+                    .zip(values.iter().copied())
+                    .collect(),
                 residuals: Box::default(),
             },
-            Box::from([value]),
+            values.into_boxed_slice(),
         )
         .unwrap();
     let fragment = fragment
@@ -185,11 +209,19 @@ fn fixture() -> (
 
     // These declarations come from the fixture connector, independently of the
     // plan's relation fields. No SDK or production I/O is needed for this join.
-    let schema = Arc::new(Schema::new(vec![Field::new("c", DataType::Int32, true)]));
+    let schema = Arc::new(Schema::new(
+        projected
+            .iter()
+            .map(|&(name, _)| Field::new(name, DataType::Int32, true))
+            .collect::<Vec<_>>(),
+    ));
     let storage = ValueTypeStorageLifetime::pure();
     let execution = ConnectorReadExecutionSchema::try_new(
         schema.clone(),
-        Box::from([FunctionValueType::new(DataType::Int32, true)]),
+        projected
+            .iter()
+            .map(|_| FunctionValueType::new(DataType::Int32, true))
+            .collect(),
         storage.clone(),
     )
     .unwrap();
@@ -199,24 +231,34 @@ fn fixture() -> (
             .unwrap();
     let encoding = FrozenReadEncoding {
         detail_relation: None,
-        columns: Box::from([(
-            column,
-            novarocks_sql::compiler::fixtures::connector_read_column_need(
-                0,
-                "c",
-                ValueType::new(DataType::Int32, true),
-                ConnectorValueType::Integer,
-            )
-            .unwrap(),
-        )]),
-        assignments: vec![
-            Assignment::try_new(
-                "c",
-                adapter.wrap_column(FixtureColumn),
-                ConnectorValueType::Integer,
-            )
-            .unwrap(),
-        ],
+        columns: columns
+            .into_iter()
+            .zip(projected)
+            .enumerate()
+            .map(|(ordinal, (column, &(name, _)))| {
+                (
+                    column,
+                    novarocks_sql::compiler::fixtures::connector_read_column_need(
+                        ordinal as u32,
+                        name,
+                        ValueType::new(DataType::Int32, true),
+                        ConnectorValueType::Integer,
+                    )
+                    .unwrap(),
+                )
+            })
+            .collect(),
+        assignments: projected
+            .iter()
+            .map(|&(name, id)| {
+                Assignment::try_new(
+                    name,
+                    adapter.wrap_column(FixtureColumn(id)),
+                    ConnectorValueType::Integer,
+                )
+                .unwrap()
+            })
+            .collect(),
         offered_constraint: ConnectorReadConstraint::of_summary(TupleDomain::all()),
         split_samples: Box::default(),
         enforced_predicate: TupleDomain::all(),
@@ -396,6 +438,52 @@ fn ordinary_read_freezes_only_column_bindings_and_keeps_the_planning_values() {
             .domain_for(&column),
         Some(&domain)
     );
+}
+
+#[test]
+fn predicates_keep_the_first_assignment_of_each_scan_column() {
+    use novarocks_connector_types::{ConnectorValue, Domain, ScanColumnId, ScanPredicate};
+
+    let (plan, mut encodings) =
+        fixture_columns(&[("amount", 3), ("amount_copy", 3), ("region", 4)]);
+    let expected = |ordinal| {
+        ScanPredicate::Columns(vec![(
+            ScanColumnId::new(ordinal),
+            ConnectorValueType::Integer,
+        )])
+    };
+    let domain = Domain::single_value(ConnectorValue::Integer(17)).unwrap();
+    for (enforced, unenforced) in [(2, 1), (1, 2)] {
+        let encoding = encodings.values_mut().next().unwrap();
+        let condition = |assignment: usize| {
+            let column = encoding.assignments[assignment].column().clone();
+            TupleDomain::with_column_domains([(column, domain.clone())].into()).unwrap()
+        };
+        encoding.enforced_predicate = condition(enforced);
+        encoding.unenforced_predicate = condition(unenforced);
+        let authored =
+            author_frozen_reads(&plan, &encodings, &SqlCompileControl::unbounded()).unwrap();
+        let scan = authored.values().next().unwrap().scan();
+        assert_eq!(
+            scan.enforced_predicate(),
+            &expected(if enforced == 2 { 2 } else { 0 })
+        );
+        assert_eq!(
+            scan.unenforced_predicate(),
+            &expected(if unenforced == 2 { 2 } else { 0 })
+        );
+    }
+
+    let (_, other) = fixture_columns(&[("customer_id", 5)]);
+    let missing = other.values().next().unwrap().assignments[0]
+        .column()
+        .clone();
+    encodings.values_mut().next().unwrap().enforced_predicate =
+        TupleDomain::with_column_domains([(missing, domain)].into()).unwrap();
+    assert!(matches!(
+        author_frozen_reads(&plan, &encodings, &SqlCompileControl::unbounded()),
+        Err(PackageFreezeError::Read(reason)) if reason.contains("the read does not assign")
+    ));
 }
 
 #[test]

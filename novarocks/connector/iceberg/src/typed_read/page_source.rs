@@ -78,8 +78,10 @@ type FooterCache = HashMap<
 >;
 type FooterCacheGuard<'a> = std::sync::MutexGuard<'a, FooterCache>;
 
+mod layout;
 mod stream;
 use super::delete_manager::VerifiedDeletes;
+use layout::ScanLayout;
 pub(super) use stream::create_verified_stream;
 pub use stream::{
     IcebergParquetPageStream, IcebergPartitionOnlyPageStream, create_iceberg_page_stream,
@@ -1088,7 +1090,7 @@ impl ParquetSplitRequest {
     ) -> IcebergParquetPageSource {
         let hidden_columns = delete_filter
             .as_ref()
-            .map_or_else(Vec::new, |filter| filter.required_hidden_columns().to_vec());
+            .map_or(&[][..], SplitDeleteFilter::required_hidden_columns);
         let prepared_retained_capacity = self.prepared_retained_capacity();
         IcebergParquetPageSource {
             snapshot: self.snapshot,
@@ -1097,8 +1099,7 @@ impl ParquetSplitRequest {
             name_mapping: self.name_mapping,
             partition_spec: admitted.partition_spec,
             partition_values: admitted.partition_values,
-            prefix_len: self.columns.len(),
-            bound_handles: self.columns.into_iter().chain(hidden_columns).collect(),
+            layout: ScanLayout::new(self.columns, hidden_columns),
             delete_filter,
             effective_predicate: admitted.effective_predicate,
             access_binding: self.access_binding,
@@ -1138,7 +1139,7 @@ impl ParquetSplitRequest {
 }
 
 pub(super) struct PreparedInputRequest<'a> {
-    pub(super) hidden: &'a [IcebergColumnHandle],
+    pub(super) verified: &'a VerifiedDeletes,
     pub(super) relation: &'a IcebergReadRelation,
     pub(super) split: &'a IcebergSplit,
     pub(super) columns: &'a [IcebergColumnHandle],
@@ -1248,7 +1249,7 @@ pub(super) fn plan_iceberg_prepared_input(
     request: PreparedInputRequest<'_>,
 ) -> Result<Option<PlannedInput>, ConnectorError> {
     let PreparedInputRequest {
-        hidden,
+        verified,
         relation,
         split,
         columns,
@@ -1295,14 +1296,14 @@ pub(super) fn plan_iceberg_prepared_input(
             split.path()
         ))
     })?;
-    let bound_handles = columns.iter().chain(hidden).cloned().collect::<Vec<_>>();
+    let layout = ScanLayout::new(columns.to_vec(), &verified.hidden);
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
         table_schema: &relation.table_schema,
         file_schema: footer.schema(),
         name_mapping: relation.name_mapping.clone(),
         partition_spec: Some(&relation.partition_spec),
         partition_values: Some(&partition_values),
-        columns: &bound_handles,
+        columns: layout.handles(),
     })?;
     let range = parquet_file_read_range(split.start(), split.length(), split.is_whole_file())?;
     let read = SplitReadPlan::new(&binding, &relation.effective_predicate, footer, range)?;
@@ -1676,10 +1677,7 @@ pub struct IcebergParquetPageSource {
     name_mapping: Option<Arc<NameMapping>>,
     partition_spec: PartitionSpec,
     partition_values: Struct,
-    /// How many leading channels the scan actually asked for.
-    prefix_len: usize,
-    /// The ordered output columns followed by the delete filter's hidden suffix.
-    bound_handles: Vec<IcebergColumnHandle>,
+    layout: ScanLayout,
     delete_filter: Option<SplitDeleteFilter>,
     snapshot: Option<SnapshotParquetRead>,
     effective_predicate: TupleDomain<IcebergColumnHandle>,
@@ -1759,6 +1757,7 @@ impl IcebergParquetPageSource {
         &mut self,
         footer: ParquetMetadataInspection,
     ) -> Result<(), ConnectorError> {
+        let checks = self.layout.predicate_checks(&self.effective_predicate)?;
         self.dynamic_filter_columns = self.dynamic_filter.resolve_columns(&footer);
         // The footer checkpoint judges the whole split at once. A split whose
         // every row group is proven impossible is finished without opening any
@@ -1778,13 +1777,13 @@ impl IcebergParquetPageSource {
             name_mapping: self.name_mapping.clone(),
             partition_spec: Some(&self.partition_spec),
             partition_values: Some(&self.partition_values),
-            columns: &self.bound_handles,
+            columns: self.layout.handles(),
         })?;
         let footer = footer
             .with_split_layout(
                 self.file.read_range()?,
                 &FileProjection::RootIndices(binding.root_projection().to_vec()),
-                binding.dictionary_roots(self.prefix_len, self.read_projection),
+                binding.dictionary_roots(self.layout.prefix_len(), self.read_projection),
             )
             .map_err(map_file_error)?;
 
@@ -1805,10 +1804,9 @@ impl IcebergParquetPageSource {
                 .map(|column| Arc::clone(column.target()))
                 .collect::<Vec<_>>(),
         ));
-        let output_targets = binding
-            .columns()
+        let (scan, _) = self.layout.split(binding.columns());
+        let output_targets = scan
             .iter()
-            .take(self.prefix_len)
             .map(|column| {
                 output_carrier(
                     column.target(),
@@ -1818,11 +1816,8 @@ impl IcebergParquetPageSource {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let checks = self.build_predicate_checks()?;
-        let temporal_output = super::output::temporal_output(
-            &binding.columns()[..self.prefix_len],
-            self.output_projection.as_ref(),
-        )?;
+        let temporal_output =
+            super::output::temporal_output(scan, self.output_projection.as_ref())?;
 
         let read = Arc::new(SplitReadPlan::new(
             &binding,
@@ -1931,7 +1926,7 @@ impl IcebergParquetPageSource {
                 name_mapping: self.name_mapping.clone(),
                 partition_spec: Some(&self.partition_spec),
                 partition_values: Some(&self.partition_values),
-                columns: &self.bound_handles,
+                columns: self.layout.handles(),
             })?;
             if decoder_binding.root_projection() != binding.root_projection() {
                 return Err(corrupt(format!(
@@ -2125,39 +2120,6 @@ impl IcebergParquetPageSource {
     /// The row groups this split proved it need not read.
     pub fn pruned_row_groups(&self) -> &[DynamicFilterRowGroupId] {
         &self.pruned_row_groups
-    }
-
-    /// Bind the effective predicate onto the page's channels.
-    ///
-    /// A constrained column the page does not produce cannot be proved here,
-    /// and silently dropping it would let the scan return rows the predicate
-    /// excludes.
-    fn build_predicate_checks(&self) -> Result<Vec<PredicateCheck>, ConnectorError> {
-        let Some(domains) = self.effective_predicate.domains() else {
-            // An unsatisfiable predicate is handled before any read; reaching
-            // it here would mean the split should never have been opened.
-            return Err(invalid(
-                "iceberg scan opened a split whose effective predicate is unsatisfiable",
-            ));
-        };
-        let mut checks = Vec::with_capacity(domains.len());
-        for (column, domain) in domains {
-            let channel = self
-                .bound_handles
-                .iter()
-                .position(|handle| handle == column)
-                .ok_or_else(|| {
-                    unsupported(format!(
-                        "iceberg scan constrains field id {} that its page does not produce",
-                        column.base_field_id()
-                    ))
-                })?;
-            checks.push(PredicateCheck {
-                channel,
-                domain: domain.clone(),
-            });
-        }
-        Ok(checks)
     }
 }
 
@@ -2467,12 +2429,12 @@ impl IcebergParquetPageSource {
             &file_batch.batch,
             positions.as_ref(),
             &facts,
-            self.prefix_len,
+            self.layout.prefix_len(),
             &mut || self.context.check_active().map_err(map_file_error),
         )?;
 
-        // Deletes and the remaining predicate both judge the complete page,
-        // hidden suffix included, before the suffix is dropped.
+        // Both decisions address the original rows, each on its own columns.
+        let (scan, keys) = self.layout.split(&columns);
         let mut keep = if let Some(delete_filter) = self
             .delete_filter
             .as_ref()
@@ -2486,8 +2448,9 @@ impl IcebergParquetPageSource {
             })?;
             // Equality keys bind against their unique internal projection.
             // Output columns may repeat the same field ID, including aliases.
-            let delete_fields = ArrowSchema::new(page_schema.fields()[self.prefix_len..].to_vec());
-            let delete_columns = columns[self.prefix_len..]
+            let (_, fields) = self.layout.split(page_schema.fields());
+            let delete_fields = ArrowSchema::new(fields.to_vec());
+            let delete_columns = keys
                 .iter()
                 .map(|column| Arc::clone(&column.array))
                 .collect::<Vec<_>>();
@@ -2502,7 +2465,7 @@ impl IcebergParquetPageSource {
             None
         };
         for check in checks.iter() {
-            let column = &columns[check.channel];
+            let column = &scan[check.channel];
             let mask = evaluate_domain(&column.array, &check.domain, self.file.path())?;
             let mask = if column.constant {
                 BooleanArray::from(vec![mask.value(0); rows])
@@ -2524,7 +2487,7 @@ impl IcebergParquetPageSource {
             _ if rows == 0 => return Ok(()),
             _ => OutputRows::Contiguous(0..rows),
         };
-        let output = columns
+        let output = scan
             .iter()
             .zip(output_targets)
             .map(|(source, target)| {

@@ -1613,30 +1613,7 @@ fn a_delete_closure_adds_a_hidden_suffix_that_is_truncated_after_evaluation() {
 
     // An equality delete on `region` needs `region` in the page even though
     // the scan only asked for `id`.
-    let delete_path = std::path::Path::new(&harness.file_name)
-        .parent()
-        .expect("data directory")
-        .join("eq-delete.parquet");
-    write_equality_delete(&delete_path, &["r2", "r5"]);
-    let delete = IcebergDeleteFile::try_new(IcebergDeleteFileParams {
-        partition_spec_id: 0,
-        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
-        content: IcebergDeleteFileContent::EqualityDeletes,
-        path: delete_path.to_string_lossy().to_string(),
-        format: IcebergFileFormat::Parquet,
-        record_count: 2,
-        file_size_in_bytes: fs::metadata(&delete_path).expect("stat").len() as i64,
-        equality_field_ids: vec![2],
-        row_position_lower_bound: None,
-        row_position_upper_bound: None,
-        data_sequence_number: 9,
-        content_offset: None,
-        content_size_in_bytes: None,
-        referenced_data_file: None,
-        decryption_data: None,
-    })
-    .expect("delete descriptor");
-
+    let delete = equality_delete_of(&harness, &["r2", "r5"]);
     let split = build_split(
         &harness.file_name,
         SplitOptions {
@@ -1666,6 +1643,65 @@ fn a_delete_closure_adds_a_hidden_suffix_that_is_truncated_after_evaluation() {
         ids.extend(values.values().iter().copied());
     }
     assert_eq!(ids, vec![0, 1, 3, 4, 6, 7]);
+}
+
+#[test]
+fn an_empty_scan_prefix_can_still_evaluate_a_delete_key() {
+    let harness = harness(2);
+    let schema = iceberg_schema();
+    let split = build_split(
+        &harness.file_name,
+        SplitOptions {
+            deletes: vec![equality_delete_of(&harness, &["r2", "r5"])],
+            ..SplitOptions::whole_file(harness.file_size, (2 * ROWS_PER_GROUP) as i64)
+        },
+    );
+    let mut source = harness
+        .page_source(&split, &table_handle(&schema, false), &[])
+        .unwrap();
+    let mut rows = 0;
+    while let Some(page) = source.next_page().unwrap() {
+        assert_eq!(page.channel_count(), 0);
+        rows += page.position_count();
+    }
+    assert_eq!(rows, 6);
+
+    // A constraint on region must not borrow its only copy from the delete keys.
+    let region = IcebergColumnHandle::base_column_of(&schema, 2).unwrap();
+    let predicate = TupleDomain::with_column_domains(
+        [(region, Domain::only_null(ConnectorValueType::Varchar))].into(),
+    )
+    .unwrap();
+    let handle = table_handle_with_predicate(&schema, predicate);
+    let mut source = harness.page_source(&split, &handle, &[]).unwrap();
+    let error = source.next_page().expect_err("no region assignment");
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+    assert!(error.message().contains("constrains field id 2"));
+}
+
+fn equality_delete(
+    delete_path: &Path,
+    record_count: i64,
+    equality_field_ids: Vec<i32>,
+) -> IcebergDeleteFile {
+    IcebergDeleteFile::try_new(IcebergDeleteFileParams {
+        partition_spec_id: 0,
+        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
+        content: IcebergDeleteFileContent::EqualityDeletes,
+        path: delete_path.to_string_lossy().to_string(),
+        format: IcebergFileFormat::Parquet,
+        record_count,
+        file_size_in_bytes: fs::metadata(delete_path).expect("stat").len() as i64,
+        equality_field_ids,
+        row_position_lower_bound: None,
+        row_position_upper_bound: None,
+        data_sequence_number: 9,
+        content_offset: None,
+        content_size_in_bytes: None,
+        referenced_data_file: None,
+        decryption_data: None,
+    })
+    .expect("delete descriptor")
 }
 
 fn write_equality_delete(path: &Path, regions: &[&str]) {
@@ -1825,24 +1861,7 @@ fn equality_delete_of(harness: &Harness, regions: &[&str]) -> IcebergDeleteFile 
         .expect("data directory")
         .join("eq-delete.parquet");
     write_equality_delete(&delete_path, regions);
-    IcebergDeleteFile::try_new(IcebergDeleteFileParams {
-        partition_spec_id: 0,
-        partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
-        content: IcebergDeleteFileContent::EqualityDeletes,
-        path: delete_path.to_string_lossy().to_string(),
-        format: IcebergFileFormat::Parquet,
-        record_count: regions.len() as i64,
-        file_size_in_bytes: fs::metadata(&delete_path).expect("stat").len() as i64,
-        equality_field_ids: vec![2],
-        row_position_lower_bound: None,
-        row_position_upper_bound: None,
-        data_sequence_number: 9,
-        content_offset: None,
-        content_size_in_bytes: None,
-        referenced_data_file: None,
-        decryption_data: None,
-    })
-    .expect("delete descriptor")
+    equality_delete(&delete_path, regions.len() as i64, vec![2])
 }
 
 #[test]

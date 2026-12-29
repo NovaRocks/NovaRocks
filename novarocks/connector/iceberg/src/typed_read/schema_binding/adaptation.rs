@@ -165,6 +165,29 @@ impl FieldAdaptation {
         Self::bind_with_layout(source, target, BindingLayout::ScanRoot, table_schema)
     }
 
+    pub(super) fn bind_orc(
+        source: Option<&Field>,
+        target: &FieldRef,
+        table_schema: &Schema,
+    ) -> Result<Self, AdaptationError> {
+        // ORC BYTE and SHORT are signed Iceberg ints. Widen directly to
+        // the requested width, including when int has evolved to long.
+        if matches!(
+            (source.map(Field::data_type), target.data_type()),
+            (
+                Some(DataType::Int8 | DataType::Int16),
+                DataType::Int32 | DataType::Int64
+            )
+        ) {
+            return Ok(Self {
+                target: Arc::clone(target),
+                kind: Adaptation::Leaf(IcebergPhysicalAdaptation::RepresentationCast),
+                has_required_missing: false,
+            });
+        }
+        Self::bind(source, target, table_schema)
+    }
+
     fn bind_with_layout(
         source: Option<&Field>,
         target: &FieldRef,
