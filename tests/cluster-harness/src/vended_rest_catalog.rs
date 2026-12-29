@@ -17,14 +17,15 @@
 
 //! Bounded REST Catalog proxy for vended-S3 acceptance tests.
 //!
-//! The proxy forwards every standard catalog operation to a real downstream
-//! catalog. It changes only successful vended table-load and staged-create
+//! By default the proxy forwards standard catalog operations to a real
+//! downstream catalog. It changes successful vended table-load and staged-create
 //! responses by attaching standard Iceberg `storage-credentials`, then serves
 //! one local refresh endpoint with a rotated credential. A scenario may also
 //! configure one test-only answer replacement that applies after the
 //! downstream catalog has applied a mutation. Audit state records counters
 //! and public key ids only; it never retains HTTP headers, bodies, or secret
-//! values.
+//! values. An optional local policy terminates synthetic OAuth requests and
+//! can adjust individual responses without replaying the catalog operation.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -322,6 +323,43 @@ pub struct VendedTargetedRefreshAudit {
     pub response_issued: bool,
 }
 
+/// A test authority installed for one private catalog. The borrowed headers
+/// and body must never be retained or copied to audit records.
+pub trait RestCatalogPolicy: Send + Sync {
+    fn decide(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> CatalogDecision;
+}
+
+pub enum CatalogDecision {
+    /// An authorization response or refusal. No catalog call is made.
+    Respond(StatusCode, Value),
+    Forward(CatalogForward),
+}
+
+pub type CatalogReply = Box<dyn FnOnce(StatusCode, &mut Value) -> Result<()> + Send>;
+
+#[derive(Clone, Copy, Eq, PartialEq, Default)]
+pub enum CredentialDelivery {
+    #[default]
+    Endpoint,
+    Load,
+    Reload,
+}
+
+pub struct CatalogForward {
+    /// Index in observe_callers, established by the synthetic issuer.
+    pub caller: usize,
+    /// A published table can require a fresh load instead of a separate GET.
+    pub credentials: CredentialDelivery,
+    /// Receives the real response status, and JSON on non-empty successes.
+    pub reply: CatalogReply,
+}
+
 pub struct VendedRestCatalogFixture {
     uri: String,
     audit: Arc<Mutex<VendedRestCatalogAudit>>,
@@ -337,6 +375,20 @@ pub struct VendedRestCatalogFixture {
 
 impl VendedRestCatalogFixture {
     pub fn start(config: VendedRestCatalogConfig) -> Result<Self> {
+        Self::start_inner(config, None)
+    }
+
+    pub fn start_with_policy(
+        config: VendedRestCatalogConfig,
+        policy: Arc<dyn RestCatalogPolicy>,
+    ) -> Result<Self> {
+        Self::start_inner(config, Some(policy))
+    }
+
+    fn start_inner(
+        config: VendedRestCatalogConfig,
+        policy: Option<Arc<dyn RestCatalogPolicy>>,
+    ) -> Result<Self> {
         config.validate()?;
         let listener = std::net::TcpListener::bind("127.0.0.1:0")
             .context("bind vended REST catalog fixture listener")?;
@@ -358,6 +410,7 @@ impl VendedRestCatalogFixture {
         let targeted_refresh = Arc::new(TargetedRefreshHold::new(config.scope_prefix.clone()));
         let refresh_endpoint_override = Arc::new(Mutex::new(None));
         let state = AppState {
+            policy,
             downstream: config.downstream.trim_end_matches('/').to_string(),
             scope_prefix: config.scope_prefix,
             initial: config.initial,
@@ -639,6 +692,7 @@ impl Drop for VendedRestCatalogFixture {
 }
 
 struct AppState {
+    policy: Option<Arc<dyn RestCatalogPolicy>>,
     downstream: String,
     scope_prefix: String,
     initial: VendedS3Credential,
@@ -686,11 +740,14 @@ impl VendedCallerObservation {
                     .iter()
                     .position(|expected| expected.expose_secret() == value)
             });
-        let Some(index) = principal else {
+        self.record_caller(method, uri, principal);
+    }
+
+    fn record_caller(&mut self, method: &Method, uri: &Uri, principal: Option<usize>) {
+        let Some(counts) = principal.and_then(|i| self.outcomes.get_mut(i)) else {
             self.unknown += 1;
             return;
         };
-        let counts = &mut self.outcomes[index];
         let path = uri.path();
         match (method, path) {
             (&Method::GET, "/v1/config") => counts.configuration += 1,
@@ -1218,22 +1275,49 @@ fn router(state: AppState) -> Router {
 }
 
 async fn dispatch(State(state): State<Arc<AppState>>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(error) => return temporary_failure(format!("read catalog request body: {error}")),
+    };
+    let decision = state.policy.as_ref().map(|policy| {
+        policy.decide(&parts.method, &parts.uri, &parts.headers, &bytes)
+    });
     if let Some(observed) = state
         .callers
         .lock()
         .expect("vended REST caller observer poisoned")
         .as_mut()
     {
-        observed.record(&parts.method, &parts.uri, &parts.headers);
+        match &decision {
+            None => observed.record(&parts.method, &parts.uri, &parts.headers),
+            Some(CatalogDecision::Forward(request)) => {
+                observed.record_caller(&parts.method, &parts.uri, Some(request.caller));
+            }
+            // Token grants and denials have their own local observations.
+            Some(CatalogDecision::Respond(..)) => {}
+        }
     }
-    if parts.uri.path() == REFRESH_PATH {
-        return refresh_response(&state, &parts.method, &parts.uri, &parts.headers).await;
-    }
-    let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(error) => return temporary_failure(format!("read catalog request body: {error}")),
+    let policy = match decision {
+        Some(CatalogDecision::Respond(status, value)) => {
+            let mut response = json_response(value);
+            *response.status_mut() = status;
+            return response;
+        }
+        Some(CatalogDecision::Forward(policy)) => Some(policy),
+        None => None,
     };
+    if parts.uri.path() == REFRESH_PATH {
+        let response = refresh_response(&state, &parts.method, &parts.uri, &parts.headers).await;
+        return apply_policy(response, policy).await;
+    }
+    if policy.is_some() {
+        // The downstream metadata service does not participate in the exchange.
+        parts.headers.remove(axum::http::header::AUTHORIZATION);
+        parts.headers.remove(axum::http::header::ACCEPT_ENCODING);
+    }
+    let policy_load = policy.is_some() && parts.method == Method::GET && parts.uri.path().contains("/tables/");
+    let credentials = policy.as_ref().map(|request| request.credentials).unwrap_or_default();
     let action = vended_action(&parts.method, &parts.uri, &parts.headers, &bytes);
     let is_table_commit = is_existing_table_commit(&parts.method, &parts.uri);
     let hold_table_commit = is_table_commit
@@ -1248,6 +1332,7 @@ async fn dispatch(State(state): State<Arc<AppState>>, request: Request) -> Respo
         _ => None,
     };
     let response = proxy_request(&state, parts.method, parts.uri, parts.headers, bytes).await;
+    let response = apply_policy(response, policy).await;
     if let Some(replacement) = replacement {
         let replaced = response.status().is_success();
         record_replacement(&state.audit, replacement.request, replaced);
@@ -1271,15 +1356,48 @@ async fn dispatch(State(state): State<Arc<AppState>>, request: Request) -> Respo
             );
         }
     }
-    let table_load_hold = matches!(action, Some(VendedAction::TableLoad))
+    if !response.status().is_success() {
+        return response;
+    }
+    let hold = (policy_load || matches!(action, Some(VendedAction::TableLoad)))
         .then(|| state.table_load_holds.next())
         .flatten();
-    match action {
-        Some(action) if response.status().is_success() => {
-            inject_credentials(&state, action, response, table_load_hold).await
-        }
-        _ => response,
+    let response = match action {
+        Some(action) => inject_credentials(&state, action, response, credentials).await,
+        None => response,
+    };
+    if let Some(hold) = hold {
+        hold.hold_after_observation().await;
     }
+    response
+}
+
+async fn apply_policy(response: Response, policy: Option<CatalogForward>) -> Response {
+    let Some(policy) = policy else {
+        return response;
+    };
+    let (parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY_BYTES).await else {
+        return temporary_failure("read controlled catalog response");
+    };
+    let has_json = parts.status.is_success() && !bytes.is_empty();
+    let mut value = if has_json {
+        let Ok(value) = serde_json::from_slice(&bytes) else {
+            return temporary_failure("decode controlled catalog response");
+        };
+        value
+    } else {
+        Value::Null
+    };
+    if (policy.reply)(parts.status, &mut value).is_err() {
+        return temporary_failure("apply catalog response policy");
+    }
+    let bytes = if has_json {
+        Bytes::from(value.to_string())
+    } else {
+        bytes
+    };
+    response_with_headers(parts.status, parts.headers, bytes)
 }
 
 #[derive(Clone, Copy)]
@@ -1452,7 +1570,7 @@ async fn inject_credentials(
     state: &AppState,
     action: VendedAction,
     response: Response,
-    table_load_hold: Option<Arc<ResponseHold>>,
+    credentials: CredentialDelivery,
 ) -> Response {
     let (parts, body) = response.into_parts();
     let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
@@ -1463,7 +1581,15 @@ async fn inject_credentials(
         Ok(value) => value,
         Err(error) => return temporary_failure(format!("decode downstream catalog JSON: {error}")),
     };
-    let key_id = state.initial.access_key_id.clone();
+    let delivery = if matches!(action, VendedAction::TableLoad) {
+        credentials
+    } else {
+        CredentialDelivery::Endpoint
+    };
+    let (session, ttl) = match delivery {
+        CredentialDelivery::Endpoint | CredentialDelivery::Load => (&state.initial, state.initial_ttl),
+        CredentialDelivery::Reload => (&state.rotated, state.refresh_ttl),
+    };
     let refresh_endpoint = state
         .refresh_endpoint_override
         .lock()
@@ -1472,9 +1598,9 @@ async fn inject_credentials(
         .unwrap_or_else(|| state.refresh_endpoint.clone());
     let credential = storage_credential(
         state,
-        &state.initial,
-        state.initial_ttl,
-        Some(&refresh_endpoint),
+        session,
+        ttl,
+        (delivery == CredentialDelivery::Endpoint).then_some(refresh_endpoint.as_str()),
     );
     let Some(object) = value.as_object_mut() else {
         return temporary_failure("downstream catalog response is not a JSON object");
@@ -1487,10 +1613,7 @@ async fn inject_credentials(
         Ok(bytes) => Bytes::from(bytes),
         Err(error) => return temporary_failure(format!("encode vended catalog response: {error}")),
     };
-    record_issue(&state.audit, action, &key_id);
-    if let Some(hold) = table_load_hold {
-        hold.hold_after_observation().await;
-    }
+    record_issue(&state.audit, action, session.access_key_id());
     response_with_headers(parts.status, parts.headers, bytes)
 }
 
@@ -2021,6 +2144,93 @@ mod tests {
                 .is_err()
         );
         assert!(fixture.targeted_refresh_audit().is_none());
+        let _ = shutdown.send(());
+    }
+
+    // The observer must attribute an issued bearer to the private role
+    // selected by the authority, not compare it with the deployment token.
+    #[tokio::test]
+    async fn controlled_load_keeps_role_counts_and_omits_only_the_selected_endpoint() {
+        struct Policy(AtomicBool);
+        impl RestCatalogPolicy for Policy {
+            fn decide(
+                &self,
+                _method: &Method,
+                uri: &Uri,
+                headers: &HeaderMap,
+                _body: &[u8],
+            ) -> CatalogDecision {
+                if headers.get(axum::http::header::AUTHORIZATION).is_none_or(|v| v != "Bearer issued") {
+                    return CatalogDecision::Respond(StatusCode::FORBIDDEN, json!({}));
+                }
+                CatalogDecision::Forward(CatalogForward {
+                    caller: 1,
+                    credentials: if !uri.path().ends_with("/orders") {
+                        CredentialDelivery::Endpoint
+                    } else if self.0.swap(true, Ordering::Relaxed) {
+                        CredentialDelivery::Reload
+                    } else {
+                        CredentialDelivery::Load
+                    },
+                    reply: Box::new(|status, value| {
+                        ensure!(status == StatusCode::OK, "unexpected downstream response");
+                        value["config"] = json!({"token": "object"});
+                        Ok(())
+                    }),
+                })
+            }
+        }
+        let (downstream, shutdown, requests) = downstream().await;
+        let fixture = VendedRestCatalogFixture::start_with_policy(
+            VendedRestCatalogConfig {
+                downstream,
+                scope_prefix: "s3://fixture/warehouse/".to_owned(),
+                initial: credential("initial-key"),
+                rotated: credential("rotated-key"),
+                initial_ttl: Duration::from_secs(30),
+                refresh_ttl: Duration::from_secs(30),
+                refresh_behavior: Default::default(),
+                table_commit_response_behavior: Default::default(),
+                hold_first_table_commit_response: false,
+            },
+            Arc::new(Policy(AtomicBool::new(false))),
+        )
+        .unwrap();
+        fixture.observe_callers(vec![SecretValue::new("fe"), SecretValue::new("be")]).unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{}/v1/namespaces/db/tables", fixture.uri());
+        let denied = client.get(format!("{url}/orders")).send().await.unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert_eq!(requests.load(Ordering::Relaxed), 0);
+        for (table, expected_key) in [
+            ("orders", "initial-key"),
+            ("inventory", "initial-key"),
+            ("orders", "rotated-key"),
+        ] {
+            let data: Value = client.get(format!("{url}/{table}"))
+                .bearer_auth("issued")
+                .header(ACCESS_DELEGATION_HEADER, VENDED_CREDENTIALS)
+                .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            assert_eq!(data["metadata"]["table-uuid"], "test");
+            assert!(data["config"]["token"] == "object");
+            let file = &data["storage-credentials"][0]["config"];
+            assert_eq!(file["s3.access-key-id"], expected_key);
+            assert_eq!(file.get("client.refresh-credentials-endpoint").is_some(), table == "inventory");
+            assert_eq!(file.get("client.refresh-credentials-enabled").is_some(), table == "inventory");
+        }
+        assert_eq!(requests.load(Ordering::Relaxed), 3);
+        assert_eq!(fixture.audit().table_loads, 3);
+        {
+            let observer = fixture.callers.lock().unwrap();
+            let observed = observer.as_ref().unwrap();
+            assert_eq!(observed.unknown, 0);
+            assert_eq!(observed.outcomes[0], VendedCallerRequests::default());
+            assert_eq!(observed.outcomes[1].table_load, 3);
+            assert!(!format!("{:?}", observed.outcomes).contains("issued"));
+        }
+        let address = fixture.uri().strip_prefix("http://").unwrap().to_owned();
+        drop(fixture);
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
         let _ = shutdown.send(());
     }
 
