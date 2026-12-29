@@ -27,6 +27,10 @@ use std::task::{Context, Poll, Waker};
 struct Idle;
 
 impl UsageSource for Idle {
+    fn memory_bytes(&self, _: &dyn Fn(i64, i64) -> u128) -> u128 {
+        0
+    }
+
     fn read_usage(&self) -> Usage {
         Usage::default()
     }

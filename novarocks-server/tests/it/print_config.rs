@@ -306,10 +306,13 @@ fn file_resource_groups_are_prepared_for_the_coordinator_only() {
     .unwrap();
     preview(root, "active");
 
-    let invalid = valid.replace(
+    let limits = valid.replace(
         r#""name": "global""#,
-        r#""name": "global", "softMemoryLimit": "80%""#,
+        r#""name": "global", "softMemoryLimit": "80%", "jmxExport": true"#,
     );
+    fs::write(&groups, &limits).unwrap();
+    preview(root, "active");
+    let invalid = limits.replace("80%", "101%");
     fs::write(&groups, invalid).unwrap();
     let fe = root.to_str().unwrap();
     let rejected = run_binary(&["run", "--etc-dir", fe, "--print-config", "--format", "json"]);
@@ -322,14 +325,18 @@ fn file_resource_groups_are_prepared_for_the_coordinator_only() {
         diagnostic["content"]["path"],
         "rootGroups[0].softMemoryLimit"
     );
-    assert!(diagnostic["recovery"].as_str().unwrap().contains("RG-07"));
+    assert_eq!(
+        diagnostic["content"]["reason"],
+        "The percentage cannot be greater than 100%"
+    );
+    let recovery = diagnostic["recovery"].as_str().unwrap();
+    assert!(recovery.contains("rootGroups[0].softMemoryLimit"));
+    assert!(recovery.contains("resource-groups.json"));
     assert!(!report.to_string().contains("delete-key"));
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(
-        message.contains("RG-07") && String::from_utf8_lossy(&startup.stderr).contains(message)
-    );
+    assert!(String::from_utf8_lossy(&startup.stderr).contains(message));
     assert!(!pair.runtime.path().join("data").exists());
-    fs::write(groups, valid).unwrap();
+    fs::write(groups, limits).unwrap();
     pair.release_fe();
     let mut process = spawn_novarocks("fe", pair.fe_config.path());
     process.stop().unwrap();

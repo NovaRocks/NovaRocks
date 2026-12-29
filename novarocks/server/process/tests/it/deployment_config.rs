@@ -1151,7 +1151,7 @@ fn resource_group_quotas_are_prepared_for_both_preview_and_startup() {
 }
 
 #[test]
-fn documented_resource_groups_still_require_memory_limits() {
+fn documented_resource_groups_prepare_in_preview_and_startup() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
     );
@@ -1161,17 +1161,8 @@ fn documented_resource_groups_still_require_memory_limits() {
         GROUPS,
         format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
     );
-    let refusal = fixture.refuses(
-        "fe",
-        DiagnosticKind::Unsupported(Impact::ResourceProtection),
-        Some(GROUP_FILE_KEY),
-    );
-    let content = refusal.content.unwrap();
-    assert_eq!(
-        content.path.as_deref(),
-        Some("rootGroups[0].softMemoryLimit")
-    );
-    assert!(content.reason.contains("RG-07"));
+    fixture.prepare_launch(true).unwrap();
+    fixture.prepare("fe").unwrap();
 }
 
 #[test]

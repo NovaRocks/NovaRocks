@@ -28,6 +28,10 @@ pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclarati
         super::scheduling::SOURCE,
         InputKind::Member,
     ));
+    declaration.owned_inputs.push(definition_input(
+        super::statistics::SOURCE,
+        InputKind::Member,
+    ));
     shared_inputs(declaration)
 }
 
@@ -147,7 +151,7 @@ pub(super) fn rejected_preview(context: &ScenarioContext) -> Result<()> {
     )?;
     fs::write(root.join("resource-groups.properties"), PROPERTIES)?;
     let mut invalid: Value = serde_json::from_str(GROUPS)?;
-    invalid["rootGroups"][0]["softMemoryLimit"] = json!("80%");
+    invalid["rootGroups"][0]["softMemoryLimit"] = json!("101%");
     fs::write(
         root.join("groups.json"),
         serde_json::to_vec_pretty(&invalid)?,
@@ -183,9 +187,7 @@ pub(super) fn rejected_preview(context: &ScenarioContext) -> Result<()> {
             && report["outcome"] == "rejected"
             && diagnostic["key"] == "resource-groups.config-file"
             && diagnostic["content"]["path"] == "rootGroups[0].softMemoryLimit"
-            && diagnostic["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("RG-07"))
+            && diagnostic["content"]["reason"] == "The percentage cannot be greater than 100%"
             && !root.join("data").exists(),
         "unexpected resource group rejection: {diagnostic}"
     );
@@ -256,6 +258,13 @@ const GROUPS: &str = r#"{
       {"name":"b","hardConcurrencyLimit":1,"maxQueued":1}
     ]},
     {"name":"internal","hardConcurrencyLimit":1,"maxQueued":0},
+    {"name":"exported","hardConcurrencyLimit":3,"jmxExport":true,"softMemoryLimit":"80%","schedulingPolicy":"weighted","subGroups":[
+      {"name":"${part}","hardConcurrencyLimit":2,"jmxExport":true,"schedulingWeight":7},
+      {"name":"hidden","hardConcurrencyLimit":2,"schedulingWeight":1}
+    ]},
+    {"name":"private","hardConcurrencyLimit":3,"subGroups":[
+      {"name":"public","hardConcurrencyLimit":2,"jmxExport":true}
+    ]},
     {"name":"privacy","hardConcurrencyLimit":1,"subGroups":[
       {"name":"${Q}","hardConcurrencyLimit":0,"maxQueued":0}
     ]}
@@ -263,6 +272,9 @@ const GROUPS: &str = r#"{
   "selectors": [
     {"user":"novarocks-test|root","group":"probe"},
     {"user":"observer|blind","group":"inspection"},
+    {"source":"count-(?<part>.*)","group":"exported.${part}"},
+    {"source":"outer","group":"exported.hidden"},
+    {"source":"inner","group":"private.public"},
     {"source":"jdbc.*","group":"global.interactive"},
     {"source":"batch","group":"global.batch"},
     {"source":"prepared","queryText":"EXECUTE p","queryType":"SELECT","group":"text"},

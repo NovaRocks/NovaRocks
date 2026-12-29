@@ -19,7 +19,7 @@
 //! owns no statement, and advancement never calls a waiter or a connector.
 
 use crate::statement_error::StatementError;
-use crate::statement_usage::StatementUsageReader;
+use novarocks_query_admission::UsageSource;
 use novarocks_query_admission::{
     AdmissionConfig, AdmissionError, CancellationReason, DecisionOutcome, PlanningTimeLimit,
     QueryAdmission, StatementPlace, StatementScheduling,
@@ -427,20 +427,25 @@ impl StatementContext {
     /// Submission and synchronous refusal happen in the caller's turn.
     /// At claim the running position stays here, while the counted window
     /// moves into the result path without a second accounting transition.
-    pub fn submit(
+    pub fn submit<Source: UsageSource + 'static>(
         &self,
         scheduling: StatementScheduling,
         class: Option<ResultWindowClass>,
-        usage: StatementUsageReader,
+        usage: Source,
     ) -> Result<
-        impl Future<Output = Result<Option<ResultWindowGrant>, AdmissionError>> + Send + use<>,
+        impl Future<Output = Result<Option<ResultWindowGrant>, AdmissionError>> + Send + use<Source>,
         AdmissionError,
     > {
+        self.place().begin_submission();
         let class = class.filter(|c| *c != ResultWindowClass::Internal);
         let count = class
             .map(|c| self.results().admission_count(c))
             .transpose()
-            .map_err(|_| AdmissionError::InvalidConfig("query result window"))?;
+            .map_err(|_| {
+                self.place()
+                    .fail_submission(AdmissionError::InvalidConfig("query result window"))
+            })
+            .inspect_err(|_| self.propagate())?;
         let pending = self
             .place()
             .submit(scheduling, count, Arc::new(usage))
