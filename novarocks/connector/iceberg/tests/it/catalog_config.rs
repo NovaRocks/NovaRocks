@@ -443,3 +443,112 @@ async fn disk_cache_requires_support_at_each_static_and_development_binding() {
         }
     }
 }
+
+mod rest_sessions {
+    use novarocks_cluster_types::ClusterRole;
+    use novarocks_iceberg::catalog_config::{
+        IcebergDeploymentText, IcebergHmsDeploymentError, IcebergOAuth2DeploymentInput,
+        IcebergRestDeploymentAuthentication, IcebergRestDeploymentInput,
+        IcebergRestDeploymentPreflightError as Error, prepare_hms_deployment_configuration,
+        prepare_role_rest_deployment_configuration as prepare,
+    };
+
+    fn inputs(server_uri: Option<&str>) -> IcebergRestDeploymentInput<'_> {
+        IcebergRestDeploymentInput {
+            role: ClusterRole::Coordinator,
+            uri: Some(IcebergDeploymentText {
+                value: "https://initial.example/api/iceberg",
+                sensitive: false,
+            }),
+            warehouse: None,
+            prefix: None,
+            http_headers: None,
+            server_routing_headers: None,
+            allowed_credential_origins: Default::default(),
+            session: Some("USER"),
+            session_timeout: None,
+            vended_credentials_enabled: false,
+            authentication: IcebergRestDeploymentAuthentication::OAuth2(IcebergOAuth2DeploymentInput {
+                credential: Some("client:private-secret"),
+                token: Some("private-token"),
+                server_uri: server_uri.map(|value| IcebergDeploymentText {
+                    value,
+                    sensitive: true,
+                }),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn relative_token_paths_preserve_each_catalog_base_and_absolute_endpoints_do_not_move() {
+        for (configured, initial, effective) in [
+            (None, None, "https://effective.example/v2/v1/oauth/tokens"),
+            (
+                Some("private-path/tokens/"),
+                Some("https://initial.example/api/iceberg/private-path/tokens"),
+                "https://effective.example/v2/private-path/tokens",
+            ),
+            (
+                Some("https://issuer.example/private-path/tokens"),
+                Some("https://issuer.example/private-path/tokens"),
+                "https://issuer.example/private-path/tokens",
+            ),
+        ] {
+            let deployment = prepare(inputs(configured)).unwrap();
+            let diagnostics = format!("{deployment:?}");
+            assert!(!diagnostics.contains("private-"));
+            let oauth = deployment.access.oauth2().unwrap();
+            assert_eq!(oauth.server_uri_is_private(), configured.is_some());
+            assert_eq!(oauth.server_uri().map(|uri| uri.as_str()), initial);
+            assert_eq!(
+                oauth.server_uri_for("https://effective.example/v2/").unwrap().as_str(),
+                effective
+            );
+            assert!(oauth.identity().credential().is_some());
+            assert!(oauth.identity().token().is_some());
+        }
+    }
+
+    #[test]
+    fn invalid_token_request_targets_are_rejected_without_their_values() {
+        for endpoint in [
+            "/private-path/token",
+            "//private-host/token",
+            "ftp://private-host/token",
+            "invalid private-path",
+            "https://private-user@host/token",
+            "token#private-fragment",
+        ] {
+            let error = prepare(inputs(Some(endpoint))).unwrap_err();
+            assert_eq!(error, Error::InvalidOAuthServerUri);
+            assert_eq!(error.property_key(), "iceberg.rest-catalog.oauth2.server-uri");
+            assert!(!error.to_string().contains("private-"));
+        }
+    }
+
+    #[test]
+    fn rest_cache_duration_uses_airlift_milliseconds_with_no_positive_minimum() {
+        for (timeout, expected) in [("499us", 0), ("500us", 1), ("1.5h", 5_400_000)] {
+            let mut input = inputs(None);
+            input.session_timeout = Some(timeout);
+            assert_eq!(prepare(input).unwrap().access.session_timeout_ms(), expected);
+        }
+        for timeout in ["-1ns", "9223372036854777856ms"] {
+            let mut input = inputs(None);
+            input.session_timeout = Some(timeout);
+            assert_eq!(prepare(input).unwrap_err(), Error::InvalidSessionTimeout);
+        }
+    }
+
+    #[test]
+    fn user_sessions_do_not_enable_hive_authentication_or_file_delegation() {
+        assert_eq!(
+            prepare_hms_deployment_configuration(None, None, Some("USER")).unwrap_err(),
+            IcebergHmsDeploymentError::UnsupportedAuthentication
+        );
+        let mut input = inputs(None);
+        input.vended_credentials_enabled = true;
+        assert_eq!(prepare(input).unwrap_err(), Error::UserSessionWithVending);
+    }
+}

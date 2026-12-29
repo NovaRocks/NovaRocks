@@ -18,12 +18,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use novarocks_cluster_types::ClusterRole;
 use novarocks_resource_api::NetworkServiceOrigin;
 use reqwest::header::{HeaderName, HeaderValue};
 use url::Url;
 
+use super::declarations::{
+    DEFAULT_SESSION_TIMEOUT, REST_SESSION, REST_SESSION_TIMEOUT, rest_session, session_timeout_ms,
+};
 use super::{
     DeploymentSensitivity, IcebergCatalogConfiguration, IcebergDeploymentText,
     IcebergOAuth2Identity, IcebergOAuth2IdentityError, IcebergRestCredentialOrigins,
@@ -31,6 +35,13 @@ use super::{
     normalize_rest_configuration, parse_server_routing_headers,
 };
 use crate::rest_protocol::binding::{is_authentication_header, is_protocol_header};
+
+/// Trino's catalog session mode is independent of the authentication scheme.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IcebergRestSession {
+    None,
+    User,
+}
 
 /// One role's resolved inputs, paired with their original route provenance.
 pub struct IcebergRestDeploymentInput<'a> {
@@ -41,6 +52,8 @@ pub struct IcebergRestDeploymentInput<'a> {
     pub http_headers: Option<IcebergRestDeploymentHeaders<'a>>,
     pub server_routing_headers: Option<&'a str>,
     pub allowed_credential_origins: IcebergRestCredentialOrigins,
+    pub session: Option<&'a str>,
+    pub session_timeout: Option<&'a str>,
     pub vended_credentials_enabled: bool,
     pub authentication: IcebergRestDeploymentAuthentication<'a>,
 }
@@ -68,10 +81,44 @@ pub struct IcebergOAuth2DeploymentInput<'a> {
 }
 
 #[derive(Clone)]
+struct TokenEndpoint {
+    initial: Url,
+    relative_path: Option<String>,
+    private: bool,
+}
+
+impl TokenEndpoint {
+    fn parse(uri: IcebergDeploymentText<'_>, catalog_uri: &IcebergDeploymentText<'_>) -> Result<Self, Error> {
+        let value = uri.value;
+        if value.is_empty()
+            || value.starts_with('/')
+            || value.contains('\\')
+            || value.chars().any(|ch| ch.is_ascii_control() || ch == ' ')
+        {
+            return Err(Error::InvalidOAuthServerUri);
+        }
+        if value.starts_with("http://") || value.starts_with("https://") {
+            return Ok(Self {
+                initial: local_http_url(value).ok_or(Error::InvalidOAuthServerUri)?,
+                relative_path: None,
+                private: uri.sensitive,
+            });
+        }
+        if value.split(['/', '?']).next().is_some_and(|part| part.contains(':')) {
+            return Err(Error::InvalidOAuthServerUri);
+        }
+        Ok(Self {
+            initial: relative_endpoint(catalog_uri.value, value)?,
+            relative_path: Some(value.to_owned()),
+            private: uri.sensitive || catalog_uri.sensitive,
+        })
+    }
+}
+
+#[derive(Clone)]
 pub struct IcebergOAuth2Deployment {
     identity: IcebergOAuth2Identity,
-    server_uri: Option<Url>,
-    server_uri_private: bool,
+    server_uri: Option<TokenEndpoint>,
     token_refresh_enabled: bool,
     token_exchange_enabled: bool,
 }
@@ -81,12 +128,25 @@ impl IcebergOAuth2Deployment {
         &self.identity
     }
 
+    /// The explicitly configured endpoint resolved for initial discovery.
     pub fn server_uri(&self) -> Option<&Url> {
-        self.server_uri.as_ref()
+        self.server_uri.as_ref().map(|uri| &uri.initial)
     }
 
-    pub const fn server_uri_is_private(&self) -> bool {
-        self.server_uri_private
+    /// Resolve against the catalog URI authorized for this phase. A catalog
+    /// URI may change during discovery, but an absolute token endpoint may not.
+    pub fn server_uri_for(&self, catalog_uri: &str) -> Result<Url, IcebergRestDeploymentPreflightError> {
+        match &self.server_uri {
+            Some(endpoint) => match &endpoint.relative_path {
+                Some(path) => relative_endpoint(catalog_uri, path),
+                None => Ok(endpoint.initial.clone()),
+            },
+            None => relative_endpoint(catalog_uri, "v1/oauth/tokens"),
+        }
+    }
+
+    pub fn server_uri_is_private(&self) -> bool {
+        self.server_uri.as_ref().is_some_and(|uri| uri.private)
     }
 
     pub const fn token_refresh_enabled(&self) -> bool {
@@ -103,7 +163,7 @@ impl fmt::Debug for IcebergOAuth2Deployment {
         formatter
             .debug_struct("IcebergOAuth2Deployment")
             .field("server_uri_configured", &self.server_uri.is_some())
-            .field("server_uri_private", &self.server_uri_private)
+            .field("server_uri_private", &self.server_uri_is_private())
             .field("token_refresh_enabled", &self.token_refresh_enabled)
             .field("token_exchange_enabled", &self.token_exchange_enabled)
             .finish_non_exhaustive()
@@ -115,6 +175,9 @@ impl fmt::Debug for IcebergOAuth2Deployment {
 #[derive(Clone)]
 pub struct IcebergRestDeploymentAccess {
     role: ClusterRole,
+    catalog_name: Option<Arc<str>>,
+    session: IcebergRestSession,
+    session_timeout_ms: u64,
     deployed_origin: Option<NetworkServiceOrigin>,
     uri_private: bool,
     prefix_private: bool,
@@ -125,6 +188,23 @@ pub struct IcebergRestDeploymentAccess {
 }
 
 impl IcebergRestDeploymentAccess {
+    pub(crate) fn with_catalog_name(mut self, name: &str) -> Self {
+        self.catalog_name = Some(Arc::from(name));
+        self
+    }
+
+    pub(crate) fn catalog_name(&self) -> Option<&str> {
+        self.catalog_name.as_deref()
+    }
+
+    pub const fn session(&self) -> IcebergRestSession {
+        self.session
+    }
+
+    pub const fn session_timeout_ms(&self) -> u64 {
+        self.session_timeout_ms
+    }
+
     pub const fn role(&self) -> ClusterRole {
         self.role
     }
@@ -199,6 +279,9 @@ pub enum IcebergRestDeploymentPreflightError {
     InvalidOAuthToken,
     OAuthTokenWithScope,
     InvalidOAuthServerUri,
+    InvalidSession,
+    InvalidSessionTimeout,
+    UserSessionWithVending,
     InvalidConfiguration,
 }
 
@@ -216,6 +299,8 @@ impl IcebergRestDeploymentPreflightError {
             Self::InvalidOAuthToken => "iceberg.rest-catalog.oauth2.token",
             Self::OAuthTokenWithScope => "iceberg.rest-catalog.oauth2.scope",
             Self::InvalidOAuthServerUri => "iceberg.rest-catalog.oauth2.server-uri",
+            Self::InvalidSession | Self::UserSessionWithVending => REST_SESSION,
+            Self::InvalidSessionTimeout => REST_SESSION_TIMEOUT,
         }
     }
 }
@@ -235,7 +320,12 @@ impl fmt::Display for IcebergRestDeploymentPreflightError {
             Self::InvalidOAuthToken => "Iceberg OAuth2 requires a nonempty bearer token",
             Self::OAuthTokenWithScope => "Iceberg OAuth2 scope cannot be configured with a token",
             Self::InvalidOAuthServerUri => {
-                "Iceberg OAuth2 requires an HTTP or HTTPS token endpoint"
+                "Iceberg OAuth2 requires an HTTP(S) URI or a relative token endpoint path"
+            }
+            Self::InvalidSession => "Iceberg REST session supports NONE or USER",
+            Self::InvalidSessionTimeout => "Iceberg REST session timeout requires a nonnegative duration",
+            Self::UserSessionWithVending => {
+                "Iceberg REST USER sessions do not yet support vended storage credentials"
             }
             Self::InvalidConfiguration => "Invalid Iceberg REST catalog configuration",
         })
@@ -252,6 +342,12 @@ type Error = IcebergRestDeploymentPreflightError;
 pub fn prepare_role_rest_deployment_configuration(
     input: IcebergRestDeploymentInput<'_>,
 ) -> Result<PreparedIcebergRestDeployment, IcebergRestDeploymentPreflightError> {
+    let session = rest_session(input.session.unwrap_or("NONE")).map_err(|_| Error::InvalidSession)?;
+    if session == IcebergRestSession::User && input.vended_credentials_enabled {
+        return Err(Error::UserSessionWithVending);
+    }
+    let session_timeout_ms = session_timeout_ms(input.session_timeout.unwrap_or(DEFAULT_SESSION_TIMEOUT))
+        .ok_or(Error::InvalidSessionTimeout)?;
     let coordinator = input.role == ClusterRole::Coordinator;
     let (uri, deployed_origin, oauth2) = if coordinator || input.vended_credentials_enabled {
         let uri = input.uri.ok_or(Error::MissingUri)?;
@@ -262,7 +358,9 @@ pub fn prepare_role_rest_deployment_configuration(
             NetworkServiceOrigin::from_selected_url(&endpoint).map_err(|_| Error::InvalidUri)?;
         let oauth2 = match input.authentication {
             IcebergRestDeploymentAuthentication::None => None,
-            IcebergRestDeploymentAuthentication::OAuth2(oauth2) => Some(prepare_oauth2(oauth2)?),
+            IcebergRestDeploymentAuthentication::OAuth2(oauth2) => {
+                Some(prepare_oauth2(oauth2, &uri)?)
+            }
         };
         (Some(uri), Some(origin), oauth2)
     } else {
@@ -316,6 +414,9 @@ pub fn prepare_role_rest_deployment_configuration(
         catalog,
         access: IcebergRestDeploymentAccess {
             role: input.role,
+            catalog_name: None,
+            session,
+            session_timeout_ms,
             deployed_origin,
             uri_private,
             prefix_private,
@@ -329,6 +430,7 @@ pub fn prepare_role_rest_deployment_configuration(
 
 fn prepare_oauth2(
     input: IcebergOAuth2DeploymentInput<'_>,
+    catalog_uri: &IcebergDeploymentText<'_>,
 ) -> Result<IcebergOAuth2Deployment, Error> {
     let identity = IcebergOAuth2Identity::try_new(input.credential, input.token, input.scope)
         .map_err(|error| match error {
@@ -349,18 +451,24 @@ fn prepare_oauth2(
     {
         return Err(Error::InvalidOAuthToken);
     }
-    let server_uri_private = input.server_uri.as_ref().is_some_and(|uri| uri.sensitive);
     let server_uri = input
         .server_uri
-        .map(|uri| local_http_url(uri.value).ok_or(Error::InvalidOAuthServerUri))
+        .map(|uri| TokenEndpoint::parse(uri, catalog_uri))
         .transpose()?;
     Ok(IcebergOAuth2Deployment {
         identity,
         server_uri,
-        server_uri_private,
         token_refresh_enabled: input.token_refresh_enabled.unwrap_or(true),
         token_exchange_enabled: input.token_exchange_enabled.unwrap_or(true),
     })
+}
+
+// Iceberg HTTPRequest appends the relative path to the full catalog URI.
+// URL resolution would replace the final path segment on a slashless base.
+fn relative_endpoint(catalog_uri: &str, path: &str) -> Result<Url, Error> {
+    let base = catalog_uri.trim_end_matches('/');
+    let path = path.trim_end_matches('/');
+    local_http_url(&format!("{base}/{path}")).ok_or(Error::InvalidOAuthServerUri)
 }
 
 fn local_http_url(value: &str) -> Option<Url> {
@@ -468,6 +576,8 @@ mod tests {
             http_headers: None,
             server_routing_headers: None,
             allowed_credential_origins: IcebergRestCredentialOrigins::default(),
+            session: None,
+            session_timeout: None,
             vended_credentials_enabled: false,
             authentication: IcebergRestDeploymentAuthentication::None,
         }

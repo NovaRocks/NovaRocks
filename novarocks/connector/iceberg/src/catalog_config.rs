@@ -62,7 +62,7 @@ pub use oauth2::{IcebergOAuth2Credential, IcebergOAuth2Identity, IcebergOAuth2Id
 pub use rest_deployment::{
     IcebergOAuth2Deployment, IcebergOAuth2DeploymentInput, IcebergRestDeploymentAccess,
     IcebergRestDeploymentAuthentication, IcebergRestDeploymentHeaders, IcebergRestDeploymentInput,
-    IcebergRestDeploymentPreflightError, PreparedIcebergRestDeployment,
+    IcebergRestDeploymentPreflightError, IcebergRestSession, PreparedIcebergRestDeployment,
     prepare_role_rest_deployment_configuration,
 };
 pub use storage_deployment::{

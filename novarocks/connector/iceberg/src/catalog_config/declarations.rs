@@ -23,11 +23,11 @@ use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy, Recovery,
     Roles, ValueSyntax,
 };
-use novarocks_config_value::{parse_boolean, parse_enum};
+use novarocks_config_value::{parse_boolean, parse_duration, parse_enum};
 
 use super::{
     ADD_FILES_ENABLED, EXPIRE_SNAPSHOTS_MIN_RETENTION, INCREMENTAL_REFRESH_ENABLED,
-    IcebergCatalogKind, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
+    IcebergCatalogKind, IcebergRestSession, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
     PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX, PLANNING_THREADS,
     PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION,
     REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
@@ -49,6 +49,8 @@ pub const ICEBERG_DATA_SCOPE_FILE: &str = "s3.data.scope-prefixes-file";
 pub const REST_URI: &str = "iceberg.rest-catalog.uri";
 pub const REST_SECURITY: &str = "iceberg.rest-catalog.security";
 pub const REST_SESSION: &str = "iceberg.rest-catalog.session";
+pub const REST_SESSION_TIMEOUT: &str = "iceberg.rest-catalog.session-timeout";
+pub(super) const DEFAULT_SESSION_TIMEOUT: &str = "1h";
 pub const REST_VENDING: &str = "iceberg.rest-catalog.vended-credentials-enabled";
 pub const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
 pub const OAUTH_REFRESH: &str = "iceberg.rest-catalog.oauth2.token-refresh-enabled";
@@ -301,7 +303,8 @@ pub fn access_control<'a>(
 
 pub(super) const S3_AUTH_TYPES: &[&str] = &["DEFAULT", "IAM_ROLE", "WEB_IDENTITY", "ANONYMOUS"];
 const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2"];
-const REST_SESSION_VALUES: &[&str] = &["NONE"];
+const REST_SESSION_VALUES: &[&str] = &["NONE", "USER"];
+const HMS_AUTHENTICATION_VALUES: &[&str] = &["NONE"];
 const STORAGE_PROTOCOL_VALUES: &[&str] = &["s3", "oss"];
 
 macro_rules! rules {
@@ -381,8 +384,11 @@ const RULES: &[Rule] = rules! {
         => check(Check::RestSecurity, Canonicalization::RestSecurity)
         => digest(DigestDefault::Rest);
     REST_SESSION, REST, Supported(Enum(REST_SESSION_VALUES)), Trino("NONE"), Role(Both),
-        "REST session mode supports NONE"
+        "Select shared or per-user REST catalog sessions"
         => check(Check::RestSession, Canonicalization::RestSession)
+        => digest(DigestDefault::Rest);
+    REST_SESSION_TIMEOUT, REST, Supported(Duration), Trino(DEFAULT_SESSION_TIMEOUT), Role(Both),
+        "Duration to keep an idle REST authentication session in cache"
         => digest(DigestDefault::Rest);
     REST_VENDING, REST, Supported(Boolean), Trino("false"), Role(Both),
         "Acquire short-lived storage credentials from the REST catalog"
@@ -416,7 +422,7 @@ const RULES: &[Rule] = rules! {
     "hive.metastore.uri", HMS, Supported(NonEmptyText), Required, Role(Fe),
         "Hive Metastore Thrift endpoint"
         => requires_hive();
-    "hive.metastore.authentication.type", HMS, Supported(Enum(REST_SESSION_VALUES)), Trino("NONE"), Role(Fe),
+    "hive.metastore.authentication.type", HMS, Supported(Enum(HMS_AUTHENTICATION_VALUES)), Trino("NONE"), Role(Fe),
         "Hive Metastore authentication mode supports NONE"
         => requires_hive();
     "hms.warehouse", HMS, Supported(NonEmptyText), Required, Role(Fe),
@@ -585,7 +591,7 @@ impl fmt::Display for Rejection {
             Self::UnsupportedCapability => "enables an unsupported capability",
             Self::UnsupportedIcebergSecurity => "requires ALLOW_ALL, READ_ONLY or FILE",
             Self::UnsupportedRestSecurity => "supports NONE or OAUTH2",
-            Self::UnsupportedRestSession => "only supports NONE",
+            Self::UnsupportedRestSession => "supports NONE or USER",
             Self::VendingRequiresS3 => "requires fs.s3.enabled=true",
         })
     }
@@ -626,6 +632,18 @@ pub fn rest_oauth2(value: &str) -> Result<bool, Rejection> {
         .map_err(|_| Rejection::UnsupportedRestSecurity)
 }
 
+pub(super) fn rest_session(value: &str) -> Result<IcebergRestSession, Rejection> {
+    match parse_enum(value, REST_SESSION_VALUES) {
+        Ok("NONE") => Ok(IcebergRestSession::None),
+        Ok("USER") => Ok(IcebergRestSession::User),
+        _ => Err(Rejection::UnsupportedRestSession),
+    }
+}
+
+pub(super) fn session_timeout_ms(value: &str) -> Option<u64> {
+    parse_duration(value).and_then(|duration| duration.round_millis()).ok()
+}
+
 fn boolean(value: &str) -> Result<bool, Rejection> {
     parse_boolean(value).map_err(|_| Rejection::InvalidBoolean)
 }
@@ -648,9 +666,7 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
             .map(|_| ())
             .map_err(|_| Rejection::UnsupportedIcebergSecurity),
         Check::RestSecurity => rest_oauth2(value).map(|_| ()),
-        Check::RestSession => parse_enum(value, REST_SESSION_VALUES)
-            .map(|_| ())
-            .map_err(|_| Rejection::UnsupportedRestSession),
+        Check::RestSession => rest_session(value).map(|_| ()),
         Check::Vending if boolean(value)? && !profile.s3_enabled => {
             Err(Rejection::VendingRequiresS3)
         }

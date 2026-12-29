@@ -656,6 +656,8 @@ mod tests {
             allowed_credential_origins: allowed
                 .map(|server| IcebergRestCredentialOrigins::parse(&server.url()).unwrap())
                 .unwrap_or_default(),
+            session: None,
+            session_timeout: None,
             vended_credentials_enabled: true,
             authentication: IcebergRestDeploymentAuthentication::OAuth2(
                 IcebergOAuth2DeploymentInput {

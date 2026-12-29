@@ -397,6 +397,8 @@ mod tests {
             http_headers: headers,
             server_routing_headers: None,
             allowed_credential_origins: allowed_origins,
+            session: None,
+            session_timeout: None,
             vended_credentials_enabled: true,
             authentication: IcebergRestDeploymentAuthentication::None,
         })

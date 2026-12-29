@@ -52,6 +52,8 @@ fn owner(
         http_headers: None,
         server_routing_headers: None,
         allowed_credential_origins: Default::default(),
+        session: None,
+        session_timeout: None,
         vended_credentials_enabled: role == ClusterRole::Worker,
         authentication: IcebergRestDeploymentAuthentication::OAuth2(oauth2),
     })
