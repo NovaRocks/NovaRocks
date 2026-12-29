@@ -3703,6 +3703,7 @@ dependencies = [
  "aws-sdk-sts",
  "aws-smithy-http-client",
  "aws-types",
+ "axum",
  "futures",
  "tempfile",
  "tokio",
