@@ -282,6 +282,8 @@ impl CatalogCommandExecutor {
             IcebergTableSqlAction::Schema(change) => execute_alter_iceberg_schema(
                 self,
                 crate::statement::AlterIcebergSchemaStmt {
+                    if_table_exists: command.if_table_exists,
+                    column_condition: command.column_condition,
                     table: command.table.clone(),
                     change: lower_semantic_iceberg_schema_change(change)?,
                 },
@@ -351,6 +353,7 @@ fn execute_iceberg_table_comment(
             executor
                 .protection
                 .check_alter(pin, &target, connector_context.clone())
+                .map_err(|e| e.to_string())
         },
     )
 }
@@ -478,6 +481,8 @@ fn execute_alter_iceberg_schema(
         target,
         catalog_name,
         planning,
+        if_table_exists: statement.if_table_exists,
+        column_condition: statement.column_condition,
         mutation: IcebergTableMutation::Schema(change),
         protection: executor.protection.clone(),
     }
@@ -486,6 +491,8 @@ fn execute_alter_iceberg_schema(
 
 /// Owns the catalog generation selected by the statement's preparation.
 pub struct PreparedIcebergTableMutation {
+    pub if_table_exists: bool,
+    pub column_condition: novarocks_connector_types::ColumnCondition,
     pub target: ResolvedTableTarget,
     pub catalog_name: CatalogName,
     pub planning: ConnectorControlPlanningPin,
@@ -510,6 +517,8 @@ impl PreparedIcebergTableMutation {
             planning,
             mutation,
             protection,
+            if_table_exists,
+            column_condition,
         } = self;
         let table = ConnectorTableIdentity {
             catalog_name,
@@ -520,6 +529,7 @@ impl PreparedIcebergTableMutation {
         let operation = match mutation {
             IcebergTableMutation::Schema(change) => {
                 ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition,
                     table,
                     changes: vec![change],
                 }
@@ -538,17 +548,20 @@ impl PreparedIcebergTableMutation {
         };
         // Raw property mutations guard the target before connector admission.
         if is_unset {
-            guard(&planning)?;
+            guard(&planning).map_err(|e| e.to_string())?;
         }
         execute_admitted_table_mutation_on_pin(
             &planning,
             operation,
             connector_context.clone(),
             |planning| {
-                if !is_unset {
-                    guard(planning)?;
+                if !is_unset && let Err(error) = guard(planning) {
+                    if if_table_exists && error.target_missing() {
+                        return Ok(false);
+                    }
+                    return Err(error.to_string());
                 }
-                Ok(())
+                Ok(true)
             },
         )?;
         Ok(StatementResult::Ok)
@@ -571,15 +584,18 @@ fn execute_admitted_alter_schema(
     let planning = controls
         .acquire_current(catalog_name)
         .map_err(crate::connector::mutation::command_error_from_connector)?;
-    execute_admitted_table_mutation_on_pin(&planning, operation, context, guard)
+    execute_admitted_table_mutation_on_pin(&planning, operation, context, |pin| {
+        guard(pin).map(|()| true)
+    })?
+    .ok_or_else(|| "unconditional mutation skipped".to_owned().into())
 }
 
 fn execute_admitted_table_mutation_on_pin(
     planning: &ConnectorControlPlanningPin,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
-    guard: impl FnOnce(&ConnectorControlPlanningPin) -> Result<(), String>,
-) -> Result<crate::connector::mutation::CompletedCatalogMutation, CommandError> {
+    guard: impl FnOnce(&ConnectorControlPlanningPin) -> Result<bool, String>,
+) -> Result<Option<crate::connector::mutation::CompletedCatalogMutation>, CommandError> {
     let mutation = planning
         .derive_mutation_lease()
         .map_err(crate::connector::mutation::command_error_from_connector)?;
@@ -589,13 +605,16 @@ fn execute_admitted_table_mutation_on_pin(
     mutation
         .admit_operation(operation_id, operation.clone(), context.clone())
         .map_err(crate::connector::mutation::command_error_from_connector)?;
-    guard(planning)?;
+    if !guard(planning)? {
+        return Ok(None);
+    }
     crate::connector::mutation::execute_catalog_mutation_with_lease(
         &mutation,
         operation_id,
         operation,
         context,
     )
+    .map(Some)
 }
 
 /// Copy the source's complete declaration. A shared Arrow carrier alone
@@ -975,6 +994,7 @@ mod tests {
             }
         }
         let operation = spi::ConnectorCatalogMutationOperation::AlterSchema {
+            column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
             table: novarocks_connector_types::ConnectorTableIdentity {
                 catalog_name: novarocks_connector_types::CatalogName::parse("catalog").unwrap(),
                 namespace: "db".into(),

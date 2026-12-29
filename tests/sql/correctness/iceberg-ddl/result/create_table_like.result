@@ -2,3 +2,8 @@
 -- types	bigint
 n
 2
+-- query 8
+-- types	integer	varchar	bigint
+id	name	v
+1	alice	100
+2	bob	200

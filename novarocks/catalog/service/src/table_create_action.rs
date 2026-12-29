@@ -431,7 +431,7 @@ impl Action {
                             self.phase = Phase::Properties;
                         }
                         TrinoTablePropertyOutput::Like(input) => {
-                            self.start_like(input.table.like.as_ref().expect("bound LIKE source"))?;
+                            self.start_like(&input.table.likes[0].table)?;
                             self.trino_like = Some(input);
                         }
                     }

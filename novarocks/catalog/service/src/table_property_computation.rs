@@ -96,7 +96,7 @@ impl TrinoTablePropertyCpuInput {
                     &mut constants,
                     &context.control,
                 )?;
-                if table.like.is_some() {
+                if !table.likes.is_empty() {
                     return Ok(TrinoTablePropertyOutput::Like(Box::new(
                         PreparedTrinoTableLike {
                             table,
@@ -162,10 +162,16 @@ fn freeze_create(
             .into_iter()
             .map(|(name, value)| (Arc::from(name), value))
             .collect(),
-        policy: if prepared.if_not_exists {
-            CreatePolicy::NoOpIfExists
-        } else {
-            CreatePolicy::FailIfExists
+        policy: match prepared.policy {
+            novarocks_connector_types::CreateOrReplacePolicy::NoOpIfExists => {
+                CreatePolicy::NoOpIfExists
+            }
+            novarocks_connector_types::CreateOrReplacePolicy::FailIfExists => {
+                CreatePolicy::FailIfExists
+            }
+            novarocks_connector_types::CreateOrReplacePolicy::ReplaceIfExists => {
+                return Err(internal("replacement requires a bound target"));
+            }
         },
     };
     freeze_mutation(binding, command, operation)

@@ -408,6 +408,7 @@ pub enum ConnectorCatalogMutationOperation {
     MaterializedView(ConnectorMaterializedViewMutation),
     AlterSchema {
         table: ConnectorTableIdentity,
+        column_condition: novarocks_connector_types::ColumnCondition,
         changes: Vec<ConnectorSchemaChange>,
     },
     /// User-supplied declared properties evaluated for this table generation.

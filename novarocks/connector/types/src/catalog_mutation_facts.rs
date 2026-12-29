@@ -259,6 +259,13 @@ pub enum ConnectorColumnPosition {
     Before { column: Arc<str> },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColumnCondition {
+    Unconditional,
+    IfExists,
+    IfNotExists,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConnectorSchemaChange {
     AddColumn {

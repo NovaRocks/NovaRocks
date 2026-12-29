@@ -332,10 +332,16 @@ fn prepare_from_preflight(
         .current_catalog()
         .map(ToOwned::to_owned);
     let current_database = input.context.session().current_database().to_string();
-    let policy = if command.if_not_exists {
-        CreatePolicy::NoOpIfExists
-    } else {
-        CreatePolicy::FailIfExists
+    let policy = match command.policy {
+        novarocks_connector_types::CreateOrReplacePolicy::NoOpIfExists => {
+            CreatePolicy::NoOpIfExists
+        }
+        novarocks_connector_types::CreateOrReplacePolicy::FailIfExists => {
+            CreatePolicy::FailIfExists
+        }
+        novarocks_connector_types::CreateOrReplacePolicy::ReplaceIfExists => {
+            return Err(DmlError::executor("replacement requires a bound target"));
+        }
     };
     let initial = InitialComputationReservation::new(
         input

@@ -52,7 +52,9 @@ use novarocks_sql_parser::ast::Query;
 #[derive(Clone)]
 pub struct CtasCommand {
     pub target_parts: Vec<String>,
-    pub if_not_exists: bool,
+    pub policy: novarocks_connector_types::CreateOrReplacePolicy,
+    pub aliases: Option<Vec<String>>,
+    pub with_data: bool,
     pub source: Query,
     pub storage: Arc<ConnectorStagedCtasProperties>,
 }

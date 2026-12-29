@@ -578,15 +578,18 @@ fn execute_existing_publication(
                     .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
                     let metadata = loaded.table.metadata();
                     let change = match &request.operation {
-                        ConnectorCatalogMutationOperation::AlterSchema { changes, .. } => {
-                            prepare_schema_change(
-                                connector.runtime(),
-                                table,
-                                &loaded.table,
-                                changes,
-                                &request.context,
-                            )?
-                        }
+                        ConnectorCatalogMutationOperation::AlterSchema {
+                            changes,
+                            column_condition,
+                            ..
+                        } => prepare_schema_change(
+                            connector.runtime(),
+                            table,
+                            &loaded.table,
+                            changes,
+                            *column_condition,
+                            &request.context,
+                        )?,
                         ConnectorCatalogMutationOperation::SetTableProperties {
                             properties,
                             mv_scope,
@@ -2232,6 +2235,7 @@ fn prepare_schema_change(
     table: &ConnectorTableIdentity,
     loaded: &crate::iceberg::table::Table,
     changes: &[ConnectorSchemaChange],
+    condition: novarocks_connector_types::ColumnCondition,
     context: &ConnectorRequestContext,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
     let [change] = changes else {
@@ -2244,6 +2248,9 @@ fn prepare_schema_change(
     // Reserved lineage columns are an engine contract rather than observed
     // schema fields, so reject them before any lookup can report them absent.
     reject_reserved_schema_change(change)?;
+    if skip_conditional_change(metadata, change, condition)? {
+        return Ok(crate::commit::staging::PreparedChange::default());
+    }
     validate_json_schema_definition(metadata.current_schema(), table, change)?;
     if let ConnectorSchemaChange::DropColumn { path } = change {
         let dropped_id = find_field_id(metadata.current_schema().as_struct().fields(), path)?;
@@ -2743,10 +2750,7 @@ fn find_field_id(
     let mut fields = fields.to_vec();
     let mut found_id = None;
     for (index, segment) in path.segments.iter().enumerate() {
-        let field = fields
-            .iter()
-            .find(|field| field.name.eq_ignore_ascii_case(segment))
-            .ok_or_else(|| not_found(format!("Iceberg column `{segment}` does not exist")))?;
+        let field = &fields[field_index(&fields, segment)?];
         found_id = Some(field.id);
         if index + 1 < path.segments.len() {
             fields = composite_children(field.field_type.as_ref())?;
@@ -2755,11 +2759,61 @@ fn find_field_id(
     found_id.ok_or_else(|| invalid("Iceberg column path is empty"))
 }
 
-fn field_index(fields: &[Arc<NestedField>], name: &str) -> Result<usize, ConnectorError> {
-    fields
+fn optional_field_index(
+    fields: &[Arc<NestedField>],
+    name: &str,
+) -> Result<Option<usize>, ConnectorError> {
+    let mut matches = fields
         .iter()
-        .position(|field| field.name.eq_ignore_ascii_case(name))
+        .enumerate()
+        .filter(|(_, field)| field.name.eq_ignore_ascii_case(name));
+    let index = matches.next().map(|(i, _)| i);
+    if matches.next().is_some() {
+        return Err(invalid(format!("Ambiguous Iceberg column `{name}`")));
+    }
+    Ok(index)
+}
+
+fn field_index(fields: &[Arc<NestedField>], name: &str) -> Result<usize, ConnectorError> {
+    optional_field_index(fields, name)?
         .ok_or_else(|| not_found(format!("Iceberg column `{name}` does not exist")))
+}
+
+/// Resolve the parent before applying a condition to its leaf. A bad parent
+/// or an ambiguous name cannot turn into a successful no-op.
+fn skip_conditional_change(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    change: &ConnectorSchemaChange,
+    condition: novarocks_connector_types::ColumnCondition,
+) -> Result<bool, ConnectorError> {
+    use novarocks_connector_types::ColumnCondition;
+    let (parent, name) = match (condition, change) {
+        (ColumnCondition::Unconditional, _) => return Ok(false),
+        (
+            ColumnCondition::IfExists,
+            ConnectorSchemaChange::DropColumn { path }
+            | ConnectorSchemaChange::RenameColumn { path, .. },
+        ) => split_path(path)?,
+        (ColumnCondition::IfNotExists, ConnectorSchemaChange::AddColumn { parent, column, .. }) => {
+            (parent.segments.as_slice(), column.name.as_ref())
+        }
+        _ => return Err(invalid("Invalid Iceberg column condition")),
+    };
+    let mut fields = metadata.current_schema().as_struct().fields().to_vec();
+    for segment in parent {
+        let selected = field_index(&fields, segment)?;
+        fields = composite_children(&fields[selected].field_type)?;
+    }
+    let exists = optional_field_index(&fields, name)?.is_some();
+    if let ConnectorSchemaChange::AddColumn { column, .. } = change {
+        if exists {
+            // Check the declaration without allocating IDs in the real table.
+            let mut next = 2;
+            super::type_mapping::column_field(1, column, metadata.format_version(), &mut next)?;
+        }
+        return Ok(exists);
+    }
+    Ok(!exists)
 }
 
 fn validate_new_column_name(fields: &[Arc<NestedField>], name: &str) -> Result<(), ConnectorError> {
@@ -4165,6 +4219,7 @@ mod tests {
             ),
             (
                 ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                     table: table.clone(),
                     changes: Vec::new(),
                 },
@@ -6500,6 +6555,7 @@ mod tests {
             };
             let operation = match kind {
                 "schema" => ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                     table,
                     changes: vec![schema_change()],
                 },
@@ -7551,6 +7607,7 @@ mod tests {
         let original_uuid = initial.table.metadata().uuid();
         let operations = [
             ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: table.clone(),
                 changes: vec![ConnectorSchemaChange::RenameColumn {
                     path: ConnectorColumnPath {
@@ -7925,6 +7982,7 @@ mod tests {
                     incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                     table,
                     changes: vec![change],
                 },
@@ -8900,6 +8958,7 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: table.clone(),
                 changes: vec![ConnectorSchemaChange::ModifyColumn {
                     path: ConnectorColumnPath {
@@ -9016,6 +9075,7 @@ mod tests {
                 properties: partitioning_property(&["id", "bucket(id, 4)"]),
             },
             ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: table.clone(),
                 changes: vec![ConnectorSchemaChange::AddColumn {
                     parent: ConnectorColumnPath { segments: vec![] },
@@ -9295,6 +9355,7 @@ mod tests {
                 unreachable!();
             };
             request.operation = ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table,
                 changes: vec![change],
             };
@@ -9655,6 +9716,7 @@ mod tests {
                 CreatePolicy::FailIfExists,
             );
             request.operation = ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: ConnectorTableIdentity {
                     catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "atomic".into(),

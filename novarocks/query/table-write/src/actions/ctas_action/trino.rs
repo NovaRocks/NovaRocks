@@ -106,15 +106,15 @@ impl TrinoCtasPropertyInput {
             ));
         }
         let declarations = staged.ctas_property_declarations().map_err(connector)?;
-        let table = prepare_trino_ctas(
+        let prepared = prepare_trino_ctas(
             &source,
             &statement,
             &declarations,
             &mut StagedPropertyNames(&staged),
             &mut context.constant_port(),
             &context.control,
-        )?
-        .table;
+        )?;
+        let table = prepared.table;
         let storage = staged
             .prepare_ctas_properties(
                 table
@@ -128,7 +128,9 @@ impl TrinoCtasPropertyInput {
             .map_err(connector)?;
         Ok(CtasCommand {
             target_parts: table.name.parts,
-            if_not_exists: table.if_not_exists,
+            policy: table.policy,
+            aliases: prepared.aliases,
+            with_data: prepared.with_data,
             source: statement.query.into_inner(),
             storage,
         })

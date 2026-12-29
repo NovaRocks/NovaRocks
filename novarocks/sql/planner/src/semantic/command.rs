@@ -85,10 +85,20 @@ pub enum CommandLiteral {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct LikeSource {
+    pub table: ObjectName,
+    /// The number of explicit columns preceding this clause. Equal offsets
+    /// preserve adjacent LIKE clauses in their original order.
+    pub after_columns: usize,
+    pub including_properties: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CreateTableSqlCommand {
-    pub if_not_exists: bool,
+    pub policy: novarocks_connector_types::CreateOrReplacePolicy,
     pub name: ObjectName,
-    pub like: Option<ObjectName>,
+    pub likes: Vec<LikeSource>,
+    pub specified_properties: std::collections::BTreeSet<String>,
     pub columns: Vec<TableColumnSqlCommand>,
     pub comment: Option<String>,
     pub properties: Vec<(String, novarocks_connector_types::DdlPropertyValue)>,
@@ -106,6 +116,8 @@ pub struct TableColumnSqlCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlterIcebergTableSqlCommand {
     pub table: ObjectName,
+    pub if_table_exists: bool,
+    pub column_condition: novarocks_connector_types::ColumnCondition,
     pub action: IcebergTableSqlAction,
 }
 

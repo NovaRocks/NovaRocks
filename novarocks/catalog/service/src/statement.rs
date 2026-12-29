@@ -757,6 +757,8 @@ fn drop_table_view_hint(
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AlterIcebergSchemaStmt {
+    pub(crate) if_table_exists: bool,
+    pub(crate) column_condition: novarocks_connector_types::ColumnCondition,
     pub(crate) table: ObjectName,
     pub(crate) change: IcebergSchemaChange,
 }

@@ -94,7 +94,7 @@ impl crate::protection::TableProtection for OriginalAlterProtection {
         _: &ConnectorControlPlanningPin,
         _: &ResolvedTableTarget,
         _: ConnectorRequestContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::protection::StorageGuardError> {
         unreachable!("SET must use the original governed planning pin")
     }
     fn check_drop(

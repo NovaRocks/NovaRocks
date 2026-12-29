@@ -224,6 +224,8 @@ impl CatalogProcedures {
         connector: ConnectorRequestContext,
     ) -> ProcedureResult {
         let prepared = PreparedIcebergTableMutation {
+            if_table_exists: false,
+            column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
             target: selection.target,
             catalog_name: selection.selected_catalog_name,
             planning: selection.planning,
