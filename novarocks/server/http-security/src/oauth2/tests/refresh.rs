@@ -218,11 +218,7 @@ async fn independent_issuance_and_rotation_do_not_mutate_the_other_client() {
             .session
             .as_ref()
             .unwrap()
-            .open(
-                token,
-                &super::super::session::protected_header(token).unwrap(),
-                SystemTime::now(),
-            )
+            .open(token, SystemTime::now())
             .unwrap();
         assert!(new.expires > SystemTime::now());
         assert!(new.refresh.as_deref() == Some(if first == 0 { "rotated" } else { "original" }));

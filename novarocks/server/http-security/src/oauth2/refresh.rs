@@ -21,7 +21,7 @@ use super::{
     Provider,
     exchange::ExchangeFailure,
     results::Outcome,
-    session::{Grant, protected_header},
+    session::{Grant, has_session_type},
 };
 use novarocks_secret::SecretValue;
 use std::time::SystemTime;
@@ -47,17 +47,17 @@ impl Provider {
 
     pub(crate) async fn inspect(&self, token: &str, now: SystemTime) -> Inspection {
         use Inspection::{Identity, Login, Renew};
-        let Some(header) = protected_header(token) else {
+        if !has_session_type(token) {
             return self
                 .authenticate(token)
                 .await
                 .map_or(Login, |(p, m)| Identity(p, m));
-        };
+        }
         let Some(grant) = self
             .active
             .get()
             .and_then(|e| e.session.as_ref())
-            .and_then(|codec| codec.open(token, &header, now))
+            .and_then(|codec| codec.open(token, now))
         else {
             return Login;
         };

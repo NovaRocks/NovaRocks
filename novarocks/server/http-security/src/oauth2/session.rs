@@ -20,9 +20,10 @@
 use super::*;
 use crate::config::RefreshTokens;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use josekit::jwe::{
-    self, JweHeader,
-    alg::direct::{DirectJweDecrypter, DirectJweEncrypter},
+use jose4rs::{
+    jwe::{ContentEncryptionAlgorithm, JsonWebEncryption, KeyManagementAlgorithm},
+    jwk::{JsonWebKey, oct::OctetSequenceJsonWebKey},
+    jwx::{HeaderParameter, JsonWebStructure},
 };
 use novarocks_secret::SecretValue;
 use serde::Serialize;
@@ -33,9 +34,8 @@ pub(super) struct SessionCodec {
     issuer: String,
     audience: String,
     lifetime: Duration,
-    header: JweHeader,
-    encrypter: DirectJweEncrypter,
-    decrypter: DirectJweDecrypter,
+    key: JsonWebKey,
+    encryption: ContentEncryptionAlgorithm,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,10 +54,14 @@ struct Session<G> {
     grant: G,
 }
 
-pub(super) fn protected_header(token: &str) -> Option<JweHeader> {
-    let (head, _) = token.split_once('.')?;
-    let header = JweHeader::from_bytes(&URL_SAFE_NO_PAD.decode(head).ok()?).ok()?;
-    (header.token_type() == Some(KIND)).then_some(header)
+/// Classify before parsing the complete JWE. Even a malformed private session
+/// must stay on the coordinator instead of being submitted to UserInfo.
+pub(super) fn has_session_type(token: &str) -> bool {
+    token
+        .split_once('.')
+        .and_then(|(head, _)| URL_SAFE_NO_PAD.decode(head).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|header| header.get("typ").and_then(|v| v.as_str()) == Some(KIND))
 }
 
 impl SessionCodec {
@@ -66,25 +70,18 @@ impl SessionCodec {
             .key
             .as_ref()
             .map_or_else(|| rand::random::<[u8; 32]>().to_vec(), |key| key.0.clone());
-        let mut header = JweHeader::new();
-        header.set_token_type(KIND);
-        header.set_content_encryption(match key.len() {
-            16 => "A128GCM",
-            24 => "A192GCM",
-            32 => "A256GCM",
+        let encryption = match key.len() {
+            16 => ContentEncryptionAlgorithm::Aes128Gcm,
+            24 => ContentEncryptionAlgorithm::Aes192Gcm,
+            32 => ContentEncryptionAlgorithm::Aes256Gcm,
             _ => return Err("Invalid OAuth2 refresh key length".into()),
-        });
+        };
         Ok(Self {
             issuer: format!("{}_{}", settings.issuer, version),
             audience: settings.audience.clone(),
             lifetime: settings.timeout,
-            header,
-            encrypter: jwe::Dir
-                .encrypter_from_bytes(&key)
-                .map_err(|_| "Cannot initialize OAuth2 session encryption")?,
-            decrypter: jwe::Dir
-                .decrypter_from_bytes(&key)
-                .map_err(|_| "Cannot initialize OAuth2 session decryption")?,
+            key: OctetSequenceJsonWebKey::from_bytes(key).into(),
+            encryption,
         })
     }
 
@@ -102,19 +99,25 @@ impl SessionCodec {
             grant,
         })
         .ok()?;
-        let token = jwe::serialize_compact(&payload, &self.header, &self.encrypter).ok()?;
-        Some(SecretValue::new(token))
+        let mut jwe = JsonWebEncryption::new();
+        jwe.set_algorithm(KeyManagementAlgorithm::Direct);
+        jwe.set_encryption_method(self.encryption);
+        jwe.set_header(HeaderParameter::Type, KIND);
+        jwe.set_payload(payload);
+        jwe.encrypt(&self.key).ok()?;
+        Some(SecretValue::new(jwe.compact_serialization().ok()?))
     }
 
-    pub(super) fn open(&self, token: &str, header: &JweHeader, now: SystemTime) -> Option<Grant> {
-        if header.algorithm() != Some("dir")
-            || header.content_encryption() != self.header.content_encryption()
-            || header.compression().is_some()
+    pub(super) fn open(&self, token: &str, now: SystemTime) -> Option<Grant> {
+        let mut jwe = JsonWebEncryption::from_compact_serialization(token).ok()?;
+        if jwe.header(HeaderParameter::Type) != Some(KIND)
+            || jwe.algorithm() != Some("dir")
+            || jwe.encryption_method() != Some(self.encryption.name())
         {
             return None;
         }
-        let (payload, _) = jwe::deserialize_compact(token, &self.decrypter).ok()?;
-        let session: Session<Grant> = serde_json::from_slice(&payload).ok()?;
+        let payload = jwe.payload(&self.key).ok()?;
+        let session: Session<Grant> = serde_json::from_slice(payload).ok()?;
         (session.iss == self.issuer && session.aud == self.audience && now < session.exp)
             .then_some(session.grant)
     }

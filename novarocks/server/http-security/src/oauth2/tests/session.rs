@@ -16,7 +16,7 @@
 // under the License.
 
 //! Private clock and key control distinguish session expiry from access expiry.
-use super::super::session::{Grant, SessionCodec, protected_header};
+use super::super::session::{Grant, SessionCodec, has_session_type};
 use super::*;
 use crate::config::{RefreshKey, RefreshTokens};
 
@@ -43,17 +43,13 @@ fn only_the_issuing_trust_domain_can_use_a_live_session() {
         let sender = SessionCodec::new(&settings, "v1").unwrap();
         let issued = sender.issue(&grant, "alice", now).unwrap();
         let token = issued.expose_secret();
-        let header = protected_header(token).unwrap();
+        assert!(has_session_type(token));
         assert!(!token.contains("private"));
         let receiver = SessionCodec::new(&settings, "v1").unwrap();
-        let received = receiver.open(token, &header, now).unwrap();
+        let received = receiver.open(token, now).unwrap();
         assert_eq!(received.expires, now);
         assert!(received.access == grant.access && received.refresh == grant.refresh);
-        assert!(
-            receiver
-                .open(token, &header, now + settings.timeout)
-                .is_none()
-        );
+        assert!(receiver.open(token, now + settings.timeout).is_none());
         let mut changed = token.to_owned();
         let index = changed.rfind('.').unwrap() + 1;
         let replacement = if &changed[index..index + 1] == "A" {
@@ -62,11 +58,11 @@ fn only_the_issuing_trust_domain_can_use_a_live_session() {
             "A"
         };
         changed.replace_range(index..index + 1, replacement);
-        assert!(receiver.open(&changed, &header, now).is_none());
+        assert!(receiver.open(&changed, now).is_none());
         assert!(
             SessionCodec::new(&settings, "v2")
                 .unwrap()
-                .open(token, &header, now)
+                .open(token, now)
                 .is_none()
         );
         for other in [
@@ -86,7 +82,7 @@ fn only_the_issuing_trust_domain_can_use_a_live_session() {
             assert!(
                 SessionCodec::new(&other, "v1")
                     .unwrap()
-                    .open(token, &header, now)
+                    .open(token, now)
                     .is_none()
             );
         }
@@ -96,10 +92,6 @@ fn only_the_issuing_trust_domain_can_use_a_live_session() {
     let receiver = SessionCodec::new(&config, "same").unwrap();
     let issued = sender.issue(&grant, "alice", now).unwrap();
     let token = issued.expose_secret();
-    assert!(
-        receiver
-            .open(token, &protected_header(token).unwrap(), now)
-            .is_none()
-    );
-    assert!(protected_header("opaque.token.with.five.parts").is_none());
+    assert!(receiver.open(token, now).is_none());
+    assert!(!has_session_type("opaque.token.with.five.parts"));
 }
