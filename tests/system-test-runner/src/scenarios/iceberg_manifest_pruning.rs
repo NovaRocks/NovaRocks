@@ -21,7 +21,8 @@ mod reference;
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::iceberg_delete_applicability::{
-    delete_launch_config, produce_delete_receipt, table_name, with_cleanup,
+    delete_launch_with_properties, produce_delete_receipt, source_read_properties, table_name,
+    with_cleanup,
 };
 use super::paimon::scan_statement_actor::ScanActor;
 use super::sql_execution_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
@@ -404,6 +405,7 @@ impl Scenario for IcebergManifestPruning {
         );
         declaration.owned_inputs.extend(
             [
+                "tests/system-test-runner/src/scenarios/iceberg_delete_applicability.rs",
                 "docker/iceberg-rest/trino_fixture.py",
                 "docker/iceberg-rest/trino_run.py",
                 "docker/iceberg-rest/trino_client_protocol_probe.py",
@@ -542,7 +544,13 @@ impl Scenario for IcebergManifestPruning {
             controls,
         });
         let input = fixture.prepared.as_ref().unwrap();
-        delete_launch_config(root, &fixture.rest, false, input.proxy.endpoint())
+        delete_launch_with_properties(
+            root,
+            &fixture.rest,
+            false,
+            input.proxy.endpoint(),
+            source_read_properties(),
+        )
     }
 
     fn test_session_plan(
