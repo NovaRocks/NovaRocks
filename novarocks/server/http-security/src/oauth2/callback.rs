@@ -16,7 +16,7 @@
 // under the License.
 
 //! Browser and driver use different capabilities. Only the driver receives a token.
-// Design: ADR-0445 (docs/adr/ADR-0445-deliver-browser-login-results-on-the-original-coordinator.md)
+// Design: ADR-0447 (docs/adr/ADR-0447-deliver-browser-login-results-on-the-original-coordinator.md)
 use super::{Provider, results::LoginResults};
 use crate::jwt::SignedClaimsKey;
 use axum::{

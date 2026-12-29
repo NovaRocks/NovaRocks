@@ -1,5 +1,5 @@
 ---
-id: ADR-0445
+id: ADR-0447
 title: "Deliver browser login results on the original coordinator"
 domain: [runtime-role, configuration]
 status: active
@@ -16,7 +16,7 @@ code-anchors:
   - "novarocks/server/coordinator/src/server.rs"
 ---
 
-# ADR-0445：在发起挑战的协调节点交付浏览器登录结果
+# ADR-0447：在发起挑战的协调节点交付浏览器登录结果
 
 ## 问题
 
