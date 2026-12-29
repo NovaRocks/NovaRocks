@@ -41,7 +41,7 @@ pub(crate) struct OrphanFixture {
 }
 
 enum OrphanObject {
-    Oss(Box<OssFixtureObject>),
+    Oss(OssFixtureObject),
     Minio {
         access: FsAccessHandle,
         _storage: Arc<FixtureObjectStore>,
@@ -110,7 +110,7 @@ pub(crate) fn install(
     if kind == FixtureStorageKind::NodeLocal {
         let object = OssFixtureObject::put(&table, &location, CONTENT.as_bytes(), deadline)?;
         return Ok(OrphanFixture {
-            object: OrphanObject::Oss(Box::new(object)),
+            object: OrphanObject::Oss(object),
             location,
         });
     }
