@@ -130,38 +130,9 @@ pub(super) fn register(
                 definition,
             )?;
     }
-    for name in [
-        "variance",
-        "var_pop",
-        "var_samp",
-        "stddev",
-        "stddev_pop",
-        "stddev_samp",
-    ] {
-        Aggregate::exact(name, 1, "(any)->derived")
-            .meaning(AggregateSemantics::StatisticalMoment)
-            .display(&[("bigint", "double"), ("double", "double")])
-            .install(
-                builder,
-                effects(),
-                PureKernelAbi::AggregateWindowV1,
-                definition,
-            )?;
-    }
     for name in ["std", "variance_pop", "variance_samp"] {
         Aggregate::exact(name, 1, "(any)->derived")
             .hidden()
-            .install(
-                builder,
-                effects(),
-                PureKernelAbi::AggregateWindowV1,
-                definition,
-            )?;
-    }
-    for name in ["corr", "covar_pop", "covar_samp"] {
-        Aggregate::exact(name, 2, "(any,any)->derived")
-            .meaning(AggregateSemantics::StatisticalMoment)
-            .display(&[("real, real", "real"), ("double, double", "double")])
             .install(
                 builder,
                 effects(),
