@@ -499,7 +499,7 @@ mod tests {
         let TrinoStatement::AddColumn(alter_node) = parse_statement(alter).unwrap() else {
             panic!("expected ALTER TABLE ADD COLUMN");
         };
-        let create_error = lower_create_table(create, &create_node, None, vec![], &control)
+        let create_error = lower_create_table(create, &create_node, vec![], vec![], &control)
             .expect_err("two code points exceed VARCHAR(1)");
         let alter_error =
             crate::sql::trino_table_command::lower_trino_add_column(alter, &alter_node, &control)
