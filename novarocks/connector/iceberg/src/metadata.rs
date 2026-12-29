@@ -537,42 +537,75 @@ impl ConnectorMetadata for IcebergMetadata {
         to: &novarocks_connector_types::ConnectorExactSemanticRevision,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceEvidence, ConnectorError> {
+        self.mv_selected_source_window_evidence(
+            original,
+            from,
+            to,
+            novarocks_connector_api::connector::ConnectorMvSourceChoice::Current,
+            context,
+        )
+    }
+
+    fn mv_selected_source_window_evidence(
+        &self,
+        original: &ConnectorTableMetadata,
+        from: &ConnectorExactSemanticRevision,
+        to: &ConnectorExactSemanticRevision,
+        choice: novarocks_connector_api::connector::ConnectorMvSourceChoice<'_>,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceEvidence, ConnectorError> {
         use novarocks_connector_api::connector::{
-            ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
+            ConnectorMvSourceChoice as Choice, ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
         };
         use novarocks_connector_types::ConnectorCanonicalReadPoint;
 
-        self.validate_context(context)?;
+        let observation = self.statement_observation(original, context)?;
+        let metadata = observation.access.metadata();
+        let partial = observation.snapshots != crate::catalog::SnapshotLoading::All;
+        let mut unproven = ConnectorMvSourceEvidence::new(ConnectorMvSourceWindow::Unproven);
         if from.object_identity() != to.object_identity()
-            || &self.exact_semantic_revision(&original.table, ConnectorReadSelector::Current)? != to
             || from.data_version().connector() != &self.descriptor.connector_name
         {
-            return Ok(ConnectorMvSourceEvidence::new(
-                ConnectorMvSourceWindow::Unproven,
-            ));
+            return Ok(unproven);
+        }
+        let selected = match choice {
+            Choice::Current => metadata.current_snapshot_id(),
+            Choice::Branch(name) | Choice::Tag(name) => metadata.refs().get(name)
+                .filter(|reference| reference.is_branch() == matches!(choice, Choice::Branch(_)))
+                .map(|reference| reference.snapshot_id),
+            Choice::Snapshot(id) => Some(id),
+            Choice::TimestampMillis(_) if partial => {
+                unproven.missing_body = true;
+                return Ok(unproven);
+            }
+            Choice::TimestampMillis(ms) => snapshot_at_or_before(metadata, ms),
+        };
+        if selected.is_none() && choice != Choice::Current
+            || selected.is_some_and(|id| metadata.snapshot_by_id(id).is_none())
+        {
+            unproven.missing_body = partial;
+            return Ok(unproven);
+        }
+        let object = ConnectorTableObjectId::try_new(Bytes::copy_from_slice(
+            metadata.uuid().to_string().as_bytes(),
+        ))?;
+        let expected = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+            self.descriptor.connector_name.clone(),
+            &object,
+            selected,
+        )?;
+        if &expected != to {
+            return Ok(unproven);
         }
         if from == to {
-            return Ok(ConnectorMvSourceEvidence::new(
-                ConnectorMvSourceWindow::Equivalent,
-            ));
+            return Ok(ConnectorMvSourceEvidence::new(ConnectorMvSourceWindow::Equivalent));
         }
-        let (
-            Some(ConnectorCanonicalReadPoint::Snapshot(from)),
-            Some(ConnectorCanonicalReadPoint::Snapshot(Some(to))),
-        ) = (from.canonical_read_point(), to.canonical_read_point())
+        let (Some(ConnectorCanonicalReadPoint::Snapshot(from)), Some(to)) =
+            (from.canonical_read_point(), selected)
         else {
-            return Ok(ConnectorMvSourceEvidence::new(
-                ConnectorMvSourceWindow::Unproven,
-            ));
+            return Ok(unproven);
         };
-        let observation = self.statement_observation(original, context)?;
-        crate::snapshot_history::source_evidence(
-            observation.access.metadata(),
-            from,
-            to,
-            observation.snapshots != crate::catalog::SnapshotLoading::All,
-            context,
-        )
+        crate::snapshot_history::source_evidence(metadata, from, to, choice, partial, context)
     }
 
     fn read_selector_from_exact_revision(
@@ -2806,6 +2839,17 @@ fn push_data_split(
     Ok(())
 }
 
+fn snapshot_at_or_before(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    millis: i64,
+) -> Option<i64> {
+    // The last entry wins ties, as in ordinary SQL time travel.
+    metadata.history().iter()
+        .filter(|entry| entry.timestamp_ms() <= millis)
+        .max_by_key(|entry| entry.timestamp_ms())
+        .map(|entry| entry.snapshot_id)
+}
+
 fn select_snapshot(
     metadata: &crate::iceberg::spec::TableMetadata,
     selector: ConnectorReadSelector,
@@ -2823,12 +2867,8 @@ fn select_snapshot(
             }),
         ConnectorReadSelector::TimestampMicros(timestamp) => {
             let millis = timestamp.div_euclid(1_000);
-            metadata
-                .history()
-                .iter()
-                .filter(|entry| entry.timestamp_ms() <= millis)
-                .max_by_key(|entry| entry.timestamp_ms())
-                .map(|entry| Some(entry.snapshot_id))
+            snapshot_at_or_before(metadata, millis)
+                .map(Some)
                 .ok_or_else(|| {
                     ConnectorError::new(
                         ConnectorErrorKind::NotFound,
@@ -3159,6 +3199,132 @@ mod plan_splits_pruning_tests {
             runtime,
         );
         (executor, connector)
+    }
+
+    #[test]
+    fn selected_source_uses_the_original_dev_observation_and_only_completes_missing_edges() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_connector_api::connector::{
+            ConnectorMvSourceChoice as Choice, ConnectorMvSourceWindow as Relation,
+        };
+        use serde_json::json;
+
+        let snapshot = |id, parent: Option<i64>, sequence| {
+            let mut value = json!({
+                "snapshot-id": id, "timestamp-ms": 1000 + sequence, "sequence-number": sequence,
+                "manifest-list": format!("file:///tmp/selected-source/list-{id}.avro"),
+                "summary": {"operation": "append"}, "schema-id": 0,
+            });
+            if let Some(parent) = parent {
+                value["parent-snapshot-id"] = json!(parent);
+            }
+            value
+        };
+        let full = json!({
+            "metadata-location": "file:///tmp/selected-source/v17.json",
+            "metadata": {
+                "format-version": 2,
+                "table-uuid": "b6f3d296-e284-415b-abbb-46411bea3ec6",
+                "location": "file:///tmp/selected-source",
+                "last-sequence-number": 3, "last-updated-ms": 3000,
+                "last-column-id": 2,
+                "schemas": [
+                    {"type": "struct", "schema-id": 0, "fields": [
+                        {"id": 1, "name": "old", "required": true, "type": "long"}
+                    ]},
+                    {"type": "struct", "schema-id": 1, "fields": [
+                        {"id": 1, "name": "new", "required": true, "type": "long"}
+                    ]}
+                ],
+                "current-schema-id": 1,
+                "partition-specs": [{"spec-id": 0, "fields": []}],
+                "default-spec-id": 0, "last-partition-id": 999,
+                "properties": {},
+                "current-snapshot-id": 101,
+                "snapshots": [snapshot(101, None, 1), snapshot(105, Some(101), 2), snapshot(102, Some(105), 3)],
+                "snapshot-log": [
+                    {"timestamp-ms": 1001, "snapshot-id": 101},
+                    {"timestamp-ms": 2000, "snapshot-id": 105},
+                    {"timestamp-ms": 2000, "snapshot-id": 102},
+                    {"timestamp-ms": 3000, "snapshot-id": 101}
+                ],
+                "refs": {
+                    "main": {"snapshot-id": 101, "type": "branch"},
+                    "dev": {"snapshot-id": 102, "type": "branch"},
+                    "release": {"snapshot-id": 102, "type": "tag"}
+                },
+                "metadata-log": [],
+                "sort-orders": [{"order-id": 0, "fields": []}], "default-sort-order-id": 0
+            }
+        });
+        let mut refs = full.clone();
+        refs["metadata"]["snapshots"].as_array_mut().unwrap().remove(1);
+        let server = TestServer::start(
+            Script::new()
+                .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                .on_sequence("GET", "/v1/namespaces/db/tables/t",
+                    vec![Reply::json(200, &refs), Reply::json(200, &full)]),
+        );
+        let uri = server.url();
+        let (executor, _warehouse, connector) =
+            connector_with_catalog("rest", uri.strip_prefix("http://").unwrap());
+        executor.block_on(async {
+            let ctx = context();
+            let request = ConnectorTableRequest {
+                table: ConnectorTableIdentity {
+                    catalog_name: connector.descriptor.catalog_name.clone(),
+                    namespace: "db".into(),
+                    table: "t".into(),
+                },
+                resolution: ConnectorTableResolution::StrictBaseTable,
+                context: ctx.clone(),
+            };
+            let create = |prepared| with_pure_schema_creation(&ctx, |creation| {
+                connector.create_prepared_table(prepared, creation)
+                    .map_err(metadata_creation_error)
+            }).unwrap();
+            let original = create(connector.prepare_table(request).await.unwrap());
+            let projected = with_pure_schema_creation(&ctx, |creation| {
+                connector.create_observed_snapshot(&original, 102, &ctx, creation)
+                    .map_err(metadata_creation_error)
+            }).unwrap();
+            assert!(original.schema().column_with_name("new").is_some());
+            assert!(projected.schema().column_with_name("old").is_some());
+            let compare = |observed: &ConnectorTableMetadata, from, to, choice| {
+                let window = prepared_source_fixture_window(&connector, &original, "db", from, to);
+                connector.mv_selected_source_window_evidence(
+                    observed, window.from_revision().unwrap(), window.to_revision(), choice, &ctx,
+                )
+            };
+            let dev = Choice::Branch("dev");
+            assert!(compare(&projected, 101, 102, dev).is_err());
+            let direct = compare(&original, 105, 102, dev).unwrap();
+            assert_eq!(direct.relation, Relation::Advanced);
+            assert!(!direct.missing_body);
+            let partial = compare(&original, 101, 102, dev).unwrap();
+            assert!(partial.missing_body && partial.observed_change);
+            assert_eq!(server.requests_to("GET", "/v1/namespaces/db/tables/t").len(), 1);
+            let complete = create(connector.complete_table_observation(&original, ctx.clone()).await.unwrap());
+            for choice in [dev, Choice::Tag("release"), Choice::Snapshot(102)] {
+                let evidence = compare(&complete, 101, 102, choice).unwrap();
+                assert_eq!(evidence.relation, Relation::Advanced);
+                assert_eq!((evidence.first_switch_ms, evidence.first_change_ms), (None, None));
+            }
+            for choice in [Choice::Current, Choice::Branch("main"), Choice::Tag("dev"), Choice::TimestampMillis(1999)] {
+                assert_eq!(compare(&complete, 101, 102, choice).unwrap().relation, Relation::Unproven);
+            }
+            let cutoff = Choice::TimestampMillis(2000);
+            assert!(compare(&original, 101, 102, cutoff).unwrap().missing_body);
+            let at_cutoff = compare(&complete, 101, 102, cutoff).unwrap();
+            assert_eq!(at_cutoff.relation, Relation::Advanced);
+            assert_eq!(at_cutoff.first_change_ms, Some(2000));
+            assert_eq!(compare(&complete, 101, 105, cutoff).unwrap().relation, Relation::Unproven);
+            assert_eq!(compare(&complete, 102, 101, Choice::Current).unwrap().relation, Relation::Unproven);
+        });
+        let requests = server.requests_to("GET", "/v1/namespaces/db/tables/t");
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].query(), Some("snapshots=refs"));
+        assert!(requests[1].query().is_none());
     }
 
     #[test]

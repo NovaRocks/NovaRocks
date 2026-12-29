@@ -49,6 +49,7 @@ use std::path::Path;
 #[derive(Clone, Copy)]
 enum Evolution {
     ReaddX(Option<i64>),
+    ExpiredReaddX(Option<i64>),
     Compact { rewrite_append: bool },
     MissingAdditions,
     ReaddXAfterOverwrite(Option<i64>),
@@ -87,7 +88,7 @@ fn write_file(path: &Path, fields: Vec<(&str, i32, ArrayRef)>) -> u64 {
 async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
     let append = matches!(
         evolution,
-        Evolution::ReaddX(_) | Evolution::Compact { .. } | Evolution::MissingAdditions
+        Evolution::ReaddX(_) | Evolution::ExpiredReaddX(_) | Evolution::Compact { .. } | Evolution::MissingAdditions
     );
     let x = append || matches!(evolution, Evolution::ReaddXAfterOverwrite(_));
     let id = Arc::new(NestedField::required(
@@ -269,7 +270,7 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
         );
     }
     let current = match evolution {
-        Evolution::ReaddX(initial) | Evolution::ReaddXAfterOverwrite(initial) => {
+        Evolution::ReaddX(initial) | Evolution::ExpiredReaddX(initial) | Evolution::ReaddXAfterOverwrite(initial) => {
             let mut field = NestedField::optional(3, "x", Type::Primitive(PrimitiveType::Long));
             if let Some(n) = initial {
                 field = field
@@ -289,7 +290,7 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
     }
     if matches!(
         evolution,
-        Evolution::ReaddX(Some(_)) | Evolution::ReaddXAfterOverwrite(Some(_))
+        Evolution::ReaddX(Some(_)) | Evolution::ExpiredReaddX(Some(_)) | Evolution::ReaddXAfterOverwrite(Some(_))
     ) {
         builder = builder.upgrade_format_version(FormatVersion::V3).unwrap();
     }
@@ -315,7 +316,7 @@ async fn history(fixture: &Fixture, dir: &Path, evolution: Evolution) {
         *original = serde_json::to_value(&metadata).unwrap();
         if matches!(
             evolution,
-            Evolution::Compact { .. } | Evolution::MissingAdditions
+            Evolution::Compact { .. } | Evolution::MissingAdditions | Evolution::ExpiredReaddX(_)
         ) {
             for key in ["snapshots", "snapshot-log"] {
                 original[key]
@@ -334,6 +335,7 @@ enum Selection {
     CurrentWithRefs,
     CurrentSlice,
     Append {
+        historical: bool,
         to: i64,
         policy: bool,
         physical: bool,
@@ -366,10 +368,23 @@ async fn prepare(fixture: &mut Fixture, selection: Selection) -> Result<(), Conn
     } else {
         prepared_source_fixture_metadata(&fixture.connector, "prepared_execution", &ctx).await
     };
-    let current = selection != Selection::Historical;
+    let current = !matches!(selection, Selection::Historical | Selection::Append { historical: true, .. });
     let to = match selection {
         Selection::Append { to, .. } => to,
         _ => 102,
+    };
+    let observed = if matches!(selection, Selection::Append { historical: true, .. }) {
+        // Resolve explicit main and use the ordinary SQL projection. Its
+        // snapshot ID is also the implicit head, but its schema is historical.
+        let connector = &fixture.connector;
+        let (refs, _) = connector.observed_read_references(&observed, &ctx)?;
+        assert!(refs.named_references().iter().any(|r| r.name.as_ref() == "main" && r.snapshot_id == to));
+        with_pure_schema_creation(&ctx, |creation| {
+            connector.create_observed_snapshot(&observed, to, &ctx, creation)
+                .map_err(metadata_creation_error)
+        })?
+    } else {
+        observed
     };
     let request = prepared_source_fixture_window(
         &fixture.connector,
@@ -677,7 +692,7 @@ fn deleted_and_added_data_files_use_the_same_readded_column_for_both_signs() {
 }
 
 #[test]
-fn completing_refs_history_retains_the_original_current_field_and_default() {
+fn covered_refs_history_retains_the_original_current_field_and_default() {
     let (executor, warehouse, connector) = connector();
     executor.block_on(async {
         let mut source = fixture(&connector).await;
@@ -688,7 +703,7 @@ fn completing_refs_history_retains_the_original_current_field_and_default() {
             .unwrap();
         assert_eq!(
             *source.catalog.reads.lock().unwrap(),
-            [SnapshotLoading::Refs, SnapshotLoading::All]
+            [SnapshotLoading::Refs]
         );
         assert_eq!(
             rows(&source, Projection::Delta, Some(3)).await,
@@ -789,6 +804,39 @@ fn active_to_key_and_invalid_historical_key_are_read_errors() {
 }
 
 #[test]
+fn selected_append_projects_delta_and_to_after_the_lower_snapshot_expires() {
+    for initial in [None, Some(7)] {
+        let (executor, warehouse, connector) = connector();
+        executor.block_on(async {
+            let mut source = fixture(&connector).await;
+            history(&source, warehouse.path(), Evolution::ExpiredReaddX(initial)).await;
+            // Append preparation must not reopen the From manifest.
+            std::fs::remove_file(warehouse.path().join("list-101.avro")).unwrap();
+            for historical in [true, false] {
+                source.catalog.reads.lock().unwrap().clear();
+                prepare(&mut source, Selection::Append {
+                    historical,
+                    to: 102,
+                    policy: false,
+                    physical: false,
+                }).await.unwrap();
+                assert_eq!(*source.catalog.reads.lock().unwrap(), [SnapshotLoading::Refs]);
+                let (id, first, second) = if historical {
+                    (2, Some(10), Some(20))
+                } else {
+                    (3, initial, initial)
+                };
+                assert_eq!(rows(&source, Projection::Delta, Some(id)).await, [(2, second, 1)]);
+                assert_eq!(rows(&source, Projection::To, Some(id)).await, [(1, first, 0), (2, second, 0)]);
+                assert!(source.read.metadata().project_prepared_source_read(
+                    &source.session, &source.prepared, Projection::From,
+                ).is_err());
+            }
+        });
+    }
+}
+
+#[test]
 fn append_after_expired_from_keeps_only_the_added_rows_and_pins_the_files() {
     for rewrite_append in [false, true] {
         let (executor, warehouse, connector) = connector();
@@ -801,6 +849,7 @@ fn append_after_expired_from_keeps_only_the_added_rows_and_pins_the_files() {
             )
             .await;
             let scan = |physical| Selection::Append {
+                historical: false,
                 to: 103,
                 policy: true,
                 physical,
@@ -854,6 +903,7 @@ fn append_request_projects_current_defaults_and_rejects_missing_evidence() {
     let (executor, warehouse, connector) = connector();
     executor.block_on(async {
         let scan = |policy| Selection::Append {
+            historical: false,
             to: 102,
             policy,
             physical: false,
@@ -892,6 +942,7 @@ fn append_completes_refs_for_a_signed_alternative_only_after_missing_file_proof(
     executor.block_on(async {
         let mut source = fixture(&connector).await;
         let scan = Selection::Append {
+            historical: false,
             to: 102,
             policy: false,
             physical: false,

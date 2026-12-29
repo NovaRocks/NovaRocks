@@ -123,23 +123,19 @@ impl ConnectorReadSourcePreparationRequest {
         }
     }
 
-    /// Request an append-file scan on an implicit current change window.
+    /// Request an append-file scan on the selected change window.
     /// Policy-affected inputs cannot substitute a signed endpoint difference.
     pub fn with_append_scan(
         mut self,
         policy_affected: bool,
         require_physical_stability: bool,
     ) -> Result<Self, ConnectorError> {
-        if !self.use_current_schema
-            || !matches!(
-                self.selection,
-                ConnectorReadSourceSelection::ChangeWindow(_)
-            )
+        if !matches!(self.selection, ConnectorReadSourceSelection::ChangeWindow(_))
             || self.append_scan.is_some()
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "append scan requires an original current change window",
+                "append scan requires an original change window",
             ));
         }
         self.append_scan = Some((policy_affected, require_physical_stability));
