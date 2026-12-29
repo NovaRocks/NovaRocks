@@ -276,8 +276,20 @@ fn all_retained_transforms_and_both_partition_requirements_protect_date_changes(
             .metadata;
         rejected(&historical, "d", ConnectorDataType::DateTime);
     }
-    let base = metadata(FormatVersion::V3, date(), vec![Transform::Day]);
-    rejected(&base, "d", ConnectorDataType::DateTimeNs);
+    for transform in [Transform::Year, Transform::Month, Transform::Day] {
+        let active = metadata(FormatVersion::V3, date(), vec![transform]);
+        rejected(&active, "d", ConnectorDataType::DateTime);
+        rejected(&active, "d", ConnectorDataType::DateTimeNs);
+    }
+    let switched = metadata(FormatVersion::V3, date(), vec![Transform::Day]);
+    let base = switched
+        .clone()
+        .into_builder(None)
+        .add_default_partition_spec(PartitionSpec::unpartition_spec().into_unbound())
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
     let edit = prepare_schema_updates(&base, &change("d", ConnectorDataType::DateTime)).unwrap();
     let next = published(&base, edit.clone());
     assert_eq!(next.default_partition_spec(), base.default_partition_spec());
@@ -297,14 +309,6 @@ fn all_retained_transforms_and_both_partition_requirements_protect_date_changes(
         r,
         TableRequirement::LastAssignedPartitionIdMatch { .. }
     ) && r.check(Some(&new_spec)).is_err()));
-    let switched = base
-        .clone()
-        .into_builder(None)
-        .add_default_partition_spec(PartitionSpec::unpartition_spec().into_unbound())
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
     assert!(
         edit.requirements
             .iter()

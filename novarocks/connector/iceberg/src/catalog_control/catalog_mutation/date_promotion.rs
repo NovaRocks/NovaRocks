@@ -44,15 +44,16 @@ impl PromotedDate {
             for field in spec.fields().iter().filter(|f| f.source_id == self.id) {
                 match field.transform {
                     Transform::Void => {}
-                    // Midnight preserves calendar partitions, but the current
-                    // partition writer only derives them from microseconds.
+                    // Calendar values survive the conversion. The Java REST
+                    // catalog retains the DATE transform object, though, and
+                    // rejects it when validating the current spec on commit.
                     Transform::Day | Transform::Month | Transform::Year => {
-                        if spec.spec_id() == metadata.default_partition_spec_id()
-                            && self.unit == DatePromotion::Nanos
-                        {
+                        if spec.spec_id() == metadata.default_partition_spec_id() {
                             return Err(unsupported(format!(
-                                "Iceberg field {} cannot be promoted to a nanosecond timestamp with time-based partitioning",
-                                self.id
+                                "Iceberg DATE promotion cannot rebind active {} partitioning of field {} in spec {}",
+                                field.transform,
+                                self.id,
+                                spec.spec_id()
                             )));
                         }
                     }

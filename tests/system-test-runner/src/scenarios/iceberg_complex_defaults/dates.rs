@@ -235,13 +235,13 @@ async fn prepare(
     Ok(json!({"metadata-location":format!("{location}/v2.metadata.json"), "metadata":table}))
 }
 
-fn fails(sql: &mut SqlSession, statement: &str, cause: &str, unsupported: bool) -> Result<()> {
+fn fails(sql: &mut SqlSession, statement: &str, name: &str) -> Result<()> {
     let failure = sql.execute(statement).expect_err("unreadable DATE input");
     let StatementFailure::Trino(error) = &failure else {
         bail!("{statement}: {failure}")
     };
     ensure!(
-        error.message.contains(cause) && (!unsupported || error.error_name == "NOT_SUPPORTED"),
+        error.error_name == name && error.error_type == "USER_ERROR",
         "{statement}: {error:?}"
     );
     Ok(())
@@ -257,7 +257,7 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
             let show = format!("SHOW STATS FOR {table}");
             if matches!(layout, Layout::Rewritten) {
                 for statement in [select, show] {
-                    fails(sql, &statement, "four-byte DATE bound", true)?;
+                    fails(sql, &statement, "NOT_SUPPORTED")?;
                 }
                 continue;
             }
@@ -288,7 +288,7 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
                 continue;
             }
             if overflow && precision == 9 {
-                fails(sql, &select, "overflows timestamp at midnight", false)?;
+                fails(sql, &select, "GENERIC_USER_ERROR")?;
                 continue;
             }
             let data = sql.execute(&select).with_context(|| select.clone())?;

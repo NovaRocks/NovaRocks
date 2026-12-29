@@ -171,27 +171,39 @@ CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3, partiti
 INSERT INTO events VALUES (1, DATE '2000-02-29');
 
 -- query 28
--- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+-- @skip_trino=The REST catalog cannot rebind an active DATE transform.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=[query.execution.unsupported] Unsupported: Unsupported: Iceberg DATE promotion cannot rebind active
 ALTER TABLE events ALTER COLUMN occurred_on SET DATA TYPE TIMESTAMP(6);
 
 -- query 29
+SELECT id, occurred_on FROM events;
+
+-- query 30
+ALTER TABLE events SET PROPERTIES partitioning = ARRAY[];
+
+-- query 31
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+ALTER TABLE events ALTER COLUMN occurred_on SET DATA TYPE TIMESTAMP(6);
+
+-- query 32
 -- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
 SELECT id, occurred_on FROM events WHERE occurred_on = TIMESTAMP '2000-02-29 00:00:00';
 
--- query 30
+-- query 33
 DROP TABLE events;
 CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3, partitioning = ARRAY['bucket(occurred_on, 16)']);
 INSERT INTO events VALUES (1, DATE '2000-02-29');
 
--- query 31
+-- query 34
 -- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[query.execution.unsupported] Unsupported: Unsupported: Iceberg DATE promotion cannot preserve
 ALTER TABLE events ALTER COLUMN occurred_on SET DATA TYPE TIMESTAMP(6);
 
--- query 32
+-- query 35
 SELECT id, occurred_on FROM events;
 
--- query 33
+-- query 36
 DROP TABLE events;
 DROP SCHEMA ice_rest.schema_date_${uuid0};

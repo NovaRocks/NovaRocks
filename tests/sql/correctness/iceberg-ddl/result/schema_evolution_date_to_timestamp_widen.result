@@ -92,11 +92,16 @@ lost_files
 0
 
 -- query 29
+-- types	integer	date
+id	occurred_on
+1	2000-02-29
+
+-- query 32
 -- types	integer	timestamp(6)
 id	occurred_on
 1	2000-02-29 00:00:00.000000
 
--- query 32
+-- query 35
 -- types	integer	date
 id	occurred_on
 1	2000-02-29

@@ -35,13 +35,13 @@ INSERT INTO t (id, name) VALUES ROW(3, 'charlie');
 SELECT id, name, d, dt FROM t ORDER BY id;
 
 CREATE TABLE before_promotion AS
-SELECT r.snapshot_id, f.file_path FROM "t$refs" r CROSS JOIN "t$files" f
-WHERE r.name = 'main' AND f.content = 0;
+SELECT DISTINCT r.snapshot_id, f."$path" AS file_path FROM "t$refs" r CROSS JOIN t f
+WHERE r.name = 'main';
 -- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
 ALTER TABLE t ALTER COLUMN d SET DATA TYPE TIMESTAMP(6);
 SELECT count(*) AS changed_files FROM before_promotion b FULL JOIN (
-    SELECT r.snapshot_id, f.file_path FROM "t$refs" r CROSS JOIN "t$files" f
-    WHERE r.name = 'main' AND f.content = 0
+    SELECT DISTINCT r.snapshot_id, f."$path" AS file_path FROM "t$refs" r CROSS JOIN t f
+    WHERE r.name = 'main'
 ) a ON a.snapshot_id = b.snapshot_id AND a.file_path = b.file_path
 WHERE a.file_path IS NULL OR b.file_path IS NULL;
 -- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
@@ -59,15 +59,15 @@ CREATE TABLE t (id INT) WITH (format_version = 3);
 INSERT INTO t VALUES (1);
 ALTER TABLE t ADD COLUMN d DATE DEFAULT '2300-01-01';
 CREATE TABLE before_promotion AS
-SELECT r.snapshot_id, f.file_path FROM "t$refs" r CROSS JOIN "t$files" f
-WHERE r.name = 'main' AND f.content = 0;
+SELECT DISTINCT r.snapshot_id, f."$path" AS file_path FROM "t$refs" r CROSS JOIN t f
+WHERE r.name = 'main';
 -- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[query.execution.unsupported] Unsupported: Unsupported: Iceberg field d (ID 2) initial-default: DATE overflows the target timestamp at midnight
 ALTER TABLE t ALTER COLUMN d SET DATA TYPE TIMESTAMP(9);
 SELECT count(*) AS changed_files FROM before_promotion b FULL JOIN (
-    SELECT r.snapshot_id, f.file_path FROM "t$refs" r CROSS JOIN "t$files" f
-    WHERE r.name = 'main' AND f.content = 0
+    SELECT DISTINCT r.snapshot_id, f."$path" AS file_path FROM "t$refs" r CROSS JOIN t f
+    WHERE r.name = 'main'
 ) a ON a.snapshot_id = b.snapshot_id AND a.file_path = b.file_path
 WHERE a.file_path IS NULL OR b.file_path IS NULL;
 INSERT INTO t (id) VALUES (2);
