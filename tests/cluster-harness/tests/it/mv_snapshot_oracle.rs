@@ -161,3 +161,36 @@ fn first_data_snapshot_stops_lookup_even_when_empty_or_invalid() {
         }
     }
 }
+
+#[test]
+fn namespace_segments_are_not_dotted_sql_schema_names() {
+    // One fixed selection at snapshot 101, with the SQL schema named "a.b".
+    let mut p = vec![9];
+    p.extend([0x51; 16]);
+    p.extend(3_u64.to_be_bytes());
+    p.extend(b"\x0a\x03\x08\xca\x01\x12\x02\x18\x00");
+    let mut state = RefreshState::from_summary_text(RAW).unwrap();
+    state.source_states = vec![SourceState::Table {
+        catalog: "c".into(),
+        namespace: vec!["a".into(), "b".into()],
+        name: "t".into(),
+        uuid: "84cdf20d-5e9f-48f6-af99-120746355e57".into(),
+        snapshot_id: Some(101),
+        reference: None,
+    }];
+    let mut table = b"\x08\x01\x12\x01c\x1a\x01a\x1a\x01b\x22\x01t".to_vec();
+    table.extend(b"\x32\x54NRMVFCT1\0\x07iceberg\0\x19connector-table-object-id\0\x01\0\x2484cdf20d-5e9f-48f6-af99-120746355e57");
+    table.extend(b"\x42\x24\x0a\x07iceberg\x12\x15connector-snapshot-id\x18\x01\x20\x09");
+    table.extend(b"\x8a\x01\x03\x10\xca\x01\x9a\x01\x03a.b");
+    let mut binding = vec![8, 8, 26];
+    prost::encoding::encode_varint(table.len() as u64, &mut binding);
+    binding.extend(table);
+    binding.extend(b"\x42\x12\x12\x10");
+    binding.extend([0x33; 16]);
+    verify_binding(&binding, &p, &state).unwrap();
+    let SourceState::Table { namespace, .. } = &mut state.source_states[0] else {
+        unreachable!()
+    };
+    *namespace = vec!["a.b".into()];
+    assert!(verify_binding(&binding, &p, &state).is_err());
+}
