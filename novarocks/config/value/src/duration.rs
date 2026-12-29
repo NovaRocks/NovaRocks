@@ -21,6 +21,19 @@ use crate::ValueParseFailure;
 
 const DURATION_UNITS: [&str; 7] = ["ns", "us", "ms", "s", "m", "h", "d"];
 
+fn millis_per(unit: &str) -> f64 {
+    match unit {
+        "ns" => 0.000_001,
+        "us" => 0.001,
+        "ms" => 1.0,
+        "s" => 1_000.0,
+        "m" => 60_000.0,
+        "h" => 3_600_000.0,
+        "d" => 86_400_000.0,
+        _ => unreachable!("known duration unit"),
+    }
+}
+
 /// Parsed value and original unit. Field owners choose their comparison and rounding rules.
 #[derive(Clone, Copy, Debug)]
 pub struct DurationValue {
@@ -39,17 +52,23 @@ impl DurationValue {
 
     /// Airlift units 1.13 `getValue(MILLISECONDS)`, which also orders durations.
     pub fn millis(self) -> f64 {
-        let factor = match self.unit {
-            "ns" => 0.000_001,
-            "us" => 0.001,
-            "ms" => 1.0,
-            "s" => 1_000.0,
-            "m" => 60_000.0,
-            "h" => 3_600_000.0,
-            "d" => 86_400_000.0,
-            _ => unreachable!("parsed duration unit"),
-        };
-        self.value * factor
+        self.value * millis_per(self.unit)
+    }
+
+    /// Airlift units 1.13 `succinctNanos`: the largest unit in which the value
+    /// is about one or more. Its conversions round, hence the tolerance.
+    pub fn succinct(elapsed: std::time::Duration) -> Self {
+        let nanos = elapsed.as_nanos() as f64;
+        let within = |unit| nanos * (millis_per("ns") / millis_per(unit));
+        let unit = DURATION_UNITS
+            .into_iter()
+            .take_while(|&unit| within(unit) > 0.9999)
+            .last()
+            .unwrap_or("ns");
+        Self {
+            value: within(unit),
+            unit,
+        }
     }
 
     /// Airlift units 1.13 `roundTo(MILLISECONDS)`, including its signed
@@ -64,7 +83,7 @@ impl DurationValue {
         Ok(rounded as i64 as u64)
     }
 
-    /// Airlift's display form for a typed default, with the original unit.
+    /// Airlift's display form, in this value's unit.
     pub fn canonical_text(self) -> String {
         let scaled = self.value * 100.0;
         let whole = scaled.floor();
