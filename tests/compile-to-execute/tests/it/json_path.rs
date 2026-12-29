@@ -517,3 +517,89 @@ fn json_table_items_and_columns_evaluate_after_the_package_round_trip() {
         assert_eq!(allocator.outstanding(), 0, "{sql}");
     }
 }
+
+#[test]
+fn json_table_plans_survive_the_package_round_trip() {
+    use arrow::array::{AsArray, ListArray};
+
+    let fields = [Field::new("doc", DataType::Utf8, true)];
+    let sql = "SELECT j.a, j.b, j.c FROM t, JSON_TABLE(doc, 'lax $[*]' AS r COLUMNS (\
+         NESTED PATH 'lax $.a[*]' AS pa COLUMNS (a FOR ORDINALITY), \
+         NESTED PATH 'lax $.b[*]' AS pb COLUMNS (b FOR ORDINALITY), \
+         NESTED PATH 'lax $.c[*]' AS pc COLUMNS (c FOR ORDINALITY)) \
+         PLAN (r INNER (pc CROSS (pb UNION pa)))) j";
+    let source =
+        sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &fields);
+    let programs = crate::fixtures::compile_sql_package_roundtrip(&source, &fields, |_| {});
+    let (program, site, unit) = programs
+        .values()
+        .find_map(|program| {
+            compiled_roots(program).find_map(|(site, unit, root)| {
+                let call = unit.calls().get(&root.use_id)?.call_contract();
+                (call.function_id().as_str() == "builtin.scalar/__json_path_items/v1")
+                    .then_some((program, site, unit))
+            })
+        })
+        .expect("the path call");
+    let documents = [
+        r#"[{"a":[1],"b":[2,3]},{"a":[4],"b":[5],"c":[6,7]},{"c":[8]}]"#,
+        "[]",
+    ];
+    let schema = unit.scopes()[0].schema().clone();
+    let columns = schema
+        .fields()
+        .iter()
+        .map(|field| match field.data_type() {
+            DataType::Utf8 => Arc::new(StringArray::from(documents.to_vec())) as ArrayRef,
+            DataType::Utf8View => Arc::new(StringViewArray::from(documents.to_vec())),
+            other => panic!("unexpected input {other}"),
+        })
+        .collect();
+    let batch = RecordBatch::try_new(schema, columns).unwrap();
+    let mut frame = CompiledExpressionInstance::try_new_with_allocator(
+        program.unit(site.unit).unwrap().clone(),
+        site.root,
+        &Control,
+        Some(Arc::new(CountingAllocator::new(4 * 1024 * 1024))),
+    )
+    .unwrap();
+    let selected = Selection::all(batch.num_rows());
+    let values = frame
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            },
+            ScalarInvocationScope::new(selected, selected),
+            ScalarInvocationActivation::Activated,
+            &Control,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    let list = values
+        .values()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let positions = |rows: &ArrayRef, column: usize| -> Vec<Option<i64>> {
+        let column = rows.as_struct().column(column);
+        column
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .iter()
+            .collect()
+    };
+    // INNER keeps only the second object, at its original position.
+    assert_eq!((list.value_length(0), list.value_length(1)), (1, 0));
+    let items = list.value(0);
+    assert_eq!(positions(&items, 1), [Some(2)]);
+    let row = items.as_struct();
+    assert_eq!(row.num_columns(), 4);
+    assert_eq!(
+        positions(&row.column(2).as_list::<i32>().value(0), 1),
+        [Some(1), Some(2)]
+    );
+    // The second factor appends its branches in plan order.
+    let union = row.column(3).as_list::<i32>().value(0);
+    assert_eq!(positions(&union, 1), [Some(1), None]);
+    assert_eq!(positions(&union, 3), [None, Some(1)]);
+}

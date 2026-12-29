@@ -224,7 +224,6 @@ ORDER BY 1, 2;
 - 文档无法解析或根路径出错时，默认不产生行。在列定义之后写 `ERROR ON ERROR` 可以改为报错，这也会成为各列省略 ON ERROR 时的处理方式。
 - 与 `JSON_TABLE` 连接时，条件只能写 `ON TRUE`，其他筛选放到 WHERE。RIGHT JOIN 和 FULL JOIN 中不能引用左侧的列。
 - 没有被查询读取的列不会计算。只写 `count(*)` 时，某列的 `ERROR ON ERROR` 不会触发。需要校验转换时，请在查询中读取该列。
-- 暂不支持 `PLAN`。
 
 一项里还有明细数组时，用 `NESTED PATH` 再展开一层。多个 `NESTED PATH` 各自列出自己的明细，不会两两配对：
 
@@ -242,6 +241,28 @@ ORDER BY id, i NULLS LAST, j;
 - `NESTED PATH` 可以继续嵌套。子路径从父项开始取值，不能使用 `PASSING` 的变量。
 - 整次调用中的列名和路径名不能重复，包括各层嵌套中的名字。
 - 子路径出错时，默认只有这条路径不产生行。`ERROR ON ERROR` 对所有路径生效。
+
+用 `PLAN` 改变组合方式。`INNER` 去掉没有明细的项，`CROSS` 让两组明细两两配对：
+
+```sql
+SELECT id, x, y
+FROM JSON_TABLE('[{"id":7,"a":[1,2],"b":[3,4]},{"id":8}]', 'lax $[*]' AS r COLUMNS (
+    id INTEGER PATH 'lax $.id',
+    NESTED PATH 'lax $.a[*]' AS a COLUMNS (x INTEGER PATH 'lax $'),
+    NESTED PATH 'lax $.b[*]' AS b COLUMNS (y INTEGER PATH 'lax $'))
+    PLAN (r INNER (a CROSS b))) AS jt
+ORDER BY x, y;
+```
+
+订单 7 得到四行，订单 8 没有明细，不出现在结果中。
+
+| 写法 | 含义 |
+|---|---|
+| 省略 `PLAN` | 每层都是 OUTER 和 UNION |
+| `PLAN DEFAULT (INNER, CROSS)` | 所有层使用同一组合，可以只写一项。嵌套路径都要有名称 |
+| `PLAN (r OUTER (a CROSS b))` | 逐层指定。根路径和嵌套路径都要有名称，并且各出现一次 |
+
+`CROSS` 从左到右求值，遇到没有行的一侧就停止。使用 `ERROR ON ERROR` 时，调换两侧可能改变是否报错。
 
 将明细转换为数组前先保留错误来源，再看[订单展开行数](collections.md#一张订单应当展开几行)。
 

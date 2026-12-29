@@ -32,6 +32,8 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.invalid_json_path",
             "sql.analyze.duplicate_parameter_name",
             "sql.analyze.duplicate_column_or_path_name",
+            "sql.analyze.missing_path_name",
+            "sql.analyze.invalid_plan",
             "sql.analyze.invalid_column_reference",
             "sql.analyze.unsupported_subquery",
             "sql.analyze.unknown_table",

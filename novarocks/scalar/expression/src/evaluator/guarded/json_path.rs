@@ -348,7 +348,8 @@ impl TreeDriver<'_, '_> {
                 on_error: JsonPathQueryBehavior::Error,
                 ..
             } | JsonPathPolicy::Items {
-                on_error: JsonPathItemsError::Error
+                on_error: JsonPathItemsError::Error,
+                ..
             }
         );
         let mut soft_failure = false;
@@ -591,7 +592,7 @@ fn on_error<R>(
         } => {
             return query_behavior(on_error, output, ordinal, error, work);
         }
-        JsonPathPolicy::Items { on_error } => match on_error {
+        JsonPathPolicy::Items { on_error, .. } => match on_error {
             JsonPathItemsError::Empty => Decision::Value(ResultCell::Items(PathItems::empty())),
             JsonPathItemsError::Error => error.result(ordinal, work)?,
         },

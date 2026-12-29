@@ -42,7 +42,9 @@ use novarocks_sql_parser::{Span, ast};
 
 use invocation::{prepare_invocation, prepare_result};
 
-pub(super) use invocation::{NestedPath, ScalarPath, canonical_name, validate_path_name};
+pub(super) use invocation::{
+    NestedPath, NestedPaths, ScalarPath, canonical_name, validate_path_name,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PathDiagnosticKind {
@@ -181,18 +183,20 @@ pub(super) fn analyze_json_path(
         });
     }
     let mut children = Vec::new();
-    if let ScalarPath::Items { on_error, nested } = scalar
-        && !nested.is_empty()
+    if let ScalarPath::Items {
+        on_error,
+        nested: Some(nested),
+    } = scalar
     {
         // A nested path reads one item of its parent and no PASSING values.
         let item = [invocation::path_item_type(scalar_span)?];
-        for nested in nested {
+        for nested in &nested.paths {
             work.step()?;
             let child = analyze_json_path(
                 &nested.invocation,
                 ScalarPath::Items {
                     on_error,
-                    nested: &nested.nested,
+                    nested: nested.nested.as_ref(),
                 },
                 nested.invocation.json_path.span,
                 &item,
@@ -206,7 +210,9 @@ pub(super) fn analyze_json_path(
             )?;
             children.push(child.request);
         }
-        result.value_type = invocation::path_rows_type(&children, scalar_span)?;
+        let policy = invocation::items_policy(on_error, Some(nested.nesting.clone()));
+        result.value_type = invocation::path_rows_type(&policy, &children, scalar_span)?;
+        result.policy = Some(policy);
     }
     let parts = JsonPathCallParts {
         mode,

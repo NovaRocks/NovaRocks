@@ -175,11 +175,6 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                         node.span,
                     ))
                 }
-                ast::Relation::JsonTable(node)
-                    if let Some(error) = crate::analyzer::json_table::unsupported_clause(node) =>
-                {
-                    self.0 = Some(error);
-                }
                 ast::Relation::Sampled(_) => {
                     self.0 = Some(AnalyzeError::unsupported_expression(
                         "TABLESAMPLE is not supported",

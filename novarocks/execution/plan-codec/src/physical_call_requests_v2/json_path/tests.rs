@@ -31,6 +31,7 @@ impl PureCompileControl for Control {
 
 fn path(
     key: &str,
+    rows: Option<JsonPathRows>,
     children: Vec<JsonPathCall<ConstantReference>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> JsonPathCall<ConstantReference> {
@@ -58,6 +59,7 @@ fn path(
             result_type: text,
             policy: JsonPathPolicy::Items {
                 on_error: JsonPathItemsError::Empty,
+                nested: rows.map(|rows| JsonPathNesting { outer: true, rows }),
             },
             children: children.into_boxed_slice(),
         },
@@ -82,20 +84,29 @@ fn read(
 #[test]
 fn nested_paths_keep_their_parents_and_order() {
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Decode).unwrap();
-    let inner = vec![path("a1", vec![], &mut work), path("a2", vec![], &mut work)];
-    let children = vec![path("a", inner, &mut work), path("b", vec![], &mut work)];
-    let root = path("root", children, &mut work);
+    let pair = || Box::new([JsonPathRows::Path, JsonPathRows::Path]);
+    let inner = vec![
+        path("a1", None, vec![], &mut work),
+        path("a2", None, vec![], &mut work),
+    ];
+    let children = vec![
+        path("a", Some(JsonPathRows::Cross(pair())), inner, &mut work),
+        path("b", None, vec![], &mut work),
+        path("c", None, vec![], &mut work),
+    ];
+    let rows = JsonPathRows::Cross(Box::new([JsonPathRows::Path, JsonPathRows::Union(pair())]));
+    let root = path("root", Some(rows), children, &mut work);
 
-    let encoded = encode(&root, &[0; 10], &mut work).unwrap();
+    let encoded = encode(&root, &[0; 12], &mut work).unwrap();
     let counts: Vec<_> = encoded.paths.iter().map(|path| path.child_count).collect();
-    assert_eq!(counts, [2, 2, 0, 0, 0]);
+    assert_eq!(counts, [3, 2, 0, 0, 0, 0]);
     assert_eq!(read(&encoded, &mut work).unwrap(), root);
 
     // Every path belongs to one parent, and only the first one has none.
     for counts in [
-        &[1, 2, 0, 0, 0][..],
-        &[3, 2, 0, 0, 0],
-        &[2, 2, 0, 0, 1],
+        &[2, 2, 0, 0, 0, 0][..],
+        &[4, 2, 0, 0, 0, 0],
+        &[3, 2, 0, 0, 0, 1],
         &[],
     ] {
         let mut damaged = encoded.clone();
@@ -103,10 +114,17 @@ fn nested_paths_keep_their_parents_and_order() {
         for (path, &count) in damaged.paths.iter_mut().zip(counts) {
             path.child_count = count;
         }
-        assert!(
-            matches!(read(&damaged, &mut work), Err(Error::InvalidShape(_))),
-            "{counts:?}"
-        );
+        assert!(read(&damaged, &mut work).is_err(), "{counts:?}");
     }
+
+    let mut damaged = encoded.clone();
+    let Some(wire::json_path::Policy::Items(items)) = &mut damaged.paths[0].policy else {
+        panic!("the root combines its children");
+    };
+    let rows = &mut items.nested.as_mut().unwrap().rows;
+    let counts: Vec<_> = rows.iter().map(|rows| rows.member_count).collect();
+    assert_eq!(counts, [2, 0, 2, 0, 0]);
+    rows[1].member_count = 1;
+    assert!(read(&damaged, &mut work).is_err());
     work.finish().unwrap();
 }

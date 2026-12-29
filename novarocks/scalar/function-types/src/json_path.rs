@@ -128,7 +128,65 @@ pub enum JsonPathPolicy {
     /// the rows its child paths select.
     Items {
         on_error: JsonPathItemsError,
+        /// How the child paths combine. Absent without child paths.
+        nested: Option<JsonPathNesting>,
     },
+}
+
+/// The combination of all paths nested in one item.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct JsonPathNesting {
+    /// Whether an item stays when the combination yields no rows.
+    pub outer: bool,
+    pub rows: JsonPathRows,
+}
+
+/// Combined rows of sibling paths. Each `Path` stands for the next child path.
+/// Groups hold at least two members and none of their own kind.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum JsonPathRows {
+    Path,
+    /// The rows of every member, one member after another.
+    Union(Box<[JsonPathRows]>),
+    /// Every combination of the members' rows. The first member varies slowest.
+    Cross(Box<[JsonPathRows]>),
+}
+
+impl JsonPathRows {
+    /// The number of child paths this combination reads.
+    pub fn paths(&self) -> usize {
+        match self {
+            Self::Path => 1,
+            Self::Union(members) | Self::Cross(members) => members.iter().map(Self::paths).sum(),
+        }
+    }
+
+    /// The members whose rows share one array.
+    pub fn branches(&self) -> &[Self] {
+        match self {
+            Self::Union(members) => members,
+            Self::Path | Self::Cross(_) => std::slice::from_ref(self),
+        }
+    }
+
+    fn validate(&self, work: &mut CompileCheckpoints<'_>) -> Result<(), JsonPathContractError> {
+        work.step()?;
+        let (Self::Union(members) | Self::Cross(members)) = self else {
+            return Ok(());
+        };
+        if members.len() < 2 {
+            return Err(JsonPathContractError::ChildPath);
+        }
+        for member in members {
+            if !matches!(member, Self::Path)
+                && std::mem::discriminant(member) == std::mem::discriminant(self)
+            {
+                return Err(JsonPathContractError::ChildPath);
+            }
+            member.validate(work)?;
+        }
+        Ok(())
+    }
 }
 
 impl JsonPathPolicy {
@@ -147,7 +205,7 @@ impl JsonPathPolicy {
                 *on_empty == JsonPathQueryBehavior::Error
                     || *on_error == JsonPathQueryBehavior::Error
             }
-            Self::Items { on_error } => *on_error == JsonPathItemsError::Error,
+            Self::Items { on_error, .. } => *on_error == JsonPathItemsError::Error,
         }
     }
 
@@ -557,8 +615,8 @@ pub struct JsonPathCallParts<C = ConstantValue> {
     pub nodes: Box<[JsonPathNode<C>]>,
     pub result_type: FunctionValueType,
     pub policy: JsonPathPolicy,
-    /// Paths evaluated in order over each selected item. Only `Items` has
-    /// children, and every child repeats its parent's policy.
+    /// Paths evaluated over each selected item, in the order the `Items`
+    /// policy names them. Every child repeats its parent's error behavior.
     pub children: Box<[JsonPathCall<C>]>,
 }
 
@@ -615,12 +673,27 @@ impl<C> JsonPathCall<C> {
             conversion.validate_arity(1, work)?;
         }
         validate_nodes(&parts.nodes, inputs, work)?;
+        let nested = match &parts.policy {
+            JsonPathPolicy::Items { nested, .. } => nested.as_ref(),
+            _ => None,
+        };
+        if let Some(nested) = nested {
+            nested.rows.validate(work)?;
+        }
+        if nested.map_or(0, |nested| nested.rows.paths()) != parts.children.len() {
+            return Err(JsonPathContractError::ChildPath);
+        }
         for child in &parts.children {
             work.step()?;
             let child = child.parts();
-            if !matches!(parts.policy, JsonPathPolicy::Items { .. }) || child.policy != parts.policy
-            {
-                return Err(JsonPathContractError::ChildPath);
+            match (&child.policy, &parts.policy) {
+                (
+                    JsonPathPolicy::Items { on_error, .. },
+                    JsonPathPolicy::Items {
+                        on_error: parent, ..
+                    },
+                ) if on_error == parent => {}
+                _ => return Err(JsonPathContractError::ChildPath),
             }
             let [input] = child.inputs.as_ref() else {
                 return Err(JsonPathContractError::ChildPath);

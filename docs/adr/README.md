@@ -621,7 +621,8 @@ code-anchors:
 - ADR-0042 — sealed DistributedPlan 为何以单一只读契约服务跨 owner encoder（superseded → ADR-0050）
 ### sql-language
 
-- [ADR-0433](ADR-0433-return-nested-json-table-rows-from-one-call.md) — NESTED PATH 的整棵路径树为何一次求值，各层怎样展开、补父行和拼接兄弟（active，部分替代 ADR-0432 的结果形状）
+- [ADR-0435](ADR-0435-combine-json-table-paths-inside-the-call.md) — PLAN 的父子去留与兄弟组合为何由标量决定，乘积怎样按页展开（active，部分替代 ADR-0433 的共用数组）
+- [ADR-0433](ADR-0433-return-nested-json-table-rows-from-one-call.md) — NESTED PATH 的整棵路径树为何一次求值，各层怎样展开、补父行和拼接兄弟（active，部分替代 ADR-0432 的结果形状，组合方式见 ADR-0435）
 - [ADR-0432](ADR-0432-expand-json-table-through-path-items.md) — JSON_TABLE 的根路径、按页展开和逐列取值分别由谁负责（active，项的结果形状和嵌套路径见 ADR-0433）
 - [ADR-0431](ADR-0431-own-ordinality-in-the-expansion-host.md) — UNNEST 的序号由谁生成，跨页时如何区分真实位置与左连接补行（active）
 - [ADR-0428](ADR-0428-resolve-upstream-materialized-views-from-state-bindings.md) — 系统表上游列在何时返回 SQL NULL、空数组或完整公开名（active，部分替代 ADR-0232 第 7 条）
