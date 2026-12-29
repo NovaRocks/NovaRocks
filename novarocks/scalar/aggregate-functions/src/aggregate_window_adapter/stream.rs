@@ -229,7 +229,7 @@ pub(super) fn start<K: InlineAggregateWindowKernel>(
 ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
     let kernel = Arc::clone(&prepared.aggregate);
     let state = kernel.create_state(control)?;
-    if !kernel.can_retract() {
+    if !kernel.supports_window_distinct() {
         return Ok(Fold::boxed(
             Inline { kernel, state },
             prepared,
@@ -237,27 +237,26 @@ pub(super) fn start<K: InlineAggregateWindowKernel>(
             host,
         )?);
     }
-    let body = reserve_body::<Exact<K>>(host)?;
-    Ok(Box::new(Exact {
-        kernel,
-        state: FrameState {
-            value: state,
-            non_null: 0,
-        },
+    Ok(Box::new(NumericCursor {
+        frames: NumericFrames::new(prepared, state, Some(host.clone()))?,
         retention: Retention::new(&prepared.contract, class),
         last: None,
-        delta: None,
-        _body: body,
+        _body: reserve_body::<NumericCursor<K>>(host)?,
     }))
 }
 
-/// Each move has at most two ranges per phase: restore exclusions, leave
-/// the old interval, enter the new interval, then apply its exclusions.
+// Two ranges each for restoring the old exclusion, moving either edge
+// outwards or inwards and applying the new exclusion.
 struct Delta {
     changes: [(FrameChange, WindowRowRange); 8],
     count: usize,
     current: usize,
     first: bool,
+    clearing: bool,
+    started_range: bool,
+    rebuilt_exclusion: bool,
+    exclusion: usize,
+    reset_at: Option<usize>,
 }
 
 impl Delta {
@@ -267,6 +266,11 @@ impl Delta {
             count: 0,
             current: 0,
             first: true,
+            clearing: false,
+            started_range: false,
+            rebuilt_exclusion: false,
+            exclusion: 0,
+            reset_at: None,
         }
     }
     fn push(&mut self, change: FrameChange, range: WindowRowRange) {
@@ -291,39 +295,227 @@ impl Delta {
             },
         );
     }
-    fn between(old: WindowFrameRows, next: WindowFrameRows) -> Option<Self> {
-        let keep = reusable_rows(old, next, true)?;
-        let mut delta = Self::empty();
-        for range in old.excluded() {
-            delta.push(FrameChange::Add, range);
-        }
-        delta.edges(FrameChange::Remove, old.raw(), keep);
-        delta.edges(FrameChange::Add, next.raw(), keep);
-        for range in next.excluded() {
-            delta.push(FrameChange::Remove, range);
-        }
-        if old.has_exclusion() || next.has_exclusion() {
-            let rebuild = next.segments().map(|r| r.end - r.start).sum::<usize>();
-            let cost = delta.changes[..delta.count]
-                .iter()
-                .fold(0usize, |cost, (_, r)| cost.saturating_add(r.end - r.start));
-            if cost > rebuild {
-                return None;
+
+    fn rebuild(&mut self, next: WindowFrameRows, remove_hole: bool) {
+        self.reset_at = Some(self.count);
+        if remove_hole {
+            self.push(FrameChange::Add, next.raw());
+            self.exclude(next);
+        } else {
+            self.rebuilt_exclusion = next.has_exclusion();
+            for range in next.segments() {
+                self.push(FrameChange::Add, range);
             }
         }
-        Some(delta)
+    }
+    fn exclude(&mut self, next: WindowFrameRows) {
+        self.exclusion = self.count;
+        for range in next.excluded() {
+            self.push(FrameChange::Remove, range);
+        }
+    }
+
+    fn schedule(
+        old: Option<WindowFrameRows>,
+        next: WindowFrameRows,
+        retract: bool,
+        distinct: bool,
+    ) -> Self {
+        let mut delta = Self::empty();
+        let inverse = retract && !distinct;
+        if let Some(old) = old {
+            if inverse {
+                for range in old.excluded() {
+                    delta.push(FrameChange::Add, range);
+                }
+            }
+            if (inverse || (!old.has_exclusion() && !next.has_exclusion()))
+                && let Some(keep) = reusable_rows(old, next, retract)
+                && (!distinct || old.raw() == keep)
+            {
+                delta.edges(FrameChange::Remove, old.raw(), keep);
+                delta.edges(FrameChange::Add, next.raw(), keep);
+                delta.exclude(next);
+                return delta;
+            }
+        }
+        delta.rebuild(next, inverse);
+        delta
+    }
+    fn visit(&mut self, work: &mut WindowWork<'_>) -> bool {
+        std::mem::take(&mut self.first) || work.visit()
     }
 }
 
-struct Exact<K: InlineAggregateWindowKernel> {
+struct Seen {
+    key: novarocks_value_arrays::hash_eq::PreparedKeyOperations,
+    keys: crate::aggregate_window_distinct::Distinct,
+}
+
+impl Seen {
+    fn accept(
+        &mut self,
+        input: &dyn WindowInputView,
+        position: usize,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<bool, KernelFailure> {
+        use crate::aggregate_window_distinct::{Change, Contribution};
+        use novarocks_functions::kernel_input::logical_is_null;
+        let (array, index) = input.value(WindowArgument::Logical(0), position)?;
+        super::observed(control, |checks, _| {
+            if logical_is_null(array.as_ref(), index, 1, checks)? {
+                return Ok(false);
+            }
+            let contribution = self.keys.update(
+                std::slice::from_ref(&self.key),
+                |_| Ok((array, index)),
+                Change::Add,
+                checks,
+            )?;
+            Ok(contribution != Contribution::Repeated)
+        })
+    }
+}
+
+// The closed partition and the resumable stream use the same transitions.
+// A DISTINCT frame owns its first occurrences, never a retractable subtotal.
+pub(super) struct NumericFrames<K: InlineAggregateWindowKernel> {
     kernel: Arc<K>,
     state: FrameState<K::State>,
+    seen: Option<Seen>,
+    last: Option<WindowFrameRows>,
+    pending: Option<Delta>,
+}
+impl<K: InlineAggregateWindowKernel> NumericFrames<K> {
+    pub(super) fn new(
+        prepared: &PreparedAggregateWindow<K>,
+        value: K::State,
+        host: Option<Arc<dyn AggregateStateAllocator>>,
+    ) -> Result<Self, KernelFailure> {
+        let seen = if let Some(key) = &prepared.key {
+            let host = host.ok_or_else(|| {
+                novarocks_functions::kernel_control::invalid(
+                    "DISTINCT numeric window requires a host allocator",
+                )
+            })?;
+            Some(Seen {
+                key: key.clone(),
+                keys: crate::aggregate_window_distinct::Distinct::new(
+                    novarocks_functions::aggregate_host_allocator::HostAggregateAllocator::try_new(
+                        host,
+                    )?,
+                ),
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            kernel: prepared.aggregate.clone(),
+            state: FrameState { value, non_null: 0 },
+            seen,
+            last: None,
+            pending: None,
+        })
+    }
+
+    pub(super) fn advance_frame(
+        &mut self,
+        input: &dyn WindowInputView,
+        next: WindowFrameRows,
+        work: &mut WindowWork<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<WindowProgress<()>, KernelFailure> {
+        control.checkpoint(0)?;
+        let mut delta = self.pending.take().unwrap_or_else(|| {
+            Delta::schedule(
+                self.last,
+                next,
+                self.kernel.can_retract(),
+                self.seen.is_some(),
+            )
+        });
+        loop {
+            if delta.reset_at == Some(delta.current) {
+                delta.reset_at = None;
+                self.state.value = self.kernel.create_state(control)?;
+                self.state.non_null = 0;
+                if let Some(seen) = &mut self.seen {
+                    seen.keys.begin_clear();
+                    delta.clearing = true;
+                }
+            }
+            if delta.clearing
+                && let Some(seen) = &mut self.seen
+            {
+                loop {
+                    if !delta.visit(work) {
+                        self.pending = Some(delta);
+                        return Ok(WindowProgress::Pending);
+                    }
+                    control.checkpoint(1)?;
+                    if seen.keys.clear_step() {
+                        break;
+                    }
+                }
+                delta.clearing = false;
+            }
+            if delta.current == delta.count {
+                break;
+            }
+            let (change, range) = delta.changes[delta.current];
+            if !delta.started_range
+                && matches!(change, FrameChange::Remove)
+                && !self.kernel.can_remove(&self.state.value)
+            {
+                // The old subtotal was non-finite. Failure to remove an
+                // exclusion must rebuild just the surviving segments.
+                let retry_hole = delta.current < delta.exclusion;
+                delta = Delta::empty();
+                delta.first = false;
+                delta.rebuild(next, retry_hole);
+                continue;
+            }
+            if !delta.visit(work) {
+                self.pending = Some(delta);
+                return Ok(WindowProgress::Pending);
+            }
+            delta.started_range = true;
+            let p = range.start;
+            work.with_contribution(p, || {
+                if let Some(seen) = &mut self.seen
+                    && !seen.accept(input, p, control)?
+                {
+                    return Ok(());
+                }
+                with_update(self.kernel.as_ref(), input, p, control, |update| {
+                    self.kernel
+                        .change_frame_row(&mut self.state, update, 0, change, control)
+                })
+            })?;
+            delta.changes[delta.current].1.start += 1;
+            if p + 1 == range.end {
+                delta.current += 1;
+                delta.started_range = false;
+            }
+        }
+        // A rebuild over the surviving segments never installed a removable
+        // hole. The next row cannot restore one, even if the new sum is finite.
+        self.last = (!delta.rebuilt_exclusion).then_some(next);
+        Ok(WindowProgress::Complete(()))
+    }
+    pub(super) fn snapshot(&self) -> Result<K::State, KernelFailure> {
+        self.kernel.copy_state(&self.state.value)
+    }
+}
+
+struct NumericCursor<K: InlineAggregateWindowKernel> {
+    frames: NumericFrames<K>,
     retention: Retention,
     last: Option<(WindowRow, WindowRowResult)>,
-    delta: Option<Delta>,
     _body: OpaqueReservation,
 }
-impl<K: InlineAggregateWindowKernel> WindowRowCursor for Exact<K> {
+
+impl<K: InlineAggregateWindowKernel> WindowRowCursor for NumericCursor<K> {
     fn advance(
         &mut self,
         input: &dyn WindowInputView,
@@ -332,70 +524,28 @@ impl<K: InlineAggregateWindowKernel> WindowRowCursor for Exact<K> {
         control: &dyn KernelEvaluationControl,
     ) -> Result<WindowProgress<WindowRowResult>, WindowEvaluationFailure> {
         control.checkpoint(0)?;
-        if self.delta.is_none() {
-            if let Some((old, value)) = self.last.as_mut()
-                && (old.position == row.position || old.frame == row.frame)
-            {
-                *old = row;
-                return Ok(WindowProgress::Complete(value.clone()));
-            }
-            let delta = self
-                .last
-                .take()
-                .and_then(|(old, _)| Delta::between(old.frame, row.frame));
-            self.delta = Some(if let Some(delta) = delta {
-                delta
-            } else {
-                self.state = FrameState {
-                    value: self.kernel.create_state(control)?,
-                    non_null: 0,
-                };
-                let mut delta = Delta::empty();
-                for range in row.frame.segments() {
-                    delta.push(FrameChange::Add, range);
-                }
-                delta
-            });
+        if self.frames.pending.is_none()
+            && let Some((old, value)) = &mut self.last
+            && (old.position == row.position
+                || (!row.frame.has_exclusion() && old.frame == row.frame))
+        {
+            *old = row;
+            return Ok(WindowProgress::Complete(value.clone()));
         }
-        let delta = self.delta.as_mut().expect("started exact window update");
-        while delta.current < delta.count {
-            let (change, range) = &mut delta.changes[delta.current];
-            while range.start < range.end {
-                if !delta.first && !work.visit() {
-                    return Ok(WindowProgress::Pending);
-                }
-                delta.first = false;
-                work.with_contribution(range.start, || {
-                    with_update(
-                        self.kernel.as_ref(),
-                        input,
-                        range.start,
-                        control,
-                        |update| {
-                            self.kernel.change_frame_row(
-                                &mut self.state,
-                                update,
-                                0,
-                                *change,
-                                control,
-                            )
-                        },
-                    )
-                })?;
-                range.start += 1;
-            }
-            delta.current += 1;
+        if let WindowProgress::Pending =
+            self.frames.advance_frame(input, row.frame, work, control)?
+        {
+            return Ok(WindowProgress::Pending);
         }
-        // Only the retained frame is an observable SQL value. Intermediate
-        // sums during restore, move and exclude remain in the wide domain.
         let output = self
+            .frames
             .kernel
-            .build_final(std::iter::once(&self.state.value), control)?;
+            .build_final(std::iter::once(&self.frames.state.value), control)?;
         let value = WindowRowResult::Value(output);
-        self.delta = None;
         self.last = Some((row, value.clone()));
         Ok(WindowProgress::Complete(value))
     }
+
     fn history(&self, _: WindowArgument) -> WindowHistory {
         self.last
             .as_ref()

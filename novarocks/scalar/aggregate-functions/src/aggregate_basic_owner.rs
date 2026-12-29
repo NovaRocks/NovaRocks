@@ -80,9 +80,9 @@ pub(super) fn register(
     Aggregate::exact("avg", 1, "(any)->derived")
         .display(&[
             ("bigint", "double"),
-            ("real", "double"),
+            ("real", "real"),
             ("double", "double"),
-            ("decimal(p,s)", "decimal(38,output_scale)"),
+            ("decimal(p,s)", "decimal(p,s)"),
         ])
         .meaning(AggregateSemantics::Average)
         .distinct("builtin.aggregate/multi_distinct_avg/v1")
@@ -233,7 +233,7 @@ impl Fold for BasicOperation {
         false
     }
     fn supports_window_distinct(self) -> bool {
-        self == Self::CountIf
+        matches!(self, Self::CountIf | Self::Avg)
     }
     fn prepare(
         self,

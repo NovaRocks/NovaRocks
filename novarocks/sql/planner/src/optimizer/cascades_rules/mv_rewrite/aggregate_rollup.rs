@@ -251,7 +251,16 @@ pub(crate) fn plan_rollup(
                 });
                 continue;
             }
-            // The rollup whitelist is deliberately unchanged.
+            // Subtotals can hide an overflowing BIGINT input step or introduce
+            // a new one. Only the same-grain original result is reusable.
+            let binding = q.source.binding();
+            if binding.aggregate_semantics() == Some(novarocks_functions::AggregateSemantics::Sum)
+                && matches!(&binding.selected.result_type,
+                    novarocks_functions::FunctionResultType::Scalar(result)
+                        if result.data_type() == &arrow::datatypes::DataType::Int64)
+            {
+                return Ok(None);
+            }
             work.flush()?;
             let name = q.name.to_ascii_lowercase();
             work.step()?;

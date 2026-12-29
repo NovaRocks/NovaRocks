@@ -512,6 +512,37 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
     }
 
+    for name in ["sum", "avg"] {
+        let sql = format!("SELECT {name}(DISTINCT x ORDER BY k) OVER (ORDER BY k) FROM t");
+        let source =
+            try_sql_source_with_declared_fields_in(installed![Aggregate], &sql, &fields).unwrap();
+        let window = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|f| f.nodes().values())
+            .find_map(|n| match &n.kind {
+                NodeKind::Window(window) => Some(window),
+                _ => None,
+            })
+            .unwrap();
+        let [call] = window.calls.as_ref() else {
+            panic!("one numeric window")
+        };
+        assert_eq!(
+            call.binding.function_id.as_str(),
+            format!("builtin.aggregate/{name}/v1")
+        );
+        assert!(call.distinct);
+        assert!(call.order_by.is_empty());
+        assert_eq!(call.arguments.len(), 1);
+        assert_eq!(window.order_by.len(), 1);
+        assert_eq!(
+            call.aggregate_binding.as_ref().unwrap().phase,
+            AggregatePhase::Single
+        );
+    }
+
     let json_distinct = try_sql_source_with_declared_fields_in(
         installed![Aggregate],
         r#"SELECT array_agg(DISTINCT JSON '{"x":1}') OVER (ORDER BY k) FROM t"#,

@@ -15,10 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! R-SUM-exact through the installed owner and the erased state column: the
-//! value is the exact sum, and the only overflow is the result's, reported
-//! when the final value is built, independently of order, batch split and
-//! Partial/Final split.
+//! SUM through the installed owner and the erased state column.
+//! Check arrival-order BIGINT overflow, wide decimal arithmetic and the
+//! distinct REAL result and intermediate types through every phase.
 
 use super::*;
 use arrow_array::{Decimal128Array, Decimal256Array, FixedSizeBinaryArray, Float64Array};
@@ -56,23 +55,32 @@ pub(crate) fn take_work() -> (usize, usize, usize) {
 }
 
 #[test]
-fn exact_retraction_subtracts_widened_minima_and_checks_the_state_width() {
+fn retraction_checks_the_selected_width_and_accepts_minima() {
     let narrow = i128::from(i64::MIN);
     let wide = i256::from_i128(i128::MIN);
     assert_eq!(
-        subtract(SumState::Narrow(narrow + 5), Contribution::Narrow(narrow)).unwrap(),
+        subtract(
+            SumState::Narrow(i64::MIN + 5),
+            Contribution::Narrow(narrow),
+            1
+        )
+        .unwrap(),
         SumState::Narrow(5)
     );
     assert_eq!(
-        subtract(SumState::Wide(wide), Contribution::Wide(wide)).unwrap(),
+        subtract(SumState::Wide(wide), Contribution::Wide(wide), 1).unwrap(),
         SumState::Wide(i256::ZERO)
     );
-    for result in [
-        subtract(SumState::Narrow(i128::MAX), Contribution::Narrow(-1)),
-        subtract(SumState::Wide(i256::MIN), Contribution::Wide(i256::ONE)),
-    ] {
-        assert_eq!(result.unwrap_err().to_string(), "sum exact state overflow");
-    }
+    assert!(is_numeric_data(subtract(
+        SumState::Narrow(i64::MAX),
+        Contribution::Narrow(-1),
+        1
+    )));
+    assert!(is_numeric_data(subtract(
+        SumState::Wide(i256::MIN),
+        Contribution::Wide(i256::ONE),
+        1
+    )));
 }
 
 struct CompileControl;
@@ -303,7 +311,7 @@ fn bigint(array: &ArrayRef) -> Option<i64> {
     (!array.is_null(0)).then(|| array.value(0))
 }
 
-fn is_numeric_data(result: Result<ArrayRef, KernelFailure>) -> bool {
+fn is_numeric_data<T>(result: Result<T, KernelFailure>) -> bool {
     use novarocks_failure_types::FailureProjection;
     match result {
         Err(error) => {
@@ -336,7 +344,6 @@ fn two_phase(
     for part in [left, right] {
         let mut partial = Group::new(fixture.handle(AggregateKernelPhase::Partial));
         partial.update(part)?;
-        // A partial emission never range-checks the exact sum.
         let state = partial.emit()?;
         assert_eq!(state.data_type(), fixture.state.data_type());
         states.push(state);
@@ -365,61 +372,41 @@ fn permutations<T: Copy>(values: &[T]) -> Vec<Vec<T>> {
 }
 
 #[test]
-fn sum_types_follow_the_exact_ruling_for_every_input_domain() {
+fn sum_result_and_partial_types_follow_the_input_domain() {
     let largeint = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),
         true,
         ValueLogicalType::LargeInt,
     )
     .unwrap();
-    for (source, result, state, domain) in [
+    for (source, result, state) in [
         (
             DataType::Boolean,
             DataType::Int64,
             DataType::Decimal128(38, 0),
-            SumDomain::Integer,
         ),
-        (
-            DataType::Int8,
-            DataType::Int64,
-            DataType::Decimal128(38, 0),
-            SumDomain::Integer,
-        ),
+        (DataType::Int8, DataType::Int64, DataType::Decimal128(38, 0)),
         (
             DataType::Int16,
             DataType::Int64,
             DataType::Decimal128(38, 0),
-            SumDomain::Integer,
         ),
         (
             DataType::Int32,
             DataType::Int64,
             DataType::Decimal128(38, 0),
-            SumDomain::Integer,
         ),
         (
             DataType::Int64,
             DataType::Int64,
             DataType::Decimal128(38, 0),
-            SumDomain::Integer,
         ),
-        (
-            DataType::Float32,
-            DataType::Float64,
-            DataType::Float64,
-            SumDomain::Float,
-        ),
-        (
-            DataType::Float64,
-            DataType::Float64,
-            DataType::Float64,
-            SumDomain::Float,
-        ),
+        (DataType::Float32, DataType::Float32, DataType::Float64),
+        (DataType::Float64, DataType::Float64, DataType::Float64),
         (
             DataType::Decimal128(20, 2),
             DataType::Decimal128(38, 2),
             DataType::Decimal256(76, 2),
-            SumDomain::Decimal,
         ),
     ] {
         let fixture = Fixture::new(
@@ -443,12 +430,6 @@ fn sum_types_follow_the_exact_ruling_for_every_input_domain() {
                 "novarocks/sum/state-v2"
             );
         }
-        let expected = if domain == SumDomain::Float {
-            SumAccumulation::Unordered
-        } else {
-            SumAccumulation::Exact
-        };
-        assert_eq!(domain.accumulation(), expected);
     }
     let fixture = Fixture::new(largeint.clone(), DecimalOverflowPolicy::ReportError);
     assert_eq!(fixture.result(), &largeint);
@@ -480,55 +461,57 @@ fn decimal256_and_distinct_sum_have_no_exact_owner() {
 }
 
 #[test]
-fn bigint_sum_is_exact_in_every_order_batch_split_and_phase_split() {
+fn bigint_sum_checks_each_addition_and_merge_in_arrival_order() {
     let fixture = Fixture::new(
         FunctionValueType::new(DataType::Int64, true),
         DecimalOverflowPolicy::ReportError,
     );
-    // A running BIGINT add would overflow at MAX + 1 in some orders; the
-    // exact sum is MAX in all of them.
-    for values in permutations(&[Some(i64::MAX), Some(1), Some(-1), None]) {
-        for split in 0..=values.len() {
-            let (left, right) = values.split_at(split);
-            let (left, right) = (int64s(left), int64s(right));
+    for (limit, step) in [(i64::MAX, 1), (i64::MIN, -1)] {
+        let bad = int64s(&[Some(limit), None, Some(step), Some(-step)]);
+        let good = int64s(&[Some(limit), None, Some(-step), Some(step)]);
+        for phase in [AggregateKernelPhase::Single, AggregateKernelPhase::Partial] {
+            let mut group = Group::new(fixture.handle(phase));
+            assert!(is_numeric_data(group.update(&bad)));
+        }
+        for split in 0..=bad.len() {
+            let first = bad.slice(0, split);
+            let second = bad.slice(split, bad.len() - split);
+            assert!(is_numeric_data(single(&fixture, &[first, second])));
+            let first = good.slice(0, split);
+            let second = good.slice(split, good.len() - split);
             assert_eq!(
-                bigint(&single(&fixture, &[left.clone(), right.clone()]).unwrap()),
-                Some(i64::MAX),
-                "{values:?} split at {split}"
+                bigint(&single(&fixture, &[first.clone(), second.clone()]).unwrap()),
+                Some(limit)
             );
             assert_eq!(
-                bigint(&two_phase(&fixture, &left, &right).unwrap()),
-                Some(i64::MAX),
-                "{values:?} split at {split}"
+                bigint(&two_phase(&fixture, &first, &second).unwrap()),
+                Some(limit)
             );
         }
-    }
-}
 
-#[test]
-fn bigint_sum_overflow_is_numeric_data_of_the_final_value_only() {
-    let fixture = Fixture::new(
-        FunctionValueType::new(DataType::Int64, true),
-        DecimalOverflowPolicy::ReportError,
-    );
-    for values in [
-        vec![Some(i64::MAX), Some(1)],
-        vec![Some(i64::MIN), Some(-1)],
-        vec![Some(i64::MAX), Some(i64::MAX), Some(i64::MAX)],
-    ] {
-        let batch = int64s(&values);
-        // Every update succeeds; only building the BIGINT result fails.
-        let mut group = Group::new(fixture.handle(AggregateKernelPhase::Single));
-        group.update(&batch).unwrap();
-        assert!(is_numeric_data(group.emit()), "{values:?}");
-        assert!(is_numeric_data(two_phase(&fixture, &batch, &int64s(&[]))));
+        // Separate partial groups can cancel the two steps before merging.
+        let edge = int64s(&[Some(limit)]);
+        let cancel = int64s(&[Some(step), Some(-step)]);
+        assert_eq!(
+            bigint(&two_phase(&fixture, &edge, &cancel).unwrap()),
+            Some(limit)
+        );
+        let partial = |value| {
+            let mut group = Group::new(fixture.handle(AggregateKernelPhase::Partial));
+            group.update(&int64s(&[Some(value)])).unwrap();
+            group.emit().unwrap()
+        };
+        let edge = partial(limit);
+        let extra = partial(step);
+        for phase in [
+            AggregateKernelPhase::Intermediate,
+            AggregateKernelPhase::Final,
+        ] {
+            let mut group = Group::new(fixture.handle(phase));
+            group.merge(&edge).unwrap();
+            assert!(is_numeric_data(group.merge(&extra)));
+        }
     }
-    // The partial state carries the exact out-of-range sum.
-    let mut partial = Group::new(fixture.handle(AggregateKernelPhase::Partial));
-    partial.update(&int64s(&[Some(i64::MAX), Some(1)])).unwrap();
-    let state = partial.emit().unwrap();
-    let state = state.as_any().downcast_ref::<Decimal128Array>().unwrap();
-    assert_eq!(state.value(0), i128::from(i64::MAX) + 1);
     assert_eq!(
         bigint(&single(&fixture, &[int64s(&[Some(i64::MIN), Some(i64::MAX)])]).unwrap()),
         Some(-1)
@@ -561,7 +544,7 @@ fn decimal38(values: &[Option<i128>]) -> ArrayRef {
 }
 
 #[test]
-fn decimal_sum_checks_38_digits_and_follows_the_frozen_overflow_policy() {
+fn decimal_sum_checks_38_digits_only_at_output_under_both_policies() {
     let max = 99_999_999_999_999_999_999_999_999_999_999_999_999_i128;
     for policy in [
         DecimalOverflowPolicy::ReportError,
@@ -586,14 +569,7 @@ fn decimal_sum_checks_38_digits_and_follows_the_frozen_overflow_policy() {
             vec![Some(max), Some(max)],
             vec![Some(-max), Some(-1)],
         ] {
-            match policy {
-                DecimalOverflowPolicy::ReportError => {
-                    assert!(is_numeric_data(result(&[decimal38(&values)])), "{values:?}")
-                }
-                DecimalOverflowPolicy::OutputNull => {
-                    assert_eq!(value(result(&[decimal38(&values)]).unwrap()), None)
-                }
-            }
+            assert!(is_numeric_data(result(&[decimal38(&values)])), "{values:?}");
         }
         // The Decimal256 partial state carries the excess exactly.
         let left = decimal38(&[Some(max), Some(max)]);
@@ -641,7 +617,7 @@ fn largeint_sum_is_exact_and_reports_overflow_when_the_result_is_built() {
 }
 
 #[test]
-fn floating_sum_declares_unordered_accumulation() {
+fn double_sum_preserves_fractional_values() {
     let fixture = Fixture::new(
         FunctionValueType::new(DataType::Float64, true),
         DecimalOverflowPolicy::ReportError,
@@ -650,5 +626,77 @@ fn floating_sum_declares_unordered_accumulation() {
     let result = single(&fixture, &[values]).unwrap();
     let result = result.as_any().downcast_ref::<Float64Array>().unwrap();
     assert_eq!(result.value(0), 3.75);
-    assert_eq!(SumDomain::Float.accumulation(), SumAccumulation::Unordered);
+}
+
+#[test]
+fn real_sum_rounds_once_after_merging_double_partial_states() {
+    let fixture = Fixture::new(
+        FunctionValueType::new(DataType::Float32, true),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let left: ArrayRef = Arc::new(Float32Array::from(vec![
+        Some(16_777_216.0_f32),
+        None,
+        Some(1.0),
+    ]));
+    let right: ArrayRef = Arc::new(Float32Array::from(vec![-16_777_216.0_f32]));
+    for result in [
+        single(&fixture, &[left.clone(), right.clone()]),
+        two_phase(&fixture, &left, &right),
+    ] {
+        let array = result.unwrap();
+        assert_eq!(
+            array
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .unwrap()
+                .value(0),
+            1.0
+        );
+    }
+}
+
+#[test]
+fn floating_retraction_to_no_values_emits_null_and_keeps_the_rounding_residue() {
+    let fixture = Fixture::new(
+        FunctionValueType::new(DataType::Float64, true),
+        DecimalOverflowPolicy::ReportError,
+    );
+    let handle = fixture.handle(AggregateKernelPhase::Single);
+    let kernel = SumKernel {
+        contract: handle.contract().clone(),
+        domain: SumDomain::Float,
+    };
+    let mut work = EvaluationCheckpoints::new(&RuntimeControl);
+    let mut state = SumState::Empty;
+    let values = [1e16, -1e16, 1.0];
+    for value in values {
+        accumulate(&mut state, Some(Contribution::Float(value)), &mut work).unwrap();
+    }
+    for (index, value) in values.into_iter().enumerate() {
+        state = subtract(state, Contribution::Float(value), values.len() - index - 1).unwrap();
+    }
+    let output = |value: &SumState| {
+        kernel
+            .build_final(std::iter::once(value), &RuntimeControl)
+            .unwrap()
+    };
+    assert!(output(&state).is_null(0));
+    accumulate(&mut state, Some(Contribution::Float(5.0)), &mut work).unwrap();
+    work.finish().unwrap();
+    assert_eq!(
+        output(&state)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0),
+        4.0
+    );
+    assert!(kernel.can_remove(&state));
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!kernel.can_remove(&SumState::Float {
+            sum: value,
+            present: true
+        }));
+    }
 }

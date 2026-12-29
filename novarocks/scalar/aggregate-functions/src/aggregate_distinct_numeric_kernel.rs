@@ -402,7 +402,6 @@ pub(super) fn validate_contract(
             | DataType::Int16
             | DataType::Int32
             | DataType::Int64
-            | DataType::Float32
             | DataType::Float64,
             DistinctOperation::Avg,
         ) => DataType::Float64,
@@ -410,7 +409,8 @@ pub(super) fn validate_contract(
             DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64,
             DistinctOperation::Sum,
         ) => DataType::Int64,
-        (DataType::Float32 | DataType::Float64, DistinctOperation::Sum) => DataType::Float64,
+        (DataType::Float32, _) => DataType::Float32,
+        (DataType::Float64, DistinctOperation::Sum) => DataType::Float64,
         (ty @ DataType::Decimal128(..), op) => novarocks_scalar_types::canonical_agg_decimal_type(
             if op == DistinctOperation::Avg {
                 "avg"

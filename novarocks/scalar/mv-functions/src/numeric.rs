@@ -147,10 +147,7 @@ fn prepare(
         contract.decimal_overflow_policy(),
     )
     .map_err(|_| invalid("MV numeric recipe differs from the exact ordinary aggregate"))?;
-    let complete_count_proof = route == MvNumericKernel::AvgDecimalFinalize
-        && maintenance.supports_complete_decimal_average_count_proof();
-    if maintenance.admission() != AggregateMaintenanceAdmission::Supported && !complete_count_proof
-    {
+    if maintenance.admission() != AggregateMaintenanceAdmission::Supported {
         return Err(invalid(
             "MV numeric recipe lacks original aggregate reproducibility",
         ));
@@ -163,8 +160,9 @@ fn prepare(
 
 fn sum_input(route: MvNumericKernel, witness: &FunctionValueType) -> Option<MaintenanceSumInput> {
     match route {
-        MvNumericKernel::AvgDecimalFinalize => MaintenanceSumInput::average(witness, true),
-        MvNumericKernel::AvgDecimalApply => MaintenanceSumInput::average(witness, false),
+        MvNumericKernel::AvgDecimalFinalize | MvNumericKernel::AvgDecimalApply => {
+            MaintenanceSumInput::average(witness)
+        }
         _ => MaintenanceSumInput::for_type(witness),
     }
 }

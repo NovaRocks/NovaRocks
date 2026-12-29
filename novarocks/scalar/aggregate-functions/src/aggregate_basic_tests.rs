@@ -278,6 +278,84 @@ fn basic_window_average_frames_have_independent_expected_values() {
     assert_eq!(output.as_ref(), &expected);
 }
 #[test]
+fn decimal_average_skips_empty_inputs_and_rounds_signed_midpoints_once() {
+    let values: ArrayRef = Arc::new(
+        Decimal128Array::from(vec![None, Some(100), Some(101), Some(-100), Some(-101)])
+            .with_precision_and_scale(10, 2)
+            .unwrap(),
+    );
+    let fixture = Fixture::new(
+        "avg",
+        FunctionValueType::new(values.data_type().clone(), true),
+        DecimalOverflowPolicy::OutputNull,
+    );
+    let frames = ranges(&[(0, 0), (0, 1), (0, 3), (2, 4), (3, 5)]);
+    let actual = run_window(&fixture.window(), &values, &frames).unwrap();
+    let expected = Decimal128Array::from(vec![None, None, Some(101), Some(1), Some(-101)])
+        .with_precision_and_scale(10, 2)
+        .unwrap();
+    assert_eq!(actual.as_ref(), &expected);
+}
+
+#[test]
+fn decimal_average_survives_wide_partial_totals_and_merge() {
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    let max = 10_i128.pow(38) - 1;
+    let output = DataType::Decimal128(38, 0);
+    for carrier in [DataType::Utf8, DataType::Binary] {
+        let core = BasicComputation {
+            operation: BasicOperation::Avg,
+            domain: BasicStateDomain::Decimal128,
+            input_scale: Some(0),
+            output_type: &output,
+            intermediate_type: &carrier,
+        };
+        let mut partial = BasicState::default();
+        for value in [max, max - 1] {
+            core.update(
+                &mut partial,
+                Some(BasicValue::Decimal128(value, 0)),
+                None,
+                None,
+                &mut work,
+            )
+            .unwrap();
+        }
+        let encoded = core
+            .build([Ok(partial)].into_iter(), true, &control)
+            .unwrap();
+        assert_eq!(encoded.data_type(), &carrier);
+        let decoded = core.decode_state(encoded.as_ref(), 0, &mut work).unwrap();
+        assert_eq!(decoded.count, 2);
+        assert_eq!(
+            decoded.wide,
+            i256::from_i128(max) + i256::from_i128(max - 1)
+        );
+
+        // The first partial alone rounds up. Averaging rounded partials
+        // would lose the previous half unit before the final division.
+        let mut merged = BasicState::default();
+        core.update(
+            &mut merged,
+            Some(BasicValue::Decimal128(max - 1, 0)),
+            None,
+            None,
+            &mut work,
+        )
+        .unwrap();
+        core.merge_state(&mut merged, decoded).unwrap();
+        let result = core
+            .build([Ok(decoded), Ok(merged)].into_iter(), false, &control)
+            .unwrap();
+        let expected = Decimal128Array::from(vec![max, max - 1])
+            .with_precision_and_scale(38, 0)
+            .unwrap();
+        assert_eq!(result.as_ref(), &expected);
+    }
+}
+
+#[test]
 fn basic_window_boolean_frames_skip_null_inputs() {
     let values: ArrayRef = Arc::new(BooleanArray::from(vec![
         None,
@@ -504,7 +582,7 @@ fn shared_avg_core_accepts_legacy_state_carriers_and_preserves_decimal_state_sca
         intermediate_type: &intermediate,
     };
     let state = BasicState {
-        decimal: 615,
+        wide: i256::from_i128(615),
         count: 2,
         ..Default::default()
     };
@@ -536,8 +614,8 @@ fn shared_avg_core_accepts_legacy_state_carriers_and_preserves_decimal_state_sca
         core.decode_optional(partial, 0, &mut work)
             .unwrap()
             .unwrap()
-            .decimal,
-        615
+            .wide,
+        i256::from_i128(615)
     );
 
     let source = DataType::Decimal256(60, 2);
@@ -717,6 +795,10 @@ fn basic_window_every_numeric_overload_and_alias_has_independent_values() {
                 DecimalOverflowPolicy::OutputNull,
             );
             let result = run_window(&f.window(), input, &frames).unwrap();
+            if name == "avg" && *input.data_type() == DataType::Float32 {
+                assert_eq!(result.as_ref(), &Float32Array::from(vec![2.0; 3]));
+                continue;
+            }
             let a = result.as_any().downcast_ref::<Float64Array>().unwrap();
             for row in 0..3 {
                 assert!(!a.is_null(row));
@@ -779,14 +861,14 @@ fn basic_window_every_numeric_overload_and_alias_has_independent_values() {
         DecimalOverflowPolicy::OutputNull,
     );
     let out = run_window(&f.window(), &values, &frames).unwrap();
-    assert_eq!(out.data_type(), &DataType::Decimal128(38, 8));
+    assert_eq!(out.data_type(), &DataType::Decimal128(18, 2));
     assert_eq!(
         out.as_any()
             .downcast_ref::<Decimal128Array>()
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),
-        vec![Some(200_000_000); 3]
+        vec![Some(200); 3]
     );
     let values: ArrayRef = Arc::new(
         Decimal256Array::from(vec![
@@ -923,7 +1005,7 @@ fn basic_real_arrow_precision_failure_precedes_an_armed_completion_cancel() {
         intermediate_type: &state_type,
     };
     let state = BasicState {
-        decimal: 1,
+        wide: i256::ONE,
         count: 1,
         ..Default::default()
     };
@@ -1075,9 +1157,12 @@ fn basic_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
         FunctionValueType::new(DataType::Int64, true),
         DecimalOverflowPolicy::OutputNull,
     );
+    fixture
+        .try_window(None, false, true, &CompileControl::default())
+        .unwrap();
     let baseline = CompileControl::default();
     assert!(matches!(
-        fixture.try_window(None, false, true, &baseline),
+        fixture.try_window(None, true, false, &baseline),
         Err(FunctionSpecializationFailure::Kernel(
             KernelFailure::InvalidProgram(_)
         ))
@@ -1093,7 +1178,7 @@ fn basic_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
         refusal: Some((trace.len(), source.clone())),
     };
     assert!(matches!(
-        fixture.try_window(None, false, true, &control),
+        fixture.try_window(None, true, false, &control),
         Err(FunctionSpecializationFailure::Kernel(
             KernelFailure::InvalidProgram(_)
         ))
@@ -1108,7 +1193,7 @@ fn basic_installed_compile_semantic_error_keeps_first_cause_and_drops_temporary_
             refusal: Some((at, source.clone())),
         };
         assert!(
-            matches!(fixture.try_window(None,false,true,&control),Err(FunctionSpecializationFailure::Control(actual)) if actual==source)
+            matches!(fixture.try_window(None,true,false,&control),Err(FunctionSpecializationFailure::Control(actual)) if actual==source)
         );
         assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
         assert_eq!(Arc::strong_count(&fixture.selected), original_owners);

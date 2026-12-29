@@ -723,9 +723,7 @@ fn aggregate_type_recipes_core<'a>(
             | DataType::Int16
             | DataType::Int32
             | DataType::Int64 => (scalar(DataType::Int64), scalar(DataType::Decimal128(38, 0))),
-            DataType::Float32 | DataType::Float64 => {
-                (scalar(DataType::Float64), scalar(DataType::Float64))
-            }
+            DataType::Float32 | DataType::Float64 => (existing(), scalar(DataType::Float64)),
             DataType::FixedSizeBinary(width) if *width == largeint::LARGEINT_BYTE_WIDTH => {
                 (existing(), scalar(DataType::Decimal256(76, 0)))
             }
@@ -761,7 +759,7 @@ fn aggregate_type_recipes_core<'a>(
                 DataType::Decimal128(..) => scalar(
                     canonical_agg_decimal_type("avg", first).expect("avg decimal canonical type"),
                 ),
-                DataType::Decimal256(..) => existing(),
+                DataType::Decimal256(..) | DataType::Float32 => existing(),
                 _ => scalar(DataType::Float64),
             };
             (
@@ -825,7 +823,7 @@ fn aggregate_type_recipes_core<'a>(
                 DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
                     scalar(DataType::Int64)
                 }
-                DataType::Float32 | DataType::Float64 => scalar(DataType::Float64),
+                DataType::Float32 | DataType::Float64 => existing(),
                 DataType::FixedSizeBinary(width) if *width == largeint::LARGEINT_BYTE_WIDTH => {
                     existing()
                 }
@@ -977,7 +975,7 @@ mod tests {
         assert_eq!(
             infer_agg_function_types("multi_distinct_avg", &[DataType::Decimal128(10, 2)], true)
                 .unwrap(),
-            (DataType::Decimal128(38, 8), Some(DataType::Binary))
+            (DataType::Decimal128(10, 2), Some(DataType::Binary))
         );
         assert_eq!(
             infer_agg_function_types("avg", &[DataType::Int64], false).unwrap(),
@@ -1014,7 +1012,7 @@ mod tests {
         );
         assert_eq!(
             infer_agg_function_types("sum", &[DataType::Float32], false).unwrap(),
-            (DataType::Float64, Some(DataType::Float64))
+            (DataType::Float32, Some(DataType::Float64))
         );
         assert_eq!(
             infer_agg_function_types("avg", &[DataType::Float64], false).unwrap(),

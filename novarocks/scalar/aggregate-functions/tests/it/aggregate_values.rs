@@ -286,10 +286,10 @@ fn aggregate_maintenance_decimal_sum_persists_wide_negative_and_overflowing_valu
         sum: ExactSumI256V1::decode(encoded),
         non_nulls,
     };
-    assert_eq!(
-        bound.finish_numeric(restored, 2).unwrap(),
-        AggregateNumericResult::Decimal128(None)
-    );
+    assert!(matches!(
+        bound.finish_numeric(restored, 2),
+        Err(AggregateMaintenanceError::Kernel(_))
+    ));
     use novarocks_failure_types::FailureProjection;
     let Err(AggregateMaintenanceError::Kernel(maintained_overflow)) =
         strict.finish_numeric(restored, 2)
@@ -380,8 +380,8 @@ fn aggregate_maintenance_avg_keeps_original_floating_order_and_decimal_rounding(
     let maintained = average.finish_numeric(state, 3).unwrap();
     let oracle = evaluate("avg", &[decimals], &[0, 1, 2]).unwrap();
     let oracle = oracle.as_any().downcast_ref::<Decimal128Array>().unwrap();
-    assert_eq!(oracle.data_type(), &DataType::Decimal128(38, 7));
-    assert_eq!(oracle.value(0), -5_666_667);
+    assert_eq!(oracle.data_type(), &DataType::Decimal128(12, 1));
+    assert_eq!(oracle.value(0), -6);
     assert_eq!(
         maintained,
         AggregateNumericResult::Decimal128(Some(oracle.value(0)))

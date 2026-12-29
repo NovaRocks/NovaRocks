@@ -258,40 +258,20 @@ pub fn sum_from_set(
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, DistinctComputationError> {
     if set.is_empty() {
-        // Return null
-        return match output_type {
-            DataType::Int64 => Ok(std::sync::Arc::new(Int64Array::from(vec![None]))),
-            DataType::Float64 => Ok(std::sync::Arc::new(Float64Array::from(vec![None]))),
-            DataType::Decimal128(precision, scale) => {
-                let array = Decimal128Array::from(vec![None])
-                    .with_precision_and_scale(*precision, *scale)
-                    .map_err(DistinctComputationError::Arrow)?;
-                Ok(std::sync::Arc::new(array))
-            }
-            DataType::Decimal256(precision, scale) => {
-                let array = Decimal256Array::from(vec![None])
-                    .with_precision_and_scale(*precision, *scale)
-                    .map_err(DistinctComputationError::Arrow)?;
-                Ok(std::sync::Arc::new(array))
-            }
-            other => Err(distinct_contract(format_args!(
-                "multi_distinct_sum output type unsupported: {:?}",
-                other
-            ))),
-        };
+        return Ok(arrow_array::new_null_array(output_type, 1));
     }
 
     match output_type {
         DataType::Int64 => {
-            let mut sum: i128 = 0;
+            let mut sum: i64 = 0;
             for v in set.keys() {
                 work.step()?;
                 let value = match input_type {
-                    DataType::Int8 => i8::from_le_bytes(read_fixed_numeric::<1>(v)?) as i128,
-                    DataType::Int16 => i16::from_le_bytes(read_fixed_numeric::<2>(v)?) as i128,
-                    DataType::Int32 => i32::from_le_bytes(read_fixed_numeric::<4>(v)?) as i128,
-                    DataType::Int64 => i64::from_le_bytes(read_fixed_numeric::<8>(v)?) as i128,
-                    DataType::Boolean => i8::from_le_bytes(read_fixed_numeric::<1>(v)?) as i128,
+                    DataType::Int8 => i8::from_le_bytes(read_fixed_numeric::<1>(v)?) as i64,
+                    DataType::Int16 => i16::from_le_bytes(read_fixed_numeric::<2>(v)?) as i64,
+                    DataType::Int32 => i32::from_le_bytes(read_fixed_numeric::<4>(v)?) as i64,
+                    DataType::Int64 => i64::from_le_bytes(read_fixed_numeric::<8>(v)?),
+                    DataType::Boolean => i8::from_le_bytes(read_fixed_numeric::<1>(v)?) as i64,
                     other => {
                         return Err(distinct_contract(format_args!(
                             "multi_distinct_sum unsupported input type for int output: {:?}",
@@ -299,13 +279,11 @@ pub fn sum_from_set(
                         )));
                     }
                 };
-                sum += value;
+                sum = sum.checked_add(value).ok_or_else(numeric_overflow)?;
             }
-            let sum_i64 = i64::try_from(sum)
-                .map_err(|source| DistinctComputationError::NumericOverflow(Some(source)))?;
-            Ok(std::sync::Arc::new(Int64Array::from(vec![Some(sum_i64)])))
+            Ok(std::sync::Arc::new(Int64Array::from(vec![Some(sum)])))
         }
-        DataType::Float64 => {
+        DataType::Float32 | DataType::Float64 => {
             let mut sum = 0.0f64;
             for v in set.keys() {
                 work.step()?;
@@ -321,10 +299,13 @@ pub fn sum_from_set(
                 };
                 sum += value;
             }
-            Ok(std::sync::Arc::new(Float64Array::from(vec![Some(sum)])))
+            if output_type == &DataType::Float32 {
+                return Ok(Arc::new(Float32Array::from(vec![sum as f32])));
+            }
+            Ok(Arc::new(Float64Array::from(vec![sum])))
         }
         DataType::Decimal128(precision, scale) => {
-            let mut sum: i128 = 0;
+            let mut sum = i256::ZERO;
             for v in set.keys() {
                 work.step()?;
                 let value = match input_type {
@@ -336,11 +317,17 @@ pub fn sum_from_set(
                         )));
                     }
                 };
-                sum = sum.checked_add(value).ok_or_else(numeric_overflow)?;
+                sum = sum
+                    .checked_add(i256::from_i128(value))
+                    .ok_or_else(numeric_overflow)?;
             }
-            let array = Decimal128Array::from(vec![Some(sum)])
-                .with_precision_and_scale(*precision, *scale)
-                .map_err(DistinctComputationError::Arrow)?;
+            let array =
+                Decimal128Array::from(vec![Some(sum.to_i128().ok_or_else(numeric_overflow)?)])
+                    .with_precision_and_scale(*precision, *scale)
+                    .map_err(DistinctComputationError::Arrow)?;
+            array
+                .validate_decimal_precision(*precision)
+                .map_err(DistinctComputationError::NumericPrecision)?;
             Ok(std::sync::Arc::new(array))
         }
         DataType::Decimal256(precision, scale) => {
@@ -380,7 +367,7 @@ pub fn avg_from_set(
         return Ok(arrow_array::new_null_array(output_type, 1));
     }
     match output_type {
-        DataType::Float64 => {
+        DataType::Float32 | DataType::Float64 => {
             let mut sum = 0.0f64;
             for value in set.keys() {
                 work.step()?;
@@ -398,9 +385,11 @@ pub fn avg_from_set(
                     }
                 };
             }
-            Ok(Arc::new(Float64Array::from(vec![Some(
-                sum / set.len() as f64,
-            )])))
+            let average = sum / set.len() as f64;
+            if output_type == &DataType::Float32 {
+                return Ok(Arc::new(Float32Array::from(vec![average as f32])));
+            }
+            Ok(Arc::new(Float64Array::from(vec![average])))
         }
         DataType::Decimal128(precision, scale) => {
             let DataType::Decimal128(_, input_scale) = input_type else {
