@@ -79,6 +79,7 @@ impl MembershipValuesRef<'_> {
     }
 }
 
+// Design: ADR-0438 (docs/adr/ADR-0438-probe-runtime-filter-membership-in-batches.md)
 pub trait MembershipBatchQuery: RuntimeFilterArtifactQuery {
     /// Write native words in logical row order, least significant bit first.
     /// The caller provides ceil(len / 64) zeroed words. Fixed-width physical
