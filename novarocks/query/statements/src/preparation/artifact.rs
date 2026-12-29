@@ -1006,6 +1006,7 @@ impl<Contribution> TaskExecutionPreparedQuery<Contribution> {
             &self.bundle,
             &self.schedule.inner,
             self.options.submission_options(),
+            &self.options.worker_cores,
         )
     }
 
@@ -1195,7 +1196,7 @@ pub struct ValidatedSubmission {
     task_key: UniqueId,
     execution_id: QueryExecutionId,
     fragment: Arc<crate::preparation::frozen::FragmentArtifact>,
-    pipeline_dop: std::num::NonZeroUsize,
+    width: novarocks_execution_types::descriptor::TaskWidth,
 }
 
 impl ValidatedSubmission {
@@ -1204,14 +1205,14 @@ impl ValidatedSubmission {
         submission_task_key: UniqueId,
         execution_id: QueryExecutionId,
         fragment: Arc<crate::preparation::frozen::FragmentArtifact>,
-        pipeline_dop: std::num::NonZeroUsize,
+        width: novarocks_execution_types::descriptor::TaskWidth,
     ) -> Self {
         Self {
             worker_index,
             task_key: submission_task_key,
             execution_id,
             fragment,
-            pipeline_dop,
+            width,
         }
     }
 
@@ -1236,9 +1237,9 @@ impl ValidatedSubmission {
         self,
     ) -> (
         Arc<crate::preparation::frozen::FragmentArtifact>,
-        std::num::NonZeroUsize,
+        novarocks_execution_types::descriptor::TaskWidth,
     ) {
-        (self.fragment, self.pipeline_dop)
+        (self.fragment, self.width)
     }
 }
 
@@ -1275,6 +1276,7 @@ fn submission_encoding_view<'a>(
     bundle: &'a FragmentAttachment,
     schedule: &'a SchedulingPlan,
     options: &'a novarocks_execution_types::query_options::QueryOptions,
+    worker_cores: &'a std::collections::BTreeMap<usize, u32>,
 ) -> Result<SubmissionEncodingView<'a>, DistributedQueryError> {
     validate_artifact_fragment_sets(&plan.fragment_ids(), bundle, schedule)
         .map_err(contract_error)?;
@@ -1315,6 +1317,7 @@ fn submission_encoding_view<'a>(
         bundle,
         schedule,
         options,
+        worker_cores,
         root_fetch,
     )
 }

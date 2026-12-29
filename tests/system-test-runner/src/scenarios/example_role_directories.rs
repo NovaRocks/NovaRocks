@@ -124,6 +124,19 @@ impl Scenario for ExampleRoleDirectories {
         );
         let mut sql =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        for (statement, value) in [
+            ("SET SESSION task_concurrency = 4", "4"),
+            ("RESET SESSION task_concurrency", ""),
+        ] {
+            sql.execute(statement)?;
+            let shown = sql.execute("SHOW SESSION LIKE 'task!_concurrency' ESCAPE '!'")?;
+            ensure!(
+                matches!(shown.rows.as_slice(), [row]
+                    if matches!(row.as_slice(), [TrinoValue::Text(name), TrinoValue::Text(current), TrinoValue::Text(default), ..]
+                        if name == "task_concurrency" && current == value && default.is_empty())),
+                "unexpected example task width after {statement}"
+            );
+        }
         let result = sql.execute("SHOW CATALOGS LIKE 'lake'")?;
         ensure!(
             result.rows == [vec![TrinoValue::Text("lake".into())]],

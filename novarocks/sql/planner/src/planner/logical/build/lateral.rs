@@ -23,13 +23,15 @@
 //! reads nothing from the left, under all predicates above that part, and
 //! computes the remaining expressions for matched rows only.
 //!
-//! Design: ADR-0445 (docs/adr/ADR-0445-rewrite-lateral-queries-into-joins.md)
+//! An aggregate mixes rows, so left rows get a key before it, see `aggregate`.
+//!
+//! Design: ADR-0448 (docs/adr/ADR-0448-rewrite-lateral-queries-into-joins.md)
 
 use std::collections::{HashMap, HashSet};
 
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::{CompilePhase, FunctionValueType, PureCompileControl};
-use novarocks_sql_parser::{Span, ast::AstBox};
+use novarocks_sql_parser::ast::AstBox;
 
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::*;
@@ -42,10 +44,12 @@ use crate::planner::payload::*;
 
 use super::output::{column_ref, pass_through, plan_output_columns};
 
+mod aggregate;
+
 type Result<T> = std::result::Result<T, SqlCompileError>;
 
 pub(super) struct LateralPlanner<'a> {
-    span: Span,
+    lateral: Lateral,
     factory: &'a mut ColumnRefFactory,
     control: &'a dyn PureCompileControl,
 }
@@ -74,12 +78,12 @@ struct Output {
 
 impl<'a> LateralPlanner<'a> {
     pub(super) fn new(
-        span: Span,
+        lateral: Lateral,
         factory: &'a mut ColumnRefFactory,
         control: &'a dyn PureCompileControl,
     ) -> Self {
         Self {
-            span,
+            lateral,
             factory,
             control,
         }
@@ -112,7 +116,7 @@ impl<'a> LateralPlanner<'a> {
     fn unsupported(&self) -> SqlCompileError {
         SqlCompileError::Analyze(AnalyzeError::unsupported_query_shape(
             "Given correlated subquery is not supported",
-            self.span,
+            self.lateral.span,
         ))
     }
 
@@ -166,6 +170,9 @@ impl<'a> LateralPlanner<'a> {
             LogicalPlanKind::Join(join) => {
                 let right = children.remove(1);
                 return self.push_join(left, children.remove(0), right, join);
+            }
+            LogicalPlanKind::Aggregate(aggregate) => {
+                return self.push_aggregate(left, children.remove(0), aggregate);
             }
             // These keep the columns of their first input.
             kind @ (LogicalPlanKind::Filter(_)
@@ -239,6 +246,9 @@ impl<'a> LateralPlanner<'a> {
         condition: Option<TypedExpr>,
     ) -> Result<LogicalPlanNode> {
         let columns = plan_output_columns(&left)?;
+        if aggregate::has_one_row(&right) {
+            return self.left_join_one_row(left, right, condition);
+        }
         let mut body = self.decompose(right, &ids(&columns))?;
         if let Some(condition) = condition.filter(|expr| !is_true(expr)) {
             self.add_filter(&mut body, condition)?;
@@ -381,6 +391,9 @@ impl<'a> LateralPlanner<'a> {
                 }
                 Ok(body)
             }
+            LogicalPlanKind::Aggregate(aggregate) => {
+                self.decompose_aggregate(children.remove(0), aggregate, left_ids)
+            }
             _ => Err(self.unsupported()),
         }
     }
@@ -483,7 +496,11 @@ impl<'a> LateralPlanner<'a> {
     }
 
     fn flag(&mut self, expr: TypedExpr) -> ProjectItem {
-        let output_name = "__lateral_match".to_string();
+        self.item("__lateral_match", expr)
+    }
+
+    fn item(&mut self, name: &str, expr: TypedExpr) -> ProjectItem {
+        let output_name = name.to_string();
         ProjectItem {
             output_column_id: self.factory.create(
                 None,
@@ -576,13 +593,17 @@ fn bool_literal(value: bool) -> TypedExpr {
     }
 }
 
-fn item_ref(item: &ProjectItem) -> TypedExpr {
-    column_ref(&OutputColumn {
+fn output_column(item: &ProjectItem) -> OutputColumn {
+    OutputColumn {
         column_id: item.output_column_id,
         name: item.output_name.clone(),
         value_type: item.expr.value_type.clone(),
         is_internal: false,
-    })
+    }
+}
+
+fn item_ref(item: &ProjectItem) -> TypedExpr {
+    column_ref(&output_column(item))
 }
 
 fn nullable(mut expr: TypedExpr) -> TypedExpr {
@@ -638,8 +659,12 @@ fn expression_reads(expr: &TypedExpr, columns: &HashSet<ColumnId>) -> bool {
 /// Whether any expression of `plan` reads one of `columns`.
 #[recursive::recursive]
 fn reads(plan: &LogicalPlanNode, columns: &HashSet<ColumnId>) -> bool {
+    node_reads(&plan.kind, columns) || plan.children.iter().any(|child| reads(child, columns))
+}
+
+fn node_reads(kind: &LogicalPlanKind, columns: &HashSet<ColumnId>) -> bool {
     let read = |expr: &TypedExpr| expression_reads(expr, columns);
-    let own = match &plan.kind {
+    match kind {
         LogicalPlanKind::Scan(scan) => scan.predicates.iter().any(read),
         LogicalPlanKind::Filter(filter) => read(&filter.predicate),
         LogicalPlanKind::Project(project) => project.items.iter().any(|item| read(&item.expr)),
@@ -697,6 +722,5 @@ fn reads(plan: &LogicalPlanNode, columns: &HashSet<ColumnId>) -> bool {
         | LogicalPlanKind::PersistentGroupingHash(_)
         | LogicalPlanKind::ImvDelta(_)
         | LogicalPlanKind::ImvVersion(_) => false,
-    };
-    own || plan.children.iter().any(|child| reads(child, columns))
+    }
 }

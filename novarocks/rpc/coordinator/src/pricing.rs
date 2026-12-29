@@ -137,8 +137,7 @@ fn deployment(seed: &TaskCreationSeed) -> Result<usize, GraphError> {
             wire_size::message(2, bytes).map_err(|_| failure())?,
         )?;
     }
-    wire_size::descriptor(seed.identity(), seed.pipeline_dop().get(), topology_bytes)
-        .map_err(|_| failure())
+    wire_size::descriptor(seed.identity(), seed.width(), topology_bytes).map_err(|_| failure())
 }
 
 fn create(

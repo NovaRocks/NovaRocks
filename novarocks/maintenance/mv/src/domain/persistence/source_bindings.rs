@@ -25,7 +25,7 @@
 pub(crate) use super::source_proof::MvViewBindingTarget;
 use super::source_proof::{ObservedFieldPaths, bind_field_uses};
 use crate::bindings::QueryTableBindingStore;
-use crate::domain::application::{MvApplicationError, MvApplicationErrorKind};
+use crate::domain::application::MvApplicationError;
 use crate::domain::storage_observation as storage;
 use crate::persistence::{
     aggregate_bindings::{MvCreateRelationObservation, MvCreateSourceFieldObservation},
@@ -36,7 +36,7 @@ use crate::persistence::{
     },
     create_documents::build_binding_outputs,
     exact_revision::persist_exact_connector_revision,
-    identity::{FieldIdentity, ObjectIdentity},
+    identity::FieldIdentity,
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
@@ -46,14 +46,11 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorIcebergViewVersion;
 use novarocks_connector_types::{
-    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorReadSelector,
-    ConnectorTableObjectId,
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorTableObjectId,
 };
 use novarocks_query::preparation::bindings::QueryTableBindingAdmission;
-use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::mv::{
-    SqlMvCreatePersistenceFacts, SqlMvPersistenceRelationOccurrenceFacts, SqlMvReadSelection,
+    SqlMvCreatePersistenceFacts, SqlMvPersistenceRelationOccurrenceFacts,
 };
 use std::collections::BTreeMap;
 
@@ -66,7 +63,6 @@ pub(crate) struct MvObservedBinding {
     pub(crate) relations: Vec<MvCreateRelationObservation>,
     pub(crate) document: BindingDocument,
     pub(crate) revisions: BTreeMap<u32, ConnectorExactSemanticRevision>,
-    pub(crate) view_sources: Vec<(ConnectorMvSourceName, i32)>,
     pub(crate) direct_output_sources: MvDirectOutputSources,
     pub(crate) replacement_output_sources: Option<BTreeMap<u32, MvDirectOutputSources>>,
     pub(crate) schemas: BTreeMap<String, storage::MvSourceSchemaObservation>,
@@ -77,16 +73,11 @@ pub(crate) struct MvObservedBinding {
 pub(crate) fn view_binding_dependency(
     view: &novarocks_sql::planning::catalog::SqlMvViewDependency,
 ) -> BindingDependency {
-    let mut identity = CanonicalFactWriter::new("novarocks.mv.observed-view", 1);
-    identity.text(&view.identity().catalog);
-    if let Some((uuid, _)) = view.iceberg_version() {
-        identity.bytes(&uuid);
-    } else {
-        identity.text(&view.identity().namespace);
-        identity.text(&view.identity().table);
-    }
-    BindingDependency::View {
-        identity: identity.finish().into(),
+    BindingDependency {
+        catalog: view.identity().catalog.clone(),
+        namespace: vec![view.identity().namespace.clone()],
+        name: view.identity().table.clone(),
+        materialized: view.materialized,
         depth: view.depth(),
         exact_declaration: Bytes::copy_from_slice(view.version().as_bytes()),
         iceberg_version: view.iceberg_version(),
@@ -132,48 +123,41 @@ impl MvNestedViewObservation {
 pub(crate) struct MvViewBindingInput<'a> {
     pub(crate) catalog: &'a str,
     pub(crate) target: MvViewBindingTarget,
-    pub(crate) nested: &'a BTreeMap<SqlTableBindingId, MvNestedViewObservation>,
 }
 
 pub(crate) fn observe_mv_view_binding(
     observer: &dyn MvStorageObservationPort,
     sql_facts: &SqlMvCreatePersistenceFacts,
     bindings: &QueryTableBindingStore,
-    require_current_nested_publication: bool,
     context: ConnectorRequestContext,
     view_input: MvViewBindingInput<'_>,
 ) -> Result<MvObservedBinding, MvApplicationError> {
-    let mut dependencies = sql_facts
+    let dependencies = sql_facts
         .view_dependencies()
         .iter()
         .map(view_binding_dependency)
         .collect::<Vec<_>>();
-    let mut view_sources = sql_facts
-        .view_dependencies()
+    if dependencies
         .iter()
-        .filter_map(|view| {
-            let (uuid, version) = view.iceberg_version()?;
-            Some((view_source_name(view.identity(), uuid), version))
-        })
-        .collect::<Vec<_>>();
+        .any(|view| view.iceberg_version.is_none())
+    {
+        return Err(MvApplicationError::from_compile(
+            novarocks_sql::compiler::SqlCompileError::Analyze(
+                novarocks_sql::analyze_error::AnalyzeError::unsupported_query_shape(
+                    "Materialized view dependencies require a persistent Iceberg view",
+                    novarocks_sql_parser::Span::new(0, 0),
+                ),
+            ),
+        ));
+    }
     let mut relations = Vec::new();
     let mut occurrences = Vec::new();
     let mut revisions = BTreeMap::new();
     let mut schemas = BTreeMap::new();
     let mut observed_paths = ObservedFieldPaths::new();
-    let mut inherited_policy = false;
+
     for relation in sql_facts.relation_occurrences() {
         let occurrence_id = relation.occurrence_id().get();
-        if relation.read_selection() != SqlMvReadSelection::Current {
-            return Err(MvApplicationError::from_compile(
-                novarocks_sql::compiler::SqlCompileError::Analyze(
-                    novarocks_sql::analyze_error::AnalyzeError::unsupported_query_shape(
-                        "Materialized view source scans must read Current",
-                        novarocks_sql_parser::Span::new(0, 0),
-                    ),
-                ),
-            ));
-        }
         let binding = bindings.binding(relation.binding()).map_err(invalid)?;
         let metadata = binding.source_metadata.as_ref().ok_or_else(|| {
             invalid(format!(
@@ -213,7 +197,14 @@ pub(crate) fn observe_mv_view_binding(
             _ => lease
                 .binding()
                 .metadata()
-                .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
+                .exact_semantic_revision(
+                    &metadata.table,
+                    binding
+                        .scan_materialization
+                        .as_ref()
+                        .ok_or_else(|| invalid("MV source has no executable read selector"))?
+                        .selector,
+                )
                 .map_err(|error| connector(error, "freeze MV source data version"))?,
         };
         if fact.catalog_instance != metadata.identity.catalog_name
@@ -249,29 +240,8 @@ pub(crate) fn observe_mv_view_binding(
             .map_err(invalid)?,
         );
         if fact.object_kind == MvSourceObjectKind::MaterializedView {
-            let qualified = format!(
-                "{}.{}.{}",
-                metadata.identity.catalog_name.as_str(),
-                metadata.identity.namespace,
-                metadata.identity.table,
-            );
-            let upstream = view_input
-                .nested
-                .get(&relation.binding())
-                .ok_or_else(|| upstream_unavailable(&qualified))?;
-            if upstream.storage_object != fact.object_id
-                || upstream.snapshot != schema.selected_snapshot_id()
-                || (require_current_nested_publication
-                    && (upstream.publication_snapshot.is_none()
-                        || upstream.publication_version != Some(upstream.version.version_id)))
-            {
-                return Err(upstream_unavailable(&qualified));
-            }
-            inherited_policy |= upstream.policy_applied;
-            dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
-            view_sources.push((
-                view_source_name(&upstream.public_identity, upstream.version.uuid),
-                upstream.version.version_id,
+            return Err(invalid(
+                "MV definition requires the public view and its expanded definition",
             ));
         }
         let mut paths = fact
@@ -324,9 +294,17 @@ pub(crate) fn observe_mv_view_binding(
             occurrence_id,
             catalog_at_binding: metadata.identity.catalog_name.as_str().to_owned(),
             namespace_at_binding: metadata.identity.namespace.to_string(),
+            source_namespace: vec![metadata.identity.namespace.to_string()],
             relation_at_binding: metadata.identity.table.to_string(),
             qualifier_at_binding: relation.qualifier().to_owned(),
-            selection: ReadSelection::Current,
+            selection: relation.choice().into(),
+            view_path: relation
+                .view_path()
+                .iter()
+                .map(|&index| {
+                    u32::try_from(index).map_err(|_| invalid("MV dependency index exceeds u32"))
+                })
+                .collect::<Result<_, _>>()?,
             object_id,
             data_version: format,
             facts: SourceBindingFacts {
@@ -365,8 +343,6 @@ pub(crate) fn observe_mv_view_binding(
             return Err(invalid("MV analysis repeats a source occurrence identity"));
         }
     }
-    dependencies.sort_by(|left, right| left.canonical_bytes().cmp(right.canonical_bytes()));
-    dependencies.dedup_by(|left, right| left.canonical_bytes() == right.canonical_bytes());
     let outputs = build_binding_outputs(sql_facts, &relations).map_err(invalid)?;
     let mut direct_output_sources = BTreeMap::new();
     for (sql, output) in sql_facts.outputs().iter().zip(&outputs) {
@@ -441,7 +417,7 @@ pub(crate) fn observe_mv_view_binding(
     );
     view.unknown_sources
         .sort_unstable_by_key(|source| source.occurrence_id);
-    view.policy_applied = inherited_policy;
+    view.policy_applied = false;
     Ok(MvObservedBinding {
         relations,
         document: BindingDocument {
@@ -452,7 +428,6 @@ pub(crate) fn observe_mv_view_binding(
             view: Some(view),
         },
         revisions,
-        view_sources,
         direct_output_sources,
         replacement_output_sources,
         schemas,
@@ -464,16 +439,17 @@ pub(crate) fn observe_mv_view_binding(
 pub(crate) fn policy_sources(
     catalog: &str,
     policy: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
+    policy_storage: &[novarocks_sql::binding::SqlTableBindingId],
     bindings: &QueryTableBindingStore,
 ) -> Result<
     (
-        Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+        Vec<crate::persistence::codec::keyed::PolicySource>,
         crate::persistence::codec::keyed::PolicyFreshness,
     ),
     MvApplicationError,
 > {
     use crate::persistence::codec::keyed::PolicyFreshness;
-    use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorMvSourceState};
+    use crate::persistence::codec::keyed::PolicySource;
     let mut sources = std::collections::BTreeSet::new();
     use novarocks_sql::planning::mv::SqlMvUnknownSourceKind as SqlKind;
     let mut freshness = PolicyFreshness::COMPARABLE;
@@ -496,7 +472,7 @@ pub(crate) fn policy_sources(
             continue;
         }
         if let Some((uuid, version_id)) = view.iceberg_version() {
-            sources.insert(ConnectorMvSourceState::View {
+            sources.insert(PolicySource::View {
                 source: view_source_name(view.identity(), uuid),
                 version_id,
             });
@@ -505,11 +481,43 @@ pub(crate) fn policy_sources(
         }
     }
     let nested = bindings.mv.mv_nested_view_reads();
-    for id in &policy.bindings {
-        if policy.named_references.contains(id) {
-            freshness |= PolicyFreshness::NAMED_REFERENCE;
+    // The logical report keeps leaves even when a policy subquery
+    // consumes storage. Only actually selected policy views add that read.
+    for id in policy_storage {
+        let read = nested
+            .get(id)
+            .ok_or_else(|| invalid("Missing selected policy storage"))?;
+        let table = &read.original_metadata.identity;
+        if table.catalog_name.as_str() != catalog {
+            freshness |= PolicyFreshness::CROSS_CATALOG;
             continue;
         }
+        sources.insert(PolicySource::Storage {
+            source: ConnectorMvSourceName {
+                catalog: table.catalog_name.as_str().to_owned(),
+                namespace: vec![table.namespace.to_string()],
+                name: table.table.to_string(),
+                uuid: crate::persistence::publication_facts::iceberg_source_uuid(
+                    read.storage_object.as_bytes(),
+                )
+                .map_err(|e| invalid(e.to_string()))?,
+            },
+            snapshot_id: read
+                .snapshot
+                .ok_or_else(|| invalid("Policy storage has no snapshot"))?,
+        });
+    }
+    for occurrence in &policy.occurrences {
+        if matches!(
+            occurrence.purpose,
+            novarocks_sql::compiler::SqlMvReadPurpose::Definition
+        ) {
+            continue;
+        }
+        let Some(scan_use) = &occurrence.source else {
+            continue;
+        };
+        let id = &scan_use.binding;
         let binding = bindings.binding(*id).map_err(invalid)?;
         let (Some(metadata), Some(scan)) =
             (&binding.source_metadata, &binding.scan_materialization)
@@ -548,22 +556,16 @@ pub(crate) fn policy_sources(
             freshness |= PolicyFreshness::UNVERSIONED;
             continue;
         };
-        if let Some(view) = nested.get(id) {
-            sources.insert(ConnectorMvSourceState::View {
-                source: view_source_name(&view.public_identity, view.version.uuid),
-                version_id: view.version.version_id,
-            });
-        }
-        sources.insert(ConnectorMvSourceState::Table {
-            source: ConnectorMvSourceName {
-                catalog: metadata.identity.catalog_name.as_str().to_owned(),
-                namespace: vec![metadata.identity.namespace.to_string()],
-                name: metadata.identity.table.to_string(),
-                uuid,
-            },
+        let source = ConnectorMvSourceName {
+            catalog: metadata.identity.catalog_name.as_str().to_owned(),
+            namespace: vec![metadata.identity.namespace.to_string()],
+            name: metadata.identity.table.to_string(),
+            uuid,
+        };
+        sources.insert(PolicySource::Table {
+            source,
             snapshot_id,
-            reference: (scan.selector == ConnectorReadSelector::Current || nested.contains_key(id))
-                .then(|| "main".to_owned()),
+            selection: ReadSelection::from(&scan_use.choice),
         });
     }
     Ok((sources.into_iter().collect(), freshness))
@@ -578,111 +580,6 @@ fn view_source_name(
         namespace: vec![identity.namespace.clone()],
         name: identity.table.clone(),
         uuid: uuid::Uuid::from_bytes(uuid),
-    }
-}
-
-pub(crate) fn validate_saved_nested_sources(
-    saved: &BindingDocument,
-    bindings: &QueryTableBindingStore,
-) -> Result<(), MvApplicationError> {
-    use crate::persistence::exact_revision::restore_persisted_object;
-    use novarocks_query::preparation::bindings::QueryTableBindingKey;
-
-    let captured = bindings.captured_bindings();
-    let nested_views = bindings.mv.mv_nested_view_reads();
-    for dependency in &saved.dependencies {
-        let BindingDependency::NestedMvView {
-            object_id,
-            view_uuid,
-            ..
-        } = dependency
-        else {
-            continue;
-        };
-        let storage = restore_persisted_object(object_id)
-            .map_err(|error| connector(error, "decode saved nested MV identity"))?;
-        if !nested_views.values().any(|upstream| {
-            upstream.version.uuid == *view_uuid && upstream.storage_object == storage
-        }) {
-            return Err(upstream_unavailable(&hex::encode(view_uuid)));
-        }
-    }
-    for occurrence in &saved.occurrences {
-        if !saved.dependencies.iter().any(|dependency| matches!(
-            dependency, BindingDependency::NestedMv { object_id, .. } if object_id == &occurrence.object_id
-        )) {
-            continue;
-        }
-        let target = format!(
-            "{}.{}.{}",
-            occurrence.catalog_at_binding,
-            occurrence.namespace_at_binding,
-            occurrence.relation_at_binding,
-        );
-        let key = QueryTableBindingKey::strict_base(
-            &occurrence.catalog_at_binding,
-            &occurrence.namespace_at_binding,
-            &occurrence.relation_at_binding,
-        );
-        let resolved = bindings
-            .resolved_lookup(&key)
-            .and_then(Result::ok)
-            .and_then(|id| bindings.binding(id).ok());
-        let binding = resolved
-            .as_ref()
-            .or_else(|| {
-                captured.iter().find_map(|(_, binding)| {
-                    let identity = &binding.source_metadata.as_ref()?.identity;
-                    (identity.catalog_name.as_str() == occurrence.catalog_at_binding
-                        && identity.namespace.as_ref() == occurrence.namespace_at_binding
-                        && identity.table.as_ref() == occurrence.relation_at_binding)
-                        .then_some(binding)
-                })
-            })
-            .ok_or_else(|| upstream_unavailable(&target))?;
-        let metadata = binding
-            .source_metadata
-            .as_ref()
-            .ok_or_else(|| upstream_unavailable(&target))?;
-        let lease = binding.admission.exact_planning_pin().map_err(invalid)?;
-        let exact = lease
-            .binding()
-            .metadata()
-            .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
-            .map_err(|error| connector(error, "observe original nested MV identity"))?;
-        let expected = restore_persisted_object(&occurrence.object_id)
-            .map_err(|error| connector(error, "decode saved nested MV identity"))?;
-        if exact.object_identity().value() != expected.as_bytes() {
-            return Err(upstream_unavailable(&target));
-        }
-    }
-    Ok(())
-}
-
-fn upstream_unavailable(target: &impl std::fmt::Display) -> MvApplicationError {
-    MvApplicationError::new(
-        MvApplicationErrorKind::Unavailable,
-        format!("Nested materialized view {target} has no usable publication for the bound object"),
-    )
-}
-
-fn nested_view_dependency(
-    fact: &novarocks_connector_api::connector::MvSourceBindingObservation,
-    object_id: &ObjectIdentity,
-    version: ConnectorIcebergViewVersion,
-) -> BindingDependency {
-    let mut canonical = CanonicalFactWriter::new("novarocks.mv.nested-mv-binding", 2);
-    canonical.text(fact.catalog_instance.as_str());
-    canonical.bytes(object_id.as_bytes());
-    canonical.bytes(&version.uuid);
-    canonical.i32(version.version_id);
-    canonical.text("trino");
-    BindingDependency::NestedMvView {
-        object_id: object_id.clone(),
-        view_uuid: version.uuid,
-        version_id: version.version_id,
-        dialect: QueryDialect::Trino,
-        canonical: canonical.finish().into(),
     }
 }
 

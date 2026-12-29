@@ -309,7 +309,7 @@ impl Query {
     pub fn groups(count: i64) -> Self {
         Self {
             sql: format!(
-                "WITH SESSION novarocks_pipeline_dop = 1 SELECT count(*),sum(n) FROM (SELECT row_no, sum(1) n FROM memory_a.ns.input WHERE row_no <= {count} GROUP BY row_no) grouped_rows"
+                "WITH SESSION task_concurrency = 1 SELECT count(*),sum(n) FROM (SELECT row_no, sum(1) n FROM memory_a.ns.input WHERE row_no <= {count} GROUP BY row_no) grouped_rows"
             ),
             expected: vec![count, count],
             union_rows: false,

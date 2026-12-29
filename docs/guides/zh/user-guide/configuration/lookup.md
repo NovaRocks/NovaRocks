@@ -128,7 +128,7 @@ done
 
 ### `task.concurrency` 和 `task_concurrency`
 
-前者写进 `config.properties` 会被拒绝。后者是兼容的 Session 属性，允许的值仍需通过校验。新连接中设置为 4 后可在 SHOW SESSION 看到该值，执行并行度保持原设置。设置为 3 会被拒绝。需要研究并行度时，先查[执行计划与资源条件](../performance/profile.md)，避免把接受设置当作调优成功。
+[`task.concurrency`](runtime-keys.md#taskconcurrency) 写在各角色的 `config.properties`。[`task_concurrency`](session-usage.md#task_concurrency) 在当前会话覆盖两端的计算宽度请求。两者都接受 4、拒绝 3。单独调扫描请使用 `max_drivers_per_task`。用[执行统计](../performance/profile.md#扫描与计算并行度)核对每个 Task 实际选择。
 
 ### 用错误位置和错误单位检验预检
 

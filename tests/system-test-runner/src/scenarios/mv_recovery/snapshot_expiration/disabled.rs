@@ -111,7 +111,7 @@ pub(super) fn run(c: &mut ScenarioContext, conn: &mut SqlSession, lake: &Lake<'_
             ensure!(
                 old["table-uuid"] == new["table-uuid"]
                     && ids(old)?.is_subset(&ids(new)?)
-                    && ids(new)?.len() == ids(old)?.len() + [2, 1][index]
+                    && ids(new)?.len() == ids(old)?.len() + 1
             );
             ensure!(new["properties"][MARKER].is_null() && expiry(&trace.entry, table).is_empty());
             let reads = trace.reads(table)?;

@@ -169,7 +169,7 @@ struct Uea5dDopObservation {
 impl MultiSplitDop {
     fn control_recipe() -> Recipe {
         Recipe::statements(
-            (0..2)
+            (0..3)
                 .map(|_| {
                     Spec::observed(
                         summary_sql("uea5d_dop_catalog", "uea5d_dop_db", "uea5d_dop_data"),
@@ -177,6 +177,10 @@ impl MultiSplitDop {
                     )
                     .with_split_windows()
                 })
+                .chain(std::iter::once(Spec::observed(
+                    super::result_delivery_progress::SCAN_SQL.to_string(),
+                    &[READER, GRPC],
+                )))
                 .collect(),
         )
     }
@@ -213,7 +217,23 @@ impl Scenario for MultiSplitDop {
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        Ok(connector_control_plan::launch_config())
+        let mut launch = connector_control_plan::launch_config();
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            "task.max-drivers-per-task",
+            "4",
+        );
+        for key in [
+            "task.max-local-exchange-buffer-size",
+            "sink.max-buffer-size",
+            "exchange.max-buffer-size",
+        ] {
+            launch
+                .config_overlay
+                .set(RoleTarget::AllBe, RoleFile::Config, key, "128kB");
+        }
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -245,7 +265,7 @@ impl Scenario for MultiSplitDop {
             let mut observations = Vec::new();
             for (index, dop) in [1, 4].into_iter().enumerate() {
                 control
-                    .execute(format!("SET SESSION novarocks_pipeline_dop = {dop}"))
+                    .execute(format!("SET SESSION task_concurrency = {dop}"))
                     .map(|_| ())
                     .with_context(|| format!("select requested read DOP {dop}"))?;
                 let before = backend_log_snapshots(context)?;
@@ -339,6 +359,83 @@ impl Scenario for MultiSplitDop {
                 &sum_sql(CATALOG, DATABASE, TABLE),
                 "unconfigured",
                 CacheRead::Bypass,
+            )?;
+            extend_scan_input(&mut control, CATALOG, DATABASE, TABLE)?;
+            let query = summary_sql(CATALOG, DATABASE, TABLE);
+            control.execute("SET SESSION task_concurrency = 1")?;
+            control.execute("SET SESSION max_drivers_per_task = 4")?;
+            let selected = self.controls.take(2)?;
+            let before = backend_log_snapshots(context)?;
+            let rows = connector_integer_pairs(connector_control_plan::query(
+                context,
+                &selected,
+                &mut control,
+                &query,
+            )?)?;
+            ensure!(
+                rows == [(1_200_000, 720_000_600_000)],
+                "unexpected multi-reader result {rows:?}"
+            );
+            let logs = backend_log_snapshots(context)?;
+            let added = appended_since(&logs, &before, "overlapping readers")?
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_connector_split_evidence(&added)?;
+            ensure!(
+                all_readers_overlapped(&added, CATALOG),
+                "missing two distinct reader deliveries on a single scan per Worker"
+            );
+            super::iceberg_large_read::verify_dop(context, &selected.statement, &added, 1)?;
+            statement_usage::verify(context, &selected.statement.token, Check::Scan)?;
+            for (compute, requested, scan) in [(1, 8, 4), (4, 1, 1)] {
+                control.execute(format!("SET SESSION task_concurrency = {compute}"))?;
+                control.execute(format!("SET SESSION max_drivers_per_task = {requested}"))?;
+                let profile = static_catalog_profile(&mut control, &query)?;
+                let tasks = profile
+                    .lines()
+                    .filter(|line| line.contains("ScanParallelism:"))
+                    .collect::<Vec<_>>();
+                ensure!(
+                    tasks.len() >= ACCEPTANCE_WORKERS,
+                    "missing per-Task scan observations: {profile}"
+                );
+                for line in tasks {
+                    for (name, expected) in [
+                        ("ConnectorScanWidth", scan),
+                        ("ConnectorComputeWidth", compute),
+                        ("ConnectorDriverThreads", 4),
+                        ("ConnectorTaskLimit", scan),
+                        ("ConnectorSessionScanLimit", requested),
+                        ("ConnectorSessionConcurrency", compute),
+                        ("ConnectorWorkerScanLimit", 4),
+                    ] {
+                        ensure!(
+                            line.split_whitespace()
+                                .any(|v| v == format!("{name}={expected}")),
+                            "incorrect scan settings: {line}"
+                        );
+                    }
+                    if scan == 1 {
+                        ensure!(
+                            line.contains("ConnectorTaskPeakActiveSplits=1"),
+                            "scan exceeded the Task limit: {line}"
+                        );
+                    }
+                }
+                std::fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("scan-s{scan}-d{compute}.txt")),
+                    profile,
+                )?;
+            }
+            control.execute("RESET SESSION max_drivers_per_task")?;
+            control.execute("RESET SESSION task_concurrency")?;
+            super::result_delivery_progress::verify_paused_scan(
+                context,
+                &self.controls.take(3)?,
+                &mut control,
             )?;
             await_resource_convergence(context, &baseline, "UEA-5D multi-split DOP reads")?;
             let logs = backend_log_snapshots(context)?;
@@ -845,7 +942,8 @@ impl Scenario for DistributedReaderCancel {
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
             let warehouse = create_warehouse(context, "distributed-reader-cancel")?;
-            context.action("create private REST Iceberg catalog and three independent data files");
+            context
+                .action("create twelve independent data files for overlapping reader cancellation");
             create_catalog_table_and_data(
                 &mut control,
                 "connector_cancel_catalog",
@@ -854,7 +952,13 @@ impl Scenario for DistributedReaderCancel {
                 &warehouse,
             )?;
 
-            context.action("start a public-MySQL distributed read that retains connector readers");
+            extend_scan_input(
+                &mut control,
+                "connector_cancel_catalog",
+                "connector_cancel_db",
+                "connector_cancel_data",
+            )?;
+            context.action("start a distributed read that retains connector readers");
             let baseline_logs = backend_log_snapshots(context)?;
             let selected = self.controls.take(0)?;
             let owned =
@@ -870,12 +974,14 @@ impl Scenario for DistributedReaderCancel {
                     "reader ready changed the original Pending query identity"
                 );
 
-                wait_for_new_reader_on_every_backend(
+                wait_for_backend_logs_while(
                     context,
-                    "connector_cancel_catalog",
-                    "wait for every BE to open a distributed connector reader",
-                    &baseline_logs,
-                    AwaitedRead::new(target, "the connector read"),
+                    "observe overlapping split deliveries before cancellation",
+                    Some(AwaitedRead::new(target, "the connector read")),
+                    |logs| {
+                        let added = appended_since(logs, &baseline_logs, "cancellation input")?;
+                        Ok(all_readers_overlapped(&added, "connector_cancel_catalog"))
+                    },
                 )?;
                 while !statement_usage::running(context, &selected.statement.token)? {
                     AwaitedRead::new(target, "the connector read").still_running()?;
@@ -1006,7 +1112,7 @@ impl Scenario for DistributedReaderKillConnection {
                 &warehouse,
             )?;
 
-            context.action("start a public-MySQL distributed read that retains connector readers");
+            context.action("start a distributed read that retains connector readers");
             let baseline_logs = backend_log_snapshots(context)?;
             let selected = self.controls.take(0)?;
             let owned =
@@ -5199,8 +5305,8 @@ impl Scenario for CatalogVersionDrain {
         // cancellation; this scenario verifies concurrent catalog versions.
         launch.config_overlay.set(
             RoleTarget::AllBe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
+            RoleFile::Config,
+            "task.max-worker-threads",
             "2",
         );
 
@@ -5226,7 +5332,7 @@ impl Scenario for CatalogVersionDrain {
         let mut control = SqlSession::new(&user, port, context.deadline())?;
         (|| -> Result<()> {
             control
-                .execute("SET SESSION novarocks_pipeline_dop = 1")
+                .execute("SET SESSION task_concurrency = 1")
                 .map(|_| ())
                 .context("bound catalog version drain control driver parallelism")?;
 
@@ -5714,7 +5820,62 @@ pub(super) fn create_warehouse(
     LocalWarehouseRestFixture::start(context.scenario_root(), name, context.deadline())
 }
 
-fn create_catalog_table_and_data(
+/// Append nine disjoint ranges to the three-file control. Each INSERT uses
+/// one writer so that a change to automatic compute width cannot resize the input.
+pub(super) fn extend_scan_input(
+    control: &mut SqlSession,
+    catalog: &str,
+    database: &str,
+    table: &str,
+) -> Result<()> {
+    control.execute("SET SESSION task_concurrency = 1")?;
+    for n in 3..12 {
+        control.execute(format!(
+            "INSERT INTO {catalog}.{database}.{table} SELECT sequential_number FROM TABLE(sequence({}, {}))",
+            n * 100_000 + 1, (n + 1) * 100_000,
+        ))?;
+    }
+    control.execute("RESET SESSION task_concurrency")?;
+    Ok(())
+}
+
+/// The windows are exclusive to one selected single-table statement. Require
+/// two different delivered splits on the same node before either closes.
+fn all_readers_overlapped(logs: &[impl AsRef<str>], catalog: &str) -> bool {
+    let catalog = format!("catalog_name={catalog}");
+    logs.len() == ACCEPTANCE_WORKERS
+        && logs.iter().all(|log| {
+            let mut active = BTreeMap::new();
+            let mut delivered = BTreeSet::new();
+            for line in log.as_ref().lines() {
+                let field = |prefix: &str| {
+                    line.split_ascii_whitespace()
+                        .find_map(|w| w.strip_prefix(prefix))
+                };
+                let Some(seq) = field("scheduled_split_sequence_id=") else {
+                    continue;
+                };
+                if line.contains(CONNECTOR_READER_OPEN)
+                    && line.split_ascii_whitespace().any(|s| s == catalog)
+                {
+                    active.insert(seq, None);
+                } else if line.contains(CONNECTOR_READER_CLOSE) {
+                    active.remove(seq);
+                } else if line.contains(novarocks_observation_markers::CONNECTOR_SCAN_FIRST_CHUNK)
+                    && let Some(node) = field("plan_node=")
+                    && active.contains_key(seq)
+                {
+                    active.insert(seq, Some(node));
+                    if active.values().filter(|n| **n == Some(node)).count() >= 2 {
+                        delivered.insert(node);
+                    }
+                }
+            }
+            !delivered.is_empty()
+        })
+}
+
+pub(super) fn create_catalog_table_and_data(
     control: &mut SqlSession,
     catalog: &str,
     database: &str,
@@ -5732,6 +5893,7 @@ fn create_catalog_table_and_data(
         ))
         .map(|_| ())
         .with_context(|| format!("create {catalog}.{database}.{table}"))?;
+    control.execute("SET SESSION task_concurrency = 1")?;
     for range in ["1, 100000", "100001, 200000", "200001, 300000"] {
         control
             .execute(format!(
@@ -5739,6 +5901,7 @@ fn create_catalog_table_and_data(
             )).map(|_| ())
             .with_context(|| format!("write data range {range} to {catalog}.{database}.{table}"))?;
     }
+    control.execute("RESET SESSION task_concurrency")?;
     Ok(())
 }
 

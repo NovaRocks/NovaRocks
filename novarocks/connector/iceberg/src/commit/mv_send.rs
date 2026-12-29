@@ -18,8 +18,7 @@
 //! Same-send facts for a full materialized view refresh.
 
 use super::{
-    model::{AttemptToken, BaseIdentity, FrozenRequest},
-    staging::StagedView,
+    model::{BaseIdentity, FrozenRequest},
     write_stack::control::{
         ICEBERG_WRITE_SESSION_MARKER_PROPERTY, MANAGED_REPARTITION_EFFECT_SUMMARY_KEY,
     },
@@ -33,8 +32,7 @@ use crate::iceberg::{
     spec::{Operation, Snapshot, TableMetadata},
 };
 use novarocks_connector_api::connector::{
-    KeyedSendDeleteStage, KeyedSendRecord, KeyedSnapshotSend, UnknownCommitEvidence,
-    UnknownCommitIdentity,
+    KeyedSendRecord, KeyedSnapshotSend, UnknownCommitEvidence, UnknownCommitIdentity,
 };
 use novarocks_connector_types::ConnectorTableObjectId;
 use serde::{Deserialize, Serialize};
@@ -42,116 +40,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub(crate) const FULL_REFRESH_STAGE_SUMMARY_KEY: &str = "novarocks.mv.full-refresh-stage.v1";
-
-// Design: ADR-0268 (docs/adr/ADR-0268-iceberg-mv-converges-from-the-original-commit.md)
-/// The private delete witness binds every selected snapshot to one actual
-/// attempt. It is evidence even when expiry has removed the append snapshot.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FullRefreshStageWitness {
-    version: u8,
-    table_uuid: Uuid,
-    operation_id: [u8; 16],
-    attempt_ordinal: u32,
-    attempt_nonce: [u8; 16],
-    asserted_parent: Option<i64>,
-    delete_snapshot: i64,
-    append_snapshot: i64,
-}
-
-impl FullRefreshStageWitness {
-    fn new(
-        uuid: Uuid,
-        attempt: AttemptToken,
-        parent: Option<i64>,
-        delete_snapshot: i64,
-        append_snapshot: i64,
-    ) -> Self {
-        Self {
-            version: 1,
-            table_uuid: uuid,
-            operation_id: attempt.operation().to_bytes(),
-            attempt_ordinal: attempt.ordinal(),
-            attempt_nonce: attempt.nonce_bytes(),
-            asserted_parent: parent,
-            delete_snapshot,
-            append_snapshot,
-        }
-    }
-
-    pub(crate) fn prepare(view: &StagedView<'_>, delete: i64) -> Result<String> {
-        if view.stage_key() != 0 {
-            return Err(invalid(
-                "full refresh delete is not the first snapshot stage",
-            ));
-        }
-        let append = view.artifacts().stage_snapshot_id(1, view.metadata())?;
-        let witness = Self::new(
-            view.metadata().uuid(),
-            view.artifacts().attempt_token(),
-            view.round_parent(),
-            delete,
-            append,
-        );
-        serde_json::to_string(&witness).map_err(|error| invalid(error.to_string()))
-    }
-
-    pub(crate) fn verify(request: &FrozenRequest) -> Result<(i64, String)> {
-        let BaseIdentity::Existing { uuid, parent, .. } = request.base() else {
-            return Err(invalid("full refresh witness requires an existing table"));
-        };
-        let mut snapshots = request.updates().iter().filter_map(|update| match update {
-            TableUpdate::AddSnapshot { snapshot } => Some(snapshot),
-            _ => None,
-        });
-        let (Some(delete), Some(append), None) =
-            (snapshots.next(), snapshots.next(), snapshots.next())
-        else {
-            return Err(invalid(
-                "full refresh witness requires exactly two selected snapshots",
-            ));
-        };
-        if delete.summary().operation != Operation::Delete
-            || delete.parent_snapshot_id() != *parent
-            || append.summary().operation != Operation::Append
-            || append.parent_snapshot_id() != Some(delete.snapshot_id())
-            || request.ref_snapshot_after("main") != Some(append.snapshot_id())
-        {
-            return Err(invalid(
-                "full refresh selection differs from the frozen send",
-            ));
-        }
-        let witness = Self::new(
-            *uuid,
-            request.artifacts().attempt(),
-            *parent,
-            delete.snapshot_id(),
-            append.snapshot_id(),
-        );
-        let expected =
-            serde_json::to_string(&witness).map_err(|error| invalid(error.to_string()))?;
-        if delete
-            .summary()
-            .additional_properties
-            .get(FULL_REFRESH_STAGE_SUMMARY_KEY)
-            != Some(&expected)
-        {
-            return Err(invalid("full refresh delete lost its exact stage witness"));
-        }
-        Ok((delete.snapshot_id(), expected))
-    }
-}
-
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::DataInvalid, message)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct KeyedDeleteSelection {
-    snapshot: i64,
-    witness: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +50,7 @@ pub(crate) struct KeyedSnapshotSelection {
     pub(crate) table_uuid: Uuid,
     pub(crate) parent: Option<i64>,
     pub(crate) snapshot: i64,
-    pub(crate) delete: Option<KeyedDeleteSelection>,
+    operation: Operation,
     records: BTreeMap<String, [u8; 32]>,
     refresh_state_digest: Option<[u8; 32]>,
     effect: Option<String>,
@@ -168,19 +58,13 @@ pub(crate) struct KeyedSnapshotSelection {
 
 /// Read-only facts from one observed Iceberg snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum KeyedSnapshotObservation {
-    Delete {
-        snapshot: i64,
-        parent: Option<i64>,
-        witness: String,
-    },
-    Records {
-        snapshot: i64,
-        parent: Option<i64>,
-        records: BTreeMap<String, [u8; 32]>,
-        refresh_state_digest: Option<[u8; 32]>,
-        effect: Option<String>,
-    },
+pub(crate) struct KeyedSnapshotObservation {
+    snapshot: i64,
+    parent: Option<i64>,
+    operation: Operation,
+    records: BTreeMap<String, [u8; 32]>,
+    refresh_state_digest: Option<[u8; 32]>,
+    effect: Option<String>,
 }
 
 impl KeyedSnapshotSelection {
@@ -224,26 +108,16 @@ impl KeyedSnapshotSelection {
         if records.is_empty() {
             return Ok(None);
         }
-        let delete = if request.updates().iter().any(|update| {
-            matches!(update, TableUpdate::AddSnapshot { snapshot } if
-                snapshot.summary().additional_properties.contains_key(FULL_REFRESH_STAGE_SUMMARY_KEY))
-        }) {
-            let (snapshot, witness) = FullRefreshStageWitness::verify(request)?;
-            Some(KeyedDeleteSelection { snapshot, witness })
-        } else {
-            None
-        };
-        // Older direct staging fixtures use an unadorned two-snapshot request.
-        // They retain the original attribution instead of claiming this proof.
-        if selected.parent_snapshot_id() != delete.as_ref().map(|stage| stage.snapshot).or(*parent)
-        {
-            return Ok(None);
+        if selected.parent_snapshot_id() != *parent {
+            return Err(invalid(
+                "Keyed publication does not descend from its asserted parent",
+            ));
         }
         Ok(Some(Self {
             table_uuid: *uuid,
             parent: *parent,
             snapshot,
-            delete,
+            operation: selected.summary().operation.clone(),
             records,
             refresh_state_digest: summary
                 .get(REFRESH_STATE_KEY)
@@ -296,10 +170,9 @@ impl KeyedSnapshotSelection {
                 operation_id: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                     operation_id,
                 ),
-                delete_stage: self.delete.as_ref().map(|stage| KeyedSendDeleteStage {
-                    snapshot: stage.snapshot,
-                    witness: stage.witness.clone(),
-                }),
+                operation: crate::document_storage::keyed::view::snapshot_operation(
+                    &self.operation,
+                ),
                 records,
                 refresh_state_digest,
                 repartition_effect: self.effect.clone(),
@@ -311,27 +184,8 @@ impl KeyedSnapshotSelection {
         if self.table_uuid != metadata.uuid() {
             return None;
         }
-        if let Some(observed) = metadata
-            .snapshot_by_id(self.snapshot)
-            .and_then(|snapshot| self.observe_records(snapshot))
-        {
-            return Some(observed);
-        }
-        if let Some(delete) = &self.delete
-            && let Some(snapshot) = metadata.snapshot_by_id(delete.snapshot)
-            && let Some(witness) = snapshot
-                .summary()
-                .additional_properties
-                .get(FULL_REFRESH_STAGE_SUMMARY_KEY)
-        {
-            let observed = KeyedSnapshotObservation::Delete {
-                snapshot: snapshot.snapshot_id(),
-                parent: snapshot.parent_snapshot_id(),
-                witness: witness.clone(),
-            };
-            if self.matches(&observed) {
-                return Some(observed);
-            }
+        if let Some(snapshot) = metadata.snapshot_by_id(self.snapshot) {
+            return self.observe_records(snapshot);
         }
         if self.effect.is_none() {
             for snapshot in metadata.snapshots() {
@@ -351,7 +205,8 @@ impl KeyedSnapshotSelection {
         for key in self.records.keys() {
             records.insert(key.clone(), Sha256::digest(summary.get(key)?).into());
         }
-        let observed = KeyedSnapshotObservation::Records {
+        let observed = KeyedSnapshotObservation {
+            operation: snapshot.summary().operation.clone(),
             snapshot: snapshot.snapshot_id(),
             parent: snapshot.parent_snapshot_id(),
             records,
@@ -364,34 +219,14 @@ impl KeyedSnapshotSelection {
     }
 
     pub(crate) fn matches(&self, observed: &KeyedSnapshotObservation) -> bool {
-        match observed {
-            KeyedSnapshotObservation::Delete {
-                snapshot,
-                parent,
-                witness,
-            } => self.delete.as_ref().is_some_and(|delete| {
-                *snapshot == delete.snapshot && *parent == self.parent && *witness == delete.witness
-            }),
-            KeyedSnapshotObservation::Records {
-                snapshot,
-                parent,
-                records,
-                refresh_state_digest,
-                effect,
-            } => {
-                let receipt_parent = self
-                    .delete
-                    .as_ref()
-                    .map(|delete| delete.snapshot)
-                    .or(self.parent);
-                records == &self.records
-                    && *refresh_state_digest == self.refresh_state_digest
-                    && if *snapshot == self.snapshot {
-                        *parent == receipt_parent && effect == &self.effect
-                    } else {
-                        self.effect.is_none() && *parent == Some(self.snapshot)
-                    }
+        observed.records == self.records
+            && observed.refresh_state_digest == self.refresh_state_digest
+            && if observed.snapshot == self.snapshot {
+                observed.parent == self.parent
+                    && observed.operation == self.operation
+                    && observed.effect == self.effect
+            } else {
+                self.effect.is_none() && observed.parent == Some(self.snapshot)
             }
-        }
     }
 }

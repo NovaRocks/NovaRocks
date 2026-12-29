@@ -677,8 +677,8 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
             for (sql, blocked) in [
                 ("WITH SESSION query_priority = 7 SELECT 1", "query_priority"),
                 (
-                    "WITH SESSION query_priority = 7, novarocks_pipeline_dop = 2 SELECT 1",
-                    "novarocks_pipeline_dop",
+                    "WITH SESSION query_priority = 7, task_concurrency = 2 SELECT 1",
+                    "task_concurrency",
                 ),
             ] {
                 let configured = manager.configured();
@@ -728,7 +728,7 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                     "{sql} {error:?}"
                 );
                 let calls = policy.calls();
-                for name in ["query_priority", "novarocks_pipeline_dop"] {
+                for name in ["query_priority", "task_concurrency"] {
                     assert_eq!(
                         calls
                             .iter()

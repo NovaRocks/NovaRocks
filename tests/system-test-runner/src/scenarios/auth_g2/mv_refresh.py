@@ -124,7 +124,7 @@ def paths(p, c):
         before = head(p, table)
         full[0].sql(full[1], headers=full[2])
         operations = steps(p, table, before)
-        check(operations if name.endswith("totals") else operations == ["append", "delete"],
+        check(operations if name.endswith("totals") else operations == ["overwrite"],
               "full refresh did not replace the rows")
         same(c, name, "path_orders")
         with unchanged(p):
@@ -242,7 +242,7 @@ def held(p, c):
                 check(published, f"{key} did not receive the held state")
             else:
                 # The planner may prefer a full refresh for the small row view.
-                check(len(published) == 1 or name == "held_rows" and published == ["append", "delete"],
+                check(len(published) == 1,
                       f"{key} did not receive exactly the held result")
     held_rules(p)
     c.expect(f"SELECT id, region, amount FROM {at(c, 'held_rows')}{known}", old)

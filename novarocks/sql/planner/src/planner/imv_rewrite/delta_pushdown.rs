@@ -299,6 +299,7 @@ mod tests {
                 output_columns: Vec::new(),
                 already_pushed: false,
                 empty_groups: vec![],
+                determined_keys: vec![],
             }),
             vec![input],
             None,

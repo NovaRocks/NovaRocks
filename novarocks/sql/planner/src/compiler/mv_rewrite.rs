@@ -3666,6 +3666,7 @@ mod tests {
                 .unwrap(),
             base: CandidateCatalog::new(),
             view: SqlViewDefinition {
+                materialized: false,
                 execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
                     owner: "etl".into(),
                 },

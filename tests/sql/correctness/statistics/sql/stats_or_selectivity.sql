@@ -27,6 +27,7 @@ ANALYZE ${case_db}.oq12_stats_or;
 -- @explain_contains=oq12_stats_or
 -- @explain_contains=OR
 -- @explain_not_contains=Estimates: {rows: 1 (
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT b
 FROM ${case_db}.oq12_stats_or
 WHERE a = 1 OR a = 2;

@@ -321,6 +321,8 @@ pub struct SqlScanSource {
     pub(crate) kind: SqlScanKind,
     pub(crate) mv_occurrence: Option<crate::compiler::SqlMvRelationOccurrenceId>,
     pub(crate) mv_view: Option<SqlMvViewProjection>,
+    /// Indexes into the definition's view dependencies, outermost first.
+    pub(crate) mv_view_path: Box<[usize]>,
     mv_read_selection: SqlMvReadSelection,
     mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
@@ -339,6 +341,7 @@ impl SqlScanSource {
             kind,
             mv_occurrence: None,
             mv_view: None,
+            mv_view_path: Box::default(),
             mv_read_selection: SqlMvReadSelection::Current,
             mv_read_selection_key: None,
             ukfk_facts: SqlUkFkTableFacts::default(),
@@ -370,6 +373,15 @@ impl SqlScanSource {
 
     pub(crate) const fn mv_read_selection(&self) -> SqlMvReadSelection {
         self.mv_read_selection
+    }
+
+    pub(crate) fn mv_read_choice(
+        &self,
+    ) -> Result<crate::planning::catalog::SqlMvReadChoice, crate::analyze_error::AnalyzeError> {
+        crate::planning::catalog::SqlMvReadChoice::from_selection(
+            self.mv_read_selection(),
+            self.mv_read_selection_key(),
+        )
     }
 
     pub(crate) fn set_mv_read_selection(

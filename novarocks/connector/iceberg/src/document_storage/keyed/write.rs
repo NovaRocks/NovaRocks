@@ -132,9 +132,7 @@ fn publication_updates_with_latest(
     let parsed = view::parse_properties(metadata.properties())
         .map_err(super::super::observation::keyed_read_error)?;
     let previous_records = predecessor
-        .map(|snapshot| {
-            view::parse_snapshot_records(&snapshot.summary().additional_properties, true)
-        })
+        .map(|snapshot| view::parse_snapshot_records(snapshot, true))
         .transpose()
         .map_err(super::super::observation::keyed_read_error)?
         .unwrap_or_default();

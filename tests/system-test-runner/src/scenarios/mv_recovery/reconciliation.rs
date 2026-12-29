@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::scenario::{ScenarioHeavyReason, definition_input};
-use crate::scenarios::mv_uea7::{install_role_local_catalogs, role_local_rest_catalog};
+use crate::scenarios::mv_uea7::{install_scoped_catalogs, oss_catalog, role_local_rest_catalog};
 use novarocks_cluster_harness::CrossProcessCluster;
 use novarocks_cluster_harness::publication_catalog::{
     CatalogRequestEvent, CatalogRequestObservation,
@@ -75,7 +75,7 @@ impl Lake {
     fn start(root: &Path, catalog: &'static str, deadline: Instant) -> Result<Self> {
         let root = root.join(catalog);
         fs::create_dir(&root)?;
-        let rest = ManagedMvRestFixture::start_unbound(&root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(&root, deadline)?;
         let proxy = |side: &str| -> Result<PublicationCatalogFixture> {
             let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
             proxy
@@ -102,9 +102,26 @@ impl Lake {
 fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<ScenarioLaunchConfig> {
     let mut launch = ScenarioLaunchConfig::default();
     let mut definitions = Vec::new();
+    let mut scopes = BTreeMap::new();
     for lake in lakes {
         let proxy = if peer { &lake.writer } else { &lake.reader };
         let name = lake.catalog;
+        let properties = BTreeMap::from([(
+            "iceberg.rest-catalog.view-endpoints-enabled".into(),
+            "true".into(),
+        )]);
+        if let Some(storage) = lake.rest.oss_warehouse() {
+            definitions.push(oss_catalog(
+                storage,
+                name,
+                proxy.uri(),
+                None,
+                properties,
+                true,
+                &mut scopes,
+            ));
+            continue;
+        }
         let prefix = format!("NOVAROCKS_{}_S3", name.to_ascii_uppercase());
         let access = format!("{prefix}_ACCESS_KEY_ID");
         let secret = format!("{prefix}_SECRET_ACCESS_KEY");
@@ -123,10 +140,7 @@ fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<Sce
             &rest.endpoints().rest_mv_warehouse,
             lake.rest.object_store_endpoint()?,
             (&access, &secret),
-            BTreeMap::from([(
-                "iceberg.rest-catalog.view-endpoints-enabled".into(),
-                "true".into(),
-            )]),
+            properties,
         );
         definition.extension = Some(BTreeMap::from([(
             "iceberg.rest.view-storage-table.enabled".into(),
@@ -140,7 +154,7 @@ fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<Sce
         "reader-catalogs"
     });
     fs::create_dir(&path)?;
-    install_role_local_catalogs(&path, &mut launch, &definitions)?;
+    install_scoped_catalogs(&path, &mut launch, &definitions, &scopes)?;
     launch
         .config_overlay
         .set(RoleTarget::Fe, RoleFile::Sidecar, INTERVAL, interval);
@@ -228,21 +242,21 @@ impl Scenario for Reconciliation {
         let (member, detail) = match self.case {
             Case::Restart => (
                 restart::FILE,
-                "Two 1FE+3BE deployments with independent readers of private REST and MinIO",
+                "Two 1FE+3BE deployments with independent readers of private REST and object storage",
             ),
             Case::External => (
                 external::FILE,
-                "Two 1FE+3BE deployments sharing Java REST and MinIO through separate proxies",
+                "Two 1FE+3BE deployments sharing Java REST and object storage through separate proxies",
             ),
             Case::Partial => (
                 partial::FILE,
-                "Two 1FE+3BE deployments and two isolated REST and MinIO fixtures with four proxies",
+                "Two 1FE+3BE deployments and two isolated REST and object storage fixtures with four proxies",
             ),
         };
         let mut declaration=ScenarioDeclaration::member(member)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_heavy(ScenarioHeavyReason{reason:"fixture",detail})
             .with_observation(ScenarioObservation::Prelaunch("Record both REST listeners and authorize per-launch index observations before FE startup"));
         for path in [file!(), checks::FILE] {

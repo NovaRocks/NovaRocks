@@ -621,6 +621,11 @@ pub trait TypedConnectorPreparedPageSource<P: TypedConnectorReadRuntime>: Send {
 pub trait TypedConnectorPageSourceProviderFactory<P: TypedConnectorReadRuntime>:
     Send + Sync
 {
+    /// Whether independent table splits can be read concurrently on one provider.
+    fn supports_parallel_table_scan(&self) -> bool {
+        false
+    }
+
     fn create_page_source_provider(
         &self,
         request: &ConnectorRequestContext,
@@ -1894,6 +1899,10 @@ where
     P: TypedConnectorReadRuntime,
     F: TypedConnectorPageSourceProviderFactory<P>,
 {
+    fn supports_parallel_table_scan(&self) -> bool {
+        self.factory.supports_parallel_table_scan()
+    }
+
     fn binding(&self) -> &ConnectorReadBinding {
         self.adapter.binding()
     }

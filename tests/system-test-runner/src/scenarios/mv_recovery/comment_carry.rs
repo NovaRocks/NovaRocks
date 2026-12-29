@@ -80,7 +80,7 @@ pub(super) fn verify_comment_carry_cold_exit(
         let held = proxy.fault_mv_commit(
             "ns",
             &storage,
-            RetainedMvCommit::Publication,
+            RetainedMvCommit::VersionCarry,
             PublicationFault::BeforeDispatchHoldThenReject,
         )?;
         let sql = format!("COMMENT ON COLUMN {view}.amount IS '{COMMENT}'");

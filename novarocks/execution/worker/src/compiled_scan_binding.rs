@@ -69,6 +69,7 @@ use crate::compiled_runtime_filter::validate_scan_dynamic_filters;
 
 /// The Task facts every compiled scan of one task binds with.
 pub(crate) struct CompiledScanTaskFacts<'a> {
+    pub(crate) capacity: Arc<crate::connector_scan_source::TaskScanCapacity>,
     pub(crate) runtime: &'a ConnectorScanRuntime,
     pub(crate) control: &'a dyn novarocks_scalar_types::PureCompileControl,
     pub(crate) measurements:
@@ -445,6 +446,20 @@ pub(crate) fn bind_compiled_scan(
     // The connector is opened only when the source is bound, after the Task's
     // admission installed its Task memory scope.
     let page_source_provider_factory = execution.page_source_provider_factory();
+    let ordinary = draft.relation().kind() == ConnectorReadRelationKind::Table
+        && frozen
+            .public_facts()
+            .source()
+            .properties()
+            .ordering()
+            .is_empty()
+        && !consumers.iter().any(|binding| {
+            matches!(
+                binding.consumer.contract(),
+                novarocks_local_program::StaticFilterContract::Ordered { .. }
+            )
+        })
+        && page_source_provider_factory.supports_parallel_table_scan();
     let runtime = task.runtime.clone();
     let connector_request = request.clone();
     let page_source_provider = Arc::new(move || {
@@ -495,6 +510,11 @@ pub(crate) fn bind_compiled_scan(
         task.measurements
             .and_then(|measurements| measurements.scan_reader_measurement(scan_node)),
     );
+    let source = if ordinary {
+        source.with_scan_group(task.capacity.width(), Arc::clone(&task.capacity))
+    } else {
+        source
+    };
     #[cfg(novarocks_dev_controls)]
     let source = source.with_reader_close_hold(task.reader_close_hold.clone());
     Ok(Arc::new(source))

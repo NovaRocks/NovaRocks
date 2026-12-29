@@ -51,6 +51,7 @@ impl SqlViewDialect {
 /// The stored version token remains distinct from an Iceberg version number.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlMvViewDependency {
+    pub materialized: bool,
     identity: TableIdentity,
     origin: SqlViewOrigin,
     depth: u32,
@@ -82,6 +83,7 @@ impl SqlMvViewDependency {
         writer.text(view.dialect.as_str());
         writer.text(&view.version);
         Ok(Self {
+            materialized: view.materialized,
             identity: view.identity.clone(),
             origin: view.origin,
             depth,
@@ -122,6 +124,7 @@ impl SqlMvViewDependency {
 /// Pure facts only: this value carries no catalog lease or I/O capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlViewDefinition {
+    pub materialized: bool,
     pub execution_mode: novarocks_connector_types::ViewExecutionMode,
     pub identity: TableIdentity,
     pub origin: SqlViewOrigin,

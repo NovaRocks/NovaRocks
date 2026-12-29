@@ -51,7 +51,7 @@ impl Scenario for RequiredWorkers {
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!())
             .with_workers(REQUIRED_BACKENDS)
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PRIVATE_REST)
             .with_observation(ScenarioObservation::DuringExecution(

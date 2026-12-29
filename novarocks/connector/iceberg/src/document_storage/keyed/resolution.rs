@@ -177,29 +177,24 @@ pub(crate) fn resolve_snapshot_send(
 ) -> Result<CommitConclusion, ConnectorError> {
     let selected = evidence.preselected_snapshot;
     let parent = evidence.asserted_parent;
-    let delete = send.delete_stage.as_ref();
-    let receipt_parent = delete.map(|delete| delete.snapshot).or(parent);
     if let Some(snapshot) = snapshots.get(&selected)
-        && snapshot.parent == receipt_parent
+        && snapshot.parent == parent
+        && snapshot.operation == send.operation
         && snapshot.managed_repartition_effect == send.repartition_effect
         && has_send_records(snapshot, send)?
     {
         return Ok(CommitConclusion::Committed(CommitProof::Snapshot));
     }
-    if let Some(delete) = delete
-        && let Some(snapshot) = snapshots.get(&delete.snapshot)
-        && snapshot.parent == parent
-        && snapshot.full_refresh_stage_witness.as_deref() == Some(delete.witness.as_str())
-    {
-        return Ok(CommitConclusion::Committed(CommitProof::Snapshot));
-    }
-    // A carried frame also needs the lineage to the selected append. A bare
-    // pointer, or an equal app payload on a different branch, does not suffice.
+    // A carried record can only fill a gap in expired history. A conflicting
+    // selected snapshot cannot be superseded by a child with matching records.
     let mut observed_record = false;
     for snapshot in snapshots.values() {
         if has_send_records(snapshot, send)? {
             observed_record = true;
-            if send.repartition_effect.is_none() && snapshot.parent == Some(selected) {
+            if !snapshots.contains_key(&selected)
+                && send.repartition_effect.is_none()
+                && snapshot.parent == Some(selected)
+            {
                 return Ok(CommitConclusion::Committed(CommitProof::CarriedRecord));
             }
         }
@@ -210,11 +205,7 @@ pub(crate) fn resolve_snapshot_send(
     let appears = |id| {
         snapshots.contains_key(&id) || snapshots.values().any(|value| value.parent == Some(id))
     };
-    if !observed_record
-        && !appears(selected)
-        && delete.is_none_or(|delete| !appears(delete.snapshot))
-        && has_negative_ancestry(snapshots, current, parent)
-    {
+    if !observed_record && !appears(selected) && has_negative_ancestry(snapshots, current, parent) {
         return Ok(CommitConclusion::NotCommitted(CommitProof::NegativeProof));
     }
     Ok(CommitConclusion::InvalidatedUndetermined)
@@ -304,5 +295,4 @@ fn has_negative_ancestry(
 }
 
 #[cfg(test)]
-#[path = "resolution_tests.rs"]
 mod tests;

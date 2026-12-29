@@ -95,7 +95,6 @@ assert len(added) == 1 and added[0]["snapshot-id"] == after["current-snapshot-id
 external = added[0]
 assert external["parent-snapshot-id"] == old
 assert "novarocks.doc.v2.record.novarocks.mv~publication" not in external["summary"]
-assert "novarocks.mv.full-refresh-stage.v1" not in external["summary"]
 for key in ("current-schema-id", "default-spec-id", "schemas", "partition-specs"):
     assert before[key] == after[key], key
 assert {k: v for k, v in before["properties"].items() if k.startswith("novarocks.doc.")} == {

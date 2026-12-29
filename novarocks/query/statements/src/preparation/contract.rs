@@ -19,24 +19,6 @@
 
 use novarocks_physical_plan::PipelineDopDomain;
 use std::fmt;
-/// Calculate pipeline degree-of-parallelism (DOP) for a fragment instance.
-///
-/// StarRocks behavior:
-/// - If `pipeline_dop > 0`, use it as-is (from FE session variable).
-/// - Otherwise, default to half of configured executor threads.
-fn calc_pipeline_dop(pipeline_dop: i32) -> i32 {
-    if pipeline_dop > 0 {
-        return pipeline_dop;
-    }
-
-    // Auto mode: use half of configured executor threads
-    ((std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        / 2)
-    .max(1)) as i32
-}
-
 /// Choose the largest allowed task width no greater than the query's requested
 /// width. A whole-relation fragment can require one driver even when another
 /// fragment in the same query is allowed to use the full query width.
@@ -67,19 +49,8 @@ pub struct ResolvedQueryOptions {
 
 impl ResolvedQueryOptions {
     pub fn from_upstream(options: Option<QueryOptions>) -> Self {
-        let mut runtime = options.unwrap_or_default();
-        let pipeline_dop = calc_pipeline_dop(runtime.pipeline_dop.unwrap_or_default());
-        debug_assert!(pipeline_dop > 0, "resolved pipeline DOP must be positive");
-        runtime.pipeline_dop = Some(pipeline_dop);
-        Self { runtime }
-    }
-
-    pub fn submission_options(&self) -> SubmissionOptionsView {
-        SubmissionOptionsView {
-            pipeline_dop: self
-                .runtime
-                .pipeline_dop
-                .expect("core resolves pipeline DOP before request handoff"),
+        Self {
+            runtime: options.unwrap_or_default(),
         }
     }
 
@@ -96,38 +67,29 @@ pub fn synthetic_query_options() -> QueryOptions {
     QueryOptions::default()
 }
 
-/// Freeze a completed plan's per-instance driver range from the same resolved
-/// query DOP that its eventual RPC request will use. Backend count controls
-/// placement, not the number of drivers inside one placed fragment instance.
+/// Local defaults decide layout without limiting worker parallelism.
 pub fn completed_plan_dop_domain(
     options: Option<&QueryOptions>,
 ) -> Result<novarocks_physical_plan::PipelineDopRequest, String> {
-    let resolved = ResolvedQueryOptions::from_upstream(options.cloned())
-        .submission_options()
-        .pipeline_dop();
-    let max = u32::try_from(resolved)
-        .ok()
-        .filter(|dop| (1..=novarocks_physical_plan::MAX_PIPELINE_DOP).contains(dop))
-        .ok_or_else(|| format!("resolved query pipeline DOP {resolved} exceeds the plan limit"))?;
+    let explicit = options.and_then(|o| o.task_concurrency);
+    let configured = options.and_then(|o| o.coordinator_task_concurrency);
+    let requested = match explicit.or(configured) {
+        Some(value) if value > 0 => value as u32,
+        Some(_) => return Err("task concurrency must be positive".to_owned()),
+        None => std::thread::available_parallelism()
+            .map_err(|error| format!("cannot determine coordinator parallelism: {error}"))?
+            .get()
+            .max(2) as u32,
+    };
+    let limit = novarocks_physical_plan::MAX_PIPELINE_DOP;
     Ok(novarocks_physical_plan::PipelineDopRequest {
-        requested: max,
-        domain: novarocks_physical_plan::PipelineDopDomain {
+        requested,
+        domain: PipelineDopDomain {
             min: 1,
-            max,
+            max: explicit.map_or(limit, |v| (v as u32).min(limit)),
             requires_power_of_two: false,
         },
     })
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SubmissionOptionsView {
-    pipeline_dop: i32,
-}
-
-impl SubmissionOptionsView {
-    pub const fn pipeline_dop(self) -> i32 {
-        self.pipeline_dop
-    }
 }
 
 /// Stable error categories exposed by the coordinator boundary.

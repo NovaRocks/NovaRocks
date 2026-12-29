@@ -17,17 +17,16 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-Materialized view SQL tests for NovaRocks.
+## 物化视图 SQL 测试
 
-The active C1 suite is intentionally lake-native only. It verifies that the
-`materialized-view` runner suite uses its suite-level REST Iceberg catalog and
-covers the basic Iceberg-target MV create / refresh / read / drop path.
+这些用例通过 1FE+3BE 核对 Iceberg MV 的创建、刷新、点名读取与删除。
+`mv_view_source_choices` 在同一查询内比较当前行、分支、标签和时间选择。
+`mv_show_create` 同时核对嵌套视图经过不同路径时读取的行。
 
-The runner owns a private REST Catalog and MinIO for this suite. Unique object
-names alone do not isolate namespace discovery: a shared REST Catalog can
-rediscover another run's MV and correctly refuse this suite's catalog cleanup.
-The suite uses the same isolated fixture lifecycle as `iceberg-ivm`. Run
-suites that require the shared Spark/REST environment in a separate invocation.
+目录清理会发现同一 REST 服务中的其他 MV，单独改变对象名不足以隔离并行运行。
+本组与 `iceberg-ivm` 一样使用独占 REST 目录。对象存储按所选环境提供。
+在使用共享 OSS 的 ECS 上，按[独占项目说明](../../../../docker/iceberg-rest/README.md#阿里云-oss-开发机)配置专属前缀。
+同一任务的普通 SQL 批次和 MV 批次分别使用各自的端点和目录。
 
 The historical StarRocks-compatible MV cases from `dev/test/sql/test_materialized_view`
 are parked under `legacy/`. They cover OLAP rewrite, refresh, status, privilege,
@@ -40,6 +39,7 @@ Recommended invocation:
 ```bash
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --suite materialized-view \
+  --cluster-mode cross-process --cluster-size 3 \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --mode verify
 ```

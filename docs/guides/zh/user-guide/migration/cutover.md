@@ -23,7 +23,7 @@ under the License.
 
 ## 先过部署与连接检查
 
-[Trino 484](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/properties-task.md) 用 `task.concurrency` 配置本地并行度，对应会话属性为 `task_concurrency`。在 NovaRocks 的独立配置副本里把 `task.concurrency=4` 加入 FE 或 BE 的 `config.properties`，按[角色预检](../configuration/roles.md#验证角色配置)核对拒绝原因，然后删去这行重新验证。不要在运行目录直接复制整份源配置。
+[Trino 484](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/properties-task.md) 用 `task.concurrency` 配置本地并行度，对应会话属性为 `task_concurrency`。在 NovaRocks 的独立配置副本里把 `task.concurrency=4` 加入 FE 或 BE 的 `config.properties`，按[角色预检](../configuration/roles.md#验证角色配置)核对生效角色。要一致请求四路计算，请在两端都设置。不要在运行目录直接复制整份源配置。
 
 在**新的 CLI 连接**顺序执行，保证后续请求继承会话。
 
@@ -35,7 +35,7 @@ RESET SESSION task_concurrency;
 SHOW SESSION LIKE 'task_concurrency';
 ```
 
-第二次 SHOW 的值是 4，说明字段标记无执行效果。第三次回到连接初值。单独 SET 为 3 会得到 `INVALID_SESSION_PROPERTY`。需要调节执行时，另按[并行度实验](../performance/comparisons.md#其他变量怎样隔离)验证目标选项，不能按数字直接映射。
+第二次 SHOW 的值是 4，表示当前会话已请求四路计算。第三次回到连接初值。单独 SET 为 3 会得到 `INVALID_SESSION_PROPERTY`。需要调节执行时，另按[并行度实验](../performance/comparisons.md#其他变量怎样隔离)验证目标选项，不能按数字直接映射。
 
 由应用连接同一 FE 核查有效身份、Catalog、Schema 和时区。检查连接池是否重放不受支持的 SET，命令是否有计数，驱动能否区分 NULL、空字符串和零行。从[客户端复核](../clients/pages.md)开始，确认末页错误和取消都能被应用处理。
 

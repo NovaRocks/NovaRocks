@@ -33,8 +33,7 @@ use novarocks_memory::protection::{
 use novarocks_trino_http::QueryTextLimit;
 
 use super::{
-    NovaRocksConfig, QuerySettings, validate_application_configuration,
-    validate_coordinator_shutdown_timeouts,
+    NovaRocksConfig, validate_application_configuration, validate_coordinator_shutdown_timeouts,
 };
 use crate::deployment_config::{
     CapacityBasis, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, ProtectionConstraint,
@@ -44,6 +43,7 @@ use crate::deployment_config::{
 use novarocks_cluster_types::ClusterRole;
 
 mod cluster_memory;
+mod task;
 
 pub(crate) fn invalid(
     input: &RoleDirectory,
@@ -320,6 +320,7 @@ pub(crate) fn apply_runtime_and_state(
     config: &mut NovaRocksConfig,
 ) -> Result<()> {
     let runtime = &mut config.runtime;
+    task::apply_driver_settings(input, runtime)?;
     apply_task_duration(
         input,
         "task.termination-timeout",
@@ -453,11 +454,11 @@ pub(crate) fn apply_runtime_and_state(
         );
     }
     settings!("novarocks.runtime.", runtime, Both, {
-        "pipeline-exec-thread-pool-thread-num" => pipeline_exec_thread_pool_thread_num: "Count",
         "data-runtime-worker-threads" => data_runtime_worker_threads: "Count",
         "data-runtime-max-blocking-threads" => data_runtime_max_blocking_threads: "Count",
     });
     settings!("novarocks.runtime.", runtime, Coordinator, {
+        "pipeline-exec-thread-pool-thread-num" => pipeline_exec_thread_pool_thread_num: "Count",
         "mv-rewrite-index-reconciliation-interval-ms" => mv_rewrite_index_reconciliation_interval_ms: "Milliseconds",
         "catalog-prune-interval-ms" => catalog_prune_interval_ms: "Milliseconds",
         "catalog-prune-rpc-timeout-ms" => catalog_prune_rpc_timeout_ms: "Milliseconds",
@@ -1096,7 +1097,7 @@ fn apply_query_history(
 
 pub(crate) fn apply_query_settings(
     input: &mut RoleDirectory,
-    settings: &mut QuerySettings,
+    config: &mut NovaRocksConfig,
 ) -> Result<Option<novarocks_query::sql::session::registry::SessionPropertyBaseline>> {
     use novarocks_scalar_types::TimeZoneKey;
 
@@ -1110,10 +1111,13 @@ pub(crate) fn apply_query_settings(
     let reordered_joins = public_declaration("optimizer.max-reordered-joins");
     let configured_reordering = input.take_public(reordering)?;
     let configured_reordered_joins = input.take_public(reordered_joins)?;
+    let concurrency = task::read_concurrency(input)?;
     if input.role() == ClusterRole::Worker {
+        config.runtime.task_concurrency = concurrency.map(|(value, _)| value);
         return Ok(None);
     }
 
+    let settings = &mut config.query_settings;
     let zone = match input.lookup_env("TZ") {
         Some(value) => value.into_string().ok(),
         None => iana_time_zone::get_timezone().ok(),
@@ -1334,6 +1338,9 @@ pub(crate) fn apply_query_settings(
             )
             .expect("a prepared worker wait is representable in milliseconds");
 
+    if let Some((value, visibility)) = concurrency {
+        baseline = baseline.with_task_concurrency(value, visibility);
+    }
     if let Some(value) = configured_distribution {
         let mode = value
             .as_str()

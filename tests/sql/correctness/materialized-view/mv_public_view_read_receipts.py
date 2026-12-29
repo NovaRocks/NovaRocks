@@ -73,6 +73,12 @@ def capture(base, namespace, name, *, storage_namespace=None):
     assert snapshot == table["refs"]["main"]["snapshot-id"], table["refs"]
     current = member(table["snapshots"], "snapshot-id", snapshot)
     summary = current["summary"]
+    carry = summary.get("novarocks.mv.view-version-carry.v1")
+    if carry is not None:
+        assert isinstance(carry, str) and carry and summary["operation"] == "append", summary
+        for key in ("added-data-files", "deleted-data-files", "added-delete-files",
+                    "removed-delete-files", "added-records", "deleted-records"):
+            assert int(summary.get(key, 0)) == 0, (key, summary)
     record = summary[PUBLICATION]
     refresh_state = json.loads(summary["refresh-state"])
     assert isinstance(refresh_state["view-version-id"], int), refresh_state
@@ -92,6 +98,7 @@ def capture(base, namespace, name, *, storage_namespace=None):
         "storage_snapshot": snapshot,
         "storage_parent": current.get("parent-snapshot-id"),
         "operation": summary["operation"],
+        "version_carry": carry,
         "file_totals": {
             name: summary.get(name)
             for name in ("total-records", "total-data-files", "total-delete-files")
@@ -131,14 +138,14 @@ def verify_annotation(before, after):
     assert after["storage_parent"] == before["storage_snapshot"], after
     assert after["storage_snapshot"] != before["storage_snapshot"], after
     assert after["storage_metadata_location"] != before["storage_metadata_location"], after
-    assert after["operation"] == "replace", after
+    assert after["operation"] == "append" and after["version_carry"], after
     assert before["refresh_state"]["view-version-id"] == before["version"], before
     assert after["refresh_state"] == {
         **before["refresh_state"], "view-version-id": after["version"]
     }, after
     unchanged = before.keys() - {
         "version", "fields", "storage_parent", "storage_snapshot",
-        "storage_metadata_location", "operation", "refresh_state",
+        "storage_metadata_location", "operation", "version_carry", "refresh_state",
     }
     for name in sorted(unchanged):
         assert before[name] == after[name], f"annotation changed {name}"
@@ -170,6 +177,22 @@ def verify_property_rejection(uri, namespace, phase):
         path.unlink()
 
 
+def unrestricted_inputs(snapshots):
+    def encoded(value):
+        out = bytearray()
+        while value > 127:
+            out.append(128 | (value & 127))
+            value >>= 7
+        out.append(value)
+        return bytes(out)
+
+    facts = bytearray()
+    for snapshot in snapshots:
+        point = b"\x10\x01" if snapshot is None else b"\x08" + encoded(snapshot << 1)
+        facts += b"\x0a" + encoded(len(point)) + point
+    return bytes(facts) + b"\x12\x02\x18\x00"
+
+
 def compare_publication(stage, uri, namespace, name, directory):
     """Observe isolated published V/S and, for an aggregate, its single T."""
     def receipt(kind, target):
@@ -195,15 +218,15 @@ def compare_publication(stage, uri, namespace, name, directory):
     assert version == "2" and root == s["properties"]["novarocks.doc.v2.root.novarocks.mv"]
     payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
     assert payload[-2:] == b"\x18\x00"
-    if payload[0] == 8:
-        assert len(payload) == 35
+    if payload[0] == 10:
+        assert len(payload) > 33
         state, = states
         current["state"] = receipt("tables", state)
         t = current["state"]["metadata"]
         state_snapshot = int.from_bytes(payload[17:25], "big", signed=True)
         assert state_snapshot == t["current-snapshot-id"] == t["refs"]["main"]["snapshot-id"]
     else:
-        assert payload[0] == 7 and len(payload) == 27 and not states
+        assert payload[0] == 9 and len(payload) > 25 and not states
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"{stage}.json").open("x", encoding="utf-8") as stream:
@@ -218,9 +241,9 @@ def compare_publication(stage, uri, namespace, name, directory):
     assert before["view"] == view
     old = before["storage"]["metadata"]
     assert s["table-uuid"] == old["table-uuid"]
-    delete = member(s["snapshots"], "snapshot-id", head["parent-snapshot-id"])
-    assert head["summary"]["operation"] == "append" and delete["summary"]["operation"] == "delete"
-    assert delete["parent-snapshot-id"] == old["current-snapshot-id"]
+    assert head["summary"]["operation"] == "overwrite"
+    assert head["parent-snapshot-id"] == old["current-snapshot-id"]
+    assert len(s["snapshots"]) == len(old["snapshots"]) + 1
     if "state" in before:
         old_state = before["state"]["metadata"]
         new_state = current["state"]["metadata"]

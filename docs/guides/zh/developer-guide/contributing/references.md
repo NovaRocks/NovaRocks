@@ -91,8 +91,8 @@ under the License.
 | 作用域 | 本版声明 |
 |---|---|
 | 文本与 JSON | <!-- ref:function (json, jsonpath) / (varchar(x), jsonpath) -->`json_extract_scalar` 已安装 |
-| 部署文件 | <!-- ref:config config.properties -->`task.concurrency` 不支持 |
-| 系统会话 | <!-- ref:session 系统 -->`task_concurrency` 无执行效果 |
+| 部署文件 | <!-- ref:config config.properties -->`task.concurrency` supported |
+| 系统会话 | <!-- ref:session 系统 -->`task_concurrency` 生效 |
 | 普通表 | <!-- ref:table 受限 -->`sorted_by` 受限 |
 ```
 
@@ -133,7 +133,7 @@ JS
 
 - **新增或拆重载。** 先给新签名一个有输入输出的段落，确认索引实际跳到它。若一族使用未指定参数列表的通用标记，逐项查实语义是否仍能共用。
 - **改名。** `Unknown reference targets` 报告旧标题的位置，`Missing sections` 报告新声明行和作用域。实际改名应同步正文、普通入链及示例。仅改 URL 无法修正名称。
-- **状态转换。** 例如模拟把普通表 `sorted_by` 由受限改为公开，旧受限条目与缺失的公开说明会同时报出。真实库中它仍受限。若 `task_concurrency` 将来产生执行效果，需要新增对应系统会话说明。这些都是模拟变化，当前状态以产品声明和消费路径为准。
+- **状态转换。** 例如模拟把普通表 `sorted_by` 由受限改为公开，旧受限条目与缺失的公开说明会同时报出。真实库中它仍受限。若 `initial_splits_per_node` 将来产生执行效果，需要新增对应系统会话说明。这些都是模拟变化，当前状态以产品声明和消费路径为准。
 - **隐藏与撤销。** 在独立副本中临时把 `target_max_file_size` 的隐藏位从 false 改为 true，重建时旧段落被报为未知目标。只从索引删一行会被再次生成。练习完成后恢复声明和手写说明，重新 `check`，核对工作树没有多出的索引或练习名。
 
 ## 核对声明来源

@@ -796,10 +796,13 @@ fn build_recursive_node(
             let mut residual = (!residuals.is_empty())
                 .then(|| FilterOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error)))
                 .transpose()?;
-            // One driver owns the scan stream; the shared handoff restores the
-            // downstream DOP without duplicating the Task's reader capability.
-            // Its runtime filters gate the first read and filter every chunk
-            // before the handoff.
+            // The handoff lets a single reader feed every downstream driver.
+            let scan_width = i32::try_from(op.scan_width()).map_err(|_| {
+                program_failure(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    format!("invalid scan width at node {scan_node}"),
+                )
+            })?;
             let source: Box<dyn OperatorFactory> = if let Some(factory) = ordered_factory {
                 let context = ordered.expect("validated original ordered Task context");
                 Box::new(StreamScanSourceOperatorFactory::new_compiled_ordered(
@@ -819,14 +822,14 @@ fn build_recursive_node(
                     runtime_filters,
                 ))
             };
-            let pipeline = owner.source(ctx, source, 1)?;
+            let pipeline = owner.source(ctx, source, scan_width)?;
             let mut build = PipelineBuildResult {
                 pipeline,
                 extra_pipelines: PipelineSpan::default(),
-                stream: StreamDesc::any(1),
+                stream: StreamDesc::any(scan_width),
             };
             let target_dop = ctx.pipeline_dop;
-            if target_dop > 1 {
+            if scan_width > 1 || target_dop > 1 {
                 build = hand_off_to_dop(build, ctx, owner, target_dop)?;
             }
             // The residual filters every downstream driver's rows; a scan

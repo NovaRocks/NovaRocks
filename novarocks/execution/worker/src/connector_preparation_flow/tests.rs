@@ -101,15 +101,15 @@ fn config() -> ScanPreparationConfig {
 #[test]
 fn short_pause_retains_input_and_resume_keeps_generation() {
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
     let control = Arc::new(ProbeControl::default());
     flow.register(control.clone());
-    flow.on_backpressure(true);
+    flow.on_backpressure(0, true);
     let epoch = flow.state.lock().expect("flow").pause_epoch;
-    flow.on_backpressure(true);
+    flow.on_backpressure(0, true);
     assert_eq!(flow.state.lock().expect("flow").pause_epoch, epoch);
     assert!(!flow.may_prepare());
-    flow.on_backpressure(false);
+    flow.on_backpressure(0, false);
     flow.expire_pause(epoch, Instant::now() + Duration::from_secs(61));
     assert!(flow.may_prepare());
     assert_eq!(flow.retained_input_bytes(), 8);
@@ -119,12 +119,62 @@ fn short_pause_retains_input_and_resume_keeps_generation() {
 }
 
 #[test]
-fn long_pause_reclaims_once_and_requires_bucketed_consumption_and_drain() {
+fn only_the_last_resuming_driver_restarts_the_group_window() {
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 2);
     let control = Arc::new(ProbeControl::default());
     flow.register(control.clone());
-    flow.on_backpressure(true);
+    flow.on_backpressure(0, true);
+    let epoch = flow.state.lock().unwrap().pause_epoch;
+    flow.on_backpressure(1, true);
+    flow.on_backpressure(0, false);
+    flow.on_backpressure(0, false);
+    assert!(!flow.may_prepare());
+    assert_eq!(control.pauses.load(Ordering::Acquire), 1);
+    assert_eq!(control.resumes.load(Ordering::Acquire), 1);
+    assert_eq!(flow.state.lock().unwrap().pause_epoch, epoch);
+    flow.expire_pause(epoch, Instant::now() + Duration::from_secs(61));
+    assert_eq!(control.reclaims.load(Ordering::Acquire), 1);
+    assert!(flow.state.lock().unwrap().recovery_started.is_none());
+    flow.on_backpressure(1, false);
+    assert!(flow.state.lock().unwrap().recovery_started.is_some());
+    assert!(!flow.may_prepare(), "long pressure still requires recovery");
+}
+
+#[test]
+fn a_control_failure_wakes_every_registered_driver_and_is_consumed_once() {
+    #[derive(Default)]
+    struct Wake(AtomicBool);
+    impl std::task::Wake for Wake {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let service = test_timer();
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 2);
+    let control = Arc::new(ProbeControl::default());
+    control.panic_reclaim.store(true, Ordering::Release);
+    flow.register(control);
+    let waiters = [Arc::new(Wake::default()), Arc::new(Wake::default())];
+    for (slot, waiter) in waiters.iter().enumerate() {
+        let waker = std::task::Waker::from(waiter.clone());
+        assert!(flow.poll_failure(slot, &waker).is_none());
+    }
+    flow.on_backpressure(0, true);
+    let epoch = flow.state.lock().unwrap().pause_epoch;
+    flow.expire_pause(epoch, Instant::now() + Duration::from_secs(61));
+    assert!(waiters.iter().all(|wake| wake.0.load(Ordering::Acquire)));
+    assert!(flow.poll_failure(1, std::task::Waker::noop()).is_some());
+    assert!(flow.poll_failure(0, std::task::Waker::noop()).is_none());
+}
+
+#[test]
+fn long_pause_reclaims_once_and_requires_bucketed_consumption_and_drain() {
+    let service = test_timer();
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
+    let control = Arc::new(ProbeControl::default());
+    flow.register(control.clone());
+    flow.on_backpressure(0, true);
     let (epoch, since) = {
         let state = flow.state.lock().expect("flow");
         (state.pause_epoch, state.paused_since.expect("paused"))
@@ -132,7 +182,7 @@ fn long_pause_reclaims_once_and_requires_bucketed_consumption_and_drain() {
     flow.expire_pause(epoch, since + Duration::from_secs(60));
     flow.expire_pause(epoch, since + Duration::from_secs(61));
     assert_eq!(control.reclaims.load(Ordering::Acquire), 1);
-    flow.on_backpressure(false);
+    flow.on_backpressure(0, false);
     assert_eq!(control.resumes.load(Ordering::Acquire), 1);
     let started = flow
         .state
@@ -152,14 +202,14 @@ fn long_pause_reclaims_once_and_requires_bucketed_consumption_and_drain() {
 #[test]
 fn missing_progress_bucket_resets_rearm_observation() {
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
-    flow.on_backpressure(true);
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
+    flow.on_backpressure(0, true);
     let (epoch, since) = {
         let state = flow.state.lock().expect("flow");
         (state.pause_epoch, state.paused_since.expect("paused"))
     };
     flow.expire_pause(epoch, since + Duration::from_secs(60));
-    flow.on_backpressure(false);
+    flow.on_backpressure(0, false);
     let started = flow
         .state
         .lock()
@@ -177,14 +227,14 @@ fn missing_progress_bucket_resets_rearm_observation() {
 #[test]
 fn repeated_one_slot_pause_consumption_rearms_after_long_reclaim() {
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
-    flow.on_backpressure(true);
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
+    flow.on_backpressure(0, true);
     let (epoch, since) = {
         let state = flow.state.lock().expect("flow");
         (state.pause_epoch, state.paused_since.expect("paused"))
     };
     flow.expire_pause(epoch, since + Duration::from_secs(60));
-    flow.on_backpressure(false);
+    flow.on_backpressure(0, false);
     let started = flow
         .state
         .lock()
@@ -192,9 +242,9 @@ fn repeated_one_slot_pause_consumption_rearms_after_long_reclaim() {
         .recovery_started
         .expect("recovery");
     for ms in [10, 110, 210, 310] {
-        flow.on_backpressure(true);
+        flow.on_backpressure(0, true);
         flow.record_consumption(started + Duration::from_millis(ms));
-        flow.on_backpressure(false);
+        flow.on_backpressure(0, false);
     }
     assert!(flow.may_prepare());
 }
@@ -202,12 +252,12 @@ fn repeated_one_slot_pause_consumption_rearms_after_long_reclaim() {
 #[test]
 fn resume_after_timer_delay_still_reclaims_long_pause() {
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
     let control = Arc::new(ProbeControl::default());
     flow.register(control.clone());
-    flow.on_backpressure(true);
+    flow.on_backpressure(0, true);
     flow.state.lock().expect("flow").paused_since = Some(Instant::now() - Duration::from_secs(61));
-    flow.on_backpressure(false);
+    flow.on_backpressure(0, false);
     assert_eq!(control.reclaims.load(Ordering::Acquire), 1);
     assert!(!flow.may_prepare());
 }
@@ -215,7 +265,7 @@ fn resume_after_timer_delay_still_reclaims_long_pause() {
 #[test]
 fn promoted_operation_keeps_b_and_n_until_actual_drain() {
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
     let control = Arc::new(ProbeControl::default());
     let id = flow.register(control.clone());
     flow.retire(id);
@@ -299,7 +349,7 @@ impl ConnectorPreparationControl for GatedExitControl {
 #[tokio::test]
 async fn active_empty_exit_observer_waits_for_close_and_late_registered_real_backing() {
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
     let mut observer = Box::pin(flow.drain());
     assert!(
         futures::poll!(observer.as_mut()).is_pending(),
@@ -329,7 +379,7 @@ async fn failed_child_never_short_circuits_healthy_sibling_or_new_closed_epoch()
         )
     };
     let service = test_timer();
-    let flow = StreamPreparationFlow::new(config(), service.scheduler());
+    let flow = StreamPreparationFlow::new(config(), service.scheduler(), 1);
     let (retired, _) = GatedExitControl::new();
     let (failed, _) = GatedExitControl::new();
     let (healthy, healthy_backing) = GatedExitControl::new();
@@ -372,22 +422,22 @@ async fn one_reclaim_panic_does_not_lose_another_streams_deadline() {
     let mut timer = test_timer();
     let mut config = config();
     config.pause_release = Duration::from_millis(1);
-    let failed = StreamPreparationFlow::new(config, timer.scheduler());
-    let healthy = StreamPreparationFlow::new(config, timer.scheduler());
+    let failed = StreamPreparationFlow::new(config, timer.scheduler(), 1);
+    let healthy = StreamPreparationFlow::new(config, timer.scheduler(), 1);
     let broken = Arc::new(ProbeControl::default());
     broken.panic_reclaim.store(true, Ordering::Release);
     failed.register(broken.clone());
     let good = Arc::new(ProbeControl::default());
     healthy.register(good.clone());
-    failed.on_backpressure(true);
-    healthy.on_backpressure(true);
+    failed.on_backpressure(0, true);
+    healthy.on_backpressure(0, true);
     tokio::time::timeout(Duration::from_secs(5), good.changed.notified())
         .await
         .unwrap();
     assert_eq!(good.reclaims.load(Ordering::Acquire), 1);
     assert_eq!(broken.reclaims.load(Ordering::Acquire), 1);
     assert_eq!(broken.stops.load(Ordering::Acquire), 1);
-    let cause = failed.poll_failure(std::task::Waker::noop()).unwrap();
+    let cause = failed.poll_failure(0, std::task::Waker::noop()).unwrap();
     assert_eq!(
         cause.kind(),
         novarocks_connector_types::ConnectorErrorKind::Internal
@@ -409,17 +459,17 @@ async fn one_reclaim_panic_does_not_lose_another_streams_deadline() {
 fn a_closed_timer_wakes_without_waiting_for_and_rejects_late_deadlines() {
     let mut timer = test_timer();
     let scheduler = timer.scheduler();
-    let first = StreamPreparationFlow::new(config(), scheduler.clone());
-    first.on_backpressure(true);
+    let first = StreamPreparationFlow::new(config(), scheduler.clone(), 1);
+    first.on_backpressure(0, true);
     timer
         .shutdown_before(Some(Instant::now() + Duration::from_secs(5)))
         .unwrap()
         .unwrap();
     assert!(timer.thread.is_none());
-    let late = StreamPreparationFlow::new(config(), scheduler);
+    let late = StreamPreparationFlow::new(config(), scheduler, 1);
     let control = Arc::new(ProbeControl::default());
     late.register(control.clone());
-    late.on_backpressure(true);
+    late.on_backpressure(0, true);
     assert_eq!(control.stops.load(Ordering::Acquire), 1);
     assert!(!late.may_prepare());
     assert!(timer.poll_failure().is_none());
@@ -429,8 +479,8 @@ fn a_closed_timer_wakes_without_waiting_for_and_rejects_late_deadlines() {
 fn rollback_collects_the_thread_while_the_scheduler_is_still_held() {
     let timer = test_timer();
     let scheduler = timer.scheduler();
-    let pending = StreamPreparationFlow::new(config(), scheduler.clone());
-    pending.on_backpressure(true);
+    let pending = StreamPreparationFlow::new(config(), scheduler.clone(), 1);
+    pending.on_backpressure(0, true);
     drop(timer);
     assert!(!scheduler.schedule(&pending, 1, Instant::now()));
 }

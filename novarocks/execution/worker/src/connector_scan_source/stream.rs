@@ -15,39 +15,25 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A connector scan as the one stream its driver polls.
-//!
-//! The scan's split queue, its speculative successor window and every
-//! split's page stream are advanced from the driver's polls: a split is
-//! claimed from the queue, its provider page stream is polled until it ends,
-//! and its close is observed before the next split opens. Nothing here
-//! blocks. An empty queue, a page stream waiting for I/O, or cooperation at
-//! the turn boundary returns `Pending` with the driver's waker registered.
-//! Every poll and close runs inside the scan I/O runtime's context.
-//!
-//! Closing the stream stops the successor window, closes the queue, and
-//! seals the scan's task source, so no operation of the scan starts after
-//! it; the returned future waits for the exit of what already runs and
-//! returns its first error.
+//! One private page stream per scan driver, with group-wide admission,
+//! prefetch and shutdown. Each split is closed before its driver can take
+//! new work. An empty queue, capacity wait, I/O or a split boundary returns
+//! Pending with the driver's waker registered. All connector calls and close
+//! polls run inside the scan I/O runtime's context.
 
-use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use futures::Stream;
 use futures::future::BoxFuture;
-use futures::task::AtomicWaker;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPageSourceProvider, ConnectorPreparationStart, ConnectorPreparedPageSource,
     ConnectorTurn, Cooperate, OwnedConnectorPageStream, PageSourceFileMetrics, SourcePage,
 };
 use novarocks_connector_types::ConnectorError;
-use novarocks_execution::connector::{
-    ScheduledSplitFacts, SourcePageConverter, SplitPoll, SplitQueue,
-};
+use novarocks_execution::connector::{ScheduledSplitFacts, SourcePageConverter, SplitQueue};
 use novarocks_execution::exec::chunk::Chunk;
 use novarocks_execution::exec::node::scan::{ScanChunkStream, ScanOutputStream, ScanStreamSource};
 use novarocks_execution::runtime::profile::{ProfileUnit, RuntimeProfile};
@@ -62,9 +48,13 @@ use super::ConnectorScanShared;
 use super::emit_page_source_marker;
 #[cfg(novarocks_dev_controls)]
 use crate::connector_page_source::ConnectorReaderMarker;
-use crate::connector_page_source::{flush_page_source_file_metrics, flush_task_scan_read_bytes};
+use crate::connector_page_source::flush_page_source_file_metrics;
 use crate::connector_preparation_flow::StreamPreparationFlow;
 use crate::read_attempt::ReceivedReadSplit;
+
+mod group;
+pub use group::TaskScanCapacity;
+use group::{ScanGroup, SplitPermit};
 
 /// The concrete stream Box is admitted before its constructor runs. The
 /// resulting stream keeps this finite scope; page chunks use separate scopes.
@@ -88,13 +78,10 @@ fn require_scan_binding(
         .ok_or_else(|| super::ConnectorScanBindingFailure::MissingExecutionSource.into())
 }
 
-/// Hands a connector scan's one stream to the driver that runs it.
+/// The Task binds one provider and queue per node. A fixed index can
+/// claim just one stream, reused across its assigned splits.
 pub(super) struct ConnectorScanStreamSource {
-    shared: Arc<ConnectorScanShared>,
-    queue: Arc<SplitQueue<ReceivedReadSplit>>,
-    flow: Arc<StreamPreparationFlow>,
-    split_wake: Arc<AtomicWaker>,
-    claimed: AtomicBool,
+    group: Arc<ScanGroup>,
 }
 
 impl ConnectorScanStreamSource {
@@ -102,27 +89,32 @@ impl ConnectorScanStreamSource {
         shared: Arc<ConnectorScanShared>,
         queue: Arc<SplitQueue<ReceivedReadSplit>>,
         flow: Arc<StreamPreparationFlow>,
+        width: usize,
+        task: Arc<TaskScanCapacity>,
     ) -> Arc<Self> {
-        let split_wake = Arc::new(AtomicWaker::new());
-        // Weak, so the attempt's queue never keeps this scan alive.
-        let woken = Arc::downgrade(&split_wake);
-        queue.observable().add_observer(Arc::new(move || {
-            if let Some(wake) = woken.upgrade() {
-                wake.wake();
-            }
-        }));
         Arc::new(Self {
-            shared,
-            queue,
-            flow,
-            split_wake,
-            claimed: AtomicBool::new(false),
+            group: ScanGroup::new(shared, queue, flow, width, task),
         })
     }
 
-    /// Wakes a stream parked on an empty queue, as a terminal stop must.
-    pub(super) fn wake(&self) {
-        self.split_wake.wake();
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn observe_pressure(&self, slot: usize, paused: bool) {
+        let shared = &self.group.shared;
+        if let Some(observer) = shared.test_observation.as_deref().filter(|o| o.is_active()) {
+            observer.observe(&format!(
+                "{} plan_node={} slot={slot} paused={paused}",
+                novarocks_observation_markers::CONNECTOR_SCAN_OUTPUT_PRESSURE,
+                shared.plan_node_id
+            ));
+        }
+    }
+
+    pub(super) fn width(&self) -> usize {
+        self.group.width()
+    }
+
+    pub(super) fn stop(&self, no_demand: bool) {
+        self.group.stop(no_demand);
     }
 }
 
@@ -131,21 +123,50 @@ impl ScanStreamSource for ConnectorScanStreamSource {
         &self,
         turn: ConnectorTurn,
         profile: Option<RuntimeProfile>,
-        construction: std::sync::Arc<
+        construction: Arc<
             dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory,
         >,
         failures: Arc<dyn ExecutionFailureReporter>,
-    ) -> novarocks_execution::runtime::task::ExecutionResult<ScanOutputStream> {
-        if self.claimed.swap(true, Ordering::AcqRel) {
-            return Err(super::ConnectorScanBindingFailure::ReclaimedStream.into());
+    ) -> ExecutionResult<ScanOutputStream> {
+        self.claim_for_driver(0, turn, profile, construction, failures)
+    }
+
+    fn close_unclaimed(&self, slot: usize) -> BoxFuture<'static, ExecutionResult<()>> {
+        let group = &self.group;
+        let runtime = group.shared.stream_host.runtime().clone();
+        let _context = runtime.enter();
+        if !group.retire_driver(slot) {
+            return Box::pin(std::future::ready(Ok(())));
         }
-        require_scan_binding(&self.shared.request)?;
-        let provider = self.shared.provider.resolve()?;
-        let read_schema = self
-            .shared
+        let group = Arc::clone(group);
+        Box::pin(InScanRuntime {
+            runtime: runtime.clone(),
+            inner: Box::pin(async move {
+                let errors = group.flow.drain().await;
+                group.flush_bytes(None);
+                close_result(errors.into_iter())
+            }),
+        })
+    }
+
+    fn claim_for_driver(
+        &self,
+        slot: usize,
+        turn: ConnectorTurn,
+        profile: Option<RuntimeProfile>,
+        construction: Arc<
+            dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory,
+        >,
+        failures: Arc<dyn ExecutionFailureReporter>,
+    ) -> ExecutionResult<ScanOutputStream> {
+        let shared = &self.group.shared;
+        self.group.claim_driver(slot)?;
+        require_scan_binding(&shared.request)?;
+        let provider = shared.provider.resolve()?;
+        let read_schema = shared
             .output_materialization
             .as_ref()
-            .map_or(&self.shared.output_schema, |materialization| {
+            .map_or(&shared.output_schema, |materialization| {
                 materialization.transform.read_schema()
             });
         let converter = SourcePageConverter::with_output_schema(Arc::clone(read_schema));
@@ -156,18 +177,18 @@ impl ScanStreamSource for ConnectorScanStreamSource {
                 _construction_storage: stream_storage,
                 construction: Arc::clone(&construction),
                 converter,
-                shared: Arc::clone(&self.shared),
-                queue: Arc::clone(&self.queue),
-                split_wake: Arc::clone(&self.split_wake),
-                flow: Arc::clone(&self.flow),
+                shared: Arc::clone(shared),
+                group: Arc::clone(&self.group),
+                slot,
+                flow: Arc::clone(&self.group.flow),
                 turn,
                 profile,
-                profiled_read_bytes: 0,
+                permit: None,
                 step: SplitStep::Idle,
-                claims: VecDeque::new(),
                 ended: false,
             }
         })?;
+        self.group.report_activity(stream.profile.as_ref());
         Ok(stream)
     }
 }
@@ -177,20 +198,18 @@ struct ConnectorScanStream {
     failures: Arc<dyn ExecutionFailureReporter>,
     shared: Arc<ConnectorScanShared>,
     provider: Arc<dyn ConnectorPageSourceProvider>,
-    queue: Arc<SplitQueue<ReceivedReadSplit>>,
-    split_wake: Arc<AtomicWaker>,
+    group: Arc<ScanGroup>,
+    slot: usize,
     flow: Arc<StreamPreparationFlow>,
     turn: ConnectorTurn,
     profile: Option<RuntimeProfile>,
-    profiled_read_bytes: u64,
+    permit: Option<SplitPermit>,
     converter: SourcePageConverter,
     construction:
         std::sync::Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory>,
     // Only the concrete stream Box's creating scope, independent of page chunks.
     _construction_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     step: SplitStep,
-    /// Splits taken from the queue ahead of the one being read.
-    claims: VecDeque<PreparedClaim>,
     /// Delivery ended: the queue is exhausted or the stream failed.
     ended: bool,
 }
@@ -215,6 +234,7 @@ enum SplitStep {
 
 struct OpenSplit {
     stream: OwnedConnectorPageStream,
+    page_pending: bool,
     #[cfg(novarocks_dev_controls)]
     split_sequence: u64,
     #[cfg(novarocks_dev_controls)]
@@ -235,11 +255,25 @@ struct ClosingSplit {
 
 impl ClosingSplit {
     /// Stops the split and observes the close of the Driver-owned stream.
-    fn of(split: OpenSplit, flow: &StreamPreparationFlow, shared: &ConnectorScanShared) -> Self {
-        if let Some(id) = split.successor_control_id {
-            flow.unregister(id);
-        }
+    fn of(
+        split: OpenSplit,
+        flow: &Arc<StreamPreparationFlow>,
+        shared: &ConnectorScanShared,
+    ) -> Self {
         let exit = split.stream.close();
+        // Its same-file candidates still consume the shared window until
+        // the stream has actually closed and observed its successors.
+        let exit = match split.successor_control_id {
+            Some(id) => {
+                let flow = Arc::clone(flow);
+                Box::pin(async move {
+                    let result = exit.await;
+                    flow.unregister(id);
+                    result
+                }) as BoxFuture<'static, Result<(), ConnectorError>>
+            }
+            None => exit,
+        };
         #[cfg(novarocks_dev_controls)]
         let exit = if let Some(hold) = &shared.reader_close_hold {
             let held = hold(shared.plan_node_id, split.split_sequence);
@@ -281,12 +315,6 @@ enum ClaimCandidate {
     Failed(ConnectorCallFailure),
 }
 
-enum NextSplit {
-    Ready(ReceivedReadSplit),
-    Pending,
-    Exhausted,
-}
-
 impl ConnectorScanStream {
     /// Ends delivery on `error`. Whatever is open stays for `close`, which
     /// observes its exit.
@@ -295,25 +323,9 @@ impl ConnectorScanStream {
         error: impl Into<novarocks_execution::runtime::task::ExecutionFailure>,
     ) -> Poll<Option<novarocks_execution::runtime::task::ExecutionResult<Chunk>>> {
         self.ended = true;
-        self.flow.stop();
+        // The polling operator attaches its site and reports the cause
+        // before stopping siblings. Do not publish an unlocated error here.
         Poll::Ready(Some(Err(error.into())))
-    }
-
-    fn next_split(&self, cx: &mut Context<'_>) -> NextSplit {
-        match self.queue.poll() {
-            SplitPoll::Ready(split) => NextSplit::Ready(split),
-            SplitPoll::Exhausted => NextSplit::Exhausted,
-            SplitPoll::Blocked => {
-                // Registered before looking again, so a split that arrives
-                // between the two looks wakes this stream.
-                self.split_wake.register(cx.waker());
-                match self.queue.poll() {
-                    SplitPoll::Ready(split) => NextSplit::Ready(split),
-                    SplitPoll::Blocked => NextSplit::Pending,
-                    SplitPoll::Exhausted => NextSplit::Exhausted,
-                }
-            }
-        }
     }
 
     fn open_split(&mut self, split: ReceivedReadSplit) -> ExecutionResult<()> {
@@ -372,6 +384,8 @@ impl ConnectorScanStream {
     }
 
     fn install(&mut self, split: &ReceivedReadSplit, stream: OwnedConnectorPageStream) {
+        self.permit.as_mut().expect("admitted split").opened();
+        self.group.report_activity(self.profile.as_ref());
         #[cfg(novarocks_dev_controls)]
         let reader_marker =
             ConnectorReaderMarker::for_split(split, self.shared.test_observation.clone());
@@ -394,6 +408,7 @@ impl ConnectorScanStream {
         }
         self.step = SplitStep::Reading(Box::new(OpenSplit {
             stream,
+            page_pending: false,
             #[cfg(novarocks_dev_controls)]
             split_sequence: split.sequence_id(),
             #[cfg(novarocks_dev_controls)]
@@ -413,27 +428,30 @@ impl ConnectorScanStream {
         if !self.flow.may_prepare() {
             return;
         }
-        let config = self.shared.stream_host.preparation();
+        let Some(mut window) = self.group.begin_preparation(self.slot) else {
+            return;
+        };
         if split.successor_control_id.is_none()
             && let Some(control) = split.stream.successor_preparation_control()
         {
             split.successor_control_id = Some(self.flow.register(control));
         }
-        let current_candidates = split.stream.successor_preparation_candidate_count();
-        let used = self
-            .claims
-            .len()
-            .saturating_add(current_candidates)
-            .saturating_add(self.flow.retired_count());
-        if used < config.max_candidates {
-            let _ = split.stream.as_mut().advance_successor_preparation(
-                self.remaining_input_bytes(),
-                config.max_candidates - used,
-            );
+        // A pending page can hold a ready successor inside its future.
+        // Retain its last observed occupancy until the cursor is back.
+        if !split.page_pending {
+            window.successors = split.stream.successor_preparation_candidate_count();
+            let remaining = window.remaining();
+            if remaining > 0 || window.successors > 0 {
+                let _ = split
+                    .stream
+                    .as_mut()
+                    .advance_successor_preparation(self.remaining_input_bytes(), remaining);
+                // The provider may have just created another row-group candidate.
+                window.successors = split.stream.successor_preparation_candidate_count();
+            }
         }
-        for index in 0..self.claims.len() {
+        for claim in &mut window.claims {
             let remaining = self.remaining_input_bytes();
-            let claim = &mut self.claims[index];
             let ClaimCandidate::Prepared(prepared) = &mut claim.candidate else {
                 continue;
             };
@@ -445,16 +463,7 @@ impl ConnectorScanStream {
                 );
             }
         }
-        while self
-            .claims
-            .len()
-            .saturating_add(current_candidates)
-            .saturating_add(self.flow.retired_count())
-            < config.max_candidates
-        {
-            let SplitPoll::Ready(next) = self.queue.poll() else {
-                break;
-            };
+        while let Some(next) = window.next_candidate() {
             let candidate = match self.provider.prepare_page_source(
                 &self.shared.session,
                 self.shared.descriptor.relation(),
@@ -477,7 +486,7 @@ impl ConnectorScanStream {
                 ClaimCandidate::Unprepared | ClaimCandidate::Failed(_) => None,
             };
             let unsupported = matches!(candidate, ClaimCandidate::Unprepared);
-            self.claims.push_back(PreparedClaim {
+            window.claims.push_back(PreparedClaim {
                 split: next,
                 candidate,
                 control_id,
@@ -512,7 +521,7 @@ impl Stream for ConnectorScanStream {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         let _context = this.shared.stream_host.runtime().enter();
-        if let Some(error) = this.flow.poll_failure(cx.waker()) {
+        if let Some(error) = this.flow.poll_failure(this.slot, cx.waker()) {
             return this.fail(ConnectorCallFailure::new(
                 ConnectorOperation::PrepareReader,
                 error,
@@ -532,11 +541,8 @@ impl Stream for ConnectorScanStream {
                         return Poll::Pending;
                     }
                     Poll::Ready(result) => {
-                        flush_task_scan_read_bytes(
-                            this.profile.as_ref(),
-                            this.shared.request.physical_read_bytes(),
-                            &mut this.profiled_read_bytes,
-                        );
+                        drop(this.permit.take());
+                        this.group.flush_bytes(this.profile.as_ref());
                         #[cfg(novarocks_dev_controls)]
                         emit_split_close_markers(
                             closing.reader_marker.as_ref(),
@@ -557,14 +563,17 @@ impl Stream for ConnectorScanStream {
                     }
                 },
                 SplitStep::Switching(mut switching) => {
-                    if Pin::new(&mut switching).poll(cx).is_pending() {
-                        this.step = SplitStep::Switching(switching);
-                        return Poll::Pending;
+                    // A new split needs a fresh intake check, even after
+                    // an empty split and even with time left in this turn.
+                    if Pin::new(&mut switching).poll(cx).is_ready() {
+                        cx.waker().wake_by_ref();
                     }
+                    return Poll::Pending;
                 }
                 SplitStep::Reading(mut split) => {
                     this.advance_preparation(&mut split);
                     let next = split.stream.as_mut().poll_next(cx);
+                    split.page_pending = next.is_pending();
                     let read_bytes = this.shared.request.physical_read_bytes();
                     let mut file_metrics = split.stream.metrics().file;
                     if read_bytes.is_some() {
@@ -577,11 +586,7 @@ impl Stream for ConnectorScanStream {
                         &mut split.file_metrics,
                         file_metrics,
                     );
-                    flush_task_scan_read_bytes(
-                        this.profile.as_ref(),
-                        read_bytes,
-                        &mut this.profiled_read_bytes,
-                    );
+                    this.group.flush_bytes(this.profile.as_ref());
                     match next {
                         Poll::Pending => {
                             this.step = SplitStep::Reading(split);
@@ -621,62 +626,59 @@ impl Stream for ConnectorScanStream {
                         }
                     }
                 }
-                SplitStep::Idle => {
-                    if let Some(claim) = this.claims.pop_front() {
+                SplitStep::Idle => match this.group.admit(this.slot, cx) {
+                    Poll::Ready(Some((claim, permit))) => {
+                        this.permit = Some(permit);
                         if let Err(error) = this.open_claim(claim) {
                             return this.fail(error);
                         }
-                        continue;
                     }
-                    match this.next_split(cx) {
-                        NextSplit::Ready(split) => {
-                            if let Err(error) = this.open_split(split) {
-                                return this.fail(error);
-                            }
-                        }
-                        NextSplit::Pending => return Poll::Pending,
-                        // The only end of stream: drained after the terminal
-                        // marker, or closed.
-                        NextSplit::Exhausted => {
-                            this.ended = true;
-                            return Poll::Ready(None);
-                        }
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(None) => {
+                        this.ended = true;
+                        return Poll::Ready(None);
                     }
-                }
+                },
             }
         }
     }
 }
 
 impl ScanChunkStream for ConnectorScanStream {
+    fn has_current_split(&self) -> bool {
+        self.permit.is_some()
+    }
+
     fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, ExecutionResult<()>> {
         let this = *Pin::into_inner(self);
         let runtime = this.shared.stream_host.runtime().clone();
         let _context = runtime.enter();
-        this.flow.stop();
-        // Nothing reads this queue after its one stream.
-        this.queue.close();
         let split = match this.step {
             SplitStep::Reading(split) => Some(ClosingSplit::of(*split, &this.flow, &this.shared)),
             SplitStep::Closing(closing) => Some(closing),
             SplitStep::Idle | SplitStep::Switching(_) => None,
         };
-        // Stopped with the flow, which observes their exit.
-        drop(this.claims);
-        this.shared.scan_stop.request_stop();
-        let drained = this.flow.drain();
-        let read_bytes = this.shared.request.physical_read_bytes().cloned();
+        let group = this.group;
+        let last = group.retire_driver(this.slot);
+        let drained = async move {
+            if last {
+                this.flow.drain().await
+            } else {
+                Vec::new()
+            }
+        };
         let profile = this.profile;
-        let mut profiled_read_bytes = this.profiled_read_bytes;
+        let permit = this.permit;
         #[cfg(novarocks_dev_controls)]
         let markers = (
             this.shared.test_observation.clone(),
             this.shared.plan_node_id,
         );
         Box::pin(InScanRuntime {
-            runtime,
+            runtime: runtime.clone(),
             inner: Box::pin(async move {
                 let close_reader = async move {
+                    let _permit = permit;
                     if let Some(split) = split {
                         let result = split.exit.await;
                         #[cfg(novarocks_dev_controls)]
@@ -692,11 +694,8 @@ impl ScanChunkStream for ConnectorScanStream {
                     }
                 };
                 let (reader, preparation) = futures::future::join(close_reader, drained).await;
-                flush_task_scan_read_bytes(
-                    profile.as_ref(),
-                    read_bytes.as_ref(),
-                    &mut profiled_read_bytes,
-                );
+                group.flush_bytes(profile.as_ref());
+                group.report_activity(profile.as_ref());
                 close_result(reader.err().into_iter().chain(preparation))
             }),
         })

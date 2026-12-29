@@ -363,9 +363,7 @@ fn compile(
         novarocks_worker_execution::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter(),
             bytes,
-            CompiledTaskOptions {
-                pipeline_dop: NonZeroUsize::MIN,
-            },
+            CompiledTaskOptions::Bound(NonZeroUsize::MIN),
             &Control,
             &mut type_host,
             &mut project_host,

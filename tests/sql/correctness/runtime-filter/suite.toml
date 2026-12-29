@@ -19,20 +19,11 @@
 explicit_only = false
 catalogs = ["ice_rest"]
 
-[case_conditions.cross_fragment_runtime_filter_shape]
-session = { pipeline_dop = 5 }
-
 [case_conditions.runtime_filter_active_same_be_partial_coverage]
 real_backends = 3
 
 [case_conditions.runtime_filter_complete_only_cross_process]
 real_backends = 3
-
-[case_conditions.runtime_filter_cross_exchange]
-session = { pipeline_dop = 5 }
-
-[case_conditions.runtime_filter_cross_fragment_shuffle]
-session = { pipeline_dop = 5 }
 
 [case_conditions.runtime_filter_distributed_bilateral_probe]
 real_backends = 3
@@ -46,23 +37,11 @@ real_backends = 3
 [case_conditions.runtime_filter_distributed_partitioned_probe]
 real_backends = 3
 
-[case_conditions.runtime_filter_equivalence]
-session = { pipeline_dop = 5 }
-
-[case_conditions.runtime_filter_inner_join]
-session = { pipeline_dop = 5 }
-
 [case_conditions.runtime_filter_low_cardinality_value_domain]
 real_backends = 3
 
 [case_conditions.runtime_filter_profile_probe]
 real_backends = 3
-
-[case_conditions.runtime_filter_project_setop_remap]
-session = { pipeline_dop = 5 }
-
-[case_conditions.runtime_filter_semi_anti_orientation]
-session = { pipeline_dop = 5 }
 
 [case_conditions.runtime_filter_topn_planner_generated]
 runner_cross_process = true

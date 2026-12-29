@@ -1960,11 +1960,49 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     pub subject: CheckSubject,
 }
 
+/// The original scan request, independent of physical binding reuse.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct SqlMvScanUse {
+    pub binding: crate::binding::SqlTableBindingId,
+    pub choice: crate::planning::catalog::SqlMvReadChoice,
+}
+
+/// The input of a policy is the protected occurrence in the same access list.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum SqlMvReadPurpose {
+    Definition,
+    RowFilter { input: usize },
+    ColumnMask { input: usize, column: String },
+}
+
+/// One position in the MV authorization pass. The access record at the same
+/// index supplies the exact subject, delegation, relation and required columns.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct SqlMvAccessOccurrence {
+    /// The enclosing view's index in this access list. An output policy
+    /// belongs outside the body of the view it protects.
+    pub parent_view: Option<usize>,
+    /// For a view in the definition, its index in view_dependencies().
+    pub definition_view: Option<usize>,
+    pub purpose: SqlMvReadPurpose,
+    pub source: Option<SqlMvScanUse>,
+    /// Referenced columns matched before checking mask readability.
+    pub matched_masks: novarocks_access_control::Names,
+    pub row_filter: bool,
+    pub column_mask: bool,
+}
+
+impl SqlMvAccessOccurrence {
+    pub fn prevents_substitution(&self) -> bool {
+        self.row_filter || self.column_mask || !self.matched_masks.is_empty()
+    }
+}
+
 /// Reads and refresh eligibility for an already admitted MV definition.
 #[derive(Debug, Clone, Default)]
 pub struct SqlMvPolicyAnalysis {
+    pub occurrences: Vec<SqlMvAccessOccurrence>,
     pub unknown_sources: Vec<crate::planning::mv::SqlMvUnknownSourceKind>,
-    pub named_references: Vec<crate::binding::SqlTableBindingId>,
     /// Hidden physical attributes read by a policy on this occurrence.
     pub physical_columns: Vec<(crate::binding::SqlTableBindingId, String)>,
     pub access: Box<[AccessRecord]>,
