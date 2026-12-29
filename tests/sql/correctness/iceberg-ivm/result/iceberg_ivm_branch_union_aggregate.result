@@ -1,5 +1,5 @@
 -- query 3
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 k1	1	10
 k1	1	100
@@ -7,14 +7,14 @@ k2	1	5
 k3	1	7
 
 -- query 7
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 k1	1	10
 k2	1	5
 k3	1	7
 
 -- query 11
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 k1	2	60
 k2	1	5

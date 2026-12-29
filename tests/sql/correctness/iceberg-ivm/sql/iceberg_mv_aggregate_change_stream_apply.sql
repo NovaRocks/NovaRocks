@@ -21,18 +21,19 @@
 --         then compare each MV with its full base query.
 -- Scope: relation aggregate merge cutover, __change_op merge sink apply, retraction delete, new group insert.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.orders_${uuid0} (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 CREATE TABLE ice_rest.ns_${uuid0}.fact_${uuid0} (
   id BIGINT NOT NULL,
   dim_id BIGINT,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 CREATE TABLE ice_rest.ns_${uuid0}.dim_${uuid0} (
   id BIGINT NOT NULL,
@@ -41,12 +42,12 @@ CREATE TABLE ice_rest.ns_${uuid0}.dim_${uuid0} (
 CREATE TABLE ice_rest.ns_${uuid0}.t1_${uuid0} (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 CREATE TABLE ice_rest.ns_${uuid0}.t2_${uuid0} (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 USE ice_rest.ns_${uuid0};
 

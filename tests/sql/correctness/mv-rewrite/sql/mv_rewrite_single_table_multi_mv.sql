@@ -30,6 +30,7 @@
 -- user_id has 5 distinct values, user_name 25 -> coarse MV 5 rows, fine MV
 -- 25 (user_id,user_name) pairs.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 
@@ -43,7 +44,7 @@ CREATE TABLE ice_rest.ns_${uuid0}.user_tags (
   dt VARCHAR,
   user_id INT,
   user_name VARCHAR,
-  tag_id INT
+  tag_id DECIMAL(20,0)
 ) WITH (format_version = 3);
 
 -- query 4

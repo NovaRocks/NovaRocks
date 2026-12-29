@@ -25,13 +25,14 @@
 -- Scope: Iceberg target MV, repartition, operation lifecycle, full rebuild,
 -- post-repartition incremental refresh for projection/filter.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.orders (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT,
+  amount DECIMAL(20,0),
   category VARCHAR
 ) WITH (format_version = 3);
 USE ice_rest.ns_${uuid0};
@@ -129,7 +130,7 @@ INSERT INTO ice_rest.ns_${uuid0}.customers VALUES
 CREATE TABLE ice_rest.ns_${uuid0}.join_orders (
   id BIGINT NOT NULL,
   customer_id BIGINT,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.join_orders VALUES
   ROW(101, 10, 100),
@@ -159,7 +160,7 @@ ORDER BY o.id;
 CREATE TABLE ice_rest.ns_${uuid0}.orders_extra (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT,
+  amount DECIMAL(20,0),
   category VARCHAR
 ) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.orders_extra VALUES

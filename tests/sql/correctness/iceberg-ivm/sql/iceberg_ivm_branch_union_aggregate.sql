@@ -23,18 +23,19 @@
 -- aggregate row is not merged or retracted.
 -- Scope: Independent original aggregate branches and a shared private state table.
 
+-- Use an exact decimal input for reversible SUM and rollup. Checked BIGINT partial sums cannot be reassociated.
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.t1 (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 CREATE TABLE ice_rest.ns_${uuid0}.t2 (
   id BIGINT NOT NULL,
   region VARCHAR,
-  amount BIGINT
+  amount DECIMAL(20,0)
 ) WITH (format_version = 3);
 USE ice_rest.ns_${uuid0};
 

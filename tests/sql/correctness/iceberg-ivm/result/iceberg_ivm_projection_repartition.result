@@ -1,40 +1,40 @@
 -- query 3
--- types	bigint	varchar	bigint	varchar
+-- types	bigint	varchar	decimal(20, 0)	varchar
 id	region	amount	category
 1	east	10	books
 2	west	20	games
 3	east	30	books
 
 -- query 5
--- types	bigint	varchar	bigint	varchar
+-- types	bigint	varchar	decimal(20, 0)	varchar
 id	region	amount	category
 2	west	20	games
 3	east	30	books
 5	west	40	toys
 
 -- query 7
--- types	bigint	varchar	bigint	varchar
+-- types	bigint	varchar	decimal(20, 0)	varchar
 id	region	amount	category
 2	west	20	games
 3	east	30	books
 5	west	40	toys
 
 -- query 9
--- types	bigint	varchar	bigint	varchar
+-- types	bigint	varchar	decimal(20, 0)	varchar
 id	region	amount	category
 2	west	20	games
 5	west	40	toys
 7	east	70	books
 
 -- query 10
--- types	bigint	varchar	bigint	varchar
+-- types	bigint	varchar	decimal(20, 0)	varchar
 id	region	amount	category
 2	west	20	games
 5	west	40	toys
 7	east	70	books
 
 -- query 13
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	1	70
 north	2	6
@@ -42,7 +42,7 @@ south	1	8
 west	2	60
 
 -- query 14
--- types	varchar	bigint	bigint
+-- types	varchar	bigint	decimal(38, 0)
 region	c	s
 east	1	70
 north	2	6
@@ -50,14 +50,14 @@ south	1	8
 west	2	60
 
 -- query 16
--- types	bigint	varchar	bigint
+-- types	bigint	varchar	decimal(20, 0)
 id	region	amount
 101	east	100
 102	west	200
 103	east	300
 
 -- query 17
--- types	bigint	varchar	bigint
+-- types	bigint	varchar	decimal(20, 0)
 id	region	amount
 101	east	100
 102	west	200
