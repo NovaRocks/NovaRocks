@@ -140,7 +140,7 @@ fn verify_binding(
             && binding.identity()? == id
             && binding.owner == "novarocks.mv"
             && binding.name == "binding"
-            && binding.format.version == 7,
+            && binding.format.version == 8,
         "inconsistent MV binding"
     );
     let marked = binding_view_anchor(&binding.bytes()?)?.policy_applied;
