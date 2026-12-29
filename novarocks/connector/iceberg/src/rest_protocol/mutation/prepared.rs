@@ -505,6 +505,58 @@ mod tests {
         ))
     }
 
+    // The same operation's refresh, prepared wire request and retained
+    // authorization are private to these REST endpoints.
+    #[tokio::test]
+    async fn refreshing_a_table_keeps_its_grant_until_a_new_operation_loads_it() {
+        use crate::catalog::SnapshotLoading::All;
+        use crate::rest_protocol::http::RequestContext;
+        use crate::rest_protocol::endpoints::tests::load_response;
+        const PATH: &str = "/v1/namespaces/db/tables/t";
+        let response = |grant: Option<&str>| {
+            let mut document = load_response(false);
+            if let Some(token) = grant {
+                document["config"] = serde_json::json!({"token":token});
+            }
+            Reply::json(200, &document)
+        };
+        let server=TestServer::start(Script::new()
+            .on("GET","/v1/config",Reply::json(200,&serde_json::json!({"defaults":{},"overrides":{}})))
+            .on_sequence("GET",PATH,vec![response(Some("first")),response(Some("second")),response(None),response(Some("second"))]));
+        let owner=crate::rest_protocol::auth::oauth2::tests::owner(
+            novarocks_cluster_types::ClusterRole::Coordinator,
+            &server,
+            crate::catalog_config::IcebergOAuth2DeploymentInput{token:Some("catalog"),..Default::default()}
+        );
+        let endpoints=Arc::new(RestEndpoints::new(
+            Arc::new(std::collections::HashMap::from([("uri".into(),server.url())])),
+            owner,crate::iceberg::Runtime::try_current().unwrap(),None,Default::default(),false
+        ));
+        let generation=novarocks_connector_types::testkit::local_connector_binding_epoch();
+        endpoints.publication_generation.bind(generation).unwrap();
+        let stop=StopSource::new();
+        let original=context(&stop);
+        let next=context(&stop);
+        let MutationRoute::CommitTable(table)=route() else {unreachable!()};
+        let request=RequestContext::from_connector(&original);
+        endpoints.load_table_with_snapshots_in(&table,false,All,&request).await.unwrap();
+        for _ in 0..2 {
+            endpoints.reload_commit_base(&table,false,All,&RequestContext::from_connector(&original)).await.unwrap();
+        }
+        endpoints.load_table_with_snapshots_in(&table,false,All,&RequestContext::from_connector(&next)).await.unwrap();
+        for (operation,expected) in [(&original,"Bearer first"),(&next,"Bearer second")] {
+            let prepared=PreparedRestMutation::prepare(
+                endpoints.clone(),route(),&descriptor(),generation,operation,expectation(),false
+            ).await.unwrap();
+            assert_eq!(prepared.request.headers()["authorization"],expected);
+        }
+        let gets=server.requests_to("GET",PATH);
+        assert_eq!(gets.len(),4);
+        for (request,expected) in gets.iter().zip(["Bearer catalog","Bearer first","Bearer first","Bearer catalog"]) {
+            assert_eq!(request.header("authorization"),Some(expected));
+        }
+    }
+
     #[tokio::test]
     async fn exact_wire_body_and_supported_key_survive_statement_stop_until_evidence() {
         let reply = serde_json::json!({"metadata-location":"s3://warehouse/t/metadata/v2.json", "metadata":{"table-uuid":Uuid::nil()}});

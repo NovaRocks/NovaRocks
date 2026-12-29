@@ -1407,7 +1407,7 @@ fn retryable(error: ConnectorError) -> ConnectorError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::rest_protocol) mod tests {
     //! NovaRocks read endpoints against a scripted server, through the real
     //! connector-owned session: request split (L27), one session per generation (L2,
     //! L28), the delegation header per call site (L23) and read error classes
@@ -1534,7 +1534,7 @@ mod tests {
         serde_json::to_value(metadata).unwrap()
     }
 
-    fn load_response(credentials: bool) -> serde_json::Value {
+    pub(in crate::rest_protocol) fn load_response(credentials: bool) -> serde_json::Value {
         let mut response = serde_json::json!({
             "metadata-location": "s3://warehouse/db/t/metadata/00001.metadata.json",
             "metadata": table_metadata_json(&[]),

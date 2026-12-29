@@ -69,15 +69,18 @@ impl UserSessions {
         let now = Instant::now();
         // One generation has a fixed idle timeout. Only the oldest entries
         // can expire, so a hit does not scan every query from the last hour.
-        while sessions.front().is_some_and(|(_, (used, _))| now.duration_since(*used) >= timeout) {
+        while sessions
+            .front()
+            .is_some_and(|(_, (used, _))| now.duration_since(*used) >= timeout)
+        {
             sessions.pop_front();
         }
-        if let Some((used,session))=sessions.to_back(key) {
-            *used=now;
+        if let Some((used, session)) = sessions.to_back(key) {
+            *used = now;
             return session.clone();
         }
-        let session=Arc::new(ChildSession::new(key.id()));
-        sessions.insert(key.clone(),(now,session.clone()));
+        let session = Arc::new(ChildSession::new(key.id()));
+        sessions.insert(key.clone(), (now, session.clone()));
         session
     }
 }

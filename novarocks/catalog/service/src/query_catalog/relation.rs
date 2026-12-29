@@ -207,7 +207,14 @@ pub async fn observe_dependency_table(
         bindings
             .require_catalog_observation_allowed()
             .map_err(CatalogResolutionError::failed)?;
-        let metadata = observe_table_input(pin, &identity, &context, state.inputs.contains_key(&key.0), io).await;
+        let metadata = observe_table_input(
+            pin,
+            &identity,
+            &context,
+            state.inputs.contains_key(&key.0),
+            io,
+        )
+        .await;
         let original = match metadata {
             Err(e) if e.kind() == ConnectorErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(CatalogResolutionError::from_connector(e)),

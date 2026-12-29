@@ -27,7 +27,7 @@ use crate::rest_protocol::test_server::{Reply, Script, TestServer, wait_until_re
 
 const PATH: &str = "/idp/token";
 
-fn owner(
+pub(in crate::rest_protocol) fn owner(
     role: ClusterRole,
     server: &TestServer,
     oauth2: IcebergOAuth2DeploymentInput<'_>,

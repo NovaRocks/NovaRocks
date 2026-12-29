@@ -502,4 +502,4 @@ fn token_expired() -> BindingStepError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::rest_protocol) mod tests;
