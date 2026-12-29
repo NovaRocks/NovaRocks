@@ -62,13 +62,29 @@ impl ObjectSession {
         context: &RequestContext,
         headers: &mut HeaderMap,
     ) -> Result<(), AttemptFailure> {
+        let now = Instant::now();
+        let refresh = owner
+            .effective_policy()
+            .is_some_and(|policy| policy.refresh && policy.exchange);
         let token = match &self.grant {
             Some(grant) => {
-                self.child
-                    .authorize(owner, context, grant.clone(), self.actor.clone())
-                    .await?
+                // An expired typed child may repeat its original exchange.
+                // Reacquire the same actor only if both grants have expired.
+                let actor = if refresh
+                    && matches!(grant, ChildGrant::Typed { .. })
+                    && self.actor.is_expired(now)
+                    && self.child.expired(now)
+                {
+                    let super::super::Credential::Deployment(role) = &owner.credential else {
+                        return Err(AttemptFailure::local(token_expired()));
+                    };
+                    role.authorization(owner, context).await?
+                } else {
+                    self.actor.clone()
+                };
+                self.child.authorize(owner, context, grant.clone(), actor).await?
             }
-            None if self.actor.reusable(Instant::now(),owner.effective_policy().is_some_and(|p|p.refresh && p.exchange)) => self.actor.clone(),
+            None if self.actor.reusable(now, refresh) => self.actor.clone(),
             None => return owner.authorize_in(headers, context).await,
         };
         super::super::policy::delegation(headers, owner.persistent.vended);

@@ -194,7 +194,6 @@ impl PreparedRestMutation {
         };
         let principal_scope = if endpoints.owner().has_deployed_oauth() {
             RecoveryPrincipalScope::Operation {
-                generation: generation.to_bytes(),
                 operation: operation
                     .as_ref()
                     .map_or_else(|| Uuid::now_v7().into_bytes(), |s| s.id()),
@@ -570,17 +569,8 @@ mod tests {
             .load_table_with_snapshots_in(&table, false, All, &request)
             .await
             .unwrap();
-        for _ in 0..2 {
-            endpoints
-                .reload_commit_base(
-                    &table,
-                    false,
-                    All,
-                    &RequestContext::from_connector(&original),
-                )
-                .await
-                .unwrap();
-        }
+        endpoints.load_table_with_snapshots_in(&table, false, All, &RequestContext::from_connector(&original)).await.unwrap();
+        endpoints.reload_commit_base(&table, false, All, &RequestContext::from_connector(&original)).await.unwrap();
         endpoints
             .load_table_with_snapshots_in(
                 &table,

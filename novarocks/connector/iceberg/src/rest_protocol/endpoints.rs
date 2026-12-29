@@ -598,16 +598,16 @@ impl RestEndpoints {
         binding: &SessionBinding,
         url: String,
         context: &RequestContext,
-        refresh: bool,
     ) -> Result<(FrozenLoadTable, RestDelegation), TableLoadError> {
         const OPERATION: &str = "load table";
         if delegated {
             self.authorize_credential_destination(&url)?;
         }
         let mut headers = self.request_headers(binding);
-        let operation = refresh
-            .then(|| self.object_session(context, table, false))
-            .flatten();
+        // Supplemental metadata (including refs followed by all snapshots)
+        // belongs to the same table operation as the original load. Fresh
+        // operations and post-publication observations have a new scope.
+        let operation = self.object_session(context, table, false);
         match &operation {
             Some(session) => session.authorize(&self.owner, context, &mut headers).await,
             None => self.owner.authorize_in(&mut headers, context).await,
@@ -671,7 +671,7 @@ impl RestEndpoints {
         }
         url.query_pairs_mut().append_pair("snapshots", "all");
         let (loaded, _) = self
-            .load_table_request(table, false, &binding, url.into(), &request_context, false)
+            .load_table_request(table, false, &binding, url.into(), &request_context)
             .await?;
         context.check_active()?;
         crate::catalog::metadata_read::complete_metadata(
@@ -714,7 +714,6 @@ impl RestEndpoints {
             &binding,
             binding.load_table_url(table, snapshots)?,
             context,
-            false,
         )
         .await
     }
@@ -726,16 +725,8 @@ impl RestEndpoints {
         snapshots: crate::catalog::SnapshotLoading,
         context: &RequestContext,
     ) -> Result<FrozenLoadTable, ConnectorError> {
-        let binding = self.binding_in(context).await?;
         let (frozen, _) = self
-            .load_table_request(
-                table,
-                delegated,
-                &binding,
-                binding.load_table_url(table, snapshots)?,
-                context,
-                true,
-            )
+            .load_table_with_snapshots_in(table, delegated, snapshots, context)
             .await?;
         Ok(frozen)
     }

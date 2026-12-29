@@ -112,6 +112,10 @@ impl ChildSession {
         }
     }
 
+    pub(super) fn expired(&self, now: Instant) -> bool {
+        self.token.ready().is_some_and(|token| token.is_expired(now))
+    }
+
     pub(super) async fn authorize(
         &self,
         owner: &RestAuthOwner,
