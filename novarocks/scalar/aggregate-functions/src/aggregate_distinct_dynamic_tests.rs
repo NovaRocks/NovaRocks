@@ -283,3 +283,53 @@ fn numeric_distinct_actual_metadata_constructor_refusal_is_typed_and_never_publi
         assert_released(&host);
     }
 }
+
+#[test]
+fn checked_distinct_sum_preserves_first_contributions_across_merge() {
+    use super::super::aggregate_distinct_numeric as core;
+    use arrow_schema::DataType;
+    use novarocks_failure_types::FailureProjection;
+    let host = Arc::new(Host::default());
+    for (second, third) in [(1i64, -1i64), (-1, 1)] {
+        let mut work = EvaluationCheckpoints::new(&Control);
+        let mut partial = NumericDistinctState::new(host.clone())
+            .unwrap()
+            .preserve_order(8);
+        for key in [i64::MAX, second, second, third] {
+            partial.insert(&key.to_le_bytes(), &mut work).unwrap();
+        }
+        let mut buffer = partial.buffer();
+        core::serialize_set_into(&partial, &mut buffer, &mut work).unwrap();
+        let mut merged = NumericDistinctState::new(host.clone())
+            .unwrap()
+            .preserve_order(8);
+        merged.insert(&i64::MAX.to_le_bytes(), &mut work).unwrap();
+        core::visit_serialized_keys_with_work(&buffer.bytes, 8, &mut work, |bytes, work| {
+            merged.insert(bytes, work)
+        })
+        .unwrap();
+        for state in [&partial, &merged] {
+            let sum = core::sum_from_set(state, &DataType::Int64, &DataType::Int64, &mut work);
+            if second == 1 {
+                assert_eq!(
+                    sum.unwrap_err().failure_fact(),
+                    novarocks_functions::DataFailureReason::NumericOutOfRange.failure_fact()
+                );
+            } else {
+                assert_eq!(
+                    sum.unwrap()
+                        .as_any()
+                        .downcast_ref::<arrow_array::Int64Array>()
+                        .unwrap()
+                        .value(0),
+                    i64::MAX
+                );
+            }
+        }
+        assert_eq!(
+            host.ledger.lock().unwrap().bytes,
+            partial.retained_bytes() + merged.retained_bytes() + buffer.bytes.capacity()
+        );
+    }
+    assert_released(&host);
+}

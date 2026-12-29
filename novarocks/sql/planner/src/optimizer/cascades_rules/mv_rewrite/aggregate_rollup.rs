@@ -252,12 +252,13 @@ pub(crate) fn plan_rollup(
                 continue;
             }
             // Subtotals can hide an overflowing BIGINT input step or introduce
-            // a new one. Only the same-grain original result is reusable.
+            // a new one. REAL subtotals also round the DOUBLE state before
+            // the final addition. Both are reusable at the original grain.
             let binding = q.source.binding();
             if binding.aggregate_semantics() == Some(novarocks_functions::AggregateSemantics::Sum)
                 && matches!(&binding.selected.result_type,
                     novarocks_functions::FunctionResultType::Scalar(result)
-                        if result.data_type() == &arrow::datatypes::DataType::Int64)
+                        if matches!(result.data_type(), arrow::datatypes::DataType::Int64 | arrow::datatypes::DataType::Float32))
             {
                 return Ok(None);
             }

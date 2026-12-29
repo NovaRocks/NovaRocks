@@ -235,8 +235,8 @@ pub fn checked_state_batch_bytes(
     Ok(required as usize)
 }
 
-/// Storage supplies its existing iteration order. This is part of legacy
-/// floating accumulation and must not be replaced by insertion order or sorting.
+/// Serialization and accumulation share the storage order. Checked integer
+/// sums preserve arrival order. Floating point sets keep their hash iteration.
 pub trait NumericDistinctSet {
     fn len(&self) -> usize;
     fn keys(&self) -> impl Iterator<Item = &[u8]>;

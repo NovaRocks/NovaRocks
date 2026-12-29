@@ -128,7 +128,14 @@ impl PreparedAggregateKernel for DistinctNumericKernel {
                 invalid("allocation-tracked numeric DISTINCT requires a host allocator")
             })?;
             work.step()?;
-            NumericDistinctState::new(host)
+            let state = NumericDistinctState::new(host)?;
+            if self.operation == DistinctOperation::Sum && self.output_type() == &DataType::Int64 {
+                let width = core::numeric_key_width(self.source_type())
+                    .map_err(core::DistinctComputationError::into_kernel_failure)?;
+                Ok(state.preserve_order(width))
+            } else {
+                Ok(state)
+            }
         })
     }
     fn prepare_update<'a>(

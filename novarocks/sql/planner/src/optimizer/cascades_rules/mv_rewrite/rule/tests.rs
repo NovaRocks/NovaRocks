@@ -80,6 +80,7 @@ fn spjg_descriptor_for_test(plan: &LogicalPlanNode) -> (SpjgDescriptor, ScalarAr
 // retain its original input steps and is covered in aggregate_rollup/tests.
 fn fixture_type(name: &str) -> DataType {
     match name {
+        "real_amount" => DataType::Float32,
         "amount" | "s" | "first_sum" | "second_sum" => DataType::Decimal128(38, 2),
         _ => DataType::Int64,
     }
