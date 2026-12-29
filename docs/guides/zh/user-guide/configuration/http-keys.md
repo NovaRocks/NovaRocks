@@ -244,6 +244,46 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 `config.properties` · FE · 可选字符串。示例为 `http-server.authentication.oauth2.domain-hint=example.org`。
 
+### `http-server.authentication.oauth2.refresh-tokens`
+
+<!-- doc:config config.properties -->
+
+启用后，FE 为浏览器登录签发受保护的会话。只有提供方返回刷新令牌时才能按需续期。关闭时请移除以下四个专用配置项。
+
+`config.properties` · FE · 布尔值，默认 `false`。示例为 `http-server.authentication.oauth2.refresh-tokens=true`。
+
+### `http-server.authentication.oauth2.refresh-tokens.secret-key`
+
+<!-- doc:config config.properties -->
+
+用于加密会话的独立 AES 密钥。非空值使用标准 Base64 编码，解码后为 16、24 或 32 字节。省略或留空时 FE 在启动时生成随机密钥，重启后原会话需要重新登录。
+
+`config.properties` · FE · 可选秘密字符串，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.secret-key=${ENV:SQL_SESSION_KEY}`。
+
+### `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout`
+
+<!-- doc:config config.properties -->
+
+从每次签发开始计算的会话有效期。建议不超过提供方的刷新令牌寿命。内层访问令牌独立到期。
+
+`config.properties` · FE · 时长，默认 `1h`，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout=45m`。
+
+### `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer`
+
+<!-- doc:config config.properties -->
+
+设置 FE 会话的签发者前缀。有效值在前缀后追加下划线和节点版本。版本改变后需要重新登录。
+
+`config.properties` · FE · 非空字符串，默认 `Trino_coordinator`，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer=analytics`。
+
+### `http-server.authentication.oauth2.refresh-tokens.issued-token.audience`
+
+<!-- doc:config config.properties -->
+
+限定 FE 所签发会话的受众。此项与提供方访问令牌的受众校验相互独立。
+
+`config.properties` · FE · 非空字符串，默认 `Trino_coordinator`，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.issued-token.audience=analytics-clients`。
+
 ### `http-server.authentication.oauth2.oidc.discovery`
 
 <!-- doc:config config.properties -->
