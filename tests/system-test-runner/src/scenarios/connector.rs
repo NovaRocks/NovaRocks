@@ -1,6 +1,9 @@
 #[path = "storage_control_plan.rs"]
 mod storage_control_plan;
 
+#[path = "connector_scan_metrics.rs"]
+mod scan_metrics;
+
 #[path = "connector_control_plan.rs"]
 pub(super) mod connector_control_plan;
 
@@ -458,7 +461,7 @@ struct IcebergScanData {
 
 impl IcebergScanData {
     fn control_recipe() -> Recipe {
-        Recipe::statements(vec![
+        let mut specs = vec![
             Spec::observed(
                 count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
                 &[READER, GRPC],
@@ -467,7 +470,9 @@ impl IcebergScanData {
                 sum_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
                 &[READER, GRPC],
             ),
-        ])
+        ];
+        specs.extend(scan_metrics::specs());
+        Recipe::statements(specs)
     }
 }
 
@@ -477,13 +482,34 @@ impl Scenario for IcebergScanData {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
+        let mut declaration = crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
                 "reader and Task protocol for the Iceberg scan",
-            ))
+            ));
+        use novarocks_test_functional_catalog::InputKind;
+        for (file, kind) in [
+            ("src/scenarios/connector_scan_metrics.rs", InputKind::Member),
+            (
+                "src/scenarios/trino_protocol/query_observation.rs",
+                InputKind::Container,
+            ),
+            (
+                "src/scenarios/connector_control_plan.rs",
+                InputKind::Container,
+            ),
+            (
+                "src/scenarios/sql_execution_controls.rs",
+                InputKind::Container,
+            ),
+        ] {
+            declaration
+                .owned_inputs
+                .push(crate::scenario::definition_input(file, kind));
+        }
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -494,9 +520,10 @@ impl Scenario for IcebergScanData {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config(&self, scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = connector_control_plan::launch_config();
         apply_reader_cache(&mut launch.config_overlay);
+        scan_metrics::policy(scenario_root, &mut launch)?;
         Ok(launch)
     }
 
@@ -563,6 +590,7 @@ impl Scenario for IcebergScanData {
                 bail!("connector read summed {summed:?}, expected [45000150000]");
             }
 
+            scan_metrics::verify(context, &self.controls)?;
             context.action("assert splits reached more than one backend process");
             let logs =
                 wait_for_backend_logs(context, "observe connector split assignments", |logs| {
