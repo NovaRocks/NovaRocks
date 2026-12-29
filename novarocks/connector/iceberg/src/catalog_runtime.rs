@@ -175,12 +175,7 @@ async fn assemble_rest_generation(
             None,
         ),
         RestGenerationAccess::Deployed(access) => (
-            RestAuthOwner::for_deployment(
-                &access,
-                persistent,
-                http,
-                activity,
-            )?,
+            RestAuthOwner::for_deployment(&access, persistent, http, activity)?,
             Some(access),
         ),
     };

@@ -88,7 +88,10 @@ struct TokenEndpoint {
 }
 
 impl TokenEndpoint {
-    fn parse(uri: IcebergDeploymentText<'_>, catalog_uri: &IcebergDeploymentText<'_>) -> Result<Self, Error> {
+    fn parse(
+        uri: IcebergDeploymentText<'_>,
+        catalog_uri: &IcebergDeploymentText<'_>,
+    ) -> Result<Self, Error> {
         let value = uri.value;
         if value.is_empty()
             || value.starts_with('/')
@@ -104,7 +107,11 @@ impl TokenEndpoint {
                 private: uri.sensitive,
             });
         }
-        if value.split(['/', '?']).next().is_some_and(|part| part.contains(':')) {
+        if value
+            .split(['/', '?'])
+            .next()
+            .is_some_and(|part| part.contains(':'))
+        {
             return Err(Error::InvalidOAuthServerUri);
         }
         Ok(Self {
@@ -135,7 +142,10 @@ impl IcebergOAuth2Deployment {
 
     /// Resolve against the catalog URI authorized for this phase. A catalog
     /// URI may change during discovery, but an absolute token endpoint may not.
-    pub fn server_uri_for(&self, catalog_uri: &str) -> Result<Url, IcebergRestDeploymentPreflightError> {
+    pub fn server_uri_for(
+        &self,
+        catalog_uri: &str,
+    ) -> Result<Url, IcebergRestDeploymentPreflightError> {
         match &self.server_uri {
             Some(endpoint) => match &endpoint.relative_path {
                 Some(path) => relative_endpoint(catalog_uri, path),
@@ -323,7 +333,9 @@ impl fmt::Display for IcebergRestDeploymentPreflightError {
                 "Iceberg OAuth2 requires an HTTP(S) URI or a relative token endpoint path"
             }
             Self::InvalidSession => "Iceberg REST session supports NONE or USER",
-            Self::InvalidSessionTimeout => "Iceberg REST session timeout requires a nonnegative duration",
+            Self::InvalidSessionTimeout => {
+                "Iceberg REST session timeout requires a nonnegative duration"
+            }
             Self::UserSessionWithVending => {
                 "Iceberg REST USER sessions do not yet support vended storage credentials"
             }
@@ -342,12 +354,14 @@ type Error = IcebergRestDeploymentPreflightError;
 pub fn prepare_role_rest_deployment_configuration(
     input: IcebergRestDeploymentInput<'_>,
 ) -> Result<PreparedIcebergRestDeployment, IcebergRestDeploymentPreflightError> {
-    let session = rest_session(input.session.unwrap_or("NONE")).map_err(|_| Error::InvalidSession)?;
+    let session =
+        rest_session(input.session.unwrap_or("NONE")).map_err(|_| Error::InvalidSession)?;
     if session == IcebergRestSession::User && input.vended_credentials_enabled {
         return Err(Error::UserSessionWithVending);
     }
-    let session_timeout_ms = session_timeout_ms(input.session_timeout.unwrap_or(DEFAULT_SESSION_TIMEOUT))
-        .ok_or(Error::InvalidSessionTimeout)?;
+    let session_timeout_ms =
+        session_timeout_ms(input.session_timeout.unwrap_or(DEFAULT_SESSION_TIMEOUT))
+            .ok_or(Error::InvalidSessionTimeout)?;
     let coordinator = input.role == ClusterRole::Coordinator;
     let (uri, deployed_origin, oauth2) = if coordinator || input.vended_credentials_enabled {
         let uri = input.uri.ok_or(Error::MissingUri)?;

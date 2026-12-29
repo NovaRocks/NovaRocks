@@ -189,20 +189,23 @@ pub(crate) async fn establish_in(
     let config: Configuration =
         serde_json::from_slice(&bytes).map_err(|_| BindingFailure::InvalidServerConfig)?;
     // ConfigResponse.merge applies deletion only after all three layers.
-    let mut values=config.defaults;
-    values.extend(properties.iter().map(|(k,v)|(k.clone(),Some(v.clone()))));
-    values.insert("uri".into(),Some(owner.persistent().uri().to_owned()));
+    let mut values = config.defaults;
+    values.extend(properties.iter().map(|(k, v)| (k.clone(), Some(v.clone()))));
+    values.insert("uri".into(), Some(owner.persistent().uri().to_owned()));
     owner.client_parameters(&mut values);
     values.extend(config.overrides);
-    let merged=values.into_iter().filter_map(|(key,value)|value.map(|v|(key,v))).collect();
+    let merged = values
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|v| (key, v)))
+        .collect();
     let mut binding = SessionBinding::from_merged_properties(&merged, owner.persistent())?;
     binding.record_deployment_path_sources(
         owner.persistent().uri(),
         properties.get("prefix").map(String::as_str),
     );
     binding.set_capabilities(config.endpoints, capability(config.lifetime.as_deref()))?;
-    owner.establish_policy(&merged,binding.uri())?;
-    binding.policy=owner.effective_policy().cloned();
+    owner.establish_policy(&merged, binding.uri())?;
+    binding.policy = owner.effective_policy().cloned();
     Ok(binding)
 }
 

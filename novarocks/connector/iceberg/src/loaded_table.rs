@@ -902,8 +902,12 @@ pub(crate) struct IcebergAttemptTableAccess {
 }
 
 impl IcebergAttemptTableAccess {
-    pub(crate) fn with_authorized_access(&self,authorized:&Self)->Self{
-        Self{renewal:authorized.renewal.clone(),readonly:authorized.readonly,..self.clone()}
+    pub(crate) fn with_authorized_access(&self, authorized: &Self) -> Self {
+        Self {
+            renewal: authorized.renewal.clone(),
+            readonly: authorized.readonly,
+            ..self.clone()
+        }
     }
 
     pub(crate) fn freeze(table: IcebergPhysicalTable) -> Self {

@@ -222,11 +222,13 @@ pub async fn prepare_change_read<M: Default>(
     catalogs: Option<&dyn crate::CatalogApplicationPort>,
     controls: &crate::ConnectorControlHost,
 ) -> Result<PreparedChangeRead, SqlCompileError> {
-    let subject=need.invocation().subject();
-    let context=&novarocks_query::preparation::bindings::for_subject(context,subject);
+    let subject = need.invocation().subject();
+    let context = &novarocks_query::preparation::bindings::for_subject(context, subject);
     let key = QueryTableBindingKey::table_changes(selectors, need);
     if let Some(id) = bindings
-        .resolved_for(&key,subject).transpose().map_err(CatalogResolutionError::into_compile)?
+        .resolved_for(&key, subject)
+        .transpose()
+        .map_err(CatalogResolutionError::into_compile)?
     {
         let known = bindings.binding(id).map_err(SqlCompileError::Compilation)?;
         let table = novarocks_sql::planning::catalog::catalog_table(&known.resolved);
@@ -244,7 +246,7 @@ pub async fn prepare_change_read<M: Default>(
     let name = &selectors.relation;
     let (original, pin) = {
         let mut sources = bindings.table_changes_sources.lock().await;
-        let source_key=(name.clone(),subject.clone());
+        let source_key = (name.clone(), subject.clone());
         if let Some(pair) = sources.get(&source_key) {
             pair.clone()
         } else {
@@ -351,7 +353,7 @@ impl ChangeSource {
         let Self { original, pin } = self;
         let key = QueryTableBindingKey::table_changes(selectors, need);
         let id = bindings
-            .insert_for(key,need.invocation().subject(), |id| {
+            .insert_for(key, need.invocation().subject(), |id| {
                 let fact = TableChangesFact::new(need, selectors, id, columns.clone())
                     .map_err(|error| error.to_string())?;
                 Ok(QueryTableBinding {

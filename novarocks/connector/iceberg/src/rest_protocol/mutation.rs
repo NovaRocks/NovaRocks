@@ -434,7 +434,7 @@ impl RestEndpoints {
             .await
             .expect("the legacy read context has no original MIO admission source");
         let (read, document) = match (expect.endpoint().response_shape(), body) {
-            (Some(shape), Some(body)) => read_view(shape, expect, body, keep_document,None).await,
+            (Some(shape), Some(body)) => read_view(shape, expect, body, keep_document, None).await,
             // A drop's success body must be empty (L24); its bytes are only
             // counted, never kept.
             (None, Some(body)) => (read_empty(body).await, None),
@@ -460,16 +460,16 @@ async fn read_view(
     expect: &AttributionExpectation,
     body: ResponseBody,
     keep_document: bool,
-    capture:Option<&mut super::object_config::Capture>,
+    capture: Option<&mut super::object_config::Capture>,
 ) -> (BodyRead<MutationView>, Option<Vec<u8>>) {
     let view = match shape {
-        ResponseShape::Table => stream(body, table_sink(expect), keep_document,capture)
+        ResponseShape::Table => stream(body, table_sink(expect), keep_document, capture)
             .await
             .map(|(view, document)| (MutationView::Table(view), document)),
-        ResponseShape::Namespace => stream(body, NamespaceSink::new(), keep_document,capture)
+        ResponseShape::Namespace => stream(body, NamespaceSink::new(), keep_document, capture)
             .await
             .map(|(view, document)| (MutationView::Namespace(view), document)),
-        ResponseShape::View => stream(body, ViewMutationSink::new(), keep_document,capture)
+        ResponseShape::View => stream(body, ViewMutationSink::new(), keep_document, capture)
             .await
             .map(|(view, document)| (MutationView::View(view), document)),
     };
@@ -501,13 +501,15 @@ async fn stream<S: ViewSink>(
     mut body: ResponseBody,
     sink: S,
     keep_document: bool,
-    mut capture:Option<&mut super::object_config::Capture>,
+    mut capture: Option<&mut super::object_config::Capture>,
 ) -> Result<(S::View, Option<Vec<u8>>), BodyReadFailure> {
     let mut scanner = JsonScanner::new(sink);
     let mut document = keep_document.then(Vec::new);
     while let Some(chunk) = body.next_chunk().await.map_err(read_failure)? {
         scanner.feed(&chunk).map_err(scan_failure)?;
-        if let Some(capture)=capture.as_mut(){capture.push(&chunk);}
+        if let Some(capture) = capture.as_mut() {
+            capture.push(&chunk);
+        }
         if let Some(document) = &mut document {
             document.extend_from_slice(&chunk);
         }

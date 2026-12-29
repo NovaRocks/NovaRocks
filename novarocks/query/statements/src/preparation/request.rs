@@ -177,7 +177,10 @@ pub fn connector_request_context_for_execution(
     let context = with_connector_session(
         context,
         execution.session_property_inputs().clone(),
-        execution.sql_semantics().statement_time().map(|time| time.zone.name()),
+        execution
+            .sql_semantics()
+            .statement_time()
+            .map(|time| time.zone.name()),
     );
     #[cfg(novarocks_dev_controls)]
     if let Some(nomination) = execution.test_statement_nomination() {
@@ -255,7 +258,9 @@ pub fn connector_session(
     }
     novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
         uuid::Uuid::now_v7().to_string(),
-        context.access_identity().map_or("", |subject| subject.user().as_ref()),
+        context
+            .access_identity()
+            .map_or("", |subject| subject.user().as_ref()),
         "UTC",
         "en_US",
         std::time::SystemTime::now(),

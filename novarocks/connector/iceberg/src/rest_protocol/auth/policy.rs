@@ -28,85 +28,134 @@ const EXPIRES: &str = "token-expires-in-ms";
 pub(crate) use novarocks_connector_api::connector::CredentialSessionPolicy as SessionPolicy;
 
 impl RestAuthOwner {
-    pub(crate) fn client_parameters(&self, merged: &mut HashMap<String,Option<String>>) {
-        let Some(access) = &self.access else {return};
-        merged.insert(TIMEOUT.to_owned(),Some(access.session_timeout_ms().to_string()));
-        if let Some(auth)=access.oauth2(){
-            for (key,enabled) in [(REFRESH,auth.token_refresh_enabled()),(EXCHANGE,auth.token_exchange_enabled())]{
-                merged.insert(key.to_owned(),Some(enabled.to_string()));
+    pub(crate) fn client_parameters(&self, merged: &mut HashMap<String, Option<String>>) {
+        let Some(access) = &self.access else { return };
+        merged.insert(
+            TIMEOUT.to_owned(),
+            Some(access.session_timeout_ms().to_string()),
+        );
+        if let Some(auth) = access.oauth2() {
+            for (key, enabled) in [
+                (REFRESH, auth.token_refresh_enabled()),
+                (EXCHANGE, auth.token_exchange_enabled()),
+            ] {
+                merged.insert(key.to_owned(), Some(enabled.to_string()));
             }
-            if let Some(scope)=auth.identity().scope(){
-                merged.insert(PROP_SCOPE.to_owned(), Some(scope.expose_secret().to_owned()));
+            if let Some(scope) = auth.identity().scope() {
+                merged.insert(
+                    PROP_SCOPE.to_owned(),
+                    Some(scope.expose_secret().to_owned()),
+                );
             }
         }
     }
 
-    pub(crate) fn establish_policy(&self, merged:&HashMap<String,String>, uri:&str)->Result<(),BindingFailure>{
-        let Some(access)=&self.access else{return Ok(())};
-        let Some(deployment)=access.oauth2() else{return Ok(())};
-        let persistent=&self.persistent;
-        let invalid=BindingFailure::InvalidServerConfig;
-        let endpoint=deployment.server_uri_for(uri).map_err(|_|invalid)?;
-        if endpoint.as_str()!=persistent.token_endpoint && !access.allows_credential_request(&endpoint){
+    pub(crate) fn establish_policy(
+        &self,
+        merged: &HashMap<String, String>,
+        uri: &str,
+    ) -> Result<(), BindingFailure> {
+        let Some(access) = &self.access else {
+            return Ok(());
+        };
+        let Some(deployment) = access.oauth2() else {
+            return Ok(());
+        };
+        let persistent = &self.persistent;
+        let invalid = BindingFailure::InvalidServerConfig;
+        let endpoint = deployment.server_uri_for(uri).map_err(|_| invalid)?;
+        if endpoint.as_str() != persistent.token_endpoint
+            && !access.allows_credential_request(&endpoint)
+        {
             return Err(invalid);
         }
-        if let Some(supplied)=merged.get(PROP_OAUTH2_SERVER_URI){
-            let resolved=if supplied.starts_with("http://") || supplied.starts_with("https://") {
+        if let Some(supplied) = merged.get(PROP_OAUTH2_SERVER_URI) {
+            let resolved = if supplied.starts_with("http://") || supplied.starts_with("https://") {
                 supplied.clone()
             } else {
-                format!("{}/{}",uri.trim_end_matches('/'),supplied)
+                format!("{}/{}", uri.trim_end_matches('/'), supplied)
             };
-            if reqwest::Url::parse(&resolved).ok().as_ref()!=Some(&endpoint) {
+            if reqwest::Url::parse(&resolved).ok().as_ref() != Some(&endpoint) {
                 return Err(invalid);
             }
         }
-        let flag=|name|match merged.get(name){
-            None=>Ok(true),
-            Some(value) if value.eq_ignore_ascii_case("true")=>Ok(true),
-            Some(value) if value.eq_ignore_ascii_case("false")=>Ok(false),
-            _=>Err(invalid),
+        let flag = |name| match merged.get(name) {
+            None => Ok(true),
+            Some(value) if value.eq_ignore_ascii_case("true") => Ok(true),
+            Some(value) if value.eq_ignore_ascii_case("false") => Ok(false),
+            _ => Err(invalid),
         };
-        let scope=merged.get(PROP_SCOPE).map_or(DEFAULT_SCOPE,String::as_str);
-        let policy=SessionPolicy {
-            catalog_uri_override:(uri!=persistent.uri()).then(||uri.to_string()),
-            timeout_ms:merged.get(TIMEOUT).map(|s|s.parse::<u64>()).transpose().map_err(|_|invalid)?.unwrap_or(3_600_000),
-            refresh:flag(REFRESH)?,
-            exchange:flag(EXCHANGE)?,
-            expires_in_ms:merged.get(EXPIRES).map(|s|s.parse::<i64>()).transpose().map_err(|_|invalid)?,
-            scope:(scope!=persistent.scope.expose_secret()).then(||scope.to_owned()),
-            audience:merged.get(PROP_AUDIENCE).cloned(),
-            resource:merged.get(PROP_RESOURCE).cloned(),
+        let scope = merged.get(PROP_SCOPE).map_or(DEFAULT_SCOPE, String::as_str);
+        let policy = SessionPolicy {
+            catalog_uri_override: (uri != persistent.uri()).then(|| uri.to_string()),
+            timeout_ms: merged
+                .get(TIMEOUT)
+                .map(|s| s.parse::<u64>())
+                .transpose()
+                .map_err(|_| invalid)?
+                .unwrap_or(3_600_000),
+            refresh: flag(REFRESH)?,
+            exchange: flag(EXCHANGE)?,
+            expires_in_ms: merged
+                .get(EXPIRES)
+                .map(|s| s.parse::<i64>())
+                .transpose()
+                .map_err(|_| invalid)?,
+            scope: (scope != persistent.scope.expose_secret()).then(|| scope.to_owned()),
+            audience: merged.get(PROP_AUDIENCE).cloned(),
+            resource: merged.get(PROP_RESOURCE).cloned(),
         };
-        self.install_policy(policy,uri)
+        self.install_policy(policy, uri)
     }
 
-    pub(crate) fn install_policy(&self, policy:SessionPolicy, uri:&str)->Result<(),BindingFailure>{
-        let Some(access)=&self.access else{return Err(BindingFailure::InvalidServerConfig)};
-        let Some(deployment)=access.oauth2() else{return Ok(())};
-        let mut config=(*self.persistent).clone();
-        let endpoint=deployment.server_uri_for(uri).map_err(|_|BindingFailure::InvalidServerConfig)?;
-        if endpoint.as_str()!=config.token_endpoint && !access.allows_credential_request(&endpoint){
+    pub(crate) fn install_policy(
+        &self,
+        policy: SessionPolicy,
+        uri: &str,
+    ) -> Result<(), BindingFailure> {
+        let Some(access) = &self.access else {
+            return Err(BindingFailure::InvalidServerConfig);
+        };
+        let Some(deployment) = access.oauth2() else {
+            return Ok(());
+        };
+        let mut config = (*self.persistent).clone();
+        let endpoint = deployment
+            .server_uri_for(uri)
+            .map_err(|_| BindingFailure::InvalidServerConfig)?;
+        if endpoint.as_str() != config.token_endpoint
+            && !access.allows_credential_request(&endpoint)
+        {
             return Err(BindingFailure::InvalidServerConfig);
         }
-        config.token_endpoint=endpoint.to_string();
-        if let Some(scope)=&policy.scope {config.scope=SecretValue::new(scope.as_str());}
-        config.audience=policy.audience.clone();
-        config.resource=policy.resource.clone();
-        let (installed,_)=self.effective.get_or_init(||(policy.clone(),Arc::new(config)));
-        if installed!=&policy{return Err(BindingFailure::InvalidServerConfig)}
+        config.token_endpoint = endpoint.to_string();
+        if let Some(scope) = &policy.scope {
+            config.scope = SecretValue::new(scope.as_str());
+        }
+        config.audience = policy.audience.clone();
+        config.resource = policy.resource.clone();
+        let (installed, _) = self
+            .effective
+            .get_or_init(|| (policy.clone(), Arc::new(config)));
+        if installed != &policy {
+            return Err(BindingFailure::InvalidServerConfig);
+        }
         Ok(())
     }
 
-    pub(crate) fn effective_policy(&self)->Option<&SessionPolicy>{
-        self.effective.get().map(|entry|&entry.0)
+    pub(crate) fn effective_policy(&self) -> Option<&SessionPolicy> {
+        self.effective.get().map(|entry| &entry.0)
     }
 }
 
-pub(super) fn delegation(headers:&mut HeaderMap,enabled:bool) {
+pub(super) fn delegation(headers: &mut HeaderMap, enabled: bool) {
     use super::super::binding::X_ICEBERG_ACCESS_DELEGATION;
     if enabled {
-        headers.insert(X_ICEBERG_ACCESS_DELEGATION,HeaderValue::from_static("vended-credentials"));
-    }else{
+        headers.insert(
+            X_ICEBERG_ACCESS_DELEGATION,
+            HeaderValue::from_static("vended-credentials"),
+        );
+    } else {
         headers.remove(X_ICEBERG_ACCESS_DELEGATION);
     }
 }

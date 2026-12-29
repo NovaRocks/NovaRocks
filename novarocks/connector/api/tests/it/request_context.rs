@@ -66,7 +66,10 @@ fn changing_the_catalog_reader_does_not_transfer_publication_or_stop_ownership()
     assert!(matches!(child.open_publication(), Err(error)
         if error.kind() == ConnectorErrorKind::InvalidRequest));
     stop.request_stop();
-    assert_eq!(as_bob.check_active().unwrap_err().kind(), ConnectorErrorKind::Cancelled);
+    assert_eq!(
+        as_bob.check_active().unwrap_err().kind(),
+        ConnectorErrorKind::Cancelled
+    );
 }
 
 #[test]

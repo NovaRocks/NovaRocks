@@ -36,8 +36,8 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 
 pub(crate) mod oauth2;
 mod policy;
-pub(crate) use policy::SessionPolicy;
 use crate::catalog_config::IcebergRestDeploymentAccess;
+pub(crate) use policy::SessionPolicy;
 
 use self::oauth2::RoleOAuth2;
 use super::attempt::{AttemptCell, AttemptFailure, BindingStepError};
@@ -146,7 +146,7 @@ impl PersistentRestConfig {
             uri,
             headers,
             token_endpoint,
-            vended:false,
+            vended: false,
             scope: SecretValue::new(
                 properties
                     .get(PROP_SCOPE)
@@ -184,7 +184,7 @@ impl PersistentRestConfig {
         for (name, value) in &self.headers {
             headers.insert(name.clone(), value.clone());
         }
-        policy::delegation(&mut headers,self.vended);
+        policy::delegation(&mut headers, self.vended);
         headers.insert(
             CONTENT_TYPE,
             HeaderValue::from_static("application/x-www-form-urlencoded"),
@@ -283,7 +283,7 @@ enum Credential {
 pub(crate) struct RestAuthOwner {
     credential: Credential,
     access: Option<IcebergRestDeploymentAccess>,
-    effective: std::sync::OnceLock<(SessionPolicy,Arc<PersistentRestConfig>)>,
+    effective: std::sync::OnceLock<(SessionPolicy, Arc<PersistentRestConfig>)>,
     persistent: Arc<PersistentRestConfig>,
     http: RestHttpClient,
     /// Successful acquisition cache for the legacy catalog owner.
@@ -339,13 +339,15 @@ impl RestAuthOwner {
         http: RestHttpClient,
         activity: Option<Arc<crate::activity::GenerationActivity>>,
     ) -> Result<Arc<Self>, String> {
-        let role=access.role();
-        persistent.vended=access.vended_credentials_enabled();
+        let role = access.role();
+        persistent.vended = access.vended_credentials_enabled();
         let credential = match access.oauth2() {
             None => Credential::Anonymous,
             Some(deployment) => {
-                persistent.token_endpoint=deployment.server_uri_for(&persistent.uri)
-                    .map_err(|_| "Invalid Iceberg OAuth2 server URI".to_string())?.to_string();
+                persistent.token_endpoint = deployment
+                    .server_uri_for(&persistent.uri)
+                    .map_err(|_| "Invalid Iceberg OAuth2 server URI".to_string())?
+                    .to_string();
                 persistent.scope = deployment
                     .identity()
                     .scope()
@@ -356,9 +358,9 @@ impl RestAuthOwner {
         };
         Ok(Arc::new(Self {
             credential,
-            access:Some(access.clone()),
-            effective:Default::default(),
-            persistent:Arc::new(persistent),
+            access: Some(access.clone()),
+            effective: Default::default(),
+            persistent: Arc::new(persistent),
             http,
             token: AttemptCell::default(),
             coordinator: role == ClusterRole::Coordinator,
@@ -401,9 +403,9 @@ impl RestAuthOwner {
         };
         Ok(Self {
             credential,
-            access:None,
-            effective:Default::default(),
-            persistent:Arc::new(persistent),
+            access: None,
+            effective: Default::default(),
+            persistent: Arc::new(persistent),
             http,
             token: AttemptCell::default(),
             coordinator,
@@ -411,8 +413,8 @@ impl RestAuthOwner {
         })
     }
 
-    pub(crate) fn has_deployed_oauth(&self)->bool{
-        matches!(self.credential,Credential::Deployment(_))
+    pub(crate) fn has_deployed_oauth(&self) -> bool {
+        matches!(self.credential, Credential::Deployment(_))
     }
 
     pub(crate) fn is_anonymous(&self) -> bool {
@@ -441,8 +443,10 @@ impl RestAuthOwner {
             Credential::Anonymous => return Ok(None),
             Credential::Bearer(value) => return Ok(Some(value.clone())),
             Credential::Deployment(oauth2) => {
-                let token=oauth2.authorization(self, context).await?;
-                if self.effective.get().is_some(){ context.record_actor(token.clone()); }
+                let token = oauth2.authorization(self, context).await?;
+                if self.effective.get().is_some() {
+                    context.record_actor(token.clone());
+                }
                 return Ok(Some(token.header));
             }
             Credential::ClientCredentials {
@@ -484,8 +488,8 @@ impl RestAuthOwner {
         headers: &mut HeaderMap,
         context: &RequestContext,
     ) -> Result<(), AttemptFailure> {
-        if let Some(access)=&self.access {
-            policy::delegation(headers,access.vended_credentials_enabled());
+        if let Some(access) = &self.access {
+            policy::delegation(headers, access.vended_credentials_enabled());
         }
         if let Some(value) = self.authorization_in(context).await? {
             headers.insert(AUTHORIZATION, value);

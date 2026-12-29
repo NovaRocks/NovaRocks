@@ -1280,9 +1280,10 @@ async fn dispatch(State(state): State<Arc<AppState>>, request: Request) -> Respo
         Ok(bytes) => bytes,
         Err(error) => return temporary_failure(format!("read catalog request body: {error}")),
     };
-    let decision = state.policy.as_ref().map(|policy| {
-        policy.decide(&parts.method, &parts.uri, &parts.headers, &bytes)
-    });
+    let decision = state
+        .policy
+        .as_ref()
+        .map(|policy| policy.decide(&parts.method, &parts.uri, &parts.headers, &bytes));
     if let Some(observed) = state
         .callers
         .lock()
@@ -1316,8 +1317,12 @@ async fn dispatch(State(state): State<Arc<AppState>>, request: Request) -> Respo
         parts.headers.remove(axum::http::header::AUTHORIZATION);
         parts.headers.remove(axum::http::header::ACCEPT_ENCODING);
     }
-    let policy_load = policy.is_some() && parts.method == Method::GET && parts.uri.path().contains("/tables/");
-    let credentials = policy.as_ref().map(|request| request.credentials).unwrap_or_default();
+    let policy_load =
+        policy.is_some() && parts.method == Method::GET && parts.uri.path().contains("/tables/");
+    let credentials = policy
+        .as_ref()
+        .map(|request| request.credentials)
+        .unwrap_or_default();
     let action = vended_action(&parts.method, &parts.uri, &parts.headers, &bytes);
     let is_table_commit = is_existing_table_commit(&parts.method, &parts.uri);
     let hold_table_commit = is_table_commit
@@ -1587,7 +1592,9 @@ async fn inject_credentials(
         CredentialDelivery::Endpoint
     };
     let (session, ttl) = match delivery {
-        CredentialDelivery::Endpoint | CredentialDelivery::Load => (&state.initial, state.initial_ttl),
+        CredentialDelivery::Endpoint | CredentialDelivery::Load => {
+            (&state.initial, state.initial_ttl)
+        }
         CredentialDelivery::Reload => (&state.rotated, state.refresh_ttl),
     };
     let refresh_endpoint = state
@@ -2160,7 +2167,10 @@ mod tests {
                 headers: &HeaderMap,
                 _body: &[u8],
             ) -> CatalogDecision {
-                if headers.get(axum::http::header::AUTHORIZATION).is_none_or(|v| v != "Bearer issued") {
+                if headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .is_none_or(|v| v != "Bearer issued")
+                {
                     return CatalogDecision::Respond(StatusCode::FORBIDDEN, json!({}));
                 }
                 CatalogDecision::Forward(CatalogForward {
@@ -2196,7 +2206,9 @@ mod tests {
             Arc::new(Policy(AtomicBool::new(false))),
         )
         .unwrap();
-        fixture.observe_callers(vec![SecretValue::new("fe"), SecretValue::new("be")]).unwrap();
+        fixture
+            .observe_callers(vec![SecretValue::new("fe"), SecretValue::new("be")])
+            .unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!("{}/v1/namespaces/db/tables", fixture.uri());
         let denied = client.get(format!("{url}/orders")).send().await.unwrap();
@@ -2207,16 +2219,30 @@ mod tests {
             ("inventory", "initial-key"),
             ("orders", "rotated-key"),
         ] {
-            let data: Value = client.get(format!("{url}/{table}"))
+            let data: Value = client
+                .get(format!("{url}/{table}"))
                 .bearer_auth("issued")
                 .header(ACCESS_DELEGATION_HEADER, VENDED_CREDENTIALS)
-                .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
             assert_eq!(data["metadata"]["table-uuid"], "test");
             assert!(data["config"]["token"] == "object");
             let file = &data["storage-credentials"][0]["config"];
             assert_eq!(file["s3.access-key-id"], expected_key);
-            assert_eq!(file.get("client.refresh-credentials-endpoint").is_some(), table == "inventory");
-            assert_eq!(file.get("client.refresh-credentials-enabled").is_some(), table == "inventory");
+            assert_eq!(
+                file.get("client.refresh-credentials-endpoint").is_some(),
+                table == "inventory"
+            );
+            assert_eq!(
+                file.get("client.refresh-credentials-enabled").is_some(),
+                table == "inventory"
+            );
         }
         assert_eq!(requests.load(Ordering::Relaxed), 3);
         assert_eq!(fixture.audit().table_loads, 3);

@@ -468,15 +468,17 @@ mod rest_sessions {
             session: Some("USER"),
             session_timeout: None,
             vended_credentials_enabled: false,
-            authentication: IcebergRestDeploymentAuthentication::OAuth2(IcebergOAuth2DeploymentInput {
-                credential: Some("client:private-secret"),
-                token: Some("private-token"),
-                server_uri: server_uri.map(|value| IcebergDeploymentText {
-                    value,
-                    sensitive: true,
-                }),
-                ..Default::default()
-            }),
+            authentication: IcebergRestDeploymentAuthentication::OAuth2(
+                IcebergOAuth2DeploymentInput {
+                    credential: Some("client:private-secret"),
+                    token: Some("private-token"),
+                    server_uri: server_uri.map(|value| IcebergDeploymentText {
+                        value,
+                        sensitive: true,
+                    }),
+                    ..Default::default()
+                },
+            ),
         }
     }
 
@@ -502,7 +504,10 @@ mod rest_sessions {
             assert_eq!(oauth.server_uri_is_private(), configured.is_some());
             assert_eq!(oauth.server_uri().map(|uri| uri.as_str()), initial);
             assert_eq!(
-                oauth.server_uri_for("https://effective.example/v2/").unwrap().as_str(),
+                oauth
+                    .server_uri_for("https://effective.example/v2/")
+                    .unwrap()
+                    .as_str(),
                 effective
             );
             assert!(oauth.identity().credential().is_some());
@@ -522,7 +527,10 @@ mod rest_sessions {
         ] {
             let error = prepare(inputs(Some(endpoint))).unwrap_err();
             assert_eq!(error, Error::InvalidOAuthServerUri);
-            assert_eq!(error.property_key(), "iceberg.rest-catalog.oauth2.server-uri");
+            assert_eq!(
+                error.property_key(),
+                "iceberg.rest-catalog.oauth2.server-uri"
+            );
             assert!(!error.to_string().contains("private-"));
         }
     }
@@ -532,7 +540,10 @@ mod rest_sessions {
         for (timeout, expected) in [("499us", 0), ("500us", 1), ("1.5h", 5_400_000)] {
             let mut input = inputs(None);
             input.session_timeout = Some(timeout);
-            assert_eq!(prepare(input).unwrap().access.session_timeout_ms(), expected);
+            assert_eq!(
+                prepare(input).unwrap().access.session_timeout_ms(),
+                expected
+            );
         }
         for timeout in ["-1ns", "9223372036854777856ms"] {
             let mut input = inputs(None);

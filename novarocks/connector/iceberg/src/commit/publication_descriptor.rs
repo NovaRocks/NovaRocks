@@ -267,8 +267,13 @@ impl AttributionPlan {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RecoveryPrincipalScope {
     Anonymous,
-    CatalogGeneration { generation: [u8; 16] },
-    Operation { generation: [u8;16], operation:[u8;16] },
+    CatalogGeneration {
+        generation: [u8; 16],
+    },
+    Operation {
+        generation: [u8; 16],
+        operation: [u8; 16],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

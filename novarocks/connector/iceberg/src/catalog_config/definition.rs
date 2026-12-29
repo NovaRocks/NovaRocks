@@ -66,7 +66,9 @@ pub fn static_iceberg_catalog_version(
             IcebergCatalogDefinitionValue::PublicLiteral(literal) => {
                 fact.u32(0);
                 // Trino converts this duration to milliseconds before passing it to Iceberg.
-                if *key == REST_SESSION_TIMEOUT && let Some(ms) = session_timeout_ms(literal) {
+                if *key == REST_SESSION_TIMEOUT
+                    && let Some(ms) = session_timeout_ms(literal)
+                {
                     fact.text(&format!("{ms}ms"));
                 } else {
                     fact.text(literal);

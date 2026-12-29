@@ -544,11 +544,8 @@ impl CoordinatorQuerySession {
             novarocks_connector_types::OperationIdentity::Statement(caller),
         )
         .map_err(internal_error)?;
-        let connector_context = crate::preparation::request::with_connector_session(
-            connector_context,
-            inputs,
-            None,
-        );
+        let connector_context =
+            crate::preparation::request::with_connector_session(connector_context, inputs, None);
         let context = resolve_database_context(
             &self.service.session_catalog_resolver,
             &self.access,

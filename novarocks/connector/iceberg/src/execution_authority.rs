@@ -88,13 +88,8 @@ impl IcebergExecutionRestAuthority {
         .map_err(invalid)?;
         let http = RestHttpClient::new()
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
-        let owner = RestAuthOwner::for_deployment(
-            access,
-            persistent,
-            http,
-            None,
-        )
-        .map_err(invalid)?;
+        let owner =
+            RestAuthOwner::for_deployment(access, persistent, http, None).map_err(invalid)?;
         Ok(Some(Arc::new(Self {
             handle,
             access: Arc::new(access.clone()),
@@ -113,17 +108,25 @@ impl IcebergExecutionRestAuthority {
         let url = url::Url::parse(routing.url())
             .map_err(|_| invalid("the REST routing address is not a valid URL"))?;
         require_deployment_credential_origin(&self.access, &url)?;
-        match (routing.session_policy(),self.access.oauth2()){
-            (None,None)=>Ok(()),
-            (Some(policy),Some(_))=>{
-                let uri=policy.catalog_uri_override.as_deref().unwrap_or(self.owner.persistent().uri());
-                if policy.catalog_uri_override.is_some(){
-                    let effective=url::Url::parse(uri).map_err(|_|invalid("Invalid effective catalog URI"))?;
-                    require_deployment_credential_origin(&self.access,&effective)?;
+        match (routing.session_policy(), self.access.oauth2()) {
+            (None, None) => Ok(()),
+            (Some(policy), Some(_)) => {
+                let uri = policy
+                    .catalog_uri_override
+                    .as_deref()
+                    .unwrap_or(self.owner.persistent().uri());
+                if policy.catalog_uri_override.is_some() {
+                    let effective = url::Url::parse(uri)
+                        .map_err(|_| invalid("Invalid effective catalog URI"))?;
+                    require_deployment_credential_origin(&self.access, &effective)?;
                 }
-                self.owner.install_policy(policy.clone(),uri).map_err(|_|invalid("Inconsistent REST acquisition session policy"))
+                self.owner
+                    .install_policy(policy.clone(), uri)
+                    .map_err(|_| invalid("Inconsistent REST acquisition session policy"))
             }
-            _=>Err(invalid("REST acquisition policy does not match the local catalog")),
+            _ => Err(invalid(
+                "REST acquisition policy does not match the local catalog",
+            )),
         }
     }
 }
@@ -590,10 +593,19 @@ mod tests {
             format!("{}{path}", server.url()),
             [(Arc::from("x-tenant"), Arc::from("t1"))],
         )
-        .expect("routing context").with_session_policy(novarocks_connector_api::connector::CredentialSessionPolicy{
-           timeout_ms:0,refresh:true,exchange:true,expires_in_ms:None,
-           scope:Some("effective".into()),audience:Some("worker".into()),resource:None,catalog_uri_override:None,
-        })
+        .expect("routing context")
+        .with_session_policy(
+            novarocks_connector_api::connector::CredentialSessionPolicy {
+                timeout_ms: 0,
+                refresh: true,
+                exchange: true,
+                expires_in_ms: None,
+                scope: Some("effective".into()),
+                audience: Some("worker".into()),
+                resource: None,
+                catalog_uri_override: None,
+            },
+        )
     }
 
     fn load_table_path(server: &TestServer, uuid: &str) -> ExecutionNodeAcquisitionPath {
@@ -676,7 +688,8 @@ mod tests {
             vended_credentials_enabled: true,
             authentication: IcebergRestDeploymentAuthentication::OAuth2(
                 IcebergOAuth2DeploymentInput {
-                    credential: Some("be-local-secret"),token:Some("be-local-input"),
+                    credential: Some("be-local-secret"),
+                    token: Some("be-local-input"),
                     server_uri: Some(IcebergDeploymentText {
                         value: &token_url,
                         sensitive: false,
@@ -762,11 +775,32 @@ mod tests {
             );
         }
         let oauth = server.requests_to("POST", "/idp/token");
-        assert_eq!(oauth[0].header("authorization"),Some("Bearer be-local-input"));
-        assert!(!oauth[0].form().contains(&("scope".into(),"effective".into())));
-        assert!(oauth[1].form().contains(&("scope".into(),"effective".into())));
-        assert!(oauth[1].form().contains(&("audience".into(),"worker".into())));
-        assert!(server.requests().iter().all(|request|request.header("x-iceberg-access-delegation")==Some("vended-credentials")));
+        assert_eq!(
+            oauth[0].header("authorization"),
+            Some("Bearer be-local-input")
+        );
+        assert!(
+            !oauth[0]
+                .form()
+                .contains(&("scope".into(), "effective".into()))
+        );
+        assert!(
+            oauth[1]
+                .form()
+                .contains(&("scope".into(), "effective".into()))
+        );
+        assert!(
+            oauth[1]
+                .form()
+                .contains(&("audience".into(), "worker".into()))
+        );
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|request| request.header("x-iceberg-access-delegation")
+                    == Some("vended-credentials"))
+        );
         assert!(
             oauth[0]
                 .form()
@@ -1006,7 +1040,7 @@ mod tests {
         assert_eq!(renewals.len(), 2);
         assert!(renewals.iter().all(|request| {
             request.header("authorization") == Some("Bearer node-token")
-                && request.header("x-iceberg-access-delegation")==Some("vended-credentials")
+                && request.header("x-iceberg-access-delegation") == Some("vended-credentials")
         }));
     }
 

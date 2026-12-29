@@ -87,7 +87,7 @@ pub(crate) struct PreparedRestMutation {
     keep_document: bool,
     original: ConnectorRequestContext,
     actor_context: RequestContext,
-    created: Option<(Arc<RestEndpoints>,TableIdent,bool)>,
+    created: Option<(Arc<RestEndpoints>, TableIdent, bool)>,
 }
 impl std::fmt::Debug for PreparedRestMutation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -136,10 +136,14 @@ impl PreparedRestMutation {
             endpoints.require_view_endpoint(&session, endpoint)?;
         }
         let mut headers = endpoints.request_headers(&session);
-        let operation=match &route{
-            MutationRoute::CommitTable(table)=>endpoints.object_session(&request_context,table,false),
-            MutationRoute::ReplaceView(view)=>endpoints.object_session(&request_context,view,true),
-            _=>None,
+        let operation = match &route {
+            MutationRoute::CommitTable(table) => {
+                endpoints.object_session(&request_context, table, false)
+            }
+            MutationRoute::ReplaceView(view) => {
+                endpoints.object_session(&request_context, view, true)
+            }
+            _ => None,
         };
         tokio::select! {
             result = async {
@@ -188,9 +192,14 @@ impl PreparedRestMutation {
             }
             request
         };
-        let principal_scope = if endpoints.owner().has_deployed_oauth(){
-            RecoveryPrincipalScope::Operation{generation:generation.to_bytes(), operation:operation.as_ref().map_or_else(||Uuid::now_v7().into_bytes(),|s|s.id())}
-        }else if endpoints.owner().is_anonymous() {
+        let principal_scope = if endpoints.owner().has_deployed_oauth() {
+            RecoveryPrincipalScope::Operation {
+                generation: generation.to_bytes(),
+                operation: operation
+                    .as_ref()
+                    .map_or_else(|| Uuid::now_v7().into_bytes(), |s| s.id()),
+            }
+        } else if endpoints.owner().is_anonymous() {
             RecoveryPrincipalScope::Anonymous
         } else {
             // This records an exact constraint, without claiming knowledge of
@@ -233,13 +242,18 @@ impl PreparedRestMutation {
             owner: Arc::clone(endpoints.owner()),
             keep_document,
             original: preparation.clone(),
-            actor_context:request_context,
-            created:None,
+            actor_context: request_context,
+            created: None,
         })
     }
 
-    pub(crate) fn created_object(&mut self,endpoints:Arc<RestEndpoints>,table:TableIdent,view:bool){
-        self.created=Some((endpoints,table,view));
+    pub(crate) fn created_object(
+        &mut self,
+        endpoints: Arc<RestEndpoints>,
+        table: TableIdent,
+        view: bool,
+    ) {
+        self.created = Some((endpoints, table, view));
     }
 
     pub(crate) fn binding(&self) -> &RecoveryBinding {
@@ -277,21 +291,41 @@ impl PreparedRestMutation {
                 &request_context,
             )
             .await?;
-        let mut capture=self.created.as_ref().map(|_|crate::rest_protocol::object_config::Capture::new());
+        let mut capture = self
+            .created
+            .as_ref()
+            .map(|_| crate::rest_protocol::object_config::Capture::new());
         let (read, document) = match (self.expectation.endpoint().response_shape(), body) {
             (Some(shape), Some(body)) => {
-                read_view(shape, &self.expectation, body, self.keep_document,capture.as_mut()).await
+                read_view(
+                    shape,
+                    &self.expectation,
+                    body,
+                    self.keep_document,
+                    capture.as_mut(),
+                )
+                .await
             }
             (None, Some(body)) => (read_empty(body).await, None),
             _ => (BodyRead::NotRead, None),
         };
         let evidence = classify(&stage, read, &self.expectation);
         let document = document.filter(|_| matches!(evidence, RestEvidence::Applied { .. }));
-        let finalization=match (self.created,capture,&evidence){
-            (Some((endpoints,table,view)),Some(config),RestEvidence::Applied{..})=>Some(Box::new(AuthorizeCreated{
-                endpoints,table,view,config,original:self.original,actor:self.actor_context
-            }) as Box<dyn crate::catalog::publication_send::FinalizationWork>),
-            _=>None,
+        let finalization = match (self.created, capture, &evidence) {
+            (Some((endpoints, table, view)), Some(config), RestEvidence::Applied { .. }) => {
+                Some(Box::new(AuthorizeCreated {
+                    endpoints,
+                    table,
+                    view,
+                    config,
+                    original: self.original,
+                    actor: self.actor_context,
+                })
+                    as Box<
+                        dyn crate::catalog::publication_send::FinalizationWork,
+                    >)
+            }
+            _ => None,
         };
         Ok(PreparedRestOutcome {
             finalization,
@@ -303,32 +337,50 @@ impl PreparedRestMutation {
 }
 
 struct AuthorizeCreated {
-    endpoints:Arc<RestEndpoints>,
-    table:TableIdent,
-    view:bool,
-    config:crate::rest_protocol::object_config::Capture,
-    original:ConnectorRequestContext,
-    actor:RequestContext,
+    endpoints: Arc<RestEndpoints>,
+    table: TableIdent,
+    view: bool,
+    config: crate::rest_protocol::object_config::Capture,
+    original: ConnectorRequestContext,
+    actor: RequestContext,
 }
 #[async_trait::async_trait]
-impl crate::catalog::publication_send::FinalizationWork for AuthorizeCreated{
-    async fn run(self:Box<Self>,context:EvidenceContext)->novarocks_connector_api::connector::ExternalMutationFinalization{
-        use novarocks_connector_api::connector::{ExternalMutationFinalization,ConnectorMutationFailure};
-        let result=async {
-            let request=context.for_io(&self.original)?;
-            let io=RequestContext::from_connector(&request);
-            if let Some(actor)=self.actor.actor(){io.record_actor(actor)}
-            self.endpoints.bind_created_object(&io,&self.actor,&self.table,self.view,&self.config.finish()?).await
-        }.await;
-        match result{
-            Ok(())=>ExternalMutationFinalization::Complete,
-            Err(error)=>ExternalMutationFinalization::Failed(ConnectorMutationFailure::from_connector(error)),
+impl crate::catalog::publication_send::FinalizationWork for AuthorizeCreated {
+    async fn run(
+        self: Box<Self>,
+        context: EvidenceContext,
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization {
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ExternalMutationFinalization,
+        };
+        let result = async {
+            let request = context.for_io(&self.original)?;
+            let io = RequestContext::from_connector(&request);
+            if let Some(actor) = self.actor.actor() {
+                io.record_actor(actor)
+            }
+            self.endpoints
+                .bind_created_object(
+                    &io,
+                    &self.actor,
+                    &self.table,
+                    self.view,
+                    &self.config.finish()?,
+                )
+                .await
+        }
+        .await;
+        match result {
+            Ok(()) => ExternalMutationFinalization::Complete,
+            Err(error) => ExternalMutationFinalization::Failed(
+                ConnectorMutationFailure::from_connector(error),
+            ),
         }
     }
 }
 
 pub(crate) struct PreparedRestOutcome {
-    pub finalization:Option<Box<dyn crate::catalog::publication_send::FinalizationWork>>,
+    pub finalization: Option<Box<dyn crate::catalog::publication_send::FinalizationWork>>,
     pub evidence: RestEvidence,
     pub stage: RestSendStage,
     pub document: Option<Vec<u8>>,

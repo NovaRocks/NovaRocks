@@ -217,7 +217,9 @@ fn rest_sessions_are_public_catalog_settings_with_role_local_authentication() {
             ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => role.config,
             _ => panic!("expected one role"),
         };
-        let PreparedCatalogDeployment::Static(entries) = config.require_prepared_catalogs().unwrap() else {
+        let PreparedCatalogDeployment::Static(entries) =
+            config.require_prepared_catalogs().unwrap()
+        else {
             panic!("expected static catalogs")
         };
         let Some(PreparedRoleCatalog::Iceberg(entry)) = entries.values().next() else {
@@ -229,12 +231,17 @@ fn rest_sessions_are_public_catalog_settings_with_role_local_authentication() {
         (entry.handle.clone(), rest.access.clone())
     };
 
-    for auth in ["", "iceberg.rest-catalog.security=OAUTH2\niceberg.rest-catalog.oauth2.token=local-token\n"] {
+    for auth in [
+        "",
+        "iceberg.rest-catalog.security=OAUTH2\niceberg.rest-catalog.oauth2.token=local-token\n",
+    ] {
         let (default_handle, defaults) = read("fe", auth);
         assert_eq!(defaults.session(), IcebergRestSession::None);
         assert_eq!(defaults.session_timeout_ms(), 3_600_000);
         assert_eq!(defaults.oauth2().is_some(), !auth.is_empty());
-        let explicit = format!("{auth}iceberg.rest-catalog.session=none\niceberg.rest-catalog.session-timeout=60m\n");
+        let explicit = format!(
+            "{auth}iceberg.rest-catalog.session=none\niceberg.rest-catalog.session-timeout=60m\n"
+        );
         assert_eq!(default_handle, read("be", &explicit).0);
         let user = format!("{auth}iceberg.rest-catalog.session=uSeR\n");
         let (user_handle, _) = read("fe", &user);
@@ -278,7 +285,10 @@ fn rest_session_preflight_reports_the_offending_property_before_role_start() {
             let error = resolve_role(role, &etc).err().expect("invalid session");
             let diagnostic = format!("{error:#}");
             assert!(diagnostic.contains("orders.properties:4"), "{diagnostic}");
-            assert!(diagnostic.contains(&format!("iceberg.rest-catalog.{key}")), "{diagnostic}");
+            assert!(
+                diagnostic.contains(&format!("iceberg.rest-catalog.{key}")),
+                "{diagnostic}"
+            );
             assert!(!data.exists());
         }
     }

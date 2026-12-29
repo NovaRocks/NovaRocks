@@ -277,7 +277,9 @@ impl CatalogCompletionState {
         if !self.has_table_changes {
             return Ok(Box::default());
         }
-        use super::table_changes::{CallSource, StoredCallContext, TableChangesPlanningInput, prepare_calls};
+        use super::table_changes::{
+            CallSource, StoredCallContext, TableChangesPlanningInput, prepare_calls,
+        };
         let catalog = self.completed_catalog()?;
         let snapshot = super::SqlPlannerTableSnapshot::new(&catalog);
         let input = TableChangesPlanningInput {
@@ -318,7 +320,11 @@ impl CatalogCompletionState {
                         SqlCompileError::InvalidRequest("too many table_changes calls".into())
                     })?;
                 needs.extend(prepare_calls(
-                    CallSource::Policy(&expression.expression, relation, &expression.catalog_subject),
+                    CallSource::Policy(
+                        &expression.expression,
+                        relation,
+                        &expression.catalog_subject,
+                    ),
                     Some(&relation.catalog),
                     &relation.namespace,
                     None,
@@ -1864,13 +1870,7 @@ impl FactBackedCatalog {
         table: &str,
         target: CatalogLookupTarget,
     ) -> Result<ResolvedAnalyzerTable, String> {
-        self.resolve_in_context(
-            catalog,
-            database,
-            table,
-            target,
-            None,
-        )
+        self.resolve_in_context(catalog, database, table, target, None)
     }
 
     fn resolve_in_context(
@@ -2079,13 +2079,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         table: &str,
         version: &ast::QueryPeriod,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
-        self.resolve_table_version_for_analysis_in_context(
-            catalog,
-            database,
-            table,
-            version,
-            None,
-        )
+        self.resolve_table_version_for_analysis_in_context(catalog, database, table, version, None)
     }
 
     fn resolve_table_for_analysis(
@@ -2154,12 +2148,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         view: &str,
     ) -> Result<Option<&crate::catalog::SqlViewDefinition>, crate::analyze_error::AnalyzeError>
     {
-        self.resolve_view_for_analysis_in_context(
-            catalog,
-            database,
-            view,
-            None,
-        )
+        self.resolve_view_for_analysis_in_context(catalog, database, view, None)
     }
 
     fn resolve_definition_table_for_analysis(
@@ -2290,7 +2279,11 @@ impl IcebergMetadataTableProvider for FactBackedCatalog {
         metadata_table_type: SqlMetadataTableKind,
     ) -> Result<ResolvedAnalyzerTable, String> {
         self.get_definition_iceberg_metadata_table(
-            &self.root_subject, catalog, database, table, metadata_table_type,
+            &self.root_subject,
+            catalog,
+            database,
+            table,
+            metadata_table_type,
         )
     }
 

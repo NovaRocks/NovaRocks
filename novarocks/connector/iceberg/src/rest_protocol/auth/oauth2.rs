@@ -24,24 +24,24 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use tokio::time::Instant;
 
 use super::{
-    AUTHORIZATION, AttemptCell, AttemptFailure, BindingFailure, BindingStepError,
-    FutureExt, HeaderMap, HeaderValue, IcebergOAuth2Deployment, PersistentRestConfig,
-    RequestContext, RestAuthOwner, SecretValue, TokenResponse, bearer_value, request_token,
+    AUTHORIZATION, AttemptCell, AttemptFailure, BindingFailure, BindingStepError, FutureExt,
+    HeaderMap, HeaderValue, IcebergOAuth2Deployment, PersistentRestConfig, RequestContext,
+    RestAuthOwner, SecretValue, TokenResponse, bearer_value, request_token,
 };
 use crate::catalog_config::IcebergOAuth2Credential;
-mod sessions;
 pub(crate) mod object;
-use sessions::{ChildGrant,UserSessions,UserSession};
+mod sessions;
 #[cfg(test)]
 use novarocks_cluster_types::ClusterRole;
+use sessions::{ChildGrant, UserSession, UserSessions};
 
 const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 const MAX_REFRESH_LEAD: Duration = Duration::from_secs(5 * 60);
 
 pub(super) struct RoleOAuth2 {
-    users:UserSessions,
-    direct_started:Instant,
+    users: UserSessions,
+    direct_started: Instant,
     policy: RoleOAuth2Policy,
     token: AttemptCell<Token, AttemptFailure>,
 }
@@ -55,9 +55,7 @@ struct RoleOAuth2Policy {
 }
 
 impl RoleOAuth2 {
-    pub(super) fn new(
-        deployment: &IcebergOAuth2Deployment,
-    ) -> Result<Self, String> {
+    pub(super) fn new(deployment: &IcebergOAuth2Deployment) -> Result<Self, String> {
         let identity = deployment.identity();
         let bearer = identity
             .token()
@@ -72,96 +70,167 @@ impl RoleOAuth2 {
             exchange_enabled: deployment.token_exchange_enabled(),
         };
         Ok(Self {
-            users:Default::default(),direct_started:Instant::now(),
+            users: Default::default(),
+            direct_started: Instant::now(),
             policy,
             token: AttemptCell::default(),
         })
     }
 
-    async fn service(&self, owner:&RestAuthOwner, context:&RequestContext)->Result<Token,AttemptFailure> {
-        let mut policy=self.policy.clone();
-        let mut persistent=owner.persistent.clone();
-        if let Some((effective,config))=owner.effective.get(){
-            policy.refresh_enabled=effective.refresh;
-            policy.exchange_enabled=effective.exchange;
-            persistent=config.clone();
+    async fn service(
+        &self,
+        owner: &RestAuthOwner,
+        context: &RequestContext,
+    ) -> Result<Token, AttemptFailure> {
+        let mut policy = self.policy.clone();
+        let mut persistent = owner.persistent.clone();
+        if let Some((effective, config)) = owner.effective.get() {
+            policy.refresh_enabled = effective.refresh;
+            policy.exchange_enabled = effective.exchange;
+            persistent = config.clone();
         }
-        let direct_limit=if policy.credential.is_none(){
-            owner.effective_policy().and_then(|p|p.expires_in_ms)
-        }else{None};
-        let started=self.direct_started;
-        let initial_header=policy.bearer.as_ref().map(|token|token.header.clone());
-        let can_renew=policy.refresh_enabled && (policy.exchange_enabled || policy.credential.is_some());
-        self.token.get_or_attempt_while(|token| token.reusable(Instant::now(),can_renew)
-                && !(direct_limit.is_some() && token.lifetime.is_none() && initial_header.as_ref()==Some(&token.header)),|id,previous|{
-            let http=owner.http.clone();
-            let activity=owner.activity.clone();
-            let context=context.clone();
-            // Each role bootstraps using its own original deployment values.
-            let config=if previous.is_none(){owner.persistent.clone()}else{persistent};
-            async move{
-                let _initializer=activity.as_ref().map(|a|a.enter(CatalogActivityPhase::AuthorizationInitializer));
-                let result=async {
-                    if let Some(ms)=direct_limit && let Some(mut direct)=policy.bearer.clone()
-                        && direct.lifetime.is_none() && previous.as_ref().is_none_or(|t| t.header==direct.header && t.lifetime.is_none()){
-                        direct.set_direct_lifetime(started,ms)?;
-                        if direct.is_expired(Instant::now()){return Err(token_expired())}
-                        return Ok(direct)
-                    }
-                    match policy.grant(previous.as_ref(),Instant::now())? {
-                        Selection::Use(token)=>Ok(token.clone()),
-                        Selection::Request(grant)=>{
-                            let mut headers=config.token_request_headers();
-                            let form=grant.prepare(&config,&mut headers)?;
-                            let started=Instant::now();
-                            let response=request_token(&http,&config,headers,form,&context).await?;
-                            Token::from_response(response,started)
+        let direct_limit = if policy.credential.is_none() {
+            owner.effective_policy().and_then(|p| p.expires_in_ms)
+        } else {
+            None
+        };
+        let started = self.direct_started;
+        let initial_header = policy.bearer.as_ref().map(|token| token.header.clone());
+        let can_renew =
+            policy.refresh_enabled && (policy.exchange_enabled || policy.credential.is_some());
+        self.token
+            .get_or_attempt_while(
+                |token| {
+                    token.reusable(Instant::now(), can_renew)
+                        && !(direct_limit.is_some()
+                            && token.lifetime.is_none()
+                            && initial_header.as_ref() == Some(&token.header))
+                },
+                |id, previous| {
+                    let http = owner.http.clone();
+                    let activity = owner.activity.clone();
+                    let context = context.clone();
+                    // Each role bootstraps using its own original deployment values.
+                    let config = if previous.is_none() {
+                        owner.persistent.clone()
+                    } else {
+                        persistent
+                    };
+                    async move {
+                        let _initializer = activity
+                            .as_ref()
+                            .map(|a| a.enter(CatalogActivityPhase::AuthorizationInitializer));
+                        let result = async {
+                            if let Some(ms) = direct_limit
+                                && let Some(mut direct) = policy.bearer.clone()
+                                && direct.lifetime.is_none()
+                                && previous.as_ref().is_none_or(|t| {
+                                    t.header == direct.header && t.lifetime.is_none()
+                                })
+                            {
+                                direct.set_direct_lifetime(started, ms)?;
+                                if direct.is_expired(Instant::now()) {
+                                    return Err(token_expired());
+                                }
+                                return Ok(direct);
+                            }
+                            match policy.grant(previous.as_ref(), Instant::now())? {
+                                Selection::Use(token) => Ok(token.clone()),
+                                Selection::Request(grant) => {
+                                    let mut headers = config.token_request_headers();
+                                    let form = grant.prepare(&config, &mut headers)?;
+                                    let started = Instant::now();
+                                    let response =
+                                        request_token(&http, &config, headers, form, &context)
+                                            .await?;
+                                    Token::from_response(response, started)
+                                }
+                            }
                         }
+                        .await;
+                        result.map_err(|cause| AttemptFailure::from_cause(id, cause))
                     }
-                }.await;
-                result.map_err(|cause|AttemptFailure::from_cause(id,cause))
-            }.boxed()
-        }).await
+                    .boxed()
+                },
+            )
+            .await
     }
 
-    pub(super) async fn authorization(&self,owner:&RestAuthOwner,context:&RequestContext)->Result<Token,AttemptFailure>{
-        let parent=self.service(owner,context).await?;
-        let Some((policy,config))=owner.effective.get() else{return Ok(parent)};
-        let Some(access)=owner.access.as_ref() else{return Ok(parent)};
-        if access.session()==crate::catalog_config::IcebergRestSession::User {
-            let Some(original)=context.connector() else{return Ok(parent)};
-            let Some(identity)=original.access_identity() else{return Ok(parent)};
-            let missing=||AttemptFailure::local(BindingFailure::InvalidServerConfig.into());
-            let session=original.statement_session().ok_or_else(missing)?;
-            let key=UserSession{
-                user:identity.user().clone(),
-                groups:identity.groups().to_vec(),
-                query:session.query_id().to_owned(),
-                source:session.source().map(str::to_owned),
-                definer:original.is_definer(),
+    pub(super) async fn authorization(
+        &self,
+        owner: &RestAuthOwner,
+        context: &RequestContext,
+    ) -> Result<Token, AttemptFailure> {
+        let parent = self.service(owner, context).await?;
+        let Some((policy, config)) = owner.effective.get() else {
+            return Ok(parent);
+        };
+        let Some(access) = owner.access.as_ref() else {
+            return Ok(parent);
+        };
+        if access.session() == crate::catalog_config::IcebergRestSession::User {
+            let Some(original) = context.connector() else {
+                return Ok(parent);
             };
-            let child=self.users.get(&key,Duration::from_millis(policy.timeout_ms));
-            return child.authorize(owner,context,ChildGrant::User {
-                session:key,catalog:access.catalog_name().ok_or_else(missing)?.to_owned(),
-                version:original.node_version().ok_or_else(missing)?.to_owned(),
-            },parent).await;
+            let Some(identity) = original.access_identity() else {
+                return Ok(parent);
+            };
+            let missing = || AttemptFailure::local(BindingFailure::InvalidServerConfig.into());
+            let session = original.statement_session().ok_or_else(missing)?;
+            let key = UserSession {
+                user: identity.user().clone(),
+                groups: identity.groups().to_vec(),
+                query: session.query_id().to_owned(),
+                source: session.source().map(str::to_owned),
+                definer: original.is_definer(),
+            };
+            let child = self
+                .users
+                .get(&key, Duration::from_millis(policy.timeout_ms));
+            return child
+                .authorize(
+                    owner,
+                    context,
+                    ChildGrant::User {
+                        session: key,
+                        catalog: access.catalog_name().ok_or_else(missing)?.to_owned(),
+                        version: original.node_version().ok_or_else(missing)?.to_owned(),
+                    },
+                    parent,
+                )
+                .await;
         }
-        if self.policy.credential.is_none() || parent.shareable(Instant::now()){return Ok(parent)}
-        if let Some(token)=&self.policy.bearer{
-            if token.is_expired(Instant::now()){
+        if self.policy.credential.is_none() || parent.shareable(Instant::now()) {
+            return Ok(parent);
+        }
+        if let Some(token) = &self.policy.bearer {
+            if token.is_expired(Instant::now()) {
                 // Only the same credential source can renew an expired direct token.
-                if self.policy.credential.is_none() {return Ok(parent)}
+                if self.policy.credential.is_none() {
+                    return Ok(parent);
+                }
                 return Err(AttemptFailure::local(token_expired()));
             }
-            return Ok(token.clone())
+            return Ok(token.clone());
         }
-        let credential=self.policy.credential.as_ref().ok_or_else(||AttemptFailure::local(token_expired()))?;
-        let mut headers=config.token_request_headers();
-        let grant=Grant::ClientCredentials{credential,bootstrap_bearer:Some(&parent)};
-        let form=grant.prepare(config,&mut headers).map_err(AttemptFailure::local)?;
-        let started=Instant::now();
-        let token=request_token(&owner.http,config,headers,form,context).await
-            .and_then(|response|Token::from_response(response,started)).map_err(AttemptFailure::local)?;
+        let credential = self
+            .policy
+            .credential
+            .as_ref()
+            .ok_or_else(|| AttemptFailure::local(token_expired()))?;
+        let mut headers = config.token_request_headers();
+        let grant = Grant::ClientCredentials {
+            credential,
+            bootstrap_bearer: Some(&parent),
+        };
+        let form = grant
+            .prepare(config, &mut headers)
+            .map_err(AttemptFailure::local)?;
+        let started = Instant::now();
+        let token = request_token(&owner.http, config, headers, form, context)
+            .await
+            .and_then(|response| Token::from_response(response, started))
+            .map_err(AttemptFailure::local)?;
         Ok(token)
     }
 }
@@ -296,7 +365,7 @@ pub(crate) struct Token {
     pub(super) header: HeaderValue,
     issued_type: String,
     lifetime: Option<TokenLifetime>,
-    reported_expiration:bool,
+    reported_expiration: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -316,7 +385,7 @@ impl Token {
             .then(|| bearer_value(value.expose_secret()))
             .flatten()
             .ok_or(BindingFailure::TokenUnavailable)?;
-        let reported=jwt_expiration(value.expose_secret());
+        let reported = jwt_expiration(value.expose_secret());
         let lifetime = match reported {
             Some(expiration) => {
                 let remaining = expiration
@@ -333,15 +402,22 @@ impl Token {
             header,
             issued_type,
             lifetime,
-            reported_expiration:reported.is_some(),
+            reported_expiration: reported.is_some(),
         })
     }
 
-    fn set_direct_lifetime(&mut self,started:Instant,millis:i64)->Result<(),BindingStepError>{
-        if self.lifetime.is_none(){
-            let millis=u64::try_from(millis).map_err(|_|BindingFailure::InvalidServerConfig)?;
-            self.lifetime=Some(TokenLifetime::from_duration(started,Duration::from_millis(millis))?);
-            self.reported_expiration=true;
+    fn set_direct_lifetime(
+        &mut self,
+        started: Instant,
+        millis: i64,
+    ) -> Result<(), BindingStepError> {
+        if self.lifetime.is_none() {
+            let millis = u64::try_from(millis).map_err(|_| BindingFailure::InvalidServerConfig)?;
+            self.lifetime = Some(TokenLifetime::from_duration(
+                started,
+                Duration::from_millis(millis),
+            )?);
+            self.reported_expiration = true;
         }
         Ok(())
     }
@@ -363,8 +439,11 @@ impl Token {
         Ok(token)
     }
 
-    fn shareable(&self,now:Instant)->bool{
-        self.reported_expiration && self.lifetime.is_some_and(|value|value.expires_at.saturating_duration_since(now)>Duration::from_secs(60))
+    fn shareable(&self, now: Instant) -> bool {
+        self.reported_expiration
+            && self.lifetime.is_some_and(|value| {
+                value.expires_at.saturating_duration_since(now) > Duration::from_secs(60)
+            })
     }
     fn is_expired(&self, now: Instant) -> bool {
         self.lifetime

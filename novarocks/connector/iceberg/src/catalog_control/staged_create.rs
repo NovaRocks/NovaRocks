@@ -572,8 +572,13 @@ fn prepare_rest_staged_table(
             .catalog_bridge_failure(format!("REST staged create invocation: {error}"));
     }
     match stage.journal.commit_outcome(entry) {
-        crate::catalog::error::CatalogOutcome::KnownCommitted { finalization:ExternalMutationFinalization::Failed(failure),.. } => {
-            return Err(RestStagedPrepareFailure::AppliedButUnusable(failure.message().into()));
+        crate::catalog::error::CatalogOutcome::KnownCommitted {
+            finalization: ExternalMutationFinalization::Failed(failure),
+            ..
+        } => {
+            return Err(RestStagedPrepareFailure::AppliedButUnusable(
+                failure.message().into(),
+            ));
         }
         crate::catalog::error::CatalogOutcome::KnownCommitted { .. } => {}
         crate::catalog::error::CatalogOutcome::Unsupported(reason) => {
@@ -1310,8 +1315,13 @@ async fn prepare_rest_staged_table_async(
             .catalog_bridge_failure(format!("REST staged create invocation: {error}"));
     }
     match stage.journal.commit_outcome(entry) {
-        crate::catalog::error::CatalogOutcome::KnownCommitted { finalization:ExternalMutationFinalization::Failed(failure),.. } => {
-            return Err(RestStagedPrepareFailure::AppliedButUnusable(failure.message().into()));
+        crate::catalog::error::CatalogOutcome::KnownCommitted {
+            finalization: ExternalMutationFinalization::Failed(failure),
+            ..
+        } => {
+            return Err(RestStagedPrepareFailure::AppliedButUnusable(
+                failure.message().into(),
+            ));
         }
         crate::catalog::error::CatalogOutcome::KnownCommitted { .. } => {}
         crate::catalog::error::CatalogOutcome::Unsupported(reason) => {

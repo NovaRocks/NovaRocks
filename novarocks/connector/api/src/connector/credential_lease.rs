@@ -743,7 +743,7 @@ impl std::fmt::Debug for CredentialRoutingHeader {
 /// that equal contexts encode identically and key the same authority.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct CredentialRoutingContext {
-    session_policy:Option<CredentialSessionPolicy>,
+    session_policy: Option<CredentialSessionPolicy>,
     url: Arc<str>,
     headers: Arc<[CredentialRoutingHeader]>,
 }
@@ -752,20 +752,22 @@ pub struct CredentialRoutingContext {
 /// Omitted settings use the role-local deployment. Credentials, private scope
 /// and the configured token endpoint are never part of the announcement.
 #[derive(Clone, Eq, Hash, PartialEq)]
-pub struct CredentialSessionPolicy{
-    pub timeout_ms:u64,
-    pub refresh:bool,
-    pub exchange:bool,
-    pub expires_in_ms:Option<i64>,
-    pub scope:Option<String>,
-    pub audience:Option<String>,
-    pub resource:Option<String>,
-    pub catalog_uri_override:Option<String>,
+pub struct CredentialSessionPolicy {
+    pub timeout_ms: u64,
+    pub refresh: bool,
+    pub exchange: bool,
+    pub expires_in_ms: Option<i64>,
+    pub scope: Option<String>,
+    pub audience: Option<String>,
+    pub resource: Option<String>,
+    pub catalog_uri_override: Option<String>,
 }
 impl CredentialRoutingContext {
-    pub fn session_policy(&self)->Option<&CredentialSessionPolicy>{self.session_policy.as_ref()}
-    pub fn with_session_policy(mut self,policy:CredentialSessionPolicy)->Self{
-        self.session_policy=Some(policy);
+    pub fn session_policy(&self) -> Option<&CredentialSessionPolicy> {
+        self.session_policy.as_ref()
+    }
+    pub fn with_session_policy(mut self, policy: CredentialSessionPolicy) -> Self {
+        self.session_policy = Some(policy);
         self
     }
     pub fn try_new(
@@ -805,7 +807,7 @@ impl CredentialRoutingContext {
         }
         Ok(Self {
             url,
-            session_policy:None,
+            session_policy: None,
             headers: headers.into(),
         })
     }

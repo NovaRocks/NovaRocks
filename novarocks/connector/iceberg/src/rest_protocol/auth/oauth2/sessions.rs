@@ -18,52 +18,60 @@
 //! A user session belongs to one catalog generation. The formatted Iceberg
 //! session ID is not an authority key: absence and literal "default" differ.
 
-use std::collections::HashMap;
-use std::sync::{Arc,Mutex,PoisonError};
 use super::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-const JWT_TYPE:&str="urn:ietf:params:oauth:token-type:jwt";
+const JWT_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
 
-#[derive(Clone,Eq,PartialEq,Hash)]
+#[derive(Clone, Eq, PartialEq, Hash)]
 pub(super) struct UserSession {
-    pub(super) user:Arc<str>,
-    pub(super) groups:Vec<String>,
-    pub(super) query:String,
-    pub(super) source:Option<String>,
-    pub(super) definer:bool,
+    pub(super) user: Arc<str>,
+    pub(super) groups: Vec<String>,
+    pub(super) query: String,
+    pub(super) source: Option<String>,
+    pub(super) definer: bool,
 }
 
 impl UserSession {
-    fn id(&self)->String{
-        format!("{}-{}-{}",self.user,self.query,self.source.as_deref().unwrap_or("default"))
+    fn id(&self) -> String {
+        format!(
+            "{}-{}-{}",
+            self.user,
+            self.query,
+            self.source.as_deref().unwrap_or("default")
+        )
     }
 
-    fn subject(&self,catalog:&str,version:&str,issued:u64)->SecretValue{
+    fn subject(&self, catalog: &str, version: &str, issued: u64) -> SecretValue {
         // TrinoRestCatalog.convert uses an unsecured subject assertion. The
         // authenticated catalog parent is the actor in the token exchange.
-        let header=URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
-        let claims=serde_json::json!({
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+        let claims = serde_json::json!({
             "sub":self.user.as_ref(),"iat":issued,"iss":version,
             "user":self.user.as_ref(),"source":self.source.as_deref().unwrap_or(""),
             "trinoCatalog":catalog,"trinoVersion":version,
         });
-        let body=URL_SAFE_NO_PAD.encode(claims.to_string());
+        let body = URL_SAFE_NO_PAD.encode(claims.to_string());
         SecretValue::new(format!("{header}.{body}."))
     }
 }
 
 #[derive(Default)]
-pub(super) struct UserSessions(Mutex<HashMap<UserSession,(Instant,Arc<ChildSession>)>>);
+pub(super) struct UserSessions(Mutex<HashMap<UserSession, (Instant, Arc<ChildSession>)>>);
 
-impl UserSessions{
-    pub(super) fn get(&self,key:&UserSession,timeout:Duration)->Arc<ChildSession>{
-        if timeout.is_zero(){return Arc::new(ChildSession::new(key.id()))}
-        let mut sessions=self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let now=Instant::now();
-        sessions.retain(|_,(used,_)|now.duration_since(*used)<timeout);
-        let (used,session)=sessions.entry(key.clone())
-            .or_insert_with(||(now,Arc::new(ChildSession::new(key.id()))));
-        *used=now;
+impl UserSessions {
+    pub(super) fn get(&self, key: &UserSession, timeout: Duration) -> Arc<ChildSession> {
+        if timeout.is_zero() {
+            return Arc::new(ChildSession::new(key.id()));
+        }
+        let mut sessions = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        sessions.retain(|_, (used, _)| now.duration_since(*used) < timeout);
+        let (used, session) = sessions
+            .entry(key.clone())
+            .or_insert_with(|| (now, Arc::new(ChildSession::new(key.id()))));
+        *used = now;
         session.clone()
     }
 }
@@ -71,71 +79,121 @@ impl UserSessions{
 #[derive(Clone)]
 pub(super) enum ChildGrant {
     Direct(Token),
-    Typed{subject:SecretValue,kind:&'static str},
-    User {session:UserSession,catalog:String,version:String},
+    Typed {
+        subject: SecretValue,
+        kind: &'static str,
+    },
+    User {
+        session: UserSession,
+        catalog: String,
+        version: String,
+    },
 }
 
 pub(super) struct ChildSession {
-    session_id:String,
-    token:AttemptCell<Token,AttemptFailure>,
+    session_id: String,
+    token: AttemptCell<Token, AttemptFailure>,
 }
 
-impl ChildSession{
-    pub(super) fn new(session_id:String)->Self{Self{session_id,token:AttemptCell::default()}}
+impl ChildSession {
+    pub(super) fn new(session_id: String) -> Self {
+        Self {
+            session_id,
+            token: AttemptCell::default(),
+        }
+    }
 
-    pub(super) async fn authorize(&self,owner:&RestAuthOwner,context:&RequestContext,grant:ChildGrant,parent:Token)->Result<Token,AttemptFailure>{
-        let (policy,config)=owner.effective.get().ok_or_else(||AttemptFailure::local(BindingFailure::InvalidServerConfig.into()))?;
-        let refresh=policy.refresh && policy.exchange;
-        let token=self.token.get_or_attempt_while(|t|t.reusable(Instant::now(),refresh),|id,previous|{
-            let config=config.clone();
-            let http=owner.http.clone();
-            let context=context.clone();
-            let activity=owner.activity.clone();
-            let session_id=self.session_id.clone();
-            async move{
-                let _initializer=activity.as_ref().map(|a|a.enter(CatalogActivityPhase::AuthorizationInitializer));
-                let result=async {
-                    if let Some(previous)=previous{
-                        if !refresh || previous.is_expired(Instant::now()){return Err(token_expired())}
-                        let mut headers=config.token_request_headers();
-                        let grant=Grant::Exchange{subject:&previous,expired_credential:None};
-                        let form=grant.prepare(&config,&mut headers)?;
-                        let started=Instant::now();
-                        let response=request_token(&http,&config,headers,form,&context).await?;
-                        return Token::from_response(response,started)
+    pub(super) async fn authorize(
+        &self,
+        owner: &RestAuthOwner,
+        context: &RequestContext,
+        grant: ChildGrant,
+        parent: Token,
+    ) -> Result<Token, AttemptFailure> {
+        let (policy, config) = owner
+            .effective
+            .get()
+            .ok_or_else(|| AttemptFailure::local(BindingFailure::InvalidServerConfig.into()))?;
+        let refresh = policy.refresh && policy.exchange;
+        let token = self
+            .token
+            .get_or_attempt_while(
+                |t| t.reusable(Instant::now(), refresh),
+                |id, previous| {
+                    let config = config.clone();
+                    let http = owner.http.clone();
+                    let context = context.clone();
+                    let activity = owner.activity.clone();
+                    let session_id = self.session_id.clone();
+                    async move {
+                        let _initializer = activity
+                            .as_ref()
+                            .map(|a| a.enter(CatalogActivityPhase::AuthorizationInitializer));
+                        let result = async {
+                            if let Some(previous) = previous {
+                                if !refresh || previous.is_expired(Instant::now()) {
+                                    return Err(token_expired());
+                                }
+                                let mut headers = config.token_request_headers();
+                                let grant = Grant::Exchange {
+                                    subject: &previous,
+                                    expired_credential: None,
+                                };
+                                let form = grant.prepare(&config, &mut headers)?;
+                                let started = Instant::now();
+                                let response =
+                                    request_token(&http, &config, headers, form, &context).await?;
+                                return Token::from_response(response, started);
+                            }
+                            let (subject, kind) = match grant {
+                                ChildGrant::Direct(token) => {
+                                    if token.is_expired(Instant::now()) {
+                                        return Err(token_expired());
+                                    }
+                                    return Ok(token);
+                                }
+                                ChildGrant::Typed { subject, kind } => (subject, kind),
+                                ChildGrant::User {
+                                    session,
+                                    catalog,
+                                    version,
+                                } => {
+                                    debug_assert_eq!(session_id, session.id());
+                                    let issued = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .map_err(|_| BindingFailure::TokenUnavailable)?
+                                        .as_secs();
+                                    (session.subject(&catalog, &version, issued), JWT_TYPE)
+                                }
+                            };
+                            let mut headers = config.token_request_headers();
+                            headers.insert(AUTHORIZATION, parent.header.clone());
+                            let mut form = vec![
+                                ("grant_type", TOKEN_EXCHANGE_GRANT),
+                                ("scope", config.scope.expose_secret()),
+                                ("subject_token", subject.expose_secret()),
+                                ("subject_token_type", kind),
+                                ("actor_token", parent.value.expose_secret()),
+                                ("actor_token_type", parent.issued_type.as_str()),
+                            ];
+                            if let Some(value) = &config.audience {
+                                form.push(("audience", value));
+                            }
+                            if let Some(value) = &config.resource {
+                                form.push(("resource", value));
+                            }
+                            let started = Instant::now();
+                            let response =
+                                request_token(&http, &config, headers, form, &context).await?;
+                            Token::from_response(response, started)
+                        }
+                        .await;
+                        result.map_err(|cause| AttemptFailure::from_cause(id, cause))
                     }
-                    let (subject,kind)=match grant {
-                        ChildGrant::Direct(token)=>{
-                            if token.is_expired(Instant::now()){return Err(token_expired())}
-                            return Ok(token);
-                        }
-                        ChildGrant::Typed{subject,kind}=>(subject,kind),
-                        ChildGrant::User{session,catalog,version}=>{
-                            debug_assert_eq!(session_id,session.id());
-                            let issued=SystemTime::now().duration_since(UNIX_EPOCH)
-                                .map_err(|_|BindingFailure::TokenUnavailable)?.as_secs();
-                            (session.subject(&catalog,&version,issued),JWT_TYPE)
-                        }
-                    };
-                    let mut headers=config.token_request_headers();
-                    headers.insert(AUTHORIZATION,parent.header.clone());
-                    let mut form=vec![
-                        ("grant_type",TOKEN_EXCHANGE_GRANT),
-                        ("scope",config.scope.expose_secret()),
-                        ("subject_token",subject.expose_secret()),
-                        ("subject_token_type",kind),
-                        ("actor_token",parent.value.expose_secret()),
-                        ("actor_token_type",parent.issued_type.as_str()),
-                    ];
-                    if let Some(value)=&config.audience{form.push(("audience",value));}
-                    if let Some(value)=&config.resource{form.push(("resource",value));}
-                    let started=Instant::now();
-                    let response=request_token(&http,&config,headers,form,&context).await?;
-                    Token::from_response(response,started)
-                }.await;
-                result.map_err(|cause|AttemptFailure::from_cause(id,cause))
-            }.boxed()
-        }).await?;
+                    .boxed()
+                },
+            )
+            .await?;
         Ok(token)
     }
 }
@@ -146,47 +204,77 @@ mod tests {
     // catalog's requests or relying on request counts.
     use super::*;
 
-    fn key(source:Option<&str>)->UserSession{
-        UserSession{user:Arc::from("alice"),query:"query-1".to_owned(),groups:vec![],source:source.map(str::to_owned),definer:false}
-    }
-
-    #[test]
-    fn context_preserves_source_presence_without_adding_headers(){
-        let empty=key(Some(""));
-        let missing=key(None);
-        let explicit=key(Some("default"));
-        assert_eq!(missing.id(),"alice-query-1-default");
-        assert_eq!(missing.id(),explicit.id());
-        assert_eq!(empty.id(),"alice-query-1-");
-        let token=missing.subject("lake","published",123);
-        let segments:Vec<_>=token.expose_secret().split('.').collect();
-        assert_eq!(segments.len(),3);
-        assert_eq!(segments[2],"");
-        let claims:serde_json::Value=serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segments[1]).unwrap()).unwrap();
-        assert_eq!(claims,serde_json::json!({"sub":"alice","user":"alice","source":"","trinoCatalog":"lake","trinoVersion":"published","iss":"published","iat":123}));
-    }
-
-    #[test]
-    fn cache_separates_ambiguous_ids_owners_and_new_queries(){
-        let users=UserSessions::default();
-        let timeout=Duration::from_secs(3600);
-        let a=key(None);
-        let first=users.get(&a,timeout);
-        assert!(Arc::ptr_eq(&first,&users.get(&a,timeout)));
-        for other in [key(Some("default")),key(Some("")),UserSession{definer:true,..a.clone()},UserSession{query:"query-2".to_owned(),..a.clone()}]{
-            assert!(!Arc::ptr_eq(&first,&users.get(&other,timeout)));
+    fn key(source: Option<&str>) -> UserSession {
+        UserSession {
+            user: Arc::from("alice"),
+            query: "query-1".to_owned(),
+            groups: vec![],
+            source: source.map(str::to_owned),
+            definer: false,
         }
-        assert!(!Arc::ptr_eq(&users.get(&a,Duration::ZERO),&users.get(&a,Duration::ZERO)));
     }
 
     #[test]
-    fn only_reported_expiration_strictly_beyond_one_minute_is_shareable(){
-        let now=Instant::now();
-        let mut token=Token::new(SecretValue::new("opaque"),ACCESS_TOKEN_TYPE.to_owned(),now,Some(3600)).unwrap();
+    fn context_preserves_source_presence_without_adding_headers() {
+        let empty = key(Some(""));
+        let missing = key(None);
+        let explicit = key(Some("default"));
+        assert_eq!(missing.id(), "alice-query-1-default");
+        assert_eq!(missing.id(), explicit.id());
+        assert_eq!(empty.id(), "alice-query-1-");
+        let token = missing.subject("lake", "published", 123);
+        let segments: Vec<_> = token.expose_secret().split('.').collect();
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[2], "");
+        let claims: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segments[1]).unwrap()).unwrap();
+        assert_eq!(
+            claims,
+            serde_json::json!({"sub":"alice","user":"alice","source":"","trinoCatalog":"lake","trinoVersion":"published","iss":"published","iat":123})
+        );
+    }
+
+    #[test]
+    fn cache_separates_ambiguous_ids_owners_and_new_queries() {
+        let users = UserSessions::default();
+        let timeout = Duration::from_secs(3600);
+        let a = key(None);
+        let first = users.get(&a, timeout);
+        assert!(Arc::ptr_eq(&first, &users.get(&a, timeout)));
+        for other in [
+            key(Some("default")),
+            key(Some("")),
+            UserSession {
+                definer: true,
+                ..a.clone()
+            },
+            UserSession {
+                query: "query-2".to_owned(),
+                ..a.clone()
+            },
+        ] {
+            assert!(!Arc::ptr_eq(&first, &users.get(&other, timeout)));
+        }
+        assert!(!Arc::ptr_eq(
+            &users.get(&a, Duration::ZERO),
+            &users.get(&a, Duration::ZERO)
+        ));
+    }
+
+    #[test]
+    fn only_reported_expiration_strictly_beyond_one_minute_is_shareable() {
+        let now = Instant::now();
+        let mut token = Token::new(
+            SecretValue::new("opaque"),
+            ACCESS_TOKEN_TYPE.to_owned(),
+            now,
+            Some(3600),
+        )
+        .unwrap();
         assert!(!token.shareable(now));
-        token.reported_expiration=true;
-        assert!(token.shareable(now+Duration::from_secs(3539)));
-        assert!(!token.shareable(now+Duration::from_secs(3540)));
-        assert!(!token.shareable(now+Duration::from_secs(3541)));
+        token.reported_expiration = true;
+        assert!(token.shareable(now + Duration::from_secs(3539)));
+        assert!(!token.shareable(now + Duration::from_secs(3540)));
+        assert!(!token.shareable(now + Duration::from_secs(3541)));
     }
 }

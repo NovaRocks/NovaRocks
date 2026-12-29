@@ -713,7 +713,7 @@ struct StoredBinding {
 /// A relation request is distinct from the canonical scan input it may select.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct QueryRelationRequestKey {
-    subject:novarocks_sql::compiler::CheckSubject,
+    subject: novarocks_sql::compiler::CheckSubject,
     relation: novarocks_catalog_types::naming::TableIdentity,
     selection: Option<novarocks_sql::planning::catalog::SqlTimeTravelSelection>,
 }
@@ -732,7 +732,7 @@ impl QueryRelationRequestKey {
             .transpose()?;
         Ok(Self {
             relation: need.relation().clone(),
-            subject:need.subject().clone(),
+            subject: need.subject().clone(),
             selection,
         })
     }
@@ -829,13 +829,16 @@ impl<C: CatalogBindings> BindingScope<C, ()> {
     }
 }
 
-type Access=novarocks_sql::compiler::CheckSubject;
-type AuthorizedInput=(QueryTableBindingKey,Access);
+type Access = novarocks_sql::compiler::CheckSubject;
+type AuthorizedInput = (QueryTableBindingKey, Access);
 
-pub fn for_subject(context:&novarocks_connector_api::connector::ConnectorRequestContext,subject:&Access)->novarocks_connector_api::connector::ConnectorRequestContext{
-    match subject{
-        Access::Statement=>context.clone(),
-        Access::Explicit(identity)=>context.clone().with_definer(identity.clone()),
+pub fn for_subject(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    subject: &Access,
+) -> novarocks_connector_api::connector::ConnectorRequestContext {
+    match subject {
+        Access::Statement => context.clone(),
+        Access::Explicit(identity) => context.clone().with_definer(identity.clone()),
     }
 }
 
@@ -843,7 +846,7 @@ pub struct StatementTables<C: CatalogBindings> {
     allocator: Mutex<SqlTableBindingAllocator>,
     exact_binding_receipts: ExactBindingReceiptStore,
     entries: Mutex<HashMap<AuthorizedInput, CatalogResolutionResult<StoredBinding>>>,
-    by_id: Mutex<HashMap<SqlTableBindingId, (Arc<QueryTableBinding>,Access)>>,
+    by_id: Mutex<HashMap<SqlTableBindingId, (Arc<QueryTableBinding>, Access)>>,
     // Keep the first admitted generation across dependency rounds.
     // Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
     bound_catalogs: Mutex<BTreeMap<CatalogName, C::Generation>>,
@@ -853,7 +856,7 @@ pub struct StatementTables<C: CatalogBindings> {
     catalog_observations_sealed: AtomicBool,
     pub table_changes_sources: tokio::sync::Mutex<
         HashMap<
-            (novarocks_catalog_types::naming::TableIdentity,Access),
+            (novarocks_catalog_types::naming::TableIdentity, Access),
             (ConnectorTableMetadata, ConnectorControlPlanningPin),
         >,
     >,
@@ -1062,16 +1065,17 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
         &self,
         key: &QueryTableBindingKey,
     ) -> Option<CatalogResolutionResult<SqlTableBindingId>> {
-        self.resolved_for(key,&Access::Statement)
+        self.resolved_for(key, &Access::Statement)
     }
     pub fn resolved_for(
         &self,
-        key: &QueryTableBindingKey,subject:&Access,
+        key: &QueryTableBindingKey,
+        subject: &Access,
     ) -> Option<CatalogResolutionResult<SqlTableBindingId>> {
         self.entries
             .lock()
             .expect("query table binding lock")
-            .get(&(key.clone(),subject.clone()))
+            .get(&(key.clone(), subject.clone()))
             .map(|entry| entry.as_ref().map(|stored| stored.id).map_err(Clone::clone))
     }
 
@@ -1107,19 +1111,28 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
         key: QueryTableBindingKey,
         load: impl FnOnce(SqlTableBindingId) -> CatalogResolutionResult<QueryTableBinding>,
     ) -> CatalogResolutionResult<SqlTableBindingId> {
-        self.resolve_for(key,&Access::Statement,load)
+        self.resolve_for(key, &Access::Statement, load)
     }
 
-    pub fn insert_for(&self,key:QueryTableBindingKey,subject:&Access,load:impl FnOnce(SqlTableBindingId)->Result<QueryTableBinding,String>)->Result<SqlTableBindingId,String>{
-        self.resolve_for(key,subject,|id|load(id).map_err(CatalogResolutionError::failed)).map_err(CatalogResolutionError::into_message)
+    pub fn insert_for(
+        &self,
+        key: QueryTableBindingKey,
+        subject: &Access,
+        load: impl FnOnce(SqlTableBindingId) -> Result<QueryTableBinding, String>,
+    ) -> Result<SqlTableBindingId, String> {
+        self.resolve_for(key, subject, |id| {
+            load(id).map_err(CatalogResolutionError::failed)
+        })
+        .map_err(CatalogResolutionError::into_message)
     }
 
     pub fn resolve_for(
         &self,
-        key: QueryTableBindingKey,subject:&Access,
+        key: QueryTableBindingKey,
+        subject: &Access,
         load: impl FnOnce(SqlTableBindingId) -> CatalogResolutionResult<QueryTableBinding>,
     ) -> CatalogResolutionResult<SqlTableBindingId> {
-        let key=(key,subject.clone());
+        let key = (key, subject.clone());
         let mut entries = self.entries.lock().expect("query table binding lock");
         if let Some(entry) = entries.get(&key) {
             return entry.as_ref().map(|stored| stored.id).map_err(Clone::clone);
@@ -1162,7 +1175,7 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
                     self.by_id
                         .lock()
                         .expect("query table binding by-id lock")
-                        .insert(id, (Arc::clone(&binding),subject.clone()));
+                        .insert(id, (Arc::clone(&binding), subject.clone()));
                     Ok(StoredBinding { id })
                 })
             });
@@ -1184,7 +1197,7 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
     /// completion. The returned token carries no relation or predicate facts.
     pub fn row_mutation_match_binding(&self) -> Result<Option<SqlTableBindingId>, String> {
         let bindings = self.by_id.lock().expect("query table binding by-id lock");
-        let mut matches = bindings.iter().filter_map(|(id, (binding,_))| {
+        let mut matches = bindings.iter().filter_map(|(id, (binding, _))| {
             matches!(
                 binding.admission,
                 QueryTableBindingAdmission::RowMutationMatch(..)
@@ -1206,14 +1219,21 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
             .lock()
             .expect("query table binding by-id lock")
             .get(&id)
-            .map(|(binding,_)|binding.clone())
+            .map(|(binding, _)| binding.clone())
             .ok_or_else(|| "SQL table binding token is missing from this request".to_string())
     }
 
-    pub fn context_for_binding(&self,id:SqlTableBindingId,context:&novarocks_connector_api::connector::ConnectorRequestContext)->Result<novarocks_connector_api::connector::ConnectorRequestContext,String>{
-        self.by_id.lock().expect("query table binding by-id lock").get(&id)
-          .map(|(_,subject)|for_subject(context,subject))
-          .ok_or_else(||"SQL table binding token is missing from this request".to_owned())
+    pub fn context_for_binding(
+        &self,
+        id: SqlTableBindingId,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
+        self.by_id
+            .lock()
+            .expect("query table binding by-id lock")
+            .get(&id)
+            .map(|(_, subject)| for_subject(context, subject))
+            .ok_or_else(|| "SQL table binding token is missing from this request".to_owned())
     }
 
     /// Recover connector scan facts only through the exact request-local token.
@@ -1294,7 +1314,7 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
             .lock()
             .expect("query table binding by-id lock")
             .iter()
-            .map(|(id, (binding,_))| (*id, Arc::clone(binding)))
+            .map(|(id, (binding, _))| (*id, Arc::clone(binding)))
             .collect();
         bindings.sort_by_key(|(id, _)| id.ordinal().get());
         bindings
@@ -1322,7 +1342,7 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
         self.entries
             .lock()
             .expect("query table binding lock")
-            .get(&(key,Access::Statement))
+            .get(&(key, Access::Statement))
             .and_then(|entry| entry.as_ref().ok().map(|stored| stored.id))
     }
 
@@ -1502,17 +1522,28 @@ mod tests {
         use super::Access;
         let store = QueryTableBindingStore::try_new().expect("store");
         let key = QueryTableBindingKey::strict_base("default_catalog", "db", "orders");
-        let owner = |group: &str| Access::Explicit(
-            novarocks_connector_types::ConnectorIdentity::new("owner", vec![group.to_owned()]).unwrap()
-        );
+        let owner = |group: &str| {
+            Access::Explicit(
+                novarocks_connector_types::ConnectorIdentity::new("owner", vec![group.to_owned()])
+                    .unwrap(),
+            )
+        };
         let allowed = owner("writers");
         let denied = owner("guests");
-        let bind = |subject: &Access| store.insert_for(key.clone(), subject, |id| Ok(local_binding_for(id))).unwrap();
+        let bind = |subject: &Access| {
+            store
+                .insert_for(key.clone(), subject, |id| Ok(local_binding_for(id)))
+                .unwrap()
+        };
         let caller = bind(&Access::Statement);
         assert!(store.resolved_for(&key, &allowed).is_none());
         let definer = bind(&allowed);
         assert_ne!(caller, definer);
-        assert!(store.insert_for(key.clone(), &denied, |_| Err("permission denied".into())).is_err());
+        assert!(
+            store
+                .insert_for(key.clone(), &denied, |_| Err("permission denied".into()))
+                .is_err()
+        );
         assert!(store.resolved_for(&key, &denied).is_none());
         assert_eq!(caller, bind(&Access::Statement));
         assert_eq!(definer, bind(&allowed));

@@ -419,14 +419,15 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
         key: QueryTableBindingKey,
         load: impl FnOnce(SqlTableBindingId) -> CatalogResolutionResult<QueryTableBinding>,
     ) -> CatalogResolutionResult<SqlTableBindingId> {
-        self.bind_for_subject(key,&novarocks_sql::compiler::CheckSubject::Statement,load)
+        self.bind_for_subject(key, &novarocks_sql::compiler::CheckSubject::Statement, load)
     }
     fn bind_for_subject(
         &self,
-        key: QueryTableBindingKey,subject:&novarocks_sql::compiler::CheckSubject,
+        key: QueryTableBindingKey,
+        subject: &novarocks_sql::compiler::CheckSubject,
         load: impl FnOnce(SqlTableBindingId) -> CatalogResolutionResult<QueryTableBinding>,
     ) -> CatalogResolutionResult<SqlTableBindingId> {
-        self.bindings.resolve_for(key,subject, |id| {
+        self.bindings.resolve_for(key, subject, |id| {
             project_binding_for_sql(id, load(id)?).map_err(CatalogResolutionError::failed)
         })
     }

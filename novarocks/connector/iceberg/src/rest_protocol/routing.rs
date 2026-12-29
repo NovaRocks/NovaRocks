@@ -151,15 +151,17 @@ pub(crate) fn route_for_lease(
     if let Some(access) = admission.deployment_access {
         require_deployment_credential_origin(access, &url)?;
     }
-    CredentialRoutingContext::try_new(url.to_string(), headers).map(|route|match &binding.policy{
-        Some(policy)=>route.with_session_policy(policy.clone()),
-        None=>route,
-    }).map_err(|error| {
-        refusal(format!(
-            "the REST routing context for execution nodes exceeds its bounds: {}",
-            error.message()
-        ))
-    })
+    CredentialRoutingContext::try_new(url.to_string(), headers)
+        .map(|route| match &binding.policy {
+            Some(policy) => route.with_session_policy(policy.clone()),
+            None => route,
+        })
+        .map_err(|error| {
+            refusal(format!(
+                "the REST routing context for execution nodes exceeds its bounds: {}",
+                error.message()
+            ))
+        })
 }
 
 /// The address an execution node sends to, as the HTTP client will send it:

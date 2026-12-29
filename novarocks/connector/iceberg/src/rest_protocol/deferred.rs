@@ -37,19 +37,34 @@ use crate::rest_protocol::wire::LoadTableResult;
 /// Values leave only through [`RestDelegation::into_credentials`], which the
 /// one credential adapter consumes.
 pub(crate) struct RestDelegation {
-    file_properties:std::collections::HashMap<String,String>,
+    file_properties: std::collections::HashMap<String, String>,
     credentials: StorageCredentials,
 }
 
 impl RestDelegation {
     pub(crate) fn new(credentials: StorageCredentials) -> Self {
-        Self { credentials,file_properties:Default::default() }
+        Self {
+            credentials,
+            file_properties: Default::default(),
+        }
     }
 
-    fn with_file_properties(mut self,mut properties:std::collections::HashMap<String,String>)->Self{
-        properties.retain(|key,_|matches!(key.as_str(),"s3.access-key-id"|"s3.secret-access-key"|"s3.session-token"|
-          "s3.session-token-expires-at-ms"|"client.refresh-credentials-enabled"|"client.refresh-credentials-endpoint"));
-        self.file_properties=properties;
+    fn with_file_properties(
+        mut self,
+        mut properties: std::collections::HashMap<String, String>,
+    ) -> Self {
+        properties.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "s3.access-key-id"
+                    | "s3.secret-access-key"
+                    | "s3.session-token"
+                    | "s3.session-token-expires-at-ms"
+                    | "client.refresh-credentials-enabled"
+                    | "client.refresh-credentials-endpoint"
+            )
+        });
+        self.file_properties = properties;
         self
     }
 

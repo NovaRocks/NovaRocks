@@ -516,7 +516,10 @@ pub(super) fn prepare_calls(
             ast::walk_relation(self, relation);
         }
     }
-    let settings = view.map(|v| v.argument_subject.argument_settings(v.view, input.semantics));
+    let settings = view.map(|v| {
+        v.argument_subject
+            .argument_settings(v.view, input.semantics)
+    });
     let (stored_view, subject) = match &source {
         CallSource::Query(_) => (
             view.map(|v| &v.view.identity),

@@ -364,8 +364,9 @@ impl CatalogCompletionState {
                 }
                 let id = push(relation.clone(), columns, parent.clone())?;
                 if let Some((subject, catalog_subject)) = owner
-                    && let Some(children) =
-                        self.view_references.get(&(relation.clone(), catalog_subject))
+                    && let Some(children) = self
+                        .view_references
+                        .get(&(relation.clone(), catalog_subject))
                 {
                     let mut cursor = &parent;
                     while let PolicyParent::View(previous) = cursor {

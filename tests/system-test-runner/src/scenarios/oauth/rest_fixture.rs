@@ -23,11 +23,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
-use base64::{Engine as _, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use http::{HeaderMap, Method, StatusCode, Uri, header::AUTHORIZATION};
 use novarocks_cluster_harness::vended_rest_catalog::{
-    CatalogDecision, CatalogForward, CredentialDelivery, RestCatalogPolicy, VendedRestCatalogConfig,
-    VendedRestCatalogFixture,
+    CatalogDecision, CatalogForward, CredentialDelivery, RestCatalogPolicy,
+    VendedRestCatalogConfig, VendedRestCatalogFixture,
 };
 use novarocks_secret::SecretValue;
 use serde_json::{Value, json};
@@ -62,8 +65,12 @@ impl Default for RestOptions {
             expires_in: 3600,
             defaults: json!({}),
             overrides: json!({}),
-            users: ["alice", "bob", "carol", "etl", "reporter", "monitor", "admin"]
-                .into_iter().map(str::to_owned).collect(),
+            users: [
+                "alice", "bob", "carol", "etl", "reporter", "monitor", "admin",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         }
     }
 }
@@ -159,20 +166,35 @@ impl RestFixture {
     ) -> Result<Self> {
         let authority = Arc::new(Authority::new(catalog, roles, options)?);
         let proxy = VendedRestCatalogFixture::start_with_policy(config, authority.clone())?;
-        proxy.observe_callers(authority.accounts.iter().map(|account| account.token.clone()).collect())?;
+        proxy.observe_callers(
+            authority
+                .accounts
+                .iter()
+                .map(|account| account.token.clone())
+                .collect(),
+        )?;
         Ok(Self { proxy, authority })
     }
 
     pub(super) fn token(&self, role: usize) -> String {
-        self.authority.accounts[role].token.expose_secret().to_owned()
+        self.authority.accounts[role]
+            .token
+            .expose_secret()
+            .to_owned()
     }
 
     pub(super) fn credential(&self, role: usize) -> String {
-        self.authority.accounts[role].credential.expose_secret().to_owned()
+        self.authority.accounts[role]
+            .credential
+            .expose_secret()
+            .to_owned()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.authority.state.lock().expect("REST fixture state poisoned")
+        self.authority
+            .state
+            .lock()
+            .expect("REST fixture state poisoned")
     }
 
     pub(super) fn events(&self) -> Vec<Event> {
@@ -180,7 +202,11 @@ impl RestFixture {
     }
 
     pub(super) fn deny_access(&self, user: &str, object: &str, deny: bool) {
-        set_flag(&mut self.state().denied, (user.to_owned(), object.to_owned()), deny);
+        set_flag(
+            &mut self.state().denied,
+            (user.to_owned(), object.to_owned()),
+            deny,
+        );
     }
 
     pub(super) fn object_grant(&self, object: &str, grant: ObjectGrant) {
@@ -209,7 +235,10 @@ fn set_flag<T: Ord>(set: &mut BTreeSet<T>, value: T, enabled: bool) {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).expect("clock after epoch").as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs()
 }
 
 fn fingerprint(token: &str) -> Fingerprint {
@@ -233,7 +262,9 @@ fn delegation_matches(headers: &HeaderMap, expected: bool) -> bool {
 
 fn user_subject(token: &str, catalog: &str) -> Option<String> {
     let mut parts = token.split('.');
-    let decode = |encoded: &str| serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(encoded).ok()?).ok();
+    let decode = |encoded: &str| {
+        serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()
+    };
     let header = decode(parts.next()?)?;
     let claims = decode(parts.next()?)?;
     if header["alg"] != "none" || !parts.next()?.is_empty() || parts.next().is_some() {
@@ -247,7 +278,7 @@ fn user_subject(token: &str, catalog: &str) -> Option<String> {
         && claims["trinoCatalog"] == catalog
         && claims["source"].is_string()
         && claims["iat"].is_number())
-        .then(|| user.to_owned())
+    .then(|| user.to_owned())
 }
 
 impl Identity {
@@ -259,7 +290,9 @@ impl Identity {
         event.role = Some(self.role);
         event.user.clone_from(&self.user);
         event.phase = self.phase;
-        if event.object.is_none() && let Some(object) = &self.object {
+        if event.object.is_none()
+            && let Some(object) = &self.object
+        {
             event.object = Some(object.name.clone());
         }
     }
@@ -299,8 +332,14 @@ fn decode_form(body: &[u8]) -> Option<Form> {
 
 impl Authority {
     fn new(catalog: &str, roles: usize, options: RestOptions) -> Result<Self> {
-        ensure!(roles > 0 && options.expires_in > 0, "missing REST fixture role or lifetime");
-        ensure!(options.defaults.is_object() && options.overrides.is_object(), "invalid REST fixture properties");
+        ensure!(
+            roles > 0 && options.expires_in > 0,
+            "missing REST fixture role or lifetime"
+        );
+        ensure!(
+            options.defaults.is_object() && options.overrides.is_object(),
+            "invalid REST fixture properties"
+        );
         let mut state = State::default();
         let accounts = (0..roles)
             .map(|role| {
@@ -308,7 +347,14 @@ impl Authority {
                 let credential = SecretValue::new(format!("client-{role}:{}", Uuid::now_v7()));
                 state.issued.insert(
                     fingerprint(token.expose_secret()),
-                    Identity { role, user: None, object: None, phase: "deployment", expires: None, generation: 0 },
+                    Identity {
+                        role,
+                        user: None,
+                        object: None,
+                        phase: "deployment",
+                        expires: None,
+                        generation: 0,
+                    },
                 );
                 Account { token, credential }
             })
@@ -329,17 +375,19 @@ impl Authority {
         form: &Form,
     ) -> Option<Identity> {
         let field = |key: &str| form.get(key).map(String::as_str);
-        let source = |key: &str| field(key).map(|value| {
-            if self.options.overrides[key] == value {
-                "override"
-            } else if self.options.defaults[key] == value {
-                "default"
-            } else if key == "scope" && value == "catalog" {
-                "catalog"
-            } else {
-                "other"
-            }
-        });
+        let source = |key: &str| {
+            field(key).map(|value| {
+                if self.options.overrides[key] == value {
+                    "override"
+                } else if self.options.defaults[key] == value {
+                    "default"
+                } else if key == "scope" && value == "catalog" {
+                    "catalog"
+                } else {
+                    "other"
+                }
+            })
+        };
         event.scope = source("scope");
         event.audience = source("audience");
         event.resource = source("resource");
@@ -349,18 +397,34 @@ impl Authority {
             "client_credentials" => {
                 event.operation = "client_credentials";
                 let pair = format!("{}:{}", field("client_id")?, field("client_secret")?);
-                let role = self.accounts.iter().position(|a| a.credential.expose_secret() == pair)?;
+                let role = self
+                    .accounts
+                    .iter()
+                    .position(|a| a.credential.expose_secret() == pair)?;
                 event.role = Some(role);
                 event.phase = "credential";
                 if let Some(parent) = parent {
                     parent.describe(event);
-                    if !parent.active() || parent.role != role || parent.user.is_some() || parent.object.is_some() {
+                    if !parent.active()
+                        || parent.role != role
+                        || parent.user.is_some()
+                        || parent.object.is_some()
+                    {
                         return None;
                     }
-                } else if (self.options.dual && !state.bootstrapped.contains(&role)) || headers.contains_key(AUTHORIZATION) {
+                } else if (self.options.dual && !state.bootstrapped.contains(&role))
+                    || headers.contains_key(AUTHORIZATION)
+                {
                     return None;
                 }
-                Some(Identity { role, user: None, object: None, phase: "parent", expires: None, generation: 0 })
+                Some(Identity {
+                    role,
+                    user: None,
+                    object: None,
+                    phase: "parent",
+                    expires: None,
+                    generation: 0,
+                })
             }
             EXCHANGE if field("actor_token").is_some() => {
                 let mut parent = parent?;
@@ -375,7 +439,10 @@ impl Authority {
                 match field("subject_token_type")? {
                     JWT => {
                         event.operation = "user_exchange";
-                        if !self.options.user || parent.user.is_some() || (self.options.dual && parent.phase != "parent") {
+                        if !self.options.user
+                            || parent.user.is_some()
+                            || (self.options.dual && parent.phase != "parent")
+                        {
                             return None;
                         }
                         let user = user_subject(field("subject_token")?, &self.catalog)?;
@@ -389,14 +456,19 @@ impl Authority {
                     }
                     ID => {
                         event.operation = "object_exchange";
-                        let (expected, identity) = state.challenges.get(&fingerprint(field("subject_token")?))?;
+                        let (expected, identity) = state
+                            .challenges
+                            .get(&fingerprint(field("subject_token")?))?;
                         let name = &identity.object.as_ref()?.name;
                         event.object = Some(name.clone());
                         // NONE can create another equivalent client session
                         // between staging the table and deriving its grant.
                         let previous = state.issued.get(expected)?;
-                        if previous.role != parent.role || previous.phase != parent.phase
-                            || previous.user != parent.user || state.denied_exchanges.contains(name) {
+                        if previous.role != parent.role
+                            || previous.phase != parent.phase
+                            || previous.user != parent.user
+                            || state.denied_exchanges.contains(name)
+                        {
                             return None;
                         }
                         Some(identity.clone())
@@ -418,7 +490,11 @@ impl Authority {
                     return None;
                 }
                 if !identity.active() {
-                    let basic = headers.get(AUTHORIZATION)?.to_str().ok()?.strip_prefix("Basic ")?;
+                    let basic = headers
+                        .get(AUTHORIZATION)?
+                        .to_str()
+                        .ok()?
+                        .strip_prefix("Basic ")?;
                     let credential = self.accounts[identity.role].credential.expose_secret();
                     if STANDARD.decode(basic).ok()? != credential.as_bytes() {
                         return None;
@@ -439,14 +515,18 @@ impl Authority {
         headers: &HeaderMap,
         body: &[u8],
     ) -> CatalogDecision {
-        let grant = decode_form(body).and_then(|form| self.grant(state, &mut event, headers, &form));
+        let grant =
+            decode_form(body).and_then(|form| self.grant(state, &mut event, headers, &form));
         let (status, response) = match grant {
             Some(identity) if event.delegation_ok => {
                 let token = identity.issue(state, &self.options);
-                (StatusCode::OK, json!({
-                    "access_token": token, "token_type": "Bearer",
-                    "issued_token_type": ACCESS, "expires_in": self.options.expires_in
-                }))
+                (
+                    StatusCode::OK,
+                    json!({
+                        "access_token": token, "token_type": "Bearer",
+                        "issued_token_type": ACCESS, "expires_in": self.options.expires_in
+                    }),
+                )
             }
             _ => (StatusCode::BAD_REQUEST, json!({"error": "invalid_grant"})),
         };
@@ -475,7 +555,11 @@ fn classify(method: &Method, uri: &Uri, body: &[u8]) -> (&'static str, Option<Ob
         _ => return ("other", None),
     };
     let name = segments.next();
-    let object = |name: &str| Object { namespace: namespace.to_owned(), name: name.to_owned(), kind };
+    let object = |name: &str| Object {
+        namespace: namespace.to_owned(),
+        name: name.to_owned(),
+        kind,
+    };
     match (method, name) {
         (&Method::GET, None) if kind == "table" => ("list_tables", None),
         (&Method::GET, None) => ("list_views", None),
@@ -511,9 +595,10 @@ fn classify(method: &Method, uri: &Uri, body: &[u8]) -> (&'static str, Option<Ob
 
 impl State {
     fn denied(&self, identity: &Identity, name: &str) -> bool {
-        identity.user.as_ref().is_some_and(|user| {
-            self.denied.contains(&(user.clone(), name.to_owned()))
-        })
+        identity
+            .user
+            .as_ref()
+            .is_some_and(|user| self.denied.contains(&(user.clone(), name.to_owned())))
     }
 
     fn allows(
@@ -555,7 +640,8 @@ impl State {
             }
             return identity.generation != 0;
         }
-        !commit || self.grants.get(&object.name).copied().unwrap_or_default() == ObjectGrant::Inherit
+        !commit
+            || self.grants.get(&object.name).copied().unwrap_or_default() == ObjectGrant::Inherit
     }
 
     fn object_response(
@@ -567,11 +653,16 @@ impl State {
         options: &RestOptions,
     ) -> Result<()> {
         let grant = self.grants.get(&object.name).copied().unwrap_or_default();
-        if grant == ObjectGrant::Inherit || (identity.object.is_some() && grant != ObjectGrant::Rotate) {
+        if grant == ObjectGrant::Inherit
+            || (identity.object.is_some() && grant != ObjectGrant::Rotate)
+        {
             return Ok(());
         }
-        let config = value.as_object_mut().context("missing catalog response")?
-            .entry("config").or_insert_with(|| json!({}));
+        let config = value
+            .as_object_mut()
+            .context("missing catalog response")?
+            .entry("config")
+            .or_insert_with(|| json!({}));
         if config.is_null() {
             *config = json!({});
         }
@@ -580,10 +671,17 @@ impl State {
         issued.phase = object.kind;
         // Refresh responses carry a distinct token that must never be used
         // to submit this operation. Independent table loads remain valid.
-        issued.generation = if identity.object.is_some() { 0 } else { self.events.len() };
+        issued.generation = if identity.object.is_some() {
+            0
+        } else {
+            self.events.len()
+        };
         if object.kind == "view" {
             // Trino may pre-read the old definition more than once.
-            let slot = self.selected.entry((identity.role, identity.user.clone(), object.clone())).or_default();
+            let slot = self
+                .selected
+                .entry((identity.role, identity.user.clone(), object.clone()))
+                .or_default();
             *slot += 1;
             issued.generation = *slot;
         }
@@ -591,12 +689,16 @@ impl State {
         match grant {
             ObjectGrant::Exchange => {
                 let challenge = Uuid::now_v7().to_string();
-                self.challenges.insert(fingerprint(&challenge), (parent, issued));
+                self.challenges
+                    .insert(fingerprint(&challenge), (parent, issued));
                 config.insert(ID.into(), Value::String(challenge));
             }
             ObjectGrant::Direct | ObjectGrant::Rotate => {
                 config.insert("token".into(), Value::String(issued.issue(self, options)));
-                config.insert("token-expires-in-ms".into(), json!(options.expires_in.saturating_mul(1000).to_string()));
+                config.insert(
+                    "token-expires-in-ms".into(),
+                    json!(options.expires_in.saturating_mul(1000).to_string()),
+                );
             }
             ObjectGrant::Inherit => unreachable!(),
         }
@@ -605,7 +707,13 @@ impl State {
 }
 
 impl RestCatalogPolicy for Authority {
-    fn decide(&self, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> CatalogDecision {
+    fn decide(
+        &self,
+        method: &Method,
+        uri: &Uri,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> CatalogDecision {
         let mut state = self.state.lock().expect("REST fixture state poisoned");
         let (operation, object) = classify(method, uri, body);
         let mut event = Event {
@@ -624,7 +732,9 @@ impl RestCatalogPolicy for Authority {
         if method == Method::POST
             && (uri.path().ends_with("/v1/oauth/tokens")
                 || uri.path().ends_with("/oauth2/token")
-                || headers.get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+                || headers
+                    .get(http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
                     .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded")))
         {
             event.operation = "token";
@@ -632,7 +742,11 @@ impl RestCatalogPolicy for Authority {
         }
 
         let principal = bearer(headers).map(fingerprint).and_then(|key| {
-            state.issued.get(&key).cloned().map(|identity| (key, identity))
+            state
+                .issued
+                .get(&key)
+                .cloned()
+                .map(|identity| (key, identity))
         });
         let authorized = principal.filter(|(_, identity)| {
             identity.describe(&mut event);
@@ -641,12 +755,19 @@ impl RestCatalogPolicy for Authority {
         let Some((key, identity)) = authorized else {
             event.status = 403;
             state.events.push(event);
-            return CatalogDecision::Respond(StatusCode::FORBIDDEN, json!({
-                "error": {"code": 403, "type": "ForbiddenException", "message": "catalog access denied"}
-            }));
+            return CatalogDecision::Respond(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "error": {"code": 403, "type": "ForbiddenException", "message": "catalog access denied"}
+                }),
+            );
         };
         let credentials = match &object {
-            Some(o) if operation == "load_table" && self.options.vended && state.omit_refresh.contains(&o.name) => {
+            Some(o)
+                if operation == "load_table"
+                    && self.options.vended
+                    && state.omit_refresh.contains(&o.name) =>
+            {
                 let key = (identity.role, identity.user.clone(), o.clone());
                 if state.vended.contains(&key) {
                     CredentialDelivery::Reload
@@ -671,22 +792,42 @@ impl RestCatalogPolicy for Authority {
                 }
                 match operation {
                     "config" => {
-                        for (name, values) in [("defaults", options.defaults), ("overrides", options.overrides)] {
+                        for (name, values) in [
+                            ("defaults", options.defaults),
+                            ("overrides", options.overrides),
+                        ] {
                             if response[name].is_null() {
                                 response[name] = json!({});
                             }
-                            let props = response[name].as_object_mut().context("invalid catalog properties")?;
-                            props.extend(values.as_object().context("invalid property values")?.clone());
+                            let props = response[name]
+                                .as_object_mut()
+                                .context("invalid catalog properties")?;
+                            props.extend(
+                                values
+                                    .as_object()
+                                    .context("invalid property values")?
+                                    .clone(),
+                            );
                         }
                     }
                     "list_tables" | "list_views" => {
-                        let entries = response["identifiers"].as_array_mut().context("missing object identifiers")?;
-                        entries.retain(|entry| !entry["name"].as_str().is_some_and(|name| state.denied(&identity, name)));
+                        let entries = response["identifiers"]
+                            .as_array_mut()
+                            .context("missing object identifiers")?;
+                        entries.retain(|entry| {
+                            !entry["name"]
+                                .as_str()
+                                .is_some_and(|name| state.denied(&identity, name))
+                        });
                     }
                     "load_table" | "create_table" | "stage_table" | "load_view" | "create_view" => {
                         let object = object.context("missing catalog object")?;
                         if credentials == CredentialDelivery::Load {
-                            state.vended.insert((identity.role, identity.user.clone(), object.clone()));
+                            state.vended.insert((
+                                identity.role,
+                                identity.user.clone(),
+                                object.clone(),
+                            ));
                         }
                         state.object_response(&identity, key, object, response, &options)?;
                     }
@@ -704,7 +845,13 @@ mod tests {
     // network, SQL and storage behavior. Only the proxy tests use a listener.
     use super::*;
 
-    fn request(authority: &Authority, method: Method, path: &str, token: &str, body: &[u8]) -> CatalogDecision {
+    fn request(
+        authority: &Authority,
+        method: Method,
+        path: &str,
+        token: &str,
+        body: &[u8],
+    ) -> CatalogDecision {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
         authority.decide(&method, &path.parse().unwrap(), &headers, body)
@@ -712,9 +859,12 @@ mod tests {
 
     fn issue(authority: &Authority, parent: &str, parameters: &[(&str, &str)]) -> Option<String> {
         let mut url = reqwest::Url::parse("http://localhost").unwrap();
-        url.query_pairs_mut().extend_pairs(parameters.iter().copied());
+        url.query_pairs_mut()
+            .extend_pairs(parameters.iter().copied());
         let body = url.query().unwrap().as_bytes();
-        let CatalogDecision::Respond(status, data) = request(authority, Method::POST, "/v1/oauth/tokens", parent, body) else {
+        let CatalogDecision::Respond(status, data) =
+            request(authority, Method::POST, "/v1/oauth/tokens", parent, body)
+        else {
             panic!("token request forwarded to the catalog");
         };
         if status.is_success() {
@@ -726,14 +876,18 @@ mod tests {
     }
 
     fn exchange(authority: &Authority, actor: &str, subject: &str, kind: &str) -> Option<String> {
-        issue(authority, actor, &[
-            ("grant_type", EXCHANGE),
-            ("subject_token", subject),
-            ("subject_token_type", kind),
-            ("actor_token", actor),
-            ("actor_token_type", ACCESS),
-            ("scope", "catalog"),
-        ])
+        issue(
+            authority,
+            actor,
+            &[
+                ("grant_type", EXCHANGE),
+                ("subject_token", subject),
+                ("subject_token_type", kind),
+                ("actor_token", actor),
+                ("actor_token_type", ACCESS),
+                ("scope", "catalog"),
+            ],
+        )
     }
 
     fn forward(decision: CatalogDecision, mut data: Value) -> Value {
@@ -745,35 +899,65 @@ mod tests {
     }
 
     fn denied(decision: CatalogDecision) {
-        assert!(matches!(decision, CatalogDecision::Respond(StatusCode::FORBIDDEN, _)));
+        assert!(matches!(
+            decision,
+            CatalogDecision::Respond(StatusCode::FORBIDDEN, _)
+        ));
     }
 
     #[test]
     fn private_grants_require_the_actual_actor_and_cannot_authorize_a_different_catalog() {
-        let options = RestOptions { dual: true, ..Default::default() };
+        let options = RestOptions {
+            dual: true,
+            ..Default::default()
+        };
         let catalog = Authority::new("lake", 2, options.clone()).unwrap();
         let other = Authority::new("other", 2, options).unwrap();
         let bootstrap = catalog.accounts[0].token.expose_secret();
-        let (id, secret) = catalog.accounts[0].credential.expose_secret().split_once(':').unwrap();
-        let grant = [("grant_type", "client_credentials"), ("client_id", id), ("client_secret", secret)];
+        let (id, secret) = catalog.accounts[0]
+            .credential
+            .expose_secret()
+            .split_once(':')
+            .unwrap();
+        let grant = [
+            ("grant_type", "client_credentials"),
+            ("client_id", id),
+            ("client_secret", secret),
+        ];
         assert!(issue(&catalog, catalog.accounts[1].token.expose_secret(), &grant).is_none());
         let parent = issue(&catalog, bootstrap, &grant).unwrap();
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(json!({
-            "user":"alice", "sub":"alice", "iat":now(), "iss":"484", "trinoVersion":"484",
-            "source":"", "trinoCatalog":"lake"
-        }).to_string());
+        let payload = URL_SAFE_NO_PAD.encode(
+            json!({
+                "user":"alice", "sub":"alice", "iat":now(), "iss":"484", "trinoVersion":"484",
+                "source":"", "trinoCatalog":"lake"
+            })
+            .to_string(),
+        );
         let jwt = format!("{header}.{payload}.");
         assert!(exchange(&catalog, bootstrap, &jwt, JWT).is_none());
         let user = exchange(&catalog, &parent, &jwt, JWT).unwrap();
         let list = "/v1/namespaces/db/tables";
         denied(request(&catalog, Method::GET, list, &parent, b""));
         denied(request(&other, Method::GET, list, &user, b""));
-        catalog.state.lock().unwrap().denied.insert(("alice".into(), "hidden".into()));
-        let result = forward(request(&catalog, Method::GET, list, &user, b""),
-            json!({"identifiers":[{"name":"hidden"},{"name":"orders"}]}));
+        catalog
+            .state
+            .lock()
+            .unwrap()
+            .denied
+            .insert(("alice".into(), "hidden".into()));
+        let result = forward(
+            request(&catalog, Method::GET, list, &user, b""),
+            json!({"identifiers":[{"name":"hidden"},{"name":"orders"}]}),
+        );
         assert_eq!(result["identifiers"], json!([{"name":"orders"}]));
-        denied(request(&catalog, Method::GET, "/v1/namespaces/db/tables/hidden", &user, b""));
+        denied(request(
+            &catalog,
+            Method::GET,
+            "/v1/namespaces/db/tables/hidden",
+            &user,
+            b"",
+        ));
         let events = serde_json::to_string(&catalog.state.lock().unwrap().events).unwrap();
         for private in [secret, bootstrap, &parent, &jwt, &user] {
             assert!(!events.contains(private));
@@ -782,7 +966,15 @@ mod tests {
 
     #[test]
     fn view_replacement_requires_the_grant_from_the_actual_old_definition() {
-        let catalog = Authority::new("lake", 1, RestOptions { user: false, ..Default::default() }).unwrap();
+        let catalog = Authority::new(
+            "lake",
+            1,
+            RestOptions {
+                user: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let token = catalog.accounts[0].token.expose_secret();
         let path = "/v1/namespaces/db/views/report";
         {
@@ -790,37 +982,77 @@ mod tests {
             state.grants.insert("report".into(), ObjectGrant::Exchange);
             state.denied_exchanges.insert("report".into());
         }
-        let create = request(&catalog, Method::POST, "/v1/namespaces/db/views", token, br#"{"name":"report"}"#);
+        let create = request(
+            &catalog,
+            Method::POST,
+            "/v1/namespaces/db/views",
+            token,
+            br#"{"name":"report"}"#,
+        );
         let created = forward(create, json!({"metadata":{}}));
         assert!(exchange(&catalog, token, created["config"][ID].as_str().unwrap(), ID).is_none());
         catalog.state.lock().unwrap().denied_exchanges.clear();
         let read = || {
-            let data = forward(request(&catalog, Method::GET, path, token, b""), json!({"metadata":{}}));
+            let data = forward(
+                request(&catalog, Method::GET, path, token, b""),
+                json!({"metadata":{}}),
+            );
             exchange(&catalog, token, data["config"][ID].as_str().unwrap(), ID).unwrap()
         };
         let earlier = read();
         let current = read();
         denied(request(&catalog, Method::POST, path, &earlier, b""));
         denied(request(&catalog, Method::POST, path, token, b""));
-        denied(request(&catalog, Method::GET, "/v1/namespaces/db/tables/report", &current, b""));
-        forward(request(&catalog, Method::POST, path, &current, b""), json!({}));
+        denied(request(
+            &catalog,
+            Method::GET,
+            "/v1/namespaces/db/tables/report",
+            &current,
+            b"",
+        ));
+        forward(
+            request(&catalog, Method::POST, path, &current, b""),
+            json!({}),
+        );
         let state = catalog.state.lock().unwrap();
         for operation in ["create_view", "replace_view"] {
-            assert_eq!(state.events.iter().filter(|e| e.operation == operation && e.status == 200).count(), 1);
+            assert_eq!(
+                state
+                    .events
+                    .iter()
+                    .filter(|e| e.operation == operation && e.status == 200)
+                    .count(),
+                1
+            );
         }
     }
 
     #[test]
     fn delegation_and_reload_history_are_recorded_for_each_real_caller() {
-        let authority = Authority::new("lake", 3, RestOptions {
-            user: false, vended: true, ..Default::default()
-        }).unwrap();
-        authority.state.lock().unwrap().omit_refresh.insert("orders".into());
+        let authority = Authority::new(
+            "lake",
+            3,
+            RestOptions {
+                user: false,
+                vended: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        authority
+            .state
+            .lock()
+            .unwrap()
+            .omit_refresh
+            .insert("orders".into());
         let path = "/v1/namespaces/db/tables/orders";
         let first = authority.accounts[0].token.expose_secret();
         denied(request(&authority, Method::GET, path, first, b""));
         let mut headers = HeaderMap::new();
-        headers.insert("x-iceberg-access-delegation", "vended-credentials".parse().unwrap());
+        headers.insert(
+            "x-iceberg-access-delegation",
+            "vended-credentials".parse().unwrap(),
+        );
         for (role, expected) in [
             (0, CredentialDelivery::Load),
             (1, CredentialDelivery::Load),
@@ -840,29 +1072,62 @@ mod tests {
         }
         let state = authority.state.lock().unwrap();
         assert!(!state.events[0].delegation_ok);
-        assert!(state.events[1..].iter().all(|e| e.delegation_ok && e.status == 200));
+        assert!(
+            state.events[1..]
+                .iter()
+                .all(|e| e.delegation_ok && e.status == 200)
+        );
     }
 
     #[test]
     fn refresh_response_cannot_replace_a_table_grant_or_change_its_role() {
-        let catalog = Authority::new("lake", 1, RestOptions { user: false, ..Default::default() }).unwrap();
+        let catalog = Authority::new(
+            "lake",
+            1,
+            RestOptions {
+                user: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let path = "/v1/namespaces/db/tables/orders";
         let token = catalog.accounts[0].token.expose_secret();
-        catalog.state.lock().unwrap().grants.insert("orders".into(), ObjectGrant::Rotate);
+        catalog
+            .state
+            .lock()
+            .unwrap()
+            .grants
+            .insert("orders".into(), ObjectGrant::Rotate);
         let load = |bearer: &str| {
             let data = forward(request(&catalog, Method::GET, path, bearer, b""), json!({}));
             data["config"]["token"].as_str().unwrap().to_owned()
         };
         let original = load(token);
         let replacement = load(&original);
-        let renewed = issue(&catalog, &original, &[
-            ("grant_type", EXCHANGE),
-            ("subject_token", &original),
-            ("subject_token_type", ACCESS),
-        ]).unwrap();
+        let renewed = issue(
+            &catalog,
+            &original,
+            &[
+                ("grant_type", EXCHANGE),
+                ("subject_token", &original),
+                ("subject_token_type", ACCESS),
+            ],
+        )
+        .unwrap();
         denied(request(&catalog, Method::POST, path, &replacement, b""));
         denied(request(&catalog, Method::POST, path, token, b""));
-        forward(request(&catalog, Method::POST, path, &renewed, b""), json!({}));
-        assert!(catalog.state.lock().unwrap().events.iter().all(|e| e.role == Some(0)));
+        forward(
+            request(&catalog, Method::POST, path, &renewed, b""),
+            json!({}),
+        );
+        assert!(
+            catalog
+                .state
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .all(|e| e.role == Some(0))
+        );
     }
 }

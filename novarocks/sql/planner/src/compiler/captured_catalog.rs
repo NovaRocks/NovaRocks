@@ -504,7 +504,9 @@ impl SqlCapturedCatalog {
         subject: &super::CheckSubject,
     ) -> Self {
         let mut local = self.clone();
-        local.catalog.in_stored_definition(catalog, database, subject);
+        local
+            .catalog
+            .in_stored_definition(catalog, database, subject);
         local
     }
 
