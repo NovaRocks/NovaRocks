@@ -156,9 +156,12 @@ pub(super) fn high(context: &mut ScenarioContext, token: &str, default: bool) ->
         binding(context, token, 0)?.id() == key.id(),
         "branches have separate executions"
     );
+    // The harness concatenates generations. Start after both replacement
+    // bindings so even a reused publication version belongs to this FE.
+    let offset=if default { context.handle().fe_log_contents()?.len() } else {0};
     loop {
         let log = context.handle().fe_log_contents()?;
-        let published = rounds(&log)?;
+        let published = rounds(&log[offset..])?;
         if default {
             if let Some((version, r)) = published.last_key_value() {
                 let sample = report(r, &key)?;
@@ -191,6 +194,15 @@ pub(super) fn high(context: &mut ScenarioContext, token: &str, default: bool) ->
         wait(context, "waiting for complete high balance")?;
     }
 }
+pub(super) fn unstarted(context:&mut ScenarioContext, token:&str) -> Result<()> {
+    for worker in 0..REQUIRED_BACKENDS {
+        ensure!(context.handle().selected_execution_observation_binding(
+            worker, ObservationAction::TaskProtocol.as_str(), token, Some(1)
+        )?.is_none(), "waiting query started execution on Worker {worker}");
+    }
+    Ok(())
+}
+
 pub(super) fn recovery(
     context: &mut ScenarioContext,
     [main, cancelled, second]: [&str; 3],
@@ -214,6 +226,7 @@ pub(super) fn recovery(
         "wrong relief: {grant}"
     );
     let withdrawn = events(&log, cancelled)?;
+    unstarted(context,cancelled)?;
     ensure!(
         withdrawn
             .iter()
@@ -283,8 +296,13 @@ pub(super) fn progress(context: &mut ScenarioContext, key: &Execution) -> Result
                 && field(l, "execution_id") == Some(key.id().as_str())
         })
         .context("original B never progressed")?;
+    let task=field(line,"task_key").context("missing task for regexp search")?;
     ensure!(
-        field(line, "task_key").is_some() && marker_value(line, "offset=")?.parse::<u64>()? > 0,
+        marker_value(line, "offset=")?.parse::<u64>()? > 0
+            && log.lines().any(|l| marked(l,mark::TASK_PREPARED_DOP)
+                   && field(l,"task_key")==Some(task)
+                   && field(l,"execution_id")==Some(key.id().as_str())
+                   && field(l,"backend")==Some(key.worker.as_str())),
         "missing original search progress"
     );
     context.action(format!("original B computation: {line}"));

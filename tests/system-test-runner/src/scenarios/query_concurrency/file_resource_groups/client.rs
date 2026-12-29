@@ -244,13 +244,13 @@ fn events(info: &Value, expected: Admission) -> Result<()> {
 }
 
 impl<'a> Trial<'a> {
-    pub fn new(context: &'a mut ScenarioContext) -> Result<Self> {
+    pub fn new(context: &'a mut ScenarioContext, directory:&str) -> Result<Self> {
         let actor = |user: &str| {
             TrinoClient::new(
                 context.trino_port(),
                 user,
                 context.deadline(),
-                &context.scenario_root().join("http").join(user),
+                &context.scenario_root().join(directory).join(user),
             )
         };
         Ok(Self {

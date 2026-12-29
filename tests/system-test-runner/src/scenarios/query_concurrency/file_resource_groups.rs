@@ -56,12 +56,14 @@ impl Scenario for FileResourceGroups {
         context.action(
             "verified rejection and process exit for an independent invalid memory percentage",
         );
-        let before = statistics::verify(context)?;
-        context.handle().restart_fe_with_after_exit_hook(&mut ||Ok(()))?;
-        let after=statistics::verify(context)?;
-        ensure!(before!=after,"group id reused after coordinator restart");
+        let before = statistics::verify(context, "before-restart")?;
+        context
+            .handle()
+            .restart_fe_with_after_exit_hook(&mut || Ok(()))?;
+        let after = statistics::verify(context, "after-restart")?;
+        ensure!(before != after, "group id reused after coordinator restart");
         let baseline = query_resources(context)?;
-        let mut trial = Trial::new(context)?;
+        let mut trial = Trial::new(context, "http")?;
         let primary = exercise(&mut trial);
         let cursors = trial.cleanup();
         drop(trial);

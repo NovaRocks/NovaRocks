@@ -28,7 +28,10 @@ pub(super) fn declare(mut declaration: ScenarioDeclaration) -> ScenarioDeclarati
         super::scheduling::SOURCE,
         InputKind::Member,
     ));
-    declaration.owned_inputs.push(definition_input(super::statistics::SOURCE,InputKind::Member));
+    declaration.owned_inputs.push(definition_input(
+        super::statistics::SOURCE,
+        InputKind::Member,
+    ));
     shared_inputs(declaration)
 }
 
@@ -257,7 +260,7 @@ const GROUPS: &str = r#"{
     {"name":"internal","hardConcurrencyLimit":1,"maxQueued":0},
     {"name":"exported","hardConcurrencyLimit":3,"jmxExport":true,"softMemoryLimit":"80%","schedulingPolicy":"weighted","subGroups":[
       {"name":"${part}","hardConcurrencyLimit":2,"jmxExport":true,"schedulingWeight":7},
-      {"name":"hidden","hardConcurrencyLimit":2}
+      {"name":"hidden","hardConcurrencyLimit":2,"schedulingWeight":1}
     ]},
     {"name":"private","hardConcurrencyLimit":3,"subGroups":[
       {"name":"public","hardConcurrencyLimit":2,"jmxExport":true}
