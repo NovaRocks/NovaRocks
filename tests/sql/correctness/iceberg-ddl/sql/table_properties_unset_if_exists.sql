@@ -29,6 +29,7 @@ ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['a', 'b'], ARRAY['1', 
 SELECT count() FROM p;
 
 -- query 3
+-- @skip_trino=unset_extra_properties is a NovaRocks procedure.
 -- Strict: missing key fails.
 -- @expect_error=Iceberg table property `c` does not exist
 ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['a', 'c'], if_exists => false);
@@ -38,6 +39,7 @@ ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['a', 'c'], if_exists 
 SELECT count() FROM p;
 
 -- query 5
+-- @skip_trino=unset_extra_properties is a NovaRocks procedure.
 -- IF EXISTS: missing keys silently skipped, present keys still removed.
 ALTER TABLE p EXECUTE unset_extra_properties(keys => ARRAY['a', 'c'], if_exists => true);
 

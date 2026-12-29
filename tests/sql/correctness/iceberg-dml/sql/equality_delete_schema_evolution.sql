@@ -32,23 +32,31 @@ INSERT INTO orders_eq_evo VALUES
   ROW(3, 30.75);
 
 -- query 2
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshot_count_before_equality_delete
   FROM ice_rest.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
 
 -- query 3
+-- @skip_trino=add_equality_delete is a NovaRocks procedure.
 ALTER TABLE orders_eq_evo EXECUTE add_equality_delete(columns => ARRAY['amount'], rows => ARRAY[ROW(20.25)]);
 
 -- query 4
+-- @only_trino=true
+-- @skip_result_check=true
+DELETE FROM orders_eq_evo WHERE amount = REAL '20.25';
+
+-- query 5
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshot_count_after_equality_delete
   FROM ice_rest.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
 
--- query 5
+-- query 6
 ALTER TABLE orders_eq_evo RENAME COLUMN amount TO total_amount;
 ALTER TABLE orders_eq_evo ALTER COLUMN total_amount SET DATA TYPE DOUBLE;
 
--- query 6
+-- query 7
 SELECT id, total_amount FROM orders_eq_evo ORDER BY id;
 
--- query 7
+-- query 8
 DROP TABLE ice_rest.eq_delete_schema_evolution_${uuid0}.orders_eq_evo ;
 DROP SCHEMA ice_rest.eq_delete_schema_evolution_${uuid0};

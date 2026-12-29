@@ -3,28 +3,28 @@
 data_manifests
 1
 
--- query 6
+-- query 7
 -- types	varchar	bigint	boolean	boolean
 operation	physical_rows	removed_data_files	no_new_delete_files
 delete	1	true	true
 
--- query 7
+-- query 8
 -- types	bigint	integer
 id	part
 1	NULL
 3	30
 
--- query 11
+-- query 12
 -- types	bigint
 data_manifests
 2
 
--- query 14
+-- query 16
 -- types	varchar	bigint	boolean	boolean
 operation	physical_rows	removed_data_files	no_new_delete_files
 delete	1	true	true
 
--- query 15
+-- query 17
 -- types	bigint	integer
 id	part
 1	NULL

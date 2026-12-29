@@ -22,49 +22,63 @@
 CREATE SCHEMA ice_rest.nr_reordered_${uuid0};
 
 -- query 2
+-- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
 -- @skip_result_check=true
 CREATE TABLE ice_rest.nr_reordered_${uuid0}.analyzed (b BIGINT, c BIGINT) WITH (statistics_collect_on_write = false);
 
 -- query 3
+-- @only_trino=true
+-- @skip_result_check=true
+SET SESSION ice_rest.collect_extended_statistics_on_write = false;
+CREATE TABLE ice_rest.nr_reordered_${uuid0}.analyzed (b BIGINT, c BIGINT);
+
+-- query 4
 -- @skip_result_check=true
 ALTER TABLE ice_rest.nr_reordered_${uuid0}.analyzed ADD COLUMN a BIGINT FIRST;
 
--- query 4
+-- query 5
 -- @skip_result_check=true
 INSERT INTO ice_rest.nr_reordered_${uuid0}.analyzed
 SELECT n % 3, n % 10, n FROM TABLE(sequence(1, 100)) AS numbers(n);
 
--- query 5
+-- query 6
 -- @skip_result_check=true
 ANALYZE ice_rest.nr_reordered_${uuid0}.analyzed;
 
--- query 6
-SHOW STATS FOR ice_rest.nr_reordered_${uuid0}.analyzed;
-
 -- query 7
--- @skip_result_check=true
-DROP TABLE ice_rest.nr_reordered_${uuid0}.analyzed;
+SHOW STATS FOR ice_rest.nr_reordered_${uuid0}.analyzed;
 
 -- query 8
 -- @skip_result_check=true
-CREATE TABLE ice_rest.nr_reordered_${uuid0}.collected (b BIGINT, c BIGINT) WITH (statistics_collect_on_write = true);
+DROP TABLE ice_rest.nr_reordered_${uuid0}.analyzed;
 
 -- query 9
+-- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
+-- @skip_result_check=true
+CREATE TABLE ice_rest.nr_reordered_${uuid0}.collected (b BIGINT, c BIGINT) WITH (statistics_collect_on_write = true);
+
+-- query 10
+-- @only_trino=true
+-- @skip_result_check=true
+SET SESSION ice_rest.collect_extended_statistics_on_write = true;
+CREATE TABLE ice_rest.nr_reordered_${uuid0}.collected (b BIGINT, c BIGINT);
+
+-- query 11
 -- @skip_result_check=true
 ALTER TABLE ice_rest.nr_reordered_${uuid0}.collected ADD COLUMN a BIGINT FIRST;
 
--- query 10
+-- query 12
 -- @skip_result_check=true
 INSERT INTO ice_rest.nr_reordered_${uuid0}.collected
 SELECT n % 3, n % 10, n FROM TABLE(sequence(1, 100)) AS numbers(n);
 
--- query 11
+-- query 13
 SHOW STATS FOR ice_rest.nr_reordered_${uuid0}.collected;
 
--- query 12
+-- query 14
 -- @skip_result_check=true
 DROP TABLE ice_rest.nr_reordered_${uuid0}.collected;
 
--- query 13
+-- query 15
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.nr_reordered_${uuid0};

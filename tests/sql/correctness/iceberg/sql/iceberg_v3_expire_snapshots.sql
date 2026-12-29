@@ -118,6 +118,7 @@ CREATE TABLE ${case_db}.t4 (id INT, v VARCHAR(16)) WITH (format_version = 3);
 INSERT INTO ${case_db}.t4 VALUES ROW(1, 'alpha');
 
 -- query 24
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- Pin the first snapshot before appending more data.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.${case_db}.t4 EXECUTE create_tag(name => 'release_v1', replace => false, if_not_exists => false);
@@ -131,6 +132,7 @@ INSERT INTO ${case_db}.t4 VALUES ROW(2, 'beta');
 INSERT INTO ${case_db}.t4 VALUES ROW(3, 'gamma');
 
 -- query 27
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- Create a branch pointing at current snapshot (3-part name required for ref DDL).
 CREATE BRANCH dev IN TABLE ice_rest.${case_db}.t4;
@@ -144,10 +146,12 @@ SELECT COUNT(*) AS n FROM ${case_db}.t4;
 ALTER TABLE ${case_db}.t4 EXECUTE expire_snapshots(retention_threshold => '0s', retain_last => 1);
 
 -- query 30
+-- @non_trino=The branch and the tag, which Trino does not have, keep one more snapshot.
 SELECT count(*) AS snapshots
 FROM ice_rest.${case_db}."t4$snapshots";
 
 -- query 31
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT id, v FROM ${case_db}.t4 FOR VERSION AS OF 'release_v1' ORDER BY id;
 
 -- query 32

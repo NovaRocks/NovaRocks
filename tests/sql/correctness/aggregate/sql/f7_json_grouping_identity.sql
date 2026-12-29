@@ -26,6 +26,7 @@ GROUP BY a,b;
 
 -- Testing a representation-sensitive predicate after choosing a complete
 -- group can yield zero or one result. An input-side filter produces n=1.
+-- @non_trino=Trino replaces the compared value with an equal one that prints differently.
 WITH grouped AS (
     SELECT count(*) AS n
     FROM (VALUES JSON '1', JSON '1.00') t(j)

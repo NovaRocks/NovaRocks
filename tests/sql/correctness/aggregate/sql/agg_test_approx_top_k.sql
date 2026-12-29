@@ -32,6 +32,7 @@ SELECT approx_most_frequent(2, CAST(x AS VARCHAR), 10) AS counts FROM (VALUES 'x
 SELECT approx_most_frequent(1, x, 10) AS counts FROM (VALUES BIGINT '7') t(x);
 
 -- query 5
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- Reject the invalid histogram capacity at argument admission.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT approx_most_frequent(2, x, 2147483648) AS counts FROM (VALUES BIGINT '7') t(x);

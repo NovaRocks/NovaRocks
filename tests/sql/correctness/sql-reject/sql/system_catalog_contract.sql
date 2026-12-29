@@ -35,6 +35,7 @@ SELECT * FROM system.trc_no_such_schema.t;
 SELECT * FROM trc_no_such_catalog.information_schema.tables;
 
 -- query 4
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
 SELECT * FROM default_catalog.information_schema.materialized_views;
 
@@ -47,6 +48,7 @@ DELETE FROM system.metadata.materialized_views;
 CREATE TABLE system.metadata.t (a bigint);
 
 -- query 7
+-- @non_trino=Trino refuses this with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 INSERT INTO system.metadata.materialized_views SELECT * FROM system.metadata.materialized_views;
 
@@ -66,10 +68,12 @@ WITH (
 SELECT name FROM system.metadata.materialized_views WHERE name = 'trc_no_such_view';
 
 -- query 11
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ANALYZE system.metadata.materialized_views;
 
 -- query 12
+-- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ANALYZE trc_no_such_catalog.information_schema.tables;
 

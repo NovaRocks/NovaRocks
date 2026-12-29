@@ -64,6 +64,7 @@ SELECT typeof(CAST('2023-03-07 11:22:33' AS TIMESTAMP(6)));
 select typeof([1, 2, 3]);
 
 -- query 16
+-- @non_trino=Trino refuses this with FUNCTION_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[sql.analyze.unavailable_implementation] selected overload `builtin.scalar/get_json_object/(any,utf8)->utf8` has no installed implementation
 select typeof(get_json_object('{"k1":1, "k2":"v2"}', '$.k1'));
@@ -113,6 +114,7 @@ insert into t1 values ROW(
 );
 
 -- query 22
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select typeof(c1)
   ,typeof(c2)

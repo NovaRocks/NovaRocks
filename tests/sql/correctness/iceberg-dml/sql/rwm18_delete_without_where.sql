@@ -29,27 +29,33 @@ INSERT INTO ${case_db}.rwm18_delete_all VALUES
   ROW(2, 20);
 
 -- query 3
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 CREATE BRANCH dev IN TABLE ice_rest.${case_db}.rwm18_delete_all;
 
 -- query 4
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 INSERT INTO ${case_db}.rwm18_delete_all @dev VALUES ROW(3, 30);
 
 -- query 5
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT id FROM ${case_db}.rwm18_delete_all FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 6
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 DELETE FROM ${case_db}.rwm18_delete_all @dev;
 
 -- query 7
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT id FROM ${case_db}.rwm18_delete_all FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 8
 SELECT id FROM ${case_db}.rwm18_delete_all FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 9
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH IF EXISTS dev IN TABLE ice_rest.${case_db}.rwm18_delete_all;
 
@@ -83,6 +89,7 @@ SELECT id FROM ${case_db}.rwm18_delete_all ORDER BY id;
 CREATE TABLE ${case_db}.rwm18_delete_all_empty (id BIGINT) WITH (format_version = 3);
 
 -- query 15
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_delete_all_empty$snapshots";
 
 -- query 16
@@ -92,6 +99,7 @@ SELECT count(*) AS snapshots FROM ${case_db}."rwm18_delete_all_empty$snapshots";
 DELETE FROM ${case_db}.rwm18_delete_all_empty;
 
 -- query 17
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_delete_all_empty$snapshots";
 
 -- query 18
@@ -101,18 +109,22 @@ JOIN ${case_db}."rwm18_delete_all_empty$refs" AS r ON s.snapshot_id = r.snapshot
 WHERE r.name = 'main';
 
 -- query 19
+-- @skip_trino=Trino cannot create Iceberg branches. The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 CREATE BRANCH dvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv IN TABLE ice_rest.${case_db}.rwm18_delete_all_empty;
 INSERT INTO ${case_db}.rwm18_delete_all_empty @dvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv VALUES (257);
 
 -- query 20
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT id FROM ${case_db}.rwm18_delete_all_empty FOR VERSION AS OF 'dvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv';
 
 -- query 21
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 DELETE FROM ${case_db}.rwm18_delete_all_empty @dvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv;
 
 -- query 22
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT count(*) AS remaining FROM ${case_db}.rwm18_delete_all_empty FOR VERSION AS OF 'dvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv';
 
 -- query 23

@@ -22,48 +22,60 @@
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ndv_evolve_${uuid0};
+
+-- query 2
+-- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
+-- @skip_result_check=true
 CREATE TABLE ice_rest.ndv_evolve_${uuid0}.evolving_rows (a INTEGER, b INTEGER) WITH (statistics_collect_on_write = true);
+
+-- query 3
+-- @only_trino=true
+-- @skip_result_check=true
+CREATE TABLE ice_rest.ndv_evolve_${uuid0}.evolving_rows (a INTEGER, b INTEGER);
+
+-- query 4
+-- @skip_result_check=true
 INSERT INTO ice_rest.ndv_evolve_${uuid0}.evolving_rows VALUES (1, 10), (2, 20), (3, 30);
 ALTER TABLE ice_rest.ndv_evolve_${uuid0}.evolving_rows ADD COLUMN c INTEGER;
 ALTER TABLE ice_rest.ndv_evolve_${uuid0}.evolving_rows ALTER COLUMN a SET DATA TYPE BIGINT;
 
--- query 2
+-- query 5
 -- ANALYZE measures the current snapshot, which was written before c existed.
 -- @expect_trino_error=GENERIC_USER_ERROR,USER_ERROR
 ANALYZE ice_rest.ndv_evolve_${uuid0}.evolving_rows WITH (columns = ARRAY['c']);
 
--- query 3
+-- query 6
 -- @skip_result_check=true
 ANALYZE ice_rest.ndv_evolve_${uuid0}.evolving_rows;
 
--- query 4
+-- query 7
 SHOW STATS FOR ice_rest.ndv_evolve_${uuid0}.evolving_rows;
 
--- query 5
+-- query 8
 -- @skip_result_check=true
 INSERT INTO ice_rest.ndv_evolve_${uuid0}.evolving_rows VALUES (4, 40, 100), (5, 50, 200);
 
--- query 6
+-- query 9
 -- b is merged. a changed its type, so its sketch holds other bytes for the same
 -- numbers and is left alone. c has no sketch to continue from.
 SHOW STATS FOR ice_rest.ndv_evolve_${uuid0}.evolving_rows;
 
--- query 7
+-- query 10
 -- @skip_result_check=true
 ANALYZE ice_rest.ndv_evolve_${uuid0}.evolving_rows;
 
--- query 8
+-- query 11
 -- The snapshot of that INSERT has the new types and columns.
 SHOW STATS FOR ice_rest.ndv_evolve_${uuid0}.evolving_rows;
 
--- query 9
+-- query 12
 -- @skip_result_check=true
 INSERT INTO ice_rest.ndv_evolve_${uuid0}.evolving_rows VALUES (6, 60, 300);
 
--- query 10
+-- query 13
 SHOW STATS FOR ice_rest.ndv_evolve_${uuid0}.evolving_rows;
 
--- query 11
+-- query 14
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ndv_evolve_${uuid0}.evolving_rows;

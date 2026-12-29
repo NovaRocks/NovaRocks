@@ -30,5 +30,6 @@ SELECT
 
 -- query 2
 -- This result fits the query host. Trino 484 charges its object representation.
+-- @non_trino=Trino limits the repeat result to 4 MiB.
 SELECT cardinality(repeat(rpad(CAST(x AS VARCHAR), 1020, 'x'), 4096)) AS repeat_count
 FROM TABLE(sequence(1, 1)) AS input(x);

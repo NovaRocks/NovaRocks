@@ -1,28 +1,28 @@
--- query 2
+-- query 3
 -- types	bigint	varchar
 id	v
 1	a
 2	b
 
--- query 4
+-- query 5
 -- types	bigint	varchar
 id	v
 1	a
 2	updated
 
--- query 5
+-- query 6
 -- types	bigint	varchar
 id	v
 1	a
 2	b
 3	dev
 
--- query 6
+-- query 7
 -- types	bigint
 preserved_row_ids
 2
 
--- query 7
+-- query 8
 -- types	boolean
 has_delete_artifacts
 true

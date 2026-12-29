@@ -24,6 +24,7 @@ CREATE TABLE ${case_db}.rwm18_explain (id BIGINT, p INTEGER) WITH (partitioning 
 INSERT INTO ${case_db}.rwm18_explain VALUES ROW(1, 10), ROW(2, 10), ROW(3, 20);
 
 -- query 2
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_explain$snapshots";
 
 -- query 3

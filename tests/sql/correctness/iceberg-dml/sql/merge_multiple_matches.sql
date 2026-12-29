@@ -72,6 +72,7 @@ USING (SELECT 1 AS id UNION ALL SELECT 1) s
 ON t.id=s.id WHEN MATCHED THEN DELETE;
 
 -- query 10
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 SELECT id,v FROM ${case_db}.merge_duplicates_${uuid0} ORDER BY id,v;
 SELECT COUNT(*) AS total_rows, COUNT(DISTINCT _row_id) AS unique_ids FROM ${case_db}.merge_duplicates_${uuid0};
 

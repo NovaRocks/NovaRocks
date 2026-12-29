@@ -55,6 +55,7 @@ FROM ${case_db}.t_v3_merge_mor
 ORDER BY id;
 
 -- query 3
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: capture the snapshot count immediately before the MERGE.
 SELECT count(*) AS snaps_before
 FROM ${case_db}."t_v3_merge_mor$snapshots";
@@ -68,6 +69,7 @@ WHEN MATCHED THEN UPDATE SET v = s.v
 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v);
 
 -- query 5
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: the MATCHED UPDATE (DV) and NOT-MATCHED INSERT fold into a
 -- single Iceberg snapshot, so snaps_after - snaps_before MUST be exactly 1.
 SELECT count(*) AS snaps_after
@@ -79,6 +81,7 @@ FROM ${case_db}.t_v3_merge_mor
 ORDER BY id;
 
 -- query 7
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 SELECT COUNT(DISTINCT _row_id) AS distinct_row_ids, COUNT(*) AS total_rows
 FROM ${case_db}.t_v3_merge_mor;
 
