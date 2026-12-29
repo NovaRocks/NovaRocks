@@ -2255,6 +2255,7 @@ mod tests {
             vec![
                 CatalogProperty::new("aws.s3.endpoint", "http://minio:9000")
                     .expect("endpoint property"),
+                CatalogProperty::new("aws.s3.region", "us-east-1").expect("region property"),
             ],
             vec![
                 CatalogCredentialBinding::try_new(
@@ -2280,6 +2281,7 @@ mod tests {
             vec![
                 CatalogProperty::new("aws.s3.endpoint", "http://minio:9000")
                     .expect("endpoint property"),
+                CatalogProperty::new("aws.s3.region", "us-east-1").expect("region property"),
                 CatalogProperty::new("iceberg.catalog.type", "rest").expect("type property"),
                 CatalogProperty::new("uri", "http://rest:8181/catalog").expect("uri property"),
             ],
