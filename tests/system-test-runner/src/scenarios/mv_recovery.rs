@@ -2535,7 +2535,7 @@ impl Scenario for MvNameGraceRestart {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
     }
@@ -2549,7 +2549,7 @@ impl Scenario for MvNameGraceRestart {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
         proxy
             .control()?
@@ -2753,7 +2753,7 @@ impl Scenario for MvUnknownPublication {
     }
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS);
         declaration.owned_inputs.push(OwnedInput {
@@ -3824,7 +3824,7 @@ impl Scenario for MvLakeRestart {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -4216,7 +4216,7 @@ impl Scenario for MvRewriteBindingBarrier {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -4252,7 +4252,7 @@ impl Scenario for MvRewriteBindingBarrier {
                 barrier_dir.display()
             )
         })?;
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let reader_proxy = self
             .selective_projection
             .then(|| PublicationCatalogFixture::start(rest.rest_uri().to_owned()))
@@ -4262,15 +4262,14 @@ impl Scenario for MvRewriteBindingBarrier {
             .map_or(rest.rest_uri(), PublicationCatalogFixture::uri);
         let objects = self
             .selective_projection
-            .then(|| S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30)))
+            .then(|| rest.object_proxy())
             .transpose()?;
-        let mut launch = rest.static_launch_with_s3(
+        let mut launch = rest.launch_catalog(
             &scenario_root.join("managed-catalog"),
-            "system_mv_rewrite_binding",
+            &["system_mv_rewrite_binding"],
             endpoint,
-            objects
-                .as_ref()
-                .map_or(rest.object_store_endpoint()?, S3WriteFault::endpoint),
+            objects.as_ref().map(S3WriteFault::endpoint),
+            std::collections::BTreeMap::new(),
         )?;
         if objects.is_some() {
             disable_observation_caches(&mut launch);
@@ -5443,7 +5442,7 @@ impl Scenario for MvFirstRefreshStaging {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5681,7 +5680,7 @@ impl Scenario for MvBaseIdentityReplacement {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
