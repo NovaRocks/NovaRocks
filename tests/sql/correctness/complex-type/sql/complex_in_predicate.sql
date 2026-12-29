@@ -104,10 +104,12 @@ select json_parse(js) not in (select json_parse(js) from ${case_db}.sc2 where v1
 select json_parse(js) in (select json_parse(js) from ${case_db}.sc2 where v1>3) from ${case_db}.sc2;
 
 -- query 18
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- ARRAY IN predicates
 select array1 in ([],[1]) from ${case_db}.sc2 order by v1;
 
 -- query 19
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select array1 not in ([],[1]) from ${case_db}.sc2 order by v1;
 
 -- query 20
@@ -126,9 +128,11 @@ select array1 not in ([1,null,2],[]) from ${case_db}.sc2 order by v1;
 select [] in (array1), [] not in (array1), [null] in (array1), [null] not in (array1),[] in (array2), [] not in (array2), [null] in (array2), [null] not in (array2),[] in (array3), [] not in (array3), [null] in (array3), [null] not in (array3) from ${case_db}.sc2 order by 1, v1;
 
 -- query 25
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select array2 in ([],[map()]),  array2 in ([null],[MAP(ARRAY[1], ARRAY[3])]), array2 in ([MAP(ARRAY[1, 3, 2], ARRAY[10, 30, 20])], [map()])  from ${case_db}.sc2 order by 1, v1;
 
 -- query 26
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select array2 not in ([],[map()]),  array2 not in ([null],[MAP(ARRAY[1], ARRAY[3])]), array2 not in ([MAP(ARRAY[1, 3, 2], ARRAY[10, 30, 20])], [MAP(ARRAY[3], ARRAY[3])])  from ${case_db}.sc2 order by 1, v1;
 
 -- query 27
@@ -164,6 +168,7 @@ select null in (map1), null not in (map1), null in (map2), null not in (map2), n
 select map() in (map1), map() not in (map1), map() in (map2), map() not in (map2), map() in (map3), map() not in (map3) from ${case_db}.sc2 order by 1, v1;
 
 -- query 36
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select map1 in (MAP(ARRAY[1, 2, 4], ARRAY[10, 20, 40]), map()), map2 in (MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,2,3]]), MAP(ARRAY[2, 1], ARRAY[[2,3,4], [1,22,3]])), map3 not in (MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,2)]),MAP(ARRAY[2, 1], ARRAY[row(2,4), row(1,22)])) from ${case_db}.sc2 order by 1, v1;
 
 -- query 37
@@ -206,15 +211,18 @@ select st1 in (row(null, null)), st1 not in (row(null,null)) from ${case_db}.sc2
 select row(null,null) in (st1), row(null,null) not in (st1) from ${case_db}.sc2 order by 1;
 
 -- query 47
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select st1 in (row(1, [2,1,3], MAP(ARRAY[1, 2], ARRAY[1, 2]), row(3, 2)), row(12, [2,null,3], MAP(ARRAY[11, 2], ARRAY[1, 2]), row(31, 2))) from ${case_db}.sc2 order by 1;
 
 -- query 48
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select st1 not in (row(1, [2,1,3], MAP(ARRAY[1, 2], ARRAY[1, 2]), row(3, 2)), row(12, [2,null,3], MAP(ARRAY[11, 2], ARRAY[1, 2]), row(31, 2))) from ${case_db}.sc2 order by 1;
 
 -- query 49
 select st1 in (row(1, [2,1,null], MAP(ARRAY[1, 2], ARRAY[1, 2]), row(1, 2)),row(1, [2,1,3], MAP(ARRAY[1, 2], ARRAY[1, 2]), row(3, 2))) from ${case_db}.sc2 order by 1;
 
 -- query 50
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select st1 not in (row(1, [2,1,3], MAP(ARRAY[1, 2], ARRAY[1, 2]), row(1, 2)),row(1, [2,1,3], MAP(ARRAY[1, 2], ARRAY[1, 2]), row(3, 2))) from ${case_db}.sc2 order by 1;
 
 -- query 51

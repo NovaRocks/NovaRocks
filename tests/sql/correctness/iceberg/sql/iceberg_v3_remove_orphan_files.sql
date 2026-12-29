@@ -26,6 +26,7 @@
 USE ice_rest.${case_db};
 
 -- query 2
+-- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
 -- @skip_result_check=true
 CREATE TABLE ice_rest.${case_db}.orphan_gc_disabled (id INT, v VARCHAR)
 WITH (
@@ -36,23 +37,34 @@ WITH (
 );
 
 -- query 3
+-- @only_trino=true
+-- @skip_result_check=true
+CREATE TABLE ice_rest.${case_db}.orphan_gc_disabled (id INT, v VARCHAR)
+WITH (
+    format_version = 3,
+    location = '${iceberg_rest_warehouse}/${case_db}/orphan_gc_disabled',
+    gc_enabled = false
+);
+
+-- query 4
 -- @skip_result_check=true
 INSERT INTO ice_rest.${case_db}.orphan_gc_disabled VALUES ROW(1, 'history');
 
--- query 4
+-- query 5
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled
 EXECUTE create_tag(name => 'before_cleanup', replace => false, if_not_exists => false);
 
--- query 5
+-- query 6
 -- @skip_result_check=true
 INSERT INTO ice_rest.${case_db}.orphan_gc_disabled VALUES ROW(2, 'current');
 
--- query 6
+-- query 7
 -- @expect_error=Retention specified (1.00d) is shorter than the minimum retention configured in the system (7.00d). Minimum retention can be changed with iceberg.remove-orphan-files.min-retention configuration property or iceberg.remove_orphan_files_min_retention session property
 ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(retention_threshold => '1d');
 
--- query 7
+-- query 8
 -- @iceberg_orphan_fixture=ice_rest.${case_db}.orphan_gc_disabled
 -- @iceberg_orphan_fixture_absent=true
 -- Protect two data files, two manifests, two manifest lists, four metadata
@@ -63,43 +75,44 @@ ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(r
 SET SESSION ice_rest.remove_orphan_files_min_retention = '0s';
 ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(retention_threshold => '0s');
 
--- query 8
+-- query 9
 SELECT id, v FROM ice_rest.${case_db}.orphan_gc_disabled ORDER BY id;
 
--- query 9
+-- query 10
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT id, v FROM ice_rest.${case_db}.orphan_gc_disabled FOR VERSION AS OF 'before_cleanup' ORDER BY id;
 
--- query 10
+-- query 11
 -- @skip_result_check=true
 CREATE TABLE ice_rest.${case_db}.empty_v2 (id INT) WITH (format_version = 2);
 
--- query 11
+-- query 12
 ALTER TABLE ice_rest.${case_db}.empty_v2 EXECUTE remove_orphan_files(retention_threshold => '0s');
 
--- query 12
+-- query 13
 -- @skip_result_check=true
 RESET SESSION ice_rest.remove_orphan_files_min_retention;
 
--- query 13
+-- query 14
 -- @expect_error=table procedure 'REMOVE_ORPHAN_FILES' property 'older_than' does not exist
 ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(older_than => 1700000000000);
 
--- query 14
+-- query 15
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled@dev EXECUTE remove_orphan_files(retention_threshold => '7d');
 
--- query 15
+-- query 16
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled REMOVE ORPHAN FILES OLDER THAN '2020-01-01 00:00:00' WHERE size_in_bytes < 100;
 
--- query 16
+-- query 17
 -- @skip_result_check=true
 INSERT INTO ice_rest.${case_db}.orphan_gc_disabled VALUES ROW(3, 'after');
 
--- query 17
+-- query 18
 SELECT id, v FROM ice_rest.${case_db}.orphan_gc_disabled ORDER BY id;
 
--- query 18
+-- query 19
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.${case_db} CASCADE;

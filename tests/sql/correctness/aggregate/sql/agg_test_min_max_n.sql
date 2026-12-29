@@ -66,10 +66,12 @@ VALUES
   ROW(91, 10, 100, 1000, 10000, 100000, REAL '1.01', 100.01, CAST('char10' AS CHAR(10)), 'varchar10', DATE '2021-01-10', TIMESTAMP '2021-01-10 00:00:00', 1000.01);
 
 -- query 4
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT  min(c_tinyint, 3) FROM t_without_null;
 
 -- query 5
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT  min(c_smallint, 3) FROM t_without_null;
 
@@ -121,10 +123,12 @@ USE ${case_db};
 SELECT  min(c_decimal, 3) FROM t_without_null;
 
 -- query 16
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT  min(c_tinyint, 1) FROM t_without_null;
 
 -- query 17
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT  min(c_smallint, 1) FROM t_without_null;
 
@@ -133,10 +137,12 @@ USE ${case_db};
 SELECT  min(c_int, 1) FROM t_without_null;
 
 -- query 19
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT  min(c_tinyint, 5) FROM t_without_null;
 
 -- query 20
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT  min(c_smallint, 5) FROM t_without_null;
 

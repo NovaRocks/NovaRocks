@@ -24,6 +24,7 @@ INSERT INTO ${case_db}.oq12_stats_group
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.oq12_stats_group;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=group by: [a, b]
 -- @explain_contains=oq12_stats_group

@@ -28,6 +28,7 @@ INSERT INTO ${case_db}.oq12_stats_big_b
 ANALYZE ${case_db}.oq12_stats_big_a;
 ANALYZE ${case_db}.oq12_stats_big_b;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=CROSS
 -- @explain_contains=oq12_stats_big_a
 -- @explain_contains=oq12_stats_big_b

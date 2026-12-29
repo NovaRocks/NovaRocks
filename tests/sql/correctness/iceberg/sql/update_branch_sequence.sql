@@ -25,32 +25,38 @@
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.t_update_ref_sequence (id BIGINT, v VARCHAR) WITH (format_version = 3, extra_properties = MAP(ARRAY['write.update.mode'], ARRAY['copy-on-write']));
 INSERT INTO ${case_db}.t_update_ref_sequence VALUES ROW(1, 'a'), ROW(2, 'b');
+
+-- query 2
+-- @skip_trino=Trino cannot create Iceberg branches. The branch or tag exists only in NovaRocks.
+-- @skip_result_check=true
 CREATE BRANCH dev IN TABLE ice_rest.${case_db}.t_update_ref_sequence;
 INSERT INTO ${case_db}.t_update_ref_sequence @dev VALUES (3, 'dev');
 
--- query 2
+-- query 3
 SELECT id, v FROM ${case_db}.t_update_ref_sequence ORDER BY id;
 
--- query 3
+-- query 4
 -- @skip_result_check=true
 UPDATE ${case_db}.t_update_ref_sequence SET v = 'updated' WHERE id = 2;
 
--- query 4
+-- query 5
 SELECT id, v FROM ${case_db}.t_update_ref_sequence ORDER BY id;
 
--- query 5
+-- query 6
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT id, v FROM ${case_db}.t_update_ref_sequence FOR VERSION AS OF 'dev' ORDER BY id;
 
--- query 6
+-- query 7
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT COUNT(*) AS preserved_row_ids FROM ${case_db}.t_update_ref_sequence cur
 JOIN (SELECT id, _row_id AS rid FROM ${case_db}.t_update_ref_sequence
  FOR VERSION AS OF 'dev') old ON cur.id = old.id AND cur._row_id = old.rid;
 
--- query 7
+-- query 8
 -- The legacy copy-on-write property is ignored: UPDATE published a delete artifact.
 SELECT count(*) > 0 AS has_delete_artifacts
 FROM ${case_db}."t_update_ref_sequence$files" WHERE content=1;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 DROP TABLE ${case_db}.t_update_ref_sequence ;

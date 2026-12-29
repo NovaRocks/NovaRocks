@@ -62,6 +62,7 @@ INSERT INTO ${case_db}.t1 VALUES ROW(null, 1, 1), ROW(2, null, null), ROW(3, 3, 
 INSERT INTO ${case_db}.t2 VALUES ROW(null, 1, 1), ROW(2, null, null), ROW(3, 3, null), ROW(4, 4, 4), ROW(5, 5, 5), ROW(6, 6, 6), ROW(null, null, null), ROW(7, 7, 7), ROW(8, 8, 8);
 
 -- query 7
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT count(*) FROM ${case_db}.t0 LEFT JOIN ${case_db}.t1 ON v1 IN (SELECT v7 FROM ${case_db}.t2) OR v1 < v5;
 
 -- query 8

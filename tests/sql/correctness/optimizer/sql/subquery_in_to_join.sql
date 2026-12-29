@@ -64,6 +64,7 @@ ORDER BY k;
 
 SET SESSION novarocks_disable_optimizer_rules = 'QuantifiedApplyToJoin';
 -- query 13
+-- @skip_trino=The statement sets a NovaRocks session property.
 
 -- Disabling QuantifiedApplyToJoin should make the Apply backstop reject the
 -- still-quantified IN instead of silently changing shape.

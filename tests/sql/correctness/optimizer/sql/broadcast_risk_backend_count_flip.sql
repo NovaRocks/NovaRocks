@@ -33,6 +33,7 @@ SET SESSION cost_estimation_worker_count = 2;
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_flip p JOIN build_flip b ON p.k = b.k;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_flip p JOIN build_flip b ON p.k = b.k;
@@ -43,6 +44,7 @@ SET SESSION cost_estimation_worker_count = 16;
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_flip p JOIN build_flip b ON p.k = b.k;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_flip p JOIN build_flip b ON p.k = b.k;

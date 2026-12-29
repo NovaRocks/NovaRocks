@@ -32,6 +32,7 @@ INSERT INTO ${case_db}.t_agg_pd_lo_b
     SELECT DISTINCT generate_series % 50 FROM TABLE(sequence(1, 50)) AS generate_series(generate_series);
 ANALYZE ${case_db}.t_agg_pd_lo_a;
 ANALYZE ${case_db}.t_agg_pd_lo_b;
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, SUM(a.v)
 FROM ${case_db}.t_agg_pd_lo_a a

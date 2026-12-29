@@ -31,31 +31,38 @@ CREATE TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0} (id INT, v INT);
 INSERT INTO ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- @nova_extension=iceberg branch and tag DDL
 CREATE BRANCH dev IN TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 5
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 CREATE BRANCH IF NOT EXISTS dev IN TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 6
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 CREATE OR REPLACE BRANCH dev IN TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 7
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE create_tag(name => 'release_v1', replace => false, if_not_exists => false);
 
 -- query 8
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE drop_tag(name => 'release_v1', if_exists => false);
 
 -- query 9
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH IF EXISTS dev IN TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 10
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH IF EXISTS dev IN TABLE ice_rest.iceberg_ref_db_${uuid0}.t_ref_${uuid0};
 

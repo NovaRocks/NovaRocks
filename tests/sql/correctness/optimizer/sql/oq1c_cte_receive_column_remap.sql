@@ -18,11 +18,21 @@
 DROP TABLE IF EXISTS ${case_db}.oq1c_cte_src;
 -- This case isolates CTE column remapping; write-time NDV must not alter the
 -- exchange/cardinality golden that is incidental to that plan-shape contract.
+-- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
 CREATE TABLE ${case_db}.oq1c_cte_src (
     k INT,
     v INT,
     payload INT
 ) WITH (statistics_collect_on_write = false);
+
+-- @only_trino=true
+SET SESSION ice_rest.collect_extended_statistics_on_write = false;
+-- @only_trino=true
+CREATE TABLE ${case_db}.oq1c_cte_src (
+    k INT,
+    v INT,
+    payload INT
+);
 INSERT INTO ${case_db}.oq1c_cte_src VALUES
     ROW(1, 10, 100),
     ROW(2, 20, 200),
@@ -82,6 +92,7 @@ JOIN c r ON l.k = r.k
 WHERE l.v >= 20
 ORDER BY l.k;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH c AS (
     SELECT k, v, payload FROM ${case_db}.oq1c_cte_src
@@ -94,6 +105,7 @@ ORDER BY l.k;
 
 -- A read that a filter follows shows no cost. An exchange that reads the
 -- producer directly shares its receive node and shows its own transfer.
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH c AS (
     SELECT k, v, payload FROM ${case_db}.oq1c_cte_src

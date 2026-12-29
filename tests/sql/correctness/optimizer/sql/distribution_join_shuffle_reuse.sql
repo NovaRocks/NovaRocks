@@ -28,6 +28,7 @@ ANALYZE ${case_db}.oq8_reuse_r;
 
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.k, SUM(r.v) AS total_v
 FROM ${case_db}.oq8_reuse_l l

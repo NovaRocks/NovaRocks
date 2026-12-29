@@ -39,6 +39,7 @@ INSERT INTO ${case_db}.oq12_stats_and_chain
     FROM TABLE(sequence(1, 10000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.oq12_stats_and_chain;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=oq12_stats_and_chain
 -- @explain_not_contains=Estimates: {rows: 1 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT payload

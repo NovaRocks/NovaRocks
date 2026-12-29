@@ -49,6 +49,7 @@ RESET SESSION no_such_property;
 SELECT /*+ example(1) */ 1;
 
 -- query 9
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
 SET SESSION catalog = default_catalog;
 

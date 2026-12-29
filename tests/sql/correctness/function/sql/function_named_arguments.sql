@@ -73,10 +73,12 @@ select * from TABLE(sequence(start=>2, "STOP"=>null));
 select * from TABLE(sequence(start=>2, stop=>4,step->3));
 
 -- query 15
+-- @non_trino=Trino refuses this with INVALID_ARGUMENTS.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 select * from TABLE(sequence(start=>2, step=>2, stop=>4,start=>3));
 
 -- query 16
+-- @non_trino=Trino refuses this with INVALID_ARGUMENTS.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 select * from TABLE(sequence(start=>2, step=>2, stop=>4,stop=>6));
 

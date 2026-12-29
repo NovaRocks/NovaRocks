@@ -34,6 +34,7 @@ SET SESSION join_max_broadcast_table_size = '100MB';
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_5m p JOIN build_500k_int b ON p.k = b.k;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_5m p JOIN build_500k_int b ON p.k = b.k;

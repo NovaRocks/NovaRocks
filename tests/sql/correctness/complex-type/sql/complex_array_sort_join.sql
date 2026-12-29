@@ -22,10 +22,12 @@ SELECT array_sort(ARRAY[3, 1, 2, NULL]) AS sorted_arr,
        array_join(ARRAY['a', 'b', NULL], ',') AS joined_arr;
 
 -- query 2
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT array_join(ARRAY[JSON '[1]'], ',');
 
 -- query 3
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 SELECT TRY(array_join(ARRAY[JSON '[1]'], ',')) AS element_error,
        array_join(ARRAY[JSON 'null', JSON '"one"'], ',', 'missing') AS replaced_null;
 
@@ -44,6 +46,7 @@ CREATE TABLE ${case_db}.join_inputs (id INTEGER, v VARCHAR);
 INSERT INTO ${case_db}.join_inputs VALUES (1, '1'), (2, '[1]'), (3, '4');
 
 -- query 7
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 SELECT id, TRY(array_join(a, ',', '?')) AS joined
 FROM (
     SELECT id, IF(id = 1,
@@ -54,6 +57,7 @@ FROM (
 ORDER BY id;
 
 -- query 8
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT id, array_join(a, ',', '?') AS joined
 FROM (
@@ -135,20 +139,25 @@ SELECT CAST(X'01' AS VARIANT) IS NULL AS v;
 SELECT CAST(CAST(X'01' AS VARIANT) AS VARCHAR) AS v;
 
 -- query 32
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT array_join(ARRAY[CAST(X'01' AS VARIANT)], ',') AS v;
 
 -- query 33
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT array_join(ARRAY[CAST(X'01' AS VARIANT)], ',', '?') AS v;
 
 -- query 34
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 SELECT TRY(CAST(CAST(X'01' AS VARIANT) AS VARCHAR)) AS v;
 
 -- query 35
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 SELECT TRY(array_join(ARRAY[CAST(X'01' AS VARIANT)], ',')) AS v;
 
 -- query 36
+-- @non_trino=Trino reports the failed element cast as an internal error, which TRY does not catch.
 SELECT TRY(array_join(ARRAY[CAST(X'01' AS VARIANT)], ',', '?')) AS v;
 
 -- query 37

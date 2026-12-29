@@ -30,6 +30,7 @@ CREATE TABLE ${case_db}.lineage_source_${uuid0} (id BIGINT, v VARCHAR) WITH (for
 INSERT INTO ${case_db}.lineage_source_${uuid0} VALUES ROW(2,'bb'),ROW(3,'c');
 
 -- query 2
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 SELECT 'absent' AS property_value, COUNT(*) AS total_rows, COUNT(_row_id) AS assigned_ids,
        COUNT(_last_updated_sequence_number) AS assigned_sequences
 FROM ${case_db}.lineage_absent_${uuid0}
@@ -58,6 +59,7 @@ SELECT 'false', id, v FROM ${case_db}.lineage_false_${uuid0}
 ORDER BY property_value,id;
 
 -- query 5
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 SELECT 'absent' AS property_value, COUNT(*) AS total_rows, COUNT(_row_id) AS assigned_ids,
        COUNT(DISTINCT _row_id) AS unique_ids, COUNT(_last_updated_sequence_number) AS assigned_sequences
 FROM ${case_db}.lineage_absent_${uuid0}

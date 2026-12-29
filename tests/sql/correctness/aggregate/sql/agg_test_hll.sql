@@ -194,6 +194,7 @@ SELECT make_set_digest(DISTINCT x ORDER BY y)
 FROM (VALUES (1,2)) t(x,y);
 
 -- query 38
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- Preserve ADR-0364 grouping checks. Trino 484 fails later in TranslationMap with a null pointer.
 -- @expect_trino_error=EXPRESSION_NOT_AGGREGATE,USER_ERROR
 SELECT make_set_digest(x ORDER BY y) OVER ()

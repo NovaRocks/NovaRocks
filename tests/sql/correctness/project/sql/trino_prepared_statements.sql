@@ -48,6 +48,7 @@ EXECUTE IMMEDIATE 'SELECT IF(false, ?, 42)' USING CAST(1 / 0 AS INTEGER);
 EXECUTE IMMEDIATE 'SELECT x FROM (VALUES 1, 2, 3) AS t(x) ORDER BY x LIMIT ?' USING 1 + 1;
 
 -- query 10
+-- @skip_trino=The statement sets a NovaRocks session property.
 EXECUTE IMMEDIATE 'WITH SESSION novarocks_pipeline_dop = ? SELECT 42 AS value' USING 1;
 
 -- query 11

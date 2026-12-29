@@ -19,6 +19,7 @@
 -- Lock in redundant Sort elision under TopN and the rule-disable escape hatch.
 
 -- query 1
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=TOP-N
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
 FROM (
@@ -37,6 +38,7 @@ LIMIT 2;
 SET SESSION novarocks_disable_optimizer_rules = 'RemoveRedundantSortUnderTopN';
 
 -- query 3
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=SORT
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
 FROM (

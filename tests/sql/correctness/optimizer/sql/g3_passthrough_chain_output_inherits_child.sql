@@ -30,6 +30,7 @@ UNION ALL
 SELECT 1, 100 FROM TABLE(sequence(1, 10000)) AS copies(i);
 ANALYZE ${case_db}.g3_pt_a;
 ANALYZE ${case_db}.g3_pt_b;
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, SUM(a.v + b.w) AS s
 FROM ${case_db}.g3_pt_a a

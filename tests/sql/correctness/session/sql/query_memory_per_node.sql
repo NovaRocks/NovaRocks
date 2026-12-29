@@ -31,6 +31,7 @@ SELECT sum(length(rpad('x', n, 'x'))) AS total_bytes
 FROM ice_rest.${case_db}.query_memory_input;
 
 -- query 4
+-- @non_trino=The memory each engine needs for this aggregation differs.
 -- @expect_trino_error=EXCEEDED_LOCAL_MEMORY_LIMIT,INSUFFICIENT_RESOURCES
 WITH SESSION query_max_memory_per_node = '3MB'
 SELECT sum(length(rpad('x', n, 'x'))) AS total_bytes

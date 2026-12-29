@@ -97,6 +97,7 @@ USE ${case_db};
 SET SESSION novarocks_pipeline_dop = 2;
 
 -- query 7
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c1,
@@ -114,6 +115,7 @@ LIMIT 3
 ORDER BY trc2_output.c1 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c6 NULLS FIRST, trc2_output.c7 NULLS FIRST, trc2_output.c8 NULLS FIRST;
 
 -- query 8
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c9,c10,c11,c12,c13,c14,c15,c16 from all_t0 order by 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST,4 NULLS FIRST,5 NULLS FIRST,6 NULLS FIRST,7 NULLS FIRST,8 NULLS FIRST OFFSET 100
 LIMIT 3;
@@ -136,14 +138,17 @@ LIMIT 3
 ORDER BY trc2_output.c17 NULLS FIRST, trc2_output.c18 NULLS FIRST, trc2_output.c19 NULLS FIRST, trc2_output.c20 NULLS FIRST, trc2_output.c21 NULLS FIRST, trc2_output.c22 NULLS FIRST, trc2_output.c23 NULLS FIRST, trc2_output.c24 NULLS FIRST;
 
 -- query 10
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c1, sum(c1) from all_t0 group by 1 order by 1 NULLS FIRST, 2 NULLS FIRST limit 3;
 
 -- query 11
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c1, c2, sum(c1) from all_t0 group by 1,2 order by 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST limit 3;
 
 -- query 12
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c2, sum(c1) from all_t0 group by 1 order by 1 NULLS FIRST, 2 NULLS FIRST OFFSET 3
 LIMIT  1;
@@ -190,16 +195,19 @@ select c9, sum(c1) from all_t0 group by 1 order by 1 NULLS FIRST, 2 NULLS FIRST 
 LIMIT  1;
 
 -- query 20
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c13, sum(c1) from all_t0 group by 1 order by 1 NULLS FIRST, 2 NULLS FIRST OFFSET 3
 LIMIT  1;
 
 -- query 21
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c14, sum(c1) from all_t0 group by 1 order by 1 NULLS FIRST, 2 NULLS FIRST OFFSET 3
 LIMIT  1;
 
 -- query 22
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c14, sum(c1) from all_t0 group by 1 order by 1 NULLS FIRST, 2 NULLS FIRST OFFSET 3
 LIMIT  1;
@@ -231,6 +239,7 @@ select c19, sum(c1) from all_t0 group by 1 order by 1 NULLS FIRST, 2 NULLS FIRST
 LIMIT  1;
 
 -- query 27
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c2, sum(c1) from all_t0 group by 1 order by 1 desc NULLS LAST, 2 desc NULLS LAST limit 1;
 
@@ -269,14 +278,17 @@ USE ${case_db};
 select c9, sum(c1) from all_t0 group by 1 order by 1 desc NULLS LAST, 2 desc NULLS LAST limit 1;
 
 -- query 35
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c13, sum(c1) from all_t0 group by 1 order by 1 desc NULLS LAST, 2 desc NULLS LAST limit 1;
 
 -- query 36
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c14, sum(c1) from all_t0 group by 1 order by 1 desc NULLS LAST, 2 desc NULLS LAST limit 1;
 
 -- query 37
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select c14, sum(c1) from all_t0 group by 1 order by 1 desc NULLS LAST, 2 desc NULLS LAST limit 1;
 
@@ -325,6 +337,7 @@ select c3, c7, sum(c1) from all_t0 group by 1,2 order by 1 NULLS FIRST, 2 NULLS 
 LIMIT 1;
 
 -- query 45
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c1,
@@ -342,6 +355,7 @@ LIMIT  1
 ORDER BY trc2_output.c1 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c6 NULLS FIRST, trc2_output.c8 NULLS FIRST, trc2_output."sum(c1)" NULLS FIRST;
 
 -- query 46
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c1,
@@ -363,6 +377,7 @@ LIMIT  1
 ORDER BY trc2_output.c1 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c6 NULLS FIRST, trc2_output.c8 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c15 NULLS FIRST, trc2_output.c16 NULLS FIRST;
 
 -- query 47
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c1,
@@ -386,6 +401,7 @@ LIMIT 1
 ORDER BY trc2_output.c1 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c6 NULLS FIRST, trc2_output.c8 NULLS FIRST, trc2_output.c11 NULLS FIRST, trc2_output.c12 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c15 NULLS FIRST, trc2_output.c16 NULLS FIRST;
 
 -- query 48
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c1,
@@ -519,6 +535,7 @@ SELECT CAST(x % 128 AS TINYINT), CAST(x % 200 AS SMALLINT),
 FROM TABLE(sequence(1, 30000)) AS g(x);
 
 -- query 71
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   CAST(trc2_output.c17 AS VARCHAR) AS c17,
@@ -538,11 +555,13 @@ LIMIT 1
 ORDER BY trc2_output.c17 NULLS FIRST, trc2_output.c16 NULLS FIRST, trc2_output.c15 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 72
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c1 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 73
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c2 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
@@ -568,11 +587,13 @@ LIMIT 1
 ORDER BY trc2_output.c5 NULLS FIRST;
 
 -- query 77
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c13 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 78
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c14 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
@@ -598,26 +619,31 @@ LIMIT 1
 ORDER BY trc2_output.c17 NULLS FIRST;
 
 -- query 82
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c1 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 83
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c2,c1 from all_numbers_t0 order by 1 NULLS FIRST,2 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 84
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c3,c2,c1 from all_numbers_t0 order by 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 85
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c4,c3,c2,c1 from all_numbers_t0 order by 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST,4 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 86
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   CAST(trc2_output.c5 AS VARCHAR) AS c5,
@@ -632,6 +658,7 @@ LIMIT 1
 ORDER BY trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 87
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c13,
@@ -647,6 +674,7 @@ LIMIT 1
 ORDER BY trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 88
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c14,
@@ -663,6 +691,7 @@ LIMIT 1
 ORDER BY trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 89
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c15,
@@ -680,6 +709,7 @@ LIMIT 1
 ORDER BY trc2_output.c15 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 90
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c16,
@@ -698,6 +728,7 @@ LIMIT 1
 ORDER BY trc2_output.c16 NULLS FIRST, trc2_output.c15 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 91
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   CAST(trc2_output.c17 AS VARCHAR) AS c17,
@@ -722,6 +753,7 @@ USE ${case_db};
 insert into all_numbers_t0 (c1, c2, c3, c4, c5, c13, c14, c15, c16, c17) values ROW(127, 32767, 2147483647, 9223372036854775807, DECIMAL '99999999999999999999999999999999999999', 127, 32767, 2147483647, 9223372036854775807, DECIMAL '99999999999999999999999999999999999999');
 
 -- query 93
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   CAST(trc2_output.c5 AS VARCHAR) AS c5,
@@ -736,6 +768,7 @@ LIMIT 1
 ORDER BY trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 94
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   CAST(trc2_output.c17 AS VARCHAR) AS c17,
@@ -750,11 +783,13 @@ LIMIT 1
 ORDER BY trc2_output.c17 NULLS FIRST, trc2_output.c16 NULLS FIRST, trc2_output.c15 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST;
 
 -- query 95
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c1 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 96
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c2 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
@@ -780,11 +815,13 @@ LIMIT 1
 ORDER BY trc2_output.c5 NULLS FIRST;
 
 -- query 100
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c13 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 101
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c14 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
@@ -810,26 +847,31 @@ LIMIT 1
 ORDER BY trc2_output.c17 NULLS FIRST;
 
 -- query 105
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c1 from all_numbers_t0 order by 1 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 106
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c2,c1 from all_numbers_t0 order by 1 NULLS FIRST,2 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 107
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c3,c2,c1 from all_numbers_t0 order by 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 108
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c4,c3,c2,c1 from all_numbers_t0 order by 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST,4 NULLS FIRST OFFSET 30
 LIMIT 1;
 
 -- query 109
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   CAST(trc2_output.c5 AS VARCHAR) AS c5,
@@ -844,6 +886,7 @@ LIMIT 1
 ORDER BY trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 110
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c13,
@@ -859,6 +902,7 @@ LIMIT 1
 ORDER BY trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 111
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c14,
@@ -875,6 +919,7 @@ LIMIT 1
 ORDER BY trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 112
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c15,
@@ -892,6 +937,7 @@ LIMIT 1
 ORDER BY trc2_output.c15 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 113
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   trc2_output.c16,
@@ -910,6 +956,7 @@ LIMIT 1
 ORDER BY trc2_output.c16 NULLS FIRST, trc2_output.c15 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 114
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT
   CAST(trc2_output.c17 AS VARCHAR) AS c17,
@@ -929,6 +976,7 @@ LIMIT 1
 ORDER BY trc2_output.c17 NULLS FIRST, trc2_output.c16 NULLS FIRST, trc2_output.c15 NULLS FIRST, trc2_output.c14 NULLS FIRST, trc2_output.c13 NULLS FIRST, trc2_output.c5 NULLS FIRST, trc2_output.c4 NULLS FIRST, trc2_output.c3 NULLS FIRST, trc2_output.c2 NULLS FIRST, trc2_output.c1 NULLS FIRST;
 
 -- query 115
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c2,c1 from all_numbers_t0 where c2 = 7 order by 1 NULLS FIRST,2 NULLS FIRST limit 1;
 
@@ -1039,6 +1087,7 @@ FROM (
 ) AS source;
 
 -- query 129
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 select distinct c1, c2, c3, c4, c5, c6, c7, c8 from all_t1 order by 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST,4 NULLS FIRST,5 NULLS FIRST,6 NULLS FIRST,7 NULLS FIRST,8 desc NULLS LAST limit 1;
 
@@ -1067,10 +1116,12 @@ ORDER BY trc2_output.c17 NULLS FIRST, trc2_output.c18 NULLS FIRST, trc2_output.c
 USE ${case_db};
 
 -- query 133
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, COUNT(*) AS cnt FROM all_t0 GROUP BY c1 ORDER BY c1 NULLS FIRST LIMIT 100;
 
 -- query 134
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c2, COUNT(*) AS cnt FROM all_t0 GROUP BY c2 ORDER BY c2 NULLS FIRST LIMIT 100;
 
@@ -1079,10 +1130,12 @@ USE ${case_db};
 SELECT c1, COUNT(*) AS cnt FROM all_decimal GROUP BY c1 ORDER BY c1 NULLS FIRST LIMIT 100;
 
 -- query 136
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, COUNT(*) AS cnt FROM all_numbers_t0 GROUP BY c1 ORDER BY c1 NULLS FIRST LIMIT 100;
 
 -- query 137
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, c2, c3, COUNT(*) AS cnt FROM all_t0 GROUP BY c1, c2, c3 ORDER BY c1 NULLS FIRST, c2 NULLS FIRST, c3 NULLS FIRST LIMIT 100;
 
@@ -1091,6 +1144,7 @@ USE ${case_db};
 SELECT c6, c7, c8, COUNT(*) AS cnt FROM all_t0 GROUP BY c6, c7, c8 ORDER BY c6 NULLS FIRST, c7 NULLS FIRST, c8 NULLS FIRST LIMIT 100;
 
 -- query 139
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c13, c14, c15, COUNT(*) AS cnt FROM all_t0 GROUP BY c13, c14, c15 ORDER BY c13 NULLS FIRST, c14 NULLS FIRST, c15 NULLS FIRST LIMIT 100;
 
@@ -1107,10 +1161,12 @@ USE ${case_db};
 SELECT c18, COUNT(*) AS cnt FROM all_t0 GROUP BY c18 ORDER BY c18 NULLS FIRST LIMIT 100;
 
 -- query 143
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c13, COUNT(*) AS cnt FROM all_t0 GROUP BY c13 ORDER BY c13 NULLS FIRST LIMIT 100;
 
 -- query 144
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, COUNT(*) AS cnt FROM all_t0 GROUP BY c1 ORDER BY c1 NULLS FIRST LIMIT 100;
 
@@ -1119,14 +1175,17 @@ USE ${case_db};
 SELECT c5, COUNT(*) AS cnt FROM all_t0 GROUP BY c5 ORDER BY c5 NULLS FIRST LIMIT 100;
 
 -- query 146
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, c5, COUNT(*) AS cnt FROM all_numbers_t0 GROUP BY c1, c5 ORDER BY c1 NULLS FIRST, c5 NULLS FIRST LIMIT 100;
 
 -- query 147
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, c13, COUNT(*) AS cnt FROM all_t0 GROUP BY c1, c13 ORDER BY c1 NULLS FIRST, c13 NULLS FIRST LIMIT 100;
 
 -- query 148
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, c2, COUNT(*) AS cnt FROM all_t0 GROUP BY ROLLUP (c1, c2) ORDER BY 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST LIMIT 100;
 
@@ -1135,14 +1194,17 @@ USE ${case_db};
 SELECT c3, c6, COUNT(*) AS cnt FROM all_t0 GROUP BY CUBE(c3, c6) ORDER BY 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST LIMIT 100;
 
 -- query 150
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c13, c14, COUNT(*) AS cnt FROM all_numbers_t0 GROUP BY ROLLUP (c13, c14) ORDER BY 1 NULLS FIRST,2 NULLS FIRST,3 NULLS FIRST LIMIT 100;
 
 -- query 151
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, COUNT(*) AS cnt FROM all_t0 GROUP BY c1 ORDER BY c1 NULLS FIRST LIMIT 100;
 
 -- query 152
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, COUNT(*) AS cnt FROM all_t0 WHERE c1 > 200 GROUP BY c1 ORDER BY c1 NULLS FIRST LIMIT 100;
 
@@ -1159,13 +1221,16 @@ USE ${case_db};
 SELECT c20, COUNT(*) AS cnt FROM all_t0 GROUP BY c20 ORDER BY c20 NULLS FIRST LIMIT 100;
 
 -- query 156
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, c5, c9, c13, c17, COUNT(*) AS cnt FROM all_t1 GROUP BY c1, c5, c9, c13, c17 ORDER BY c1 NULLS FIRST, c5 NULLS FIRST, c9 NULLS FIRST, c13 NULLS FIRST, c17 NULLS FIRST LIMIT 1000;
 
 -- query 157
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c1, c2, c3, c4, c5, COUNT(*) AS cnt FROM all_numbers_t0 GROUP BY c1, c2, c3, c4, c5 ORDER BY c1 NULLS FIRST, c2 NULLS FIRST, c3 NULLS FIRST, c4 NULLS FIRST, c5 NULLS FIRST LIMIT 100;
 
 -- query 158
+-- @non_trino=Trino stores TINYINT and SMALLINT columns as INTEGER.
 USE ${case_db};
 SELECT c13, c14, c15, c16, c17, COUNT(*) AS cnt FROM all_numbers_t0 GROUP BY c13, c14, c15, c16, c17 ORDER BY c13 NULLS FIRST, c14 NULLS FIRST, c15 NULLS FIRST, c16 NULLS FIRST, c17 NULLS FIRST LIMIT 100;

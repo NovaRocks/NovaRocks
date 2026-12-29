@@ -31,25 +31,34 @@ CREATE TABLE ${case_db}.read_sem_eq_part (
 INSERT INTO ${case_db}.read_sem_eq_part VALUES
   ROW(1, 'A', 10),
   ROW(2, 'B', 20);
-ALTER TABLE ${case_db}.read_sem_eq_part EXECUTE add_equality_delete(columns => ARRAY['id'], rows => ARRAY[ROW(2)]);
 
 -- query 2
+-- @skip_trino=add_equality_delete is a NovaRocks procedure.
+-- @skip_result_check=true
+ALTER TABLE ${case_db}.read_sem_eq_part EXECUTE add_equality_delete(columns => ARRAY['id'], rows => ARRAY[ROW(2)]);
+
+-- query 3
+-- @only_trino=true
+-- @skip_result_check=true
+DELETE FROM ${case_db}.read_sem_eq_part WHERE id = 2;
+
+-- query 4
 SELECT id, city, amount
 FROM ${case_db}.read_sem_eq_part
 ORDER BY id;
 
--- query 3
+-- query 5
 -- @skip_result_check=true
 ALTER TABLE ${case_db}.read_sem_eq_part SET PROPERTIES partitioning = ARRAY['city'];
 INSERT INTO ${case_db}.read_sem_eq_part VALUES
   ROW(2, 'B', 25),
   ROW(3, 'A', 30);
 
--- query 4
+-- query 6
 SELECT id, city, amount
 FROM ${case_db}.read_sem_eq_part
 ORDER BY id, amount;
 
--- query 5
+-- query 7
 -- @skip_result_check=true
 DROP TABLE ${case_db}.read_sem_eq_part ;

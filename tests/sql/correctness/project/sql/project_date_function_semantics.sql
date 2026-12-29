@@ -51,6 +51,7 @@ ORDER BY id;
 SELECT last_day_of_month(NULL) AS bare_null_month_end;
 
 -- query 6
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT last_day_of_month(date_value)
 FROM ${case_db}.month_end_inputs
@@ -204,38 +205,48 @@ SELECT DATE '+5881580-07-11',
        TRY(DATE '-5877641-06-23');
 
 -- query 40
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT date_trunc('week', DATE '-5877641-06-23');
 
 -- query 41
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(date_trunc('week', DATE '-5877641-06-23'));
 
 -- query 42
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT last_day_of_month(DATE '+5881580-07-11');
 
 -- query 43
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(last_day_of_month(DATE '+5881580-07-11'));
 
 -- query 44
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT date_add('day', 1, DATE '+5881580-07-11');
 
 -- query 45
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(date_add('day', 1, DATE '+5881580-07-11'));
 
 -- query 46
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT date_add('month', 1, DATE '+5881580-07-11');
 
 -- query 47
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(date_add('month', 1, DATE '+5881580-07-11'));
 
 -- query 48
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT date_add('year', 1, DATE '+5881580-07-11');
 
 -- query 49
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(date_add('year', 1, DATE '+5881580-07-11'));
 
 -- query 50
@@ -243,6 +254,7 @@ SELECT TRY(date_add('year', 1, DATE '+5881580-07-11'));
 SELECT CAST(DATE '+5881580-07-11' AS TIMESTAMP(0));
 
 -- query 51
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(CAST(DATE '+5881580-07-11' AS TIMESTAMP(0)));
 
 -- query 52
@@ -250,6 +262,7 @@ SELECT TRY(CAST(DATE '+5881580-07-11' AS TIMESTAMP(0)));
 SELECT hour(DATE '+5881580-07-11');
 
 -- query 53
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(hour(DATE '+5881580-07-11'));
 
 -- query 54
@@ -257,6 +270,7 @@ SELECT TRY(hour(DATE '+5881580-07-11'));
 SELECT minute(DATE '+5881580-07-11');
 
 -- query 55
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(minute(DATE '+5881580-07-11'));
 
 -- query 56
@@ -264,6 +278,7 @@ SELECT TRY(minute(DATE '+5881580-07-11'));
 SELECT second(DATE '+5881580-07-11');
 
 -- query 57
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(second(DATE '+5881580-07-11'));
 
 -- query 58
@@ -281,12 +296,14 @@ SELECT IF(id = 4, hour(date_value), CAST(-1 AS bigint))
 FROM ${case_db}.month_end_inputs ORDER BY id;
 
 -- query 61
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT id, TRY(last_day_of_month(date_value)), TRY(date_add('day', 1, date_value)),
        TRY(CAST(date_value AS TIMESTAMP(0))), TRY(hour(date_value)),
        TRY_CAST(date_value AS TIMESTAMP(9))
 FROM ${case_db}.month_end_inputs ORDER BY id;
 
 -- query 62
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT id, IF(id < 4, hour(date_value), CAST(-1 AS bigint)),
        IF(id = 4, TRY(hour(date_value)), CAST(-1 AS bigint))
 FROM ${case_db}.month_end_inputs ORDER BY id;
@@ -296,6 +313,7 @@ FROM ${case_db}.month_end_inputs ORDER BY id;
 SET SESSION novarocks_disable_optimizer_rules = 'RewriteCalendarPreimage';
 
 -- query 64
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 SELECT TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded,
        IF(TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00'), 1 / (4 - id), 0) AS chosen
 FROM ${case_db}.month_end_inputs WHERE id = 4;
@@ -314,6 +332,7 @@ SELECT id,
 FROM ${case_db}.month_end_inputs ORDER BY id;
 
 -- query 67
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM ${case_db}.month_end_inputs
 WHERE date_trunc('month', date_trunc('hour', date_value)) = DATE '2024-02-15';
@@ -324,6 +343,7 @@ SELECT id FROM ${case_db}.month_end_inputs
 WHERE date_trunc('hour', date_value) IS NULL;
 
 -- query 69
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00' AS ordinary
 FROM ${case_db}.month_end_inputs WHERE id = 4;
@@ -333,6 +353,7 @@ FROM ${case_db}.month_end_inputs WHERE id = 4;
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 71
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 SELECT TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded,
        IF(TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00'), 1 / (4 - id), 0) AS chosen
 FROM ${case_db}.month_end_inputs WHERE id = 4;
@@ -353,6 +374,7 @@ SELECT id,
 FROM ${case_db}.month_end_inputs ORDER BY id;
 
 -- query 74
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id FROM ${case_db}.month_end_inputs
 WHERE date_trunc('month', date_trunc('hour', date_value)) = DATE '2024-02-15';
@@ -366,6 +388,7 @@ WHERE date_trunc('hour', date_value) IS NULL;
 -- occurrence must still evaluate the overflowing midnight cast.
 
 -- query 76
+-- @non_trino=NovaRocks evaluates the expression inside TRY as written.
 -- @explain_contains=1995-01-02 <= date_value
 SELECT CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00' AS ordinary,
        TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded

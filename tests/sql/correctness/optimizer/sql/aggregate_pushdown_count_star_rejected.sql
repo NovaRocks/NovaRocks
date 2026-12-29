@@ -27,6 +27,7 @@ INSERT INTO ${case_db}.t_agg_pd_neg_a VALUES ROW(1), ROW(2);
 INSERT INTO ${case_db}.t_agg_pd_neg_b VALUES ROW(1);
 ANALYZE ${case_db}.t_agg_pd_neg_a;
 ANALYZE ${case_db}.t_agg_pd_neg_b;
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(*)
 FROM ${case_db}.t_agg_pd_neg_a a

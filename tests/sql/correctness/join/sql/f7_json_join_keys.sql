@@ -47,6 +47,7 @@ FROM l LEFT JOIN r ON l.j = r.j
 ORDER BY left_id;
 
 -- query 3
+-- @non_trino=Trino replaces the compared value with an equal one that prints differently.
 -- A same-key comparison does not authorize substituting stored representations.
 WITH l(id, j) AS (VALUES (1, JSON '1.00'), (3, JSON '2')),
      r(id, j) AS (VALUES (11, JSON '1'), (12, JSON '2'))

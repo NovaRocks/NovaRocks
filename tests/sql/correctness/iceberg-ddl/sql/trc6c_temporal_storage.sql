@@ -46,6 +46,7 @@ SELECT event, clock, zoned FROM temporal_v2;
 CREATE TABLE temporal_zone_rejected (clock TIME(4) WITH TIME ZONE);
 
 -- query 6
+-- @non_trino=Trino refuses this with ICEBERG_COMMIT_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE temporal_v2 ADD COLUMN elapsed INTERVAL DAY TO SECOND;
 
@@ -55,6 +56,7 @@ CREATE TABLE temporal_defaults (id INTEGER) WITH (format_version = 3);
 INSERT INTO temporal_defaults VALUES ROW(1), ROW(2);
 
 -- query 8
+-- @non_trino=Trino refuses this with INVALID_DEFAULT_COLUMN_VALUE.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE temporal_defaults ADD COLUMN zoned TIMESTAMP(12) WITH TIME ZONE
     DEFAULT '1969-12-31 23:59:59.9999999987 UTC';

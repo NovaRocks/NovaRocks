@@ -40,7 +40,7 @@ INSERT INTO ${case_db}.filter_two_phase_padded
 SELECT part_id, g, x, keep_row FROM ${case_db}.filter_two_phase
 UNION ALL
 SELECT CAST(p AS INTEGER), 7, CAST(NULL AS INTEGER), CAST(NULL AS BOOLEAN)
-FROM TABLE(sequence(1, 6)) AS parts(p) CROSS JOIN TABLE(sequence(1, 10)) AS copies(i);
+FROM UNNEST(sequence(1, 6)) AS parts(p) CROSS JOIN UNNEST(sequence(1, 10)) AS copies(i);
 
 -- query 2
 -- @order_sensitive=false
@@ -275,6 +275,7 @@ SELECT g, reduce_agg(x, 0, (s,v) -> s+v*v, (a,b) -> a+b) FILTER (WHERE keep_row)
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 26
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT g, count(DISTINCT part_id) AS parts, reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) AS total
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
@@ -346,6 +347,7 @@ SELECT CAST((x - 1) % 6 AS INTEGER), 7, x
 FROM TABLE(sequence(1, 8192)) AS vector(x);
 
 -- query 41
+-- @non_trino=Trino's estimate changes when it merges partial states. The engines agree without them.
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
@@ -360,6 +362,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
 -- query 42
+-- @non_trino=Trino's estimate changes when it merges partial states. The engines agree without them.
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
 WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1

@@ -30,6 +30,7 @@ INSERT INTO ${case_db}.misleading_sales_fact_dim_lineitem VALUES
     ROW(3, 30);
 ANALYZE ${case_db}.misleading_sales_fact_dim_lineitem;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT payload
 FROM ${case_db}.misleading_sales_fact_dim_lineitem;

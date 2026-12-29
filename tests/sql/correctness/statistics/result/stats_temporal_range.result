@@ -1,4 +1,4 @@
--- query 3
+-- query 5
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 id	NULL	NULL	0.0	NULL	0	10
@@ -8,15 +8,6 @@ ns	NULL	NULL	0.0	NULL	2024-01-01 00:00:00.000000	2024-01-11 00:00:00.000000
 tz	NULL	NULL	0.0	NULL	2024-01-01 00:00:00.000 UTC	2024-01-11 00:00:00.000 UTC
 nz	NULL	NULL	0.0	NULL	2024-01-01 00:00:00.000 UTC	2024-01-11 00:00:00.000 UTC
 NULL	NULL	NULL	NULL	10.0	NULL	NULL
-
--- query 5
--- types	integer
-id
-2
-3
-4
-5
-6
 
 -- query 7
 -- types	integer
@@ -46,6 +37,15 @@ id
 6
 
 -- query 13
+-- types	integer
+id
+2
+3
+4
+5
+6
+
+-- query 15
 -- types	integer
 id
 2

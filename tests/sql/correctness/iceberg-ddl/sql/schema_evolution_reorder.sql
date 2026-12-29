@@ -33,12 +33,14 @@ INSERT INTO reorder_top VALUES ROW(1, 2, 3);
 SELECT a, b, c FROM reorder_top ORDER BY a;
 
 -- query 3
+-- @skip_trino=move_column is a NovaRocks procedure.
 ALTER TABLE reorder_top EXECUTE move_column(column => 'c', position => 'FIRST');
 
 -- query 4
 SELECT a, b, c FROM reorder_top ORDER BY a;
 
 -- query 5
+-- @skip_trino=move_column is a NovaRocks procedure.
 ALTER TABLE reorder_top EXECUTE move_column(column => 'a', position => 'AFTER', reference => 'b');
 
 -- query 6
@@ -55,9 +57,11 @@ CREATE TABLE reorder_nested (
 ) WITH (format_version = 2);
 
 -- query 8
+-- @skip_trino=move_column is a NovaRocks procedure.
 ALTER TABLE reorder_nested EXECUTE move_column(column => 'address.zip', position => 'BEFORE', reference => 'address.street');
 
 -- query 9
+-- @skip_trino=move_column is a NovaRocks procedure.
 -- Cross-parent reference must be rejected.
 -- @expect_error=Iceberg column `id` does not exist
 ALTER TABLE reorder_nested EXECUTE move_column(column => 'address.street', position => 'AFTER', reference => 'id');

@@ -29,6 +29,7 @@ INSERT INTO ${case_db}.t_dnn_r
     FROM TABLE(sequence(1, 2000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.t_dnn_l;
 ANALYZE ${case_db}.t_dnn_r;
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 -- @explain_contains=IS NOT NULL
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.v, r.v
 FROM ${case_db}.t_dnn_l l

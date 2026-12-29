@@ -25,6 +25,7 @@ DROP TABLE IF EXISTS ${case_db}.residual_rng_r;
 CREATE TABLE ${case_db}.residual_rng_l (k INT, score INT, payload INT);
 CREATE TABLE ${case_db}.residual_rng_r (k INT, score INT, payload INT);
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.payload, r.payload
 FROM ${case_db}.residual_rng_l l

@@ -22,6 +22,7 @@ CREATE TABLE ${case_db}.t_split_agg_grouped (k INT, v INT);
 INSERT INTO ${case_db}.t_split_agg_grouped
 SELECT i % 4 + 1, i FROM TABLE(sequence(1, 1000)) AS s(i);
 ANALYZE ${case_db}.t_split_agg_grouped;
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT k, SUM(v) AS s
 FROM ${case_db}.t_split_agg_grouped

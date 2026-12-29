@@ -146,6 +146,7 @@ ANALYZE ${case_db}.strict_eq_a;
 ANALYZE ${case_db}.strict_eq_b;
 ANALYZE ${case_db}.strict_eq_c;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.payload, b.payload, c.payload
 FROM (
@@ -156,6 +157,7 @@ FROM (
 JOIN ${case_db}.strict_eq_b b ON a.a1 = b.b
 JOIN ${case_db}.strict_eq_c c ON a.a2 = c.c;
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.payload, b.payload, c.payload
 FROM (

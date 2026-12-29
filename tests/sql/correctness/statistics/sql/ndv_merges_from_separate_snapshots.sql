@@ -18,6 +18,8 @@
 -- @order_sensitive=true
 -- The nearest sketches of two columns are registered on different snapshots. Queries use both, and an INSERT merges both.
 
+-- @skip_trino=The case edits the statistics files of the NovaRocks table through the REST catalog.
+
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ndv_split_${uuid0};

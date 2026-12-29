@@ -24,6 +24,7 @@ INSERT INTO ${case_db}.topn_compactness_project_src
     SELECT generate_series, generate_series * 10
     FROM TABLE(sequence(1, 3)) AS generate_series(generate_series);
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT alias_id, alias_score
 FROM (
@@ -35,6 +36,7 @@ LIMIT 2;
 
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNIntoScan,PushTopNThroughProject';
 
+-- @skip_trino=EXPLAIN prints the NovaRocks plan.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT alias_id, alias_score
 FROM (
