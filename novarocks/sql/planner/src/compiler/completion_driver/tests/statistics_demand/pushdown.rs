@@ -209,88 +209,137 @@ fn pruning_does_not_authorize_the_parent_limit() {
     }));
 }
 
-#[test]
-fn policy_facts_bind_before_a_group_is_offered() {
+fn protected_orders(sql: &str, mask: Option<&str>, filter: bool) -> SqlCompilation {
     use crate::compiler::{RelationPolicyFacts, SelectedPolicy};
     let control = SqlCompileControl::unbounded();
+    let mut seed = query(sql);
+    // This fixture normally disables constant folding. Use production
+    // folding for the typed literals in both policy expressions.
+    seed.session
+        .optimizer_settings
+        .disabled_rules
+        .retain(|rule| rule != "FoldConstant");
+    let catalog = catalog_step(seed.require_relation_access());
+    let SqlNeedBatch::CatalogRelations(needs) = catalog.needs() else {
+        unreachable!()
+    };
+    let columns = ["customer_id", "status_id", "order_key"]
+        .into_iter()
+        .map(|name| novarocks_catalog_types::schema::ColumnDef {
+            name: name.into(),
+            data_type: DataType::Int64,
+            nullable: false,
+            write_default: None,
+            logical_type: None,
+        })
+        .collect();
+    let mut table = resolved_with_columns(&needs[0], columns);
+    let ScanSource::Sql(source) = &mut table.planner.source;
+    source.pushdown = RelationPushdown::Eager;
+    let mut fact = CatalogRelationFact::resolved(&needs[0], table).unwrap();
+    fact.request_read_policies(
+        novarocks_access_control::AccessSubject::new("reader", vec![]).unwrap(),
+    );
+    let policies = incomplete(
+        SqlCompiler::finish(
+            catalog,
+            SqlFactBatch::CatalogRelations(Box::new([fact])),
+            &control,
+        )
+        .unwrap(),
+    );
+    let SqlNeedBatch::CatalogRelations(needs) = policies.needs() else {
+        panic!("expected policies")
+    };
+    let mut facts = RelationPolicyFacts::default();
+    if let Some(expression) = mask {
+        facts.matched_masks.insert("customer_id".into());
+        facts.masks.insert(
+            "customer_id".into(),
+            SelectedPolicy {
+                sql: expression.into(),
+                subject: None,
+            },
+        );
+    }
+    if filter {
+        facts.filters.push(SelectedPolicy {
+            sql: "status_id = BIGINT '1'".into(),
+            subject: None,
+        });
+    }
+    let answer = CatalogRelationFact::policies(&needs[0], facts);
+    let access = incomplete(
+        SqlCompiler::finish(
+            policies,
+            SqlFactBatch::CatalogRelations(Box::new([answer])),
+            &control,
+        )
+        .unwrap(),
+    );
+    let SqlNeedBatch::RelationAccess { id, .. } = access.needs() else {
+        panic!("expected authorization")
+    };
+    let allowed = SqlFactBatch::RelationAccess(*id);
+    let mut step = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
+    if matches!(step.needs(), SqlNeedBatch::Statistics(_)) {
+        step = incomplete(answer_statistics(step));
+    }
+    step
+}
+
+#[test]
+fn self_join_masks_both_inputs_before_using_their_outputs() {
+    let sql = "select a.customer_id, b.customer_id from orders a left join orders b on a.order_key=b.order_key";
+    // The policy replaces customer_id with a different column of the
+    // same public type. Neither alias may read the raw customer_id.
+    for accept_filters in [false, true] {
+        let step = protected_orders(sql, Some("status_id"), true);
+        let SqlNeedBatch::ConnectorRelations(needs) = step.needs() else {
+            panic!("expected both protected inputs")
+        };
+        let inputs = needs
+            .iter()
+            .filter_map(|need| match &need.request {
+                RelationRequest::Base { read, .. } => Some(read),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(inputs.len(), 2);
+        assert_ne!(inputs[0].occurrence(), inputs[1].occurrence());
+        for input in inputs {
+            let names = input.columns().iter().map(|c| c.name()).collect::<Vec<_>>();
+            assert!(names.contains(&"status_id") && names.contains(&"order_key"), "{names:?}");
+            assert!(!names.contains(&"customer_id"), "{names:?}");
+        }
+        let (ops, reads, _) = complete(step, |op| {
+            accept_filters || !matches!(op, RelationOperation::Filter(_))
+        });
+        let filters = ops
+            .iter()
+            .filter(|op| matches!(op, RelationOperation::Filter(_)))
+            .count();
+        let joined = ops
+            .iter()
+            .any(|op| matches!(op, RelationOperation::Join { .. }));
+        assert_eq!(filters, 2, "{ops:?}");
+        assert_eq!(joined, accept_filters, "{ops:?}");
+        assert_eq!(reads.len(), if accept_filters { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn policy_facts_bind_before_a_group_is_offered() {
     for (mask, filter, expected) in [
         (false, false, vec![(7, 2), (9, 2), (11, 1)]),
         (true, false, vec![(7, 5)]),
         (true, true, vec![(7, 4)]),
     ] {
-        let mut seed = query("select customer_id,count(*) from orders group by customer_id");
-        // This fixture normally disables constant folding. Use production
-        // folding for the typed literals in both policy expressions.
-        seed.session
-            .optimizer_settings
-            .disabled_rules
-            .retain(|rule| rule != "FoldConstant");
-        let catalog = catalog_step(seed.require_relation_access());
-        let SqlNeedBatch::CatalogRelations(needs) = catalog.needs() else {
-            unreachable!()
-        };
-        let columns = ["customer_id", "status_id"]
-            .into_iter()
-            .map(|name| novarocks_catalog_types::schema::ColumnDef {
-                name: name.into(),
-                data_type: DataType::Int64,
-                nullable: false,
-                write_default: None,
-                logical_type: None,
-            })
-            .collect();
-        let mut table = resolved_with_columns(&needs[0], columns);
-        let ScanSource::Sql(source) = &mut table.planner.source;
-        source.pushdown = RelationPushdown::Unary;
-        let mut fact = CatalogRelationFact::resolved(&needs[0], table).unwrap();
-        fact.request_read_policies(
-            novarocks_access_control::AccessSubject::new("reader", vec![]).unwrap(),
+        let step = protected_orders(
+            "select customer_id,count(*) from orders group by customer_id",
+            mask.then_some("BIGINT '7'"),
+            filter,
         );
-        let policies = incomplete(
-            SqlCompiler::finish(
-                catalog,
-                SqlFactBatch::CatalogRelations(Box::new([fact])),
-                &control,
-            )
-            .unwrap(),
-        );
-        let SqlNeedBatch::CatalogRelations(needs) = policies.needs() else {
-            panic!("expected policies")
-        };
-        let mut facts = RelationPolicyFacts::default();
-        if mask {
-            facts.matched_masks.insert("customer_id".into());
-            facts.masks.insert(
-                "customer_id".into(),
-                SelectedPolicy {
-                    sql: "BIGINT '7'".into(),
-                    subject: None,
-                },
-            );
-        }
-        if filter {
-            facts.filters.push(SelectedPolicy {
-                sql: "status_id = BIGINT '1'".into(),
-                subject: None,
-            });
-        }
-        let answer = CatalogRelationFact::policies(&needs[0], facts);
-        let access = incomplete(
-            SqlCompiler::finish(
-                policies,
-                SqlFactBatch::CatalogRelations(Box::new([answer])),
-                &control,
-            )
-            .unwrap(),
-        );
-        let SqlNeedBatch::RelationAccess { id, .. } = access.needs() else {
-            panic!("expected authorization")
-        };
-        let allowed = SqlFactBatch::RelationAccess(*id);
-        let mut step = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
-        if matches!(step.needs(), SqlNeedBatch::Statistics(_)) {
-            step = incomplete(answer_statistics(step));
-        }
         let (ops, _, _) = complete(step, |_| true);
         let mut masked = false;
         let mut filtered = false;
@@ -514,8 +563,8 @@ fn mapped_step(sql: &str) -> SqlCompilation {
 
 #[test]
 fn equal_public_types_do_not_force_the_same_filter_decision() {
-    // These two projections have the same public DECIMAL. A predicate
-    // on the second cannot precede its rounding on read.
+    // The connector can make different decisions for two equal public
+    // types. The second conjunct must survive in the local scan.
     let step = mapped_step(
         "select exact_amount as a, rounded_amount as b from orders where exact_amount is not null and rounded_amount is not null limit 2",
     );
@@ -590,6 +639,46 @@ fn equal_public_types_do_not_force_the_same_filter_decision() {
             |node| matches!(&node.kind, NodeKind::Scan { residuals, .. } if residuals.len() == 1),
         )
     }));
+}
+
+#[test]
+fn rounding_sensitive_equality_blocks_the_whole_disjunction() {
+    // The raw pair (12.00, 12.01) becomes (12, 12) after conversion.
+    // A remote equality, or pushing just the IS NULL branch, loses it.
+    let step = mapped_step(
+        "select a,b from (select exact_amount as a, rounded_amount as b from orders) t where a is null or a=b limit 2",
+    );
+    let (ops, reads, _) = complete(step, |op| !matches!(op, RelationOperation::Filter(_)));
+    let mut filters = ops.iter().filter_map(|op| match op {
+        RelationOperation::Filter(items) => Some(items.as_slice()),
+        _ => None,
+    });
+    let Some([item]) = filters.next() else {
+        panic!("{ops:?}")
+    };
+    assert!(filters.next().is_none());
+    let RelationScalar::Or(left, right) = &item.expression else {
+        panic!("{item:?}")
+    };
+    let arguments = match (&left.expression, &right.expression) {
+        (RelationScalar::IsNull { .. }, RelationScalar::Call { arguments, .. })
+        | (RelationScalar::Call { arguments, .. }, RelationScalar::IsNull { .. }) => arguments,
+        _ => panic!("{item:?}"),
+    };
+    assert_eq!(arguments.len(), 2);
+    assert_eq!(arguments[0].value_type, arguments[1].value_type);
+    let mut positions = arguments
+        .iter()
+        .map(|arg| match arg.expression {
+            RelationScalar::Input { side: 0, position } => position,
+            _ => panic!("expected an input column"),
+        })
+        .collect::<Vec<_>>();
+    positions.sort_unstable();
+    assert_eq!(positions, [0, 1]);
+    assert!(!ops.iter().any(|op| matches!(op, RelationOperation::Limit(_))));
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].columns().len(), 2);
 }
 
 #[test]
