@@ -4723,7 +4723,9 @@ fn create_window_fixture(
         context,
         conn,
         "create isolated source-window MV",
-        &format!("CREATE MATERIALIZED VIEW {mv} AS SELECT k1,v2 FROM {source}"),
+        &format!(
+            "CREATE MATERIALIZED VIEW {mv} GRACE PERIOD INTERVAL '0' SECOND AS SELECT k1,v2 FROM {source}"
+        ),
     )
 }
 fn hold_source_refresh(
