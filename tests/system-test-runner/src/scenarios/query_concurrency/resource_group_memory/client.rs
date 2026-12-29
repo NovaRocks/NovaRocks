@@ -175,7 +175,7 @@ pub(super) fn exercise(
         if index == 6 {
             with_original_query(actor, &second.sql, |successor| {
                 observed.push(second.arm_client_query(context, &successor.id, &second.sql)?);
-                let info = finish(successor, actor, 4096)?;
+                let info = finish(successor, actor, ROWS * 4096)?;
                 ensure!(
                     info["resourceGroupId"] == json!(["global"])
                         && info["nova"]["queuedAt"].is_null()
@@ -206,7 +206,7 @@ pub(super) fn exercise(
                     if index == 3 {
                         full(context, actor, holder, &main)?;
                         finish(cancelled, actor, ROWS * 8192)?;
-                        finish(successor, actor, 4096)?;
+                        finish(successor, actor, ROWS * 4096)?;
                         return Ok(());
                     }
                     cancelled.cancel(actor)?;
@@ -219,7 +219,7 @@ pub(super) fn exercise(
                         node_execution::wait(context, "waiting for withdrawal")?;
                     }
                     a.publish(Signal::Advance)?;
-                    let grant = finish(successor, actor, 4096)?;
+                    let grant = finish(successor, actor, ROWS * 4096)?;
                     evidence::recovery(
                         context,
                         [&main.token, &first.token, &second.token],
@@ -231,7 +231,7 @@ pub(super) fn exercise(
         }
         if let Some(b) = &b {
             b.publish(Signal::Advance)?;
-            finish(holder, actor, ROWS + 1)?;
+            finish(holder, actor, ROWS * 2)?;
             evidence::progress(context, &key)?;
         }
         Ok(())

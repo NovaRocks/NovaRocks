@@ -23,7 +23,7 @@ use novarocks_dev_controls::memory::{MemoryPoint, TaskHold};
 use novarocks_test_functional_catalog::InputKind;
 use std::{path::Path, sync::Mutex, time::Instant};
 
-const HOLDER: &str = "SELECT sum(hits) FROM (SELECT count(*) AS hits FROM memory_a.ns.input GROUP BY strpos(payload, 'x') UNION ALL SELECT count(*) AS hits FROM memory_b.ns.input GROUP BY regexp_count(rpad('', width, 'a'), 'a+')) parts";
+const HOLDER: &str = "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(hits) FROM (SELECT count(*) AS hits FROM memory_a.ns.input GROUP BY strpos(payload, 'x') UNION ALL SELECT count(*) AS hits FROM memory_b.ns.input GROUP BY regexp_count(rpad('', width, 'a'), 'a+')) parts";
 const FIRST: &str = "SELECT sum(length(payload)) FROM memory_a.ns.input";
 const SECOND: &str = "SELECT sum(width) FROM memory_b.ns.input";
 const ROWS: u64 = 1024;
@@ -119,7 +119,7 @@ impl Scenario for ResourceGroupMemory {
                 control.execute(format!("CREATE TABLE {table}.ns.input ({column})"))?;
             }
             control.execute(format!("INSERT INTO memory_a.ns.input SELECT rpad('x' || CAST(sequential_number AS VARCHAR), 8192, 'z') FROM TABLE(sequence(1, {ROWS}))"))?;
-            control.execute("INSERT INTO memory_b.ns.input VALUES (4096)")?;
+            control.execute(format!("INSERT INTO memory_b.ns.input SELECT 4096 FROM TABLE(sequence(1, {ROWS}))"))?;
             await_convergence(context)?;
             for start in [0, 3, 6] {
                 if start == 6 {
