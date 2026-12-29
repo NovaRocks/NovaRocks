@@ -1100,6 +1100,7 @@ fn client_query_lifecycle_retired_registration_cannot_install_work_in_its_old_se
 }
 
 mod statement_execution;
+mod summary;
 
 #[test]
 fn management_cancel_after_claim_prevents_session_installation_and_preserves_the_actor() {

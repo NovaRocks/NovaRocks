@@ -25,6 +25,7 @@ use super::{
 };
 use crate::optimizer_rules::OptimizerRuleSummary;
 use novarocks_query_results::ResultPayloadBytes;
+use novarocks_statement_context::statement_usage::StatementSample;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{Arc, Weak};
@@ -301,6 +302,7 @@ impl RecentClientQueries {
     pub(super) fn retain(
         &mut self,
         live: LiveQuery,
+        usage: StatementSample,
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
         execution: Arc<StatementExecutionInfo>,
@@ -308,7 +310,7 @@ impl RecentClientQueries {
     ) -> Vec<HistoryRelease> {
         let mut release = Vec::new();
         if self.config.is_some() {
-            self.retain_observation(live, error, time, &execution, rules, &mut release);
+            self.retain_observation(live, usage, error, time, &execution, rules, &mut release);
         }
         release.extend(self.evict_expired(time.monotonic));
         release
@@ -317,6 +319,7 @@ impl RecentClientQueries {
     fn retain_observation(
         &mut self,
         live: LiveQuery,
+        usage: StatementSample,
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
         execution: &Arc<StatementExecutionInfo>,
@@ -338,7 +341,7 @@ impl RecentClientQueries {
             .map(ClientQueryText);
         let id =
             HistoryId::try_from(live.id.as_str().as_bytes()).expect("validated original query ID");
-        let times = ObservationTimes::snapshot(&live, time);
+        let times = ObservationTimes::snapshot(&live, usage, time);
         let message = error.map(|_| {
             let slot = Arc::new(FailureMessage {
                 tracker: self.messages.clone(),

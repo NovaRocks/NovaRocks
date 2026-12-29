@@ -23,7 +23,7 @@ use super::progress::StatementProgress;
 use crate::api::{PublicationFacts, StatementExternalEffectDisposition as Effect};
 use crate::cancellation::deadlines::{CancellationReceipt, CancellationView, StatementContext};
 use crate::optimizer_rules::{OptimizerRuleSummary, OptimizerRuleTotals, StatementRuleSummaries};
-use crate::query_control::{ClientQueryState, ClientQueryTime};
+use crate::query_control::ClientQueryTime;
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
 use crate::statement_usage::{StatementUsageReader, StatementUsageWriter};
@@ -177,11 +177,6 @@ impl StatementDecision {
 
     pub fn usage_reader(&self) -> StatementUsageReader {
         self.usage.reader()
-    }
-
-    /// The latest stage after admission, from one read of each original fact.
-    pub(crate) fn stage(&self) -> Option<ClientQueryState> {
-        self.progress.stage(self.usage.reader().sample().advanced)
     }
 
     /// This statement does its work without Tasks from here on.

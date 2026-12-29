@@ -47,8 +47,8 @@ use crate::identity::StatementIdentity;
 use crate::query_control::{
     ClientQueryCancellation, ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion,
     ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
-    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryText,
-    ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
+    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQuerySummary,
+    ClientQueryText, ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
     ManagementCancellationRequest,
 };
 use crate::statement_error::StatementError;
@@ -829,6 +829,11 @@ impl QueryControlService {
                 .ok()?
                 .subscribe_client_query_history(),
         )
+    }
+
+    /// The process totals of client queries, read at one instant.
+    pub fn client_query_summary(&self) -> Option<ClientQuerySummary> {
+        Some(self.client_query_lifecycle().ok()?.client_query_summary())
     }
 
     pub fn client_query_history_status(&self) -> Option<ClientQueryHistoryStatus> {

@@ -81,7 +81,7 @@ impl StatementProgress {
     /// The latest stage entered after admission. `advanced` says that a Task
     /// report has left `Planned`. Later computations of the statement never move
     /// it back.
-    pub(super) fn stage(&self, advanced: bool) -> Option<ClientQueryState> {
+    pub(crate) fn stage(&self, advanced: bool) -> Option<ClientQueryState> {
         let facts = self.0.lock().unwrap();
         if advanced || facts.executing {
             Some(ClientQueryState::Running)
