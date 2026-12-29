@@ -1251,6 +1251,9 @@ fn cache_manager_reports_the_original_file_key_and_line_before_catalog_loading()
     let unsupported = UnsupportedPlugin(Impact::Performance);
     for role in ["fe", "be"] {
         let fixture = Directory::role(role);
+        // Compare preview and startup on the same node, including its identity.
+        let node = fs::read_to_string(fixture.path().join("node.properties")).unwrap();
+        fixture.write("node.properties", format!("{node}node.id=cache-{role}\n"));
         fixture.config(role, "cache-manager.config-files=etc/selected.properties\n");
         let missing = fixture.refuses(role, MissingFile, None);
         assert!(missing.source.path.ends_with("selected.properties"));
