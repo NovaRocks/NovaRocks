@@ -2983,3 +2983,36 @@ fn distributed_json_reports_measured_empty_one_and_unknown_scan_rows() {
         assert_eq!(scans, 1, "{doc}");
     }
 }
+
+#[test]
+fn distributed_estimates_keep_unknown_dimensions_and_ignore_reorder_costs() {
+    use crate::{
+        compiler::SqlExplainNodeKey, explain::distributed_json::facts::Facts,
+        planner::physical::PlannerCostEstimate,
+    };
+    use novarocks_physical_plan::{FragmentId, NodeId};
+    let mut stats = connector_type_scan(ValueType::new(DataType::Int64, false), 1).stats;
+    stats.rows_known = false;
+    let mut facts = Facts::default();
+    let key = SqlExplainNodeKey::new(FragmentId::new(0), NodeId::new(3));
+    let mut local = PlannerCostEstimate {
+        cpu_cost: 0.,
+        memory_cost: 77.,
+        network_cost: 13.,
+        known: crate::optimizer::statistics::KnownCosts {
+            cpu: false,
+            memory: false,
+            network: false,
+        },
+    };
+    stats.reorder_cost = Some(local.clone());
+    facts.estimate(key, &stats, Some(&local), false).unwrap();
+    assert!(facts.estimates.is_empty());
+    local.known.cpu = true;
+    local.known.network = true;
+    facts.estimate(key, &stats, Some(&local), false).unwrap();
+    assert_eq!(
+        facts.estimates[&key],
+        serde_json::json!({"cpuCost":0.0,"memoryCost":"NaN","networkCost":13.0,"outputRowCount":"NaN","outputSizeInBytes":"NaN"})
+    );
+}

@@ -50,6 +50,9 @@ enum Outcome {
     CancelDuringAccess,
     CatalogError,
     CloseFailure,
+    JsonSuccess,
+    JsonDenied,
+    JsonCloseFailure,
     IoSuccess,
     IoTopologyFailure,
     DisplayDenied,
@@ -216,7 +219,7 @@ impl SystemPlanning for Catalog {
         _: &novarocks_sql::compiler::PlanNames,
     ) -> Result<(), SqlCompileError> {
         self.events.lock().unwrap().push("display");
-        if matches!(self.outcome, Outcome::DisplayDenied) {
+        if matches!(self.outcome, Outcome::DisplayDenied | Outcome::JsonDenied) {
             return Err(SqlCompileError::Analyze(AnalyzeError::permission_denied(
                 "display refused",
                 novarocks_sql_parser::SYNTHETIC,
@@ -249,7 +252,7 @@ impl SystemPlanning for Catalog {
         self.events.lock().unwrap().push("close");
         if matches!(
             self.outcome,
-            Outcome::CloseFailure | Outcome::IoCloseFailure
+            Outcome::CloseFailure | Outcome::IoCloseFailure | Outcome::JsonCloseFailure
         ) {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "analysis source did not exit",
@@ -319,6 +322,10 @@ async fn prepare_description(outcome: Outcome) {
     } else {
         "SELECT 1"
     };
+    let json_request = matches!(
+        outcome,
+        Outcome::JsonSuccess | Outcome::JsonDenied | Outcome::JsonCloseFailure
+    );
     let io_request = matches!(
         outcome,
         Outcome::IoSuccess
@@ -327,7 +334,9 @@ async fn prepare_description(outcome: Outcome) {
             | Outcome::IoTopologyFailure
     );
     let query = crate::completed_plan_fixture::parse_query(sql);
-    let explain = if io_request {
+    let explain = if json_request {
+        ExplainInput::distributed_json(query, true)
+    } else if io_request {
         ExplainInput::io(query)
     } else {
         ExplainInput::validate(query)
@@ -350,13 +359,23 @@ async fn prepare_description(outcome: Outcome) {
         )
         .await;
     cpu.close().await.unwrap();
-    assert_eq!(topology.reads(), usize::from(io_request));
+    assert_eq!(topology.reads(), usize::from(io_request || json_request));
     let first = match outcome {
         Outcome::IoTopologyFailure => {
             assert!(matches!(
                 result,
                 Ok(Err(CoordinatorQueryCompilerError::Application(_)))
             ));
+            "access"
+        }
+        Outcome::JsonSuccess => {
+            let Ok(Ok(PreparedAsyncExplain::LogicalJson(body))) = result else {
+                panic!("expected LOGICAL distributed output")
+            };
+            let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let fragments = document.as_object().unwrap();
+            assert_eq!(fragments.len(), 1);
+            assert_eq!(fragments.values().next().unwrap()["name"], "Output");
             "access"
         }
         Outcome::IoSuccess => {
@@ -372,7 +391,7 @@ async fn prepare_description(outcome: Outcome) {
             assert!(matches!(result, Ok(Ok(PreparedAsyncExplain::Valid))));
             "access"
         }
-        Outcome::AccessDenied | Outcome::DisplayDenied => {
+        Outcome::AccessDenied | Outcome::DisplayDenied | Outcome::JsonDenied => {
             assert!(matches!(result,
                 Ok(Err(CoordinatorQueryCompilerError::Analyze(error)))
                     if error.kind() == AnalyzeErrorKind::PermissionDenied
@@ -396,13 +415,13 @@ async fn prepare_description(outcome: Outcome) {
             ));
             "catalog"
         }
-        Outcome::CloseFailure | Outcome::IoCloseFailure => {
+        Outcome::CloseFailure | Outcome::IoCloseFailure | Outcome::JsonCloseFailure => {
             assert!(result.is_err());
             assert!(custody.local_health_failure().is_some());
             "access"
         }
     };
-    if io_request && !matches!(outcome, Outcome::IoTopologyFailure) {
+    if (io_request || json_request) && !matches!(outcome, Outcome::IoTopologyFailure) {
         assert_eq!(*events.lock().unwrap(), [first, "display", "seal", "close"]);
     } else {
         assert_eq!(*events.lock().unwrap(), [first, "seal", "close"]);
@@ -431,4 +450,11 @@ async fn io_checks_display_before_closing_and_preserves_denial_and_exit_failures
     prepare_description(Outcome::IoTopologyFailure).await;
     prepare_description(Outcome::DisplayDenied).await;
     prepare_description(Outcome::IoCloseFailure).await;
+}
+
+#[tokio::test]
+async fn distributed_display_releases_the_original_access_on_success_denial_and_close_failure() {
+    prepare_description(Outcome::JsonSuccess).await;
+    prepare_description(Outcome::JsonDenied).await;
+    prepare_description(Outcome::JsonCloseFailure).await;
 }
