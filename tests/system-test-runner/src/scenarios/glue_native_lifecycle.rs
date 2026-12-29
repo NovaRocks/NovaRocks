@@ -2,7 +2,7 @@
 //! Emulator probes and controlled reply-loss observations have separate evidence.
 use super::{
     connector::{ACCEPTANCE_WORKERS, require_three_backends, sql_endpoint},
-    mv_uea7::install_role_local_catalogs,
+    mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog},
 };
 use crate::actors::sql::{SqlSession, integer_column};
 use crate::scenario::{
@@ -208,6 +208,7 @@ impl Scenario for GlueNativeLifecycle {
         require_three_backends(context)?;
         let (user, port) = sql_endpoint(context);
         let mut sql = SqlSession::new(&user, port, context.deadline())?;
+        require_preconfigured_catalog(&mut sql, "lake", context.deadline())?;
         let fixtures = self.fixtures.lock().unwrap();
         let Fixtures {
             glue,
@@ -215,14 +216,18 @@ impl Scenario for GlueNativeLifecycle {
             state,
         } = fixtures.as_ref().context("missing Glue fixture")?;
         context.action("create an Iceberg table and inspect its first committed snapshot");
-        sql.execute("CREATE SCHEMA lake.orders")?;
-        sql.execute("CREATE TABLE lake.orders.items (id bigint)")?;
+        sql.execute("CREATE SCHEMA lake.orders")
+            .context("create Glue database")?;
+        sql.execute("CREATE TABLE lake.orders.items (id bigint)")
+            .context("create Glue table")?;
         ensure!(sql.execute("DROP SCHEMA lake.orders").is_err());
         for table in ["items", r#""items$snapshots""#, r#""items$history""#] {
             let expected = if table == "items" { 0 } else { 1 };
             ensure!(
-                integer_column(&sql.execute(format!("SELECT count(*) FROM lake.orders.{table}"))?)?
-                    == [expected]
+                integer_column(
+                    &sql.execute(format!("SELECT count(*) FROM lake.orders.{table}"))
+                        .with_context(|| format!("read {table}"))?
+                )? == [expected]
             );
         }
         let pointer = |name: &str| -> Result<String> {
@@ -253,7 +258,12 @@ impl Scenario for GlueNativeLifecycle {
             let query = format!(
                 "SELECT count(*) FROM {source} WHERE table_schema='orders' AND table_name='items'"
             );
-            ensure!(integer_column(&sql.execute(query)?)? == [1]);
+            ensure!(
+                integer_column(
+                    &sql.execute(query)
+                        .with_context(|| format!("read {source}"))?
+                )? == [1]
+            );
         }
         context.action("check recursive deletion and the gc.enabled exception");
         sql.execute("DROP TABLE lake.orders.items")?;
