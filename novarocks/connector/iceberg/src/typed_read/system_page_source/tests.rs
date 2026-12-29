@@ -2667,7 +2667,14 @@ fn injected_manifest_read_preserves_failure(
     });
     let service = route_reads_through(&mut context, spawner.clone());
     let original = runtime
-        .block_on(FrozenMetadataReader::new(&binding, &context).load_manifest(split.manifest(), *uuid::Uuid::parse_str(split.reference().table_uuid()).unwrap().as_bytes()))
+        .block_on(
+            FrozenMetadataReader::new(&binding, &context).load_manifest(
+                split.manifest(),
+                *uuid::Uuid::parse_str(split.reference().table_uuid())
+                    .unwrap()
+                    .as_bytes(),
+            ),
+        )
         .expect_err("manifest read dispatch is injected to fail");
     assert!(original.message().contains(message));
     // The pre-existing metadata reader deliberately maps both storage
@@ -2719,7 +2726,14 @@ fn files_manifest_corrupt_avro_preserves_facts_and_adds_only_history_hint() {
     std::fs::write(path, vec![0; usize::try_from(length).unwrap()])
         .expect("replace the actual manifest with corrupt Avro");
     let original = runtime
-        .block_on(FrozenMetadataReader::new(&binding, &context).load_manifest(split.manifest(), *uuid::Uuid::parse_str(split.reference().table_uuid()).unwrap().as_bytes()))
+        .block_on(
+            FrozenMetadataReader::new(&binding, &context).load_manifest(
+                split.manifest(),
+                *uuid::Uuid::parse_str(split.reference().table_uuid())
+                    .unwrap()
+                    .as_bytes(),
+            ),
+        )
         .expect_err("the real manifest bytes are corrupt");
     assert_eq!(original.kind(), ConnectorErrorKind::CorruptData);
     assert!(!original.retryable_before_progress());
@@ -2874,7 +2888,14 @@ fn files_entry_cooperation_counts_filtered_entries_and_preserves_original_cancel
     let warehouse = runtime.block_on(build_warehouse(dir.path(), binding.clone()));
     let (split, columns) = first_manifest_split(&runtime, &binding, &context, &warehouse);
     let original = runtime
-        .block_on(FrozenMetadataReader::new(&binding, &context).load_manifest(split.manifest(), *uuid::Uuid::parse_str(split.reference().table_uuid()).unwrap().as_bytes()))
+        .block_on(
+            FrozenMetadataReader::new(&binding, &context).load_manifest(
+                split.manifest(),
+                *uuid::Uuid::parse_str(split.reference().table_uuid())
+                    .unwrap()
+                    .as_bytes(),
+            ),
+        )
         .unwrap();
     let fixture = Manifest::new(
         original.metadata().clone(),

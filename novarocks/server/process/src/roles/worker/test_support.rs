@@ -78,8 +78,7 @@ impl WorkerComposition {
             .runtime
             .effective_worker_memory_layout()
             .unwrap();
-        let resources =
-            composition::compose_worker_resources(layout, false, runtime.clone()).unwrap();
+        let resources = composition::compose_worker_resources(layout, runtime.clone()).unwrap();
         let scan = ScanIoRuntime::start(&role.config.runtime).unwrap();
         let mut config = composition::compose_worker_server_config(
             &role.config,

@@ -1330,20 +1330,6 @@ fn cache_manager_reports_the_original_file_key_and_line_before_catalog_loading()
 }
 
 #[test]
-fn worker_range_cache_requires_integer_bytes_and_worker_binding() {
-    const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
-    const PORT: &str = "novarocks.internal-communication.control-port=19082\n";
-    let fixture = Directory::role("be");
-    for invalid in ["-1", "1.5", "64MB", "18446744073709551616"] {
-        fixture.write("novarocks.properties", format!("{PORT}{KEY}={invalid}\n"));
-        fixture.refuses("be", DiagnosticKind::InvalidValue, Some(KEY));
-    }
-    let fe = Directory::role("fe");
-    fe.write("novarocks.properties", format!("{KEY}=1\n"));
-    fe.refuses("fe", DiagnosticKind::WrongBinding, Some(KEY));
-}
-
-#[test]
 fn mv_reconciliation_uses_positive_coordinator_milliseconds() {
     const KEY: &str = "novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms";
     let fe = Directory::role("fe");

@@ -22,107 +22,13 @@ use arrow::array::{Array, Int32Array, Int64Array, StringArray};
 use bytes::BytesMut;
 use novarocks_connector_types::ConnectorValue;
 use novarocks_fs::{
-    CacheOptions, DataCachePolicy, FileErrorKind, FileFormat, FileProjection, FileRangeScope,
-    FileRangeService, FileReadRange, FsAccessResolver, ParquetInterpretationPolicy,
-    PreparedFileInput, inspect_parquet_metadata, open_file_reader, open_file_reader_async,
-    open_file_reader_with_parquet_inspection,
+    FileErrorKind, FileFormat, FileProjection, FileRangeScope, FileRangeService, FileReadRange,
+    FsAccessResolver, ParquetInterpretationPolicy, PreparedFileInput, inspect_parquet_metadata,
+    open_file_reader, open_file_reader_async, open_file_reader_with_parquet_inspection,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use crate::common::{Fixture, between, collect, file_cache};
-
-#[test]
-fn exact_range_cache_requires_the_same_worker_domain_file_version_and_geometry() {
-    use novarocks_connector_types::StorageAccessDomainId;
-    use novarocks_fs::{FileCancellation, FileIdentity};
-
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("bytes.bin");
-    std::fs::write(&path, b"01234567").unwrap();
-    let cache = file_cache(4096);
-    let resolver = FsAccessResolver::new().with_file_cache(cache.clone());
-    let fixture = Fixture::from_path_with_resolver(directory, path, &resolver);
-    let file = &fixture
-        .file
-        .access()
-        .bind(
-            0,
-            fixture
-                .file
-                .identity()
-                .clone()
-                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
-        )
-        .unwrap();
-    let location = file.identity().path();
-    let cancellation = FileCancellation::new();
-    let private = std::fs::read(location).unwrap();
-    cache
-        .populate(file, 2, &private[2..6], &cancellation)
-        .unwrap();
-    let hit = cache.lookup(file, 2, 4).unwrap();
-    assert_eq!(hit.as_ref(), b"2345");
-    assert_ne!(hit.as_ptr(), private[2..6].as_ptr());
-    assert!(cache.lookup(file, 2, 3).is_none());
-    assert!(cache.lookup(file, 1, 4).is_none());
-
-    let resolve = |resolver: &FsAccessResolver, domain| {
-        fixture
-            .io
-            .handle()
-            .block_on(resolver.resolve_location_async(domain, location, None, &cancellation))
-            .unwrap()
-            .bind_location(location, file.identity().clone())
-            .unwrap()
-    };
-    let same = resolve(&resolver, file.access_domain());
-    assert_eq!(cache.lookup(&same, 2, 4).unwrap().as_ptr(), hit.as_ptr());
-    let green = resolve(&resolver, StorageAccessDomainId::from_bytes([2; 32]));
-    assert!(cache.lookup(&green, 2, 4).is_none());
-    let other = file_cache(4096);
-    let separate = resolve(
-        &FsAccessResolver::new().with_file_cache(other.clone()),
-        file.access_domain(),
-    );
-    assert!(other.lookup(&separate, 2, 4).is_none());
-    assert!(cache.lookup(&separate, 2, 4).is_none());
-    let version = |size, mtime| {
-        file.access()
-            .bind(0, FileIdentity::new(location, size, mtime))
-            .unwrap()
-    };
-    let different_size = file
-        .access()
-        .bind(
-            0,
-            FileIdentity::new(location, 9, Some(7))
-                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
-        )
-        .unwrap();
-    assert!(cache.lookup(&different_size, 2, 4).is_none());
-    for (table, added) in [([2; 16], 41), ([1; 16], 42)] {
-        let other = file
-            .access()
-            .bind(
-                0,
-                file.identity()
-                    .clone()
-                    .with_generation(novarocks_fs::FileGeneration::immutable(table, added)),
-            )
-            .unwrap();
-        assert!(cache.lookup(&other, 2, 4).is_none());
-    }
-    let weight = cache.indexed_bytes();
-    let unversioned = version(8, None);
-    cache
-        .populate(&unversioned, 2, &private[2..6], &cancellation)
-        .unwrap();
-    assert!(cache.lookup(&version(8, Some(0)), 2, 4).is_none());
-    assert!(cache.lookup(&unversioned, 2, 4).is_none());
-    assert!(cache.lookup(&fixture.file, 2, 4).is_none());
-    assert_eq!(cache.indexed_bytes(), weight);
-    assert_eq!(cache.lookup(file, 2, 4).unwrap(), hit);
-}
+use crate::common::{Fixture, between, collect};
 
 #[test]
 fn parquet_metadata_inspection_reports_stable_footer_facts() {
@@ -154,14 +60,12 @@ fn parquet_metadata_inspection_reports_stable_footer_facts() {
 
     let first = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
     .expect("inspect fixture footer");
     let second = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context,
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -235,7 +139,6 @@ fn parquet_metadata_inspection_rejects_corrupt_footer() {
 
     let error = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context,
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -568,7 +471,6 @@ fn parquet_page_index_read_loads_indexes_from_scan_local_inspection() {
     );
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         inspection.context,
         ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -599,200 +501,6 @@ fn parquet_page_index_read_loads_indexes_from_scan_local_inspection() {
     assert_eq!(metrics.page_index_rows_pruned, 2);
 }
 
-fn range_policy(read: bool, fill: bool) -> DataCachePolicy {
-    DataCachePolicy::external(CacheOptions {
-        enable_scan_datacache: read,
-        enable_populate_datacache: fill,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    })
-}
-
-fn pyarrow_range_fixture(resolver: &FsAccessResolver) -> Fixture {
-    use sha2::{Digest, Sha256};
-    let root =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/writer-corpus/pyarrow");
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("pyarrow-manifest.json")).unwrap())
-            .unwrap();
-    let bytes = std::fs::read(root.join("pyarrow-23.0.1.parquet")).unwrap();
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&bytes)),
-        manifest["sha256"].as_str().unwrap()
-    );
-    assert_eq!(bytes.len(), 73_651);
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("ranges.parquet");
-    std::fs::write(&path, bytes).unwrap();
-    let mut fixture = Fixture::from_path_with_resolver(directory, path, resolver);
-    fixture.file = fixture
-        .file
-        .access()
-        .bind(
-            0,
-            fixture
-                .file
-                .identity()
-                .clone()
-                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
-        )
-        .unwrap();
-    fixture
-}
-
-/// Keep the footer outside the data request count. The first id chunk is
-/// larger than a cache allocation marker and is the only projected range.
-fn assert_id_read(
-    fixture: &Fixture,
-    policy: DataCachePolicy,
-    awaited: bool,
-    (requests, hits, misses): (u64, u64, u64),
-) {
-    use novarocks_connector_api::connector::ConnectorIoBytes;
-    let mut request = fixture.request(
-        FileFormat::Parquet(ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::RootNames(vec!["id".into()]),
-        1024,
-        1024 * 1024,
-    );
-    let inspection = inspect_parquet_metadata(
-        fixture.file.clone(),
-        Some(policy.clone()),
-        request.context.clone(),
-        ParquetInterpretationPolicy::UseArrowHint,
-    )
-    .unwrap();
-    assert!(inspection.storage_bytes_read() > 0);
-    assert_eq!(
-        inspection
-            .raw_metadata()
-            .row_group(0)
-            .column(0)
-            .byte_range(),
-        (4, 4505)
-    );
-    let cached = ConnectorIoBytes::default();
-    let external = ConnectorIoBytes::default();
-    let physical =
-        ConnectorIoBytes::default().child_with_read_sources(cached.clone(), external.clone());
-    request.file = fixture
-        .file
-        .access()
-        .clone()
-        .with_physical_read_bytes(Some(&physical))
-        .bind(0, fixture.file.identity().clone())
-        .unwrap();
-    request.cache = Some(policy);
-    request.options.coalesce_reads = false;
-    request.row_groups = Some(vec![0]);
-    let (batches, metrics) = if awaited {
-        fixture.io.handle().block_on(async {
-            let mut reader = open_file_reader_async(request, Some(&inspection))
-                .await
-                .unwrap();
-            let mut batches = Vec::new();
-            while let Some(batch) = reader.next_batch().await.unwrap() {
-                batches.push(batch);
-            }
-            (batches, reader.metrics_snapshot())
-        })
-    } else {
-        let mut reader =
-            open_file_reader_with_parquet_inspection(request, Some(&inspection)).unwrap();
-        (collect(reader.as_mut()).unwrap(), reader.metrics_snapshot())
-    };
-    let mut ids = Vec::new();
-    for batch in batches {
-        assert_eq!(batch.batch.num_columns(), 1);
-        let values = batch
-            .batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap();
-        assert_eq!(values.null_count(), 0);
-        ids.extend_from_slice(values.values());
-    }
-    assert_eq!(ids, (0..1024i64).collect::<Vec<_>>());
-    assert_eq!(ids.iter().sum::<i64>(), 523_776);
-    assert_eq!(metrics.read_requests, requests);
-    assert_eq!(metrics.bytes_read, requests * 4505);
-    assert_eq!(physical.snapshot(), Some(4505));
-    assert_eq!(cached.snapshot(), Some(hits * 4505));
-    assert_eq!(external.snapshot(), Some(requests * 4505));
-    assert_eq!((metrics.cache_hits, metrics.cache_misses), (hits, misses));
-}
-
-#[test]
-fn parquet_exact_ranges_use_the_bound_file_cache() {
-    let cache = file_cache(1024 * 1024);
-    let resolver = FsAccessResolver::new().with_file_cache(cache.clone());
-    let fixture = pyarrow_range_fixture(&resolver);
-    assert_id_read(&fixture, range_policy(true, true), false, (1, 0, 1));
-    let stored = cache.lookup(&fixture.file, 4, 4505).unwrap();
-    let original = std::fs::read(fixture.file.identity().path()).unwrap();
-    assert_eq!(stored.as_ref(), &original[4..4509]);
-    assert_id_read(&fixture, range_policy(true, true), true, (0, 1, 0));
-    assert_id_read(&fixture, range_policy(false, false), false, (1, 0, 0));
-    let no_service = pyarrow_range_fixture(&FsAccessResolver::new());
-    assert_id_read(&no_service, range_policy(true, true), true, (1, 0, 0));
-}
-
-#[test]
-fn parquet_read_only_cache_hits_prewarmed_ranges_without_populating_misses() {
-    let cache = file_cache(1024 * 1024);
-    let resolver = FsAccessResolver::new().with_file_cache(cache.clone());
-    let fixture = pyarrow_range_fixture(&resolver);
-    for awaited in [false, true] {
-        assert_id_read(&fixture, range_policy(true, false), awaited, (1, 0, 1));
-        assert_eq!(cache.indexed_bytes(), 0);
-    }
-    assert_id_read(&fixture, range_policy(false, true), true, (1, 0, 0));
-    assert_id_read(&fixture, range_policy(true, false), false, (0, 1, 0));
-}
-
-#[test]
-fn parquet_fill_only_preserves_lru_order_across_versions_and_domains() {
-    use novarocks_connector_types::StorageAccessDomainId;
-    use novarocks_fs::FileIdentity;
-
-    // Two 4,505-byte ranges plus their keys fit. A third forces eviction.
-    let cache = file_cache(12 * 1024);
-    let resolver = FsAccessResolver::new().with_file_cache(cache);
-    let mut fixture = pyarrow_range_fixture(&resolver);
-    let path = fixture.file.identity().path().to_owned();
-    let bind = |domain, time| {
-        resolver
-            .resolve_location(StorageAccessDomainId::from_bytes([domain; 32]), &path, None)
-            .unwrap()
-            .bind(
-                0,
-                FileIdentity::new(&path, 73_651, time)
-                    .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
-            )
-            .unwrap()
-    };
-    fixture.file = bind(1, None);
-    assert_id_read(&fixture, range_policy(true, true), false, (1, 0, 1));
-    fixture.file = bind(1, Some(0));
-    assert_id_read(&fixture, range_policy(true, true), true, (1, 0, 1));
-    fixture.file = bind(1, None);
-    assert_id_read(&fixture, range_policy(false, true), false, (1, 0, 0));
-    fixture.file = bind(2, Some(0));
-    assert_id_read(&fixture, range_policy(true, true), false, (1, 0, 1));
-    fixture.file = bind(1, None);
-    assert_id_read(&fixture, range_policy(true, false), true, (1, 0, 1));
-    fixture.file = bind(1, Some(0));
-    assert_id_read(&fixture, range_policy(true, false), false, (0, 1, 0));
-}
-
-// The bound fixture supplies authorized input only. Unsupported format dispatch
-// must refuse before interpreting its bytes, in both entry points.
 #[test]
 fn synchronous_orc_reads_are_refused_without_io() {
     let fixture = crate::common::orc::fixture("orders");

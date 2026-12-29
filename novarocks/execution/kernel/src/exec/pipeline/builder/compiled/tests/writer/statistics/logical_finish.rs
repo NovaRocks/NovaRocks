@@ -349,7 +349,6 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
             ..Default::default()
         }),
         None,
-        None,
         Some(WRITER_FINST),
         Some(fixture.runtime.clone()),
         baseline.error_state().clone(),
@@ -495,7 +494,6 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
             query_max_run_time_ms: Some(5_000),
             ..Default::default()
         }),
-        None,
         None,
         Some(FINISH_FINST),
         Some(fixture.runtime.clone()),

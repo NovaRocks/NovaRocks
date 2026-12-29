@@ -36,11 +36,11 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_types::{ConnectorValue, StorageAccessDomainId};
 use novarocks_fs::{
-    AsyncFileBatchReader, BoundFile, CacheOptions, DataCachePolicy, FileBatch, FileCancellation,
-    FileErrorKind, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner,
-    FileProjection, FileRangeScope, FileRangeService, FileReadContext, FileReadRange,
-    FileReadRequest, FileReaderOptions, FileResult, FsAccessResolver, ReaderSizing,
-    TokioFileIoRuntime, inspect_parquet_metadata, inspect_parquet_metadata_async, open_file_reader,
+    AsyncFileBatchReader, BoundFile, FileBatch, FileCancellation, FileErrorKind, FileFormat,
+    FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner, FileProjection,
+    FileRangeScope, FileRangeService, FileReadContext, FileReadRange, FileReadRequest,
+    FileReaderOptions, FileResult, FsAccessResolver, ReaderSizing, TokioFileIoRuntime,
+    inspect_parquet_metadata, inspect_parquet_metadata_async, open_file_reader,
     open_file_reader_async,
 };
 use parquet::arrow::ArrowWriter;
@@ -201,34 +201,6 @@ fn large_parquet() -> LargeFile {
     }
 }
 
-fn with_range_cache(file: &BoundFile) -> BoundFile {
-    FsAccessResolver::new()
-        .with_file_cache(crate::common::file_cache(1 << 20))
-        .resolve_location(file.access_domain(), file.identity().path(), None)
-        .expect("resolve cached fixture")
-        .bind(
-            0,
-            file.identity()
-                .clone()
-                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
-        )
-        .expect("bind cached fixture")
-}
-
-fn cache_policy(read: bool, populate: bool) -> DataCachePolicy {
-    DataCachePolicy::external(CacheOptions {
-        enable_scan_datacache: read,
-        enable_populate_datacache: populate,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    })
-}
-
 fn request_through(
     file: &BoundFile,
     handle: &tokio::runtime::Handle,
@@ -247,7 +219,6 @@ fn request_through(
         predicates: Arc::new([]),
         row_groups: None,
         options: FileReaderOptions::default(),
-        cache: None,
         prepared_input: None,
         context: FileReadContext {
             turn: None,
@@ -391,7 +362,7 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
             spawned: AtomicUsize::new(0),
         });
         let as_spawner: Arc<dyn FileIoSpawner> = spawner.clone();
-        let file = with_range_cache(&large.file);
+        let file = large.file.clone();
         let mut request = request_through(
             &file,
             &handle,
@@ -399,8 +370,6 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
             Some(service(as_spawner, 2)),
         );
         let context = request.context.clone();
-        let cache = Arc::clone(file.file_cache().unwrap());
-        request.cache = Some(cache_policy(true, true));
         if page_indexes {
             select_first_page_of_second_group(&mut request);
         }
@@ -408,7 +377,6 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
             handle.block_on(async {
                 let inspection = inspect_parquet_metadata_async(
                     file,
-                    None,
                     context,
                     novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
                 )
@@ -420,8 +388,6 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
                         .await
                         .expect("open");
                     assert_eq!(cache.indexed_bytes(), 0);
-                    let metrics = reader.metrics_snapshot();
-                    assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
                     assert!(reader.next_batch().await.expect("read").is_some());
                 }
                 (footer_reads, spawner.spawned.load(Ordering::SeqCst))
@@ -429,7 +395,6 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
         } else {
             let inspection = inspect_parquet_metadata(
                 file,
-                None,
                 context,
                 novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
             )
@@ -442,8 +407,6 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
                 )
                 .expect("open");
                 assert_eq!(cache.indexed_bytes(), 0);
-                let metrics = reader.metrics_snapshot();
-                assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
                 assert!(reader.next_batch().expect("read").is_some());
             }
             (footer_reads, spawner.spawned.load(Ordering::SeqCst))
@@ -459,9 +422,9 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
 }
 
 #[test]
-fn direct_open_keeps_footer_and_page_indexes_out_of_the_shared_cache() {
+fn blocking_and_async_open_load_the_same_footer_and_page_indexes() {
     let large = large_parquet();
-    let file = with_range_cache(&large.file);
+    let file = large.file.clone();
     let handle = large.runtime.handle();
     let spawner = Arc::new(CountingSpawner {
         handle: handle.clone(),
@@ -473,12 +436,8 @@ fn direct_open_keeps_footer_and_page_indexes_out_of_the_shared_cache() {
         spawner.clone(),
         Some(service(spawner.clone(), 2)),
     );
-    request.cache = Some(cache_policy(true, true));
     select_first_page_of_second_group(&mut request);
     let mut blocking = open_file_reader(request.clone()).expect("blocking direct open");
-    let cold = blocking.metrics_snapshot();
-    assert_eq!((cold.cache_hits, cold.cache_misses), (0, 0));
-    assert_eq!(file.file_cache().unwrap().indexed_bytes(), 0);
     let cold_requests = spawner.spawned.load(Ordering::SeqCst);
     assert!(cold_requests > 2, "footer tail, metadata and page indexes");
     blocking.close().expect("close blocking reader");
@@ -487,9 +446,6 @@ fn direct_open_keeps_footer_and_page_indexes_out_of_the_shared_cache() {
         let mut reader = open_file_reader_async(request, None)
             .await
             .expect("awaited direct open");
-        let opened = reader.metrics_snapshot();
-        assert_eq!((opened.cache_hits, opened.cache_misses), (0, 0));
-        assert_eq!(file.file_cache().unwrap().indexed_bytes(), 0);
         assert_eq!(
             spawner.spawned.load(Ordering::SeqCst) - cold_requests,
             cold_requests
@@ -510,7 +466,6 @@ fn a_decoder_request_s_ranges_run_concurrently_and_land_in_order() {
     });
     let inspection = inspect_parquet_metadata(
         large.file.clone(),
-        None,
         request_through(&large.file, &handle, plain, None).context,
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -559,7 +514,6 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
     });
     let inspection = inspect_parquet_metadata(
         large.file.clone(),
-        None,
         request_through(&large.file, &handle, plain, None).context,
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -607,15 +561,9 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
 #[test]
 fn concurrent_ranges_of_a_small_file_share_one_whole_file_read() {
     let fixture = Fixture::parquet();
-    let cached = with_range_cache(&fixture.file);
     let handle = fixture.io.handle();
-    for (file, read, populate) in [
-        (&fixture.file, true, true),
-        (&cached, true, true),
-        (&cached, true, false),
-        (&cached, false, true),
-        (&cached, false, false),
-    ] {
+    {
+        let file = &fixture.file;
         let spawner = Arc::new(CountingSpawner {
             handle: handle.clone(),
             spawned: AtomicUsize::new(0),
@@ -628,11 +576,9 @@ fn concurrent_ranges_of_a_small_file_share_one_whole_file_read() {
             Some(service(as_spawner, 4)),
         );
         request.options.coalesce_reads = false;
-        request.cache = Some(cache_policy(read, populate));
         handle.block_on(async {
             let inspection = inspect_parquet_metadata_async(
                 file.clone(),
-                None,
                 request.context.clone(),
                 novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
             )
@@ -650,7 +596,6 @@ fn concurrent_ranges_of_a_small_file_share_one_whole_file_read() {
                     .collect::<Vec<_>>()
             );
             let metrics = reader.metrics_snapshot();
-            assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
             assert_eq!(metrics.read_requests, 0);
             reader.close().expect("close small-file reader");
         });
@@ -659,7 +604,6 @@ fn concurrent_ranges_of_a_small_file_share_one_whole_file_read() {
             1,
             "footer and every column chunk come from one whole-file read"
         );
-        assert_eq!(cached.file_cache().unwrap().indexed_bytes(), 0);
     }
 }
 
@@ -916,9 +860,43 @@ fn orc_zero_columns_and_small_files_do_not_trigger_extra_reads() {
 }
 
 #[test]
-fn orc_exact_range_cache_is_reused_across_independent_reads() {
+fn orc_footer_and_stripe_pages_are_reused_across_independent_reads() {
     let local = crate::common::orc::fixture("ranges");
-    let file = with_range_cache(&local.file);
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
+    use novarocks_fs::file_system_cache::disk::{DiskConfig, DiskDirectory, DiskScope, DiskStore};
+    let dir = tempfile::tempdir().unwrap();
+    let store = DiskStore::open_observed(
+        DiskConfig {
+            directories: vec![DiskDirectory {
+                path: dir.path().join("pages"),
+                capacity: 8 << 20,
+            }],
+            page_size: 65536,
+            ttl: std::time::Duration::from_secs(3600),
+        },
+        Default::default(),
+        |work| work(),
+    )
+    .unwrap();
+    store.recover().unwrap();
+    let scope = DiskScope::installed(&CatalogHandle::new(
+        CatalogName::parse("lake").unwrap(),
+        CatalogVersion::from_bytes([3; 32]),
+    ));
+    let file = local
+        .file
+        .access()
+        .clone()
+        .with_authorized_pages(store.bind(scope, None))
+        .bind(
+            0,
+            local
+                .file
+                .identity()
+                .clone()
+                .with_generation(novarocks_fs::FileGeneration::immutable([1; 16], 41)),
+        )
+        .unwrap();
     let handle = local.io.handle();
     for cold in [true, false] {
         use novarocks_connector_api::connector::ConnectorIoBytes;
@@ -933,23 +911,18 @@ fn orc_exact_range_cache_is_reused_across_independent_reads() {
             .with_physical_read_bytes(Some(&physical))
             .bind(0, file.identity().clone())
             .unwrap();
-        request.cache = Some(cache_policy(true, true));
         request.projection = FileProjection::RootIndices(vec![0]);
         let mut reader = handle
             .block_on(open_file_reader_async(request, None))
             .unwrap();
         let first = handle.block_on(reader.next_batch()).unwrap().unwrap();
         assert_eq!(first.physical_row_positions.unwrap().value(1), 1);
-        let stats = reader.metrics_snapshot();
         assert_eq!(physical.snapshot(), Some(16384 + 73 + 524288));
-        assert_eq!(cached.snapshot(), Some(if cold { 0 } else { 73 + 524288 }));
-        assert_eq!(external.snapshot(), Some(stats.bytes_read));
         if cold {
-            assert_eq!(stats.cache_hits, 0);
-            assert_eq!(stats.bytes_read, 16384 + 73 + 524288);
+            assert!(external.snapshot().unwrap() > 0);
         } else {
-            assert_eq!(stats.cache_hits, 2);
-            assert_eq!(stats.bytes_read, 16384);
+            assert_eq!(cached.snapshot(), physical.snapshot());
+            assert_eq!(external.snapshot(), Some(0));
         }
     }
 }

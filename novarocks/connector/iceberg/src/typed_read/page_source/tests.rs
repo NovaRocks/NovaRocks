@@ -557,7 +557,6 @@ impl Harness {
             footers: Arc::clone(&self.footers),
             access_binding: self.binding.clone(),
             context: self.context.clone(),
-            cache: None,
             budget: ReaderSizing {
                 max_read_rows: NonZeroUsize::new(1024).expect("nonzero"),
                 max_read_bytes: 8 * 1024 * 1024,
@@ -1093,27 +1092,19 @@ fn a_closed_scan_reads_no_footer_and_asks_the_filter_nothing() {
 #[cfg(unix)]
 #[test]
 fn demand_drives_a_suspended_preparations_generation_without_another_head() {
-    struct Inline;
-    impl novarocks_fs::FileCacheScope for Inline {
-        fn run(&self, step: &mut dyn FnMut()) {
-            step();
-        }
-    }
-
     let runtime = tokio_runtime();
     let mut context = read_context(&runtime);
     let gate = GatedFileIoSpawner::closed(runtime.handle().clone());
     let service = crate::typed_read::test_spawners::route_reads_through(&mut context, gate.clone());
-    let cache =
-        novarocks_fs::FileCache::new(std::num::NonZeroU64::new(1024).unwrap(), Arc::new(Inline));
     let binding = IcebergReadBinding::new(
         None,
-        FsAccessResolver::new().with_file_cache(cache),
+        FsAccessResolver::new(),
         context.runtime.clone(),
         novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
         context.io_spawner.clone(),
     );
     let dir = tempfile::tempdir().unwrap();
+    let binding = binding.for_disk_test(&dir);
     let path = dir.path().join("data.parquet");
     let size = write_data_file(&path, 1);
     let footers = ParquetFooterCache::new();

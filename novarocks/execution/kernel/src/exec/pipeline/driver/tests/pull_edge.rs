@@ -222,7 +222,6 @@ fn claimed_exchange_unit(
             RuntimeState::new(
                 None,
                 None,
-                None,
                 Some(task_key),
                 Some(fixture.runtime.clone()),
                 state.error_state(),

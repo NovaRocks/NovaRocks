@@ -216,8 +216,6 @@ pub struct PageSourceFileMetrics {
     pub read_requests: u64,
     pub rows_decoded: u64,
     pub batches_delivered: u64,
-    pub cache_hits: u64,
-    pub cache_misses: u64,
     pub io_time_ns: u64,
     pub decode_time_ns: u64,
     pub row_groups_read: u64,
@@ -238,8 +236,6 @@ impl PageSourceFileMetrics {
             batches_delivered: self
                 .batches_delivered
                 .saturating_sub(previous.batches_delivered),
-            cache_hits: self.cache_hits.saturating_sub(previous.cache_hits),
-            cache_misses: self.cache_misses.saturating_sub(previous.cache_misses),
             io_time_ns: self.io_time_ns.saturating_sub(previous.io_time_ns),
             decode_time_ns: self.decode_time_ns.saturating_sub(previous.decode_time_ns),
             row_groups_read: self
@@ -263,47 +259,6 @@ impl PageSourceFileMetrics {
             page_index_rows_pruned: self
                 .page_index_rows_pruned
                 .saturating_sub(previous.page_index_rows_pruned),
-        }
-    }
-}
-
-/// Query-scoped reader policy supplied when a worker creates a page-source
-/// connector. It is separate from the connector's generation-scoped resources:
-/// two queries using the same installed connector generation may choose
-/// different physical reader behavior.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
-pub struct ConnectorPageSourceProviderOptions {
-    /// Frozen query policy for external file reads. The connector maps these
-    /// neutral values to its local cache implementation without accepting
-    /// cache state or credentials from the coordinator.
-    pub data_cache: ConnectorDataCacheOptions,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ConnectorDataCacheOptions {
-    pub enable_scan_datacache: bool,
-    pub enable_populate_datacache: bool,
-    pub enable_datacache_async_populate_mode: bool,
-    pub enable_datacache_io_adaptor: bool,
-    pub enable_cache_select: bool,
-    pub datacache_evict_probability: i32,
-    pub datacache_priority: i32,
-    pub datacache_ttl_seconds: i64,
-    pub datacache_sharing_work_period: Option<i64>,
-}
-
-impl Default for ConnectorDataCacheOptions {
-    fn default() -> Self {
-        Self {
-            enable_scan_datacache: false,
-            enable_populate_datacache: false,
-            enable_datacache_async_populate_mode: false,
-            enable_datacache_io_adaptor: false,
-            enable_cache_select: false,
-            datacache_evict_probability: 100,
-            datacache_priority: 0,
-            datacache_ttl_seconds: 0,
-            datacache_sharing_work_period: None,
         }
     }
 }

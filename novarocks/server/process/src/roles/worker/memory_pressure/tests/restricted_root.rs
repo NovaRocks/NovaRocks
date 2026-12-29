@@ -160,7 +160,6 @@ fn accepted_root_allocates_under_pressure_and_only_affects_later_samples() {
         let mut controller = Controller {
             layout,
             pool: memory.pool_handle().unwrap(),
-            cache: None,
             history: History {
                 previous_target: layout.pool_capacity_bytes(),
                 last_submission: None,

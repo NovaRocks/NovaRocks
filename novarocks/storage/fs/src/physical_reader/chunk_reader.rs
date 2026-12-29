@@ -27,9 +27,8 @@ use parquet::errors::{ParquetError, Result as ParquetResult};
 use parquet::file::reader::{ChunkReader as ParquetChunkReader, Length};
 
 use crate::{
-    BoundFile, DataCacheIoOptions, DataCachePolicy, FileError, FileMetricsSnapshot,
-    FileRangeOperation, FileReadContext, FileReadRange, FileResult, PreparedFileInput,
-    SMALL_FILE_PROBE_MAX_BYTES,
+    BoundFile, FileError, FileMetricsSnapshot, FileRangeOperation, FileReadContext, FileReadRange,
+    FileResult, PreparedFileInput, SMALL_FILE_PROBE_MAX_BYTES,
 };
 
 const STREAM_CHUNK_SIZE: usize = 1024 * 1024;
@@ -42,8 +41,6 @@ pub(crate) struct ReaderMetrics {
     read_requests: AtomicU64,
     rows_decoded: AtomicU64,
     batches_delivered: AtomicU64,
-    cache_hits: AtomicU64,
-    cache_misses: AtomicU64,
     io_time_ns: AtomicU64,
     decode_time_ns: AtomicU64,
     row_groups_read: AtomicU64,
@@ -63,8 +60,6 @@ impl ReaderMetrics {
             read_requests: self.read_requests.load(Ordering::Relaxed),
             rows_decoded: self.rows_decoded.load(Ordering::Relaxed),
             batches_delivered: self.batches_delivered.load(Ordering::Relaxed),
-            cache_hits: self.cache_hits.load(Ordering::Relaxed),
-            cache_misses: self.cache_misses.load(Ordering::Relaxed),
             io_time_ns: self.io_time_ns.load(Ordering::Relaxed),
             decode_time_ns: self.decode_time_ns.load(Ordering::Relaxed),
             row_groups_read: self.row_groups_read.load(Ordering::Relaxed),
@@ -121,7 +116,6 @@ pub(crate) type SmallFileBuffer = Arc<tokio::sync::OnceCell<Bytes>>;
 pub(crate) struct BoundChunkReader {
     file: BoundFile,
     context: FileReadContext,
-    cache: Option<DataCacheIoOptions>,
     metrics: Arc<ReaderMetrics>,
     small_file: SmallFileBuffer,
     prepared_input: Option<PreparedFileInput>,
@@ -142,29 +136,14 @@ impl BoundChunkReader {
     pub(crate) fn new(
         file: BoundFile,
         context: FileReadContext,
-        cache: Option<DataCachePolicy>,
         metrics: Arc<ReaderMetrics>,
     ) -> Self {
-        let cache = cache
-            .filter(|_| file.file_cache().is_some())
-            .map(|policy| policy.io_options())
-            .filter(|options| options.enable_datacache || options.enable_populate_datacache);
         Self {
             file,
             context,
-            cache,
             metrics,
             small_file: SmallFileBuffer::default(),
             prepared_input: None,
-        }
-    }
-
-    /// Footer and index reads share the scan's inputs and counters, but
-    /// never look up or publish shared ranges.
-    pub(crate) fn without_cache(&self) -> Self {
-        Self {
-            cache: None,
-            ..self.clone()
         }
     }
 
@@ -202,35 +181,7 @@ impl BoundChunkReader {
         }
     }
 
-    pub(crate) async fn read_bytes_async(&self, start: u64, length: usize) -> FileResult<Bytes> {
-        self.read_bytes_impl_async(start, length, true).await
-    }
-
-    /// Awaited [`Self::read_backing_bytes`].
-    pub(crate) async fn read_backing_bytes_async(
-        &self,
-        start: u64,
-        length: usize,
-    ) -> FileResult<Bytes> {
-        self.read_bytes_impl_async(start, length, false).await
-    }
-
     pub(crate) fn read_bytes(&self, start: u64, length: usize) -> FileResult<Bytes> {
-        self.read_bytes_impl(start, length, true)
-    }
-
-    /// A shared backing may be sliced for several decoder requests. Its
-    /// merged shape must not populate independent exact-range cache entries.
-    pub(crate) fn read_backing_bytes(&self, start: u64, length: usize) -> FileResult<Bytes> {
-        self.read_bytes_impl(start, length, false)
-    }
-
-    fn read_bytes_impl(
-        &self,
-        start: u64,
-        length: usize,
-        populate_cache: bool,
-    ) -> FileResult<Bytes> {
         match self.plan_read(start, length)? {
             ReadTier::Ready(bytes) => Ok(bytes),
             ReadTier::SmallFile { start, end } => {
@@ -252,19 +203,13 @@ impl BoundChunkReader {
             }
             ReadTier::Remote { missing } => {
                 let (bytes, cached) = self.fetch_bytes(start, length)?;
-                self.populate_cache(start, length, &bytes, populate_cache)?;
                 self.file.accept(missing, cached);
                 Ok(bytes)
             }
         }
     }
 
-    async fn read_bytes_impl_async(
-        &self,
-        start: u64,
-        length: usize,
-        populate_cache: bool,
-    ) -> FileResult<Bytes> {
+    pub(crate) async fn read_bytes_async(&self, start: u64, length: usize) -> FileResult<Bytes> {
         match self.plan_read(start, length)? {
             ReadTier::Ready(bytes) => Ok(bytes),
             ReadTier::SmallFile { start, end } => {
@@ -283,7 +228,6 @@ impl BoundChunkReader {
             }
             ReadTier::Remote { missing } => {
                 let (bytes, cached) = self.fetch_bytes_async(start, length).await?;
-                self.populate_cache(start, length, &bytes, populate_cache)?;
                 self.file.accept(missing, cached);
                 Ok(bytes)
             }
@@ -324,9 +268,7 @@ impl BoundChunkReader {
             }
         }
 
-        if self.file_size() <= SMALL_FILE_PROBE_MAX_BYTES
-            && (self.small_file.get().is_some() || self.cache.is_none())
-        {
+        if self.file_size() <= SMALL_FILE_PROBE_MAX_BYTES {
             let start = usize::try_from(start).map_err(|_| {
                 FileError::new(
                     crate::FileErrorKind::ResourceExhausted,
@@ -339,22 +281,6 @@ impl BoundChunkReader {
             return Ok(ReadTier::SmallFile { start, end });
         }
 
-        if self.file.identity().generation().is_some()
-            && self
-                .cache
-                .as_ref()
-                .is_some_and(|options| options.enable_datacache)
-            && let Some(cache) = self.file.file_cache()
-        {
-            if let Some(bytes) = cache.lookup(&self.file, start, length) {
-                self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
-                self.context.check_active()?;
-                self.file.accept(missing, missing);
-                return Ok(ReadTier::Ready(bytes));
-            }
-            self.metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
-            self.context.check_active()?;
-        }
         Ok(ReadTier::Remote { missing })
     }
 
@@ -374,32 +300,6 @@ impl BoundChunkReader {
                 "small file is too large",
             )
         })
-    }
-
-    fn populate_cache(
-        &self,
-        start: u64,
-        length: usize,
-        bytes: &Bytes,
-        exact: bool,
-    ) -> FileResult<()> {
-        if exact
-            && bytes.len() == length
-            && self
-                .cache
-                .as_ref()
-                .is_some_and(|options| options.enable_populate_datacache)
-            && let Some(cache) = self.file.file_cache()
-        {
-            cache.populate(
-                &self.file,
-                start,
-                bytes,
-                &self.context.bounded_cancellation(),
-            )?;
-            self.context.check_active()?;
-        }
-        Ok(())
     }
 
     fn fetch_bytes(&self, start: u64, length: usize) -> FileResult<(Bytes, usize)> {

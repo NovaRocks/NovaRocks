@@ -27,8 +27,8 @@ use bytes::{Bytes, BytesMut};
 use novarocks_connector_types::StorageAccessDomainId;
 
 use crate::{
-    BoundFile, DataCachePolicy, FileCancellation, FileError, FileErrorKind, FileIdentity,
-    FileIoRuntime, FileIoSpawner, FileResult, ParquetLeafPredicate,
+    BoundFile, FileCancellation, FileError, FileErrorKind, FileIdentity, FileIoRuntime,
+    FileIoSpawner, FileResult, ParquetLeafPredicate,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -307,7 +307,6 @@ pub struct FileReadRequest {
     /// the choice to the byte range.
     pub row_groups: Option<Vec<usize>>,
     pub options: FileReaderOptions,
-    pub cache: Option<DataCachePolicy>,
     pub prepared_input: Option<PreparedFileInput>,
     pub context: FileReadContext,
 }
@@ -367,8 +366,6 @@ pub struct FileMetricsSnapshot {
     pub read_requests: u64,
     pub rows_decoded: u64,
     pub batches_delivered: u64,
-    pub cache_hits: u64,
-    pub cache_misses: u64,
     pub io_time_ns: u64,
     pub decode_time_ns: u64,
     pub row_groups_read: u64,

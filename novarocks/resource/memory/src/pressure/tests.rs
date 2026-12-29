@@ -26,8 +26,8 @@ use crate::observe::{AllocatorUnavailable, JemallocStats};
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
-fn layout(bound: u64, headroom: u64, cache: u64) -> WorkerMemoryLayout {
-    WorkerMemoryLayout::with_cache_budget(bound, Some(headroom), Some(1), cache).unwrap()
+fn layout(bound: u64, headroom: u64) -> WorkerMemoryLayout {
+    WorkerMemoryLayout::new(bound, Some(headroom), Some(1)).unwrap()
 }
 
 fn sample(active: u64, resident: u64) -> PressureSample {
@@ -44,7 +44,6 @@ fn sample(active: u64, resident: u64) -> PressureSample {
         accounted_bytes: Some(0),
         residual_bytes: Some(0),
         outstanding_growth_bytes: Some(0),
-        cache_tagged_bytes: Some(0),
     }
 }
 
@@ -67,17 +66,17 @@ fn cycle(
 
 #[test]
 fn immediate_shrink_and_adjacent_targets_confirm_recovery() {
-    let layout = layout(16 * GIB, 4 * GIB, 2 * GIB);
+    let layout = layout(16 * GIB, 4 * GIB);
     let mut capacity = layout.pool_capacity_bytes();
     let mut history = capacity;
     for (active, expected_target, expected_capacity) in [
-        (4, 10, 10),
-        (6, 8, 8),
-        (4, 10, 8),
-        (6, 8, 8),
-        (4, 10, 8),
-        (4, 10, 10),
-        (14, 0, 0),
+        (4, 12, 12),
+        (6, 10, 10),
+        (4, 12, 10),
+        (6, 10, 10),
+        (4, 12, 10),
+        (4, 12, 12),
+        (16, 0, 0),
     ] {
         let decision = decide(
             layout,
@@ -97,50 +96,8 @@ fn immediate_shrink_and_adjacent_targets_confirm_recovery() {
 }
 
 #[test]
-fn signed_cache_balance_survives_clamping_and_negative_samples_confirm_recovery() {
-    let layout = layout(1000, 100, 100);
-    for (raw, deduction) in [
-        (i128::MIN, 0),
-        (-5, 0),
-        (0, 0),
-        (40, 40),
-        (140, 100),
-        (i128::MAX, 100),
-    ] {
-        let mut before = sample(300, 400);
-        before.cache_tagged_bytes = Some(raw);
-        let decision = cycle(layout, before, PurgeOutcome::NotRequested);
-        assert_eq!(decision.before.cache_tagged_bytes, Some(raw));
-        assert_eq!(decision.cache_deduction_bytes, Some(deduction));
-        assert_eq!(decision.target_bytes, Some(600 + deduction));
-    }
-    let mut before = sample(100, 400);
-    before.cache_tagged_bytes = Some(-5);
-    let first = decide(
-        layout,
-        600,
-        600,
-        None,
-        Instant::now(),
-        before.clone(),
-        PurgeOutcome::NotRequested,
-    );
-    assert_eq!(first.effective_capacity_bytes, 600);
-    let second = decide(
-        layout,
-        600,
-        first.next_previous_target_bytes(),
-        None,
-        Instant::now(),
-        before,
-        PurgeOutcome::NotRequested,
-    );
-    assert_eq!(second.effective_capacity_bytes, 800);
-}
-
-#[test]
-fn no_headroom_and_no_cache_do_not_turn_constant_active_pages_into_purges() {
-    let layout = layout(GIB, 0, 0);
+fn zero_headroom_does_not_turn_constant_active_pages_into_purges() {
+    let layout = layout(GIB, 0);
     let mut capacity = GIB;
     for _ in 0..4 {
         let before = sample(64 * MIB, 128 * MIB);
@@ -155,7 +112,6 @@ fn no_headroom_and_no_cache_do_not_turn_constant_active_pages_into_purges() {
             PurgeOutcome::NotRequested,
         );
         assert_eq!(result.selected_stage, Some(PressureStage::Initial));
-        assert_eq!(result.cache_deduction_bytes, Some(0));
         assert_eq!(result.effective_capacity_bytes, 960 * MIB);
         capacity = result.effective_capacity_bytes;
     }
@@ -163,7 +119,7 @@ fn no_headroom_and_no_cache_do_not_turn_constant_active_pages_into_purges() {
 
 #[test]
 fn ratio_and_query_subtraction_widen_before_arithmetic() {
-    let layout = layout(u64::MAX, 0, 0);
+    let layout = layout(u64::MAX, 0);
     let threshold = 16_602_069_666_338_596_454;
     assert_eq!(
         classify(layout, &sample(1, threshold - 1)),
@@ -184,7 +140,7 @@ fn ratio_and_query_subtraction_widen_before_arithmetic() {
 
 #[test]
 fn purge_at_ninety_percent_uses_only_fresh_counters_and_preserves_both_samples() {
-    let layout = layout(1000, 100, 100);
+    let layout = layout(1000, 100);
     assert_eq!(classify(layout, &sample(500, 899)), InitialReading::Direct);
     let before = sample(500, 900);
     assert_eq!(classify(layout, &before), InitialReading::Purge);
@@ -195,7 +151,6 @@ fn purge_at_ninety_percent_uses_only_fresh_counters_and_preserves_both_samples()
         after.accounted_bytes = Some(250);
         after.residual_bytes = Some(40);
         after.outstanding_growth_bytes = Some(50);
-        after.cache_tagged_bytes = Some(40);
         let result = cycle(
             layout,
             before.clone(),
@@ -204,9 +159,7 @@ fn purge_at_ninety_percent_uses_only_fresh_counters_and_preserves_both_samples()
         assert_eq!(result.selected_stage, Some(PressureStage::AfterPurge));
         assert_eq!(result.before, before);
         assert_eq!(result.latest_sample(), &after);
-        assert_eq!(result.cache_deduction_bytes, Some(40));
-        // A=500, Q-F=200 (includes residuals), K=40, outside=260.
-        assert_eq!(result.target_bytes, Some(640));
+        assert_eq!(result.target_bytes, Some(700));
         assert_eq!(
             result.protection_resident_bytes,
             (resident == 1000).then_some(1000)
@@ -216,7 +169,7 @@ fn purge_at_ninety_percent_uses_only_fresh_counters_and_preserves_both_samples()
 
 #[test]
 fn missing_initial_resident_and_failed_purge_cannot_reuse_active_or_trigger_protection() {
-    let layout = layout(1000, 100, 0);
+    let layout = layout(1000, 100);
     let mut missing = sample(600, 1100);
     missing.allocator.stats.as_mut().unwrap().resident_bytes = Err("resident".into());
     for reason in [
@@ -261,7 +214,7 @@ fn missing_initial_resident_and_failed_purge_cannot_reuse_active_or_trigger_prot
 
 #[test]
 fn failed_reread_resets_recovery_and_remains_visible_as_a_separate_attempt() {
-    let layout = layout(1000, 100, 0);
+    let layout = layout(1000, 100);
     let mut after = sample(300, 1100);
     after.allocator.sampled_at += Duration::from_secs(1);
     after.allocator.stats = Err(AllocatorUnavailable::JemallocRefreshFailed("after".into()));
@@ -296,12 +249,12 @@ fn failed_reread_resets_recovery_and_remains_visible_as_a_separate_attempt() {
 
 #[test]
 fn partial_reads_control_correction_and_process_protection_independently() {
-    let layout = layout(1000, 100, 100);
+    let layout = layout(1000, 100);
     let mut before = sample(600, 1100);
     before.allocator.stats.as_mut().unwrap().active_bytes = Err("initial active".into());
     assert_eq!(classify(layout, &before), InitialReading::Purge);
     let after = sample(200, 1000);
-    for missing in ["active", "accounted", "outstanding", "cache"] {
+    for missing in ["active", "accounted", "outstanding"] {
         let mut partial = after.clone();
         match missing {
             "active" => {
@@ -309,7 +262,6 @@ fn partial_reads_control_correction_and_process_protection_independently() {
             }
             "accounted" => partial.accounted_bytes = None,
             "outstanding" => partial.outstanding_growth_bytes = None,
-            "cache" => partial.cache_tagged_bytes = None,
             _ => unreachable!(),
         }
         let result = decide(
@@ -341,7 +293,7 @@ fn partial_reads_control_correction_and_process_protection_independently() {
         );
         assert_eq!(result.latest_sample(), &partial);
         assert_eq!(result.latest_sample().allocator.allocated_bytes(), None);
-        assert_eq!(result.target_bytes, Some(700));
+        assert_eq!(result.target_bytes, Some(800));
         assert_eq!(
             result.protection_resident_bytes,
             (!missing_resident).then_some(1000)
@@ -351,11 +303,10 @@ fn partial_reads_control_correction_and_process_protection_independently() {
 
 #[test]
 fn query_growth_and_submission_spacing_use_only_observed_bytes_and_actual_times() {
-    let layout = layout(16 * GIB, 4 * GIB, 2 * GIB);
+    let layout = layout(16 * GIB, 4 * GIB);
     let mut initial = sample(14 * GIB, 14 * GIB + GIB / 4);
     initial.accounted_bytes = Some((9 * GIB + GIB / 2) as i64);
     initial.outstanding_growth_bytes = Some(3 * GIB);
-    initial.cache_tagged_bytes = Some(i128::from(2 * GIB));
     let direct = cycle(layout, initial.clone(), PurgeOutcome::NotRequested);
     assert_eq!(direct.effective_capacity_bytes, 8 * GIB + GIB / 2);
     assert_eq!(direct.protection_resident_bytes, None);

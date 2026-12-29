@@ -516,7 +516,6 @@ fn state_with_runtime(runtime: &Arc<ExecutionRuntime>) -> RuntimeState {
         }),
         None,
         None,
-        None,
         Some(runtime.clone()),
     )
 }

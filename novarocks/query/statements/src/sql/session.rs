@@ -327,8 +327,6 @@ pub struct SessionExecutionSettings {
     task_concurrency: Option<i32>,
     max_drivers_per_task: Option<i32>,
     coordinator_task_concurrency: Option<i32>,
-    enable_scan_datacache: bool,
-    enable_populate_datacache: bool,
     runtime_filter_scan_wait_time_ms: Option<i64>,
     runtime_filter_wait_timeout_ms: Option<i32>,
 }
@@ -345,8 +343,6 @@ impl Default for SessionExecutionSettings {
             task_concurrency: None,
             max_drivers_per_task: None,
             coordinator_task_concurrency: None,
-            enable_scan_datacache: true,
-            enable_populate_datacache: true,
             runtime_filter_scan_wait_time_ms: None,
             runtime_filter_wait_timeout_ms: None,
         }
@@ -404,22 +400,6 @@ impl SessionExecutionSettings {
 
     pub const fn coordinator_task_concurrency(&self) -> Option<i32> {
         self.coordinator_task_concurrency
-    }
-
-    pub const fn enable_scan_datacache(&self) -> bool {
-        self.enable_scan_datacache
-    }
-
-    pub fn set_enable_scan_datacache(&mut self, enabled: bool) {
-        self.enable_scan_datacache = enabled;
-    }
-
-    pub const fn enable_populate_datacache(&self) -> bool {
-        self.enable_populate_datacache
-    }
-
-    pub fn set_enable_populate_datacache(&mut self, enabled: bool) {
-        self.enable_populate_datacache = enabled;
     }
 
     pub const fn runtime_filter_scan_wait_time_ms(&self) -> Option<i64> {
@@ -510,24 +490,6 @@ mod tests {
         assert_eq!(settings.task_concurrency(), Some(4));
         assert_eq!(settings.max_drivers_per_task(), Some(3));
         assert_eq!(settings.runtime_filter_scan_wait_time_ms(), Some(0));
-    }
-
-    #[test]
-    fn preserves_boolean_switches() {
-        let mut settings = SessionExecutionSettings::default();
-        assert!(settings.enable_scan_datacache());
-        assert!(settings.enable_populate_datacache());
-        settings.set_enable_scan_datacache(false);
-        assert!(!settings.enable_scan_datacache());
-        assert!(settings.enable_populate_datacache());
-        settings.set_enable_populate_datacache(false);
-        assert!(!settings.enable_populate_datacache());
-        settings.set_enable_scan_datacache(true);
-        assert!(!settings.enable_populate_datacache());
-        settings.set_enable_populate_datacache(true);
-
-        assert!(settings.enable_scan_datacache());
-        assert!(settings.enable_populate_datacache());
     }
 
     #[test]

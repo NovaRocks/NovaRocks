@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod file_cache;
-
 use anyhow::{Context, anyhow};
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -453,7 +451,6 @@ pub(crate) fn compose_worker_server_config(
         layout,
         memory: local_memory,
         filesystem,
-        file_cache,
     } = worker;
     let worker_trust = rpc_trust
         .worker()
@@ -565,12 +562,7 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(
-            local_memory,
-            file_cache,
-            layout,
-            &filesystem,
-        ),
+        process_memory: worker_process_memory_observation(local_memory, layout, &filesystem),
     })
 }
 
@@ -587,7 +579,6 @@ pub(crate) fn compose_worker_local_memory(
 /// sampler for the physical readings.
 fn worker_process_memory_observation(
     local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
-    file_cache: Option<file_cache::WorkerFileCache>,
     layout: novarocks_memory::protection::WorkerMemoryLayout,
     filesystem: &FsAccessResources,
 ) -> novarocks_worker_server::worker_metrics::ProcessMemoryObservation {
@@ -606,20 +597,9 @@ fn worker_process_memory_observation(
     };
     novarocks_worker_server::worker_metrics::ProcessMemoryObservation {
         pressure: Some(
-            novarocks_worker_server::worker_metrics::WorkerPressureObservation::new(
-                layout,
-                file_cache
-                    .as_ref()
-                    .map(file_cache::WorkerFileCache::pressure_lanes),
-            ),
+            novarocks_worker_server::worker_metrics::WorkerPressureObservation::new(layout),
         ),
         memory_pool: Some(local_memory.clone()),
-        file_cache: std::sync::Arc::new(move || {
-            file_cache.as_ref().map_or(
-                novarocks_worker_server::worker_metrics::FileCacheSnapshot::Disabled,
-                file_cache::WorkerFileCache::snapshot,
-            )
-        }),
         file_system_cache: cache_observation(filesystem),
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
@@ -990,7 +970,7 @@ pub fn compose_connector_file_planning_resources(
     config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<FsAccessResources> {
-    let resources = compose_connector_file_resources(runtime, Default::default(), None)?;
+    let resources = compose_connector_file_resources(runtime, Default::default())?;
     install_cache_managers(config, resources)
 }
 
@@ -1049,55 +1029,40 @@ pub(crate) struct WorkerResources {
     layout: novarocks_memory::protection::WorkerMemoryLayout,
     pub(crate) memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
     filesystem: FsAccessResources,
-    file_cache: Option<file_cache::WorkerFileCache>,
 }
 
 pub(crate) fn compose_role_worker_resources(
     config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<WorkerResources> {
-    let mut worker = compose_worker_resources(
-        config.runtime.effective_worker_memory_layout()?,
-        config.runtime.cache.private_cache_budget,
-        runtime,
-    )?;
+    let mut worker =
+        compose_worker_resources(config.runtime.effective_worker_memory_layout()?, runtime)?;
     worker.filesystem = install_cache_managers(config, worker.filesystem)?;
     Ok(worker)
 }
 
 pub(crate) fn compose_worker_resources(
     layout: novarocks_memory::protection::WorkerMemoryLayout,
-    private_cache_budget: bool,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<WorkerResources> {
     let memory = compose_worker_local_memory(layout)?;
-    let file_cache = file_cache::compose(layout, private_cache_budget, || {
-        let lanes = memory.create_service_observation();
-        lanes.coverage()?;
-        Ok(lanes)
-    })?;
     let transport = memory.create_service_observation();
     let observation = novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(
         move |step| transport.run_service(step),
     );
-    let filesystem = compose_connector_file_resources(runtime, observation, file_cache.as_ref())?;
+    let filesystem = compose_connector_file_resources(runtime, observation)?;
     Ok(WorkerResources {
         layout,
         memory,
         filesystem,
-        file_cache,
     })
 }
 
 fn compose_connector_file_resources(
     runtime: tokio::runtime::Handle,
     observation: novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
-    cache: Option<&file_cache::WorkerFileCache>,
 ) -> anyhow::Result<FsAccessResources> {
-    let mut resolver = FsAccessResolver::with_runtime(runtime.clone());
-    if let Some(service) = cache {
-        resolver = resolver.with_file_cache(service.cache.clone());
-    }
+    let resolver = FsAccessResolver::with_runtime(runtime.clone());
     let pool = std::sync::Arc::new(
         ObjectStoreProviderPool::new_observed(
             ObjectStoreProviderPoolOptions::default(),

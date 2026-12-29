@@ -17,8 +17,6 @@
 
 //! These tests observe the private Worker registry, its scrape lock and metric encoders.
 
-mod file_cache;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -446,7 +444,6 @@ fn process_memory(
         pressure: None,
         memory_pool: None,
         file_system_cache: None,
-        file_cache: Arc::new(|| FileCacheSnapshot::Disabled),
         allocator,
         allocator_settings,
         visible_memory: Some((16 << 30, "cgroup")),
@@ -551,7 +548,6 @@ fn attribution_backend(
             pressure: None,
             memory_pool: None,
             file_system_cache: None,
-            file_cache: Arc::new(|| FileCacheSnapshot::Disabled),
             allocator: "system",
             allocator_settings: Vec::new(),
             visible_memory: None,
@@ -1136,9 +1132,9 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
     };
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
-    let layout = WorkerMemoryLayout::with_cache_budget(1000, Some(100), Some(100), 100).unwrap();
+    let layout = WorkerMemoryLayout::new(1000, Some(100), Some(100)).unwrap();
     let pool = Arc::new(novarocks_memory::LocalMemoryManager::from_worker_layout(layout).unwrap());
-    let owner = WorkerPressureObservation::new(layout, Some(pool.create_service_observation()));
+    let owner = WorkerPressureObservation::new(layout);
     let mut observation = process_memory("jemalloc", vec![], || PhysicalMemoryReading {
         process_resident_bytes: Some(3200),
         allocator_internals: Some(AllocatorInternalsReading {
@@ -1150,11 +1146,6 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
     });
     observation.memory_pool = Some(pool.clone());
     observation.pressure = Some(owner.clone());
-    observation.file_cache = Arc::new(|| FileCacheSnapshot::Enabled {
-        budget_bytes: 100,
-        indexed_bytes: 60,
-        tagged_bytes: 40,
-    });
     let registry = WorkerMetricsRegistry::new()
         .unwrap()
         .with_process_memory(observation)
@@ -1183,7 +1174,6 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
         accounted_bytes: Some(200),
         residual_bytes: Some(20),
         outstanding_growth_bytes: Some(10),
-        cache_tagged_bytes: Some(-5),
     };
     let mut after = PressureSample {
         allocator: AllocatorSample {
@@ -1196,7 +1186,6 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
             }),
         },
         accounted_bytes: Some(-2),
-        cache_tagged_bytes: Some(140),
         ..initial.clone()
     };
     let cycle = |purge| {
@@ -1224,10 +1213,8 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
                 for line in [
                     "novarocks_memory_pool_capacity_bytes 400",
                     "novarocks_memory_pool_accounted_bytes 0",
-                    "novarocks_file_cache_tagged_bytes 40",
                     "novarocks_memory_pressure_sample_timestamp_milliseconds{stage=\"initial\"} 1234",
                     "novarocks_memory_pressure_sample_timestamp_milliseconds{stage=\"after_purge\"} 1256",
-                    "novarocks_memory_pressure_decision_bytes{component=\"cache_deduction\"} 100",
                     "novarocks_memory_pressure_decision_bytes{component=\"target\"} 700",
                     "novarocks_memory_pressure_decision_bytes{component=\"effective_capacity\"} 700",
                     "novarocks_process_allocator_memory_bytes{statistic=\"active\"} 300",
@@ -1236,12 +1223,10 @@ fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
                     assert!(metrics.lines().any(|row| row == line), "missing {line}");
                 }
                 for (stage, source, value) in [
-                    ("initial", "cache_tagged", -5),
                     ("initial", "resident", 900),
                     ("after_purge", "accounted", -2),
                     ("after_purge", "residual", 20),
                     ("after_purge", "outstanding_growth", 10),
-                    ("after_purge", "cache_tagged", 140),
                 ] {
                     assert!(metrics.lines().any(|line| line.starts_with("novarocks_memory_pressure_sample_bytes{")
                         && line.contains(&format!("source=\"{source}\""))

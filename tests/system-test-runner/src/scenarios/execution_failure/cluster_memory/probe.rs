@@ -240,7 +240,7 @@ impl Probe {
             write_artifact(
                 context,
                 "fixture.json",
-                &json!({"rows":rows,"width":MIB,"catalogs":CATALOGS,"workers":check.workers.iter().map(ToString::to_string).collect::<Vec<_>>(),"p":p*MIB*9/10,"h":h*MIB,"limit":limit*MIB,"c":0}),
+                &json!({"rows":rows,"width":MIB,"catalogs":CATALOGS,"workers":check.workers.iter().map(ToString::to_string).collect::<Vec<_>>(),"p":p*MIB*9/10,"h":h*MIB,"limit":limit*MIB}),
             ),
         )
     }
@@ -740,8 +740,7 @@ impl History {
                 cycle["process"] == check.workers[node].to_string()
                     && cycle["p"] == p
                     && cycle["h"] == h * MIB
-                    && cycle["b"] == b
-                    && cycle["c"] == 0,
+                    && cycle["b"] == b,
                 "invalid Worker layout"
             );
             let at = num(cycle, "at_ns")?;
@@ -769,9 +768,7 @@ impl History {
             let t = b.saturating_sub((outside - i128::from(h * MIB)).max(0) as u64);
             let prev = num(cycle, "previous")?;
             ensure!(
-                sample["k"] == 0
-                    && cycle["deduction"] == 0
-                    && cycle["target"] == t
+                cycle["target"] == t
                     && previous.is_none_or(|v| v == prev)
                     && cycle["capacity"] == t.min(prev),
                 "incorrect physical correction: {cycle}"

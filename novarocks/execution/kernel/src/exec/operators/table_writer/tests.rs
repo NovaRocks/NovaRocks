@@ -99,7 +99,7 @@ fn test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes: usize)
         )
         .expect("test execution runtime"),
     );
-    RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
+    RuntimeState::for_local_execution(None, None, None, Some(runtime))
 }
 
 fn install_construction(operator: &mut dyn Operator, state: &RuntimeState) {

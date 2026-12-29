@@ -653,7 +653,7 @@ impl ParquetFooterCache {
             return Ok(cached.clone());
         }
         let inspection =
-            novarocks_fs::inspect_parquet_metadata_async(file, None, context.clone(), policy)
+            novarocks_fs::inspect_parquet_metadata_async(file, context.clone(), policy)
                 .await
                 .map_err(map_file_error)?;
         Ok(self.lock()?.entry(key).or_insert(inspection).clone())
@@ -836,7 +836,6 @@ pub struct IcebergPageSourceRequest<'a> {
     pub footers: Arc<ParquetFooterCache>,
     pub access_binding: IcebergReadBinding,
     pub context: FileReadContext,
-    pub cache: Option<novarocks_fs::DataCachePolicy>,
     pub budget: ReaderSizing,
     pub reader_options: FileReaderOptions,
     pub parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -857,7 +856,6 @@ pub(super) struct TableChangesPageSourceRequest<'a> {
     pub(super) footers: Arc<ParquetFooterCache>,
     pub(super) access_binding: IcebergReadBinding,
     pub(super) context: FileReadContext,
-    pub(super) cache: Option<novarocks_fs::DataCachePolicy>,
     pub(super) budget: ReaderSizing,
     pub(super) reader_options: FileReaderOptions,
     pub(super) parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -914,7 +912,6 @@ pub(super) fn create_table_changes_page_stream(
             footers: request.footers,
             access_binding: request.access_binding,
             context: request.context,
-            cache: request.cache,
             budget: request.budget,
             reader_options: request.reader_options,
             parquet_policy: request.parquet_policy,
@@ -1136,7 +1133,6 @@ struct DataSplitRequest {
     footers: Arc<ParquetFooterCache>,
     access_binding: IcebergReadBinding,
     context: FileReadContext,
-    cache: Option<novarocks_fs::DataCachePolicy>,
     budget: ReaderSizing,
     reader_options: FileReaderOptions,
     parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -1163,7 +1159,6 @@ impl DataSplitRequest {
             footers: request.footers,
             access_binding: request.access_binding,
             context: request.context,
-            cache: request.cache,
             budget: request.budget,
             reader_options: request.reader_options,
             parquet_policy: request.parquet_policy,
@@ -1213,7 +1208,6 @@ impl DataSplitRequest {
             effective_predicate: admitted.effective_predicate,
             access_binding: self.access_binding,
             context: self.context,
-            cache: self.cache,
             footers: self.footers,
             budget: self.budget,
             reader_options: self.reader_options,
@@ -1256,7 +1250,6 @@ pub(super) struct PreparedInputRequest<'a> {
     pub(super) footer: &'a ParquetMetadataInspection,
     pub(super) access_binding: &'a IcebergReadBinding,
     pub(super) context: FileReadContext,
-    pub(super) cache: Option<novarocks_fs::DataCachePolicy>,
     pub(super) budget: ReaderSizing,
     pub(super) reader_options: FileReaderOptions,
     pub(super) parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -1299,7 +1292,6 @@ struct SplitInputPlanner {
     path: Arc<str>,
     file_size: u64,
     range: FileReadRange,
-    cache: Option<novarocks_fs::DataCachePolicy>,
     budget: ReaderSizing,
     reader_options: FileReaderOptions,
     parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -1335,7 +1327,6 @@ impl SplitInputPlanner {
             predicates: Arc::new([]),
             row_groups: Some(row_groups.iter().map(|&ordinal| ordinal as usize).collect()),
             options: self.reader_options,
-            cache: self.cache.clone(),
             prepared_input: None,
             context,
         };
@@ -1363,7 +1354,6 @@ pub(super) fn plan_iceberg_prepared_input(
         footer,
         access_binding,
         context,
-        cache,
         budget,
         reader_options,
         parquet_policy,
@@ -1418,7 +1408,6 @@ pub(super) fn plan_iceberg_prepared_input(
         path: split.path().into(),
         file_size,
         range,
-        cache,
         budget,
         reader_options,
         parquet_policy,
@@ -1792,7 +1781,6 @@ pub struct IcebergDataPageSource {
     effective_predicate: TupleDomain<IcebergColumnHandle>,
     access_binding: IcebergReadBinding,
     context: FileReadContext,
-    cache: Option<novarocks_fs::DataCachePolicy>,
     footers: Arc<ParquetFooterCache>,
     budget: ReaderSizing,
     reader_options: FileReaderOptions,
@@ -2261,7 +2249,6 @@ impl IcebergDataPageSource {
                     .collect()
             }),
             options: self.reader_options,
-            cache: self.cache.clone(),
             prepared_input: self.input_for_next_open(file_size),
             context: self.context.clone(),
         })
@@ -2334,7 +2321,6 @@ impl IcebergDataPageSource {
                 path: self.file.path().into(),
                 file_size: self.file_size()?,
                 range: self.file.read_range()?,
-                cache: self.cache.clone(),
                 budget: self.budget,
                 reader_options: self.reader_options,
                 parquet_policy: self.parquet_policy,
@@ -2760,8 +2746,6 @@ fn file_metrics_saturating_add(
         batches_delivered: left
             .batches_delivered
             .saturating_add(right.batches_delivered),
-        cache_hits: left.cache_hits.saturating_add(right.cache_hits),
-        cache_misses: left.cache_misses.saturating_add(right.cache_misses),
         io_time_ns: left.io_time_ns.saturating_add(right.io_time_ns),
         decode_time_ns: left.decode_time_ns.saturating_add(right.decode_time_ns),
         row_groups_read: left.row_groups_read.saturating_add(right.row_groups_read),
@@ -2795,8 +2779,6 @@ fn page_source_file_metrics(metrics: novarocks_fs::FileMetricsSnapshot) -> PageS
         read_requests: metrics.read_requests,
         rows_decoded: metrics.rows_decoded,
         batches_delivered: metrics.batches_delivered,
-        cache_hits: metrics.cache_hits,
-        cache_misses: metrics.cache_misses,
         io_time_ns: metrics.io_time_ns,
         decode_time_ns: metrics.decode_time_ns,
         row_groups_read: metrics.row_groups_read,

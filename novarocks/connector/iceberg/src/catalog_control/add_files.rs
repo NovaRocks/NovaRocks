@@ -145,7 +145,6 @@ impl RegistrationPreparation<'_> {
                 .map_err(|error| footer_error(path, error))?;
             let footer = novarocks_fs::inspect_parquet_metadata_async(
                 file,
-                None,
                 read.clone(),
                 ParquetInterpretationPolicy::SkipArrowHint,
             )

@@ -53,9 +53,7 @@ use object_store_signing::{
 };
 
 use crate::storage_authority::{StorageAuthority, StorageAuthorityId};
-use crate::{
-    FileCache, FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue,
-};
+use crate::{FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue};
 
 const DEFAULT_OBJECT_STORE_RETRY_MAX_TIMES: usize = 6;
 const DEFAULT_OBJECT_STORE_RETRY_MIN_DELAY_MS: u64 = 100;
@@ -268,7 +266,6 @@ pub struct FsAccessHandle {
     disk: Option<Arc<DiskBinding>>,
     page_reference: Option<FileReference>,
     access_domain: StorageAccessDomainId,
-    file_cache: Option<Arc<FileCache>>,
     scheme: FsScheme,
     operator: Operator,
     authority: Option<String>,
@@ -355,7 +352,6 @@ impl FsAccessHandle {
             paths,
             disk: None,
             page_reference: None,
-            file_cache: None,
             failed_read_bytes: ConnectorIoBytes::default(),
             physical_read_bytes: None,
         }
@@ -818,10 +814,6 @@ impl BoundFile {
         if let Some(meter) = self.disk_counters() {
             meter.external(bytes);
         }
-    }
-
-    pub fn file_cache(&self) -> Option<&Arc<FileCache>> {
-        self.access.file_cache.as_ref()
     }
 
     pub fn access(&self) -> &FsAccessHandle {
@@ -1397,21 +1389,6 @@ impl FileIdentity {
 
     pub fn modification_time(&self) -> Option<i64> {
         self.modification_time
-    }
-
-    pub fn with_modification_time_override(mut self, modification_time: Option<i64>) -> Self {
-        if modification_time.is_some() {
-            self.modification_time = modification_time;
-        }
-        self
-    }
-
-    pub fn starrocks_cache_tail(&self) -> u32 {
-        if self.modification_time.unwrap_or(0) > 0 {
-            ((self.modification_time.unwrap_or(0) >> 9) & 0x0000_0000_FFFF_FFFF) as u32
-        } else {
-            self.file_size as u32
-        }
     }
 }
 
@@ -2520,7 +2497,6 @@ impl Debug for ObjectStoreAccessContext<'_> {
 pub struct FsAccessResolver {
     failed_read_bytes: ConnectorIoBytes,
     hdfs: Option<Arc<HdfsRuntimeView>>,
-    file_cache: Option<Arc<FileCache>>,
 }
 
 // The former HDFS operator cache is owned by this original resolver view,
@@ -2550,7 +2526,6 @@ impl FsAccessResolver {
     /// The caller retains the Runtime itself through all filesystem work.
     pub fn with_runtime(runtime: tokio::runtime::Handle) -> Self {
         Self {
-            file_cache: None,
             failed_read_bytes: ConnectorIoBytes::default(),
             hdfs: Some(Arc::new(HdfsRuntimeView {
                 runtime,
@@ -2562,16 +2537,6 @@ impl FsAccessResolver {
     /// Bytes observed in unsuccessful source segments across this role.
     pub fn failed_read_bytes(&self) -> Option<u64> {
         self.failed_read_bytes.snapshot()
-    }
-
-    pub fn has_file_cache(&self) -> bool {
-        self.file_cache.is_some()
-    }
-
-    /// Share this worker's cache across authorized bindings and I/O views.
-    pub fn with_file_cache(mut self, cache: Arc<FileCache>) -> Self {
-        self.file_cache = Some(cache);
-        self
     }
 
     pub fn parse_location(&self, raw: impl AsRef<str>) -> FileResult<FsLocation> {
@@ -2662,7 +2627,6 @@ impl FsAccessResolver {
                 resolve_hdfs_locations(access_domain, locations, self.hdfs.as_deref())
             }
         }?;
-        access.file_cache = self.file_cache.clone();
         access.failed_read_bytes = self.failed_read_bytes.clone();
         Ok(access)
     }
@@ -2724,7 +2688,6 @@ impl FsAccessResolver {
                 resolve_hdfs_locations(access_domain, locations, self.hdfs.as_deref())
             }
         }?;
-        access.file_cache = self.file_cache.clone();
         access.failed_read_bytes = self.failed_read_bytes.clone();
         Ok(access)
     }

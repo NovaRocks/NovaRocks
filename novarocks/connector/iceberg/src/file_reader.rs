@@ -439,7 +439,6 @@ fn whole_file_request(
         predicates: Arc::new([]),
         row_groups: None,
         options: Default::default(),
-        cache: None,
         prepared_input: None,
         context,
     }

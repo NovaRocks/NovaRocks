@@ -143,7 +143,7 @@ impl Supervisor {
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_memory::{
-    LaneShards, LocalMemoryManager, MemoryPool,
+    LocalMemoryManager, MemoryPool,
     observe::AllocatorSample,
     pressure::{self, InitialReading, PressureSample, PurgeError, PurgeOutcome},
     protection::WorkerMemoryLayout,
@@ -165,7 +165,6 @@ struct History {
 struct Controller {
     layout: WorkerMemoryLayout,
     pool: Arc<MemoryPool>,
-    cache: Option<LaneShards>,
     history: History,
 }
 
@@ -176,10 +175,6 @@ impl Controller {
             accounted_bytes: Some(self.pool.accounted_bytes()),
             outstanding_growth_bytes: Some(self.pool.outstanding_growth_bytes()),
             residual_bytes: Some(self.pool.residual_bytes()),
-            cache_tagged_bytes: match &self.cache {
-                Some(cache) => Some(cache.snapshot().tagged_bytes),
-                None => (self.layout.cache_budget_bytes() == 0).then_some(0),
-            },
         }
     }
 
@@ -270,7 +265,6 @@ pub(super) fn install(
             .memory
             .pool_handle()
             .expect("Worker prepared with local pool"),
-        cache: observation.cache.clone(),
         history: History {
             previous_target: layout.pool_capacity_bytes(),
             last_submission: None,

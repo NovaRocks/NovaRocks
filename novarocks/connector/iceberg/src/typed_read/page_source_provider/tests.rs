@@ -83,7 +83,6 @@ fn the_connector_shares_one_footer_cache_and_one_delete_manager() {
         context,
         IcebergPageSourceProviderOptions {
             reader_options: FileReaderOptions::default(),
-            cache_options: disabled_external_cache_options(),
         },
     );
 
@@ -443,7 +442,6 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
                 footers: fixture.footers.clone(),
                 access_binding: fixture.access_binding.clone(),
                 context: fixture.context.clone(),
-                cache: None,
                 budget: fixture.sizing,
                 reader_options: fixture.options.reader_options,
                 parquet_policy: fixture.parquet_policy,

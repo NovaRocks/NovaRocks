@@ -444,7 +444,6 @@ pub(super) fn state_with_runtime(
             }),
             None,
             None,
-            None,
             Some(runtime),
         )
         .with_runtime_filter_session(

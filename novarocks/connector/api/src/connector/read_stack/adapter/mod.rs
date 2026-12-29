@@ -630,7 +630,6 @@ pub trait TypedConnectorPageSourceProviderFactory<P: TypedConnectorReadRuntime>:
         &self,
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
-        options: super::ConnectorPageSourceProviderOptions,
     ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<P>>, ConnectorError>;
 }
 
@@ -1911,14 +1910,12 @@ where
         &self,
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
-        options: super::ConnectorPageSourceProviderOptions,
     ) -> Result<Arc<dyn ConnectorPageSourceProvider>, ConnectorError> {
         Ok(Arc::new(AdapterPageSourceProvider {
             provider: TypedConnectorPageSourceProviderFactory::create_page_source_provider(
                 self.factory.as_ref(),
                 request,
                 resources,
-                options,
             )?,
             adapter: ReadRuntimeAdapter::clone(&self.adapter),
         }))

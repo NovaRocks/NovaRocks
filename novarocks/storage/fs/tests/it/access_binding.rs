@@ -150,18 +150,6 @@ fn object_store_configuration_error_redacts_secrets() {
     assert!(!diagnostic.contains("nwt-1-token-canary"));
 }
 
-#[test]
-fn file_identity_cache_tail_is_stable() {
-    let identity = FileIdentity::new("a.parquet", 42, None);
-    assert_eq!(identity.starrocks_cache_tail(), 42);
-    assert_eq!(
-        identity
-            .with_modification_time_override(Some(512 << 9))
-            .starrocks_cache_tail(),
-        512
-    );
-}
-
 #[tokio::test]
 async fn short_stream_is_only_observed_by_the_original_role() {
     use novarocks_connector_api::connector::ConnectorIoBytes;
@@ -340,8 +328,7 @@ async fn local_generation_rejects_equal_length_replacement_and_in_place_changes(
     let path = directory.path().join("data");
     let next = directory.path().join("replacement");
     let cancellation = FileCancellation::new();
-    let cache = crate::common::file_cache(4096);
-    let resolver = FsAccessResolver::new().with_file_cache(cache.clone());
+    let resolver = FsAccessResolver::new();
     let external = ConnectorIoBytes::default();
     let physical =
         ConnectorIoBytes::default().child_with_read_sources(Default::default(), external.clone());
@@ -369,12 +356,10 @@ async fn local_generation_rejects_equal_length_replacement_and_in_place_changes(
         let second = FileReadRange::bounded(4, 4).unwrap();
         let bytes = file.read(first, &cancellation).await.unwrap();
         assert_eq!(bytes.as_ref(), b"abcd");
-        cache.populate(&file, 0, &bytes, &cancellation).unwrap();
         let same = bind()
             .pin_generation([1; 16], added, &cancellation)
             .await
             .unwrap();
-        assert_eq!(cache.lookup(&same, 0, 4).unwrap(), bytes);
         let mut target = [0; 4];
         same.read_into(second, &mut target, &cancellation)
             .await
@@ -416,7 +401,6 @@ async fn local_generation_rejects_equal_length_replacement_and_in_place_changes(
             .pin_generation([1; 16], added, &cancellation)
             .await
             .unwrap();
-        assert!(cache.lookup(&new, 0, 4).is_none());
         assert_eq!(
             new.read(FileReadRange::WholeFile, &cancellation)
                 .await

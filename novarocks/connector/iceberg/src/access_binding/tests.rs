@@ -1055,3 +1055,16 @@ async fn disk_inputs_pin_metadata_and_reuse_only_the_current_source() {
     );
     assert_eq!(store.catalog_stats()["lake"].bytes_read_externally, 16);
 }
+
+impl IcebergReadBinding {
+    pub(crate) fn for_disk_test(mut self, dir: &tempfile::TempDir) -> Self {
+        self.resources = self.resources.with_disk_store(disk_manager(dir));
+        self.with_cache_policy(
+            crate::catalog_config::IcebergCachePolicy::Disk,
+            &CatalogHandle::new(
+                CatalogName::parse("lake").unwrap(),
+                CatalogVersion::from_bytes([3; 32]),
+            ),
+        )
+    }
+}

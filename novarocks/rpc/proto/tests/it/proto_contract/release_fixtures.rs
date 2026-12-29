@@ -33,21 +33,10 @@ fn release_query_options() -> novarocks::QueryOptions {
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
 
-        enable_scan_datacache: true,
-        enable_populate_datacache: true,
-        enable_datacache_async_populate_mode: true,
-        enable_datacache_io_adaptor: true,
-        enable_cache_select: true,
-        datacache_evict_probability: Some(75),
-        datacache_priority: 2,
-        datacache_ttl_seconds: 3600,
-        datacache_sharing_work_period: 10,
         runtime_profile_report_interval: 7,
         enable_join_runtime_bitset_filter: Some(true),
         global_runtime_filter_build_max_size: 1 << 20,
         orc_use_column_names: false,
-        enable_file_metacache: false,
-        enable_file_pagecache: false,
     }
 }
 

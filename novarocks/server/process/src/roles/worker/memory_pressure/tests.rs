@@ -38,7 +38,6 @@ fn controller() -> Controller {
     Controller {
         layout,
         pool: manager.pool_handle().unwrap(),
-        cache: None,
         history: History {
             previous_target: 900,
             last_submission: None,
@@ -73,7 +72,6 @@ fn correction_and_missing_components_use_only_the_selected_epoch() {
     };
     let direct = run(&mut controller, reading(300, 899), None);
     assert_eq!(direct.effective_capacity_bytes, 700);
-    assert_eq!(direct.cache_deduction_bytes, Some(0));
     let mut missing = reading(200, 901);
     missing.stats.as_mut().unwrap().resident_bytes = Err("resident".into());
     assert_eq!(
@@ -260,15 +258,12 @@ fn slow_exit_does_not_reduce_the_new_resident_sample() {
     const GIB: u64 = 1 << 30;
     let start = Instant::now();
     let stop = signals();
-    let layout =
-        WorkerMemoryLayout::with_cache_budget(16 * GIB, Some(4 * GIB), Some(8 * GIB), 2 * GIB)
-            .unwrap();
+    let layout = WorkerMemoryLayout::new(16 * GIB, Some(6 * GIB), Some(8 * GIB)).unwrap();
     let memory = LocalMemoryManager::from_worker_layout(layout).unwrap();
     for high in [16 * GIB, 17 * GIB, 18 * GIB] {
         let mut controller = Controller {
             layout,
             pool: memory.pool_handle().unwrap(),
-            cache: Some(memory.create_service_observation()),
             history: History {
                 previous_target: 10 * GIB,
                 last_submission: None,

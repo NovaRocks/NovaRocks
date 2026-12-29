@@ -42,7 +42,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 
 mod access;
 mod aliyun_ecs_credentials;
-mod cache;
+
 mod catalog_properties;
 mod error;
 pub mod file_system_cache;
@@ -74,12 +74,7 @@ pub use access::{
     normalize_s3_endpoint, parse_object_store_path_parse_only,
 };
 pub use aliyun_ecs_credentials::{AliyunEcsRamRoleConfig, AliyunEcsStorageScope};
-pub use cache::{
-    BlockCache, BlockCacheOptions, CacheBlockRead, CacheDomain, CacheInputStream, CacheKey,
-    CacheOptions, DataCacheIoOptions, DataCacheMetricsRecorder, DataCachePolicy,
-    ExternalDataCacheRangeOptions, FileCache, FileCacheScope, get_block_cache, init_block_cache,
-    validate_datacache_priority, validate_evict_probability, validate_non_negative_i64,
-};
+
 pub use catalog_properties::{
     AWS_S3_CATALOG_PROPERTY_KEYS, normalize_aws_s3_catalog_properties,
     object_store_config_from_aws_s3_catalog_properties,

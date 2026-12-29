@@ -833,8 +833,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.public-source.http-server.https.port", Both, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
-    Sidecar, "novarocks.runtime.cache.page-cache-capacity", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Exact file range cache capacity in bytes (default 0, disabled)";
     Sidecar, "novarocks.runtime.catalog-bind-failed-retention-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.catalog-bind-max-failed", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

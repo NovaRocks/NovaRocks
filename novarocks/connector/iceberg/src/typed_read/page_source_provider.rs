@@ -38,8 +38,8 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
-    BoundFile, CacheOptions, DataCachePolicy, FileReadContext, FileReadRange, FileReaderOptions,
-    ParquetInterpretationPolicy, ParquetMetadataInspection, PreparedFileInput, ReaderSizing,
+    BoundFile, FileReadContext, FileReadRange, FileReaderOptions, ParquetInterpretationPolicy,
+    ParquetMetadataInspection, PreparedFileInput, ReaderSizing,
     inspect_parquet_metadata_from_prepared, parquet_footer_range,
 };
 
@@ -62,36 +62,10 @@ use super::preparation::{PlannedInput, SuccessorPreparationGroup};
 use super::runtime::IcebergReadExecution;
 use super::{IcebergReadSplit, IcebergRuntimeRelation};
 
-/// File and cache capabilities of the exact fragment scan binding.
-#[derive(Clone, Debug)]
+/// File reader settings of the exact fragment scan binding.
+#[derive(Clone, Debug, Default)]
 pub struct IcebergPageSourceProviderOptions {
     pub reader_options: FileReaderOptions,
-    /// Query-scoped external cache policy, converted from the neutral SPI
-    /// policy at the connector boundary.
-    pub cache_options: CacheOptions,
-}
-
-impl Default for IcebergPageSourceProviderOptions {
-    fn default() -> Self {
-        Self {
-            reader_options: FileReaderOptions::default(),
-            cache_options: disabled_external_cache_options(),
-        }
-    }
-}
-
-pub(crate) fn disabled_external_cache_options() -> CacheOptions {
-    CacheOptions {
-        enable_scan_datacache: false,
-        enable_populate_datacache: false,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    }
 }
 
 /// One BE fragment instance and scan node's Iceberg reader factory.
@@ -213,9 +187,6 @@ impl IcebergPreparedPageSource {
             footer,
             access_binding: &self.access_binding,
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: self.sizing,
             reader_options: self.options.reader_options,
             parquet_policy: self.parquet_policy,
@@ -556,9 +527,6 @@ impl IcebergPreparedPageSource {
             footers: Arc::clone(&self.footers),
             access_binding: self.access_binding.clone(),
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: self.sizing,
             reader_options: self.options.reader_options,
             parquet_policy: self.parquet_policy,
@@ -729,9 +697,6 @@ where
                     footers: Arc::clone(&self.footers),
                     access_binding: self.access_binding.clone(),
                     context: self.context.clone(),
-                    cache: Some(DataCachePolicy::external(
-                        self.options.cache_options.clone(),
-                    )),
                     budget: settings.sizing,
                     reader_options: self.options.reader_options,
                     parquet_policy: settings.parquet_policy,
@@ -843,9 +808,6 @@ impl IcebergPageSourceProvider {
             footers: Arc::clone(&self.footers),
             access_binding: self.access_binding.clone(),
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: settings.sizing,
             reader_options: settings.reader_options,
             parquet_policy: settings.parquet_policy,
@@ -872,9 +834,6 @@ impl IcebergPageSourceProvider {
             footers: Arc::clone(&self.footers),
             access_binding: self.access_binding.clone(),
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: data_sizing(split.file_format(), settings.sizing),
             reader_options: settings.reader_options,
             parquet_policy: settings.parquet_policy,

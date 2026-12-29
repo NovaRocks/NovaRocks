@@ -274,7 +274,6 @@ impl Days {
             footer: &self.footer(),
             access_binding: &self.harness.binding,
             context: self.harness.context.clone(),
-            cache: None,
             budget: crate::file_reader::default_reader_sizing(),
             reader_options: exact_reads(),
             parquet_policy: SCAN_POLICY,

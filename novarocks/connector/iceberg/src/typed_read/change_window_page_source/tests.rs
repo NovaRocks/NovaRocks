@@ -367,7 +367,6 @@ impl Fixture {
             footers: Arc::clone(&self.footers),
             access_binding: self.binding.clone(),
             context: self.context.clone(),
-            cache: None,
             budget: ReaderSizing {
                 max_read_rows: NonZeroUsize::new(1024).expect("nonzero"),
                 max_read_bytes: 8 * 1024 * 1024,
