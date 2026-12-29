@@ -221,7 +221,8 @@ async fn prepare_create_inner(
             &policy,
             &input.context,
         )
-        .await?;
+        .await?
+        .checks;
     }
     io.check_definition_access(&input.ports, &analysis.access, &input.context)
         .await?;

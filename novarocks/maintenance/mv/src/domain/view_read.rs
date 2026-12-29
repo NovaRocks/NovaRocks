@@ -148,6 +148,10 @@ pub fn optional_read<T>(result: Result<T, SqlCompileError>) -> Result<Option<T>,
 }
 
 impl QualifiedMvStorageRead {
+    pub(crate) fn public_identity(&self) -> &novarocks_catalog_types::naming::TableIdentity {
+        &self.view.definition.identity
+    }
+
     /// Keep the exact original observation when the statement compiles a
     /// captured source in a fresh binding scope.
     pub fn retained_candidate(&self) -> MvStorageReadCandidate {

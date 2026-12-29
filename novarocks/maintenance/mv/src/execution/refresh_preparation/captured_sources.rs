@@ -209,6 +209,7 @@ pub(crate) struct CapturedRefreshSources {
             Arc<crate::bindings::QueryTableBindingStore>,
         )>,
     >,
+    eligible_views: std::sync::atomic::AtomicUsize,
     append_scan: std::sync::atomic::AtomicBool,
     policies: Mutex<Option<Arc<RefreshPolicies>>>,
     views: std::sync::OnceLock<crate::bindings::FrozenStatementViews>,
@@ -235,8 +236,16 @@ impl CapturedRefreshSources {
         &self,
         catalog: novarocks_sql::compiler::SqlCapturedCatalog,
         bindings: Arc<crate::bindings::QueryTableBindingStore>,
+        eligible: usize,
     ) {
+        self.eligible_views
+            .store(eligible, std::sync::atomic::Ordering::Relaxed);
         *self.definition.lock().expect("MV definition capture") = Some((catalog, bindings));
+    }
+
+    pub(crate) fn eligible_views(&self) -> usize {
+        self.eligible_views
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn definition(

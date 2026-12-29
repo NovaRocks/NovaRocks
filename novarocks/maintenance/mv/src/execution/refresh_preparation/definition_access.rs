@@ -99,6 +99,12 @@ pub(crate) fn policy_analysis(
     .map_err(MvApplicationError::from_compile)
 }
 
+pub(crate) struct DefinitionAccess {
+    pub checks: Box<[AccessRecord]>,
+    pub storage: Vec<crate::domain::view_read::QualifiedMvStorageRead>,
+    pub policy_storage: Vec<novarocks_sql::binding::SqlTableBindingId>,
+}
+
 /// Return only the data checks required by this particular expansion. The
 /// unfiltered report remains the authority for policies and their dependencies.
 pub(crate) async fn definition_data_checks(
@@ -108,13 +114,21 @@ pub(crate) async fn definition_data_checks(
     root: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
     report: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
     context: &ConnectorRequestContext,
-) -> Result<Box<[AccessRecord]>, MvApplicationError> {
+) -> Result<DefinitionAccess, MvApplicationError> {
     use crate::domain::view_read::{MvStorageReadCandidate, observe_mv_storage_candidate};
     use crate::freshness::MvReadFreshness;
     use std::collections::{HashMap, HashSet};
     let bindings = &captured.bindings;
     let views = bindings.mv.definition_views.lock().await.clone();
     let protected = policy_protected_views(&report.occurrences);
+    // The execution catalog shares entries for identical public views.
+    // A protected occurrence of the same view must keep its definition.
+    let expanded = protected
+        .iter()
+        .filter_map(|&index| report.access[index].relation().map(|read| &read.relation))
+        .collect::<HashSet<_>>();
+    let mut storage = Vec::new();
+    let mut policy_storage = Vec::new();
     let mut stopped = HashSet::new();
     let mut checks = Vec::new();
     let mut observations = HashMap::new();
@@ -209,9 +223,7 @@ pub(crate) async fn definition_data_checks(
         if proof.freshness != MvReadFreshness::Exact {
             continue;
         }
-        // Validate the full public-to-physical output map. This does not
-        // make storage a logical input or an executed policy read.
-        candidate
+        let read = candidate
             .clone()
             .bind(
                 ports.storage_observation(),
@@ -221,9 +233,24 @@ pub(crate) async fn definition_data_checks(
                 context.clone(),
             )
             .map_err(MvApplicationError::from_compile)?;
+        if !expanded.contains(&definition.identity) {
+            if !matches!(
+                site.purpose,
+                novarocks_sql::compiler::SqlMvReadPurpose::Definition
+            ) {
+                policy_storage.push(novarocks_sql::planning::catalog::table_binding_id(
+                    &read.storage_table,
+                ));
+            }
+            storage.push(read);
+        }
         stopped.insert(index);
     }
-    Ok(checks.into_boxed_slice())
+    Ok(DefinitionAccess {
+        checks: checks.into_boxed_slice(),
+        storage,
+        policy_storage,
+    })
 }
 
 fn not_supported(message: String) -> MvApplicationError {

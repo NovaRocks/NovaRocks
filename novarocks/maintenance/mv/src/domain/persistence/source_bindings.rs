@@ -438,6 +438,7 @@ pub(crate) fn observe_mv_view_binding(
 pub(crate) fn policy_sources(
     catalog: &str,
     policy: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
+    policy_storage: &[novarocks_sql::binding::SqlTableBindingId],
     bindings: &QueryTableBindingStore,
 ) -> Result<
     (
@@ -479,6 +480,32 @@ pub(crate) fn policy_sources(
         }
     }
     let nested = bindings.mv.mv_nested_view_reads();
+    // The logical report keeps leaves even when a policy subquery
+    // consumes storage. Only actually selected policy views add that read.
+    for id in policy_storage {
+        let read = nested
+            .get(id)
+            .ok_or_else(|| invalid("Missing selected policy storage"))?;
+        let table = &read.original_metadata.identity;
+        if table.catalog_name.as_str() != catalog {
+            freshness |= PolicyFreshness::CROSS_CATALOG;
+            continue;
+        }
+        sources.insert(PolicySource::Storage {
+            source: ConnectorMvSourceName {
+                catalog: table.catalog_name.as_str().to_owned(),
+                namespace: vec![table.namespace.to_string()],
+                name: table.table.to_string(),
+                uuid: crate::persistence::publication_facts::iceberg_source_uuid(
+                    read.storage_object.as_bytes(),
+                )
+                .map_err(|e| invalid(e.to_string()))?,
+            },
+            snapshot_id: read
+                .snapshot
+                .ok_or_else(|| invalid("Policy storage has no snapshot"))?,
+        });
+    }
     for occurrence in &policy.occurrences {
         if matches!(
             occurrence.purpose,
@@ -528,30 +555,16 @@ pub(crate) fn policy_sources(
             freshness |= PolicyFreshness::UNVERSIONED;
             continue;
         };
-        if let Some(view) = nested.get(id) {
-            sources.insert(PolicySource::View {
-                source: view_source_name(&view.public_identity, view.version.uuid),
-                version_id: view.version.version_id,
-            });
-        }
         let source = ConnectorMvSourceName {
             catalog: metadata.identity.catalog_name.as_str().to_owned(),
             namespace: vec![metadata.identity.namespace.to_string()],
             name: metadata.identity.table.to_string(),
             uuid,
         };
-        sources.insert(if nested.contains_key(id) {
-            PolicySource::Storage {
-                source,
-                snapshot_id: snapshot_id
-                    .ok_or_else(|| invalid("Policy storage has no snapshot"))?,
-            }
-        } else {
-            PolicySource::Table {
-                source,
-                snapshot_id,
-                selection: ReadSelection::from(&scan_use.choice),
-            }
+        sources.insert(PolicySource::Table {
+            source,
+            snapshot_id,
+            selection: ReadSelection::from(&scan_use.choice),
         });
     }
     Ok((sources.into_iter().collect(), freshness))

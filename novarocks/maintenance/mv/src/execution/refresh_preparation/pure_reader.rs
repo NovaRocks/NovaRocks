@@ -610,12 +610,8 @@ pub(crate) async fn capture_visible_refresh_analysis(
         .and_then(|binding| binding.view.as_ref())
         .is_some_and(|view| view.policy_applied);
     let mut policies = None;
-    if public.is_some() {
-        io.captured_sources().retain_definition(
-            captured_catalog.catalog.clone(),
-            captured_catalog.bindings.clone(),
-        );
-    }
+    let mut execution = captured_catalog.catalog.clone();
+    let mut eligible = 0;
     let nested = analysis
         .refresh_input
         .view_dependencies()
@@ -630,7 +626,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
             caller,
             connector_context,
         )?;
-        analysis.access = super::definition_access::definition_data_checks(
+        let authorization = super::definition_access::definition_data_checks(
             io,
             ports,
             &captured_catalog,
@@ -642,17 +638,24 @@ pub(crate) async fn capture_visible_refresh_analysis(
             connector_context,
         )
         .await?;
+        analysis.access = authorization.checks;
+        eligible = authorization.storage.len();
+        for read in &authorization.storage {
+            execution.use_mv_storage(read.public_identity(), &read.public_table);
+        }
         if let Some(public) = public
             && (applied || previous)
         {
             let (sources, freshness) = crate::domain::persistence::source_bindings::policy_sources(
                 public.identity.catalog_name.as_str(),
                 &policy,
+                &authorization.policy_storage,
                 &captured_catalog.bindings,
             )?;
             policies = Some(super::captured_sources::RefreshPolicies {
-                catalog: captured_catalog.catalog,
-                bindings: (!policy.bindings.is_empty()).then(|| captured_catalog.bindings.clone()),
+                catalog: execution.clone(),
+                bindings: (!policy.bindings.is_empty() || !authorization.policy_storage.is_empty())
+                    .then(|| captured_catalog.bindings.clone()),
                 sources,
                 freshness,
                 simple_scan: policy.simple_scan,
@@ -662,6 +665,11 @@ pub(crate) async fn capture_visible_refresh_analysis(
         }
     }
     if public.is_some() {
+        io.captured_sources().retain_definition(
+            execution,
+            captured_catalog.bindings.clone(),
+            eligible,
+        );
         io.captured_sources().replace_policies(policies);
     }
     // Stored SQL positions do not refer to the submitted refresh statement.

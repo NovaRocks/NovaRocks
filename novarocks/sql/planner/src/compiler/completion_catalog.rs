@@ -1589,6 +1589,21 @@ impl CatalogCompletionState {
 }
 
 impl FactBackedCatalog {
+    pub(super) fn use_mv_storage(
+        &mut self,
+        identity: &TableIdentity,
+        table: &ResolvedAnalyzerTable,
+    ) {
+        for entry in self.entries.values_mut() {
+            if let CatalogEntry::View(view) = entry
+                && view.materialized
+                && &view.identity == identity
+            {
+                *entry = CatalogEntry::Resolved(Box::new(table.clone()));
+            }
+        }
+    }
+
     pub(super) fn in_stored_definition(&mut self, catalog: &str, database: &str) {
         self.current_catalog = Some(catalog.into());
         self.current_database = database.into();
