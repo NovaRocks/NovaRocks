@@ -79,6 +79,8 @@ pub(in crate::catalog_control) mod create_cpu;
 mod keyed;
 #[path = "catalog_mutation/materialized_views.rs"]
 pub(super) mod materialized_views;
+#[path = "catalog_mutation/promotion.rs"]
+mod promotion;
 #[path = "catalog_mutation/view_authorization.rs"]
 mod view_authorization;
 
@@ -2565,7 +2567,7 @@ fn apply_schema_change(
                 let mut unused_id = *next_id;
                 let target =
                     super::type_mapping::iceberg_type(data_type, format_version, &mut unused_id)?;
-                field.field_type = Box::new(widen_type(&field.field_type, target)?);
+                promotion::promote_field(&mut field, target)?;
                 let mut updated = siblings.to_vec();
                 updated[index] = Arc::new(field);
                 Ok(updated)
@@ -2766,55 +2768,6 @@ fn insert_at_position(
     };
     updated.insert(index, field);
     Ok(updated)
-}
-
-fn widen_type(current: &Type, target: Type) -> Result<Type, ConnectorError> {
-    if current == &target {
-        return Ok(target);
-    }
-    match (current, &target) {
-        (Type::Primitive(PrimitiveType::Int), Type::Primitive(PrimitiveType::Long))
-        | (Type::Primitive(PrimitiveType::Float), Type::Primitive(PrimitiveType::Double))
-        // A date widens into either timestamp precision without losing a value.
-        | (Type::Primitive(PrimitiveType::Date), Type::Primitive(PrimitiveType::Timestamp))
-        | (Type::Primitive(PrimitiveType::Date), Type::Primitive(PrimitiveType::TimestampNs)) => {
-            Ok(target)
-        }
-        (
-            Type::Primitive(PrimitiveType::Decimal {
-                precision: current_precision,
-                scale: current_scale,
-            }),
-            Type::Primitive(PrimitiveType::Decimal {
-                precision: target_precision,
-                scale: target_scale,
-            }),
-        ) => {
-            // Iceberg admits a decimal precision increase and nothing else, so
-            // each rejection says which rule the change broke.
-            if current_scale != target_scale {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    format!(
-                        "decimal scale change is not allowed (current decimal({current_precision},{current_scale}), new decimal({target_precision},{target_scale}))"
-                    ),
-                ));
-            }
-            if target_precision <= current_precision {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    format!(
-                        "decimal precision must strictly increase (current decimal({current_precision},{current_scale}), new decimal({target_precision},{target_scale}))"
-                    ),
-                ));
-            }
-            Ok(target)
-        }
-        _ => Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            format!("unsupported Iceberg type evolution from {current} to {target}"),
-        )),
-    }
 }
 
 fn ensure_owner(

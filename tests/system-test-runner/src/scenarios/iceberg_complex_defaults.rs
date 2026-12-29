@@ -115,6 +115,28 @@ impl Scenario for IcebergComplexDefaults {
         expected.push(expected_row(3, "charlie"));
         let written = sql.execute(select)?;
         ensure!(written.rows == expected, "write defaults: {written:?}");
+        for statement in [
+            format!("ALTER TABLE {TABLE} ADD COLUMN score INTEGER DEFAULT 7"),
+            format!("INSERT INTO {TABLE} (id, score) VALUES (4, NULL)"),
+            format!("ALTER TABLE {TABLE} RENAME COLUMN score TO rating"),
+            format!("ALTER TABLE {TABLE} ALTER COLUMN rating SET DATA TYPE BIGINT"),
+            format!("INSERT INTO {TABLE} (id) VALUES (5)"),
+        ] {
+            sql.execute(&statement).with_context(|| statement)?;
+        }
+        let ratings = sql.execute(format!(
+            "SELECT rating FROM {TABLE} WHERE id >= 3 ORDER BY id"
+        ))?;
+        ensure!(
+            ratings.columns[0].type_name == "bigint"
+                && ratings.rows
+                    == [
+                        vec![TrinoValue::Integer(7)],
+                        vec![TrinoValue::Null],
+                        vec![TrinoValue::Integer(7)]
+                    ],
+            "promoted initial, explicit null and omitted write: {ratings:?}"
+        );
         sql.execute(format!("DROP TABLE {TABLE}"))?;
         context.action("verified Iceberg initial and write collection defaults over REST");
         Ok(())
