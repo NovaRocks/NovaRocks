@@ -16,6 +16,8 @@
 # under the License.
 
 """The assertion sees assigned values and fails the whole statement before publication."""
+import json
+from client import check
 from g4_common import EAST, apply, orders, rule, run_each, unchanged
 
 
@@ -27,6 +29,11 @@ def inserts(p, c):
     with unchanged(p):
         # Row predicates apply to the assigned values when executing the write.
         c.expect(validate + " VALUES (4,'west')", [[True]])
+        if c.nova:
+            io = f"EXPLAIN (TYPE IO) INSERT INTO {t} (id,region)"
+            doc = json.loads(c.sql(io + " VALUES (4,'west')")[0][0])
+            check(doc["inputTableColumnInfos"] == [] and
+                  doc["outputTable"]["schemaTable"]["table"] == "orders", "wrong target-only IO")
     c.sql(f"INSERT INTO {t} (id,region) VALUES (4,'east')")
     c.sql(f"INSERT INTO {t} SELECT 5, region, amount, phone FROM {t} WHERE id=1")
     message = "Access Denied: Cannot insert row that does not match a row filter"
@@ -48,6 +55,9 @@ def inserts(p, c):
           rule("permitted"))
     with unchanged(p):
         c.expect(validate + " VALUES (8,'east')", [[True]])
+        if c.nova:
+            # The non-null check belongs solely to the policy subquery.
+            c.reject(io + " VALUES (8,'east')", "Cannot display protected plan details")
     c.sql(f"INSERT INTO {t} (id,region) VALUES (8,'east')")
     admin.expect(f"SELECT count(*) FROM {source}", [[3]])
     if c.nova:

@@ -16,6 +16,8 @@
 // under the License.
 
 use crate::column_value_type::ColumnValueType;
+mod insert_io;
+
 #[test]
 fn structural_wait_cycle_keeps_its_nominal_source_through_dml_lowering() {
     use novarocks_failure_types::{FailureClass, FailureProjection};

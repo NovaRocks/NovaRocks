@@ -265,6 +265,11 @@ pub async fn describe(
         assignments.set_insert_policy(policy);
     }
     Ok(PreparedInsertDescription {
+        target: novarocks_catalog_types::naming::TableIdentity {
+            catalog: target.catalog,
+            namespace: target.namespace,
+            table: target.table,
+        },
         query,
         assignments,
         bindings,

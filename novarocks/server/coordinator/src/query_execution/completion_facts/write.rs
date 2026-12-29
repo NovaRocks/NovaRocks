@@ -94,12 +94,15 @@ impl WriteFacts for InstalledWriteFacts {
     ) -> Result<(), SqlCompileError> {
         self.custody.check_relation_access(relations).await
     }
-    async fn resolve_connector_reads(
+    async fn resolve_connector_reads_typed(
         &self,
         needs: &[ConnectorReadNeed],
         taken: &ReadAccessSink<FrozenConnectorReadAccess>,
-    ) -> Result<Vec<ConnectorReadFact>, String> {
-        self.custody.resolve_connector_reads(needs, taken).await
+    ) -> Result<Vec<ConnectorReadFact>, novarocks_query::connector_read_facts::ConnectorReadError>
+    {
+        self.custody
+            .resolve_connector_reads_typed(needs, taken)
+            .await
     }
     async fn resolve_write_snapshots(
         &self,

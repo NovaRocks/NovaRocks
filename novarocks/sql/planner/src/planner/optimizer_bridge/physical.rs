@@ -227,12 +227,17 @@ impl BridgeCtx<'_> {
                 }
             })
             .collect();
+        // Preserve the scan's own evidence below the private action cast.
+        // The final output retains the selected root even across this split.
+        let selected_root = plan.stats.estimate_facts.root.take();
+        let mut projected_stats = plan.stats.clone();
+        projected_stats.estimate_facts = Default::default();
         let mut projected = PhysicalPlanNode {
             kind: PhysicalPlanKind::Project(PlanProjectNode {
                 items,
                 output_qualifier: None,
             }),
-            stats: plan.stats.clone(),
+            stats: projected_stats,
             probe_runtime_filters: Vec::new(),
             output_columns: internal_outputs,
             children: vec![plan],
@@ -266,6 +271,7 @@ impl BridgeCtx<'_> {
                 children: vec![projected],
             };
         }
+        projected.stats.estimate_facts.root = selected_root;
         Ok(projected)
     }
 
@@ -1063,6 +1069,7 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
             .map(|(column, stat)| (*column, planner_column_statistic(stat)))
             .collect(),
         cost_estimate: node.explain_stats.cost_estimate.as_ref().map(planner_cost),
+        estimate_facts: node.explain_stats.estimate_facts.clone(),
         reorder_cost: node.explain_stats.reorder_cost.as_ref().map(planner_cost),
     }
 }
@@ -1397,6 +1404,17 @@ mod tests {
             mv_rewritten_from: None,
         }));
         node.output_columns = vec![output_column(2, "s")];
+        node.stats.reported_scan_rows = Some(0.);
+        node.explain_stats.estimate_facts.scan = Some(Arc::new(
+            crate::optimizer::statistics::SelectedEstimate::freeze(
+                &node.stats,
+                &CostEstimate {
+                    cpu_cost: 14.125,
+                    ..Default::default()
+                },
+                true,
+            ),
+        ));
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
         let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
@@ -1404,6 +1422,13 @@ mod tests {
 
         assert!(matches!(physical.kind, PhysicalPlanKind::Scan(_)));
         assert_output_columns_eq(&physical.output_columns, &[output_column(2, "s")]);
+        assert_eq!(physical.stats.output_row_count, 1.);
+        let scan = crate::explain::estimate_facts::scan_estimate(&physical);
+        let json = serde_json::to_value(scan).unwrap();
+        assert_eq!(json["outputRowCount"], 0.);
+        assert_eq!(json["outputSizeInBytes"], 0.);
+        assert_eq!(json["cpuCost"], 14.125);
+        assert_eq!(json["maxMemory"], 0.);
     }
 
     fn delta_sign_scan(

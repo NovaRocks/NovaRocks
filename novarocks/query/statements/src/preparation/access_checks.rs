@@ -137,3 +137,36 @@ pub fn caller_access(
         policy,
     })
 }
+
+/// Check only names the selected JSON document must expose, as the caller.
+pub async fn check_plan_names(
+    stop: &novarocks_resource_api::stop::StopToken,
+    access: &novarocks_access_control::StatementAccess,
+    names: &novarocks_sql::compiler::PlanNames,
+) -> Result<(), SqlCompileError> {
+    use novarocks_access_control::AccessError;
+    wait_for_access(stop, novarocks_sql_parser::SYNTHETIC, async {
+        for (catalog, objects) in &names.0 {
+            let mut tables = novarocks_access_control::Tables::new();
+            let mut columns = novarocks_access_control::Columns::new();
+            for (table, fields) in objects {
+                if fields.is_empty() {
+                    tables.insert(table.clone());
+                } else {
+                    columns.insert(table.clone(), fields.clone());
+                }
+            }
+            if (!tables.is_empty()
+                && access.filter_tables(catalog, tables.clone()).await? != tables)
+                || (!columns.is_empty()
+                    && access.filter_columns(catalog, columns.clone()).await? != columns)
+            {
+                return Err(AccessError::Denied(
+                    "Cannot display protected plan details".into(),
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await
+}

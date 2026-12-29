@@ -26,6 +26,9 @@ pub use crate::analyzer::iceberg_ref::{IcebergRefSuffix, split_ref_suffix};
 use crate::column_value_type::ColumnValueType;
 pub use crate::planner::distributed::write::ConnectorWriteInputBinding;
 
+mod source;
+pub use source::{InsertIo, begin_insert_io};
+
 /// Hidden columns required by the row mutation producer and sink.
 pub use crate::common::row_lineage::{
     ICEBERG_FILE_PATH_COL as ICEBERG_FILE_PATH_COLUMN,
@@ -809,11 +812,7 @@ pub fn begin_final_connector_write_plan(
 > {
     let constant_policy = request.constant_policy();
     let control = request.control().clone();
-    let compiled = crate::compiler::SqlCompiler::optimize(request)?
-        .into_optimized_output()
-        .map_err(|_| "connector write intent did not produce optimized SQL facts".to_string())?;
-    let physical =
-        crate::planner::optimizer_bridge::to_physical_plan(&compiled.optimized_tree, &control)?;
+    let (compiled, physical) = source::optimize(request, &control)?;
     let target_schema =
         crate::planner::distributed::write::sink::target_schema_from_sql_write_plan_input(
             &sink.0, &control,
@@ -832,31 +831,17 @@ pub fn begin_final_connector_write_plan(
         constant_policy,
         &control,
     )?;
-    // Runtime filters are placed before the reads are stated, because a filter
-    // a scan applies is part of what that scan asks its connector for.
-    let mut physical = physical;
-    let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
-        functions: Some(compiled.function_catalog.as_ref()),
-        control: &control,
-    };
-    crate::planner::physical::plan_local_windows(
-        &mut physical,
-        pipeline_dop.requested,
-        pipeline_dop.domain,
-        &control,
-    )?;
-    crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
-        &mut physical,
-        settings,
-        &effects,
-        &control,
-    )?;
-    let (physical, needs, system_needs) = crate::compiler::collect_connector_inputs(
+    let source::Reads {
         physical,
-        0,
-        settings.connector_static_predicate_pushdown_enabled(),
+        needs,
+        system_needs,
+    } = source::prepare_reads(
+        physical,
+        compiled.function_catalog.as_ref(),
+        settings,
+        pipeline_dop,
         true,
-        &effects,
+        &control,
     )?;
     Ok((
         DmlWriteCompletion {
@@ -3076,6 +3061,7 @@ fn build_statistics_connector_physical(
             column_statistics: std::collections::HashMap::new(),
             cost_estimate: None,
             reorder_cost: None,
+            estimate_facts: Default::default(),
         },
         probe_runtime_filters: Vec::new(),
     };
@@ -3208,6 +3194,7 @@ fn build_statistics_connector_physical(
         column_statistics: std::collections::HashMap::new(),
         cost_estimate: None,
         reorder_cost: None,
+        estimate_facts: Default::default(),
     };
     let local = crate::planner::physical::PhysicalPlanNode {
         kind: crate::planner::physical::PhysicalPlanKind::HashAggregate(Box::new(

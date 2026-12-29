@@ -3172,6 +3172,172 @@ fn raw_completion(
     finish_raw_registered(actor, cleanup_uri, phase)
 }
 
+/// Check the wire representation independently of the planner's types.
+fn json_plan(actor: &TrinoClient, sql: &str) -> Result<Value> {
+    let mut page = actor.submit(sql)?;
+    let mut cleanup = page.next_uri()?;
+    let check = (|| -> Result<Value> {
+        let initial = page.assert_success()?;
+        let id = initial["id"].as_str().context("missing explanation query ID")?;
+        let mut columns = None;
+        let mut plan = None;
+        loop {
+            let body = page.assert_success()?;
+            ensure!(body["id"] == id && body.get("updateType").is_none()
+                && body.get("updateCount").is_none(), "invalid plan envelope: {body}");
+            if let Some(fields) = body.get("columns") {
+                if let Some(previous) = &columns {
+                    ensure!(previous == fields, "changed plan type: {fields}");
+                } else { columns = Some(fields.clone()); }
+            }
+            if let Some(data) = body.get("data") {
+                let text = data[0][0].as_str().context("plan must be a string")?;
+                ensure!(plan.is_none() && *data == json!([[text]]), "expected one plan cell");
+                let n=text.chars().count();
+                ensure!(columns == Some(json!([{"name":"Query Plan","type":format!("varchar({n})"),
+                    "typeSignature":{"rawType":"varchar","arguments":[{"kind":"LONG","value":n}]}}])),
+                    "wrong plan column {columns:?} for {n} code points");
+                plan = Some(serde_json::from_str(text)?);
+            }
+            let Some(uri) = page.next_uri()? else {
+                ensure!(body["stats"]["state"] == "FINISHED", "plan did not finish: {body}");
+                return plan.context("missing plan data");
+            };
+            cleanup=Some(uri.clone());
+            page=actor.get(&uri)?;
+            let replay=actor.get(&uri)?;
+            ensure!(page.status==replay.status && page.body==replay.body
+                && page.semantic_headers()==replay.semantic_headers(),"plan replay changed");
+        }
+    })().with_context(||format!("checking {sql}"));
+    finish_raw_registered(actor, cleanup, check)
+}
+
+fn io_response(actor: &TrinoClient) -> Result<()> {
+    let items = json!({"catalog":"trc1_catalog","schemaTable":{"schema":"first","table":"items"}});
+    let report =
+        json!({"catalog":"trc1_catalog","schemaTable":{"schema":"second","table":"report"}});
+    let unknown = json!({"outputRowCount":"NaN","outputSizeInBytes":"NaN","cpuCost":"NaN","maxMemory":"NaN","networkCost":"NaN"});
+    let range = json!({"none":false,"columnConstraints":[{"columnName":"id","type":"integer","domain":{
+        "nullsAllowed":false,"ranges":[{"low":{"value":"7","bound":"EXACTLY"},"high":{"value":"11","bound":"BELOW"}}]}}]});
+    let select = "SELECT id FROM trc1_catalog.first.items WHERE id >= 7 AND id < 11";
+    for (options, enabled) in [
+        ("TYPE IO", "true"),
+        ("TYPE IO, FORMAT TEXT", "false"),
+        ("FORMAT JSON, TYPE IO", "true"),
+    ] {
+        let setting = format!("novarocks_enable_connector_static_predicate_pushdown={enabled}");
+        let client = actor.with_session(&[("x-trino-session", &setting)]);
+        let plan = json_plan(&client, &format!("EXPLAIN ({options}) {select}"))?;
+        let inputs = plan["inputTableColumnInfos"]
+            .as_array()
+            .context("inputs missing")?;
+        ensure!(
+            plan.get("outputTable").is_none()
+                && inputs.len() == 1
+                && inputs[0]["table"] == items
+                && inputs[0]["constraint"] == range,
+            "unexpected IO plan: {plan}"
+        );
+        for estimate in [&inputs[0]["estimate"], &plan["estimate"]] {
+            for key in [
+                "outputRowCount",
+                "outputSizeInBytes",
+                "cpuCost",
+                "maxMemory",
+                "networkCost",
+            ] {
+                ensure!(
+                    estimate[key].is_number() || estimate[key] == "NaN",
+                    "invalid {key}: {estimate}"
+                );
+            }
+        }
+        ensure!(
+            result_rows_and_columns(&client, select)?.1 == [json!([7])],
+            "wrong retained filter"
+        );
+    }
+    let constant = json_plan(actor, "EXPLAIN (TYPE IO) SELECT 1")?;
+    ensure!(
+        constant["inputTableColumnInfos"] == json!([]) && constant.get("outputTable").is_none(),
+        "constant input: {constant}"
+    );
+    let system = json_plan(
+        actor,
+        "EXPLAIN (TYPE IO) SELECT * FROM system.runtime.nodes",
+    )?;
+    ensure!(
+        system["inputTableColumnInfos"][0]["table"]
+            == json!({"catalog":"system","schemaTable":{"schema":"runtime","table":"nodes"}}),
+        "system identity: {system}"
+    );
+    for (second, count) in [
+        (select, 1),
+        ("SELECT id FROM trc1_catalog.first.items WHERE id=11", 2),
+    ] {
+        let union = json_plan(
+            actor,
+            &format!("EXPLAIN (TYPE IO) {select} UNION ALL {second}"),
+        )?;
+        ensure!(
+            union["inputTableColumnInfos"]
+                .as_array()
+                .is_some_and(|v| v.len() == count),
+            "wrong input deduplication: {union}"
+        );
+    }
+    let unicode = json_plan(
+        actor,
+        "EXPLAIN (TYPE IO) SELECT label FROM trc1_catalog.second.labels WHERE label = '报表🍎\"'",
+    )?;
+    ensure!(
+        unicode["inputTableColumnInfos"][0]["constraint"]["columnConstraints"][0]["domain"]["ranges"]
+            [0]["low"]["value"]
+            == "报表🍎\"",
+        "wrong escaped character endpoint: {unicode}"
+    );
+    let empty = json_plan(
+        actor,
+        "EXPLAIN (TYPE IO) INSERT INTO trc1_catalog.second.report VALUES (8)",
+    )?;
+    ensure!(
+        empty == json!({"inputTableColumnInfos":[],"outputTable":report,"estimate":unknown}),
+        "VALUES target: {empty}"
+    );
+    let client = actor.with_session(&[
+        ("x-trino-catalog", "trc1_catalog"),
+        ("x-trino-schema", "first"),
+        (
+            "x-trino-prepared-statement",
+            "p=INSERT+INTO+second.report+SELECT+id+FROM+items+WHERE+id%3E%3D%3F",
+        ),
+    ]);
+    for statement in [
+        "EXECUTE p USING 100",
+        "EXECUTE IMMEDIATE 'INSERT INTO second.report SELECT id FROM items WHERE id >= ?' USING 100",
+        "INSERT INTO second.report SELECT id FROM items WHERE id >= 100",
+    ] {
+        let plan = json_plan(&client, &format!("EXPLAIN (TYPE IO) {statement}"))?;
+        let input = &plan["inputTableColumnInfos"][0];
+        ensure!(
+            plan["outputTable"] == report
+                && input["table"] == items
+                && plan["estimate"] == unknown
+                && input["constraint"]["columnConstraints"][0]["domain"]["ranges"][0]["low"]
+                    == json!({"bound":"EXACTLY","value":"100"}),
+            "incorrect IO assignment: {plan}"
+        );
+    }
+    ensure!(
+        result_rows_and_columns(actor, "SELECT * FROM trc1_catalog.second.report")?
+            .1
+            .is_empty(),
+        "IO inserted data"
+    );
+    Ok(())
+}
+
 /// Compare the real REST pointer, snapshot metadata and warehouse contents
 /// independently of the coordinator that returns the validation result.
 fn validation_response(actor: &TrinoClient, warehouse: &LocalWarehouseRestFixture) -> Result<()> {
@@ -3211,7 +3377,14 @@ fn validation_response(actor: &TrinoClient, warehouse: &LocalWarehouseRestFixtur
         );
         Ok((location, snapshot, paths))
     };
+    success(actor, "CREATE TABLE trc1_catalog.second.report (id INT)")?;
+    success(
+        actor,
+        "CREATE TABLE trc1_catalog.second.labels (label VARCHAR)",
+    )?;
     let before = state()?;
+    io_response(actor)?;
+    ensure!(state()? == before, "IO changed the warehouse");
     for sql in [
         "EXPLAIN (TYPE VALIDATE) SELECT id FROM trc1_catalog.first.items",
         "EXPLAIN (TYPE VALIDATE) EXECUTE IMMEDIATE 'INSERT INTO trc1_catalog.first.items SELECT id FROM trc1_catalog.first.items LIMIT ?' USING 1 + 1",

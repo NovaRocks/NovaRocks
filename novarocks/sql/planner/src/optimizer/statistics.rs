@@ -378,6 +378,9 @@ impl ColumnStatistic {
 /// Operator-level statistics propagated through the plan tree.
 #[derive(Clone, Debug, Default)]
 pub struct Statistics {
+    /// The reported scan count before the cost model floors it at one.
+    /// Used only for display. A projection can retain a known empty input.
+    pub(crate) reported_scan_rows: Option<f64>,
     pub(crate) grounded_rows: GroundedRows,
     pub(crate) row_layout: Vec<ColumnId>,
     pub(crate) filter: Option<std::sync::Arc<super::stats::FilterEvidence>>,
@@ -603,6 +606,45 @@ impl CostEstimate {
             known: self.known.and(other.known),
         }
     }
+}
+
+/// Output and cumulative cost at one position in the winning plan.
+/// Search adds memory across operators. Only a single operator supplies
+/// its own peak independently of that sum.
+#[derive(Clone, Debug)]
+pub(crate) struct SelectedEstimate {
+    pub rows: Option<f64>,
+    pub bytes: Option<f64>,
+    pub cost: CostEstimate,
+    pub max_memory: Option<f64>,
+}
+
+impl SelectedEstimate {
+    pub(crate) fn freeze(stats: &Statistics, cost: &CostEstimate, leaf: bool) -> Self {
+        let rows = stats
+            .rows_known()
+            .then_some(if stats.reported_scan_rows == Some(0.) {
+                0.
+            } else {
+                stats.output_row_count
+            });
+        Self {
+            rows,
+            bytes: rows
+                .filter(|_| stats.bytes_known())
+                .map(|rows| rows * stats.avg_row_size()),
+            cost: cost.clone(),
+            max_memory: (leaf && cost.known.memory).then_some(cost.memory_cost),
+        }
+    }
+}
+
+/// A scan can itself be the selected root. The two positions then
+/// describe the same output but can have different cost evidence.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SelectedEstimates {
+    pub root: Option<std::sync::Arc<SelectedEstimate>>,
+    pub scan: Option<std::sync::Arc<SelectedEstimate>>,
 }
 
 /// Table-level statistics aggregated from file metadata.

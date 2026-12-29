@@ -110,7 +110,7 @@ use novarocks_sql::compiler::{
     CatalogRelationFact, ExplainLevel, ExplainRenderBudget, SqlCompilation, SqlCompileControl,
     SqlCompileError, SqlCompileProgress, SqlCompletedPlan, SqlFactBatch,
     SqlFinalPlanCompileRequest, SqlFunctionCatalog, SqlLogicalExplainCatalog,
-    SqlPlanningEnvironment, SqlSessionContext, TableChangesNeed,
+    SqlPlanningEnvironment, SqlPlanningProgress, SqlSessionContext, TableChangesNeed,
 };
 use std::sync::{
     Arc, Mutex,
@@ -432,6 +432,7 @@ enum PlanningCpuOutput {
         Result<crate::system_tables::SystemTableSnapshot, crate::system_tables::SystemTableError>,
     ),
     Progress(Result<SqlCompileProgress, FinalPlanCompletionError>),
+    Planning(Result<SqlPlanningProgress, FinalPlanCompletionError>),
     Candidate(Result<CompletedPhysicalPlanCandidate, FinalPlanCompletionError>),
     Encoded(Box<Result<ReadEncodedParts, CoordinatorQueryCompilerError>>),
     Rendered(Result<Vec<String>, FinalPlanCompletionError>),
@@ -540,7 +541,7 @@ impl PlanningCpuOriginal {
                 compilation,
                 facts,
                 control,
-            } => PlanningCpuOutput::Progress(SqlCompletionPureSteps::finish(
+            } => PlanningCpuOutput::Planning(SqlCompletionPureSteps::finish(
                 compilation,
                 facts,
                 &control,
@@ -1584,14 +1585,14 @@ impl SqlCompletionCpuPort for CoordinatorPlanningCpuSource {
         compilation: SqlCompilation,
         facts: SqlFactBatch,
         control: SqlCompileControl,
-    ) -> SqlCompletionCpuResult<SqlCompileProgress> {
+    ) -> SqlCompletionCpuResult<SqlPlanningProgress> {
         self.install(PlanningCpuInput::Finish {
             compilation,
             facts,
             control,
         });
         self.receive(|output| match output {
-            PlanningCpuOutput::Progress(result) => result,
+            PlanningCpuOutput::Planning(result) => result,
             _ => panic!("planning finish returned another phase"),
         })
         .await

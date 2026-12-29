@@ -379,7 +379,7 @@ async fn freeze_mv_rewrite_definition_async(
     .with_selection_facts(selection)?
     .with_frozen_target(read.storage_table.clone(), &read.revision)?
     .with_publication_output_mapping(
-        identity.table,
+        &read.public_table,
         &read.storage_names,
         requested_relations,
     )?;

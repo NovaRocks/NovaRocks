@@ -50,6 +50,10 @@ enum Outcome {
     CancelDuringAccess,
     CatalogError,
     CloseFailure,
+    IoSuccess,
+    IoTopologyFailure,
+    DisplayDenied,
+    IoCloseFailure,
 }
 
 #[derive(Clone)]
@@ -207,6 +211,20 @@ impl SystemTableSnapshotFactPort for Catalog {
 
 #[async_trait]
 impl SystemPlanning for Catalog {
+    async fn check_plan_names(
+        &self,
+        _: &novarocks_sql::compiler::PlanNames,
+    ) -> Result<(), SqlCompileError> {
+        self.events.lock().unwrap().push("display");
+        if matches!(self.outcome, Outcome::DisplayDenied) {
+            return Err(SqlCompileError::Analyze(AnalyzeError::permission_denied(
+                "display refused",
+                novarocks_sql_parser::SYNTHETIC,
+            )));
+        }
+        Ok(())
+    }
+
     async fn prepare_show_query(
         &self,
         _: ShowInput,
@@ -229,7 +247,10 @@ impl SystemPlanning for Catalog {
 
     async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
         self.events.lock().unwrap().push("close");
-        if matches!(self.outcome, Outcome::CloseFailure) {
+        if matches!(
+            self.outcome,
+            Outcome::CloseFailure | Outcome::IoCloseFailure
+        ) {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "analysis source did not exit",
                 Arc::new(std::io::Error::other("source close failed")),
@@ -239,12 +260,17 @@ impl SystemPlanning for Catalog {
     }
 }
 
-async fn validate(outcome: Outcome) {
+async fn prepare_description(outcome: Outcome) {
     let (_service, capacity, owner, _session) = explain_action::tests::statement().await;
     let events = Arc::new(Mutex::new(Vec::new()));
     let scope = owner.scope().clone();
     let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
     let topology = TestWorkerTopology::new(0);
+    if matches!(outcome, Outcome::IoTopologyFailure) {
+        topology.fail(novarocks_coordination::WorkerTopologyError::Unavailable {
+            message: "topology unavailable".into(),
+        });
+    }
     let workers = Arc::new(StatementWorkers::new(
         topology.clone(),
         Default::default(),
@@ -293,9 +319,22 @@ async fn validate(outcome: Outcome) {
     } else {
         "SELECT 1"
     };
+    let io_request = matches!(
+        outcome,
+        Outcome::IoSuccess
+            | Outcome::DisplayDenied
+            | Outcome::IoCloseFailure
+            | Outcome::IoTopologyFailure
+    );
+    let query = crate::completed_plan_fixture::parse_query(sql);
+    let explain = if io_request {
+        ExplainInput::io(query)
+    } else {
+        ExplainInput::validate(query)
+    };
     let result = compiler
         .prepare_explain_async(
-            ExplainInput::validate(crate::completed_plan_fixture::parse_query(sql)),
+            explain,
             crate::sql::session::ExplainDetail::Logical,
             &context,
             None,
@@ -311,13 +350,29 @@ async fn validate(outcome: Outcome) {
         )
         .await;
     cpu.close().await.unwrap();
-    assert_eq!(topology.reads(), 0);
+    assert_eq!(topology.reads(), usize::from(io_request));
     let first = match outcome {
+        Outcome::IoTopologyFailure => {
+            assert!(matches!(
+                result,
+                Ok(Err(CoordinatorQueryCompilerError::Application(_)))
+            ));
+            "access"
+        }
+        Outcome::IoSuccess => {
+            let Ok(Ok(PreparedAsyncExplain::Json(body))) = result else {
+                panic!("expected the query IO document")
+            };
+            let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(document["inputTableColumnInfos"], serde_json::json!([]));
+            assert!(document.get("outputTable").is_none());
+            "access"
+        }
         Outcome::Success => {
             assert!(matches!(result, Ok(Ok(PreparedAsyncExplain::Valid))));
             "access"
         }
-        Outcome::AccessDenied => {
+        Outcome::AccessDenied | Outcome::DisplayDenied => {
             assert!(matches!(result,
                 Ok(Err(CoordinatorQueryCompilerError::Analyze(error)))
                     if error.kind() == AnalyzeErrorKind::PermissionDenied
@@ -341,13 +396,17 @@ async fn validate(outcome: Outcome) {
             ));
             "catalog"
         }
-        Outcome::CloseFailure => {
+        Outcome::CloseFailure | Outcome::IoCloseFailure => {
             assert!(result.is_err());
             assert!(custody.local_health_failure().is_some());
             "access"
         }
     };
-    assert_eq!(*events.lock().unwrap(), [first, "seal", "close"]);
+    if io_request && !matches!(outcome, Outcome::IoTopologyFailure) {
+        assert_eq!(*events.lock().unwrap(), [first, "display", "seal", "close"]);
+    } else {
+        assert_eq!(*events.lock().unwrap(), [first, "seal", "close"]);
+    }
     drop((context, custody, compiler, scope, io, cpu));
     owner.finish();
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
@@ -355,13 +414,21 @@ async fn validate(outcome: Outcome) {
 
 #[tokio::test]
 async fn validation_ignores_logical_detail_and_closes_without_reading_the_worker_count() {
-    validate(Outcome::Success).await;
+    prepare_description(Outcome::Success).await;
 }
 
 #[tokio::test]
 async fn failed_and_cancelled_validation_seals_observations_and_preserves_the_failure() {
-    validate(Outcome::CatalogError).await;
-    validate(Outcome::AccessDenied).await;
-    validate(Outcome::CancelDuringAccess).await;
-    validate(Outcome::CloseFailure).await;
+    prepare_description(Outcome::CatalogError).await;
+    prepare_description(Outcome::AccessDenied).await;
+    prepare_description(Outcome::CancelDuringAccess).await;
+    prepare_description(Outcome::CloseFailure).await;
+}
+
+#[tokio::test]
+async fn io_checks_display_before_closing_and_preserves_denial_and_exit_failures() {
+    prepare_description(Outcome::IoSuccess).await;
+    prepare_description(Outcome::IoTopologyFailure).await;
+    prepare_description(Outcome::DisplayDenied).await;
+    prepare_description(Outcome::IoCloseFailure).await;
 }

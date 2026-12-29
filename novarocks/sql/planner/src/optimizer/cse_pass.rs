@@ -62,7 +62,11 @@ pub(crate) fn rewrite(
         }
         let max_existing = max_existing_column_id(root);
         factory.reserve_until(max_existing.saturating_add(1));
+        // CSE can replace the root with a projection. The selected estimate
+        // follows the query output while the new nodes get their own costs.
+        let selected_root = root.explain_stats.estimate_facts.root.take();
         rewrite_node(root, scalars, factory, &options.cost_options, control)?;
+        root.explain_stats.estimate_facts.root = selected_root;
 
         Ok(())
     })();
@@ -723,7 +727,7 @@ fn synthetic_project_explain_stats(
     };
     OptimizerExplainStats {
         cost_estimate: Some(compute_cost_estimate(&cost_input).sanitized()),
-        reorder_cost: None,
+        ..Default::default()
     }
 }
 
@@ -749,6 +753,7 @@ fn rewritten_node_explain_stats(
     OptimizerExplainStats {
         cost_estimate: Some(compute_cost_estimate(&cost_input).sanitized()),
         reorder_cost: node.explain_stats.reorder_cost.clone(),
+        ..Default::default()
     }
 }
 

@@ -35,7 +35,7 @@ use super::search::{EnforcerKind, Winner};
 use crate::common::OutputColumn;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{ScalarArena, ScalarNode, SortKey};
-use crate::optimizer::statistics::KnownCosts;
+use crate::optimizer::statistics::{KnownCosts, SelectedEstimate};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 /// Extract the best optimizer physical operator tree from the Memo.
@@ -50,7 +50,7 @@ pub(crate) fn extract_best(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
-    extract_group(memo, root_group, required, winners, control)
+    extract_group(memo, root_group, required, winners, true, control)
 }
 
 fn extract_group(
@@ -58,6 +58,7 @@ fn extract_group(
     root_group: GroupId,
     required: &PhysicalPropertySet,
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
+    is_root: bool,
     control: &dyn PureCompileControl,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
     control.checkpoint(CompilePhase::Validate, 0)?;
@@ -123,7 +124,7 @@ fn extract_group(
     let mut children = Vec::with_capacity(expr.children.len());
     for (i, &child_group_id) in expr.children.iter().enumerate() {
         let child_req = child_reqs[i].clone();
-        let child_node = extract_group(memo, child_group_id, &child_req, winners, control)?;
+        let child_node = extract_group(memo, child_group_id, &child_req, winners, false, control)?;
         children.push(child_node);
     }
 
@@ -182,6 +183,7 @@ fn extract_group(
         explain_stats: OptimizerExplainStats {
             cost_estimate: Some(winner.operator_cost_estimate.clone()),
             reorder_cost,
+            ..Default::default()
         },
         output_columns: output_columns.clone(),
         execution_props: PlanExecutionProps {
@@ -191,6 +193,18 @@ fn extract_group(
             scalar_arena: None,
         },
     };
+
+    if matches!(
+        inner_node.op,
+        Operator::PhysicalScan(_) | Operator::PhysicalSystemTable(_)
+    ) {
+        inner_node.explain_stats.estimate_facts.scan =
+            Some(std::sync::Arc::new(SelectedEstimate::freeze(
+                &group_stats,
+                &winner.operator_cumulative_cost,
+                inner_node.children.is_empty(),
+            )));
+    }
 
     for (index, enforcer_info) in winner.enforcers.iter().enumerate() {
         let enforcer_op = match &enforcer_info.kind {
@@ -219,7 +233,7 @@ fn extract_group(
             stats: group_stats.clone(),
             explain_stats: OptimizerExplainStats {
                 cost_estimate: Some(enforcer_info.cost_estimate.clone()),
-                reorder_cost: None,
+                ..Default::default()
             },
             output_columns: output_columns.clone(),
             execution_props: PlanExecutionProps {
@@ -234,6 +248,15 @@ fn extract_group(
         };
     }
 
+    if is_root {
+        // The winning cost already includes each chosen enforcement step.
+        inner_node.explain_stats.estimate_facts.root =
+            Some(std::sync::Arc::new(SelectedEstimate::freeze(
+                &group_stats,
+                &winner.cost_estimate,
+                inner_node.children.is_empty(),
+            )));
+    }
     Ok(inner_node)
 }
 
