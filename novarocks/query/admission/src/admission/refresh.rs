@@ -97,7 +97,7 @@ impl QuotaRefresh {
         self.complete(Some((summary, lookup)));
     }
 
-    // Design: ADR-0439 (docs/adr/ADR-0439-apply-current-worker-memory-at-statement-admission.md)
+    // Design: ADR-0446 (docs/adr/ADR-0446-apply-current-worker-memory-at-statement-admission.md)
     fn complete(self, memory: Option<MemoryView<'_>>) {
         let samples: Vec<_> = self
             .sources

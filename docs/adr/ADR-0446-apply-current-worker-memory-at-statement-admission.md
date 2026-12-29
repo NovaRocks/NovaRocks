@@ -1,5 +1,5 @@
 ---
-id: ADR-0439
+id: ADR-0446
 title: "Apply current Worker memory at statement admission"
 domain: [distributed-query-lifecycle, memory-governance, configuration]
 status: active

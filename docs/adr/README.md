@@ -402,9 +402,9 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
-- [ADR-0439](ADR-0439-apply-current-worker-memory-at-statement-admission.md) — 资源组何时按语句余额阻塞新启动，授予与运行名额如何分别观察（active，部分替代 ADR-0422 的内存及导出限制）
+- [ADR-0446](ADR-0446-apply-current-worker-memory-at-statement-admission.md) — 资源组何时按语句余额阻塞新启动，授予与运行名额如何分别观察（active，部分替代 ADR-0422 的内存及导出限制）
 - [ADR-0427](ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md) — 资源组怎样按原申请计入 CPU 和物理扫描用量，在空闲时恢复资格并主动授予（active，部分替代 ADR-0422 的授予条件）
-- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 语句如何在叶组只排一次队，按各级资格授予并沿原路径归还（active，部分替代 ADR-0335 的单一全局组限定，配额与有效并发见 ADR-0427），内存与导出见 ADR-0439
+- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 语句如何在叶组只排一次队，按各级资格授予并沿原路径归还（active，部分替代 ADR-0335 的单一全局组限定，配额与有效并发见 ADR-0427），内存与导出见 ADR-0446
 - [ADR-0410](ADR-0410-select-statement-groups-before-applying-session-overrides.md) — 原提交、准备后的类别与本句属性分别在何时决定选组和入队（active）
 - [ADR-0429](ADR-0429-freeze-static-plans-before-placing-tasks.md) — 放置前冻结共享计划，按实际实例分配核对发送大小（active，部分替代 ADR-0144 第 3 条）
 - [ADR-0417](ADR-0417-separate-coordination-from-statements-and-worker-execution.md) — 一次执行的登记、交付和退出如何衔接原语句与节点（active，部分替代 ADR-0144）
@@ -927,7 +927,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### memory-governance
 
-- [ADR-0439](ADR-0439-apply-current-worker-memory-at-statement-admission.md) — 如何按连续成员替换查询余额并保持低内存仲裁独立（active，部分替代 ADR-0422 的内存及导出限制）
+- [ADR-0446](ADR-0446-apply-current-worker-memory-at-statement-admission.md) — 如何按连续成员替换查询余额并保持低内存仲裁独立（active，部分替代 ADR-0422 的内存及导出限制）
 - [ADR-0434](ADR-0434-split-oversized-exchange-batches-before-encoding.md) — 编码 Exchange 批次的临时内存为何随切批目标而不随输入大小增长（active，部分替代 ADR-0363 第 1 条的切分时机）
 - [ADR-0409](ADR-0409-control-memory-tests-at-original-work-boundaries.md) — 内存压力测试如何控制原工作并区分日常仲裁与物理回收（active）
 - [ADR-0380](ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md) — 语句持有变更计划和提交证据，Task 共享写入准备，按实际消息和内存处理载荷（active，部分替代 ADR-0024、ADR-0156、ADR-0271）
@@ -1033,10 +1033,10 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### configuration
 
-- [ADR-0439](ADR-0439-apply-current-worker-memory-at-statement-admission.md) — 文件组内存软线、比例换算和本级统计导出的生效范围（active，部分替代 ADR-0422 的内存及导出限制）
+- [ADR-0446](ADR-0446-apply-current-worker-memory-at-statement-admission.md) — 文件组内存软线、比例换算和本级统计导出的生效范围（active，部分替代 ADR-0422 的内存及导出限制）
 - [ADR-0432](ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md) — 浏览器界面由谁提供，界面登录与 SQL 认证共用什么，查询权限在何时判断（active，补充 ADR-0334、ADR-0357、ADR-0362）
 - [ADR-0427](ADR-0427-apply-cpu-and-physical-scan-quotas-at-admission.md) — 文件组何时换算 CPU 和物理扫描限额，周期与软限怎样影响可用名额（active，部分替代 ADR-0422 的能力限制）
-- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 默认组与文件管理器如何共用准入器，动态组何时挂接与复用（active，更新 ADR-0395、ADR-0418 的部署状态，CPU 与扫描限额见 ADR-0427），内存与导出见 ADR-0439
+- [ADR-0422](ADR-0422-admit-statements-through-hierarchical-resource-groups.md) — 默认组与文件管理器如何共用准入器，动态组何时挂接与复用（active，更新 ADR-0395、ADR-0418 的部署状态，CPU 与扫描限额见 ADR-0427），内存与导出见 ADR-0446
 - [ADR-0418](ADR-0418-keep-resource-group-paths-and-template-bindings-together.md) — 动态组如何按实际分段识别并按原规则逐级取得配置（active，保留路径和绑定，文件启用见 ADR-0422）
 - [ADR-0395](ADR-0395-interpret-resource-group-files-as-trino-does.md) — 资源组文件由谁解释、有效值以什么为准，以及与 Trino 484 的差异边界（active，保留解释与诊断，文件启用见 ADR-0422）
 - [ADR-0394](ADR-0394-match-java-patterns-within-a-checked-subset.md) — Trino 配置文件里的 Java 正则怎样在 Rust 中保持匹配和捕获一致（active）
