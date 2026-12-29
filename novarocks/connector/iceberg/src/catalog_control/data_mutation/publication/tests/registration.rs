@@ -788,18 +788,30 @@ fn registration_refuses_a_rebound_table_before_list_or_footer_admission() {
 fn a_known_leaf_id_outside_its_bound_ancestry_does_not_produce_pruning_metrics() {
     use arrow::array::StructArray;
     use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
-    let (runtime, _warehouse, connector) = exact_connector_with_empty_table();
+    // Keep all IDs within the assigned range. The physical path 3.2
+    // differs from the table's 1.2, so the leaf cannot supply metrics.
+    use crate::iceberg::spec::StructType;
+    let field = NestedField::optional(
+        1,
+        "payload",
+        Type::Struct(StructType::new(vec![
+            NestedField::optional(2, "value", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::optional(3, "other", Type::Primitive(PrimitiveType::String)).into(),
+        ])),
+    );
+    let (runtime, _warehouse, connector) =
+        exact_connector_with_table(FormatVersion::V2, field, vec![], None);
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("unbound-nested.parquet");
     let child = Arc::new(
         Field::new("value", DataType::Int64, true).with_metadata(HashMap::from([(
             PARQUET_FIELD_ID_META_KEY.into(),
-            "1".into(),
+            "2".into(),
         )])),
     );
     let fields = arrow::datatypes::Fields::from(vec![child]);
     let outer = Field::new("unrelated", DataType::Struct(fields.clone()), true).with_metadata(
-        HashMap::from([(PARQUET_FIELD_ID_META_KEY.into(), "2".into())]),
+        HashMap::from([(PARQUET_FIELD_ID_META_KEY.into(), "3".into())]),
     );
     let schema = Arc::new(ArrowSchema::new(vec![outer]));
     let input = RecordBatch::try_new(
@@ -824,9 +836,9 @@ fn a_known_leaf_id_outside_its_bound_ancestry_does_not_produce_pruning_metrics()
         std::fs::metadata(&file).unwrap().len(),
     );
     let files = live_files(&runtime, &read_table(&connector));
-    assert!(!files[0].null_value_counts().contains_key(&1));
-    assert!(!files[0].lower_bounds().contains_key(&1));
-    assert!(!files[0].upper_bounds().contains_key(&1));
+    assert!(!files[0].null_value_counts().contains_key(&2));
+    assert!(!files[0].lower_bounds().contains_key(&2));
+    assert!(!files[0].upper_bounds().contains_key(&2));
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
 }
 

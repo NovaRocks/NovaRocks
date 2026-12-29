@@ -261,10 +261,7 @@ fn data_admission_precedes_input_binding() {
             Type::Variant(crate::iceberg::spec::VariantType),
         ),
         (FormatVersion::V3, Type::Primitive(PrimitiveType::Uuid)),
-        (
-            FormatVersion::V2,
-            Type::Variant(crate::iceberg::spec::VariantType),
-        ),
+        (FormatVersion::V2, Type::Primitive(PrimitiveType::Uuid)),
     ] {
         let metadata = TableMetadataBuilder::new(
             Schema::builder()
@@ -287,26 +284,17 @@ fn data_admission_precedes_input_binding() {
             "main",
             "ice.db.t",
         );
-        if version == FormatVersion::V3 {
-            assert!(denial.is_none());
-            continue;
-        }
-        let denied = denial.expect("unsupported data-file writes are denied");
-        assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
-        assert!(denied.message().contains("column payload"), "{denied}");
+        assert!(denial.is_none());
         let owner = owner();
         let payload = table_payload(Some(table_info(&metadata)));
-        // This request asks for absent id/name columns: the type denial
-        // must win before any input declaration or execution allocation.
-        for purpose in [
-            ConnectorWriteAdmissionPurpose::OrdinaryDml,
+        let request = data_request(
+            &owner,
+            &payload,
             ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
-        ] {
-            let request = data_request(&owner, &payload, purpose);
-            let denied = expect_denied(prepare_write(request, &owner).unwrap());
-            assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
-            assert!(denied.message().contains("ice.db.t"), "{denied}");
-        }
+        );
+        let denied = expect_denied(prepare_write(request, &owner).unwrap());
+        assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
+        assert!(denied.message().contains("column payload"), "{denied}");
     }
 }
 

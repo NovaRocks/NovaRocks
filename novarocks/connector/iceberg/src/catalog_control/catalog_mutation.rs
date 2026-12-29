@@ -541,13 +541,7 @@ fn execute_existing_publication(
                         &request.operation,
                         ConnectorCatalogMutationOperation::AlterRef { .. }
                     );
-                    // Schema edits may depend on aliases and retained snapshots
-                    // installed by a different writer since the last cache fill.
-                    let loaded = if is_ref
-                        || matches!(
-                            &request.operation,
-                            ConnectorCatalogMutationOperation::AlterSchema { .. }
-                        ) {
+                    let loaded = if is_ref {
                         connector.runtime().observe_table_classified_for_request(
                             &table.namespace,
                             &table.table,

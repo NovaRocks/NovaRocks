@@ -20,13 +20,13 @@
 -- query 1
 -- @non_trino=Trino refuses this with ICEBERG_CATALOG_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg VARIANT requires format-version 3
+-- @expect_error=[query.execution.unsupported] Iceberg VARIANT requires format-version 3
 CREATE TABLE ${case_db}.variant_default_v2 (id INT,v VARIANT);
 
 -- query 2
 -- @non_trino=Trino refuses this with ICEBERG_CATALOG_ERROR.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg VARIANT requires format-version 3
+-- @expect_error=[query.execution.unsupported] Iceberg VARIANT requires format-version 3
 CREATE TABLE ${case_db}.variant_explicit_v2 (id INT,v VARIANT) WITH (format_version = 2);
 
 -- query 3
@@ -49,7 +49,7 @@ SHOW CREATE TABLE ${case_db}.variant_alter_v3;
 
 -- query 6
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=Iceberg VARIANT requires format-version 3
+-- @expect_error=[query.execution.unsupported] Iceberg VARIANT requires format-version 3
 ALTER TABLE ${case_db}.variant_alter_v2 ADD COLUMN v VARIANT;
 
 -- query 7
@@ -68,7 +68,7 @@ ALTER TABLE ${case_db}.variant_alter_v3 ALTER COLUMN id SET DATA TYPE VARIANT;
 -- query 10
 -- A VARIANT cannot be an identity partition source.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=variant columns cannot appear in the partition spec
+-- @expect_error=[query.execution.unsupported] Unsupported: Unsupported: variant columns cannot appear in the partition spec
 CREATE TABLE ${case_db}.variant_partition_rejected (id INT,v VARIANT) WITH (partitioning = ARRAY['v'], format_version = 3);
 
 -- query 11

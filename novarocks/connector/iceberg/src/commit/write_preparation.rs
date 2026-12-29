@@ -226,6 +226,15 @@ fn write_support_denial(
         return Some(denied);
     }
 
+    if request.purpose == ConnectorWriteAdmissionPurpose::MaterializedViewRefresh
+        && let Err(error) = crate::commit::validation::validate_mv_storage_schema(
+            metadata.current_schema(),
+            target_fqn,
+        )
+    {
+        return Some(error);
+    }
+
     if request.intent != ConnectorWriteIntent::Append {
         return None;
     }
