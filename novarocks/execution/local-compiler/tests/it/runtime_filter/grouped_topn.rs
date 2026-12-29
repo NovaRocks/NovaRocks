@@ -126,6 +126,7 @@ fn append_count_chain(
                 } else {
                     AggregateGrouping::Complete
                 },
+                empty_groups: Box::new([]),
             }
         };
         let mut outputs = keys.to_vec();

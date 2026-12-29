@@ -127,6 +127,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/distinct_group_by_multi_phase`
 - `sql-case:aggregate/f7_json_exact_distinct`
 - `sql-case:aggregate/f7_json_grouping_identity`
+- `sql-case:aggregate/group_by_auto`
 - `sql-case:aggregate/group_concat_persisted_semantics`
 - `sql-case:aggregate/grouping_sets_original_aggregate_input`
 - `sql-case:aggregate/ordered_aggregate_topn`
@@ -1073,6 +1074,7 @@ Ordered Top-N selection belongs to sort; its optimizer rewrites belong to optimi
 
 **SQL primary**
 
+- `sql-case:limit/fetch_first`
 - `sql-case:limit/limit_global_distributed`
 - `sql-case:limit/limit_offset_basic`
 

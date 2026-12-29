@@ -296,6 +296,7 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
                 group_by: Box::from([(group_key, right_value)]),
                 calls: Box::default(),
                 grouping: novarocks_physical_plan::AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         })
         .unwrap();

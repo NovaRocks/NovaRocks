@@ -183,10 +183,17 @@ fn prepare_group(
         control,
     )?;
     let input = project_group(memo, input, projection);
+    // An empty group has no row to represent it, so its row is NULL.
+    let empty_groups = aggregate.output_layout.empty_groups.clone();
+    let representative_name = if empty_groups.is_empty() {
+        JSON_GROUP_REPRESENTATIVE_NAME
+    } else {
+        "any_value"
+    };
     let representative = resolve_aggregate_binding(
         memo.function_catalog(),
         &memo.scalars,
-        JSON_GROUP_REPRESENTATIVE_NAME,
+        representative_name,
         &[tuple],
         &[],
         true,
@@ -198,7 +205,10 @@ fn prepare_group(
             "Group representative is not a row result".into(),
         ));
     };
-    if result != &row_type || result.nullable() {
+    let required = row_type
+        .with_nullable(!empty_groups.is_empty())
+        .expect("validated root NULL contract");
+    if result != &required {
         return Err(SqlCompileError::Compilation(
             "Group representative differs from its required input row declaration".into(),
         ));
@@ -206,14 +216,19 @@ fn prepare_group(
     let representative_column = hidden_column(memo, "__group_output_row".into(), result.clone());
     let mut calls = aggregate.aggregates.clone();
     calls.push(ScalarAggregateSpec {
-        name: JSON_GROUP_REPRESENTATIVE_NAME.into(),
+        name: representative_name.into(),
         output_column_id: representative_column.column_id,
         distinct: false,
         source: AggregateArgumentSource::logical_update(vec![tuple], Vec::new(), representative),
     });
     let mut call_outputs = aggregate.output_layout.aggregate_columns.clone();
     call_outputs.push(representative_column.clone());
-    let layout = AggregateOutputLayout::new(group_outputs, call_outputs);
+    let constants = (0..group_outputs.len())
+        .map(|key| empty_groups.iter().any(|group| group[key].is_some()))
+        .collect::<Vec<_>>();
+    let key_columns = group_outputs.clone();
+    let layout =
+        AggregateOutputLayout::new(group_outputs, call_outputs).with_empty_groups(empty_groups);
     let output = layout.full_output_columns();
     let aggregate_group = memo.new_group(MExpr {
         id: memo.next_expr_id(),
@@ -230,7 +245,11 @@ fn prepare_group(
             .iter()
             .position(|column| column.column_id == output.column_id)
         {
-            representative_field(memo, row, ordinal, &output.value_type, control)?
+            if constants[ordinal] {
+                make_column_ref_expr(&mut memo.scalars, &key_columns[ordinal], control)?
+            } else {
+                representative_field(memo, row, ordinal, &output.value_type, control)?
+            }
         } else {
             make_column_ref_expr(&mut memo.scalars, output, control)?
         };

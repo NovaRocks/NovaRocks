@@ -226,7 +226,8 @@ fn to_optimizer_expr_unchecked(
                 node.group_by.len(),
                 &aggregates,
                 &node.output_columns,
-            );
+            )
+            .with_empty_groups(node.empty_groups.clone());
             for (scalar_id, output) in group_by.iter().zip(output_layout.group_key_columns.iter()) {
                 work.step()?;
                 scalars.remember_column_display_from_scalar(output.column_id, *scalar_id);
@@ -412,7 +413,6 @@ fn to_optimizer_expr_unchecked(
             let op = Operator::LogicalRepeat(RepeatOp {
                 repeat_column_ref_list: node.repeat_column_ref_list.clone(),
                 repeat_column_ref_ids: node.repeat_column_ref_ids.clone(),
-                grouping_ids: node.grouping_ids.clone(),
                 all_rollup_columns: node.all_rollup_columns.clone(),
                 all_rollup_column_ids: node.all_rollup_column_ids.clone(),
                 grouping_key_aliases: node.grouping_key_aliases.clone(),
@@ -657,6 +657,7 @@ pub(crate) fn to_logical_plan(
                 aggregates,
                 output_columns: op.output_columns,
                 already_pushed: false,
+                empty_groups: op.output_layout.empty_groups,
             })
         }
         Operator::LogicalJoin(op) => LogicalPlanKind::Join(LogicalJoinNode {
@@ -762,7 +763,6 @@ pub(crate) fn to_logical_plan(
         Operator::LogicalRepeat(op) => LogicalPlanKind::Repeat(PlanRepeatNode {
             repeat_column_ref_list: op.repeat_column_ref_list,
             repeat_column_ref_ids: op.repeat_column_ref_ids,
-            grouping_ids: op.grouping_ids,
             all_rollup_columns: op.all_rollup_columns,
             all_rollup_column_ids: op.all_rollup_column_ids,
             grouping_key_aliases: op.grouping_key_aliases,
@@ -973,7 +973,6 @@ mod tests {
             LogicalPlanKind::Repeat(PlanRepeatNode {
                 repeat_column_ref_list: vec![],
                 repeat_column_ref_ids: vec![],
-                grouping_ids: vec![],
                 all_rollup_columns: vec![],
                 all_rollup_column_ids: vec![],
                 grouping_key_aliases: vec![],
@@ -998,7 +997,7 @@ mod tests {
             panic!("expected logical repeat");
         };
         assert!(op.repeat_column_ref_list.is_empty());
-        assert!(op.grouping_ids.is_empty());
+        assert!(op.repeat_column_ref_ids.is_empty());
     }
 
     #[test]

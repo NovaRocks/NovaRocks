@@ -361,6 +361,7 @@ pub fn aggregate_fragment() -> Fragment {
                 group_by: Box::default(),
                 calls: calls.into_boxed_slice(),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         })
         .unwrap();

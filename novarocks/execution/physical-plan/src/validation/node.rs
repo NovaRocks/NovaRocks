@@ -925,8 +925,19 @@ pub(crate) fn validate_node_semantics(
             group_by,
             calls,
             grouping,
+            empty_groups,
         } => {
             validate_aggregate_contract(fragment, node, group_by, calls, *grouping, path, errors);
+            validate_empty_groups(
+                fragment,
+                node,
+                group_by,
+                calls,
+                *grouping,
+                empty_groups,
+                path,
+                errors,
+            );
         }
         NodeKind::HashJoin {
             kind,
@@ -3038,6 +3049,67 @@ pub(crate) fn writer_schema_shapes_match(
             .all(|(writer, finish)| {
                 writer.name == finish.name && writer.ty == finish.ty && writer.role == finish.role
             })
+}
+
+/// Every stage that reads raw rows may start these groups. A stage that
+/// completes them must be the only instance, or each would emit its own.
+fn validate_empty_groups(
+    fragment: &Fragment,
+    node: &PhysicalNode,
+    group_by: &[(RootOrdinal, ValueId)],
+    calls: &[crate::AggregateCall],
+    grouping: crate::AggregateGrouping,
+    empty_groups: &[Box<[Option<i64>]>],
+    path: &str,
+    errors: &mut ValidationContext,
+) {
+    if empty_groups.is_empty() {
+        return;
+    }
+    for group in empty_groups {
+        if group.is_empty() || group.len() != group_by.len() {
+            errors.push(ValidationError::new(
+                path,
+                "aggregate empty group does not give one value for each grouping key",
+            ));
+            continue;
+        }
+        for (value, (_, key)) in group.iter().zip(group_by) {
+            let Some(key) = fragment.values().get(key) else {
+                continue;
+            };
+            let accepted = match value {
+                Some(_) => key.ty.data_type() == &DataType::Int64,
+                None => key.ty.nullable(),
+            };
+            if !accepted {
+                errors.push(ValidationError::new(
+                    path,
+                    "aggregate empty group has a value outside its grouping key type",
+                ));
+            }
+        }
+    }
+    if calls
+        .iter()
+        .any(|call| !call.binding.phase.consumes_logical_arguments())
+    {
+        errors.push(ValidationError::new(
+            path,
+            "aggregate empty groups start in the stage that reads the original rows",
+        ));
+    }
+    if grouping == crate::AggregateGrouping::Complete
+        && !node
+            .required_inputs
+            .iter()
+            .all(|input| input.distribution == Distribution::Singleton)
+    {
+        errors.push(ValidationError::new(
+            path,
+            "aggregate empty groups are complete only on a singleton input",
+        ));
+    }
 }
 
 fn validate_aggregate_contract(

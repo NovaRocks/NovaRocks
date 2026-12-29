@@ -209,6 +209,24 @@ fn parameter_types_follow_the_selected_implicit_conversions() {
 }
 
 #[test]
+fn fetch_first_describes_its_count_as_a_bigint() {
+    let described = describe(
+        installed![Numeric],
+        "SELECT x FROM t OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        described
+            .parameters
+            .iter()
+            .map(FunctionValueType::data_type)
+            .collect::<Vec<_>>(),
+        [&DataType::Int64, &DataType::Int64],
+    );
+}
+
+#[test]
 fn visible_columns_keep_direct_origin_and_only_their_own_output_alias() {
     let described = describe(
         installed![Numeric],

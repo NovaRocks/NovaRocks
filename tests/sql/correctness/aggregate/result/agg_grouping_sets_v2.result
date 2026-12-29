@@ -142,3 +142,187 @@ v1	v2	v3	k1	f_k1	k2	f_k2
 1	1	1	2020-10-24	0	2020-10-23 12:12:12.000000	0
 1	1	1	2020-10-25	0	NULL	1
 1	1	1	2020-10-25	0	2020-10-23 12:12:12.000000	0
+
+-- query 17
+-- types	integer	integer	integer	bigint
+a	b	g	n
+1	2	0	1
+1	2	0	1
+1	2	0	1
+1	NULL	0	1
+1	NULL	0	1
+1	NULL	0	1
+1	NULL	1	2
+2	2	0	2
+2	2	0	2
+2	2	0	2
+2	NULL	1	2
+
+-- query 18
+-- types	integer	integer	integer	bigint
+a	b	g	n
+1	2	0	1
+1	NULL	0	1
+1	NULL	1	2
+2	2	0	2
+2	NULL	1	2
+
+-- query 19
+-- types	integer	bigint
+a	n
+1	2
+1	2
+2	2
+2	2
+NULL	4
+NULL	4
+
+-- query 20
+-- types	integer	integer	integer	bigint
+a	b	g	s
+1	2	0	10
+1	2	0	10
+1	NULL	0	10
+1	NULL	0	10
+2	2	0	30
+2	2	0	30
+1	NULL	2	20
+2	NULL	2	30
+NULL	NULL	7	50
+
+-- query 21
+-- types	integer	bigint
+a	n
+1	2
+1	2
+2	2
+2	2
+NULL	4
+
+-- query 22
+-- types	integer	bigint
+a	n
+1	2
+2	2
+NULL	4
+
+-- query 23
+-- types	integer	integer	bigint
+k	b	n
+2	2	1
+2	NULL	1
+2	NULL	2
+3	2	2
+3	NULL	2
+
+-- query 24
+-- types	bigint	bigint
+n	s
+4	50
+
+-- query 25
+-- types	integer
+one
+1
+
+-- query 26
+-- types	integer	bigint
+a	n
+1	2
+2	2
+
+-- query 27
+-- types	integer	bigint	bigint
+a	n	s
+NULL	0	NULL
+NULL	0	NULL
+
+-- query 28
+-- types	integer	integer	integer	bigint
+a	b	g	n
+NULL	NULL	3	0
+
+-- query 29
+-- types	integer
+a
+NULL
+
+-- query 30
+-- types	integer	bigint
+a	n
+
+-- query 31
+-- types	bigint
+n
+0
+
+-- query 32
+-- types	integer	bigint	bigint
+id	n	s
+1	1	10
+NULL	1	10
+NULL	1	10
+
+-- query 33
+-- types	integer	bigint
+a	n
+1	0
+2	0
+NULL	0
+
+-- query 34
+-- types	integer	array(integer)	bigint
+a	xs	n
+NULL	NULL	0
+NULL	NULL	0
+
+-- query 35
+-- types	integer	array(integer)	bigint
+a	xs	n
+1	[10]	1
+NULL	[10]	1
+NULL	[10]	1
+
+-- query 36
+-- types	integer	array(integer)	bigint
+a	xs	n
+2	[null]	1
+NULL	[null]	1
+NULL	[null]	1
+
+-- query 37
+-- types	integer	bigint	bigint	bigint
+a	d	e	n
+1	1	1	2
+2	1	1	2
+NULL	2	1	4
+NULL	2	1	4
+
+-- query 38
+-- types	varchar	integer	bigint
+j	g	n
+1	0	2
+2	0	2
+NULL	1	4
+NULL	1	4
+
+-- query 39
+-- types	boolean	bigint
+missing	n
+true	0
+
+-- query 40
+-- types	integer	integer	bigint
+c1	c70	n
+1	NULL	2
+2	NULL	1
+2	NULL	1
+NULL	2	3
+NULL	NULL	1
+
+-- query 41
+-- types	integer	bigint
+a	n
+1	2
+2	2
+NULL	4

@@ -142,6 +142,7 @@ fn route<H>(
         group_by,
         calls,
         grouping,
+        ..
     } = &aggregate.kind
     else {
         return Err(unsupported(node, "Aggregate TopN runtime-filter producer").into());

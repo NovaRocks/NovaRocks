@@ -448,8 +448,14 @@ fn lower_core_with_creation<H>(
     for (index, output) in shape.outputs.iter().enumerate() {
         let ordinal = shape.child.output.columns.len() + index;
         let mut values = Vec::new();
-        for set in &shape.sets {
-            let mut bits = 0_i64;
+        for (ordinal, set) in shape.sets.iter().enumerate() {
+            // An output without arguments numbers the grouping sets.
+            let mut bits = if output.arguments.is_empty() {
+                i64::try_from(ordinal)
+                    .map_err(|_| RepeatLoweringError::Invalid("Repeat set ordinal overflow"))?
+            } else {
+                0
+            };
             for argument in &output.arguments {
                 // Ordered GROUPING arguments, last argument in the low bit.
                 bits = (bits << 1) | i64::from(!set.contains(argument));

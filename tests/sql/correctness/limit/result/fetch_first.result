@@ -1,0 +1,106 @@
+-- query 2
+-- types	integer
+x
+2
+3
+
+-- query 3
+-- types	integer
+x
+2
+
+-- query 4
+-- types	integer
+x
+1
+
+-- query 5
+-- types	integer
+x
+NULL
+9
+8
+
+-- query 6
+-- types	integer
+x
+1
+7
+3
+
+-- query 7
+-- types	integer
+x
+
+-- query 8
+-- types	integer
+x
+9
+NULL
+
+-- query 9
+-- types	integer
+x
+
+-- query 10
+-- types	integer
+x
+8
+9
+NULL
+
+-- query 11
+-- types	bigint
+n
+0
+
+-- query 12
+-- types	bigint	bigint
+n	d
+5	5
+
+-- query 13
+-- types	bigint
+n
+3
+
+-- query 14
+-- types	integer
+x
+3
+
+-- query 15
+-- types	integer
+x
+1
+2
+2
+2
+
+-- query 16
+-- types	integer	bigint
+k	s
+2	10
+NULL	9
+
+-- query 17
+-- types	integer
+k
+2
+3
+
+-- query 18
+-- types	integer	integer
+x	second
+8	2
+NULL	2
+
+-- query 19
+-- types	integer
+x
+
+-- query 23
+-- types	integer	integer
+tag	x
+9	2
+9	3

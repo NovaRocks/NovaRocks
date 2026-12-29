@@ -92,6 +92,7 @@ fn output_type_rollup_fixture_with_shape(
                 vec![mv_a.clone(), mv_value.clone()]
             },
             already_pushed: false,
+            empty_groups: vec![],
         }),
         vec![base_scan(&[mv_a.clone(), mv_b, mv_measure])],
         None,
@@ -155,6 +156,7 @@ fn output_type_rollup_fixture_with_shape(
                 vec![published.clone()]
             },
             already_pushed: false,
+            empty_groups: vec![],
         }),
         vec![base_scan(&[a, measure])],
         None,

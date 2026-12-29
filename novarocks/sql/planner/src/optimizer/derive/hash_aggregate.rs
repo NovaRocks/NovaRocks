@@ -40,10 +40,13 @@ fn grouping_distribution<'a>(
 }
 
 impl PhysicalHashAggregateOp {
+    /// One task must produce a group that exists without any input row.
     fn routes_raw_groups(&self) -> bool {
-        self.aggregates
-            .iter()
-            .any(|call| call.source.requires_raw_group_input())
+        self.output_layout.empty_groups.is_empty()
+            && self
+                .aggregates
+                .iter()
+                .any(|call| call.source.requires_raw_group_input())
     }
 }
 

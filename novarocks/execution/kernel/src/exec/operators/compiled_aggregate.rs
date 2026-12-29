@@ -31,7 +31,8 @@
 //! Grouping is full hash aggregation that emits every group once at finish,
 //! in group creation order, into exactly the node's frozen output layout.
 //! A group-less aggregate owns one group from its first input, or from
-//! finishing on empty input, so each driver emits exactly one row. The
+//! finishing on empty input, so each driver emits exactly one row. Empty
+//! grouping sets likewise have their groups on every driver. The
 //! builder places a Complete aggregate on one driver; a Partial aggregate
 //! runs per driver and leaves merging to its later phase.
 //!
@@ -50,7 +51,7 @@ use std::sync::Arc;
 
 #[cfg(test)]
 use arrow::array::RecordBatch;
-use arrow::array::{ArrayRef, BooleanArray};
+use arrow::array::{ArrayRef, BooleanArray, Int64Array, new_null_array};
 #[cfg(test)]
 use arrow::datatypes::DataType;
 use novarocks_functions::{
@@ -284,6 +285,8 @@ pub struct AggregationOperatorFactory {
     output_layout: novarocks_local_program::StaticLayout,
     output_role: AggregateSchemaRole,
     grouping: CompiledAggregateGrouping,
+    /// The groups to start even without input rows, by key.
+    empty_groups: Arc<[Box<[Option<i64>]>]>,
     direct_intermediate: bool,
     topn: Option<CompiledAggregateTopNFactory>,
     error: Arc<RuntimeErrorState>,
@@ -410,16 +413,14 @@ impl AggregationOperatorFactory {
                 ),
             ));
         }
-        let grouping = program
-            .aggregates()
-            .get(&node)
-            .ok_or_else(|| {
-                program_binding_failure(
-                    PlanBindingKind::MissingAssignment,
-                    format!("compiled Aggregate at local node {at} has no grouping fact"),
-                )
-            })?
-            .grouping;
+        let fact = program.aggregates().get(&node).ok_or_else(|| {
+            program_binding_failure(
+                PlanBindingKind::MissingAssignment,
+                format!("compiled Aggregate at local node {at} has no grouping fact"),
+            )
+        })?;
+        let grouping = fact.grouping;
+        let empty_groups = Arc::from(fact.empty_groups.clone());
         let mut sites = group_by.to_vec();
         let mut calls = Vec::with_capacity(functions.len());
         for (ordinal, function) in functions.iter().enumerate() {
@@ -515,6 +516,7 @@ impl AggregationOperatorFactory {
             output_layout,
             output_role: AggregateSchemaRole::Output,
             grouping,
+            empty_groups,
             direct_intermediate: false,
             topn: None,
             error,
@@ -601,6 +603,7 @@ impl AggregationOperatorFactory {
             output_layout: self.output_layout.clone(),
             output_role: AggregateSchemaRole::Intermediate,
             grouping: CompiledAggregateGrouping::Partial,
+            empty_groups: self.empty_groups,
             direct_intermediate: false,
             topn: None,
             error: Arc::clone(&self.error),
@@ -617,6 +620,7 @@ impl AggregationOperatorFactory {
             output_layout: self.output_layout,
             output_role: AggregateSchemaRole::Output,
             grouping: CompiledAggregateGrouping::Complete,
+            empty_groups: Arc::new([]),
             direct_intermediate: true,
             topn: None,
             error: self.error,
@@ -626,6 +630,10 @@ impl AggregationOperatorFactory {
     /// The actual output key slots also prefix the prepared partial schema.
     pub(crate) fn local_group_partition_slots(&self) -> Vec<novarocks_local_program::SlotId> {
         self.output_layout.slots()[..self.groups].to_vec()
+    }
+    /// Whether this aggregate produces groups that no input row belongs to.
+    pub(crate) fn starts_empty_groups(&self) -> bool {
+        !self.empty_groups.is_empty()
     }
     /// Whether every group of this aggregate must be owned by one driver.
     pub(crate) fn completes_groups(&self) -> bool {
@@ -683,6 +691,7 @@ impl AggregationOperatorFactory {
             output_layout: self.output_layout.clone(),
             output_role: self.output_role,
             output: None,
+            empty_groups: Arc::clone(&self.empty_groups),
             direct_intermediate: self.direct_intermediate,
             direct_input: None,
             construction: None,
@@ -711,6 +720,7 @@ struct AggregationOperator {
     output_layout: novarocks_local_program::StaticLayout,
     output_role: AggregateSchemaRole,
     output: Option<ChunkSchemaRef>,
+    empty_groups: Arc<[Box<[Option<i64>]>]>,
     direct_intermediate: bool,
     direct_input: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
@@ -739,7 +749,9 @@ struct AggregateInput {
     bindings: Vec<FunctionValueType>,
     // None until the original directory reservation has been redeemed.
     mapping: Option<Vec<usize>>,
-    chunk: Chunk,
+    rows: usize,
+    // None for the empty groups, which no call reads.
+    chunk: Option<Chunk>,
     owner: Box<dyn InputConstructionOwner>,
 }
 
@@ -752,7 +764,8 @@ struct StateGrowthCursor {
 
 #[derive(Default)]
 struct PendingAggregate {
-    /// None resumes the one finish operation, including the empty global group.
+    /// Without a chunk, this resumes the one finish operation, including the
+    /// empty global group.
     input: Option<AggregateInput>,
     // Owns the unpublished keys, match positions and original reservation.
     directory: Option<PendingIntern>,
@@ -1076,21 +1089,50 @@ impl AggregationOperator {
             values,
             bindings,
             mapping: None,
-            chunk,
+            rows: chunk.len(),
+            chunk: Some(chunk),
             owner,
         })
     }
 
-    fn update_calls(&mut self, input: &AggregateInput) -> ExecutionResult<()> {
+    /// The keys of the empty groups. Groups that have rows already keep them.
+    fn empty_group_input(&self) -> ExecutionResult<Option<AggregateInput>> {
+        if self.empty_groups.is_empty() {
+            return Ok(None);
+        }
+        let schema = Arc::clone(self.prepared_output()?);
+        let owner = self.control.construction_owner(schema.as_ref())?;
+        let rows = self.empty_groups.len();
+        let mut values = Vec::with_capacity(self.group_roots);
+        for (ordinal, key) in self.key_types.iter().enumerate() {
+            self.control.checkpoint_execution()?;
+            let constants = self.empty_groups.iter().map(|group| group[ordinal]);
+            values.push(if constants.clone().all(|constant| constant.is_none()) {
+                new_null_array(key.data_type(), rows)
+            } else {
+                Arc::new(constants.collect::<Int64Array>()) as ArrayRef
+            });
+        }
+        Ok(Some(AggregateInput {
+            values,
+            bindings: self.key_types.clone(),
+            mapping: None,
+            rows,
+            chunk: None,
+            owner,
+        }))
+    }
+
+    fn update_calls(&mut self, input: &AggregateInput, chunk: &Chunk) -> ExecutionResult<()> {
         let AggregateInput {
-            chunk,
             values,
             bindings,
             mapping,
+            rows,
             owner,
+            ..
         } = input;
         let mapping = mapping.as_deref().expect("assigned groups");
-        let rows = chunk.len();
         let mut scratch = AggregateFilterScratch::default();
         let states = self.states.as_mut().expect("states were created");
         for (call, column) in self.calls.iter().zip(states.iter_mut()) {
@@ -1107,7 +1149,7 @@ impl AggregationOperator {
                 }
                 (selection, groups)
             } else {
-                (Selection::all(rows), mapping)
+                (Selection::all(*rows), mapping)
             };
             let arguments = values[call.first_root..call.first_root + call.roots]
                 .iter()
@@ -1412,7 +1454,7 @@ impl AggregationOperator {
         if let Some(input) = &mut pending.input
             && input.mapping.is_none()
         {
-            let rows = input.chunk.len();
+            let rows = input.rows;
             if self.group_roots != 0 {
                 let (_, wait) = ctx
                     .with_growth(None, |_, gate| {
@@ -1457,9 +1499,11 @@ impl AggregationOperator {
             self.pending = Some(pending);
             return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
         }
-        if let Some(input) = pending.input {
-            self.update_calls(&input)?;
-            let rows = input.chunk.len();
+        if let Some(input) = pending.input
+            && let Some(chunk) = &input.chunk
+        {
+            self.update_calls(&input, chunk)?;
+            let rows = input.rows;
             if let Some(topn) = &mut self.topn {
                 topn.after_successful_input(rows)?;
             }
@@ -1529,7 +1573,11 @@ impl TransformKernel for AggregationOperator {
         }
         if let Some(pending) = self.pending.take() {
             use crate::runtime::task::PipelineOperation;
-            let operation = if pending.input.is_some() {
+            let operation = if pending
+                .input
+                .as_ref()
+                .is_some_and(|input| input.chunk.is_some())
+            {
                 PipelineOperation::Push
             } else {
                 PipelineOperation::Finishing
@@ -1560,7 +1608,14 @@ impl TransformKernel for AggregationOperator {
             if self.group_roots == 0 && self.groups == 0 {
                 self.groups = 1;
             }
-            self.advance(ctx, PendingAggregate::default())
+            let input = self.empty_group_input()?;
+            self.advance(
+                ctx,
+                PendingAggregate {
+                    input,
+                    ..Default::default()
+                },
+            )
         })();
         self.complete_step(ctx, result)
     }

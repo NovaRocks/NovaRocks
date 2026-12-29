@@ -406,6 +406,7 @@ impl Fixture {
                 group_by: Box::default(),
                 calls: calls.into_boxed_slice(),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         })
         .unwrap();
@@ -1353,6 +1354,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
                 output: state,
             }]),
             grouping: AggregateGrouping::Complete,
+            empty_groups: Box::new([]),
         },
     })
     .unwrap();
@@ -1431,6 +1433,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
                 group_by: Box::default(),
                 calls: Box::from([call]),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
             Box::from([output]),
         )

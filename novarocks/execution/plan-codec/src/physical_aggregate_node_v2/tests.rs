@@ -302,6 +302,7 @@ fn node() -> p::PhysicalNode {
                 },
             ]),
             grouping: p::AggregateGrouping::Partial,
+            empty_groups: Box::new([]),
         },
     }
 }
@@ -375,6 +376,7 @@ fn expected() -> wire::PhysicalNode {
                 },
             ],
             grouping: wire::AggregateGrouping::Partial as i32,
+            empty_groups: vec![],
         })),
     }
 }
@@ -489,7 +491,7 @@ impl Fixture {
             vl(),
         )
         .unwrap();
-        let (_, calls, _) = physical(n).unwrap();
+        let (_, calls, ..) = physical(n).unwrap();
         let parameter_ids = calls
             .iter()
             .map(|call| {
@@ -675,7 +677,7 @@ fn aggregate_complete_payload_has_independent_wire_and_owned_oracles() {
             .unwrap()
             .0;
         assert_eq!(owned, n);
-        let (_, calls, _) = physical(&owned).unwrap();
+        let (_, calls, _, _) = physical(&owned).unwrap();
         assert!(
             calls
                 .iter()
@@ -727,6 +729,50 @@ fn aggregate_filter_root_zero_round_trips_as_a_present_reference() {
     let (filtered_sender, filtered_receiver) = round_trip(Some(0));
     assert_eq!(filtered_sender, unfiltered_sender + 1);
     assert_eq!(filtered_receiver, unfiltered_receiver + 1);
+}
+
+#[test]
+fn aggregate_empty_groups_keep_null_and_zero_apart() {
+    use prost::Message;
+
+    let mut original = node();
+    let p::NodeKind::Aggregate { empty_groups, .. } = &mut original.kind else {
+        unreachable!()
+    };
+    *empty_groups = Box::new([
+        Box::new([None, Some(0), None]),
+        Box::new([None, Some(i64::MAX), None]),
+    ]);
+    Fixture::new().with(
+        &original,
+        &Control::default(),
+        |values, expressions, decoded, bindings| {
+            let (wire_node, sender) =
+                encode_aggregate_node(&original, values, expressions, SOURCE, limits()).unwrap();
+            let wire_node =
+                wire::PhysicalNode::decode(wire_node.encode_to_vec().as_slice()).unwrap();
+            let groups = raw(&wire_node)
+                .unwrap()
+                .empty_groups
+                .iter()
+                .map(|group| group.keys.iter().map(|key| key.constant).collect())
+                .collect::<Vec<Vec<_>>>();
+            assert_eq!(
+                groups,
+                [[None, Some(0), None], [None, Some(i64::MAX), None]]
+            );
+            let (actual, receiver) =
+                decode_aggregate_node(&wire_node, decoded, bindings, SOURCE, limits()).unwrap();
+            assert_eq!(actual, original);
+
+            // Both directions count the groups and their keys.
+            let mut tight = limits();
+            tight.node.max_list_items = sender.list_item_count - 1;
+            assert!(encode_aggregate_node(&original, values, expressions, SOURCE, tight).is_err());
+            tight.node.max_list_items = receiver.list_item_count - 1;
+            assert!(decode_aggregate_node(&wire_node, decoded, bindings, SOURCE, tight).is_err());
+        },
+    );
 }
 
 #[test]
@@ -931,7 +977,7 @@ fn aggregate_shape_presence_enum_refs_and_received_capacities_are_not_defaults()
         let owned = decode_aggregate_node(&empty, d, a, SOURCE, limits())
             .unwrap()
             .0;
-        let (groups, calls, grouping) = physical(&owned).unwrap();
+        let (groups, calls, grouping, _) = physical(&owned).unwrap();
         assert!(groups.is_empty() && calls.is_empty());
         assert_eq!(grouping, p::AggregateGrouping::Partial);
         let mut over = expected();
@@ -1321,7 +1367,7 @@ fn aggregate_collection_counts_preserve_parent_work_once_across_batches() {
     body(&mut raw).calls[1].argument_roots = vec![1];
     let c = Control::default();
     Fixture::new().with(&n, &c, |v, e, d, a| {
-        let (groups, source_calls, _) = physical(&n).unwrap();
+        let (groups, source_calls, ..) = physical(&n).unwrap();
         let raw_calls = &match &raw.kind {
             Some(wire::physical_node::Kind::Aggregate(b)) => b,
             _ => unreachable!(),
@@ -1484,7 +1530,7 @@ fn aggregate_collection_parent_tighter_gates_preserve_work_and_nested_capacity_e
     let raw = expected();
     let c = Control::default();
     Fixture::new().with(&n, &c, |v, e, d, a| {
-        let (groups, source_calls, _) = physical(&n).unwrap();
+        let (groups, source_calls, ..) = physical(&n).unwrap();
         let b = match &raw.kind {
             Some(wire::physical_node::Kind::Aggregate(b)) => b,
             _ => unreachable!(),

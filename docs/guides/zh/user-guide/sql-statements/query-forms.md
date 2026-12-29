@@ -93,6 +93,28 @@ ORDER BY region NULLS LAST, item NULLS LAST;
 | 地区和商品、地区、总计 | `ROLLUP(region, item)` |
 | 上面三层再加跨地区的商品合计 | `CUBE(region, item)` |
 | 只要两个独立的小计和总计 | `GROUPING SETS ((region), (item), ())` |
+| 每个地区内的明细和小计，不要总计 | `region, ROLLUP(item)` |
+
+GROUP BY 可以并列写多个元素，结果取各元素分组集合的所有组合。`GROUP BY region, ROLLUP(item)` 相当于 `GROUPING SETS ((region, item), (region))`。组合后相同的集合各自输出一份，上例再写一个 `ROLLUP(item)` 时明细会出现三次。只要一份时写 `GROUP BY DISTINCT`，它按集合包含的列去重，不会合并真实的重复数据。
+
+空集合 `()` 汇总全部输入，没有输入行时仍返回一行，其中 `count` 为 0，`sum` 为 NULL。写几个空集合就有几行。
+
+ROLLUP、CUBE 和 GROUPING SETS 里只能写列名，表达式先放进派生表，否则报 `INVALID_COLUMN_REFERENCE`。并列的普通元素可以写表达式和序号。一条 GROUP BY 最多组合出 2048 个集合，超过时报 `TOO_MANY_GROUPING_SETS`。数量按书写的内容计算，DISTINCT 去重之前就检查。
+
+## 让分组键跟随输出列
+
+```sql
+SELECT region, item, sum(n) AS units
+FROM (VALUES ('A','x',2), ('A','x',3), ('B','x',4)) t(region, item, n)
+GROUP BY AUTO
+ORDER BY region;
+```
+
+`GROUP BY AUTO` 把每个不含聚合调用的输出表达式当作分组键，这里等同于 `GROUP BY region, item`，返回 A 的 5 和 B 的 4。所有输出都含聚合时按全表汇总，空表也返回一行。
+
+判断以整个输出表达式为准。`SELECT a, a + sum(b)` 可以执行，因为 a 自己也是输出。只写 `SELECT a + sum(b)` 时没有以 a 分组，会报 `EXPRESSION_NOT_AGGREGATE`。HAVING 和 ORDER BY 也只能引用这些分组键或聚合。需要按未输出的列分组时，写明普通 GROUP BY。
+
+输出中的常量和 `*` 展开的列都会成为分组键。`random()` 这类函数每写一次就是一个独立的键。标量子查询不能作为分组键，AUTO 也不能与其他分组元素一起写，两种情况都返回 `NOT_SUPPORTED`。
 
 ## 控制递归与分页
 
@@ -112,7 +134,9 @@ SELECT * FROM (VALUES 1, 2, 3) t(x)
 ORDER BY x OFFSET 1 LIMIT 1;
 ```
 
-跳过第一行，得到 2。对真实表用唯一键补全排序，并考虑翻页期间的写入。`FETCH FIRST` 和 `TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。`LIMIT` 只能截取指定行数，需要保留边界并列值时用[窗口排名](../functions/window.md)再筛选。
+跳过第一行，得到 2。也可以写成 `OFFSET 1 ROW FETCH NEXT 1 ROW ONLY`，FIRST 与 NEXT、ROW 与 ROWS 可以互换，不写数量时取一行。`LIMIT 0` 返回空结果，`FETCH FIRST 0 ROWS ONLY` 会报 `NUMERIC_VALUE_OUT_OF_RANGE`。对真实表用唯一键补全排序，并考虑翻页期间的写入。
+
+`FETCH FIRST … WITH TIES` 和 `TABLESAMPLE` 当前返回 `NOT_SUPPORTED`。需要保留边界并列值时用[窗口排名](../functions/window.md)再筛选。
 
 ## 集合运算的规则
 

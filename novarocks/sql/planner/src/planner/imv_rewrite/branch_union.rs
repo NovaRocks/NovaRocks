@@ -825,6 +825,7 @@ mod tests {
                 }],
                 output_columns: vec![output_column(1, "region"), output_column(3, "s")],
                 already_pushed: false,
+                empty_groups: vec![],
             }),
             vec![input],
             None,

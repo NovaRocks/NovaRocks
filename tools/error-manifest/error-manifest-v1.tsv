@@ -138,6 +138,7 @@ sql.analyze.table_reference_catalog_not_found	Analyze
 sql.analyze.table_reference_not_found	Analyze
 sql.analyze.table_reference_schema_not_found	Analyze
 sql.analyze.too_many_arguments	Analyze
+sql.analyze.too_many_grouping_sets	Analyze
 sql.analyze.type_mismatch	Analyze
 sql.analyze.unavailable_implementation	Analyze
 sql.analyze.unknown_catalog	Analyze

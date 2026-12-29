@@ -306,6 +306,7 @@ fn grouped_topn_completion_keeps_state_and_row_budgets_on_their_actual_producers
                             grouping: AggregateGrouping::Partial,
                             group_by: producer_keys,
                             calls: producer_calls,
+                            ..
                         } = &input.kind
                         else {
                             panic!(

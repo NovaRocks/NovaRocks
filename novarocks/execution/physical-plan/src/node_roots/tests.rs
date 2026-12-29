@@ -185,6 +185,7 @@ fn aggregate_and_grouped_topn_keep_group_argument_and_order_fields() {
             group_by: Box::new([(r(0), v(0)), (r(1), v(1))]),
             calls: Box::new([aggregate()]),
             grouping: AggregateGrouping::Complete,
+            empty_groups: Box::new([]),
         },
         1,
         &expected,

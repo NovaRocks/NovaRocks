@@ -78,6 +78,85 @@ fn typeof_parentheses_preserve_original_argument_refusals() {
 }
 
 #[test]
+fn auto_grouping_reports_the_output_or_clause_that_breaks_it() {
+    let input = "FROM (VALUES (-1, 10), (1, 20)) AS t(a, b)";
+    for (select, tail, kind, named) in [
+        (
+            "a + sum(b)",
+            "",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "a + sum(b)",
+        ),
+        (
+            "abs(a), a + count(*)",
+            "",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "a + count(*)",
+        ),
+        (
+            "abs(a), sum(b)",
+            " HAVING a = 1",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "a = 1",
+        ),
+        (
+            "abs(a), sum(b)",
+            " ORDER BY a",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "a",
+        ),
+        (
+            "b, row_number() OVER (ORDER BY a)",
+            "",
+            AnalyzeErrorKind::ExpressionNotScalar,
+            "row_number() OVER (ORDER BY a)",
+        ),
+        (
+            "a, grouping(a)",
+            "",
+            AnalyzeErrorKind::ExpressionNotScalar,
+            "grouping(a)",
+        ),
+        (
+            "a, (SELECT 1), sum(b)",
+            "",
+            AnalyzeErrorKind::UnsupportedQueryShape,
+            "(SELECT 1)",
+        ),
+        (
+            "sum(b) + (SELECT max(x) FROM (VALUES 1) u(x) WHERE x = a)",
+            "",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "",
+        ),
+    ] {
+        let sql = format!("SELECT {select} {input} GROUP BY AUTO{tail}");
+        let error = rejection(&sql, &[&Aggregate, &Numeric, &Value, &Window]);
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        if !named.is_empty() {
+            let start = if tail.is_empty() {
+                sql.find(named).unwrap()
+            } else {
+                sql.rfind(named).unwrap()
+            };
+            assert_eq!(
+                error.span().map(|span| (span.start(), span.end())),
+                Some((start, start + named.len())),
+                "{sql}: {error}"
+            );
+        }
+    }
+    // Other elements next to AUTO stay unsupported.
+    for group in ["a, AUTO", "AUTO, AUTO", "ROLLUP(a), AUTO"] {
+        let error = rejection(
+            &format!("SELECT a, count(*) {input} GROUP BY {group}"),
+            &[&Aggregate, &Numeric, &Value],
+        );
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
+    }
+}
+
+#[test]
 fn computed_operand_diagnostics_keep_the_original_left_range_and_child_error_order() {
     use novarocks_sql_parser::Span;
     for (sql, kind, span, name) in [

@@ -1,0 +1,95 @@
+-- query 3
+-- types	varchar	varchar	bigint	bigint
+region	item	units	n
+A	x	5	2
+A	y	5	1
+B	x	7	1
+NULL	x	24	2
+
+-- query 4
+-- types	varchar	varchar	integer	bigint
+region	item	units	n
+A	x	2	1
+A	x	3	1
+A	y	5	1
+
+-- query 5
+-- types	bigint
+n
+0
+
+-- query 6
+-- types	integer	bigint
+seven	n
+
+-- query 7
+-- types	varchar
+region
+A
+B
+NULL
+
+-- query 8
+-- types	integer	bigint
+k	s
+1	30
+
+-- query 9
+-- types	bigint
+s
+30
+
+-- query 10
+-- types	integer	bigint
+a	s
+-1	9
+1	21
+
+-- query 11
+-- types	integer	bigint
+a	n
+5	2
+
+-- query 12
+-- types	integer	integer	integer	bigint
+x	y	seven	n
+1	1	7	2
+2	2	7	1
+
+-- query 13
+-- types	integer	integer	bigint
+a	a	n
+1	1	2
+2	1	2
+
+-- query 14
+-- types	integer	bigint
+a	r
+2	1
+1	2
+
+-- query 15
+-- types	integer	bigint
+k	s
+1	30
+
+-- query 16
+-- types	integer	bigint
+a	s
+10	3
+20	5
+
+-- query 17
+-- types	integer
+a
+10
+
+-- query 18
+-- types	bigint
+same
+0
+
+-- query 19
+-- types	integer	bigint
+a	n
+1	2

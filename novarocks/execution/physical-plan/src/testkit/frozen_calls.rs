@@ -653,6 +653,7 @@ pub fn special_fixture_with_rows(
             group_by: Box::default(),
             calls: aggregate_calls.into_boxed_slice(),
             grouping: AggregateGrouping::Complete,
+            empty_groups: Box::new([]),
         },
     );
     let window = builder.reserve_node_id().unwrap();
@@ -864,6 +865,7 @@ pub fn wide_relation_fixture(count: usize) -> Fixture {
             group_by: Box::default(),
             calls: specifications.into_boxed_slice(),
             grouping: AggregateGrouping::Complete,
+            empty_groups: Box::new([]),
         },
     );
     let fragment = builder

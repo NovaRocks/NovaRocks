@@ -595,6 +595,7 @@ fn special_fixture_with_rows(input_rows: usize) -> RelationFixture {
                 group_by: Box::default(),
                 calls: aggregates.into_boxed_slice(),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
             expressions: None,
         })

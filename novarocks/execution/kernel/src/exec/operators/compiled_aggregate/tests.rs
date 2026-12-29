@@ -226,6 +226,7 @@ fn prepared_operator(
         key_types: factory.key_types,
         output_layout: factory.output_layout,
         output_role: factory.output_role,
+        empty_groups: factory.empty_groups,
         output: None,
         direct_intermediate: factory.direct_intermediate,
         direct_input: None,

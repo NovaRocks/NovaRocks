@@ -654,6 +654,7 @@ fn aggregate_facts_cover_exactly_the_actual_aggregate_nodes() {
                         node,
                         CompiledAggregate {
                             grouping: CompiledAggregateGrouping::Complete,
+                            empty_groups: Box::new([]),
                         },
                     )]),
                     ..CompiledProgramFacts::default()

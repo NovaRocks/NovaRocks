@@ -444,7 +444,7 @@ mod tests {
         let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
         for sql in [
             "SELECT x AS a, x AS B, row_number() OVER (ORDER BY x) AS r FROM (SELECT 1 AS x) AS t",
-            "SELECT x+1 AS a, x+1 AS B FROM (SELECT 1 AS x) AS t GROUP BY ROLLUP(x+1)",
+            "SELECT x AS a, x AS B FROM (SELECT 1 AS x) AS t GROUP BY ROLLUP(x)",
             "SELECT sum(x) AS a, sum(x) AS B FROM (SELECT 1 AS x) AS t",
         ] {
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();

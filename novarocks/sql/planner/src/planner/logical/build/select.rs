@@ -27,8 +27,9 @@ use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
-    collect_non_agg_column_refs, contains_aggregate, dedup_group_by_exprs, prepare_repeat_input,
-    project_aggregate_inputs, project_raw_aggregate_group_keys, split_projection_for_aggregate,
+    collect_non_agg_column_refs, contains_aggregate, dedup_group_by_exprs, empty_groups,
+    prepare_repeat_input, project_aggregate_inputs, project_raw_aggregate_group_keys,
+    separate_volatile_group_keys, split_projection_for_aggregate,
 };
 use super::output::{column_ref, plan_output_columns};
 use super::relation::plan_relation_scoped;
@@ -170,7 +171,6 @@ pub(super) fn plan_select_scoped(
         Some(PlanRepeatNode {
             repeat_column_ref_list: repeat_info.repeat_column_ref_list,
             repeat_column_ref_ids: repeat_info.repeat_column_ref_ids,
-            grouping_ids: repeat_info.grouping_ids,
             all_rollup_columns: repeat_info.all_rollup_columns,
             all_rollup_column_ids: repeat_info.all_rollup_column_ids,
             grouping_key_aliases,
@@ -180,6 +180,7 @@ pub(super) fn plan_select_scoped(
             virtual_tuple_id: None,
         })
     } else {
+        current = separate_volatile_group_keys(current, &mut select, factory, control)?;
         None
     };
 
@@ -264,6 +265,10 @@ pub(super) fn plan_select_scoped(
             apply_specs[index].mark_probe = Some(item.expr);
         }
         current = project_aggregate_inputs(current, &mut agg_calls, repeat.as_ref(), factory)?;
+        let empty_groups = match &repeat {
+            Some(repeat) => empty_groups(repeat, &aggregate_group_by)?,
+            None => Vec::new(),
+        };
         if let Some(repeat) = repeat {
             current = LogicalPlanNode::new(LogicalPlanKind::Repeat(repeat), vec![current], None);
         }
@@ -279,6 +284,7 @@ pub(super) fn plan_select_scoped(
                 aggregates: agg_calls,
                 output_columns,
                 already_pushed: false,
+                empty_groups,
             }),
             vec![current],
             None,
@@ -568,6 +574,7 @@ fn build_distinct(input: LogicalPlanNode, width: usize) -> Result<LogicalPlanNod
             aggregates: vec![],
             output_columns,
             already_pushed: false,
+            empty_groups: vec![],
         }),
         vec![input],
         None,

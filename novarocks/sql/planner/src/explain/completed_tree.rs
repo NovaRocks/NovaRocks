@@ -1296,6 +1296,7 @@ impl TreeContext<'_> {
                 group_by,
                 calls,
                 grouping,
+                ..
             } => {
                 let groups = text(|f| {
                     if !group_by.is_empty() {

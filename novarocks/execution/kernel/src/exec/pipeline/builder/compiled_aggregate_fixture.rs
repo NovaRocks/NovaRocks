@@ -299,6 +299,18 @@ pub(crate) fn add_aggregate(
     calls: &[CallSpec<'_>],
     grouping: AggregateGrouping,
 ) -> (NodeId, Vec<ValueId>) {
+    add_aggregate_with_empty_groups(builder, input, groups, calls, grouping, &[])
+}
+
+/// `empty_groups` exist even if no row arrives.
+pub(crate) fn add_aggregate_with_empty_groups(
+    builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
+    input: NodeId,
+    groups: &[ValueId],
+    calls: &[CallSpec<'_>],
+    grouping: AggregateGrouping,
+    empty_groups: &[Box<[Option<i64>]>],
+) -> (NodeId, Vec<ValueId>) {
     let node = builder.reserve_node_id().unwrap();
     let input_properties = builder.node_output_properties(input).unwrap().clone();
     let group_by = groups
@@ -422,6 +434,7 @@ pub(crate) fn add_aggregate(
                 group_by: group_by.into_boxed_slice(),
                 calls: physical_calls.into_boxed_slice(),
                 grouping,
+                empty_groups: empty_groups.into(),
             },
         })
         .unwrap();

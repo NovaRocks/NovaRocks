@@ -162,6 +162,10 @@ pub(crate) struct LogicalAggregateNode {
     pub aggregates: Vec<AggregateCall>,
     pub output_columns: Vec<OutputColumn>,
     pub already_pushed: bool,
+    /// The groups that exist even without input rows, one per empty grouping
+    /// set. Each has a value for every key: NULL, or the constant that Repeat
+    /// writes for that set.
+    pub empty_groups: Vec<Vec<Option<i64>>>,
 }
 
 #[allow(dead_code)]
@@ -347,6 +351,7 @@ mod plan_tests {
             aggregates: vec![],
             output_columns: vec![],
             already_pushed: false,
+            empty_groups: vec![],
         };
         assert!(!node.already_pushed);
     }

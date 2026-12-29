@@ -175,6 +175,7 @@ impl AnalyzerContext<'_> {
                         original.sort_key.span(),
                         false,
                     )?;
+                    self.check_auto_grouped(&inputs, original.sort_key.span())?;
                 }
                 bind_outputs(key, &scope);
             }

@@ -564,6 +564,7 @@ mod tests {
                 }],
                 output_columns: Vec::new(),
                 already_pushed: false,
+                empty_groups: vec![],
             }),
             vec![input],
             None,

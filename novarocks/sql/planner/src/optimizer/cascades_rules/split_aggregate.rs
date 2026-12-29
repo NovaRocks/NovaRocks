@@ -67,7 +67,8 @@ impl Rule for SplitAggregateRule {
                 .skip(agg.group_by.len())
                 .cloned()
                 .collect(),
-        );
+        )
+        .with_empty_groups(agg.output_layout.empty_groups.clone());
         remember_group_key_output_displays(&mut memo.scalars, &agg.group_by, &local_output_columns);
         let local_group_by = aggregate_group_key_output_ref(
             &mut memo.scalars,
@@ -80,7 +81,9 @@ impl Rule for SplitAggregateRule {
             &local_group_by,
             &agg.output_layout.group_key_columns,
         );
-        let global_output_layout = agg.output_layout.clone();
+        // The local stage starts the empty groups, on every task. The global
+        // stage merges them with the rows of other tasks.
+        let global_output_layout = agg.output_layout.clone().with_empty_groups(Vec::new());
         let state_inputs = local_output_layout
             .aggregate_columns
             .iter()

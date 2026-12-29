@@ -630,6 +630,7 @@ fn add_count(
                 group_by: Box::default(),
                 calls: Box::from([count.call(id, phase, arguments, output)]),
                 grouping,
+                empty_groups: Box::new([]),
             },
         })
         .unwrap();

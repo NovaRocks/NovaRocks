@@ -185,6 +185,7 @@ fn plan_shape(
                 grouping,
                 group_by,
                 calls,
+                ..
             } => format!("aggregate {grouping:?} {} {}", group_by.len(), calls.len()),
             NodeKind::ExchangeSource { edge, .. } => {
                 let edge = &plan.edges()[edge];

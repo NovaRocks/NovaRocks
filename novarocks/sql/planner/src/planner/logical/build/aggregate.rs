@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::analysis::expr_display::{agg_call_display_name_from_parts, typed_expr_display_name};
-use crate::analysis::walk::{Visit, walk_expression_observed};
+use crate::analysis::walk::{Visit, rewrite_expression, walk_expression_observed};
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
@@ -52,6 +52,10 @@ pub(super) fn prepare_repeat_input(
         .map(|(idx, name)| (name.clone(), format!("__repeat_group_key_{idx}")))
         .collect();
     if grouping_key_aliases.is_empty() {
+        // Only empty sets: Repeat just numbers its copies of the input.
+        repeat_info.repeat_column_ref_ids =
+            vec![Vec::new(); repeat_info.repeat_column_ref_list.len()];
+        repeat_info.grouping_fn_arg_ids = vec![Vec::new(); repeat_info.grouping_fn_args.len()];
         return Ok(grouping_key_aliases);
     }
 
@@ -176,8 +180,12 @@ pub(super) fn prepare_repeat_input(
     // Rewrite grouping keys and their post-aggregate uses to materialized
     // Repeat slots. Aggregate arguments and aggregate-local ordering keep
     // original row inputs so rolled-up levels do not aggregate forced NULLs.
-    for gb_expr in &mut select.group_by {
-        substitute_expr_in_place(gb_expr, &substitutions, control)?;
+    for (index, gb_expr) in select.group_by.iter_mut().enumerate() {
+        // Equal volatile keys keep a slot each, so a key finds its own by position.
+        match substitutions.get(index) {
+            Some(own) => *gb_expr = own.replacement.clone(),
+            None => substitute_expr_in_place(gb_expr, &substitutions, control)?,
+        }
     }
     for item in &mut select.projection {
         substitute_expr_in_place(&mut item.expr, &substitutions, control)?;
@@ -417,6 +425,50 @@ pub(super) fn project_aggregate_inputs(
     ))
 }
 
+/// The groups that empty grouping sets produce even without input rows.
+pub(super) fn empty_groups(
+    repeat: &PlanRepeatNode,
+    group_by: &[TypedExpr],
+) -> Result<Vec<Vec<Option<i64>>>, SqlCompileError> {
+    repeat
+        .repeat_column_ref_ids
+        .iter()
+        .enumerate()
+        .filter(|(_, set)| set.is_empty())
+        .map(|(index, _)| {
+            group_by
+                .iter()
+                .map(|key| {
+                    let written = direct_column_ref_id(key).and_then(|id| {
+                        repeat
+                            .grouping_fn_ids
+                            .iter()
+                            .position(|(_, output)| *output == id)
+                    });
+                    let Some(written) = written else {
+                        return Ok(None);
+                    };
+                    let arguments = repeat.grouping_fn_arg_ids[written].len();
+                    let value = if arguments == 0 {
+                        i64::try_from(index).ok()
+                    } else {
+                        // Every argument is absent from an empty set.
+                        u32::try_from(arguments)
+                            .ok()
+                            .and_then(|arguments| 1_i64.checked_shl(arguments))
+                            .and_then(|next| next.checked_sub(1))
+                    };
+                    value.map(Some).ok_or_else(|| {
+                        SqlCompileError::InvalidRequest(
+                            "a grouping column of an empty set exceeds BIGINT".into(),
+                        )
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Route complete groups by their original computed keys. A separate input
 /// column leaves the post-aggregate output identity and call inputs intact.
 pub(super) fn project_raw_aggregate_group_keys(
@@ -447,6 +499,102 @@ pub(super) fn project_raw_aggregate_group_keys(
             qualifier: None,
             column: name,
         };
+    }
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items,
+            output_qualifier: None,
+        }),
+        vec![current],
+        None,
+    ))
+}
+
+/// Give equally written volatile keys one input column each. Such keys draw
+/// their values independently, so they must not become one key.
+pub(super) fn separate_volatile_group_keys(
+    current: LogicalPlanNode,
+    select: &mut super::select::PlanningSelect,
+    factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
+    let mut repeated: Vec<Vec<usize>> = Vec::new();
+    for (index, key) in select.group_by.iter().enumerate() {
+        if crate::analysis::expr_identity::expression_is_deterministic(key, control)? {
+            continue;
+        }
+        let mut same = None;
+        for (position, keys) in repeated.iter().enumerate() {
+            if typed_expr_semantically_eq(&select.group_by[keys[0]], key, control)? {
+                same = Some(position);
+                break;
+            }
+        }
+        match same {
+            Some(position) => repeated[position].push(index),
+            None => repeated.push(vec![index]),
+        }
+    }
+    repeated.retain(|keys| keys.len() > 1);
+    if repeated.is_empty() {
+        return Ok(current);
+    }
+    let mut items = pass_through_input(&current)?;
+    for keys in repeated {
+        let written = select.group_by[keys[0]].clone();
+        for index in &keys {
+            let name = format!("__volatile_group_key_{index}");
+            let output_column_id = factory.create(None, name.clone(), written.value_type.clone());
+            items.push(ProjectItem {
+                expr: written.clone(),
+                output_name: name.clone(),
+                output_column_id,
+            });
+            select.group_by[*index].kind = ExprKind::ColumnRef {
+                column_id: output_column_id,
+                qualifier: None,
+                column: name,
+            };
+        }
+        // The outputs were written in the order of the keys that they own.
+        let mut owners = keys.iter();
+        for item in &mut select.projection {
+            if typed_expr_semantically_eq(&item.expr, &written, control)?
+                && let Some(index) = owners.next()
+            {
+                item.expr = select.group_by[*index].clone();
+            }
+        }
+        // Any other mention reads the first key.
+        let first = select.group_by[keys[0]].clone();
+        for expr in select
+            .projection
+            .iter_mut()
+            .map(|item| &mut item.expr)
+            .chain(select.having.as_mut())
+            .chain(select.sort_keys.iter_mut())
+        {
+            let mut failure = None;
+            rewrite_expression(expr, &mut |expr| {
+                if failure.is_some() || matches!(expr.kind, ExprKind::AggregateCall { .. }) {
+                    return false;
+                }
+                match typed_expr_semantically_eq(expr, &written, control) {
+                    Ok(true) => {
+                        *expr = first.clone();
+                        false
+                    }
+                    Ok(false) => true,
+                    Err(error) => {
+                        failure = Some(error);
+                        false
+                    }
+                }
+            });
+            if let Some(error) = failure {
+                return Err(error);
+            }
+        }
     }
     Ok(LogicalPlanNode::new(
         LogicalPlanKind::Project(PlanProjectNode {

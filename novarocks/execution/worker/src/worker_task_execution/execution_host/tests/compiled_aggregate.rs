@@ -266,6 +266,7 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
                 group_by: Box::from([(root, key)]),
                 calls: calls.into_boxed_slice(),
                 grouping: AggregateGrouping::Complete,
+                empty_groups: Box::new([]),
             },
         })
         .unwrap();

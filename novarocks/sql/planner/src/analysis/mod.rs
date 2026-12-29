@@ -143,8 +143,6 @@ pub(crate) struct RepeatInfo {
     pub repeat_column_ref_list: Vec<Vec<String>>,
     /// For each repeat level, the ColumnIds that are NON-null.
     pub repeat_column_ref_ids: Vec<Vec<ColumnId>>,
-    /// Grouping ID bitmap for each level. Bit=1 means column is NULLed.
-    pub grouping_ids: Vec<u64>,
     /// All rollup column names.
     pub all_rollup_columns: Vec<String>,
     /// All rollup ColumnIds.

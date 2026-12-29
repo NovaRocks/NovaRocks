@@ -97,9 +97,12 @@ pub enum CompiledAggregateGrouping {
 }
 
 /// Compiled-only facts of one actual `Aggregate` node.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompiledAggregate {
     pub grouping: CompiledAggregateGrouping,
+    /// The groups that exist even without input rows. Each has a value for
+    /// every key: NULL or an Int64 constant.
+    pub empty_groups: Box<[Box<[Option<i64>]>]>,
 }
 
 /// Whether a local operator may complete before it receives input EOS.
@@ -796,12 +799,19 @@ fn validate_aggregates_core(
         match (node.kind(), fact) {
             (
                 ProgramNodeKind::Aggregate {
+                    group_by,
                     functions,
                     need_finalize,
                     ..
                 },
                 Some(fact),
             ) => {
+                for group in &fact.empty_groups {
+                    work.step().map_err(LocalProgramCompileError::Control)?;
+                    if group.is_empty() || group.len() != group_by.len() {
+                        return Err(LocalProgramCompileError::AggregateMismatch(id));
+                    }
+                }
                 if *need_finalize
                     && !functions.is_empty()
                     && fact.grouping == CompiledAggregateGrouping::Partial

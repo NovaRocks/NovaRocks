@@ -69,18 +69,18 @@ FROM (VALUES 1,NULL) t(x);
 
 ## GROUP BY、多级汇总和转列
 
-`GROUP BY AUTO` 不支持。把每个非聚合投影表达式列入普通 GROUP BY，并在新增投影时同步更新。固定列的小计可用单个 [GROUPING SETS、ROLLUP 或 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)。目标不接受 `GROUP BY DISTINCT`，也不接受普通列与复杂分组元素混用。
+[`GROUP BY AUTO`](../sql-statements/query-forms.md#让分组键跟随输出列) 可单独使用。它与其他分组元素混用时，或不含聚合的输出中有标量子查询时，目标返回 `NOT_SUPPORTED`，改为在普通 GROUP BY 中列出各键，标量子查询先放进派生表。普通列、`()`、[GROUPING SETS、ROLLUP 和 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)可以混写，`GROUP BY DISTINCT` 也可以直接使用。集合数量上限固定为 2048，目标没有 `max_grouping_sets` 会话属性。
 
-源端的 `GROUP BY region, ROLLUP(item)` 产生两层结果。显式写出完整分组集合，注意每一层都保留 region。
+`GROUP BY region, ROLLUP(item)` 产生两层结果，每一层都保留 region。
 
 ```sql
 SELECT region,item,sum(n) AS units,grouping(item) AS subtotal
 FROM (VALUES ('A','x',2),('A','y',3),('B','x',4)) t(region,item,n)
-GROUP BY GROUPING SETS ((region,item),(region))
+GROUP BY region, ROLLUP(item)
 ORDER BY region, item NULLS LAST;
 ```
 
-应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。简单去重会改变输出。
+应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。加上 DISTINCT 会改变输出。
 
 [Trino PIVOT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/pivot.md) 在目标端不可用。对于固定的 x、y 两列及求和，可分别写 `sum(n) FILTER (WHERE item='x')` 和 `sum(n) FILTER (WHERE item='y')`，再按 region 分组。B 的 y 应为 NULL，不能擅自补成零。每个非聚合列、透视值集合、输出列名和空组规则都要与原查询核对。
 
@@ -90,7 +90,7 @@ ORDER BY region, item NULLS LAST;
 |---|---|
 | `sum(n) FILTER (WHERE ...) OVER (...)` | 两端共同限制。普通聚合可以用 FILTER。保留明细时改用 [sum(CASE WHEN ... THEN n END) OVER](results.md#窗口与数组序号)。所有行都不满足时检查 NULL |
 | `COUNT(DISTINCT id) OVER (...)` | [484 的窗口用例](https://github.com/trinodb/trino/blob/484/core/trino-main/src/test/java/io/trino/sql/query/TestWindow.java#L284-L314)包含 DISTINCT 聚合。保留原分区、排序和帧即可计算[累计与滚动人数](../functions/window-frame.md#累计与滚动去重计数)。`COUNT_IF(DISTINCT p) OVER (...)` 只在帧内存在 TRUE 时返回 1，否则返回 0。其他聚合按函数核对 |
-| `OFFSET … FETCH FIRST n ROWS ONLY` | 目标拒绝 FETCH FIRST。明确排序和数量后用 `OFFSET … LIMIT n`。两端升降序默认都是 NULLS LAST |
+| `OFFSET … FETCH FIRST n ROWS ONLY` | 可以直接使用，数量的默认值和错误与源端一致。两端升降序默认都是 NULLS LAST |
 | `FETCH FIRST n ROWS WITH TIES` | 没有对应子句。无 OFFSET 时按原键取 [rank() <= n](results.md#先确定哪几行会入选)。窗口内不能多加唯一键，否则并列行会被拆开。已有 OFFSET 时，先依原次序跳过行再核实并列边界 |
 | `UNION ALL`、`CORRESPONDING` | 按位置对齐的 UNION ALL 保留重复。目标拒绝 CORRESPONDING，先显式投影同名列并对齐次序、类型与列名 |
 
