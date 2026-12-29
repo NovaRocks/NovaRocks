@@ -18,6 +18,7 @@
 //! Scenario-owned Iceberg REST services, MinIO, and their exact teardown.
 
 pub mod oss;
+pub mod shared_minio;
 use anyhow::{Context, Result, bail, ensure};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
@@ -77,11 +78,44 @@ pub struct IsolatedIcebergRestEndpoints {
     pub compose_project: String,
 }
 
-/// The private object store of one fixture, addressed by exact `s3://` location.
+#[derive(Clone, Debug)]
+enum WarehouseScope {
+    Private([String; 2]),
+    Shared(String),
+}
+
+impl WarehouseScope {
+    fn roots(&self) -> &[String] {
+        match self {
+            Self::Private(roots) => roots,
+            Self::Shared(root) => std::slice::from_ref(root),
+        }
+    }
+
+    fn check_object(&self, location: &str) -> Result<()> {
+        if let Self::Shared(root) = self {
+            let relative = location
+                .strip_prefix(root)
+                .and_then(|path| path.strip_prefix('/'))
+                .context("object outside this scenario warehouse")?;
+            let decoded = percent_encoding::percent_decode_str(relative).decode_utf8()?;
+            ensure!(
+                !decoded.is_empty()
+                    && !decoded
+                        .split(['/', '\\'])
+                        .any(|part| matches!(part, "." | "..")),
+                "object escapes the shared warehouse"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Direct object access for one fixture, addressed by exact `s3://` location.
 #[derive(Clone, Debug)]
 pub struct FixtureObjectStore {
     endpoint: String,
-    warehouses: [String; 2],
+    warehouses: WarehouseScope,
     identity: IsolatedS3Identity,
     work_limit: Option<Instant>,
 }
@@ -147,6 +181,7 @@ impl FixtureObjectStore {
         location: &str,
         body: Vec<u8>,
     ) -> Result<Option<reqwest::blocking::Response>> {
+        self.warehouses.check_object(location)?;
         self.request(method, location, body, "")
     }
 
@@ -178,8 +213,9 @@ impl FixtureObjectStore {
                 && table
                     .split('/')
                     .all(|part| !matches!(part, "" | "." | ".."))
-                && self.warehouses.iter().any(|warehouse| location
-                    .starts_with(&format!("{}/", warehouse.trim_end_matches('/')))),
+                && (matches!(&self.warehouses, WarehouseScope::Shared(root) if location == root)
+                    || self.warehouses.roots().iter().any(|warehouse| location
+                        .starts_with(&format!("{}/", warehouse.trim_end_matches('/'))))),
             "metadata listing requires a table within the private warehouse"
         );
         let prefix = if metadata_only {
@@ -239,7 +275,7 @@ impl FixtureObjectStore {
         let (bucket, _) = path
             .split_once('/')
             .context("fixture object URI lacks key")?;
-        let owns_bucket = self.warehouses.iter().any(|warehouse| {
+        let owns_bucket = self.warehouses.roots().iter().any(|warehouse| {
             warehouse
                 .strip_prefix("s3://")
                 .is_some_and(|value| value.split('/').next() == Some(bucket))
@@ -1071,10 +1107,10 @@ impl IsolatedIcebergRestFixture {
     pub fn object_store(&self) -> FixtureObjectStore {
         FixtureObjectStore {
             endpoint: self.endpoints.minio_endpoint.clone(),
-            warehouses: [
+            warehouses: WarehouseScope::Private([
                 self.endpoints.rest_warehouse.clone(),
                 self.endpoints.rest_mv_warehouse.clone(),
-            ],
+            ]),
             identity: self.minio_root_identity.clone(),
             work_limit: self.work_limit,
         }
@@ -3197,6 +3233,27 @@ mod tests {
     }
 
     #[test]
+    fn shared_warehouse_confines_oracle_access_to_one_scenario() {
+        let scope = WarehouseScope::Shared("s3://warehouse/run".into());
+        scope
+            .check_object("s3://warehouse/run/ns/t/k%3D1/part.parquet")
+            .unwrap();
+        for path in [
+            "run",
+            "run-other/file",
+            "run/../file",
+            "run/%2E%2E/file",
+            "run/ns%2F..%2F../x",
+        ] {
+            assert!(
+                scope
+                    .check_object(&format!("s3://warehouse/{path}"))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn object_paths_accept_locations_and_observed_request_paths() {
         for path in ["warehouse/k=a b/f.parquet", "warehouse/k%3Da%20b/f.parquet"] {
             assert_eq!(encode_object_path(path), "warehouse/k%3Da%20b/f.parquet");
@@ -3209,7 +3266,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let store = FixtureObjectStore {
             endpoint: format!("http://{}", listener.local_addr().unwrap()),
-            warehouses: ["s3://owned/root".into(), "s3://other".into()],
+            warehouses: WarehouseScope::Private(["s3://owned/root".into(), "s3://other".into()]),
             identity: IsolatedS3Identity {
                 access_key_id: "test".into(),
                 secret_access_key: "secret".into(),

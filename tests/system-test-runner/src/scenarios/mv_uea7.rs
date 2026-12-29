@@ -23,6 +23,7 @@ use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     FixtureObjectStore, IsolatedIcebergRestFixture, LocalWarehouseRestFixture,
     oss::{OssConfig, OssWarehouse},
+    shared_minio::{SharedMinio, SharedMvWarehouse},
 };
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -67,6 +68,7 @@ pub(super) struct ManagedMvRestFixture {
 
 enum ManagedStorage {
     Compose(Box<IsolatedIcebergRestFixture>),
+    Shared(Box<SharedMvWarehouse>),
     Oss(Box<(OssWarehouse, LocalWarehouseRestFixture)>),
 }
 
@@ -127,7 +129,11 @@ impl ManagedMvRestFixture {
     pub(super) fn start_with_selected_storage(root: &Path, deadline: Instant) -> Result<Self> {
         match Self::start_shared_warehouse(root, deadline)? {
             Some(rest) => Ok(rest),
-            None => Self::start_unbound(root, deadline),
+            None => Ok(Self {
+                rest: ManagedStorage::Shared(Box::new(SharedMinio::load()?.start(root, deadline)?)),
+                view_storage: true,
+                recording: None,
+            }),
         }
     }
 
@@ -145,6 +151,7 @@ impl ManagedMvRestFixture {
 
     pub(super) fn mv_object_store(&self) -> MvObjectStore {
         match &self.rest {
+            ManagedStorage::Shared(rest) => MvObjectStore::Local(rest.store()),
             ManagedStorage::Compose(rest) => MvObjectStore::Local(rest.object_store()),
             ManagedStorage::Oss(rest) => MvObjectStore::Oss(rest.0.clone()),
         }
@@ -153,6 +160,7 @@ impl ManagedMvRestFixture {
     pub(super) fn object_proxy(&self) -> Result<S3WriteFault> {
         let timeout = Duration::from_secs(30);
         match &self.rest {
+            ManagedStorage::Shared(rest) => S3WriteFault::start(rest.endpoint(), timeout),
             ManagedStorage::Compose(rest) => {
                 S3WriteFault::start(&rest.endpoints().minio_endpoint, timeout)
             }
@@ -164,6 +172,10 @@ impl ManagedMvRestFixture {
 
     pub(super) fn delayed_object_proxy(&self) -> Result<DelayedS3Proxy> {
         match &self.rest {
+            ManagedStorage::Shared(rest) => DelayedS3Proxy::start(DelayedS3Config {
+                downstream: rest.endpoint().to_owned(),
+                delay: Duration::ZERO,
+            }),
             ManagedStorage::Compose(rest) => DelayedS3Proxy::start(DelayedS3Config {
                 downstream: rest.endpoints().minio_endpoint.clone(),
                 delay: Duration::ZERO,
@@ -308,6 +320,7 @@ impl ManagedMvRestFixture {
 
     pub(super) fn warehouse(&self) -> &str {
         match &self.rest {
+            ManagedStorage::Shared(rest) => rest.warehouse(),
             ManagedStorage::Compose(rest) if self.view_storage => {
                 &rest.endpoints().rest_mv_warehouse
             }
@@ -359,12 +372,15 @@ impl ManagedMvRestFixture {
     pub(super) fn rest_fixture(&self) -> Result<&IsolatedIcebergRestFixture> {
         match &self.rest {
             ManagedStorage::Compose(rest) => Ok(rest),
-            ManagedStorage::Oss(_) => bail!("this fixture requires a local Compose object store"),
+            ManagedStorage::Oss(_) | ManagedStorage::Shared(_) => {
+                bail!("this fixture requires a local Compose object store")
+            }
         }
     }
 
     pub(super) fn rest_uri(&self) -> &str {
         let endpoints = match &self.rest {
+            ManagedStorage::Shared(rest) => return rest.uri(),
             ManagedStorage::Compose(rest) => rest.endpoints(),
             ManagedStorage::Oss(storage) => return storage.1.uri(),
         };
@@ -380,6 +396,7 @@ impl ManagedMvRestFixture {
             recording.shutdown()?;
         }
         match &mut self.rest {
+            ManagedStorage::Shared(rest) => rest.shutdown(),
             ManagedStorage::Compose(rest) => rest
                 .shutdown()
                 .context("shutdown private managed MV REST fixture"),
@@ -409,7 +426,7 @@ impl ManagedCatalogs {
         proxy: Option<&str>,
         properties: BTreeMap<String, String>,
     ) {
-        let definition = match &fixture.rest {
+        let (endpoint, identity) = match &fixture.rest {
             ManagedStorage::Oss(storage) => {
                 if let Some(proxy) = proxy {
                     for env in [&mut self.environment.fe, &mut self.environment.be] {
@@ -420,41 +437,43 @@ impl ManagedCatalogs {
                 let scope = format!("storage-scope-{}.json", self.definitions.len());
                 self.scopes
                     .insert(scope.clone(), vec![format!("{}/", fixture.warehouse())]);
-                oss_catalog(
+                self.definitions.push(oss_catalog(
                     &storage.0,
                     catalog,
                     rest_uri,
                     proxy.is_some(),
                     &scope,
                     properties,
-                )
+                ));
+                return;
             }
-            ManagedStorage::Compose(rest) => {
-                let prefix = format!("NOVAROCKS_{}_S3", catalog.to_ascii_uppercase());
-                let access = format!("{prefix}_ACCESS_KEY_ID");
-                let secret = format!("{prefix}_SECRET_ACCESS_KEY");
-                let identity = rest.static_s3_identity();
-                for env in [&mut self.environment.fe, &mut self.environment.be] {
-                    env.insert(access.clone(), identity.access_key_id.clone());
-                    env.insert(secret.clone(), identity.secret_access_key.clone());
-                }
-                let mut definition = role_local_rest_catalog(
-                    catalog,
-                    rest_uri,
-                    fixture.warehouse(),
-                    proxy.unwrap_or(&rest.endpoints().minio_endpoint),
-                    (&access, &secret),
-                    properties,
-                );
-                definition.extension = fixture.view_storage.then(|| {
-                    BTreeMap::from([(
-                        "iceberg.rest.view-storage-table.enabled".into(),
-                        "true".into(),
-                    )])
-                });
-                definition
-            }
+            ManagedStorage::Compose(rest) => (
+                rest.endpoints().minio_endpoint.as_str(),
+                rest.static_s3_identity(),
+            ),
+            ManagedStorage::Shared(rest) => (rest.endpoint(), rest.identity().clone()),
         };
+        let prefix = format!("NOVAROCKS_{}_S3", catalog.to_ascii_uppercase());
+        let access = format!("{prefix}_ACCESS_KEY_ID");
+        let secret = format!("{prefix}_SECRET_ACCESS_KEY");
+        for env in [&mut self.environment.fe, &mut self.environment.be] {
+            env.insert(access.clone(), identity.access_key_id.clone());
+            env.insert(secret.clone(), identity.secret_access_key.clone());
+        }
+        let mut definition = role_local_rest_catalog(
+            catalog,
+            rest_uri,
+            fixture.warehouse(),
+            proxy.unwrap_or(endpoint),
+            (&access, &secret),
+            properties,
+        );
+        definition.extension = fixture.view_storage.then(|| {
+            BTreeMap::from([(
+                "iceberg.rest.view-storage-table.enabled".into(),
+                "true".into(),
+            )])
+        });
         self.definitions.push(definition);
     }
 

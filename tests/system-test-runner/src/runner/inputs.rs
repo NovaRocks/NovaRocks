@@ -6,7 +6,10 @@ use super::{LaunchBatch, Scenario, scenario_id};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    isolated_iceberg_rest::{ImageIssue, PrivateRestInputs, inspect_local_image, oss::OssConfig},
+    isolated_iceberg_rest::{
+        ImageIssue, PrivateRestInputs, inspect_local_image, oss::OssConfig,
+        shared_minio::SharedMinio,
+    },
     reference_inputs::{self, ReferenceInput, ResolvedReference},
     role_template_digest,
 };
@@ -138,6 +141,12 @@ impl Checks {
                     self.input = "private OSS catalog".into();
                     OssConfig::check_inputs()?;
                     facts["storage"] = json!("aliyun-oss");
+                    ScenarioFixture::PrivateLocalMvRest
+                }
+                ScenarioFixture::PrivateMvRest | ScenarioFixture::PrivateAggregateRest => {
+                    self.input = "shared MinIO warehouse".into();
+                    SharedMinio::load()?;
+                    facts["storage"] = json!("minio");
                     ScenarioFixture::PrivateLocalMvRest
                 }
                 fixture => fixture,
@@ -307,12 +316,14 @@ fn executable(path: &Path) -> bool {
 fn private_profile(fixture: ScenarioFixture) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
-        PrivateRest | PrivateMvRest | PrivateAggregateRest => Some(PrivateRestInputs::Compose),
+        PrivateRest => Some(PrivateRestInputs::Compose),
         PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
         PrivateWarehouseRest
         | PrivateLocalWarehouseRest
         | PublishedDatasetWithPrivateLocalWarehouseRest => Some(PrivateRestInputs::Local),
-        PrivateLocalMvRest => Some(PrivateRestInputs::LocalMv),
+        PrivateMvRest | PrivateAggregateRest | PrivateLocalMvRest => {
+            Some(PrivateRestInputs::LocalMv)
+        }
         PublicationRest => Some(PrivateRestInputs::Publication),
         _ => Option::None,
     }
