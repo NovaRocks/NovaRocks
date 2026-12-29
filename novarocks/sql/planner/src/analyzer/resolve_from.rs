@@ -398,12 +398,13 @@ impl<'a> super::AnalyzerContext<'a> {
             ast::Relation::TableFunction(node) => self.analyze_table_function(node, alias),
             ast::Relation::JsonTable(node) => self.analyze_json_table(node, alias, outer_scope),
             ast::Relation::Sampled(node) => self.analyze_sampled_relation(node, alias),
-            ast::Relation::PatternRecognition(_)
-            | ast::Relation::Pivot(_)
-            | ast::Relation::Nearest(_) => Err(AnalyzeError::unsupported_expression(
-                "relation profile is not supported",
-                factor.span(),
-            )),
+            ast::Relation::Pivot(node) => self.analyze_pivot(node, alias),
+            ast::Relation::PatternRecognition(_) | ast::Relation::Nearest(_) => {
+                Err(AnalyzeError::unsupported_expression(
+                    "relation profile is not supported",
+                    factor.span(),
+                ))
+            }
         }
     }
 
@@ -1059,10 +1060,19 @@ impl<'a> super::AnalyzerContext<'a> {
         subquery: &ast::Query,
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        let resolved_query = self.analyze_query(subquery)?;
+        self.derived_relation(resolved_query, alias)
+    }
+
+    /// The rows of a query as a relation of the enclosing FROM clause.
+    pub(super) fn derived_relation(
+        &self,
+        resolved_query: ResolvedQuery,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         // Without an alias, the columns answer to their own names only.
         let alias_name = alias.as_ref().map(|a| a.name.value.clone());
 
-        let resolved_query = self.analyze_query(subquery)?;
         let output_columns = derived_table_output_columns(&resolved_query.output_columns, alias)?;
 
         // Build scope from subquery output columns.

@@ -79,6 +79,8 @@ pub(super) enum ScalarSite {
     JsonTableInput,
     JsonTableParameter,
     JsonTableDefault,
+    PivotValue,
+    GroupBy,
 }
 
 impl ScalarSite {
@@ -94,6 +96,12 @@ impl ScalarSite {
             }
             Self::JsonTableDefault => {
                 "default expression for JSON_TABLE column cannot contain aggregations, window functions or grouping operations"
+            }
+            Self::PivotValue => {
+                "PIVOT IN clause cannot contain aggregations, window functions or grouping operations"
+            }
+            Self::GroupBy => {
+                "GROUP BY clause cannot contain aggregations, window functions or grouping operations"
             }
         }
     }
@@ -1411,7 +1419,7 @@ impl<'a> super::AnalyzerContext<'a> {
             ),
         })
     }
-    fn analyze_comparison_predicate(
+    pub(super) fn analyze_comparison_predicate(
         &self,
         left: &ast::Expr,
         operator: novarocks_scalar_types::OperatorFunction,

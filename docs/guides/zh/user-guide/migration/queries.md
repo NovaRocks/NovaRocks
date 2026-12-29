@@ -82,7 +82,7 @@ ORDER BY region, item NULLS LAST;
 
 应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。加上 DISTINCT 会改变输出。
 
-[Trino PIVOT](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/pivot.md) 在目标端不可用。对于固定的 x、y 两列及求和，可分别写 `sum(n) FILTER (WHERE item='x')` 和 `sum(n) FILTER (WHERE item='y')`，再按 region 分组。B 的 y 应为 NULL，不能擅自补成零。每个非聚合列、透视值集合、输出列名和空组规则都要与原查询核对。
+[PIVOT](../sql-statements/query-forms.md#把取值转成列)支持一个透视列和一个聚合调用。一次写多个聚合、用元组透视多列，或在 PIVOT 内使用 FILTER、GROUPING SETS、ROLLUP、CUBE 时返回 `NOT_SUPPORTED`。这时可按取值分别写 `sum(n) FILTER (WHERE item='x')`，再按 region 分组。列名和空值规则与 Trino 484 相同，没有别名的列以取值文本命名，例如 `'x'`。
 
 ## 窗口、分页和集合
 

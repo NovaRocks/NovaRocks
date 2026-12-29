@@ -131,6 +131,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/group_concat_persisted_semantics`
 - `sql-case:aggregate/grouping_sets_original_aggregate_input`
 - `sql-case:aggregate/ordered_aggregate_topn`
+- `sql-case:aggregate/pivot`
 - `sql-case:aggregate/pushdown_topn_to_preagg_result`
 - `sql-case:aggregate/scalar_integer_mutation_domain`
 - `sql-case:aggregate/scalar_integer_persistent_domain`

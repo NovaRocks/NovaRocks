@@ -326,7 +326,6 @@ fn assert_relation_capability(source: &str, owner: &str, gate: &str) {
         )
     } else {
         match (gate, unaliased_select_relation(&query)) {
-            ("pivot", Relation::Pivot(node)) => ("PIVOT is not supported", node.span),
             ("match_recognize", Relation::PatternRecognition(node)) => {
                 ("MATCH_RECOGNIZE is not supported", node.span)
             }
@@ -356,6 +355,36 @@ fn assert_relation_capability(source: &str, owner: &str, gate: &str) {
     );
     assert_eq!(error.message(), reason, "{owner}");
     assert_eq!(actual_span, owner_span, "{owner}: {source}");
+}
+
+fn assert_pivot(source: &str, owner: &str) {
+    // Supply the calls, values and key the grammar sample leaves open.
+    let source = source
+        .replace("( ? , ? FOR", "( count(*) , count(*) FOR")
+        .replace("( ? FOR", "( count(*) FOR")
+        .replace("GROUP BY ?", "GROUP BY x")
+        .replace("x ( x )", "x ( y )")
+        .replace('?', "1");
+    let query = parse_query(&source).unwrap_or_else(|error| panic!("{owner}: {error:?}"));
+    let result = analyze(
+        sql_catalog![Numeric, Value, Aggregate],
+        &query,
+        &NoCatalog,
+        "default",
+    );
+    let refusal = if source.contains("count(*) , count(*)") {
+        Some(AnalyzeErrorKind::MissingColumnAliases)
+    } else if source.contains("FOR ( x , x )") || source.contains("( ( 1 , 1 )") {
+        Some(AnalyzeErrorKind::InvalidArgument)
+    } else {
+        None
+    };
+    match (result, refusal) {
+        (Ok(_), None) => {}
+        (Err(error), Some(kind)) => assert_eq!(error.kind(), kind, "{owner}: {error}"),
+        (Ok(_), Some(kind)) => panic!("{owner}: expected {kind:?}"),
+        (Err(error), None) => panic!("{owner}: {source}: {error}"),
+    }
 }
 
 fn assert_unknown_table_function(source: &str, owner: &str) {
@@ -407,7 +436,7 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
         .lines()
         .collect();
     let mut covered = std::collections::BTreeSet::new();
-    let (mut capability, mut unknown, mut absent) = (0, 0, 0);
+    let (mut capability, mut unknown, mut absent, mut pivot) = (0, 0, 0, 0);
     for line in include_str!("../trino_relation_capability_cases.tsv")
         .lines()
         .skip(1)
@@ -434,13 +463,17 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
                 assert_single_analyzed_type(&source, FunctionValueType::new(DataType::Int32, true));
                 absent += 1;
             }
+            "pivot" => {
+                assert_pivot(&source, &owner);
+                pivot += 1;
+            }
             gate => {
                 assert_relation_capability(&source, &owner, gate);
                 capability += 1;
             }
         }
     }
-    assert_eq!((capability, unknown, absent), (103, 10, 2));
+    assert_eq!((capability, unknown, absent, pivot), (80, 10, 2, 23));
 }
 
 #[test]
