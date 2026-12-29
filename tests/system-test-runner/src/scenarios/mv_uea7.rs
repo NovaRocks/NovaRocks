@@ -181,6 +181,16 @@ impl ManagedMvRestFixture {
         catalog: &str,
         deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
+        let fixture = Self::start_unbound(scenario_root, deadline)?;
+        let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
+        Ok((fixture, launch))
+    }
+
+    pub(super) fn start_selected(
+        scenario_root: &Path,
+        catalog: &str,
+        deadline: std::time::Instant,
+    ) -> Result<(Self, ScenarioLaunchConfig)> {
         let fixture = Self::start_with_selected_storage(scenario_root, deadline)?;
         let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
         Ok((fixture, launch))

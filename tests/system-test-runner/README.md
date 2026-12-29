@@ -36,7 +36,7 @@ runner="$(ci_bound_binary novarocks-system-tests)"
 
 每个场景使用 `--timeout-secs` 的原期限。活跃场景把该期限传给实际私有 fixture 和角色启动，
 执行中沿用原控制授权，收尾保留实际子进程退出、资源拆除和失败响应。
-Iceberg 私有场景拥有自己的 Compose 项目及 MinIO。vended 场景在该项目中创建并核对
+默认场景可用已配置的共享 OSS，REST 目录与湖前缀按运行隔离。显式 vended 场景在自己的 Compose 项目中创建并核对
 真实双 STS identity。使用共享服务的参照场景从所选 `runtime/local/env.sh` 和明确提供的
 角色目录或参照回执读取输入。
 
@@ -122,9 +122,10 @@ BE，再核对新进程、集群就绪与分布式 SQL。版本不符的放置�
 `exchange/unit-replay` 继续检查原生 BE 数据面的未知路由拒绝和有序重放。
 
 Most scenarios build their Iceberg warehouse on the local filesystem under
-the harness runtime directory. The vended credential scenarios and the default
-`table-maintenance/target-replacement` scenario start an isolated Iceberg REST
-and MinIO fixture and require the prepared fixture inputs and Docker service.
+the harness runtime directory. The vended credential scenarios require an
+isolated Iceberg REST and MinIO fixture. The default
+`table-maintenance/target-replacement` scenario uses a private REST catalog
+with the selected object store, including shared OSS.
 Target replacement uses REST because it deliberately overlaps a held
 OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
@@ -336,7 +337,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 ### MV 改写候选对账
 
-使用 `--cluster-size 3` 和下列 `--member`，需要私有 Java REST 和 MinIO。每个读端与同湖对端独立启动，保留代理请求、同一启动代的发布记录和关闭证据。命中与未命中都核对 EXPLAIN 及关闭改写后的独立查询结果。
+使用 `--cluster-size 3` 和下列 `--member`，使用独立的 Java REST 目录与所选对象存储。每个读端与同湖对端独立启动，保留代理请求、同一启动代的发布记录和关闭证据。命中与未命中都核对 EXPLAIN 及关闭改写后的独立查询结果。
 
 - `system-scenario:mv/rewrite-index-restart-and-shutdown` 核对重启后首轮在途与发布后查询，以及休眠和响应未完时的 SIGTERM。
 - `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
@@ -358,6 +359,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 使用私有 Iceberg REST、对象存储与 1FE+3BE。并发用例还会启动对端 FE。先取得精确请求或原语句授权命中，再触发后续操作。按表 UUID、父头、实际转发和提交、文件与独立查询核实效果，保留终页、Worker 和原 Action 退出证据。
 
+- `mv/refresh-source-roundtrip` 核对同表多处选择、分支回退、空主分支与跨目录嵌套。按实际发布快照保存原始 refresh-state、对应元数据与 `refresh-source-index.json`，便于独立格式核对。
 - `mv/external-refresh-and-cold-recovery` 覆盖嵌套刷新、聚合 T 与 S 的独立接续、缺失汇总、实际撤回和物理整理。按表记录新增提交数，完整覆盖的内部阶段只算一次表提交。
 - `mv/concurrent-external-refresh` 在同 FE 和两个 FE 上检验冲突、后继发布和清理。需要原成功响应的暂停与丢弃响应分别选择。
 - `mv/content-unknown-publication` 区分已落地与未转发，检查原请求核实受阻后同 FE 的下一次刷新。`mv/content-late-landing` 保留原请求迟到、冷启动与完整性检查。
