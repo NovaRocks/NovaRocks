@@ -1341,15 +1341,6 @@ impl FileGeneration {
             condition: None,
         }
     }
-
-    pub(crate) fn heap_bytes(&self) -> usize {
-        match &self.condition {
-            Some(ReadCondition::Version(v) | ReadCondition::ETag(v)) => v.len(),
-            #[cfg(unix)]
-            Some(ReadCondition::Local(_)) => size_of::<local_generation::LocalGeneration>(),
-            None => 0,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
