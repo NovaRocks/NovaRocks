@@ -466,7 +466,7 @@ async fn failed_plan_row_has_no_success_warning_or_partial_data() {
         assert!(page.get("columns").is_none());
         assert_eq!(
             bytes(&response),
-            bytes(&get(&fixture.registry, &entry, token).await)
+            bytes(get(&fixture.registry, &entry, token).await.as_ref())
         );
         break;
     }

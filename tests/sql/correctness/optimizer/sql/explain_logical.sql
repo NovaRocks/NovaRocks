@@ -16,9 +16,8 @@
 -- under the License.
 
 -- Test Objective:
--- 1. Preserve the StarRocks-style EXPLAIN LOGICAL interface.
--- 2. EXPLAIN LOGICAL renders the non-distributed logical plan, not the
---    DistributedPlan fragment form used by ordinary EXPLAIN.
+-- Preserve logical text selected by the session, and verify distributed
+-- JSON independently of the text detail setting.
 DROP TABLE IF EXISTS ${case_db}.explain_logical_l;
 DROP TABLE IF EXISTS ${case_db}.explain_logical_r;
 CREATE TABLE ${case_db}.explain_logical_l (k INT, v INT);
@@ -37,3 +36,39 @@ EXPLAIN WITH SESSION novarocks_explain_detail = 'LOGICAL'
 SELECT l.k, r.v
 FROM ${case_db}.explain_logical_l l
 INNER JOIN ${case_db}.explain_logical_r r ON l.k = r.k;
+
+-- @skip_result_check=true
+-- @result_contains="name":"Output"
+-- @result_contains="type":"integer"
+-- @result_not_contains="name":"RemoteSource"
+EXPLAIN (FORMAT JSON) SELECT 1 AS answer;
+
+-- @skip_result_check=true
+-- @result_contains="name":"InnerJoin"
+-- @result_contains="name":"Aggregate"
+-- @result_contains="name":"RemoteSource"
+-- @result_not_contains="name":"RemoteMerge"
+EXPLAIN (TYPE LOGICAL, FORMAT JSON)
+SELECT l.k, sum(r.v)
+FROM ${case_db}.explain_logical_l l JOIN ${case_db}.explain_logical_r r ON l.k = r.k
+GROUP BY l.k;
+
+-- @skip_result_check=true
+-- @result_contains="name":"Sort"
+-- @result_contains="orderBy"
+-- @result_not_contains="name":"RemoteMerge"
+EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)
+SELECT k FROM ${case_db}.explain_logical_l ORDER BY k DESC NULLS FIRST;
+
+-- @skip_result_check=true
+-- @result_contains="withTies":"true"
+-- @result_contains="count":"1"
+EXPLAIN (FORMAT JSON)
+SELECT k FROM ${case_db}.explain_logical_l ORDER BY k FETCH FIRST 1 ROW WITH TIES;
+
+-- @skip_result_check=true
+-- @result_contains="name":"Filter"
+-- @result_contains=random
+-- @result_not_contains="name":"Sample"
+EXPLAIN (FORMAT JSON)
+SELECT k FROM ${case_db}.explain_logical_l TABLESAMPLE BERNOULLI (50);

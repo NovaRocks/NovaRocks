@@ -2835,3 +2835,151 @@ fn io_stops_before_fragmentation_with_or_without_negotiated_scans() {
         }
     }
 }
+
+fn distributed_fixture(sql: &str, rows: Option<u64>) -> super::super::SqlCompletedPlan {
+    let control = SqlCompileControl::unbounded();
+    let seed = request_with_mv(
+        installed![Identity, Value, Aggregate, Numeric],
+        sql,
+        SqlCompileIntent::Explain {
+            level: crate::compiler::ExplainLevel::Normal,
+            analyze: false,
+        },
+        false,
+    )
+    .require_relation_access()
+    .try_into_completion()
+    .unwrap();
+    let mut progress = SqlCompiler::start(seed, &control).unwrap();
+    loop {
+        let mut current = match progress {
+            SqlCompileProgress::Complete(plan) => return plan,
+            SqlCompileProgress::Incomplete(c) => c,
+        };
+        let facts = match current.needs() {
+            SqlNeedBatch::CatalogRelations(_) => catalog_facts(&current),
+            SqlNeedBatch::RelationAccess { id, .. } => {
+                let fact = SqlFactBatch::RelationAccess(*id);
+                current = current.for_distributed_json().unwrap();
+                fact
+            }
+            SqlNeedBatch::Statistics(needs) => {
+                if let Some(rows) = rows {
+                    SqlFactBatch::Statistics(
+                        needs
+                            .iter()
+                            .map(|need| {
+                                frozen_statistics_fact(need, available_statistics_evidence(rows))
+                            })
+                            .collect(),
+                    )
+                } else {
+                    progress = answer_statistics(current);
+                    continue;
+                }
+            }
+            SqlNeedBatch::ConnectorReads(_) => {
+                progress = answer_connector(current);
+                continue;
+            }
+            other => panic!("unexpected distributed need {other:?}"),
+        };
+        progress = SqlCompiler::finish(current, facts, &control).unwrap();
+    }
+}
+
+#[test]
+fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
+    use crate::compiler::{DisplaySource, DistributedJson, SqlExplainNodeKey};
+    use serde_json::Value;
+    let control = SqlCompileControl::unbounded();
+    let mut saw_exchange = false;
+    for sql in [
+        "SELECT 1 AS a, 1 AS a",
+        "SELECT count(order_key) FROM orders WHERE order_key >= 100",
+        "SELECT order_key FROM orders ORDER BY order_key DESC NULLS FIRST",
+        "SELECT order_key FROM orders ORDER BY order_key LIMIT 1",
+        "SELECT order_key FROM orders UNION ALL SELECT order_key FROM orders",
+    ] {
+        let completed = distributed_fixture(sql, Some(12));
+        let plan = completed.plan();
+        let json = DistributedJson::new(plan, completed.display_annotations(), &control).unwrap();
+        let doc: Value = serde_json::from_str(&json.encode().unwrap()).unwrap();
+        assert_eq!(doc.as_object().unwrap().len(), plan.fragments().len());
+        for (&id, fragment) in plan.fragments() {
+            let tree = &doc[id.get().to_string()];
+            assert_eq!(
+                *tree,
+                serde_json::from_str::<Value>(&json.fragment(id).unwrap()).unwrap()
+            );
+            assert_eq!(tree["id"].as_str(), json.index().root(id));
+            let root = if let Some(port) = plan.result_port().filter(|port| port.fragment == id) {
+                assert_eq!(tree["name"], "Output");
+                assert_eq!(tree["outputs"].as_array().unwrap().len(), port.fields.len());
+                assert_eq!(tree["estimates"], serde_json::json!([]));
+                assert_eq!(tree["children"].as_array().unwrap().len(), 1);
+                &tree["children"][0]
+            } else {
+                tree
+            };
+            let mut pending = vec![(fragment.root(), root)];
+            while let Some((local, rendered)) = pending.pop() {
+                let node = &fragment.nodes()[&local];
+                let key = SqlExplainNodeKey::new(id, local);
+                let name = rendered["id"].as_str().unwrap();
+                assert_eq!(json.index().source(name), Some(DisplaySource::Real(key)));
+                assert_eq!(json.index().real(key), Some(name));
+                let children = rendered["children"].as_array().unwrap();
+                assert_eq!(children.len(), node.inputs.len());
+                pending.extend(node.inputs.iter().copied().zip(children));
+                if let NodeKind::ExchangeSource { edge, .. } = &node.kind {
+                    saw_exchange = true;
+                    let source = plan.edges()[edge].source.fragment;
+                    assert_eq!(rendered["name"], "RemoteSource");
+                    assert_eq!(
+                        rendered["descriptor"]["sourceFragmentIds"],
+                        format!("[{}]", source.get())
+                    );
+                }
+            }
+        }
+    }
+    assert!(saw_exchange);
+}
+
+#[test]
+fn distributed_json_reports_measured_empty_one_and_unknown_scan_rows() {
+    use crate::compiler::DistributedJson;
+    use serde_json::Value;
+    let control = SqlCompileControl::unbounded();
+    for rows in [Some(0), Some(1), None] {
+        let completed = distributed_fixture("SELECT order_key FROM orders", rows);
+        let json =
+            DistributedJson::new(completed.plan(), completed.display_annotations(), &control)
+                .unwrap();
+        let doc: Value = serde_json::from_str(&json.encode().unwrap()).unwrap();
+        let mut pending: Vec<_> = doc.as_object().unwrap().values().collect();
+        let mut scans = 0;
+        while let Some(node) = pending.pop() {
+            pending.extend(node["children"].as_array().unwrap());
+            if node["name"] == "TableScan" {
+                scans += 1;
+                let estimate = &node["estimates"];
+                if let Some(rows) = rows {
+                    assert_eq!(
+                        estimate[0]["outputRowCount"].as_f64(),
+                        Some(rows as f64),
+                        "{node}"
+                    );
+                } else {
+                    assert!(
+                        estimate == &serde_json::json!([])
+                            || estimate[0]["outputRowCount"] == "NaN",
+                        "{node}"
+                    );
+                }
+            }
+        }
+        assert_eq!(scans, 1, "{doc}");
+    }
+}

@@ -3174,6 +3174,10 @@ fn raw_completion(
 
 /// Check the wire representation independently of the planner's types.
 fn json_plan(actor: &TrinoClient, sql: &str) -> Result<Value> {
+    json_plan_with_warning(actor, sql, false)
+}
+
+fn json_plan_with_warning(actor: &TrinoClient, sql: &str, logical: bool) -> Result<Value> {
     let mut page = actor.submit(sql)?;
     let mut cleanup = page.next_uri()?;
     let check = (|| -> Result<Value> {
@@ -3185,6 +3189,10 @@ fn json_plan(actor: &TrinoClient, sql: &str) -> Result<Value> {
             let body = page.assert_success()?;
             ensure!(body["id"] == id && body.get("updateType").is_none()
                 && body.get("updateCount").is_none(), "invalid plan envelope: {body}");
+            let expected=if logical && (body.get("data").is_some()||body.get("nextUri").is_none()){
+                json!([{"warningCode":{"code":5,"name":"DEPRECATED_SYNTAX"},"message":"EXPLAIN TYPE LOGICAL is deprecated. Please use EXPLAIN TYPE DISTRIBUTED instead."}])
+            }else{json!([])};
+            ensure!(body["warnings"]==expected,"wrong plan warnings: {body}");
             if let Some(fields) = body.get("columns") {
                 if let Some(previous) = &columns {
                     ensure!(previous == fields, "changed plan type: {fields}");
@@ -3211,6 +3219,135 @@ fn json_plan(actor: &TrinoClient, sql: &str) -> Result<Value> {
         }
     })().with_context(||format!("checking {sql}"));
     finish_raw_registered(actor, cleanup, check)
+}
+
+fn distributed_response(actor: &TrinoClient) -> Result<()> {
+    let client = actor.with_session(&[(
+        "x-trino-prepared-statement",
+        "p=SELECT+%3F+AS+%22%E8%A1%A8%22%22%F0%9F%8C%8D%22",
+    )]);
+    for (options, statement, logical) in [
+        ("FORMAT JSON", r#"SELECT 1 AS "表""🌍""#, false),
+        (
+            "TYPE DISTRIBUTED, FORMAT JSON",
+            r#"SELECT 1 AS "表""🌍""#,
+            false,
+        ),
+        ("TYPE LOGICAL, FORMAT JSON", r#"SELECT 1 AS "表""🌍""#, true),
+        (
+            "TYPE LOGICAL, TYPE DISTRIBUTED, FORMAT JSON, FORMAT TEXT",
+            "EXECUTE p USING 1",
+            true,
+        ),
+        (
+            "FORMAT JSON, TYPE DISTRIBUTED, TYPE LOGICAL",
+            r#"EXECUTE IMMEDIATE 'SELECT ? AS "表""🌍"' USING 1"#,
+            false,
+        ),
+    ] {
+        let plan = json_plan_with_warning(
+            &client,
+            &format!("EXPLAIN ({options}) {statement}"),
+            logical,
+        )?;
+        let fragments = plan.as_object().context("missing fragments")?;
+        let root = fragments.values().next().context("missing constant plan")?;
+        ensure!(
+            fragments.len() == 1
+                && root["name"] == "Output"
+                && root["descriptor"]["columnNames"] == r#"[表"🌍]"#
+                && root["outputs"][0]["type"] == "integer"
+                && root["estimates"] == json!([]),
+            "wrong constant plan: {plan}"
+        );
+    }
+    let mut remote = false;
+    let mut aggregate = false;
+    let mut scan = false;
+    let plan = json_plan(
+        actor,
+        "EXPLAIN (FORMAT JSON) SELECT count(*) FROM trc1_catalog.first.items WHERE id >= 7",
+    )?;
+    let fragments = plan.as_object().context("missing aggregate fragments")?;
+    let mut pending = Vec::new();
+    for (id, root) in fragments {
+        ensure!(id.parse::<u32>().is_ok(), "bad fragment key {id}");
+        pending.push(root);
+    }
+    while let Some(node) = pending.pop() {
+        let fields = node.as_object().context("invalid plan node")?;
+        ensure!(
+            fields.len() == 7
+                && node["id"].is_string()
+                && node["name"].is_string()
+                && node["descriptor"]
+                    .as_object()
+                    .context("descriptor")?
+                    .values()
+                    .all(Value::is_string)
+                && node["details"]
+                    .as_array()
+                    .context("details")?
+                    .iter()
+                    .all(Value::is_string)
+                && node["outputs"]
+                    .as_array()
+                    .context("outputs")?
+                    .iter()
+                    .all(|v| v["name"].is_string() && v["type"].is_string()),
+            "invalid node: {node}"
+        );
+        for estimate in node["estimates"].as_array().context("estimates")? {
+            for field in [
+                "outputRowCount",
+                "outputSizeInBytes",
+                "cpuCost",
+                "memoryCost",
+                "networkCost",
+            ] {
+                ensure!(
+                    estimate[field].is_number() || estimate[field] == "NaN",
+                    "invalid local estimate: {estimate}"
+                );
+            }
+            ensure!(
+                estimate.get("maxMemory").is_none(),
+                "IO estimate on local node"
+            );
+        }
+        let children = node["children"].as_array().context("children")?;
+        match node["name"].as_str() {
+            Some("RemoteSource") => {
+                let sources: Vec<u32> = serde_json::from_str(
+                    node["descriptor"]["sourceFragmentIds"]
+                        .as_str()
+                        .context("source fragments")?,
+                )?;
+                ensure!(
+                    sources.len() == 1
+                        && fragments.contains_key(&sources[0].to_string())
+                        && children.is_empty(),
+                    "invalid remote reference: {node}"
+                );
+                remote = true;
+            }
+            Some("Aggregate") => aggregate = true,
+            Some("TableScan") => {
+                ensure!(
+                    node["descriptor"]["table"] == "trc1_catalog.first.items",
+                    "wrong table: {node}"
+                );
+                scan = true;
+            }
+            _ => {}
+        }
+        pending.extend(children);
+    }
+    ensure!(
+        remote && aggregate && scan,
+        "incomplete distributed aggregate: {plan}"
+    );
+    Ok(())
 }
 
 fn io_response(actor: &TrinoClient) -> Result<()> {
@@ -3383,6 +3520,7 @@ fn validation_response(actor: &TrinoClient, warehouse: &LocalWarehouseRestFixtur
         "CREATE TABLE trc1_catalog.second.labels (label VARCHAR)",
     )?;
     let before = state()?;
+    distributed_response(actor)?;
     io_response(actor)?;
     ensure!(state()? == before, "IO changed the warehouse");
     for sql in [
