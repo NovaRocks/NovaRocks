@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Runner-owned real orphan fixture for REST Catalog + MinIO cases.
+//! Runner-owned orphan object in the selected REST warehouse.
 //!
 //! The fixture intentionally does not accept a location from SQL. It resolves
 //! the table through REST Catalog, then writes a deterministic unreferenced

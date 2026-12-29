@@ -2437,7 +2437,6 @@ async fn keyed_repartition_replaces_live_files_across_specs_in_one_snapshot() {
         .await
         .unwrap();
     assert_eq!(after.metadata().default_partition_spec_id(), output_spec);
-    assert_eq!(live_data_paths(&fixture, &after).await, [path.clone()]);
     let list = crate::manifest::load_manifest_list(snapshot, after.file_io(), after.metadata())
         .await
         .unwrap();
@@ -2464,6 +2463,7 @@ async fn keyed_repartition_replaces_live_files_across_specs_in_one_snapshot() {
         assert_eq!(manifest.entries()[0].status(), status);
         assert_eq!(manifest.entries()[0].data_file().file_path(), name.as_str());
     }
+    assert_eq!(live_data_paths(&fixture, &after).await, [path]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
