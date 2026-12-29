@@ -19,7 +19,7 @@
 //! session ID is not an authority key: absence and literal "default" differ.
 
 use super::*;
-use std::collections::HashMap;
+use hashlink::LinkedHashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 const JWT_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
@@ -58,7 +58,7 @@ impl UserSession {
 }
 
 #[derive(Default)]
-pub(super) struct UserSessions(Mutex<HashMap<UserSession, (Instant, Arc<ChildSession>)>>);
+pub(super) struct UserSessions(Mutex<LinkedHashMap<UserSession, (Instant, Arc<ChildSession>)>>);
 
 impl UserSessions {
     pub(super) fn get(&self, key: &UserSession, timeout: Duration) -> Arc<ChildSession> {
@@ -67,12 +67,18 @@ impl UserSessions {
         }
         let mut sessions = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        sessions.retain(|_, (used, _)| now.duration_since(*used) < timeout);
-        let (used, session) = sessions
-            .entry(key.clone())
-            .or_insert_with(|| (now, Arc::new(ChildSession::new(key.id()))));
-        *used = now;
-        session.clone()
+        // One generation has a fixed idle timeout. Only the oldest entries
+        // can expire, so a hit does not scan every query from the last hour.
+        while sessions.front().is_some_and(|(_, (used, _))| now.duration_since(*used) >= timeout) {
+            sessions.pop_front();
+        }
+        if let Some((used,session))=sessions.to_back(key) {
+            *used=now;
+            return session.clone();
+        }
+        let session=Arc::new(ChildSession::new(key.id()));
+        sessions.insert(key.clone(),(now,session.clone()));
+        session
     }
 }
 
@@ -259,6 +265,21 @@ mod tests {
             &users.get(&a, Duration::ZERO),
             &users.get(&a, Duration::ZERO)
         ));
+    }
+
+    #[test]
+    fn idle_expiry_releases_only_unused_cached_sessions() {
+        let users = UserSessions::default();
+        let ttl = Duration::from_secs(60);
+        let a = key(Some("a"));
+        let b = key(Some("b"));
+        let active = users.get(&a, ttl);
+        let held = users.get(&b, ttl);
+        assert!(Arc::ptr_eq(&active, &users.get(&a, ttl)));
+        users.0.lock().unwrap().get_mut(&b).unwrap().0 -= ttl;
+        assert!(Arc::ptr_eq(&active, &users.get(&a, ttl)));
+        assert!(!Arc::ptr_eq(&held, &users.get(&b, ttl)));
+        assert_eq!(held.session_id, b.id());
     }
 
     #[test]

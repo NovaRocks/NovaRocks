@@ -4643,6 +4643,7 @@ dependencies = [
  "flate2",
  "futures",
  "hashbrown 0.14.5",
+ "hashlink",
  "iceberg",
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",

@@ -207,30 +207,7 @@ pub async fn observe_dependency_table(
         bindings
             .require_catalog_observation_allowed()
             .map_err(CatalogResolutionError::failed)?;
-        let resolution = ConnectorTableResolution::StrictBaseTable;
-        let metadata = match io {
-            StatementCatalogIo::Governed(io) => {
-                io.metadata(
-                    pin,
-                    context.clone(),
-                    &identity.namespace,
-                    &identity.table,
-                    resolution,
-                )
-                .await
-            }
-            StatementCatalogIo::Async => {
-                crate::connector::schema_creation::load_coordinator_table_async(
-                    pin.binding().metadata().as_ref(),
-                    ConnectorTableRequest {
-                        table: identity.clone(),
-                        resolution,
-                        context: context.clone(),
-                    },
-                )
-                .await
-            }
-        };
+        let metadata = observe_table_input(pin, &identity, &context, state.inputs.contains_key(&key.0), io).await;
         let original = match metadata {
             Err(e) if e.kind() == ConnectorErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(CatalogResolutionError::from_connector(e)),
@@ -458,26 +435,26 @@ pub async fn observe_public_view(
     Ok(observed)
 }
 
-async fn capture_statement_relation(
-    state: &mut StatementRelationObservations,
-    controls: &dyn ConnectorControlResolver,
-    context: ConnectorRequestContext,
-    need: &CatalogRelationNeed,
+// A second reader must be able to validate the frozen snapshot even when
+// the catalog head has advanced. A refs-only listing may omit that snapshot.
+async fn observe_table_input(
+    planning_pin: &ConnectorControlPlanningPin,
+    identity: &ConnectorTableIdentity,
+    context: &ConnectorRequestContext,
     complete_first: bool,
     io: StatementCatalogIo<'_>,
-) -> CatalogResolutionResult<StatementRelationObservation> {
+) -> Result<ConnectorTableMetadata, ConnectorError> {
     use crate::connector::schema_creation as schema;
-    let (planning_pin, identity, context) = begin(controls, context, need)?;
     let metadata = planning_pin.binding().metadata();
     let request = ConnectorTableRequest {
         table: identity.clone(),
         resolution: ConnectorTableResolution::StrictBaseTable,
         context: context.clone(),
     };
-    let loaded = match (io, complete_first) {
+    match (io, complete_first) {
         (StatementCatalogIo::Governed(io), true) => {
             io.source_table_metadata(
-                &planning_pin,
+                planning_pin,
                 context.clone(),
                 &identity.namespace,
                 &identity.table,
@@ -486,7 +463,7 @@ async fn capture_statement_relation(
         }
         (StatementCatalogIo::Governed(io), false) => {
             io.metadata(
-                &planning_pin,
+                planning_pin,
                 context.clone(),
                 &identity.namespace,
                 &identity.table,
@@ -500,7 +477,20 @@ async fn capture_statement_relation(
         (StatementCatalogIo::Async, false) => {
             schema::load_coordinator_table_async(metadata.as_ref(), request).await
         }
-    };
+    }
+}
+
+async fn capture_statement_relation(
+    state: &mut StatementRelationObservations,
+    controls: &dyn ConnectorControlResolver,
+    context: ConnectorRequestContext,
+    need: &CatalogRelationNeed,
+    complete_first: bool,
+    io: StatementCatalogIo<'_>,
+) -> CatalogResolutionResult<StatementRelationObservation> {
+    use crate::connector::schema_creation as schema;
+    let (planning_pin, identity, context) = begin(controls, context, need)?;
+    let loaded = observe_table_input(&planning_pin, &identity, &context, complete_first, io).await;
     match loaded {
         Ok(original) if original.identity == identity => {
             state.remember_table(original, planning_pin, context)
