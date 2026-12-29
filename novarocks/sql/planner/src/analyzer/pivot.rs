@@ -16,24 +16,30 @@
 // under the License.
 
 //! PIVOT is one aggregation over its input. Each pivot value makes a copy of
-//! the written aggregate call that reads only the rows holding that value.
+//! the written aggregate calls that reads only the rows holding that value.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use novarocks_scalar_types::OperatorFunction;
+use arrow::datatypes::DataType;
+use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 use novarocks_sql_parser::{Span, ast};
 
+use super::grouping_sets::{GroupingKey, GroupingSpec};
 use super::json_path::canonical_name;
 use super::resolve_expr::ScalarSite;
 use super::resolve_from::RelationAlias;
 use super::scope::AnalyzerScope;
-use super::{AnalyzerContext, OutputColumn, ProjectItem, semantic_comparison_error};
+use super::{
+    AnalyzerContext, OutputColumn, ProjectItem, contains_subquery_placeholder,
+    semantic_comparison_error, simple_group_by_expressions, sync_output_columns_from_projection,
+};
 use crate::analysis::expr_identity::expression_is_deterministic;
 use crate::analysis::walk::{Visit, for_each_child_mut, rewrite_expression, walk_expression};
 use crate::analysis::{
     AggregateOccurrence, ExprKind, QueryBody, Relation, ResolvedQuery, ResolvedSelect, TypedExpr,
 };
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
+use crate::common::BooleanOp;
 
 mod label;
 
@@ -67,14 +73,13 @@ impl AnalyzerContext<'_> {
         input: Relation,
         scope: AnalyzerScope,
     ) -> Result<ResolvedQuery, AnalyzeError> {
-        let [column] = node.pivot_columns.as_slice() else {
-            unreachable!("the shape has one pivot column");
-        };
-        self.analyze_expr(column, &scope)?;
+        for column in &node.pivot_columns {
+            self.analyze_expr(column, &scope)?;
+        }
         let mut values = Vec::with_capacity(node.value_groups.len());
         for group in &node.value_groups {
             self.check_control()?;
-            values.push(self.bind_pivot_value(column, group, &scope)?);
+            values.push(self.bind_pivot_value(&node.pivot_columns, group, &scope)?);
         }
 
         let keys = self.pivot_group_keys(node)?;
@@ -86,45 +91,17 @@ impl AnalyzerContext<'_> {
             self.check_pivot_aggregation(&aggregation.expression)?;
         }
 
-        // The aggregation as a SELECT without a FROM clause. Ordinals make
-        // each key and its output column one expression.
-        let select = ast::Select {
-            distinct: false,
-            projection: keys
-                .iter()
-                .copied()
-                .chain(node.aggregations.iter().map(|item| &item.expression))
-                .map(|expression| {
-                    ast::SelectItem::SingleColumn(ast::AstBox::new(ast::SingleColumn {
-                        expression: expression.clone(),
-                        alias: None,
-                        span: expression.span(),
-                    }))
-                })
-                .collect::<Vec<_>>()
-                .into(),
-            from: None,
-            selection: None,
-            group_by: node.group_by.as_ref().map(|group_by| ast::GroupBy {
-                distinct: false,
-                elements: vec![ast::GroupingElement::Simple(ast::SimpleGroupBy {
-                    columns: (1_i64..)
-                        .zip(&keys)
-                        .map(|(position, key)| ordinal(position, key.span()))
-                        .collect::<Vec<_>>()
-                        .into(),
-                    span: group_by.span,
-                })]
-                .into(),
-                span: group_by.span,
-            }),
-            having: None,
-            windows: Vec::new().into(),
-            modifiers: ast::QueryModifiers::default(),
-            span: node.span,
-        };
+        let select = pivot_select(node, &keys);
         let (mut body, fields) = self.with_grouping_scope(Some(&select), false, |context| {
-            context.analyze_select_after_from(&select, Some(input), scope.clone(), None)
+            context.project_aggregate_inputs();
+            let grouping = GroupingSpec::from_clause(&select.group_by)?;
+            let (mut body, mut fields) =
+                context.analyze_select_clauses(&select, Some(input), &scope, grouping.as_ref())?;
+            context.compute_inputs_once(&mut body, node, &values, &scope)?;
+            if grouping.is_some() {
+                context.finish_grouping_sets(&mut body, &mut fields)?;
+            }
+            Ok((body, fields))
         })?;
 
         let mut fields = fields.into_iter();
@@ -140,7 +117,6 @@ impl AnalyzerContext<'_> {
             projection.push(item);
             output_columns.push(field);
         }
-        self.share_volatile_inputs(&mut body, items.as_mut_slice(), &values)?;
         let slots = items.collect::<Vec<_>>();
         for value in &values {
             for (slot, aggregation) in slots.iter().zip(&node.aggregations) {
@@ -175,16 +151,40 @@ impl AnalyzerContext<'_> {
         Ok(resolved_query(body, output_columns))
     }
 
-    /// A value names one column, so it is the same for every input row.
+    /// Bind one entry of the IN list, in the order of the pivot columns.
     fn bind_pivot_value(
         &self,
-        column: &ast::Expr,
+        columns: &[ast::Expr],
         group: &ast::PivotValueGroup,
         scope: &AnalyzerScope,
     ) -> Result<PivotValue, AnalyzeError> {
-        let [value] = group.values.as_slice() else {
-            unreachable!("the shape has one value for its column");
+        let matches = columns
+            .iter()
+            .zip(&group.values)
+            .map(|(column, value)| self.match_pivot_value(column, value, scope))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .reduce(both)
+            .expect("PIVOT has a column");
+        let name = match &group.alias {
+            Some(alias) => canonical_name(alias),
+            None => group
+                .values
+                .iter()
+                .map(pivot_label)
+                .collect::<Result<Vec<_>, _>>()?
+                .join("_"),
         };
+        Ok(PivotValue { name, matches })
+    }
+
+    /// A value names one column, so it is the same for every input row.
+    fn match_pivot_value(
+        &self,
+        column: &ast::Expr,
+        value: &ast::Expr,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
         self.validate_scalar(value, ScalarSite::PivotValue)?;
         let not_constant = |reason: String, span| {
             AnalyzeError::at(
@@ -215,8 +215,7 @@ impl AnalyzerContext<'_> {
                 value.span(),
             ));
         }
-        let matches = self
-            .analyze_comparison_predicate(column, OperatorFunction::Equal, value, scope)
+        self.analyze_comparison_predicate(column, OperatorFunction::Equal, value, scope)
             .map_err(|error| match error.kind() {
                 AnalyzeErrorKind::TypeMismatch | AnalyzeErrorKind::OperatorNotFound => {
                     AnalyzeError::type_mismatch(
@@ -225,39 +224,48 @@ impl AnalyzerContext<'_> {
                     )
                 }
                 _ => error,
-            })?;
-        Ok(PivotValue {
-            name: match &group.alias {
-                Some(alias) => canonical_name(alias),
-                None => pivot_label(value)?,
-            },
-            matches,
-        })
+            })
     }
 
-    /// PIVOT has no SELECT list for an ordinal or AUTO to read.
+    /// The written keys, which are also the first output columns. PIVOT has no
+    /// SELECT list for an ordinal or AUTO to read.
     fn pivot_group_keys<'n>(
         &self,
         node: &'n ast::Pivot,
     ) -> Result<Vec<&'n ast::Expr>, AnalyzeError> {
-        let mut keys = Vec::new();
         for element in node.group_by.iter().flat_map(|clause| &clause.elements) {
-            match element {
-                ast::GroupingElement::Simple(simple) => keys.extend(&simple.columns),
-                ast::GroupingElement::Auto(auto) => {
-                    return Err(AnalyzeError::unsupported_expression(
-                        "GROUP BY AUTO is not supported in PIVOT",
-                        auto.span,
-                    ));
-                }
-                ast::GroupingElement::Sets(_) => unreachable!("the shape has plain keys"),
+            if let ast::GroupingElement::Auto(auto) = element {
+                return Err(AnalyzeError::unsupported_expression(
+                    "GROUP BY AUTO is not supported in PIVOT",
+                    auto.span,
+                ));
             }
         }
-        for key in &keys {
-            if let ast::Expr::Literal(ast::Literal {
-                kind: ast::LiteralKind::Long { spelling, .. },
-                span,
-            }) = key
+        let keys = match GroupingSpec::from_clause(&node.group_by)? {
+            Some(spec) => {
+                spec.check_count()?;
+                spec.keys
+            }
+            None => simple_group_by_expressions(&node.group_by)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|syntax| GroupingKey {
+                    syntax,
+                    column_only: false,
+                })
+                .collect(),
+        };
+        let mut syntaxes = Vec::with_capacity(keys.len());
+        for GroupingKey {
+            syntax,
+            column_only,
+        } in keys
+        {
+            if !column_only
+                && let ast::Expr::Literal(ast::Literal {
+                    kind: ast::LiteralKind::Long { spelling, .. },
+                    span,
+                }) = syntax
             {
                 return Err(AnalyzeError::at(
                     AnalyzeErrorKind::InvalidColumnReference,
@@ -265,9 +273,16 @@ impl AnalyzerContext<'_> {
                     *span,
                 ));
             }
-            self.validate_scalar(key, ScalarSite::GroupBy)?;
+            self.validate_scalar(syntax, ScalarSite::GroupBy)?;
+            if let Some(span) = first_subquery(syntax) {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    "subquery is not supported in GROUP BY",
+                    span,
+                ));
+            }
+            syntaxes.push(syntax);
         }
-        Ok(keys)
+        Ok(syntaxes)
     }
 
     fn check_pivot_aggregation(&self, slot: &ast::Expr) -> Result<(), AnalyzeError> {
@@ -292,63 +307,81 @@ impl AnalyzerContext<'_> {
                 slot.span(),
             ));
         }
-        let direct = matches!(slot, ast::Expr::FunctionCall(call)
-            if call.filter.is_none()
-                && !call.arguments.iter().any(|argument| self.expr_contains_aggregate(&argument.value)));
-        if !direct || first_subquery(slot).is_some() {
+        // A subquery beside the calls would need a copy for each value.
+        let beside = find(slot, |expr| match expr {
+            ast::Expr::FunctionCall(call) if self.is_aggregate_call(call) => Visit::SkipChildren,
+            expr => stop_at(matches!(expr, ast::Expr::Subquery(_))),
+        });
+        if let Some(span) = beside {
             return Err(AnalyzeError::unsupported_expression(
-                "PIVOT supports one aggregate call without FILTER or subqueries",
-                slot.span(),
+                "PIVOT expression cannot contain a subquery outside an aggregate function",
+                span,
             ));
         }
         Ok(())
     }
 
-    /// The copies of a call read one volatile value per input row. Evaluate it
-    /// once below the aggregation.
-    fn share_volatile_inputs(
+    // Design: ADR-0442 (docs/adr/ADR-0442-share-pivot-inputs-below-the-aggregation.md)
+    /// The copies of a call read the same inputs. Evaluate a subquery and a
+    /// volatile value once for each row, below the aggregation.
+    fn compute_inputs_once(
         &self,
         body: &mut ResolvedSelect,
-        slots: &mut [ProjectItem],
+        node: &ast::Pivot,
         values: &[PivotValue],
+        scope: &AnalyzerScope,
     ) -> Result<(), AnalyzeError> {
         let mut shared = Vec::new();
         let mut failure = None;
-        for slot in slots.iter_mut() {
+        let keys = body.projection.len() - node.aggregations.len();
+        let slots = body.projection[keys..].iter_mut();
+        for (slot, aggregation) in slots.zip(&node.aggregations) {
             rewrite_expression(&mut slot.expr, &mut |expr| {
                 if !matches!(expr.kind, ExprKind::AggregateCall { .. }) {
                     return true;
                 }
                 for_each_child_mut(expr, &mut |input| {
+                    let subquery = contains_subquery_placeholder(input);
                     // A lambda is part of the call, not a value of the row.
                     if matches!(
                         input.kind,
                         ExprKind::Lambda { .. } | ExprKind::LambdaFunction { .. }
                     ) {
+                        if subquery {
+                            failure = Some(AnalyzeError::unsupported_query_shape(
+                                "Lambda expression cannot contain subqueries",
+                                aggregation.span,
+                            ));
+                        }
                         return;
                     }
-                    match expression_is_deterministic(input, self.control) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            let name = format!("pivot_input_{}", shared.len());
-                            let column_id =
-                                self.alloc_column_id(None, name.clone(), input.value_type.clone());
-                            let read = TypedExpr {
-                                value_type: input.value_type.clone(),
-                                kind: ExprKind::ColumnRef {
-                                    column_id,
-                                    qualifier: None,
-                                    column: name.clone(),
-                                },
-                            };
-                            shared.push(ProjectItem {
-                                expr: std::mem::replace(input, read),
-                                output_name: name,
-                                output_column_id: column_id,
-                            });
-                        }
-                        Err(error) => failure = Some(semantic_comparison_error(error)),
+                    let once = subquery
+                        || match expression_is_deterministic(input, self.control) {
+                            Ok(deterministic) => !deterministic,
+                            Err(error) => {
+                                failure = Some(semantic_comparison_error(error));
+                                return;
+                            }
+                        };
+                    if !once {
+                        return;
                     }
+                    let name = format!("pivot_input_{}", shared.len());
+                    let column_id =
+                        self.alloc_column_id(None, name.clone(), input.value_type.clone());
+                    let read = TypedExpr {
+                        value_type: input.value_type.clone(),
+                        kind: ExprKind::ColumnRef {
+                            column_id,
+                            qualifier: None,
+                            column: name.clone(),
+                        },
+                    };
+                    shared.push(ProjectItem {
+                        expr: std::mem::replace(input, read),
+                        output_name: name,
+                        output_column_id: column_id,
+                    });
                 });
                 false
             });
@@ -363,11 +396,12 @@ impl AnalyzerContext<'_> {
             .iter()
             .map(|item| item.output_column_id)
             .collect::<HashSet<_>>();
+        let shared_count = shared.len();
         let mut projection = shared;
         for expr in body
             .group_by
             .iter()
-            .chain(slots.iter().map(|slot| &slot.expr))
+            .chain(body.projection.iter().map(|item| &item.expr))
             .chain(values.iter().map(|value| &value.matches))
         {
             self.check_control()?;
@@ -386,7 +420,7 @@ impl AnalyzerContext<'_> {
                 Visit::Continue
             });
         }
-        let output_columns = projection
+        let mut output_columns = projection
             .iter()
             .map(|item| OutputColumn {
                 aliased: false,
@@ -397,7 +431,7 @@ impl AnalyzerContext<'_> {
                 is_internal: false,
             })
             .collect::<Vec<_>>();
-        let inner = ResolvedSelect {
+        let mut inner = ResolvedSelect {
             from: body.from.take(),
             filter: None,
             group_by: Vec::new(),
@@ -409,6 +443,24 @@ impl AnalyzerContext<'_> {
             apply_specs: Vec::new().into(),
             predicate_apply_specs: Vec::new().into(),
         };
+        self.rewrite_subqueries(&mut inner, &mut scope.clone())?;
+        sync_output_columns_from_projection(&mut output_columns, &inner.projection);
+        // Placing a subquery can settle whether its value is nullable.
+        let types = output_columns
+            .iter()
+            .take(shared_count)
+            .map(|column| (column.column_id, column.value_type.clone()))
+            .collect::<HashMap<_, _>>();
+        for item in &mut body.projection {
+            rewrite_expression(&mut item.expr, &mut |expr| {
+                if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                    && let Some(value_type) = types.get(column_id)
+                {
+                    expr.value_type.clone_from(value_type);
+                }
+                true
+            });
+        }
         body.from = Some(
             self.derived_relation(resolved_query(inner, output_columns), None)?
                 .0,
@@ -417,7 +469,6 @@ impl AnalyzerContext<'_> {
     }
 }
 
-/// Later forms of PIVOT are rejected as a whole.
 fn check_shape(node: &ast::Pivot) -> Result<(), AnalyzeError> {
     let columns = node.pivot_columns.len();
     for group in &node.value_groups {
@@ -440,24 +491,52 @@ fn check_shape(node: &ast::Pivot) -> Result<(), AnalyzeError> {
             unnamed.span,
         ));
     }
-    let unsupported = |what, span| {
-        Err(AnalyzeError::unsupported_expression(
-            format!("PIVOT with {what} is not supported"),
-            span,
-        ))
-    };
-    if columns != 1 {
-        return unsupported("several pivot columns", node.span);
-    }
-    if let Some(second) = node.aggregations.get(1) {
-        return unsupported("several aggregations", second.span);
-    }
-    for element in node.group_by.iter().flat_map(|clause| &clause.elements) {
-        if let ast::GroupingElement::Sets(sets) = element {
-            return unsupported("grouping sets", sets.span);
+    Ok(())
+}
+
+/// The aggregation as a SELECT without a FROM clause.
+fn pivot_select(node: &ast::Pivot, keys: &[&ast::Expr]) -> ast::Select {
+    let projection = keys
+        .iter()
+        .copied()
+        .chain(node.aggregations.iter().map(|item| &item.expression))
+        .map(|expression| {
+            ast::SelectItem::SingleColumn(ast::AstBox::new(ast::SingleColumn {
+                expression: expression.clone(),
+                alias: None,
+                span: expression.span(),
+            }))
+        })
+        .collect::<Vec<_>>();
+    // Ordinals make a key and its output column one expression. The columns of
+    // ROLLUP, CUBE and GROUPING SETS take none, and need none.
+    let mut group_by = node.group_by.clone();
+    let mut positions = 1_i64..;
+    for element in group_by.iter_mut().flat_map(|clause| &mut clause.elements) {
+        match element {
+            ast::GroupingElement::Simple(simple) => {
+                for (key, position) in simple.columns.iter_mut().zip(positions.by_ref()) {
+                    *key = ordinal(position, key.span());
+                }
+            }
+            ast::GroupingElement::Sets(sets) => {
+                let columns = sets.sets.iter().map(|set| set.len()).sum::<usize>();
+                positions.by_ref().take(columns).for_each(drop);
+            }
+            ast::GroupingElement::Auto(_) => unreachable!("PIVOT rejects GROUP BY AUTO"),
         }
     }
-    Ok(())
+    ast::Select {
+        distinct: false,
+        projection: projection.into(),
+        from: None,
+        selection: None,
+        group_by,
+        having: None,
+        windows: Vec::new().into(),
+        modifiers: ast::QueryModifiers::default(),
+        span: node.span,
+    }
 }
 
 fn ordinal(position: i64, span: Span) -> ast::Expr {
@@ -488,9 +567,27 @@ fn keep_matching_rows(slot: &mut TypedExpr, matches: &TypedExpr) {
             return true;
         };
         *occurrence = AggregateOccurrence::new();
-        *filter = Some(ast::AstBox::new(matches.clone()));
+        // The comparison comes first, so FILTER reads only the matching rows.
+        *filter = Some(ast::AstBox::new(match filter.take() {
+            Some(written) => both(matches.clone(), written.into_inner()),
+            None => matches.clone(),
+        }));
         false
     });
+}
+
+fn both(left: TypedExpr, right: TypedExpr) -> TypedExpr {
+    TypedExpr {
+        value_type: FunctionValueType::new(
+            DataType::Boolean,
+            left.value_type.nullable() || right.value_type.nullable(),
+        ),
+        kind: ExprKind::BooleanConnective {
+            left: ast::AstBox::new(left),
+            op: BooleanOp::And,
+            right: ast::AstBox::new(right),
+        },
+    }
 }
 
 fn resolved_query(select: ResolvedSelect, output_columns: Vec<OutputColumn>) -> ResolvedQuery {
@@ -510,13 +607,14 @@ fn pivot_label(value: &ast::Expr) -> Result<String, AnalyzeError> {
         .map_err(|error| AnalyzeError::unsupported_expression(error.to_string(), value.span()))
 }
 
-/// The first matching expression outside nested queries, in source order.
-fn find(expression: &ast::Expr, matches: impl Fn(&ast::Expr) -> bool) -> Option<Span> {
+/// The first expression outside nested queries that `visit` stops at, in source
+/// order.
+fn find(expression: &ast::Expr, visit: impl Fn(&ast::Expr) -> Visit) -> Option<Span> {
     struct Find<F> {
-        matches: F,
+        visit: F,
         found: Option<Span>,
     }
-    impl<F: Fn(&ast::Expr) -> bool> ast::Visit for Find<F> {
+    impl<F: Fn(&ast::Expr) -> Visit> ast::Visit for Find<F> {
         fn visit_query(&mut self, _: &ast::Query) {}
 
         #[recursive::recursive]
@@ -524,36 +622,41 @@ fn find(expression: &ast::Expr, matches: impl Fn(&ast::Expr) -> bool) -> Option<
             if self.found.is_some() {
                 return;
             }
-            if (self.matches)(expression) {
-                self.found = Some(expression.span());
-            } else {
-                ast::walk_expr(self, expression);
+            match (self.visit)(expression) {
+                Visit::Continue => ast::walk_expr(self, expression),
+                Visit::SkipChildren => {}
+                Visit::Stop => self.found = Some(expression.span()),
             }
         }
     }
-    let mut find = Find {
-        matches,
-        found: None,
-    };
+    let mut find = Find { visit, found: None };
     ast::Visit::visit_expr(&mut find, expression);
     find.found
 }
 
+fn stop_at(found: bool) -> Visit {
+    if found { Visit::Stop } else { Visit::Continue }
+}
+
 fn first_subquery(expression: &ast::Expr) -> Option<Span> {
-    find(expression, |expr| matches!(expr, ast::Expr::Subquery(_)))
+    find(expression, |expr| {
+        stop_at(matches!(expr, ast::Expr::Subquery(_)))
+    })
 }
 
 fn first_grouping_operation(expression: &ast::Expr) -> Option<Span> {
-    find(expression, |expr| match expr {
-        ast::Expr::GroupingOperation(_) => true,
-        ast::Expr::FunctionCall(call) => matches!(call.name.parts.as_slice(),
-            [name] if name.value.eq_ignore_ascii_case("grouping")),
-        _ => false,
+    find(expression, |expr| {
+        stop_at(match expr {
+            ast::Expr::GroupingOperation(_) => true,
+            ast::Expr::FunctionCall(call) => matches!(call.name.parts.as_slice(),
+                [name] if name.value.eq_ignore_ascii_case("grouping")),
+            _ => false,
+        })
     })
 }
 
 fn reference_span(expression: &ast::Expr, column: &str) -> Option<Span> {
     find(expression, |expr| {
-        field_name(expr).is_some_and(|name| name.value.eq_ignore_ascii_case(column))
+        stop_at(field_name(expr).is_some_and(|name| name.value.eq_ignore_ascii_case(column)))
     })
 }

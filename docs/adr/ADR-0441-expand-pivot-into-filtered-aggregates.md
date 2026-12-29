@@ -5,6 +5,7 @@ domain: [sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0442]
 partially-supersedes: []
 date: 2026-12-28
 provenance:

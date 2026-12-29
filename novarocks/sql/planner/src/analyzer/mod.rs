@@ -770,6 +770,8 @@ struct GroupingAnalysis {
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
+    /// Aggregate inputs that hold a subquery are computed below the aggregation.
+    projects_aggregate_inputs: std::cell::Cell<bool>,
     select_items: std::cell::RefCell<Option<order_by::SelectItems>>,
 }
 
@@ -987,6 +989,7 @@ impl<'a> AnalyzerContext<'a> {
                     windows: std::cell::RefCell::default(),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
+                    projects_aggregate_inputs: std::cell::Cell::new(false),
                     select_items: std::cell::RefCell::new(None),
                 }))
             })
@@ -1841,13 +1844,39 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         select: &ast::Select,
         from: Option<Relation>,
-        scope: AnalyzerScope,
+        mut scope: AnalyzerScope,
+        grouping: Option<&GroupingSpec<'_>>,
+    ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
+        let (mut resolved_select, mut output_columns) =
+            self.analyze_select_clauses(select, from, &scope, grouping)?;
+
+        // --- Subquery rewriting ---
+        // If the WHERE or HAVING clause contained subqueries (recorded as
+        // SubqueryPlaceholder nodes), rewrite them into JOINs now.
+        let has_subqueries = !self.collected_subqueries.borrow().is_empty();
+        if has_subqueries {
+            self.retain_select_items(&resolved_select.projection);
+            self.rewrite_subqueries(&mut resolved_select, &mut scope)?;
+            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
+            sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
+        }
+        Ok((resolved_select, output_columns))
+    }
+
+    /// Bind the clauses of a SELECT over its FROM relation. The subqueries that
+    /// they contain stay in `collected_subqueries`.
+    #[inline(never)]
+    fn analyze_select_clauses(
+        &self,
+        select: &ast::Select,
+        from: Option<Relation>,
+        scope: &AnalyzerScope,
         grouping: Option<&GroupingSpec<'_>>,
     ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
         // --- WHERE clause ---
         let filter = match &select.selection {
             Some(expr) => Some(self.require_boolean_predicate(
-                self.analyze_expr(expr, &scope)?,
+                self.analyze_expr(expr, scope)?,
                 "WHERE clause",
                 expr.span(),
             )?),
@@ -1870,11 +1899,11 @@ impl<'a> AnalyzerContext<'a> {
                 .collect(),
         };
         let has_aggregation =
-            self.analyze_select_inputs(select, &scope, select.group_by.is_some())?;
+            self.analyze_select_inputs(select, scope, select.group_by.is_some())?;
         // --- SELECT list (before GROUP BY so ordinals and AUTO can reuse its items) ---
-        let (projection, mut output_columns, output_spans) = self
+        let (projection, output_columns, output_spans) = self
             .analyze_spanned_projection(&select.projection, |items| {
-                self.analyze_projection(items, &scope)
+                self.analyze_projection(items, scope)
             })?;
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
@@ -1894,7 +1923,7 @@ impl<'a> AnalyzerContext<'a> {
         } in group_by_keys
         {
             if column_only {
-                let typed = self.analyze_expr(gb_expr, &scope)?;
+                let typed = self.analyze_expr(gb_expr, scope)?;
                 self.check_grouping_column(gb_expr, &typed)?;
                 group_by.push(typed);
                 continue;
@@ -1960,7 +1989,7 @@ impl<'a> AnalyzerContext<'a> {
                 group_by.push(projection[pos - 1].expr.clone());
                 continue;
             }
-            let typed = self.analyze_expr(gb_expr, &scope)?;
+            let typed = self.analyze_expr(gb_expr, scope)?;
             if contains_subquery_placeholder(&typed) {
                 return Err(AnalyzeError::unsupported_query_shape(
                     "subquery is not supported in GROUP BY",
@@ -2003,7 +2032,7 @@ impl<'a> AnalyzerContext<'a> {
         // --- HAVING ---
         let having = match &select.having {
             Some(expr) => Some(self.require_boolean_predicate(
-                self.analyze_expr(expr, &scope)?,
+                self.analyze_expr(expr, scope)?,
                 "HAVING clause",
                 expr.span(),
             )?),
@@ -2040,7 +2069,7 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        let mut resolved_select = ResolvedSelect {
+        let resolved_select = ResolvedSelect {
             from,
             filter,
             group_by,
@@ -2048,25 +2077,10 @@ impl<'a> AnalyzerContext<'a> {
             projection,
             has_aggregation,
             distinct,
-            repeat: None,
+            repeat: grouping_sets.map(grouping_sets::GroupingSets::into_repeat),
             apply_specs: (Vec::new()).into(),
             predicate_apply_specs: (Vec::new()).into(),
         };
-
-        // --- Subquery rewriting ---
-        // If the WHERE or HAVING clause contained subqueries (recorded as
-        // SubqueryPlaceholder nodes), rewrite them into JOINs now.
-        let has_subqueries = !self.collected_subqueries.borrow().is_empty();
-        if has_subqueries {
-            self.retain_select_items(&resolved_select.projection);
-            let mut mutable_scope = scope;
-            self.rewrite_subqueries(&mut resolved_select, &mut mutable_scope)?;
-            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
-            sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
-        }
-        if let Some(sets) = grouping_sets {
-            resolved_select.repeat = Some(sets.into_repeat());
-        }
 
         Ok((resolved_select, output_columns))
     }
@@ -2079,6 +2093,17 @@ impl<'a> AnalyzerContext<'a> {
         spec: &GroupingSpec<'_>,
     ) -> Result<(QueryBody, Vec<OutputColumn>), AnalyzeError> {
         let (mut sel, mut cols) = self.analyze_select_in_semantic_scope(select, Some(spec))?;
+        self.finish_grouping_sets(&mut sel, &mut cols)?;
+        Ok((QueryBody::Select(sel), cols))
+    }
+
+    /// Add the keys that only Repeat computes, and let the written keys be NULL
+    /// where a set leaves them out.
+    fn finish_grouping_sets(
+        &self,
+        sel: &mut ResolvedSelect,
+        cols: &mut [OutputColumn],
+    ) -> Result<(), AnalyzeError> {
         let mut repeat = sel
             .repeat
             .take()
@@ -2167,7 +2192,7 @@ impl<'a> AnalyzerContext<'a> {
                     nulled_outputs.insert(item.output_column_id);
                 }
             }
-            for column in &mut cols {
+            for column in cols {
                 if nulled_outputs.contains(&column.column_id) {
                     column.value_type = column
                         .value_type
@@ -2178,8 +2203,22 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         sel.repeat = Some(repeat);
+        Ok(())
+    }
 
-        Ok((QueryBody::Select(sel), cols))
+    /// The aggregates of the current SELECT read their inputs from a projection
+    /// that `pivot` places below them, where any scalar subquery form works.
+    fn project_aggregate_inputs(&self) {
+        if let Some(state) = self.grouping_scope.borrow().as_ref() {
+            state.projects_aggregate_inputs.set(true);
+        }
+    }
+
+    fn projects_aggregate_inputs(&self) -> bool {
+        self.grouping_scope
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.projects_aggregate_inputs.get())
     }
 
     fn keeps_described_projection_origin(&self, expression: &ast::Expr) -> bool {

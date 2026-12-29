@@ -45,7 +45,7 @@ SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (ORDER BY x PATTERN (A) DEFINE A A
 
 -- query 10
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT * FROM (VALUES (1, 2)) t(a, b) PIVOT (sum(a) FOR (a, b) IN ((1, 2)));
+SELECT * FROM (VALUES (1, 2)) t(a, b) PIVOT (sum(a) FOR b IN (2) GROUP BY AUTO);
 
 -- query 11
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

@@ -82,7 +82,7 @@ ORDER BY region, item NULLS LAST;
 
 应有五行。A 的明细是 2、3，小计 5。B 的明细和小计都是 4。小计行的 subtotal 为 1，没有全表总计。若多个分组组合展开后相同，先确定原来是否保留重复的小计。加上 DISTINCT 会改变输出。
 
-[PIVOT](../sql-statements/query-forms.md#把取值转成列)支持一个透视列和一个聚合调用。一次写多个聚合、用元组透视多列，或在 PIVOT 内使用 FILTER、GROUPING SETS、ROLLUP、CUBE 时返回 `NOT_SUPPORTED`。这时可按取值分别写 `sum(n) FILTER (WHERE item='x')`，再按 region 分组。列名和空值规则与 Trino 484 相同，没有别名的列以取值文本命名，例如 `'x'`。
+[PIVOT](../sql-statements/query-forms.md#把取值转成列)支持元组取值、多个聚合、逐聚合的 FILTER，以及 GROUPING SETS、ROLLUP 和 CUBE。聚合内的相关 EXISTS 返回 `NOT_SUPPORTED`，可以改写为 PIVOT 输入子查询中的连接。列名和空值规则与 Trino 484 相同，没有别名的列以取值文本命名，例如 `'x'`。
 
 ## 窗口、分页和集合
 
