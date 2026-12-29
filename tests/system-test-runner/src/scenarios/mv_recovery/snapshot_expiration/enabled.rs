@@ -1069,7 +1069,9 @@ fn log_policy(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> R
     ))?;
     let altered = lake.load(c, &s)?;
     ensure!(altered["properties"][DELETE] == "false" && altered["properties"][MAX] == "2");
-    a.execute("CREATE OR REPLACE MATERIALIZED VIEW policy_mv AS SELECT region,COUNT(*) AS n,SUM(amount) AS total, MAX(amount) AS peak FROM policy_source GROUP BY region")?;
+    // Keep the new extremum eligible for signed maintenance so replacing
+    // the definition exercises schema and policy changes on the same T.
+    a.execute("CREATE OR REPLACE MATERIALIZED VIEW policy_mv AS SELECT region,COUNT(*) AS n,SUM(amount) AS total, MAX(CAST(amount AS BIGINT)) AS peak FROM policy_source GROUP BY region")?;
     let reset = lake.load(c, &s)?;
     let previous = lake.load(c, &t)?;
     a.execute("EXPLAIN REFRESH MATERIALIZED VIEW policy_mv")?;
