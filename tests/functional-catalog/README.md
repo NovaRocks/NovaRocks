@@ -872,6 +872,10 @@ Iceberg commit validation, conflict handling, and snapshot publication
 - `sql-case:iceberg-publication/v2_delete_same_row`
 - `sql-case:iceberg-publication/v3_delete_same_file`
 
+**System secondary**
+
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
+
 ### `iceberg.read`
 
 Iceberg scan results, lineage, and data decoding
@@ -980,6 +984,10 @@ Iceberg field evolution, stable identity, and supported type changes
 - `sql-case:iceberg-ddl/schema_evolution_reorder`
 - `sql-case:iceberg-ddl/schema_evolution_s3`
 - `sql-case:iceberg-ddl/schema_evolution_widen_reject`
+
+**System secondary**
+
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 
 ### `join`
 
