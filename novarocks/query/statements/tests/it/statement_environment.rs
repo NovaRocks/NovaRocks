@@ -117,7 +117,8 @@ fn operation_identity_keeps_only_effective_user_and_canonical_groups() {
     let statement = StatementIdentity {
         principal: "alice@example.org".into(),
         mapped_user: "alice".into(),
-        original_user: "alice".into(),
+        original_user: "delegate".into(),
+        original_groups: Arc::from(["operators".into()]),
         method: AuthenticationMethod::Password,
         secure: true,
         effective: ConnectorIdentity::new("alice", vec!["b".into(), "a".into(), "b".into()])
