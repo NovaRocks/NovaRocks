@@ -551,6 +551,7 @@ pub struct ConnectorRequestContext {
     reuse_original_table_preparation: bool,
     fresh_catalog_observation_required: bool,
     identity: novarocks_connector_types::OperationIdentity,
+    definer: Option<novarocks_connector_types::ConnectorIdentity>,
 }
 
 /// The original Task scope and memory entrypoints for a single scan.
@@ -695,6 +696,7 @@ impl ConnectorRequestContext {
             io_weak_phase: None,
             reuse_original_table_preparation: false,
             fresh_catalog_observation_required: false,
+            definer: None,
             identity,
         })
     }
@@ -812,6 +814,9 @@ impl ConnectorRequestContext {
             ));
         }
         self.publication = original.publication.clone();
+        self.statement_session = original.statement_session.clone();
+        self.catalog_overrides = original.catalog_overrides.clone();
+        self.definer = original.definer.clone();
         Ok(self)
     }
 
@@ -903,6 +908,34 @@ impl ConnectorRequestContext {
     /// The operation identity is independent of storage access and credentials.
     pub const fn identity(&self) -> &novarocks_connector_types::OperationIdentity {
         &self.identity
+    }
+
+    /// Identity for this reference. The original operation owns publication
+    /// and cancellation even when a stored definition changes the reader.
+    pub fn access_identity(&self) -> Option<&novarocks_connector_types::ConnectorIdentity> {
+        match &self.identity {
+            novarocks_connector_types::OperationIdentity::Statement(owner) => {
+                Some(self.definer.as_ref().unwrap_or(owner))
+            }
+            novarocks_connector_types::OperationIdentity::Background => None,
+        }
+    }
+
+    /// Equal names and groups do not imply inheritance of the caller's credentials.
+    pub fn is_definer(&self) -> bool {
+        self.definer.is_some()
+    }
+
+    pub fn with_definer(mut self, identity: novarocks_connector_types::ConnectorIdentity) -> Self {
+        if let Some(session) = &mut self.statement_session {
+            Arc::make_mut(session).set_user(identity.user().clone());
+        }
+        self.definer = Some(identity);
+        self
+    }
+
+    pub fn node_version(&self) -> Option<&str> {
+        self.statement_session()?.node_version()
     }
 
     pub const fn initiation(&self) -> ConnectorRequestInitiation {

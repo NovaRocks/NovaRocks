@@ -128,6 +128,27 @@ pub fn statement_request_context(
     )
 }
 
+pub(crate) fn with_connector_session(
+    context: ConnectorRequestContext,
+    inputs: crate::sql::session::registry::SessionPropertyInputs,
+    time_zone: Option<&str>,
+) -> ConnectorRequestContext {
+    if let Some(origin) = &inputs.origin {
+        let mut session = origin.as_ref().clone();
+        if let Some(zone) = time_zone {
+            session = session.with_time_zone(zone);
+        }
+        context.with_statement_session(
+            session,
+            Arc::new(move |key, runtime| {
+                inputs.connector_catalog_overrides_for_binding(key, runtime)
+            }),
+        )
+    } else {
+        context
+    }
+}
+
 /// Derive connector admission from the immutable query execution captured by
 /// the coordinator. A request deadline is authoritative; only requests without an
 /// admission deadline use the bounded connector fallback.
@@ -153,21 +174,11 @@ pub fn connector_request_context_for_execution(
         execution.cancellation().clone(),
         novarocks_connector_types::OperationIdentity::Statement(caller.clone()),
     )?;
-    let inputs = execution.session_property_inputs().clone();
-    let context = if let Some(origin) = &inputs.origin {
-        let mut session = origin.as_ref().clone();
-        if let Some(time) = execution.sql_semantics().statement_time() {
-            session = session.with_time_zone(time.zone.name());
-        }
-        context.with_statement_session(
-            session,
-            Arc::new(move |key, runtime| {
-                inputs.connector_catalog_overrides_for_binding(key, runtime)
-            }),
-        )
-    } else {
-        context
-    };
+    let context = with_connector_session(
+        context,
+        execution.session_property_inputs().clone(),
+        execution.sql_semantics().statement_time().map(|time| time.zone.name()),
+    );
     #[cfg(novarocks_dev_controls)]
     if let Some(nomination) = execution.test_statement_nomination() {
         let actual = context.request_scope_extension_or_insert_with(|| nomination.as_ref().clone());
@@ -244,12 +255,7 @@ pub fn connector_session(
     }
     novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
         uuid::Uuid::now_v7().to_string(),
-        match context.identity() {
-            novarocks_connector_types::OperationIdentity::Statement(subject) => {
-                subject.user().as_ref()
-            }
-            novarocks_connector_types::OperationIdentity::Background => "",
-        },
+        context.access_identity().map_or("", |subject| subject.user().as_ref()),
         "UTC",
         "en_US",
         std::time::SystemTime::now(),

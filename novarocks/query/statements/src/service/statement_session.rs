@@ -131,6 +131,7 @@ async fn execute_product_statement(
 /// Design: ADR-0012 (docs/adr/ADR-0012-frontend-query-session-router.md)
 #[derive(Clone)]
 pub struct CoordinatorQueryService {
+    node_version: Arc<str>,
     query_reaper: Arc<crate::query_reaper::QueryReaper>,
     #[cfg(novarocks_dev_controls)]
     statement_observation: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
@@ -180,6 +181,7 @@ impl CoordinatorQueryService {
         reason = "The query processor constructor wires independent application owners and execution policies; a second aggregate would duplicate the composed service contract."
     )]
     pub fn new(
+        node_version: Arc<str>,
         query_reaper: Arc<crate::query_reaper::QueryReaper>,
         session_catalog_resolver: SessionCatalogService,
         session_properties: Arc<crate::sql::session::registry::SessionPropertyRegistry>,
@@ -208,6 +210,7 @@ impl CoordinatorQueryService {
             #[cfg(novarocks_dev_controls)]
             result_handoff: None,
             query_reaper,
+            node_version,
             session_catalog_resolver,
             session_properties,
             required_constant_interpreter,
@@ -253,7 +256,8 @@ impl CoordinatorQueryService {
             "en_US",
             std::time::SystemTime::now(),
         )
-        .map_err(|e| internal_error(e.to_string()))?;
+        .map_err(|e| internal_error(e.to_string()))?
+        .with_node_version(self.node_version.clone());
         if let Some(source) = &selection_inputs.source {
             origin = origin.with_source(source);
         }
@@ -524,7 +528,7 @@ impl CoordinatorQuerySession {
             })?,
         )
         .map_err(|error| internal_error(error.to_string()))?;
-        let (current_catalog, caller) = {
+        let (current_catalog, caller, inputs) = {
             let state = self.state.lock().map_err(poisoned_state)?;
             let caller = state
                 .connector_identity()
@@ -532,6 +536,7 @@ impl CoordinatorQuerySession {
             (
                 state.explicit_catalog().map(ToOwned::to_owned),
                 caller.clone(),
+                state.property_inputs().clone(),
             )
         };
         let connector_context = crate::preparation::request::statement_request_context(
@@ -539,6 +544,11 @@ impl CoordinatorQuerySession {
             novarocks_connector_types::OperationIdentity::Statement(caller),
         )
         .map_err(internal_error)?;
+        let connector_context = crate::preparation::request::with_connector_session(
+            connector_context,
+            inputs,
+            None,
+        );
         let context = resolve_database_context(
             &self.service.session_catalog_resolver,
             &self.access,

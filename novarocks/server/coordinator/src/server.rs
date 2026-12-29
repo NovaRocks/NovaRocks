@@ -651,7 +651,9 @@ fn build_coordinator_query_session_factory_from_role_products(
             host.dispatch_executor(),
         ),
     );
+    let cluster = host.backend_cluster_snapshot_reader().backend_cluster_snapshot();
     let query_service = crate::query::CoordinatorQueryService::new(
+        Arc::from(cluster.node_version().as_str()),
         host.execution_process().reaper.clone(),
         session_catalog_resolver,
         host.session_properties(),
