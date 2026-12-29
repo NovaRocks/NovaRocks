@@ -248,8 +248,8 @@ pub async fn describe(
     let mut assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), &input.control)
         .map_err(|cause| internal(cause.to_string()))?;
     assignments.mark_insert_source();
-    if !policies.filters.is_empty() {
-        if let Some(policy) = iceberg_writer::insert_policy(
+    if !policies.filters.is_empty()
+        && let Some(policy) = iceberg_writer::insert_policy(
             kernel,
             &target,
             &write_target,
@@ -261,9 +261,8 @@ pub async fn describe(
             fields.iter().map(|f| f.field().name().clone()).collect(),
         )
         .map_err(project)?
-        {
-            assignments.set_insert_policy(policy);
-        }
+    {
+        assignments.set_insert_policy(policy);
     }
     Ok(PreparedInsertDescription {
         query,
