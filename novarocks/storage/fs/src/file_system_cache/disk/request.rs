@@ -116,3 +116,27 @@ impl DiskFileKey {
         }
     }
 }
+
+/// The role converts per-filesystem percentage limits to bytes before opening
+/// the store. Capacity need not hold an entire regular page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskDirectory {
+    pub path: std::path::PathBuf,
+    pub capacity: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskConfig {
+    pub directories: Vec<DiskDirectory>,
+    pub page_size: u64,
+    pub ttl: std::time::Duration,
+}
+
+impl DiskConfig {
+    /// AlluxioConfigurationFactory rounds the supplied duration to seconds.
+    /// Keep the original duration available for reporting and policy selection.
+    pub fn effective_ttl(&self) -> std::time::Duration {
+        let carry = u64::from(self.ttl.subsec_millis() >= 500);
+        std::time::Duration::from_secs(self.ttl.as_secs().saturating_add(carry))
+    }
+}

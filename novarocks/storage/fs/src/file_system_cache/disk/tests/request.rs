@@ -45,3 +45,19 @@ fn scope_and_generation_precede_page_lookup() {
     assert_ne!(key(&installed), key(&DiskScope::installed(&catalog)));
     assert!(!key(&installed).page(0).persistent);
 }
+
+#[test]
+fn disk_ages_round_independently_of_explicit_disable() {
+    use super::super::DiskConfig;
+    use std::time::Duration;
+
+    for (millis, seconds) in [(0,0), (200,0), (500,1), (1499,1), (1500,2)] {
+        let config = DiskConfig {
+            directories: Vec::new(),
+            page_size: 65536,
+            ttl: Duration::from_millis(millis),
+        };
+        assert_eq!(config.ttl.is_zero(), millis == 0);
+        assert_eq!(config.effective_ttl(), Duration::from_secs(seconds));
+    }
+}

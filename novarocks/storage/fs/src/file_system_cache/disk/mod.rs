@@ -18,6 +18,6 @@
 
 //! Node-local copies of immutable pages. An index hit never grants authority.
 mod request;
-pub use request::{DiskFileKey, DiskScope, PageKey};
+pub use request::{DiskConfig, DiskDirectory, DiskFileKey, DiskScope, PageKey};
 #[cfg(test)]
 mod tests;
