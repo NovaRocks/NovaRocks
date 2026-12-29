@@ -20,8 +20,7 @@
 -- Test Objective:
 -- 1. Cover the MV dependency graph end-to-end: an upstream Iceberg MV
 --    (`mv_orders`) is consumed by a downstream Iceberg MV (`mv_region`).
--- 2. The external caller refreshes the two targets in dependency order so the
---    downstream sees the newly published upstream rows after a base-table insert.
+-- 2. Refresh only the downstream after a base insert and check the new rows.
 -- 3. DROP removes the named upstream MV while a downstream MV still references it.
 -- 4. The downstream MV survives that DROP and can be dropped separately.
 
@@ -70,7 +69,7 @@ SELECT name, TRY(upstream_materialized_views[1]) = concat(catalog_name, '.', sch
 REFRESH MATERIALIZED VIEW mv_region_${uuid0};
 
 -- query 8
--- The downstream reads the upstream publication made by query 4.
+-- The upstream has a usable publication at this point.
 SELECT region, total_amount, row_count FROM mv_region_${uuid0} ORDER BY region;
 
 -- query 9
@@ -79,9 +78,8 @@ INSERT INTO ice_rest.dep_${uuid0}.orders_${uuid0} VALUES
   ROW(3, 'east', 7);
 
 -- query 10
--- Refresh the upstream first, then have the downstream read its new publication.
+-- Leave the upstream stale and refresh the downstream directly.
 -- @skip_result_check=true
-REFRESH MATERIALIZED VIEW mv_orders_${uuid0};
 REFRESH MATERIALIZED VIEW mv_region_${uuid0};
 
 -- query 11

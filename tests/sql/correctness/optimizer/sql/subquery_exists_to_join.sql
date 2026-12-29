@@ -66,6 +66,7 @@ ORDER BY k;
 
 SET SESSION novarocks_disable_optimizer_rules = 'ExistentialApplyToJoin';
 -- query 13
+-- @skip_trino=The statement sets a NovaRocks session property.
 
 -- Disabling ExistentialApplyToJoin should make the Apply backstop reject the
 -- still-correlated EXISTS instead of silently changing shape.

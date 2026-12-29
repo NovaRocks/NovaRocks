@@ -99,7 +99,7 @@ mod tests {
         );
 
         let options = QueryOptions {
-            pipeline_dop: Some(3),
+            task_concurrency: Some(4),
             query_max_run_time_ms: Some(90_000),
             ..Default::default()
         };

@@ -55,10 +55,6 @@ impl FixtureVariant {
             requirements.conditions.prepared_dataset.is_none() || (!exclusive && minio),
             "prepared_dataset requires the shared MinIO fixture"
         );
-        ensure!(
-            minio || !requirements.requires_minio_static_credentials,
-            "Iceberg orphan fixture requires MinIO static credentials"
-        );
         Ok(Self {
             rest,
             storage,
@@ -226,7 +222,5 @@ mod tests {
         let labels = fixture_by_storage(&req);
         assert_eq!(labels["minio"], "mv-rest+publication+mv-hook");
         assert_eq!(labels["aliyun-oss"], "mv-rest+publication+mv-hook");
-        req.requires_minio_static_credentials = true;
-        assert!(!fixture_by_storage(&req).contains_key("aliyun-oss"));
     }
 }

@@ -19,7 +19,7 @@
 //! column chosen by a result name. No physical plan or execution is needed.
 use super::{SqlCompileError, SqlCompiler};
 use crate::binding::SqlTableBindingId;
-use crate::compiler::{SqlBoundQuery, SqlFinalPlanEvent};
+use crate::compiler::SqlBoundQuery;
 use crate::optimizer::{
     Operator,
     opt_expr::OptExpr,
@@ -62,7 +62,6 @@ impl SqlBoundQuery {
     ) -> Result<SqlOutputEstimates, SqlCompileError> {
         let control = self.control.clone();
         let mut arena = ScalarArena::with_constant_policy(self.constant_policy);
-        control.observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         let logical = SqlCompiler::plan_bound(self, None, None, None)?
             .into_complete()?
             .into_logical_output()?

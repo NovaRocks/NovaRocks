@@ -55,6 +55,7 @@ FROM (
 ORDER BY region;
 
 -- query 7
+-- @non_trino=NovaRocks drops the unused window and never checks its frame.
 -- @explain_not_contains=count(
 SELECT rn FROM (
     SELECT i, row_number() OVER (ORDER BY i) AS rn,
@@ -63,6 +64,7 @@ SELECT rn FROM (
 ) s;
 
 -- query 8
+-- @non_trino=NovaRocks drops the unused window and never checks its frame.
 -- @explain_not_contains=WINDOW [
 SELECT i FROM (
     SELECT i, row_number() OVER (ORDER BY i) AS rn,
@@ -79,6 +81,7 @@ SELECT bad FROM (
 ) s;
 
 -- query 10
+-- @non_trino=NovaRocks drops the unused window and never checks its frame.
 WITH q AS (
     SELECT i,count(*) OVER (ORDER BY i RANGE d PRECEDING) AS bad FROM (VALUES (1,-1)) t(i,d)
 )

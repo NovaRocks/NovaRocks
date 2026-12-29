@@ -31,6 +31,7 @@ pub(crate) const SUMMARY_KEY: &str = "refresh-state";
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct RefreshState<S> {
+    view_uuid: Uuid,
     view_version_id: i32,
     refresh_start_timestamp_ms: i64,
     source_states: Vec<S>,
@@ -152,6 +153,7 @@ pub(crate) fn decode(value: &str) -> Result<ConnectorMvRefreshState, ConnectorEr
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ConnectorMvRefreshState {
+        view_uuid: decoded.view_uuid,
         view_version_id: decoded.view_version_id,
         refresh_start_timestamp_ms,
         source_states,
@@ -186,6 +188,7 @@ pub(crate) fn encode(value: &ConnectorMvRefreshState) -> Result<String, Connecto
         })
         .collect::<Result<Vec<_>, _>>()?;
     serde_json::to_string(&RefreshState {
+        view_uuid: value.view_uuid,
         view_version_id: value.view_version_id,
         refresh_start_timestamp_ms,
         source_states,

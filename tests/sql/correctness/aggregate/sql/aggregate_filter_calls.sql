@@ -78,16 +78,19 @@ SELECT abs(-1) FILTER (WHERE true);
 SELECT count(*) FILTER (WHERE true) OVER ();
 
 -- query 11
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=EXPRESSION_NOT_SCALAR,USER_ERROR
 SELECT count(*) FILTER (WHERE sum(x) > 0)
 FROM (VALUES ROW(7)) AS input(x);
 
 -- query 12
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=EXPRESSION_NOT_SCALAR,USER_ERROR
 SELECT count(*) FILTER (WHERE row_number() OVER () > 0)
 FROM (VALUES ROW(7)) AS input(x);
 
 -- query 13
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=EXPRESSION_NOT_SCALAR,USER_ERROR
 SELECT count(*) FILTER (WHERE GROUPING(x) = 0)
 FROM (VALUES ROW(7)) AS input(x)
@@ -102,10 +105,12 @@ INSERT INTO ${case_db}.filter_error_input VALUES ROW(0), ROW(2);
 SELECT count(*) FILTER (WHERE 10 / x > 0) FROM ${case_db}.filter_error_input;
 
 -- query 16
+-- @non_trino=NovaRocks also evaluates the argument for rows that FILTER rejects (ADR-0253).
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT sum(10 / x) FILTER (WHERE x <> 0) FROM ${case_db}.filter_error_input;
 
 -- query 17
+-- @non_trino=NovaRocks also evaluates the argument for rows that FILTER rejects (ADR-0253).
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT array_agg(x ORDER BY 10 / x) FILTER (WHERE x <> 0) FROM ${case_db}.filter_error_input;
 

@@ -588,6 +588,8 @@ pub(crate) fn decode_execution_counters(
         internal_network_input_bytes: src.internal_network_input_bytes,
         physical_written_bytes: src.physical_written_bytes,
         cpu_time_nanos: src.cpu_time_nanos,
+        blocked_drivers: src.blocked_drivers,
+        waiting_for_memory: src.waiting_for_memory,
     }
 }
 
@@ -604,6 +606,8 @@ pub(crate) fn encode_execution_counters(
         internal_network_input_bytes: value.internal_network_input_bytes,
         physical_written_bytes: value.physical_written_bytes,
         cpu_time_nanos: value.cpu_time_nanos,
+        blocked_drivers: value.blocked_drivers,
+        waiting_for_memory: value.waiting_for_memory,
     }
 }
 
@@ -612,9 +616,6 @@ fn decode_resources(
     path: FieldPath,
 ) -> Result<TaskResourceFacts, ProtocolError> {
     let mut facts = TaskResourceFacts::empty();
-    if let Some(value) = src.running_drivers {
-        facts = facts.with_running_drivers(value);
-    }
     if let Some(value) = src.memory_reservation_bytes {
         facts = facts.with_memory_reservation_bytes(value);
     }
@@ -673,7 +674,6 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             buffered_bytes: value.output().buffered_bytes(),
         }),
         resources: Some(novarocks::TaskResourceFacts {
-            running_drivers: resources.running_drivers(),
             memory_reservation_bytes: resources.memory_reservation_bytes(),
             peak_memory_reservation_bytes: resources.peak_memory_reservation_bytes(),
             cumulative_user_memory_byte_millis: resources.cumulative_user_memory_byte_millis(),

@@ -444,6 +444,7 @@ impl SqlCompletionFactSource for AnalysisFacts {
                     }
                     "owned_view" => {
                         let view = SqlViewDefinition {
+                            materialized: false,
                             execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
                                 owner: "alice".into(),
                             },
@@ -695,6 +696,7 @@ async fn a_completed_explain_renders_from_the_candidate_alone() {
     let lines = completed
         .candidate()
         .render_explain_lines(
+            false,
             ExplainRenderBudget::default(),
             &novarocks_sql::compiler::SqlCompileControl::unbounded(),
         )
@@ -708,6 +710,7 @@ async fn a_completed_explain_renders_from_the_candidate_alone() {
     let error = completed
         .candidate()
         .render_explain_lines(
+            false,
             ExplainRenderBudget::try_new(1, 1).unwrap(),
             &SqlCompileControl::unbounded(),
         )
@@ -750,6 +753,7 @@ async fn root_purpose_freeze_preserves_plan_version_display_and_access() {
         let expected_lines = completed
             .candidate()
             .render_explain_lines(
+                false,
                 ExplainRenderBudget::default(),
                 &SqlCompileControl::unbounded(),
             )
@@ -794,6 +798,7 @@ async fn root_purpose_freeze_preserves_plan_version_display_and_access() {
         assert_eq!(
             candidate
                 .render_explain_lines(
+                    false,
                     ExplainRenderBudget::default(),
                     &SqlCompileControl::unbounded(),
                 )
@@ -847,6 +852,7 @@ async fn an_executable_plan_has_no_explain_text() {
         completed
             .candidate()
             .render_explain_lines(
+                false,
                 ExplainRenderBudget::default(),
                 &novarocks_sql::compiler::SqlCompileControl::unbounded()
             )

@@ -150,7 +150,12 @@ impl WorkerNodeState {
 
 #[derive(Clone, Copy, Debug)]
 pub struct WorkerNodeFacts<'a> {
+    pub process_id: WorkerProcessId,
     pub node_id: &'a str,
+    /// The announced host alone: an address or a name, never a port.
+    pub host: &'a str,
+    /// What this process last reported, not a measurement of its machine.
+    pub reported_cores: u32,
     pub node_version: &'a str,
     pub http_uri: Option<&'a str>,
     pub state: WorkerNodeState,
@@ -896,7 +901,10 @@ impl CoordinatorNodeManager {
                         return Ok(());
                     };
                     visit(WorkerNodeFacts {
+                        process_id: descriptor.process_id(),
                         node_id: node_id.as_str(),
+                        host: descriptor.endpoint().host(),
+                        reported_cores: facts.num_cores,
                         node_version: descriptor.node_version().as_str(),
                         http_uri: None,
                         state: facts.node_state(),
@@ -1163,6 +1171,7 @@ fn live_targets(state: &TopologyState) -> Vec<LiveWorkerTarget> {
         .map(|(membership_ordinal, facts)| {
             let target = LiveWorkerTarget::new(
                 membership_ordinal,
+                facts.num_cores,
                 facts.descriptor.clone(),
                 facts.observation.clone(),
             );

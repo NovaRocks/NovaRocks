@@ -19,8 +19,9 @@
 //!
 //! Public `LogicalAggregateOp.output_columns` may be a subset of the internal
 //! `AggregateOutputLayout`.  This rule prunes parent-visible outputs and
-//! aggregate calls by ColumnId while preserving the complete group-key layout
-//! needed by physical property derivation and codegen.
+//! aggregate calls by ColumnId while preserving the group-key layout needed by
+//! physical property derivation and codegen. A key that the other keys
+//! determine leaves the layout with its last reader.
 
 use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::Operator;
@@ -91,6 +92,15 @@ impl LogicalRewriteRule for PruneAggregateColumns {
         node.output_columns
             .retain(|column| needed.contains(&column.column_id));
 
+        let original_key_count = node.group_by.len();
+        let (group_by, group_key_columns) = std::mem::take(&mut node.group_by)
+            .into_iter()
+            .zip(std::mem::take(&mut node.output_layout.group_key_columns))
+            .filter(|(_, column)| node.output_layout.keeps_key(column.column_id, &needed))
+            .unzip();
+        node.group_by = group_by;
+        node.output_layout.group_key_columns = group_key_columns;
+
         let mut retained_aggregates = Vec::new();
         let mut retained_state_inputs = Vec::new();
         let mut retained_aggregate_columns = Vec::new();
@@ -147,6 +157,7 @@ impl LogicalRewriteRule for PruneAggregateColumns {
 
         if pruned_output_ids == original_output_ids
             && pruned_aggregate_ids == original_aggregate_ids
+            && node.group_by.len() == original_key_count
         {
             return Ok(RewriteResult::Unchanged);
         }

@@ -2875,7 +2875,7 @@ fn mv_refresh_intent(
 }
 
 #[tokio::test]
-async fn mv_full_refresh_retries_both_stages_with_round_main_and_original_writer() {
+async fn mv_full_refresh_retries_one_snapshot_with_round_main_and_original_writer() {
     use super::super::model::MvRefreshMode;
     use novarocks_failure_types::{
         FailureProjection, connector_reason::COMMIT_TRANSACTION_CONFLICT,
@@ -2893,8 +2893,7 @@ async fn mv_full_refresh_retries_both_stages_with_round_main_and_original_writer
             base.clone(),
             SendScenario::ConflictThen(Box::new(raced.clone())),
         );
-        let delete = crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh();
-        let append = crate::commit::fast_append::FullRefreshAppendFixture(None);
+        let replacement = crate::commit::overwrite::ReplacementFixture(None);
         let policy = RetryPolicy::from_properties(&HashMap::from([
             ("commit.retry.num-retries".into(), retries.to_string()),
             ("commit.retry.min-wait-ms".into(), "0".into()),
@@ -2905,7 +2904,7 @@ async fn mv_full_refresh_retries_both_stages_with_round_main_and_original_writer
             &fixture.operation,
             &intent,
             &PreparedChange::default(),
-            &[&delete, &append],
+            &[&replacement],
             &publisher,
             policy,
         )
@@ -2956,15 +2955,12 @@ async fn mv_full_refresh_retries_both_stages_with_round_main_and_original_writer
                 .filter(|update| update["action"] == "add-snapshot")
                 .map(|update| &update["snapshot"])
                 .collect();
-            assert_eq!(snapshots.len(), 2);
+            assert_eq!(snapshots.len(), 1);
             assert_eq!(
                 snapshots[0]["parent-snapshot-id"],
                 parent.current_snapshot_id().unwrap()
             );
-            assert_eq!(
-                snapshots[1]["parent-snapshot-id"],
-                snapshots[0]["snapshot-id"]
-            );
+            assert_eq!(snapshots[0]["summary"]["operation"], "delete");
         }
     }
 }

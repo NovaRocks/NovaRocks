@@ -277,7 +277,7 @@ async fn exercise_record_carry(managed: bool) {
     .collect::<HashMap<_, _>>();
     expected_records.insert(
         crate::document_storage::refresh_state::SUMMARY_KEY.into(),
-        r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[]}"#.into(),
+        r#"{"view-uuid":"05050505-0505-0505-0505-050505050505","view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[]}"#.into(),
     );
     let current_binding = if managed {
         let current = version(
@@ -469,12 +469,10 @@ async fn exercise_record_carry(managed: bool) {
         let snapshot = after.current_snapshot().unwrap();
         assert_eq!(snapshot.summary().operation, Operation::Replace);
         assert_eq!(snapshot.parent_snapshot_id(), parent_id);
-        for (key, value) in &expected_records {
-            assert_eq!(
-                snapshot.summary().additional_properties.get(key),
-                Some(value)
-            );
-        }
+        let summary = &snapshot.summary().additional_properties;
+        assert_eq!(summary.get(&annotation), expected_records.get(&annotation));
+        assert!(!summary.contains_key(&keys::record_key("novarocks.mv", "publication")));
+        assert!(!summary.contains_key(refresh_state::SUMMARY_KEY));
         assert_eq!(
             after.properties().get(&root),
             Some(&current_binding.to_hex())
@@ -490,7 +488,7 @@ async fn exercise_record_carry(managed: bool) {
                 .protected();
             assert_eq!(
                 path,
-                std::collections::BTreeSet::from([snapshot.snapshot_id()])
+                std::collections::BTreeSet::from([77, 78, 79, snapshot.snapshot_id()])
             );
             let cutoff = snapshot.timestamp_ms() + 1;
             let plan = RetentionPlan::compute_execute(&after, cutoff, cutoff, 1, path).unwrap();
@@ -503,12 +501,15 @@ async fn exercise_record_carry(managed: bool) {
             )
             .unwrap();
             for id in [77, 78, 79] {
-                assert!(cold.snapshot_by_id(id).is_none());
+                assert!(cold.snapshot_by_id(id).is_some());
             }
             let carried =
                 crate::commit::slot_change::carry_for_rewrite(&cold, || Ok(()), true).unwrap();
             assert_eq!(carried.properties, expected_closure);
-            assert_eq!(carried.summary, expected_records);
+            assert_eq!(
+                carried.summary,
+                HashMap::from([(annotation.clone(), expected_records[&annotation].clone())])
+            );
             assert_eq!(cold.properties()[&root], current_binding.to_hex());
             // With a single small manifest, checking the same closure needs no commit.
             use crate::commit::staging::Preparer;
@@ -653,7 +654,7 @@ async fn exercise_record_carry(managed: bool) {
     let after = engine.metadata().clone();
     let snapshot = after.current_snapshot().unwrap();
     assert_eq!(snapshot.parent_snapshot_id(), Some(78));
-    assert_eq!(snapshot.summary().operation, Operation::Replace);
+    assert_eq!(snapshot.summary().operation, Operation::Append);
     assert_eq!(
         snapshot
             .summary()

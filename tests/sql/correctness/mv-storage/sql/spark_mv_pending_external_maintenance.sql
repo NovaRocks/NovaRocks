@@ -440,8 +440,7 @@ Iru5SparkCommitInterop.checked("SPARK_VERSIONED_REFRESHED_OK") {
     require(head.summary().containsKey("novarocks.doc.v2.record.novarocks.mv~publication") &&
       head.summary().containsKey("refresh-state"), "Missing native publication pair")
     if (overwritten) {
-      require(head.operation() == "append" && parent.operation() == "delete" &&
-        parent.summary().containsKey("novarocks.mv.full-refresh-stage.v1"),
+      require(head.operation() == "overwrite",
         "An unattributed append or a requested full refresh requires complete replacement")
     } else {
       require(parent.operation() == "replace", "Expected incremental publication on the compacted head")

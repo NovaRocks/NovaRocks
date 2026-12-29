@@ -51,7 +51,7 @@ use {
     novarocks_query::session_error::QueryServiceErrorKind,
     novarocks_query::session_outcome::cancellation_error,
     novarocks_query::sql::ProductSqlCommand,
-    novarocks_query::sql::session::SessionExecutionSettings,
+    novarocks_query::sql::session::registry::SessionPropertyRegistry,
     novarocks_query_admission::ResourceGroup,
     novarocks_query_results::ResultWindowClass,
     novarocks_scalar_types::CompileControlError,
@@ -254,7 +254,12 @@ mod tests {
 
     #[test]
     fn coordinator_projects_query_application_session_settings_to_options() {
-        let mut settings = SessionExecutionSettings::default();
+        let registry = SessionPropertyRegistry::new().unwrap();
+        let mut state = registry.new_session_sql_state();
+        state
+            .apply_session_property_text(&registry, "task_concurrency", "4")
+            .unwrap();
+        let mut settings = state.execution_settings().clone();
         assert_eq!(
             query_options_from_session_settings(&settings).query_memory_limit_per_node_bytes,
             None
@@ -265,7 +270,6 @@ mod tests {
         assert_eq!(wire.runtime_filter_wait_timeout_ms, None);
         settings.set_query_mem_limit_bytes(23).unwrap();
         settings.set_query_max_run_time(Duration::from_secs(17));
-        settings.set_pipeline_dop(4);
         settings
             .set_runtime_filter_scan_wait_time_ms(0)
             .expect("zero is valid");
@@ -286,7 +290,7 @@ mod tests {
 
         assert_eq!(proto.query_max_run_time_ms, Some(17_000));
         assert_eq!(proto.query_memory_limit_per_node_bytes, Some(23));
-        assert_eq!(proto.pipeline_dop, 4);
+        assert_eq!(proto.task_concurrency, Some(4));
         assert_eq!(proto.runtime_filter_scan_wait_time_ms, Some(0));
         assert_eq!(proto.runtime_filter_wait_timeout_ms, Some(3));
         assert!(proto.enable_scan_datacache);

@@ -5,6 +5,8 @@
 -- to you under the Apache License, Version 2.0.
 --
 
+-- @skip_trino=The case checks which table properties NovaRocks reserves.
+
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.doc_props_${uuid0};

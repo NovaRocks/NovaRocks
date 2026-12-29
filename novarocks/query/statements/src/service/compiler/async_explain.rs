@@ -141,7 +141,7 @@ impl CoordinatorQueryCompiler {
             Ok(workers) => workers,
             Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Application(error))),
         };
-        plan_within_limit(execution.cancellation(), &control, async {
+        plan_within_limit(execution.cancellation(), async {
             connector_source
                 .plan_in(
                     authorized,
@@ -157,6 +157,9 @@ impl CoordinatorQueryCompiler {
             if let Err(error) = connector_source.handoff_completed_in(
                 planning_cpu,
                 &mut Some(CompletedReadCpuInput::ExplainRender {
+                    explicit_concurrency: query_options
+                        .as_ref()
+                        .is_some_and(|o| o.task_concurrency.is_some()),
                     budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
                     control: control.clone(),
                 }),
@@ -190,7 +193,7 @@ impl CoordinatorQueryCompiler {
         let current_database = context.session().current_database();
         let connector_context = connector_planning_context.request();
         let control =
-            observe_plan_timing(sql_compile_control_from_execution(execution), ports.timing);
+            observe_analysis_timing(sql_compile_control_from_execution(execution), ports.timing);
         let bindings = match self.open_bindings() {
             Ok(bindings) => bindings,
             Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
@@ -328,7 +331,7 @@ impl CoordinatorQueryCompiler {
         {
             return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
         }
-        plan_within_limit(execution.cancellation(), &control, async {
+        plan_within_limit(execution.cancellation(), async {
             Ok(planning_cpu
                 .logical_render(bound, level)
                 .await?
@@ -417,7 +420,7 @@ impl CoordinatorQueryCompiler {
                 novarocks_sql::compiler::SqlFunctionCatalog::snapshot(self.functions.as_ref()),
                 self.sealed_functions(),
                 self.constant_policy(),
-                observe_plan_timing(sql_compile_control_from_execution(execution), timing),
+                observe_analysis_timing(sql_compile_control_from_execution(execution), timing),
                 Self::pipeline_dop_domain(query_options)?,
                 novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
             ))
@@ -521,7 +524,7 @@ impl CoordinatorQueryCompiler {
                     novarocks_sql::compiler::SqlFunctionCatalog::snapshot(self.functions.as_ref()),
                     self.sealed_functions(),
                     self.constant_policy(),
-                    observe_plan_timing(sql_compile_control_from_execution(execution), timing),
+                    observe_analysis_timing(sql_compile_control_from_execution(execution), timing),
                     Self::pipeline_dop_domain(query_options.as_ref())?,
                     novarocks_sql::compiler::DEFAULT_COMPLETION_LIMITS,
                 ),
@@ -545,7 +548,7 @@ impl CoordinatorQueryCompiler {
             Err(error) => return Ok(Err(error)),
         };
         let planning_started_at = std::time::Instant::now();
-        plan_within_limit(execution.cancellation(), &encoding_control, async {
+        plan_within_limit(execution.cancellation(), async {
             connector_source
                 .plan_in(
                     authorized,

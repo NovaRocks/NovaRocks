@@ -759,6 +759,23 @@ impl WorkerTaskExecutionHost {
             super::TypeMaterializationHost::new(&preparation, &mut metadata_journal);
         let mut project_journal = super::ProjectMetadataJournal::default();
         let mut project_host = super::ProjectMetadataHost::new(&preparation, &mut project_journal);
+        let config = self.execution_runtime.config();
+        let compile_options = match descriptor.width() {
+            novarocks_execution_types::descriptor::TaskWidth::Bound(width) => {
+                CompiledTaskOptions::Bound(width)
+            }
+            novarocks_execution_types::descriptor::TaskWidth::WorkerLocal => {
+                let requested = established_query_options
+                    .runtime()
+                    .task_concurrency()
+                    .or(config.task_concurrency)
+                    .map_or_else(
+                        || self.execution_runtime.automatic_task_concurrency(),
+                        |n| n as u32,
+                    );
+                CompiledTaskOptions::WorkerLocal(requested)
+            }
+        };
         let compiled = {
             #[cfg(all(test, novarocks_dev_controls))]
             let control = tests::parallel_preparation::pause_lowering(
@@ -767,9 +784,7 @@ impl WorkerTaskExecutionHost {
             );
             compiler.compile_with_metadata_hosts(
                 package.bytes(),
-                CompiledTaskOptions {
-                    pipeline_dop: descriptor.pipeline_dop(),
-                },
+                compile_options,
                 &mut creation,
                 &type_scopes,
                 &control,
@@ -788,7 +803,7 @@ impl WorkerTaskExecutionHost {
         {
             tracing::warn!(
                 task = %identity,
-                pipeline_dop = descriptor.pipeline_dop().get(),
+                width = ?compile_options,
                 reason = *reason,
                 "local compiler rejected a fragment invariant"
             );
@@ -800,7 +815,7 @@ impl WorkerTaskExecutionHost {
             // Both fields are static compiler vocabulary, never Connector payload.
             tracing::warn!(
                 task = %identity,
-                pipeline_dop = descriptor.pipeline_dop().get(),
+                width = ?compile_options,
                 node = ?node,
                 feature = *feature,
                 "local compiler rejected an unsupported fragment"
@@ -878,12 +893,20 @@ impl WorkerTaskExecutionHost {
         let instance_input = project_task_instance(
             descriptor,
             established_query_options.runtime().as_ref().clone(),
+            program.graph().profile().pipeline_dop(),
         );
         // Every compiled scan binds its connector source here, before anything is
         // published: a refusal rolls back this attempt's lease and local state.
+        let capacity = crate::connector_scan_source::TaskScanCapacity::for_task(
+            config,
+            &instance_input.query_options,
+            instance_input.pipeline_dop.get(),
+            matches!(compile_options, CompiledTaskOptions::Bound(_)),
+        );
         let scans = bind_compiled_scans(
             program,
             &CompiledScanTaskFacts {
+                capacity,
                 control: &control,
                 measurements: task_control.execution_measurements(),
                 physical_input_bytes: task_control.physical_input_bytes(),
@@ -1218,7 +1241,7 @@ impl WorkerTaskExecutionHost {
             self.queries.observation_controls().as_deref(),
             identity,
             descriptor.task_key(),
-            descriptor.pipeline_dop().get(),
+            instance_input.pipeline_dop.get(),
         );
         let installation = crate::PreparedTaskInstallation::new(
             PreparedTaskFacts::new(sink_kind),
@@ -2498,14 +2521,14 @@ pub(crate) mod tests {
     impl Default for StubNodeExecutionFacts {
         fn default() -> Self {
             let wire = proto::QueryOptions {
-                pipeline_dop: 1,
+                task_concurrency: Some(1),
                 ..proto::QueryOptions::default()
             };
             Self {
                 local_memory: crate::execution_test_support::test_local_memory(),
                 query_manager: Arc::new(TestNodeExecutionResources::default()),
                 query_options: Mutex::new(QueryOptions {
-                    pipeline_dop: Some(1),
+                    task_concurrency: Some(1),
                     ..QueryOptions::default()
                 }),
                 query_options_fingerprint: Mutex::new(query_options_fingerprint(wire)),
@@ -2525,9 +2548,9 @@ pub(crate) mod tests {
             self.query_options
                 .lock()
                 .expect("stub query options")
-                .pipeline_dop = Some(pipeline_dop);
+                .task_concurrency = Some(pipeline_dop);
             self.set_wire_options(proto::QueryOptions {
-                pipeline_dop,
+                task_concurrency: Some(pipeline_dop),
                 ..Default::default()
             });
         }
@@ -2721,6 +2744,8 @@ pub(crate) mod tests {
             ExecutionRuntime::new_worker(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
+                    task_concurrency: None,
+                    max_drivers_per_task: i32::MAX,
                     driver_time_slice:
                         novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1,
@@ -4266,7 +4291,7 @@ pub(crate) mod tests {
             facts.set_node_execution_dop(dop);
             facts.query_options.lock().unwrap().enable_profile = profile;
             facts.set_wire_options(proto::QueryOptions {
-                pipeline_dop: dop,
+                task_concurrency: Some(dop),
                 enable_profile: profile,
                 ..Default::default()
             });
@@ -4431,7 +4456,7 @@ pub(crate) mod tests {
             let deployment = TaskDescriptor::new(
                 descriptor.identity(),
                 self.node_execution.coordinator_process_id(),
-                descriptor.pipeline_dop(),
+                descriptor.width(),
                 descriptor.topology().clone(),
             );
             let metadata = novarocks_rpc_codec::descriptor::encode_task_descriptor(&deployment);
@@ -5273,9 +5298,7 @@ pub(crate) mod tests {
             let compiled = interpreter()
                 .compile(
                     &bytes,
-                    CompiledTaskOptions {
-                        pipeline_dop: NonZeroUsize::MIN,
-                    },
+                    CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                     &mut creation,
                     &scopes,
                     &Unbounded,
@@ -5795,9 +5818,7 @@ pub(crate) mod tests {
             let compiled = interpreter()
                 .compile(
                     &bytes,
-                    CompiledTaskOptions {
-                        pipeline_dop: NonZeroUsize::MIN,
-                    },
+                    CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                     &mut creation,
                     &scopes,
                     &Unbounded,
@@ -5859,9 +5880,7 @@ pub(crate) mod tests {
             let compiled = interpreter()
                 .compile(
                     &bytes,
-                    CompiledTaskOptions {
-                        pipeline_dop: NonZeroUsize::MIN,
-                    },
+                    CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                     &mut creation,
                     &scopes,
                     &Unbounded,
@@ -6126,9 +6145,7 @@ pub(crate) mod tests {
                 ValueSchemaCreation::new(actual.storage_lifetime(), &mut exact, &mut opaque);
             let result = interpreter().compile(
                 &bytes,
-                CompiledTaskOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                },
+                CompiledTaskOptions::Bound(NonZeroUsize::MIN),
                 &mut creation,
                 &scopes,
                 &control,

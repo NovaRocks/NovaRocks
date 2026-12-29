@@ -43,6 +43,7 @@ INSERT INTO ice_rest.trc_opt_${uuid0}.tiny_rows VALUES ROW(3);
 ALTER TABLE ice_rest.trc_opt_${uuid0}.tiny_rows EXECUTE optimize;
 
 -- query 5
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- Freeze the exact snapshot before the singleton no-op. Tag creation changes
 -- reference metadata, not the data snapshot, and provides an independent oracle.
 -- @skip_result_check=true
@@ -53,6 +54,7 @@ ALTER TABLE ice_rest.trc_opt_${uuid0}.tiny_rows EXECUTE create_tag(name => 'befo
 ALTER TABLE ice_rest.trc_opt_${uuid0}.tiny_rows EXECUTE optimize;
 
 -- query 7
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- A no-op retains the exact saved snapshot; this does not assume a history count.
 SELECT count(*) AS main_matches_before_noop
 FROM ice_rest.trc_opt_${uuid0}."tiny_rows$refs" AS current_ref

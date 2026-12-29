@@ -32,6 +32,7 @@ INSERT INTO ${case_db}.t_v3_update_multi_file VALUES ROW(1, 'a');
 INSERT INTO ${case_db}.t_v3_update_multi_file VALUES ROW(2, 'b');
 
 -- query 2
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snaps_before
 FROM ${case_db}."t_v3_update_multi_file$snapshots";
 
@@ -42,6 +43,7 @@ SET v = CONCAT(v, '_updated')
 WHERE id IN (1, 2);
 
 -- query 4
+-- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snaps_after
 FROM ${case_db}."t_v3_update_multi_file$snapshots";
 
@@ -51,6 +53,7 @@ FROM ${case_db}.t_v3_update_multi_file
 ORDER BY id;
 
 -- query 6
+-- @skip_trino=The statement reads a NovaRocks metadata column.
 SELECT COUNT(DISTINCT _row_id) AS distinct_row_ids, COUNT(*) AS total_rows
 FROM ${case_db}.t_v3_update_multi_file;
 

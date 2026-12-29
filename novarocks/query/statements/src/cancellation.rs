@@ -22,10 +22,12 @@ use std::sync::{Arc, OnceLock};
 pub use novarocks_statement_context::deadlines;
 mod decision;
 mod planning;
+mod progress;
 pub use decision::{
     CommandReturn, FirstFailure, PublicationOperation, StatementCut, StatementDecision,
     StatementFailure,
 };
+pub use progress::CommandStart;
 
 #[derive(Default)]
 struct QueryCancellationState {

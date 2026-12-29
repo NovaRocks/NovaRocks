@@ -726,7 +726,10 @@ impl EventScheduler {
         drop(queue_guard);
         let tasks = blocked_guard
             .drain()
-            .map(|(_, blocked)| blocked.task)
+            .map(|(_, mut blocked)| {
+                blocked.task.set_in_blocked(false);
+                blocked.task
+            })
             .collect();
         drop(blocked_guard);
         if let Some(registration) = self.dispatcher.get()
@@ -922,7 +925,9 @@ impl EventScheduler {
                     block_epoch,
                 },
             );
-            let entry = blocked.get(&key).expect("blocked task was just inserted");
+            let entry = blocked
+                .get_mut(&key)
+                .expect("blocked task was just inserted");
             entry.task.set_in_blocked(true);
             self.install_earliest_deadline(key, entry, None);
             // A driver that already left under a stopped Task only waits for
@@ -1105,7 +1110,9 @@ impl EventScheduler {
                     block_epoch,
                 },
             );
-            let entry = blocked.get(&key).expect("blocked task was just inserted");
+            let entry = blocked
+                .get_mut(&key)
+                .expect("blocked task was just inserted");
             entry.task.set_in_blocked(true);
             self.install_earliest_deadline(key, entry, None);
             entry.task.should_abort_immediately() || self.executor_closing()

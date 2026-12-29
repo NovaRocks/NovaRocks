@@ -387,8 +387,14 @@ fn tag_aggregate(
 
     let child_needed: Option<HashSet<ColumnId>> = effective_parent_needed.as_ref().map(|needed| {
         let mut required_inputs: HashSet<ColumnId> = HashSet::new();
-        for &gb in &node.group_by {
-            required_inputs.extend(collect_column_ids(demand.arena, gb));
+        for (&key, output) in node
+            .group_by
+            .iter()
+            .zip(&node.output_layout.group_key_columns)
+        {
+            if node.output_layout.keeps_key(output.column_id, needed) {
+                required_inputs.extend(collect_column_ids(demand.arena, key));
+            }
         }
         for (agg, state) in node.aggregates.iter().zip(&node.state_inputs) {
             if needed.contains(&agg.output_column_id) {

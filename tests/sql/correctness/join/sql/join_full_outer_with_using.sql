@@ -958,6 +958,7 @@ WHERE k IN (SELECT k FROM (VALUES 1) a(k) FULL JOIN (VALUES 3) b(k) USING (k)
 ORDER BY k;
 
 -- query 98
+-- @non_trino=Trino fails with QUERY_EXCEEDED_COMPILER_LIMIT.
 -- Forty joins and 1,600 references.
 -- @order_sensitive=true
 SELECT k

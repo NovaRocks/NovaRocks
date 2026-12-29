@@ -244,7 +244,7 @@ fn prepare_worker(
                       cancellation,
                       owner,
                       window,
-                      timing,
+                      start,
                   }| {
                 Box::pin(async move {
                     execute_synchronous_stage(
@@ -252,7 +252,7 @@ fn prepare_worker(
                         cancellation,
                         owner,
                         window,
-                        timing,
+                        start,
                         move || prepared.execute(&connector).map_err(product_command_error),
                     )
                     .await

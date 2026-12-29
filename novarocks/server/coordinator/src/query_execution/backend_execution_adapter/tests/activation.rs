@@ -164,7 +164,7 @@ fn work(
         manifest,
         options: Arc::new(ResolvedQueryOptions::from_upstream(Some(
             novarocks_execution_types::query_options::QueryOptions {
-                pipeline_dop: Some(1),
+                task_concurrency: Some(1),
                 ..Default::default()
             },
         ))),

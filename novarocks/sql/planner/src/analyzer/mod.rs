@@ -248,8 +248,7 @@ pub(crate) fn analyze_mv_policies(
             sequence.as_ref(),
             Default::default(),
         )?;
-    let mut report = factory.access.mv_policy.take().expect("MV policy analysis");
-    report.access = factory.access.take().into();
+    let mut report = factory.access.take_mv_policy();
     report.simple_scan = crate::planning::mv::expanded_simple_scan(&resolved, &registry)
         && !report.non_deterministic
         && report.bindings.is_empty()

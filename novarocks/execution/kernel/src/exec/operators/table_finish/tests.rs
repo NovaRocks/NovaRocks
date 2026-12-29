@@ -572,6 +572,8 @@ fn composite_runtime_state(
         ExecutionRuntime::new(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
+                task_concurrency: None,
+                max_drivers_per_task: i32::MAX,
                 driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
                 partitioning_buffer_bytes:

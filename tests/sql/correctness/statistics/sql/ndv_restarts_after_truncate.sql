@@ -21,15 +21,27 @@
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ndv_truncate_${uuid0};
+
+-- query 2
+-- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
+-- @skip_result_check=true
 CREATE TABLE ice_rest.ndv_truncate_${uuid0}.truncated_rows (id BIGINT) WITH (statistics_collect_on_write = true);
+
+-- query 3
+-- @only_trino=true
+-- @skip_result_check=true
+CREATE TABLE ice_rest.ndv_truncate_${uuid0}.truncated_rows (id BIGINT);
+
+-- query 4
+-- @skip_result_check=true
 INSERT INTO ice_rest.ndv_truncate_${uuid0}.truncated_rows VALUES 1, 2, 3;
 TRUNCATE TABLE ice_rest.ndv_truncate_${uuid0}.truncated_rows;
 INSERT INTO ice_rest.ndv_truncate_${uuid0}.truncated_rows VALUES 4, 5;
 
--- query 2
+-- query 5
 SHOW STATS FOR ice_rest.ndv_truncate_${uuid0}.truncated_rows;
 
--- query 3
+-- query 6
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ndv_truncate_${uuid0}.truncated_rows;

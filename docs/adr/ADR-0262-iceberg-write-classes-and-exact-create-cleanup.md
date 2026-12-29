@@ -5,6 +5,10 @@ domain: [provider-spi, frontend-dml, frontend-mv, table-maintenance]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0451
+    scope: "Replace the full refresh and repartition snapshot pair. Keep write ownership and cleanup."
+    link: "ADR-0451-publish-materialized-view-inputs-by-occurrence.md"
 partially-supersedes:
   - id: ADR-0110
     scope: "CTAS placement in an unanchored staging namespace, age-gated scans of that namespace, and the cross-statement lake publication deadline."

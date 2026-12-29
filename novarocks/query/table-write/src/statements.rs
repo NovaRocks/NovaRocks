@@ -197,7 +197,7 @@ impl WriteStatements for WriteEngines {
             worker.cancellation,
             worker.owner,
             worker.window,
-            worker.timing,
+            worker.start,
             move || {
                 dml_result(prepare_dml.prepare_truncate(
                     prepare_engine.as_ref(),

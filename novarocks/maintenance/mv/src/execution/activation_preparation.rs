@@ -77,9 +77,13 @@ pub(crate) async fn prepare_analysis(
     let (artifact, sources, replacement_reads) = input.prepared.into_assembly_artifact();
     let (definition, bindings) = if matches!(&artifact, PreparedMvRefreshWriteArtifact::FirstRefresh(prepared) if prepared.uses_definition())
     {
-        let (catalog, bindings) = sources
+        let (mut catalog, bindings) = sources
             .definition()
             .ok_or_else(|| contract_error("Complete MV query lost its original catalog"))?;
+        if replacement_reads.is_none() {
+            super::query_local_bindings::bind_definition_reads(&sources, &bindings, &mut catalog)
+                .map_err(|error| error.0)?;
+        }
         (Some(catalog), bindings)
     } else {
         (None, sources.execution_bindings().map_err(contract_error)?)

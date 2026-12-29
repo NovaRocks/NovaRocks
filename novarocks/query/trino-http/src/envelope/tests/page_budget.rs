@@ -58,6 +58,8 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
             internal_network_input_bytes: Some(1),
             physical_written_bytes: Some(u64::MAX),
             cpu_time_nanos: Some(u64::MAX),
+            blocked_drivers: Some(u64::MAX),
+            waiting_for_memory: Some(true),
         },
         memory: novarocks_query::query_control::StatementMemoryStatistics {
             peak_user_reservation_bytes: Some(u64::MAX),

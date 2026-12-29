@@ -166,6 +166,9 @@ pub(crate) struct LogicalAggregateNode {
     /// set. Each has a value for every key: NULL, or the constant that Repeat
     /// writes for that set.
     pub empty_groups: Vec<Vec<Option<i64>>>,
+    /// Outputs of keys that have one value per combination of the other keys.
+    /// Without a reader such a key can be dropped.
+    pub determined_keys: Vec<ColumnId>,
 }
 
 #[allow(dead_code)]
@@ -352,6 +355,7 @@ mod plan_tests {
             output_columns: vec![],
             already_pushed: false,
             empty_groups: vec![],
+            determined_keys: vec![],
         };
         assert!(!node.already_pushed);
     }

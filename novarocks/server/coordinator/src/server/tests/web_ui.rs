@@ -103,6 +103,13 @@ impl Client {
         self.send(secure, &format!("GET {path}"), headers, "").await
     }
 
+    async fn json(&self, secure: bool, path: &str, headers: &str) -> serde_json::Value {
+        let answer = self.get(secure, path, headers).await;
+        assert_eq!(answer.status, 200, "{path}");
+        assert!(answer.head.contains("cache-control: no-store"), "{path}");
+        serde_json::from_str(&answer.body).unwrap()
+    }
+
     async fn login(&self, secure: bool, user: &str) -> Answer {
         let json = "Content-Type: application/json\r\n";
         let body = format!(r#"{{"username":"{user}"}}"#);
@@ -134,14 +141,19 @@ fn dual_listeners(dir: &Path, web_ui: bool) -> (CoordinatorManagementConfig, std
     (config, pem)
 }
 
+fn own_cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |cores| cores.get())
+}
+
 /// Stands for a query service that the role creates after its listeners.
 type LateReader = Arc<OnceLock<&'static str>>;
 
-fn observing_business(reader: LateReader) -> impl Fn(HttpAccess) -> Router {
-    move |access| {
+/// The product's handlers and two that observe the UI group itself.
+fn observing_business(reader: LateReader) -> impl Fn(HttpAccess, web_ui::MonitorReaders) -> Router {
+    move |access, readers| {
         let reader = Arc::clone(&reader);
         let router = access.route(
-            Router::new(),
+            web_ui::monitor_routes(access, readers),
             "/viewer",
             AccessLevel::WebUi,
             get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.0 }),
@@ -223,9 +235,18 @@ async fn one_prepared_ui_serves_both_listeners_through_the_sql_lifecycle() {
     }
     policy.decide(|_, _| Err(AccessError::Denied("no".into())));
     assert_eq!(client.get(true, "/ui/api/query", &alice).await.status, 403);
+    // The monitor shows no query, so it takes no query decision.
+    assert_eq!(
+        client.get(true, "/ui/api/cluster", &alice).await.status,
+        200
+    );
+    assert_eq!(client.get(true, "/ui/api/stats", &alice).await.status, 503);
     policy.decide(|_, _| Ok(()));
 
     management.install(&host).unwrap();
+    // Membership is there before SQL, and the coordinator does not serve yet.
+    assert_eq!(client.get(false, "/ui/api/worker", &alice).await.body, "[]");
+    assert_eq!(client.get(false, "/ui/api/stats", &alice).await.status, 503);
     let mut products = products(&mut host).await;
     let factory =
         build_coordinator_query_session_factory_from_role_products(&host, &products, None).unwrap();
@@ -268,6 +289,16 @@ async fn one_prepared_ui_serves_both_listeners_through_the_sql_lifecycle() {
             assert!(queued.body.contains("nextUri"));
             assert_eq!(client.get(tls, "/ui/", "").await.body, INDEX);
         }
+        for tls in [false, true] {
+            let stats = client.json(tls, "/ui/api/stats", &alice).await;
+            assert_eq!(stats["queuedQueries"], 2, "both protocols, one total");
+            assert_eq!(stats["activeCoordinators"], 1);
+            assert_eq!(stats["activeWorkers"], 0);
+            assert_eq!(stats["totalAvailableProcessors"], own_cores());
+            let nodes = client.json(tls, "/ui/api/worker", &alice).await;
+            assert_eq!(nodes.as_array().unwrap().len(), 1);
+            assert_eq!(nodes[0]["coordinator"], true);
+        }
         request.request();
     };
     let (served, ()) = tokio::time::timeout(TIMEOUT * 3, async { tokio::join!(service, exercise) })
@@ -287,6 +318,10 @@ async fn one_prepared_ui_serves_both_listeners_through_the_sql_lifecycle() {
             .await;
         assert_eq!(sql.status, 404);
         assert_eq!(client.get(tls, "/ui/", "").await.body, INDEX);
+        let stats = client.json(tls, "/ui/api/stats", &alice).await;
+        assert_eq!(stats["activeCoordinators"], 0);
+        assert_eq!(stats["totalAvailableProcessors"], 0);
+        assert_eq!(client.get(tls, "/ui/api/worker", &alice).await.body, "[]");
     }
     shutdown_coordinator_role_products_to_convergence(&mut products, Instant::now() + TIMEOUT)
         .await
@@ -298,8 +333,16 @@ async fn one_prepared_ui_serves_both_listeners_through_the_sql_lifecycle() {
     host.shutdown().await.unwrap();
 }
 
+const MONITOR: [&str; 5] = [
+    "/ui/api/cluster",
+    "/ui/api/stats",
+    "/ui/api/worker",
+    "/ui/api/worker/worker-a/status",
+    "/ui/api/worker/worker-a/thread",
+];
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_product_entrypoint_adds_no_business_route_and_no_ui_without_a_package() {
+async fn the_product_entrypoint_serves_the_monitor_only_with_a_package() {
     for web_ui in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let (config, pem) = dual_listeners(dir.path(), web_ui);
@@ -311,12 +354,242 @@ async fn the_product_entrypoint_adds_no_business_route_and_no_ui_without_a_packa
         for tls in [false, true] {
             let page = client.get(tls, "/ui/", "").await;
             assert_eq!(page.status, if web_ui { 200 } else { 404 });
-            let business = client.get(tls, "/ui/api/viewer", "").await;
-            assert_eq!(business.status, 404);
-            assert_eq!(business.head.contains("no-store"), web_ui);
+            for path in MONITOR {
+                let refused = client.get(tls, path, "").await;
+                assert_eq!(refused.status, if web_ui { 401 } else { 404 }, "{path}");
+                assert_eq!(
+                    refused.head.contains("www-authenticate: Trino-Form-Login"),
+                    web_ui
+                );
+                assert_eq!(refused.head.contains("no-store"), web_ui);
+            }
+            let unknown = client.get(tls, "/ui/api/viewer", "").await;
+            assert_eq!(unknown.status, 404);
+            assert_eq!(unknown.head.contains("no-store"), web_ui);
             assert_eq!(client.get(tls, "/livez", "").await.status, 200);
+        }
+        if web_ui {
+            let alice = client.login(false, "alice").await.cookie();
+            // Nothing is known about the nodes yet, so none is unknown.
+            for (path, status) in MONITOR.into_iter().zip([200, 503, 503, 503, 503]) {
+                let answer = client.get(true, path, &alice).await;
+                assert_eq!(answer.status, status, "{path}");
+                let posted = client.send(true, &format!("POST {path}"), &alice, "").await;
+                assert_eq!(posted.status, 405, "{path}");
+            }
         }
         management.stop().unwrap();
         host.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_monitor_reports_the_original_statements_and_members() {
+    use novarocks_cluster_types::InstallationNodeId;
+    use novarocks_coordination::{HeartbeatOutcome, topology::CoordinatorNodeManager};
+    use novarocks_execution_types::{
+        RuntimeEndpoint, WorkerProcessDescriptor, WorkerReportedState,
+    };
+    use novarocks_query::{
+        query_control::{ClientQueryConclusion, ClientQueryStart, ClientQueryTime},
+        session_control::SessionIdentity,
+        statement_usage::UsageSums,
+    };
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut config, pem) = dual_listeners(dir.path(), true);
+    config.started_at = Instant::now()
+        .checked_sub(Duration::from_secs(90))
+        .expect("the clock has run for 90 seconds");
+    let mut host = open_serving_test_host().await;
+    let (_request, stop) = role_stop_channel();
+    let management =
+        start_coordinator_management_server(&config, &host, &stop, TIMEOUT, TIMEOUT).unwrap();
+    let client = Client::new(&management, &pem);
+    let alice = client.login(false, "alice").await.cookie();
+
+    // This topology reports only what the test tells it.
+    let topology = Arc::new(CoordinatorNodeManager::new_transient_for_test(1));
+    let now = Instant::now();
+    let [a, b, c] =
+        [("worker-a", 9010), ("worker-b", 9020), ("worker-c", 9030)].map(|(name, port)| {
+            WorkerProcessDescriptor::try_new(
+                novarocks_cluster_types::testkit::worker_process_id(),
+                RuntimeEndpoint::new("::1", port).unwrap(),
+                RuntimeEndpoint::new("::1", port + 1).unwrap(),
+                "topology-test",
+                "test-build",
+                NodeVersion::try_new("novarocks-00000071").unwrap(),
+                Some(InstallationNodeId::try_new(name).unwrap()),
+            )
+            .unwrap()
+        });
+    let report = |worker: &WorkerProcessDescriptor, reported_state| {
+        let outcome = HeartbeatOutcome::Ok {
+            descriptor: worker.clone(),
+            reported_state,
+            num_cores: 8,
+            now_ms: 1,
+        };
+        topology.heartbeat_at_for_test(worker, outcome, now);
+    };
+    for worker in [&a, &b, &c] {
+        topology.register_at_for_test(worker, now);
+        report(worker, WorkerReportedState::Running);
+    }
+    management.cluster_reader.install(topology.clone()).unwrap();
+
+    let control = novarocks_query::session_control::QueryControlService::new(Arc::new(
+        novarocks_query::query_control::QueryApplicationControl::default(),
+    ));
+    assert_eq!(client.get(true, "/ui/api/stats", &alice).await.status, 503);
+    assert!(management.query_reader.set(control.clone()).is_ok());
+    let stats = client.json(true, "/ui/api/stats", &alice).await;
+    assert_eq!(
+        stats,
+        json!({
+            "runningQueries": 0, "blockedQueries": 0, "queuedQueries": 0,
+            "activeCoordinators": 0, "activeWorkers": 3, "runningDrivers": 0,
+            "totalAvailableProcessors": 24, "reservedMemory": 0.0,
+            "totalInputRows": 0, "totalInputBytes": 0, "totalCpuTimeSecs": 0,
+        })
+    );
+    host.install_statement_control_for_test();
+    host.mark_ready().unwrap();
+
+    let time = ClientQueryTime::now();
+    let user = || novarocks_query::identity::StatementIdentity::declared("bob").unwrap();
+    let workload = novarocks_query::cancellation::deadlines::StatementService::new(
+        novarocks_query_admission::AdmissionConfig::default(),
+        std::task::Waker::wake,
+    )
+    .unwrap();
+    workload.admission.open();
+    let mut statements = Vec::new();
+    for _ in 0..2 {
+        let query = control
+            .register_client_query(control.mint_client_query_id(), user(), None, None, time)
+            .unwrap();
+        let ClientQueryStart::Claimed(claim) = control.claim_client_query(&query, time) else {
+            panic!("a new query has one claim");
+        };
+        let identity = SessionIdentity::client_statement(query.id().clone(), user());
+        let session = control.register_claimed_session(identity, claim).unwrap();
+        let statement = control
+            .begin_queued_governed_query_statement(session.token(), &workload, None, None, None)
+            .await
+            .unwrap();
+        statement.decision().begin_execution();
+        statements.push((query, session, statement));
+    }
+    let queued = control
+        .register_client_query(control.mint_client_query_id(), user(), None, None, time)
+        .unwrap();
+    let running = UsageSums {
+        processed_rows: 1_100_000,
+        physical_input_bytes: 100 << 20,
+        network_input_bytes: 20 << 20,
+        cpu_time_nanos: 600_000_000,
+        user_memory_bytes: 64 << 20,
+        runnable_drivers: 3,
+        unfinished_tasks: 1,
+        ..Default::default()
+    };
+    let blocked = UsageSums {
+        cpu_time_nanos: 600_000_000,
+        user_memory_bytes: 32 << 20,
+        blocked_drivers: 2,
+        unfinished_tasks: 1,
+        fully_blocked_tasks: 1,
+        ..Default::default()
+    };
+    for ((_, _, statement), usage) in statements.iter().zip([running, blocked]) {
+        statement.decision().usage_writer().apply(&usage, true);
+    }
+    let mut expected = json!({
+        "runningQueries": 1, "blockedQueries": 1, "queuedQueries": 1,
+        "activeCoordinators": 1, "activeWorkers": 3, "runningDrivers": 3,
+        "totalAvailableProcessors": 24 + own_cores(), "reservedMemory": f64::from(96 << 20),
+        "totalInputRows": 1_100_000, "totalInputBytes": 120 << 20, "totalCpuTimeSecs": 1,
+    });
+    for tls in [false, true] {
+        let stats = client.json(tls, "/ui/api/stats", &alice).await;
+        assert_eq!(stats, expected);
+        assert!(stats["reservedMemory"].is_f64());
+    }
+    control
+        .settle_client_query(&statements[0].0, ClientQueryConclusion::Finished, time)
+        .unwrap();
+    assert!(control.withdraw_client_query(&queued));
+    report(&b, WorkerReportedState::Draining);
+    topology.heartbeat_at_for_test(
+        &c,
+        HeartbeatOutcome::Failed {
+            err: "network".into(),
+        },
+        now,
+    );
+    expected["runningQueries"] = 0.into();
+    expected["queuedQueries"] = 0.into();
+    expected["runningDrivers"] = 0.into();
+    expected["reservedMemory"] = f64::from(32 << 20).into();
+    expected["activeWorkers"] = 1.into();
+    expected["totalAvailableProcessors"] = (16 + own_cores()).into();
+    assert_eq!(
+        client.json(true, "/ui/api/stats", &alice).await,
+        expected,
+        "the settled work stays"
+    );
+
+    let cluster = client.json(true, "/ui/api/cluster", &alice).await;
+    assert_eq!(
+        cluster,
+        json!({
+            "nodeVersion": {"version": "novarocks-test"},
+            "environment": "test",
+            "uptime": cluster["uptime"],
+        })
+    );
+    let uptime = cluster["uptime"].as_str().unwrap();
+    assert!(
+        uptime.starts_with("1.") && uptime.ends_with('m'),
+        "{uptime}"
+    );
+    let mut nodes = client.json(false, "/ui/api/worker", &alice).await;
+    let node = |id: &str, ip: &str, version: &str, coordinator: bool, state: &str| {
+        json!({
+            "nodeId": id, "nodeIp": ip, "nodeVersion": version,
+            "coordinator": coordinator, "state": state,
+        })
+    };
+    nodes
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|node| node["nodeId"].as_str().unwrap().to_owned());
+    assert_eq!(
+        nodes,
+        json!([
+            node("mv-test", "127.0.0.1", "novarocks-test", true, "active"),
+            node("worker-a", "::1", "novarocks-00000071", false, "active"),
+            node("worker-c", "::1", "novarocks-00000071", false, "inactive"),
+        ])
+    );
+    for (id, status) in [
+        ("mv-test", 501),
+        ("worker-a", 501),
+        ("worker-b", 404),
+        ("worker-c", 404),
+        ("missing", 404),
+    ] {
+        for page in ["status", "thread"] {
+            let path = format!("/ui/api/worker/{id}/{page}");
+            assert_eq!(client.get(true, &path, &alice).await.status, status, "{id}");
+            // The refusal does not tell which nodes exist.
+            assert_eq!(client.get(true, &path, "").await.status, 401);
+        }
+    }
+    drop(statements);
+    management.stop().unwrap();
+    host.shutdown().await.unwrap();
 }

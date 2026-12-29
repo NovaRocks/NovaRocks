@@ -29,8 +29,10 @@ INSERT INTO ${case_db}.b_zero VALUES (5, 0);
 INSERT INTO ${case_db}.b_five VALUES (5, 5);
 
 -- The matched row fails a.x IS NULL first.
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 SELECT a.k, a.x, b.k, b.w FROM ${case_db}.a_match a RIGHT JOIN ${case_db}.b_zero b ON a.k = b.k
 WHERE a.x IS NULL AND 100 / b.w > 10 AND b.k = 5;
+-- @non_trino=SQL does not fix the order in which predicates are evaluated.
 SELECT a.k, a.x, b.k, b.w FROM ${case_db}.a_match a FULL JOIN ${case_db}.b_zero b ON a.k = b.k
 WHERE a.x IS NULL AND 100 / b.w > 10 AND b.k = 5;
 

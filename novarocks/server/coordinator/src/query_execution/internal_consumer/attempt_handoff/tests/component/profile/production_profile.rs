@@ -436,7 +436,7 @@ async fn run_original(scenario: Scenario) {
     original.output = Some(output);
     let options = Arc::new(ResolvedQueryOptions::from_upstream(Some(
         novarocks_execution_types::query_options::QueryOptions {
-            pipeline_dop: Some(1),
+            task_concurrency: Some(1),
             query_max_run_time_ms: Some(QUERY_MAX_RUN_TIME_MS),
             enable_profile: true,
             ..Default::default()

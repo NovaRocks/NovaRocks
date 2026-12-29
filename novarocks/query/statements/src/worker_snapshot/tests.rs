@@ -260,6 +260,7 @@ fn management_snapshot_switches_from_starting_to_live_topology() {
         novarocks_cluster_types::testkit::coordinator_process_id(),
     );
     assert!(reader.workers_snapshot(&coordinator).is_err());
+    assert!(reader.worker_nodes().is_err());
     let p = descriptor(9010, 9011);
     service.observe_backend_for_test(&p);
     reader.install(service).unwrap();
@@ -267,7 +268,137 @@ fn management_snapshot_switches_from_starting_to_live_topology() {
         reader.backend_cluster_snapshot().eligible_backend_count(),
         1
     );
+    assert_eq!(reader.worker_nodes().unwrap().active_workers, 1);
     let snapshot = reader.workers_snapshot(&coordinator).unwrap();
     assert!(snapshot.workers[0].eligible);
     assert!(snapshot.conflicts.is_empty());
+}
+
+fn reporting(
+    descriptor: &WorkerProcessDescriptor,
+    reported_state: WorkerReportedState,
+    num_cores: u32,
+) -> HeartbeatOutcome {
+    HeartbeatOutcome::Ok {
+        descriptor: descriptor.clone(),
+        reported_state,
+        num_cores,
+        now_ms: 1,
+    }
+}
+
+fn totals(service: &CoordinatorNodeManager) -> (usize, u64) {
+    let nodes = service.worker_nodes().unwrap();
+    (nodes.active_workers, nodes.reported_cores)
+}
+
+#[test]
+fn worker_nodes_follow_drain_departure_and_same_name_replacement() {
+    use WorkerReportedState::{Draining, Running};
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
+    let now = Instant::now();
+    assert_eq!(service.worker_nodes().unwrap(), WorkerNodes::default());
+
+    let [p, q, r] = [(9010, 9011), (9020, 9021), (9030, 9031)].map(|(d, c)| descriptor(d, c));
+    for worker in [&p, &q, &r] {
+        register(&service, worker, now);
+    }
+    assert_eq!(totals(&service), (0, 0), "no heartbeat, no report");
+    assert!(service.worker_nodes().unwrap().listed.is_empty());
+    for worker in [&p, &q, &r] {
+        complete(&service, worker, reporting(worker, Running, 8), now);
+    }
+    assert_eq!(totals(&service), (3, 24));
+    // Another heartbeat of the same process replaces its report.
+    complete(&service, &r, reporting(&r, Running, 8), now);
+    assert_eq!(totals(&service), (3, 24));
+
+    complete(&service, &r, reporting(&r, Draining, 8), now);
+    assert_eq!(totals(&service), (2, 24), "a draining report still counts");
+    let listed = service.worker_nodes().unwrap().listed;
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .all(|node| node.active && node.node_id != "worker-9031")
+    );
+
+    // The successor under the same name brings its own report.
+    let successor = descriptor(9032, 9031);
+    complete(&service, &r, reporting(&successor, Running, 4), now);
+    assert_eq!(totals(&service), (3, 20));
+    complete(&service, &r, reporting(&r, Running, 8), now);
+    assert_eq!(totals(&service), (3, 20), "the replaced process is gone");
+
+    let failed = HeartbeatOutcome::Failed {
+        err: "network".into(),
+    };
+    complete(&service, &successor, failed, now);
+    let nodes = service.worker_nodes().unwrap();
+    assert_eq!((nodes.active_workers, nodes.reported_cores), (2, 16));
+    let inactive = nodes.listed.iter().filter(|node| !node.active);
+    assert_eq!(
+        inactive.collect::<Vec<_>>(),
+        [&WorkerNode {
+            process_id: successor.process_id(),
+            node_id: "worker-9031".into(),
+            host: "127.0.0.1".into(),
+            node_version: VERSION.into(),
+            active: false,
+        }]
+    );
+
+    service.expire_for_test(now + Duration::from_secs(30));
+    assert_eq!(service.worker_nodes().unwrap(), WorkerNodes::default());
+}
+
+#[test]
+fn worker_nodes_keep_name_conflicts_apart_and_count_a_process_once() {
+    let service = CoordinatorNodeManager::new_transient_for_test(1);
+    let now = Instant::now();
+    let shared = |id, host: &str, port: u16| {
+        WorkerProcessDescriptor::try_new(
+            id,
+            RuntimeEndpoint::new(host, i32::from(port)).unwrap(),
+            RuntimeEndpoint::new(host, i32::from(port) + 1).unwrap(),
+            "topology-test",
+            "test-build",
+            NodeVersion::try_new(VERSION).unwrap(),
+            Some(InstallationNodeId::try_new("shared-node").unwrap()),
+        )
+        .unwrap()
+    };
+    let id = novarocks_cluster_types::testkit::worker_process_id;
+    let first = shared(id(), "worker-a.internal", 9010);
+    let alternate = shared(first.process_id(), "worker-a.internal", 9012);
+    let second = shared(id(), "::1", 9010);
+    let foreign = descriptor_at(id(), 9040, 9041, "foreign", "topology-test");
+    for worker in [&first, &alternate, &second, &foreign] {
+        register(&service, worker, now);
+        complete(
+            &service,
+            worker,
+            reporting(worker, WorkerReportedState::Running, 8),
+            now,
+        );
+    }
+    let nodes = service.worker_nodes().unwrap();
+    assert_eq!((nodes.active_workers, nodes.reported_cores), (2, 16));
+    let mut hosts = nodes
+        .listed
+        .iter()
+        .map(|node| (node.node_id.as_str(), node.host.as_str()))
+        .collect::<Vec<_>>();
+    hosts.sort_unstable();
+    assert_eq!(
+        hosts,
+        [("shared-node", "::1"), ("shared-node", "worker-a.internal")]
+    );
+
+    // Losing one address of a process leaves it active at the other.
+    let failed = HeartbeatOutcome::Failed {
+        err: "network".into(),
+    };
+    complete(&service, &first, failed, now);
+    assert_eq!(totals(&service), (2, 16));
 }

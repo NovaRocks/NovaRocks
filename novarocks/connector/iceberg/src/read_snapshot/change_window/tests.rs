@@ -186,6 +186,7 @@ async fn assert_matches_full_endpoints(table: &Table) {
         let mut changes = Vec::new();
         let facts = analyze_change_window(
             table.metadata(),
+            table.metadata().current_schema(),
             &pair[0],
             &pair[1],
             |f| f,

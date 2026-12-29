@@ -1348,14 +1348,18 @@ impl LocalWarehouseRestFixture {
         )
     }
 
-    fn start_mv_oss(root: &Path, deadline: Instant, storage: OssRestStorage<'_>) -> Result<Self> {
-        Self::start_profile(
-            root,
-            "mv-oss",
-            PrivateRestInputs::LocalMv,
-            deadline,
-            RestStorage::Oss(storage),
-        )
+    fn start_oss(
+        root: &Path,
+        view_storage: bool,
+        deadline: Instant,
+        storage: OssRestStorage<'_>,
+    ) -> Result<Self> {
+        let (name, profile) = if view_storage {
+            ("mv-oss", PrivateRestInputs::LocalMv)
+        } else {
+            ("stock-oss", PrivateRestInputs::Local)
+        };
+        Self::start_profile(root, name, profile, deadline, RestStorage::Oss(storage))
     }
 
     fn start_profile(

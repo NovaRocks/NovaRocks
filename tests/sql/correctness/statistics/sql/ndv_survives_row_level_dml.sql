@@ -24,8 +24,21 @@
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ndv_dml_${uuid0};
+
+-- query 2
+-- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
+-- @skip_result_check=true
 CREATE TABLE ice_rest.ndv_dml_${uuid0}.big_rows (k INTEGER, payload INTEGER, tag INTEGER)
 WITH (format_version = 3, statistics_collect_on_write = true);
+
+-- query 3
+-- @only_trino=true
+-- @skip_result_check=true
+CREATE TABLE ice_rest.ndv_dml_${uuid0}.big_rows (k INTEGER, payload INTEGER, tag INTEGER)
+WITH (format_version = 3);
+
+-- query 4
+-- @skip_result_check=true
 CREATE TABLE ice_rest.ndv_dml_${uuid0}.small_rows (k INTEGER, flag INTEGER);
 INSERT INTO ice_rest.ndv_dml_${uuid0}.big_rows
   SELECT n % 100, n, 0 FROM TABLE(sequence(1, 1000)) AS numbers(n);
@@ -34,27 +47,8 @@ INSERT INTO ice_rest.ndv_dml_${uuid0}.small_rows
 ANALYZE ice_rest.ndv_dml_${uuid0}.big_rows;
 ANALYZE ice_rest.ndv_dml_${uuid0}.small_rows;
 
--- query 2
--- 1000 * 800 / max(100, 80). Without an NDV this would be 200000.
--- @skip_result_check=true
--- @explain_contains=HASH JOIN
--- @explain_contains=Estimates: {rows: 8000 (
-EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
-FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
-
--- query 3
--- @skip_result_check=true
--- @explain_contains=HASH AGGREGATE
--- @explain_contains=Estimates: {rows: 100 (
-EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
-FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
-
--- query 4
--- @skip_result_check=true
-DELETE FROM ice_rest.ndv_dml_${uuid0}.big_rows WHERE payload = 1;
-
 -- query 5
--- DELETE leaves the data files, and so the file row count, as they were.
+-- 1000 * 800 / max(100, 80). Without an NDV this would be 200000.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
 -- @explain_contains=Estimates: {rows: 8000 (
@@ -69,41 +63,38 @@ EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
 -- query 7
--- The delete snapshot has no sketch of its own and shows the ANALYZE one.
-SHOW STATS FOR ice_rest.ndv_dml_${uuid0}.big_rows;
+-- @skip_result_check=true
+DELETE FROM ice_rest.ndv_dml_${uuid0}.big_rows WHERE payload = 1;
 
 -- query 8
--- One hundred rows get a new image. The old ones stay in their files.
--- @skip_result_check=true
-UPDATE ice_rest.ndv_dml_${uuid0}.big_rows SET tag = 1 WHERE payload BETWEEN 101 AND 200;
-
--- query 9
--- 1100 * 800 / 100.
+-- DELETE leaves the data files, and so the file row count, as they were.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
--- @explain_contains=Estimates: {rows: 8800 (
+-- @explain_contains=Estimates: {rows: 8000 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
--- query 10
+-- query 9
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=Estimates: {rows: 100 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
+-- query 10
+-- The delete snapshot has no sketch of its own and shows the ANALYZE one.
+SHOW STATS FOR ice_rest.ndv_dml_${uuid0}.big_rows;
+
 -- query 11
+-- One hundred rows get a new image. The old ones stay in their files.
 -- @skip_result_check=true
-MERGE INTO ice_rest.ndv_dml_${uuid0}.big_rows AS target
-USING (SELECT n AS payload FROM TABLE(sequence(201, 300)) AS numbers(n)) AS source
-ON target.payload = source.payload
-WHEN MATCHED THEN UPDATE SET tag = 2;
+UPDATE ice_rest.ndv_dml_${uuid0}.big_rows SET tag = 1 WHERE payload BETWEEN 101 AND 200;
 
 -- query 12
--- 1200 * 800 / 100.
+-- 1100 * 800 / 100.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
--- @explain_contains=Estimates: {rows: 9600 (
+-- @explain_contains=Estimates: {rows: 8800 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
@@ -115,12 +106,34 @@ EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
 -- query 14
+-- @skip_result_check=true
+MERGE INTO ice_rest.ndv_dml_${uuid0}.big_rows AS target
+USING (SELECT n AS payload FROM TABLE(sequence(201, 300)) AS numbers(n)) AS source
+ON target.payload = source.payload
+WHEN MATCHED THEN UPDATE SET tag = 2;
+
+-- query 15
+-- 1200 * 800 / 100.
+-- @skip_result_check=true
+-- @explain_contains=HASH JOIN
+-- @explain_contains=Estimates: {rows: 9600 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
+FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
+
+-- query 16
+-- @skip_result_check=true
+-- @explain_contains=HASH AGGREGATE
+-- @explain_contains=Estimates: {rows: 100 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
+FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
+
+-- query 17
 -- Twenty new keys and payloads. The sketches of three snapshots ago are merged.
 -- @skip_result_check=true
 INSERT INTO ice_rest.ndv_dml_${uuid0}.big_rows
   SELECT 99 + n, 1000 + n, 3 FROM TABLE(sequence(1, 20)) AS numbers(n);
 
--- query 15
+-- query 18
 -- 1220 * 800 / 120.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
@@ -128,19 +141,19 @@ INSERT INTO ice_rest.ndv_dml_${uuid0}.big_rows
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
--- query 16
+-- query 19
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=Estimates: {rows: 120 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
--- query 17
+-- query 20
 -- tag is 2: its sketch has 0 from ANALYZE and 3 from this INSERT. The values
 -- UPDATE and MERGE wrote are counted by the next ANALYZE.
 SHOW STATS FOR ice_rest.ndv_dml_${uuid0}.big_rows;
 
--- query 18
+-- query 21
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ndv_dml_${uuid0}.big_rows;

@@ -308,7 +308,7 @@ impl IcebergMvRewriteContext {
                 continue;
             }
             let previous = self.previous_revision(base)?;
-            let Some(source) = sources.by_table(&base.table) else {
+            let Some(source) = sources.occurrence(base.occurrence_id.get()).ok() else {
                 continue;
             };
             let Some(receipt) = source.receipt(Some(previous)) else {

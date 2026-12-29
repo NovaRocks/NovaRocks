@@ -186,6 +186,9 @@ pub enum MvCommandRequest {
     },
 }
 impl MvCommandRequest {
+    fn computes(&self) -> bool {
+        matches!(self, Self::Refresh { .. } | Self::Repartition { .. })
+    }
     fn target(&self) -> &SqlMvTarget {
         match self {
             Self::Create(request) => &request.target,
@@ -812,6 +815,11 @@ impl MvCommandOriginal {
     }
 }
 impl GovernedStatementAction for MvAction {
+    fn reports_progress(&self) -> bool {
+        self.original
+            .as_ref()
+            .is_none_or(|original| original.input.request.computes())
+    }
     fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         self.original
             .as_ref()

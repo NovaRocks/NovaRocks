@@ -30,6 +30,8 @@ pub const DEFAULT_PARTITIONING_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionRuntimeConfig {
     pub driver_threads: usize,
+    pub task_concurrency: Option<i32>,
+    pub max_drivers_per_task: i32,
     pub driver_time_slice: Duration,
     pub exchange_send_buffer_bytes: usize,
     /// Soft buffer budget apportioned among the destinations of an output.
@@ -133,6 +135,7 @@ impl Default for ExchangeFlowLimits {
 /// boundary explicit before those implementations move into this crate.
 #[derive(Clone)]
 pub struct ExecutionRuntime {
+    automatic_task_concurrency: u32,
     config: ExecutionRuntimeConfig,
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
@@ -192,6 +195,10 @@ impl ExecutionRuntime {
         exchange_flow_limits: ExchangeFlowLimits,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
         config.validate()?;
+        let automatic_task_concurrency = std::thread::available_parallelism()
+            .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?
+            .get()
+            .max(2) as u32;
         let services =
             ExecutionServices::new(&config).map_err(ExecutionRuntimeConfigError::runtime)?;
         let driver_executor = Arc::new(GlobalDriverExecutor::with_queue_observation(
@@ -212,6 +219,7 @@ impl ExecutionRuntime {
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
         let exchange_observation = memory.create_service_observation();
         Ok(Self {
+            automatic_task_concurrency,
             config,
             exchange_flow_limits,
             function_set,
@@ -231,6 +239,10 @@ impl ExecutionRuntime {
             exchange_unit_scheduler,
             exchange_send_buffer_total: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    pub const fn automatic_task_concurrency(&self) -> u32 {
+        self.automatic_task_concurrency
     }
 
     pub const fn config(&self) -> &ExecutionRuntimeConfig {
@@ -366,6 +378,8 @@ fn test_runtime_with_functions_and_slice(
 fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig {
     ExecutionRuntimeConfig {
         driver_threads: 1,
+        task_concurrency: None,
+        max_drivers_per_task: i32::MAX,
         driver_time_slice,
         exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
         partitioning_buffer_bytes:
@@ -491,6 +505,8 @@ mod tests {
     fn config() -> ExecutionRuntimeConfig {
         ExecutionRuntimeConfig {
             driver_threads: 1,
+            task_concurrency: None,
+            max_drivers_per_task: i32::MAX,
             driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1,
             partitioning_buffer_bytes:

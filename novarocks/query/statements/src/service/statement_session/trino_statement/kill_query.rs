@@ -49,7 +49,7 @@ impl CoordinatorQuerySession {
             .expect("original kill_query command owns its Work");
         let control = self.service.query_control.clone();
         let parameters = input.request.execution().prepared_parameters().cloned();
-        let timing = statement.take_control_timing();
+        let start = statement.command_start();
         let executor = self.service.dispatch_executor.clone();
         let cancellation = input.cancellation.clone();
         let access = self.access.clone();
@@ -73,7 +73,7 @@ impl CoordinatorQuerySession {
                 cancellation.clone(),
                 root,
                 Some(window),
-                timing,
+                Some(start),
                 move || {
                     call.evaluate(
                         &source,

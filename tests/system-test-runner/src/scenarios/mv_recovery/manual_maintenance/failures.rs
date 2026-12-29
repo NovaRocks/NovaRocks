@@ -243,7 +243,10 @@ fn concurrent_expiry(
             peer.execute(format!("USE {CATALOG}.ns"))?;
             let rest = fixture.rest_uri();
             let before = tables.load(context, rest)?;
-            let carrier = window_snapshot(&before[0])?;
+            let rewritten = window_snapshot(&before[0])?;
+            let carrier = wire::Graph::from_metadata(&before[0])?
+                .publication
+                .context("missing publication before concurrent expiry")?;
             let basis = tables.counts(proxy)[0];
             let held = proxy.arm_next_for_table(
                 PublicationAction::TableCommit.as_str(),
@@ -275,18 +278,17 @@ fn concurrent_expiry(
                 "expected one conflict and one recomputed expiry: {basis:?} -> {retried:?}"
             );
             let table = TableReader::new(fixture).open(context, "ns", &tables.result)?;
-            table.require_window(head, carrier)?;
+            table.require_window(head, rewritten)?;
+            table.require_parent(rewritten, carrier)?;
             ensure!(
                 summary(&after[0], carrier)? == summary(&before[0], carrier)?
+                    && summary(&after[0], rewritten)? == summary(&before[0], rewritten)?
                     && after[0]["table-uuid"] == before[0]["table-uuid"]
             );
+            let graph = wire::Graph::from_metadata(&after[0])?;
             ensure!(
-                after[0]["snapshots"]
-                    .as_array()
-                    .context("S lacks snapshots")?
-                    .len()
-                    == 2,
-                "the retry failed to expire the older history"
+                graph.publication == Some(carrier) && graph.snapshots.len() == 3,
+                "the retry must retain only the original publication and both rewrites"
             );
             save(
                 context,
@@ -360,7 +362,10 @@ fn broken_equivalence(
     let rest = fixture.rest_uri();
     let [s, t] = tables.load(context, rest)?;
     let original = window_snapshot(&s)?;
-    let (published, _) = publication_points(summary(&s, original)?)?;
+    let carrier = wire::Graph::from_metadata(&s)?
+        .publication
+        .context("missing publication after manifest rewrite")?;
+    let (published, _) = publication_points(summary(&s, carrier)?)?;
     let first = window_snapshot(&t)?;
     ensure!(published != first && summary(&t, first)?["operation"] == "replace");
     let last = physical_table::compact_table(context, fixture, "ns", &tables.state, first)?.after;

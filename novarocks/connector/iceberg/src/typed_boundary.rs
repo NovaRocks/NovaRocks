@@ -4221,10 +4221,10 @@ pub(crate) fn frozen_append_source_relations(
     name: &SchemaTableName,
     metadata: &TableMetadata,
     window: ConnectorReadChangeWindow,
+    schema: SchemaRef,
     domain: Arc<crate::delete_semantics::ReadDomain>,
     integer_domains: &ScalarIntegerDomains,
 ) -> Result<PreparedRelations, ConnectorError> {
-    let schema = metadata.current_schema().clone();
     let domains = crate::scalar_integer_domain::project_domains(&schema, integer_domains);
     let delta = change_window_handle_with_frozen_schema(
         name,
@@ -4302,10 +4302,17 @@ pub(crate) fn frozen_prepared_source_relations(
     };
     // The preparation already proved the history of these exact endpoints.
     // The frozen handle still needs both domain identities for an empty Delta.
+    use novarocks_connector_api::connector::{
+        ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis,
+    };
+    let lower_body_required = !matches!(
+        facts,
+        ConnectorChangeWindowFacts::NetZero(ConnectorChangeWindowNetZeroBasis::ReplaceOnly)
+    );
     if !matches!(
         metadata.format_version(),
         FormatVersion::V2 | FormatVersion::V3
-    ) || metadata.snapshot_by_id(window.from_snapshot_id()).is_none()
+    ) || (lower_body_required && metadata.snapshot_by_id(window.from_snapshot_id()).is_none())
         || metadata.snapshot_by_id(to).is_none()
     {
         return Err(invalid(
@@ -4313,22 +4320,13 @@ pub(crate) fn frozen_prepared_source_relations(
         ));
     }
     let permits_from = facts.permits(ConnectorReadSourceProjection::From);
-    if permits_from {
-        let expected = match projection {
-            SourceSchema::Current => crate::change_planning::current_window_schema(
-                metadata,
-                window.from_snapshot_id(),
-                to,
-            )?,
-            SourceSchema::Snapshot(fallback) => {
-                compatible_change_window_endpoint_schema(metadata, window, fallback)?
-            }
-        };
-        if expected != to_schema {
-            return Err(corrupt(
-                "change-window endpoint schema differs from its frozen To observation",
-            ));
-        }
+    // Preparation already checked the projected lower fields and live delete
+    // keys. Requiring the entire original lower schema here would reject a
+    // valid projection that omits a dropped column.
+    if permits_from && projection.resolve(metadata, to)? != to_schema {
+        return Err(corrupt(
+            "change-window endpoint schema differs from its frozen To observation",
+        ));
     }
     let domains = crate::scalar_integer_domain::project_domains(&to_schema, integer_domains);
     let delta = change_window_handle_with_frozen_schema(

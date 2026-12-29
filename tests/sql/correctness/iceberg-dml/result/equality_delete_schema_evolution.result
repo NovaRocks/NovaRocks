@@ -3,12 +3,12 @@
 snapshot_count_before_equality_delete
 1
 
--- query 4
+-- query 5
 -- types	bigint
 snapshot_count_after_equality_delete
 2
 
--- query 6
+-- query 7
 -- types	integer	double
 id	total_amount
 1	10.5

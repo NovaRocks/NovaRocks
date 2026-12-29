@@ -181,10 +181,12 @@ SELECT parse_data_size('100000000000000000000000000000000000000B');
 SELECT parse_presto_data_size('170141183460469231731687303715884105727B');
 
 -- query 28
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT parse_data_size('170141183460469231731687303715884105728B');
 
 -- query 29
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT TRY(parse_presto_data_size('170141183460469231731687303715884105728B'));
 
 -- query 30
@@ -202,15 +204,18 @@ INSERT INTO ${case_db}.numeric_text_inputs VALUES
     (6, NULL, NULL, NULL, NULL, '100000000000000000000000000000000000000B', NULL);
 
 -- query 32
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id, TRY(parse_data_size(size_text)) AS bytes
 FROM ${case_db}.numeric_text_inputs ORDER BY id;
 
 -- query 33
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT parse_data_size(size_text)
 FROM ${case_db}.numeric_text_inputs WHERE id = 5;
 
 -- query 34
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id,
        IF(id = 5,
           TRY(parse_data_size('170141183460469231731687303715884105728B')),
@@ -218,6 +223,7 @@ SELECT id,
 FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
 
 -- query 35
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id,
        IF(id = 5,
           parse_data_size('170141183460469231731687303715884105728B'),
@@ -225,6 +231,7 @@ SELECT id,
 FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
 
 -- query 36
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id,
        IF(id = 5,
           TRY(parse_data_size('170141183460469231731687303715884105728B')),
@@ -232,6 +239,7 @@ SELECT id,
 FROM ${case_db}.numeric_text_inputs WHERE id <= 5 ORDER BY id;
 
 -- query 37
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT id,
        IF(id = 5,
@@ -240,15 +248,18 @@ SELECT id,
 FROM ${case_db}.numeric_text_inputs WHERE id <= 5 ORDER BY id;
 
 -- query 38
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id, TRY(parse_presto_data_size(size_text)) AS bytes
 FROM ${case_db}.numeric_text_inputs ORDER BY id;
 
 -- query 39
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT parse_presto_data_size(size_text)
 FROM ${case_db}.numeric_text_inputs WHERE id = 5;
 
 -- query 40
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id,
        IF(id = 5,
           TRY(parse_presto_data_size('170141183460469231731687303715884105728B')),
@@ -256,6 +267,7 @@ SELECT id,
 FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
 
 -- query 41
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id,
        IF(id = 5,
           parse_presto_data_size('170141183460469231731687303715884105728B'),
@@ -263,6 +275,7 @@ SELECT id,
 FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
 
 -- query 42
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id,
        IF(id = 5,
           TRY(parse_presto_data_size('170141183460469231731687303715884105728B')),
@@ -270,6 +283,7 @@ SELECT id,
 FROM ${case_db}.numeric_text_inputs WHERE id <= 5 ORDER BY id;
 
 -- query 43
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT id,
        IF(id = 5,
@@ -315,6 +329,7 @@ SELECT is_nan(nan()) AS nan_value, is_infinite(infinity()) AS positive,
        typeof(inverse_beta_cdf(1,1,0.5)) AS quantile_type;
 
 -- query 51
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT normal_cdf(0,1,0) = 0.5e0 AS center,
        to_ieee754_64(normal_cdf(0,1,-10)) = X'0000000000000000' AS positive_zero,
        inverse_normal_cdf(0,1,power(2e0,-55e0)) = -infinity() AS negative_tail,
@@ -325,6 +340,7 @@ SELECT normal_cdf(0,1,0) = 0.5e0 AS center,
        IF(false,beta_cdf(infinity(),1,0.5),42e0) AS guarded;
 
 -- query 52
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- Reject zero explicitly. The runner's absolute tolerance cannot distinguish this quantile from zero.
 SELECT t_cdf(1e100,1e200) = 1e0 AND TRY(t_cdf(1e100,1e200)) = 1e0 AS right_tail,
        to_ieee754_64(beta_cdf(1e200,1,0.5)) = X'0000000000000000'
@@ -346,6 +362,7 @@ INSERT INTO ${case_db}.probabilities VALUES
     (3, 1e0, 0e0, 1e200), (4, NULL, NULL, NULL);
 
 -- query 55
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- @order_sensitive=true
 SELECT id, TRY(beta_cdf(infinity(),1,p)) AS cdf,
        TRY(inverse_beta_cdf(1,infinity(),p)) AS quantile,
@@ -356,6 +373,7 @@ SELECT id, TRY(beta_cdf(infinity(),1,p)) AS cdf,
 FROM ${case_db}.probabilities ORDER BY id;
 
 -- query 56
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT t_cdf(x,shape) = 1e0 AND TRY(t_cdf(x,shape)) = 1e0 AS right_tail,
        to_ieee754_64(beta_cdf(shape,1,p)) = X'0000000000000000'
            AND to_ieee754_64(TRY(beta_cdf(shape,1,p))) = X'0000000000000000' AS underflow,
@@ -381,18 +399,22 @@ SELECT inverse_normal_cdf(0,1,0);
 SELECT t_cdf(0e0,0e0);
 
 -- query 60
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT beta_cdf(infinity(),1,p) FROM ${case_db}.probabilities WHERE id=2;
 
 -- query 61
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT inverse_beta_cdf(1,infinity(),p) FROM ${case_db}.probabilities WHERE id=2;
 
 -- query 62
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT beta_cdf(infinity(),infinity(),0.5);
 
 -- query 63
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT inverse_beta_cdf(infinity(),infinity(),0.5);
 

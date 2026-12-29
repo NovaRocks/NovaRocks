@@ -67,30 +67,35 @@ INSERT INTO ${case_db}.map_test VALUES ROW(4, null, null, null, null, null);
 -- ========== INNER JOIN (same type) ==========
 
 -- query 8
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- map<int, array<string>> self join
 SELECT t.map2, s.map2
 FROM ${case_db}.map_test t JOIN ${case_db}.map_test s ON s.map2 = t.map2
 ORDER BY t.pk;
 
 -- query 9
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- map<string, map<int, varchar>> self join
 SELECT t.map3, s.map3
 FROM ${case_db}.map_test t JOIN ${case_db}.map_test s ON s.map3 = t.map3
 ORDER BY t.pk;
 
 -- query 10
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- map<int, struct> self join
 SELECT t.map5, s.map5
 FROM ${case_db}.map_test t JOIN ${case_db}.map_test s ON s.map5 = t.map5
 ORDER BY t.pk;
 
 -- query 11
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- map<int, string> self join (WHERE syntax)
 SELECT t.map0, s.map0
 FROM ${case_db}.map_test t CROSS JOIN ${case_db}.map_test s WHERE s.map0 = t.map0
 ORDER BY t.pk;
 
 -- query 12
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- map<decimal, varchar> self join (WHERE syntax)
 SELECT t.map1, s.map1
 FROM ${case_db}.map_test t CROSS JOIN ${case_db}.map_test s WHERE s.map1 = t.map1
@@ -133,6 +138,7 @@ ORDER BY t.pk;
 -- ========== NULL-safe equal (<=>)  ==========
 
 -- query 16
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- map3 <=> map3: includes NULL row in result
 SELECT t.map3, s.map3
 FROM ${case_db}.map_test t JOIN ${case_db}.map_test s ON s.map3  IS NOT DISTINCT FROM  t.map3
@@ -155,6 +161,7 @@ ORDER BY t.pk;
 -- ========== EXISTS / NOT EXISTS ==========
 
 -- query 19
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- EXISTS with map3 self join
 SELECT map3
 FROM ${case_db}.map_test t
@@ -178,6 +185,7 @@ ORDER BY t.pk;
 -- ========== IN / NOT IN subquery ==========
 
 -- query 22
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- IN subquery with map3
 SELECT map3
 FROM ${case_db}.map_test t
@@ -185,6 +193,7 @@ WHERE map3 IN (SELECT map3 FROM ${case_db}.map_test s)
 ORDER BY t.pk;
 
 -- query 23
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- IN subquery with map5
 SELECT map5
 FROM ${case_db}.map_test t
@@ -201,6 +210,7 @@ ORDER BY t.pk;
 -- ========== IN / NOT IN as expression (boolean output) ==========
 
 -- query 25
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- Stable aliases and row identities make UNKNOWN observable in the snapshot.
 SELECT pk, map0 IN (SELECT map0 FROM ${case_db}.map_test s) AS membership FROM ${case_db}.map_test ORDER BY pk;
 
@@ -208,6 +218,7 @@ SELECT pk, map0 IN (SELECT map0 FROM ${case_db}.map_test s) AS membership FROM $
 SELECT pk, map5 IN (SELECT map5 FROM ${case_db}.map_test s) AS membership FROM ${case_db}.map_test ORDER BY pk;
 
 -- query 27
+-- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 SELECT pk, map0 NOT IN (SELECT map0 FROM ${case_db}.map_test s) AS membership FROM ${case_db}.map_test ORDER BY pk;
 
 -- query 28
@@ -238,6 +249,7 @@ SELECT pk, map2 = map2 AS eq, map2 != map2 AS ne, map2  IS NOT DISTINCT FROM  ma
 FROM ${case_db}.map_test ORDER BY pk;
 
 -- query 33
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 -- Duplicate empty maps retain all four matches, not just one per value.
 SELECT t.pk AS probe_pk, s.pk AS build_pk
 FROM ${case_db}.map_test t JOIN ${case_db}.map_test s ON t.map5 = s.map5

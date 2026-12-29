@@ -76,16 +76,21 @@ fn admitted_publication_root(
         && stored.is_none_or(|root| root.dangling)
         && reference_closure(&properties.versions, Some(binding)).is_ok()
     {
-        let records = parse_snapshot_records(&snapshot.summary().additional_properties, true)
-            .map_err(keyed_read_error)?;
-        let mut publications = records
-            .iter()
-            .filter(|record| record.owner == owner && record.name == "publication");
-        if publications
-            .next()
-            .is_some_and(|record| record.binding == Some(binding))
-            && publications.next().is_none()
-        {
+        let matches = if owner == novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER {
+            crate::commit::slot_change::result_publication_carrier(metadata, || Ok(()))
+                .map_err(|error| corrupt(error.to_string()))?
+                .is_some_and(|carrier| carrier.publication.binding == Some(binding))
+        } else {
+            let records = parse_snapshot_records(snapshot, true).map_err(keyed_read_error)?;
+            let mut publications = records
+                .iter()
+                .filter(|record| record.owner == owner && record.name == "publication");
+            publications
+                .next()
+                .is_some_and(|record| record.binding == Some(binding))
+                && publications.next().is_none()
+        };
+        if matches {
             // Current proves the admitted binding even when its GC root is
             // dangling. Guard that original property through every round.
             return Ok(stored.map(|root| root.identity));
@@ -361,11 +366,6 @@ struct WriteRecipe<'a> {
     repartition: Option<managed_repartition::RepartitionPublication<'a>>,
 }
 
-enum LeadingStage {
-    KeyedDocuments,
-    FullRefreshDelete,
-}
-
 impl<'a> WriteRecipe<'a> {
     fn is_aggregate_state(&self) -> bool {
         matches!(
@@ -376,17 +376,14 @@ impl<'a> WriteRecipe<'a> {
         )
     }
 
-    fn leading_stage(&self) -> Option<LeadingStage> {
-        if self.is_aggregate_state() {
-            // The state slot uses the actual snapshot allocated by the data stage.
-            None
-        } else if self.op_kind == CommitOpKind::FullRefresh {
-            Some(LeadingStage::FullRefreshDelete)
-        } else if self.keyed_documents.is_some() {
-            Some(LeadingStage::KeyedDocuments)
-        } else {
-            None
-        }
+    fn documents_before_data(&self) -> bool {
+        self.keyed_documents.is_some()
+            && !self.is_aggregate_state()
+            && self.op_kind != CommitOpKind::FullRefresh
+    }
+
+    fn data_stage(&self) -> usize {
+        usize::from(self.documents_before_data())
     }
 
     fn freeze(
@@ -685,7 +682,7 @@ impl<'a> WriteRecipe<'a> {
             token: operation.token(),
         })
         .and_then(|intent| {
-            let intent = intent.with_compact_stage(self.leading_stage().as_slice().len())?;
+            let intent = intent.with_compact_stage(self.data_stage())?;
             let intent = match &self.partition_replace {
                 Some(selection) => {
                     let proof = self.partition_removal_proof.as_ref().ok_or_else(|| {
@@ -731,7 +728,7 @@ impl<'a> WriteRecipe<'a> {
         if let Some(step) = &self.materialized {
             return Ok(Box::new(Arc::clone(step)));
         }
-        let stage = self.leading_stage().as_slice().len();
+        let stage = self.data_stage();
         if self.session_protocol.operation() == crate::commit::model::CommitOperation::Optimize {
             return Ok(Box::new(
                 crate::commit::selected_rewrite::CompactRewritePreparer {
@@ -754,30 +751,33 @@ impl<'a> WriteRecipe<'a> {
     }
 }
 
-struct FullRefreshAppend<'a> {
-    compact: crate::commit::fast_append::CompactFastAppendPreparer,
+struct ResultOverwrite<'a> {
+    operation: IcebergCommitOperation,
     repartition: Option<&'a managed_repartition::RepartitionPublication<'a>>,
 }
 
 #[async_trait]
-impl Preparer for FullRefreshAppend<'_> {
+impl Preparer for ResultOverwrite<'_> {
     async fn prepare(
         &self,
         view: &StagedView<'_>,
         intent: &OperationIntent,
     ) -> crate::iceberg::Result<PreparedChange> {
         let (witness, slot) = if let Some(repartition) = self.repartition {
-            let (witness, slot) = repartition.prepare_append(view, intent)?;
+            let (witness, slot) = repartition.prepare_overwrite(view, intent)?;
             (Some(witness), slot)
         } else {
             (None, None)
         };
-        let mut append = self
-            .compact
-            .prepare_full_refresh(view, intent, witness)
-            .await?;
-        append.updates.extend(slot);
-        Ok(append)
+        let mut replacement = crate::commit::overwrite::prepare_replacement(
+            view,
+            intent,
+            crate::commit::overwrite::ReplacementFiles::Compact(&self.operation),
+            witness,
+        )
+        .await?;
+        replacement.updates.extend(slot);
+        Ok(replacement)
     }
 }
 
@@ -821,7 +821,7 @@ impl Preparer for KeyedPublicationPreparer {
             }
         );
         let prepared = if self.full_refresh || aggregate_state {
-            // The staged append already names the new records. Validate the
+            // The staged snapshot already names the new records. Validate the
             // actual attempt's preceding publication before adding their closure.
             let predecessor = view
                 .round_parent()
@@ -1013,15 +1013,12 @@ impl IcebergWriteSessionControl {
                 })
                 .transpose()?;
             let files = received.take_compact_files();
-            if (recipe.partition_replace.is_some()
-                || (recipe.is_aggregate_state() && recipe.op_kind == CommitOpKind::FullRefresh))
-                && files.has_delete_effects()
-            {
+            if recipe.op_kind == CommitOpKind::FullRefresh && files.has_delete_effects() {
                 return Err(invalid(
                     "Iceberg full or partition replacement requires only appended data",
                 ));
             }
-            let stage = recipe.leading_stage().as_slice().len();
+            let stage = recipe.data_stage();
             recipe.output_facts.data_files = files.counts.data.files;
             recipe.output_facts.data_rows = files.counts.data.rows;
             recipe.output_facts.equality_delete_files = files.counts.equality_deletes.files;
@@ -1234,36 +1231,26 @@ impl IcebergWriteSessionControl {
                         .await;
                 }
             };
-            let leading = recipe.leading_stage();
+            let documents_first = recipe.documents_before_data();
             let keyed = recipe
                 .keyed_documents
                 .map(|documents| KeyedPublicationPreparer {
                     documents,
                     full_refresh,
                 });
-            let delete;
             let mut preparers: Vec<&dyn Preparer> = Vec::new();
-            match leading {
-                Some(LeadingStage::KeyedDocuments) => {
-                    preparers.push(keyed.as_ref().expect("frozen keyed publication"));
-                }
-                Some(LeadingStage::FullRefreshDelete) => {
-                    delete = crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh();
-                    preparers.push(&delete);
-                }
-                None => {}
+            if documents_first && let Some(keyed) = &keyed {
+                preparers.push(keyed);
             }
-            let full_append;
+            let replacement;
             let data = match data.as_deref() {
                 Some(data) => data,
                 None => {
-                    full_append = FullRefreshAppend {
-                        compact: crate::commit::fast_append::CompactFastAppendPreparer(
-                            run_operation.clone(),
-                        ),
+                    replacement = ResultOverwrite {
+                        operation: run_operation.clone(),
                         repartition: recipe.repartition.as_ref(),
                     };
-                    &full_append
+                    &replacement
                 }
             };
             let carried_statistics = if matches!(
@@ -1283,7 +1270,7 @@ impl IcebergWriteSessionControl {
                 Some(
                     crate::commit::statistics_carry::CarryForwardStatisticsPreparer::new(
                         &run_operation,
-                        leading.as_slice().len(),
+                        usize::from(documents_first),
                         author,
                     ),
                 )
@@ -1291,9 +1278,7 @@ impl IcebergWriteSessionControl {
                 None
             };
             preparers.push(data);
-            if (full_refresh || aggregate_state)
-                && let Some(keyed) = &keyed
-            {
+            if !documents_first && let Some(keyed) = &keyed {
                 preparers.push(keyed);
             }
             if let Some(carry) = &carried_statistics {

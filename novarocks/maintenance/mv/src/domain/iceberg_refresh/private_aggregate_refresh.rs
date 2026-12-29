@@ -154,7 +154,9 @@ impl PreparedPrivateAggregateSourceWindow {
             return Err(mismatch());
         };
         let window = &self.window;
-        let source = sources.by_table(&window.table).ok_or_else(mismatch)?;
+        let source = sources
+            .occurrence(window.occurrence.get())
+            .map_err(|_| mismatch())?;
         let installed = source
             .receipt(Some(&previous.semantic_revision))
             .ok_or_else(mismatch)?;
@@ -250,7 +252,10 @@ pub(crate) async fn plan_private_aggregate_refresh(
     for occurrence in &binding.occurrences {
         let table = occurrence_table(occurrence);
         let occurrence_id = SqlMvRelationOccurrenceId::new(occurrence.occurrence_id);
-        snapshots.insert(occurrence_id, sources.require(&table)?.snapshot);
+        snapshots.insert(
+            occurrence_id,
+            sources.occurrence(occurrence_id.get())?.snapshot,
+        );
         bases.push(RefreshBaseRelationOccurrence {
             occurrence_id,
             table,
@@ -507,7 +512,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
             },
             canonical_query: candidate.query.clone(),
             refresh_start_ms: candidate.refresh_start_ms,
-            view_sources: candidate.observed.view_sources.clone(),
             target_binding: input.target_binding_key,
             storage_target: input.target_binding.clone(),
             full_overwrite: false,
@@ -956,7 +960,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
         },
         canonical_query: candidate.query.clone(),
         refresh_start_ms: candidate.refresh_start_ms,
-        view_sources: candidate.observed.view_sources.clone(),
         target_binding: input.target_binding_key,
         storage_target: input.target_binding.clone(),
         full_overwrite: effects == AggregateResultPublication::Replace,
@@ -1137,7 +1140,7 @@ fn exact_branch_source_window(
             "Aggregate branch window lost its exact original occurrence",
         ));
     }
-    let current = inventory.require(&previous.table)?;
+    let current = inventory.occurrence(previous.occurrence_id.get())?;
     let Some(to) = current.snapshot else {
         return Ok(None);
     };
@@ -1187,7 +1190,7 @@ async fn prepare_join_windows(
         else {
             return Ok((None, None));
         };
-        receipts.push((inventory.require(&window.table)?, receipt));
+        receipts.push((inventory.occurrence(window.occurrence.get())?, receipt));
         windows.push(window);
     }
     let [left, right] = windows.as_slice() else {
@@ -1400,7 +1403,7 @@ fn prepare_private_aggregate_source_window(
         return Ok(None);
     };
     let inventory = io.captured_sources();
-    let current = inventory.require(&previous.table)?;
+    let current = inventory.occurrence(previous.occurrence_id.get())?;
     let Some(to) = current.snapshot else {
         return Ok(None);
     };
@@ -1525,7 +1528,7 @@ async fn exact_null_rows_at_to(
         return Ok(None);
     }
     let sources = io.captured_sources();
-    let captured = sources.require(&window.table)?;
+    let captured = sources.occurrence(window.occurrence.get())?;
     let read = receipt.request();
     if read.object_id() != &captured.object
         || read.observed_table() != &captured.observed.table
@@ -1713,7 +1716,7 @@ async fn aggregate_scan_costs(
     let captured = io.captured_sources();
     let mut source_bytes = Some(0u128);
     for occurrence in &binding.occurrences {
-        let source = captured.require(&occurrence_table(occurrence))?;
+        let source = captured.occurrence(occurrence.occurrence_id)?;
         let metadata = source.sql_metadata()?;
         let bytes = manifest_scan_bytes(io, &source.planning_pin, &metadata, context).await?;
         source_bytes = source_bytes
@@ -1747,7 +1750,7 @@ async fn prepare_source_window(
     let mut any_change = false;
     let mut bytes = Some(0u128);
     for previous in previous_sources {
-        let current = sources.require(&previous.table)?;
+        let current = sources.occurrence(previous.occurrence_id.get())?;
         if previous.semantic_revision == current.revision {
             continue;
         }

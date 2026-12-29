@@ -1,14 +1,14 @@
--- query 2
+-- query 4
 -- types	bigint	bigint	bigint
 total_rows	unique_row_ids	null_row_ids
 7	7	0
 
--- query 3
+-- query 5
 -- types	bigint	bigint
 source_rows	preserved_row_ids
 3	3
 
--- query 4
+-- query 6
 -- types	bigint	varchar
 id	v
 1	a

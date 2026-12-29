@@ -57,8 +57,8 @@ NovaRocks 是一个用 Rust 实现的分析型 SQL 引擎。数据可以保存�
 | 对象 | 当前声明 | 对读者的影响 |
 |---|---|---|
 | 函数 | <!-- ref:function (json, jsonpath) / (varchar(x), jsonpath) -->`json_extract_scalar` 已安装 | [两个重载](../functions/json.md#json_extract_scalar)均取标量文本。不要由此推断 `json_extract` 也可用 |
-| 部署文件 | <!-- ref:config config.properties -->`task.concurrency` 不支持 | [显式设置会被拒绝](../configuration/lookup.md#taskconcurrency-和-task_concurrency) |
-| 系统会话 | <!-- ref:session 系统 -->`task_concurrency` 无执行效果 | 合法值可显示，[不能用来调并行度](../configuration/lookup.md#taskconcurrency-和-task_concurrency) |
+| 部署文件 | <!-- ref:config config.properties -->`task.concurrency` supported | [决定角色的计算宽度请求](../configuration/lookup.md#taskconcurrency-和-task_concurrency) |
+| 系统会话 | <!-- ref:session 系统 -->`task_concurrency` 生效 | [显式覆盖计算宽度请求](../configuration/lookup.md#taskconcurrency-和-task_concurrency) |
 | 普通表属性 | <!-- ref:table 受限 -->`sorted_by` 受限 | 查看[建表属性限制](../connectors/iceberg/table-properties.md#sorted_by)，不能据此承诺按该键写文件 |
 
 ## 一条查询如何读取数据

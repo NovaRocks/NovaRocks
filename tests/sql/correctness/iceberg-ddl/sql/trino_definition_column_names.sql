@@ -69,6 +69,7 @@ CREATE VIEW ice_rest.names_${uuid0}.missing_view AS SELECT 1, 2 AS a, 3 AS a;
 CREATE VIEW ice_rest.names_${uuid0}.case_duplicate AS SELECT CAST(1 AS integer) AS a, CAST(2 AS integer) AS A;
 
 -- query 13
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
 CREATE VIEW default_catalog.default.trc_names_case_${uuid0} AS SELECT CAST(1 AS integer) AS a, CAST(2 AS integer) AS A;
 
@@ -89,19 +90,24 @@ CREATE OR REPLACE VIEW public_view(a,b) AS SELECT CAST(1 AS integer);
 SELECT public_x FROM ice_rest.names_${uuid0}.public_view;
 
 -- query 19
+-- @skip_trino=default_catalog exists only in NovaRocks.
 CREATE VIEW default_catalog.default.trc_names_public_${uuid0} AS SELECT CAST(1 AS integer) AS public_x;
 
 -- query 20
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT public_x FROM default_catalog.default.trc_names_public_${uuid0};
 
 -- query 21
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT outer_x FROM default_catalog.default.trc_names_public_${uuid0} AS r(outer_x);
 
 -- query 22
+-- @skip_trino=default_catalog exists only in NovaRocks.
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 CREATE OR REPLACE VIEW default_catalog.default.trc_names_public_${uuid0}(a,b) AS SELECT CAST(1 AS integer);
 
 -- query 23
+-- @skip_trino=default_catalog exists only in NovaRocks.
 SELECT public_x FROM default_catalog.default.trc_names_public_${uuid0};
 
 -- query 24

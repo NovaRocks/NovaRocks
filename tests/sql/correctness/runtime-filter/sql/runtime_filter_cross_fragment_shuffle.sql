@@ -42,6 +42,7 @@ SELECT count(*) AS cnt
 FROM ${case_db}.rf_shuffle_probe p
 JOIN ${case_db}.rf_shuffle_build b ON p.k = b.k;
 
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM ${case_db}.rf_shuffle_probe p

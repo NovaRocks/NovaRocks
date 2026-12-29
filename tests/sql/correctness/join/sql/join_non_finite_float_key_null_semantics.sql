@@ -109,6 +109,7 @@ INSERT INTO ${case_db}.trc6a_decimal_probe VALUES ROW(1, 1.0);
 INSERT INTO ${case_db}.trc6a_decimal_build VALUES ROW(2, 1.0, 0.0), ROW(3, 2.0, 2.0);
 
 -- query 16
+-- @skip_trino=The statement sets a NovaRocks session property.
 -- Reference: relation_decimal_key_empty_side
 -- No pair needs the division. Pin pairwise evaluation here because an ordinary
 -- hash key may run on the build input before the empty probe is known (ADR-0327).

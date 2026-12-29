@@ -289,7 +289,7 @@ fn header_matches_wire_at_scalar_and_nested_length_boundaries() {
         let (node_execution, _) = pair(1);
         let options = novarocks::QueryOptions {
             query_memory_limit_per_node_bytes: Some(width as i64),
-            pipeline_dop: if width == 0 { 0 } else { 128 },
+            task_concurrency: (width != 0).then_some(128),
             ..Default::default()
         };
         let value = header_request(
@@ -945,6 +945,8 @@ fn full_width_counters() -> novarocks::TaskExecutionCounters {
         internal_network_input_bytes: Some(u64::MAX),
         physical_written_bytes: Some(u64::MAX),
         cpu_time_nanos: Some(u64::MAX),
+        blocked_drivers: Some(u64::MAX),
+        waiting_for_memory: Some(true),
     }
 }
 
@@ -963,7 +965,6 @@ fn status_bound_includes_every_scan_and_peak_memory() {
         })
         .collect();
     let resources = novarocks::TaskResourceFacts {
-        running_drivers: Some(u32::MAX),
         memory_reservation_bytes: Some(u64::MAX),
         peak_memory_reservation_bytes: Some(u64::MAX),
         cumulative_user_memory_byte_millis: Some(f64::MAX),

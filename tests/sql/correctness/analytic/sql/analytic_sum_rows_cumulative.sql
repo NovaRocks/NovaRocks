@@ -59,6 +59,7 @@ WINDOW w AS (ORDER BY i ROWS 1 PRECEDING)
 ORDER BY i;
 
 -- query 5
+-- @non_trino=Trino rejects a BIGINT overflow in an intermediate sum; NovaRocks checks the result of each frame.
 SELECT i, sum(x) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS total
 FROM (VALUES (1, BIGINT '9223372036854775807'), (2, BIGINT '1'), (3, BIGINT '-1')) t(i,x) ORDER BY i;
 

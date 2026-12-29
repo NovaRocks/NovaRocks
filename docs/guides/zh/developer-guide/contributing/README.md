@@ -34,7 +34,7 @@ under the License.
 | 变更 | 在哪里核对 | 什么可以保留 |
 |---|---|---|
 | 函数解除限制 | 查[公开签名](../../user-guide/functions/index.md)与[JSON 正文](../../user-guide/functions/json.md#json_extract_scalar)，再查[原名迁移](../../user-guide/migration/compatibility.md)、报表和结果表。`json_extract_scalar` 有文本和 JSON 两种输入，原来建议强制改写的地方都要重审 | 若业务确实需要转整数、自定缺省值，仍保留对应 SQL/JSON 示例。`json_extract` 另查，不能按名字前缀一起改 |
-| 设置新增、改变默认值或撤销 | 按文件与作用域查声明、使用条件、全景、迁移和调优示例。假如 `task_concurrency` 开始改变并行度，要重查会话说明和执行效果 | `task.concurrency` 是另一份部署声明，单独核对。设置成功或能在 SHOW 中查到不能证明已用于执行 |
+| 设置新增、改变默认值或撤销 | 按文件与作用域查声明、使用条件、全景、迁移和调优示例。假如 `task_concurrency` 的取值域变化，要重查会话说明和执行效果 | `task.concurrency` 是另一份部署声明，单独核对。设置成功或能在 SHOW 中查到不能证明已用于执行 |
 | 只有执行行为变化 | 即使没有签名和手册差异，也从受影响的操作找原例。例如普通排序改变时复验[分页](../../user-guide/migration/results.md#先确定哪几行会入选)，比较实际入选的值、类型和顺序 | 3、NULL、1 取两行，默认升序从旧观察的 NULL、1 变为 1、3。显式升序 NULLS LAST 仍为 1、3，降序仍为 3、1。只比较行数会漏掉变化 |
 | 内部重构 | 核对公开输入、默认值、错误和副作用是否保持 | 均不变就无需改手册。历史对照保留当时版本和条件 |
 

@@ -590,7 +590,7 @@ async fn dispatch_clock_ends_on_claim_or_prior_management_cancel() {
                 let owner = next.await.unwrap();
                 advance(seconds(2)).await;
                 let row = observe();
-                assert_eq!(row.state, ClientQueryState::Running);
+                assert_eq!(row.state, ClientQueryState::WaitingForResources);
                 assert_eq!(
                     (row.queued, row.resource_group_wait),
                     (seconds(7), seconds(5))
@@ -655,7 +655,7 @@ async fn prepared_statement_includes_group_configuration_only_in_dispatch_time()
     advance(seconds(2)).await;
     let position = claim.await.unwrap();
     let row = f.observe(&registration, 10_000);
-    assert_eq!(row.state, ClientQueryState::Running);
+    assert_eq!(row.state, ClientQueryState::WaitingForResources);
     assert_eq!(
         (row.queued, row.resource_group_wait),
         (seconds(7), seconds(4))

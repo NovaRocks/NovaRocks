@@ -40,6 +40,7 @@ CREATE TABLE ${case_db}.map_inputs (id INTEGER, v VARCHAR);
 INSERT INTO ${case_db}.map_inputs VALUES (1, 'b');
 
 -- query 3
+-- @non_trino=NovaRocks returns map_keys and map_values in key order.
 SELECT id, map_keys(m) AS ks, map_values(m) AS vs, map_entries(m) AS pairs
 FROM (
     SELECT id, map(ARRAY[id + 1, id], ARRAY[v, NULL]) AS m

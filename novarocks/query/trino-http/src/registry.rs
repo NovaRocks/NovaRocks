@@ -503,7 +503,7 @@ impl TrinoQueryRegistry {
                     let page = ordinary_page(
                         entry,
                         Some(next),
-                        "RUNNING",
+                        entry.registration().state().as_str(),
                         production.columns.as_ref(),
                         rows,
                         window,
@@ -1230,22 +1230,15 @@ fn timed_envelope<'a>(
     update: Option<&'a str>,
     now: Instant,
 ) -> crate::envelope::QueryResultsMetadata<'a> {
-    // A group grant can precede the statement claiming its permit. Project
-    // the clock and the page state from the same immutable observation.
-    let admission = entry
+    // A group grant can precede the statement claiming its permit. The clock
+    // runs until the claim, as the page state does.
+    let queued = entry
         .registration
         .as_ref()
         .and_then(|r| r.admission())
-        .map(|source| source.admission.snapshot());
-    let queued = admission
-        .as_ref()
-        .map_or(Duration::ZERO, |facts| facts.queued_duration(now.into()));
-    let state = if state == "RUNNING" && admission.as_ref().is_none_or(|a| a.claimed_at().is_none())
-    {
-        "QUEUED"
-    } else {
-        state
-    };
+        .map_or(Duration::ZERO, |source| {
+            source.admission.snapshot().queued_duration(now.into())
+        });
     let mut value = envelope(
         entry.id.as_str(),
         &entry.uris.info,

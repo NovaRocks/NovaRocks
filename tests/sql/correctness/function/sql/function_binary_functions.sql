@@ -70,6 +70,7 @@ SELECT from_hex('XY');
 SELECT from_base64('AA=');
 
 -- query 10
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT from_utf8(X'FF', BIGINT '-1');
 
@@ -327,45 +328,53 @@ WHERE id IN (1020, 1021)
 ORDER BY id;
 
 -- query 31
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_md5(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 32
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT TRY(hmac_md5(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 33
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_sha1(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 34
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT TRY(hmac_sha1(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 35
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_sha256(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 36
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT TRY(hmac_sha256(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 37
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_sha512(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 38
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT TRY(hmac_sha512(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
@@ -399,34 +408,42 @@ FROM ${case_db}.t0
 ORDER BY c0;
 
 -- query 43
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT from_utf8(X'C3A9', BIGINT '-1');
 
 -- query 44
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT TRY(from_utf8(c1, BIGINT '-1')) AS decoded FROM ${case_db}.t0 WHERE c0 = 3;
 
 -- query 45
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id, IF(length(key_bytes) = 0, hmac_sha256(X'61', X''), X'00') AS guarded
 FROM ${case_db}.digest_inputs WHERE id = 1021;
 
 -- query 46
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id, IF(length(key_bytes) = 0, hmac_sha256(X'61', X''), X'00') AS guarded
 FROM ${case_db}.digest_inputs WHERE id = 1020;
 
 -- query 47
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id, IF(length(key_bytes) = 0, TRY(hmac_sha256(X'61', X'')), X'00') AS guarded
 FROM ${case_db}.digest_inputs WHERE id IN (1020, 1021) ORDER BY id;
 
 -- query 48
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id, IF(length(key_bytes) = 0, from_utf8(X'FF', BIGINT '-1'), 'ok') AS guarded
 FROM ${case_db}.digest_inputs WHERE id = 1021;
 
 -- query 49
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT id, IF(length(key_bytes) = 0, from_utf8(X'FF', BIGINT '-1'), 'ok') AS guarded
 FROM ${case_db}.digest_inputs WHERE id = 1020;
 
 -- query 50
+-- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id, IF(length(key_bytes) = 0, TRY(from_utf8(X'FF', BIGINT '-1')), 'ok') AS guarded
 FROM ${case_db}.digest_inputs WHERE id IN (1020, 1021) ORDER BY id;

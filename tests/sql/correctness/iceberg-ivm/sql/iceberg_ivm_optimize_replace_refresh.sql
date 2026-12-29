@@ -339,11 +339,12 @@ SELECT k FROM mixed_bg_mv ORDER BY k;
 
 -- query 46
 -- Pair both publications with the exact endpoints of the DELETE then REPLACE window.
--- Only the small input may have a staged full refresh as its second publication.
+-- Only the small input may have a full replacement as its second publication.
 -- @result_contains=WINDOW_PUBLICATIONS_VERIFIED
 shell: set -eu
-PYTHONPATH="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures" python3 - '${iceberg_rest_uri}' 'ns_${uuid0}' <<'PYTHON'
+PYTHONPATH="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures:${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view" python3 - '${iceberg_rest_uri}' 'ns_${uuid0}' <<'PYTHON'
 import base64, json, sys
+from mv_public_view_read_receipts import unrestricted_inputs
 from iceberg_table import Table
 from mv_view_storage import storage_target
 
@@ -361,11 +362,11 @@ def publication(snapshot, rows):
     summary = snapshot["summary"]
     encoded = summary[record].split(".")[2]
     payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-    assert len(payload) == 27 and payload[0] == 7
+    assert payload[0] == 9
     assert int.from_bytes(payload[17:25], "big") == rows
-    assert payload[25:] == b"\x18\x00"
     state, = json.loads(summary["refresh-state"])["source-states"]
     assert state["ref"] == "main"
+    assert payload[25:] == unrestricted_inputs([state["snapshot-id"]])
     return payload[1:17].hex(), state["uuid"], state["snapshot-id"]
 
 for name in ("mixed_small", "mixed_bg"):
@@ -384,15 +385,10 @@ for name in ("mixed_small", "mixed_bg"):
     assert old_id == start["snapshot-id"] and new_id == end["snapshot-id"]
     summary = current["summary"]
     parent = target[current["parent-snapshot-id"]]
-    if parent is previous:
-        assert summary["operation"] in ("delete", "overwrite")
-        assert int(summary["added-position-delete-files"]) > 0
-    else:
-        assert name == "mixed_small" and parent["parent-snapshot-id"] == previous["snapshot-id"]
-        assert parent["summary"]["operation"] == "delete" and summary["operation"] == "append"
-        stage = json.loads(parent["summary"]["novarocks.mv.full-refresh-stage.v1"])
-        assert stage["asserted_parent"] == previous["snapshot-id"]
-        assert stage["delete_snapshot"] == parent["snapshot-id"] and stage["append_snapshot"] == current["snapshot-id"]
+    assert parent is previous and summary["operation"] in ("delete", "overwrite")
+    if not int(summary.get("added-position-delete-files", 0)):
+        assert name == "mixed_small" and summary["operation"] == "overwrite"
+        assert int(summary["added-data-files"]) > 0 and int(summary["deleted-data-files"]) > 0
     print(name, "publication", published, summary["operation"])
 print("WINDOW_PUBLICATIONS_VERIFIED")
 PYTHON

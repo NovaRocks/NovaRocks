@@ -17,22 +17,15 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-Iceberg IVM SQL tests for NovaRocks.
+## Iceberg 物化视图的增量刷新
 
-This suite is for materialized views whose target storage engine is Iceberg:
-`CREATE MATERIALIZED VIEW ... PROPERTIES('storage_engine' = 'iceberg')`.
+使用 Iceberg 目录中的 `CREATE MATERIALIZED VIEW ... AS SELECT ...` 创建目标。
+覆盖首次发布、追加、撤回、无需更改的刷新、仅推进记录、状态更新和目标清理。
+对同一快照上的当前投影和显式主分支，分别核对新增行使用的字段 ID。
 
-Scope:
-- Iceberg-backed MV target creation in the active Iceberg catalog/database
-- manual refresh into a normal Iceberg target table
-- append-only incremental refresh over an Iceberg base table
-- row-lineage based incremental apply for base DELETE, UPDATE, and equality-delete changes
-- metadata-only / no-op refresh behavior
-- target catalog visibility and DROP cleanup
-
-The `iceberg_mv_*` apply cases use a private REST Catalog and MinIO with a
-runner-owned 1FE+3BE cluster. The private catalog keeps other worktrees
-outside the scope of their catalog cleanup checks.
+需要目录隔离的成员使用独占 REST 服务和 1FE+3BE。在 ECS 上，
+[独占项目](../../../../docker/iceberg-rest/README.md#阿里云-oss-开发机)复用任务的共享 OSS，单独分配数据前缀。
+其他工作树的对象不参与本组目录清理检查。
 
 Recommended invocation:
 

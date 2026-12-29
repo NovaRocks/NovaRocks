@@ -119,7 +119,7 @@ fn wide(two_columns: bool) -> Query {
     };
     Query {
         sql: format!(
-            "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no, rpad(CAST(row_no AS VARCHAR), width, 'x'){extra} FROM memory_a.ns.input"
+            "WITH SESSION task_concurrency = 1 SELECT row_no, rpad(CAST(row_no AS VARCHAR), width, 'x'){extra} FROM memory_a.ns.input"
         ),
         expected: vec![ROWS, if two_columns { 2 } else { 1 }],
         union_rows: false,
@@ -133,7 +133,7 @@ fn active_queries() -> Vec<Query> {
 fn retained_queries() -> Vec<Query> {
     let mut queries = active_queries();
     queries.push(Query {
-        sql: "WITH SESSION novarocks_pipeline_dop = 1 SELECT rpad(chr(1),width,chr(1)) FROM memory_a.ns.input WHERE row_no=1".into(),
+        sql: "WITH SESSION task_concurrency = 1 SELECT rpad(chr(1),width,chr(1)) FROM memory_a.ns.input WHERE row_no=1".into(),
         expected: vec![1],
         union_rows: false,
     });

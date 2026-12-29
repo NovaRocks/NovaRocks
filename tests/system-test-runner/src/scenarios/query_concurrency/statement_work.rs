@@ -68,6 +68,7 @@ pub(in crate::scenarios) fn with_selected<T>(
     )?;
     with_original_query(&actor, &selected.sql, |query| {
         let observation = selected.arm_client_query(context, &query.id, &selected.sql)?;
+        query.observation = Some(observation.clone());
         let outcome = (|| {
             let first = query.get(&actor)?;
             first.assert_success()?;

@@ -193,10 +193,12 @@ SELECT TRY(parse_datetime('2024 UTC','yyyy zzzz'));
 
 -- Date32 overflow follows ADR-0332 even when the reference fails in result materialization.
 -- query 36
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT from_iso8601_date('+6000000-01-01');
 
 -- query 37
+-- @non_trino=Trino fails the whole statement when the DATE or data size overflows; NovaRocks reports a row error.
 SELECT TRY(from_iso8601_date('+6000000-01-01')),
        TRY(from_iso8601_date('+999999999-01-01')),
        to_iso8601(from_iso8601_date('-0001-01-01')),

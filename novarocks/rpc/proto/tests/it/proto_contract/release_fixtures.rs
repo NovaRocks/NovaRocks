@@ -27,7 +27,8 @@ fn release_query_options() -> novarocks::QueryOptions {
     novarocks::QueryOptions {
         query_max_run_time_ms: Some(300_000),
         enable_profile: true,
-        pipeline_dop: 8,
+        task_concurrency: Some(8),
+        max_drivers_per_task: Some(3),
         query_memory_limit_per_node_bytes: Some(512 << 20),
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
@@ -90,7 +91,7 @@ fn release_deployment() -> novarocks::TaskDescriptor {
             task_id: 1,
             worker_process_id: Some(release_worker_process_id()),
         }),
-        pipeline_dop: 8,
+        width: Some(novarocks::task_descriptor::Width::Bound(8)),
         topology: Some(novarocks::TaskExchangeTopology {
             outbound: vec![novarocks::TaskExchangeEdge {
                 edge_id: 1,

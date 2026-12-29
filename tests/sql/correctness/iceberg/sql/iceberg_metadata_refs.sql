@@ -32,14 +32,17 @@ CREATE TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} (id INT) WITH (f
 INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} VALUES ROW(1);
 
 -- query 4
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 CREATE BRANCH dev IN TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0};
 
 -- query 5
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} EXECUTE create_tag(name => 'v1', replace => false, if_not_exists => false);
 
 -- query 6
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- 3 refs total: dev (BRANCH), main (BRANCH), v1 (TAG). Names are tab-stable.
 SELECT name, type
   FROM ice_rest.iceberg_meta_db_${uuid0}."metaref_${uuid0}$refs"
@@ -49,10 +52,12 @@ SELECT name, type
 SELECT * FROM ice_rest.iceberg_meta_db_${uuid0}."metaref_${uuid0}$refs" LIMIT 0;
 
 -- query 8
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0} EXECUTE drop_tag(name => 'v1', if_exists => false);
 
 -- query 9
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH dev IN TABLE ice_rest.iceberg_meta_db_${uuid0}.metaref_${uuid0};
 

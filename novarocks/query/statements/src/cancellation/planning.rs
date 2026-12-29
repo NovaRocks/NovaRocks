@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The one timing rule of every planning flow.
+//! The one timing rule of every planning flow. A registered statement records
+//! each segment in its progress, with or without a limit.
 //!
 //! Design: ADR-0390 (docs/adr/ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md)
 
@@ -31,23 +32,26 @@ impl QueryCancellationView {
     /// the process deadline driver wakes work that waits for I/O. An expired
     /// segment is awaited until it leaves through its cancellation path.
     ///
-    /// Work without a registered statement or a frozen limit is not timed.
+    /// Work without a registered statement is not timed.
     pub async fn within_planning_limit<T, E>(
         &self,
         planning: impl Future<Output = Result<T, E>>,
         stopped: impl FnOnce(SqlCompileError) -> E,
     ) -> Result<T, E> {
-        let Some((statement, limit)) = self
-            .decision()
-            .and_then(|statement| Some((&statement.requester, statement.planning_limit.get()?)))
-        else {
+        let Some(statement) = self.decision() else {
             return planning.await;
         };
-        if let Err(error) = statement.set_planning(Some(limit.clone())) {
+        let Some(limit) = statement.planning_limit.get() else {
+            let _segment = statement.progress.plan();
+            return planning.await;
+        };
+        if let Err(error) = statement.requester.set_planning(Some(limit.clone())) {
             return Err(stopped(planning_error(error)));
         }
+        let segment = statement.progress.plan();
         let result = planning.await;
-        match (result, statement.set_planning(None)) {
+        drop(segment);
+        match (result, statement.requester.set_planning(None)) {
             (Ok(_), Err(error)) => Err(stopped(planning_error(error))),
             (result, _) => result,
         }

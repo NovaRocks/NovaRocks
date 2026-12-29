@@ -32,14 +32,17 @@ CREATE TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} (id INT, v INT
 INSERT INTO ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} VALUES ROW(1, 10), ROW(2, 20);
 
 -- query 4
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 CREATE BRANCH dev IN TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 5
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE create_tag(name => 'release_v1', replace => false, if_not_exists => false);
 
 -- query 6
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @skip_result_check=true
 INSERT INTO ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @dev VALUES (3, 30);
 
@@ -50,12 +53,14 @@ SELECT id, v
   FOR VERSION AS OF 'main' ORDER BY id;
 
 -- query 8
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- dev now has 3 rows.
 SELECT id, v
   FROM ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0}
   FOR VERSION AS OF 'dev' ORDER BY id;
 
 -- query 9
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @expect_error_tier=target
 -- @expect_sql_code=sql.analyze.invalid_argument
 -- @expect_sql_phase=Analyze
@@ -64,6 +69,7 @@ SELECT id, v
 INSERT INTO ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @release_v1 VALUES (4,40);
 
 -- query 10
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @expect_error_tier=target
 -- @expect_sql_code=query.execution.invalid_data
 -- @expect_sql_phase=Execution
@@ -71,6 +77,7 @@ INSERT INTO ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @release_v1 VAL
 UPDATE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @release_v1 SET v=99 WHERE id=1;
 
 -- query 11
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @expect_error_tier=target
 -- @expect_sql_code=query.execution.invalid_data
 -- @expect_sql_phase=Execution
@@ -78,6 +85,7 @@ UPDATE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @release_v1 SET v=99
 DELETE FROM ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @release_v1 WHERE id=1;
 
 -- query 12
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 -- @expect_error_tier=target
 -- @expect_sql_code=query.execution.invalid_data
 -- @expect_sql_phase=Execution
@@ -85,17 +93,21 @@ DELETE FROM ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @release_v1 WHE
 MERGE INTO ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} @release_v1 t USING (SELECT 1 AS id) s ON t.id=s.id WHEN MATCHED THEN UPDATE SET v=99;
 
 -- query 13
+-- @skip_trino=The branch or tag exists only in NovaRocks.
 SELECT id, v FROM ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} FOR VERSION AS OF 'release_v1' ORDER BY id;
 
 -- query 14
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH dev IN TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};
 
 -- query 15
+-- @skip_trino=Trino cannot create Iceberg tags.
 -- @skip_result_check=true
 ALTER TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0} EXECUTE drop_tag(name => 'release_v1', if_exists => false);
 
 -- query 16
+-- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 -- Idempotent IF EXISTS after DROP.
 DROP BRANCH IF EXISTS dev IN TABLE ice_rest.iceberg_rest_ref_db_${uuid0}.t_ref_${uuid0};

@@ -167,7 +167,29 @@ ORDER BY 1, 2;
 | 投影、WHERE、内层 JOIN 和派生表引用左列 | 支持。内层同名列优先，找不到才用左边的列 |
 | 不写 LATERAL 的派生表引用左列 | 报 `COLUMN_NOT_FOUND` |
 | RIGHT 或 FULL JOIN 的 LATERAL 引用左列 | 报 `INVALID_COLUMN_REFERENCE` |
-| 读取左列的子查询含聚合、DISTINCT、窗口、LIMIT 或集合运算 | 报 `NOT_SUPPORTED` |
+| 读取左列的子查询含聚合或 DISTINCT | 支持，见下文 |
+| 读取左列的子查询含窗口、LIMIT 或集合运算 | 报 `NOT_SUPPORTED` |
 | LEFT JOIN 的 LATERAL 里还有读取左列的标量子查询或 EXISTS | 报 `NOT_SUPPORTED` |
 
 不读取左列的 LATERAL 等同普通派生表，没有这些限制。
+
+聚合对每个左行单独计算，重复的左行各算各的。没有 GROUP BY 的聚合总有一行结果，明细为空时 `count` 是 0、`sum` 是 NULL。
+
+```sql
+SELECT o.k, u.n, u.s
+FROM (VALUES 1, 2) o(k)
+CROSS JOIN LATERAL (
+  SELECT count(*) AS n, sum(d.v) AS s FROM (VALUES (1, 7), (1, NULL)) d(k, v)
+  WHERE d.k = o.k
+) u
+ORDER BY 1;
+```
+
+结果是 (1,2,7) 和 (2,0,NULL)。写了 GROUP BY 时，没有明细的左行没有组，CROSS JOIN 不输出它，LEFT JOIN 补一行 NULL。
+
+这些写法报 `NOT_SUPPORTED`：
+
+- 读取左列的子查询使用 ROLLUP、CUBE 或 GROUPING SETS。
+- 左边有不能比较的列，例如 `HyperLogLog`，而聚合读取左列。
+- LEFT JOIN 的子查询带 GROUP BY 或 DISTINCT，但读取左列的条件不是等值比较，或者聚合参数和分组键读取左列。
+- LEFT JOIN 的子查询没有 GROUP BY 却带 HAVING。

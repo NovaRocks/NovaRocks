@@ -472,6 +472,9 @@ impl Action {
 }
 
 impl GovernedStatementAction for Action {
+    fn reports_progress(&self) -> bool {
+        true
+    }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()
