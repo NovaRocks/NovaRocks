@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue};
 use std::net::SocketAddr;
 
 /// Facts supplied by the accepting socket before any forwarding decisions.
@@ -30,6 +30,7 @@ pub enum Method {
     Insecure,
     Password,
     Jwt,
+    OAuth2,
     FixedManagement,
 }
 
@@ -44,7 +45,7 @@ pub struct RequestIdentity {
     pub secure: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthenticationError {
     Disabled,
     Unauthorized(Challenges),
@@ -81,27 +82,33 @@ pub trait WebUiViewers: Send + Sync {
     fn viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer>;
 }
 
-/// Nonempty, ordered WWW-Authenticate values for the methods attempted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Challenges {
-    Basic,
-    Bearer,
-    BasicThenBearer,
-    BearerThenBasic,
-}
+/// Ordered distinct WWW-Authenticate values. Two Bearer methods can
+/// advertise different parameters, so the scheme alone is not the identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Challenges(pub(crate) std::sync::Arc<[HeaderValue]>);
 
 impl Challenges {
-    pub fn for_methods(methods: &[Method]) -> Self {
-        let mut result = None;
+    pub fn basic() -> Self {
+        Self::for_methods(&[Method::Password], None)
+    }
+
+    pub fn for_methods(methods: &[Method], oauth2: Option<&HeaderValue>) -> Self {
+        let mut values = Vec::new();
         for method in methods {
-            result = Some(match (result, method) {
-                (None, Method::Jwt) => Self::Bearer,
-                (None, _) => Self::Basic,
-                (Some(Self::Basic), Method::Jwt) => Self::BasicThenBearer,
-                (Some(Self::Bearer), Method::Insecure | Method::Password) => Self::BearerThenBasic,
-                (Some(current), _) => current,
-            });
+            let value = match method {
+                Method::Password | Method::Insecure => {
+                    HeaderValue::from_static("Basic realm=\"Trino\"")
+                }
+                Method::Jwt => {
+                    HeaderValue::from_static("Bearer realm=\"Trino\", token_type=\"JWT\"")
+                }
+                Method::OAuth2 => oauth2.expect("initialized OAuth2 challenge").clone(),
+                Method::FixedManagement => unreachable!("management is not a login method"),
+            };
+            if !values.contains(&value) {
+                values.push(value);
+            }
         }
-        result.expect("authentication requires at least one method")
+        Self(values.into())
     }
 }

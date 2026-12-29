@@ -73,3 +73,20 @@ class Rows {
 ```
 
 只在迭代结束、行数和各列均符合预期后输出 8000。驱动自动翻页，错误可能在 executeQuery 或读取后续行时抛出。用 getInt 等基本类型读取后立即调用 wasNull，或像上面一样用 getObject 保留 NULL。写入要区分结果集与更新计数，连接中断时按[发布结果](../connectors/iceberg/lake-publication.md)核查。
+
+## 配置作业身份
+
+使用[同一套 FE 配置](../security/README.md#oauth2-作业与预置访问令牌)。将以下连接属性传给驱动，将秘密留在受保护的作业环境中。
+
+```java
+Properties job = new Properties();
+job.setProperty("SSL", "true");
+job.setProperty("user", "etl");
+job.setProperty("oauth2ClientId", "nightly");
+job.setProperty("oauth2ClientSecret", System.getenv("TRINO_OAUTH2_CLIENT_SECRET"));
+job.setProperty("oauth2Scope", "warehouse");
+```
+
+连接 `jdbc:trino://sql.example.com:8443`，检查 `SELECT current_user` 返回 `etl`。若由作业自行供给令牌，用 `accessToken` 替换这三个 OAuth2 属性。两个用户头都省略时 FE 使用映射名。连接检查成功后仍需验证实际提交是否有权代理。
+
+**Job example** · Pass the properties above to the driver. Keep the secret out of the JDBC URL. Expect `etl` for `SELECT current_user`. To supply a token directly, replace the three OAuth2 properties with `accessToken`.

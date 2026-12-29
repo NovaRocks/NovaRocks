@@ -26,7 +26,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     extract::Request,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::MethodRouter,
@@ -286,19 +286,11 @@ fn is_forwarding_header(name: &header::HeaderName) -> bool {
 }
 
 fn unauthorized(challenges: Challenges) -> Response {
-    const BASIC: &str = "Basic realm=\"Trino\"";
-    const BEARER: &str = "Bearer realm=\"Trino\", token_type=\"JWT\"";
-    let values: &[&str] = match challenges {
-        Challenges::Basic => &[BASIC],
-        Challenges::Bearer => &[BEARER],
-        Challenges::BasicThenBearer => &[BASIC, BEARER],
-        Challenges::BearerThenBasic => &[BEARER, BASIC],
-    };
     let mut response = (StatusCode::UNAUTHORIZED, "Authentication required").into_response();
-    for value in values {
+    for value in challenges.0.iter() {
         response
             .headers_mut()
-            .append(header::WWW_AUTHENTICATE, HeaderValue::from_static(value));
+            .append(header::WWW_AUTHENTICATE, value.clone());
     }
     response
 }
