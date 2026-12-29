@@ -645,6 +645,19 @@ pub trait ConnectorMetadata: Send + Sync {
         ))
     }
 
+    /// Project the original statement input through an independently authorized
+    /// observation. No credential from the first reader may cross this boundary.
+    fn bind_observed_input(&self,first:&ConnectorTableMetadata,authorized:&ConnectorTableMetadata,
+        _context:&ConnectorRequestContext,_creation:&mut super::read_stack::ConnectorReadSchemaCreation<'_>,
+    )->Result<ConnectorTableMetadata,novarocks_connector_types::PureConnectorCompileError<ConnectorError>>{
+        if first.identity==authorized.identity && first.version==authorized.version &&
+           self.exact_semantic_revision(&first.table,ConnectorReadSelector::Current)?==
+           self.exact_semantic_revision(&authorized.table,ConnectorReadSelector::Current)?{
+             return Ok(authorized.clone())
+        }
+        Err(ConnectorError::new(super::ConnectorErrorKind::Unavailable,"Statement input is not available to this reader").into())
+    }
+
     /// Supplement the held metadata revision under the original request.
     /// The returned preparation has complete snapshot coverage. A response
     /// that cannot prove the held revision must not confer new authority.

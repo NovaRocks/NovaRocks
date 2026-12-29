@@ -64,6 +64,7 @@ struct AttemptMetadataTableCache {
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct AttemptMetadataTableKey {
+    definer:Option<novarocks_connector_types::ConnectorIdentity>,
     owner: u64,
     namespace: String,
     table: String,
@@ -537,6 +538,10 @@ impl IcebergMetadataContext {
     }
 
     /// The generation's single catalog owner.
+    fn requires_rest_authorization(&self)->bool{
+        self.novarocks_catalog.rest_view_endpoints().is_some_and(|endpoint|endpoint.owner().has_deployed_oauth())
+    }
+
     pub(crate) fn novarocks_catalog(&self) -> &Arc<dyn crate::catalog::NovaRocksCatalog> {
         &self.novarocks_catalog
     }
@@ -653,12 +658,13 @@ impl IcebergMetadataContext {
             let frozen = cache
                 .get_or_load_original_async(
                     AttemptMetadataTableKey {
+definer:request.definer().cloned(),
                         owner: self.attempt_metadata_cache_owner,
                         namespace: namespace.clone(),
                         table: table.clone(),
                     },
                     async {
-                        let loaded = if collection.is_none() {
+                        let loaded = if collection.is_none() && !self.requires_rest_authorization() {
                             self.control_state
                                 .physical_table_cache()
                                 .get(&namespace, &table)
@@ -1373,6 +1379,7 @@ impl IcebergMetadataContext {
             .request_scope_extension_or_insert_with(AttemptMetadataTableCache::default);
         let frozen = cache.get_or_load_original(
             AttemptMetadataTableKey {
+definer:request_context.definer().cloned(),
                 owner: self.attempt_metadata_cache_owner,
                 namespace: namespace.clone(),
                 table: table.clone(),
@@ -1412,7 +1419,7 @@ impl IcebergMetadataContext {
         credential_lease_collection: Option<&ConnectorVendedCredentialLeaseCollectionPort>,
         request_context: Option<&ConnectorRequestContext>,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
-        if credential_lease_collection.is_none()
+        if credential_lease_collection.is_none() && !self.requires_rest_authorization()
             && let Some(table) = self
                 .control_state
                 .physical_table_cache()
@@ -2153,6 +2160,7 @@ mod tests {
         scope.extension_or_insert_with(|| ScopeDropProbe(Arc::clone(&scope_drops)));
         let cache = scope.extension_or_insert_with(AttemptMetadataTableCache::default);
         let key = AttemptMetadataTableKey {
+definer:None,
             owner: 1,
             namespace: "analytics".to_string(),
             table: "frozen".to_string(),
@@ -2201,6 +2209,7 @@ mod tests {
         let sdk_runtime = crate::resources::IcebergCatalogRuntime::new(runtime.handle().clone());
         let cache = AttemptMetadataTableCache::default();
         let key = AttemptMetadataTableKey {
+definer:None,
             owner: 1,
             namespace: "analytics".to_string(),
             table: "frozen".to_string(),
@@ -2238,6 +2247,7 @@ mod tests {
     fn failed_request_observation_is_not_retained_after_a_create_boundary() {
         let cache = AttemptMetadataTableCache::default();
         let key = AttemptMetadataTableKey {
+definer:None,
             owner: 1,
             namespace: "analytics".to_string(),
             table: "created_later".to_string(),
@@ -2374,6 +2384,7 @@ mod tests {
         cache
             .get_or_load(
                 AttemptMetadataTableKey {
+definer:None,
                     owner: context.attempt_metadata_cache_owner,
                     namespace: "analytics".to_string(),
                     table: "frozen".to_string(),
@@ -2397,6 +2408,7 @@ mod tests {
     async fn cancelled_async_cache_loader_wakes_existing_waiter_and_does_not_cache_absence() {
         let cache = AttemptMetadataTableCache::default();
         let key = AttemptMetadataTableKey {
+definer:None,
             owner: 1,
             namespace: "analytics".into(),
             table: "created_later".into(),
@@ -2434,6 +2446,7 @@ mod tests {
         use std::error::Error;
         let cache = AttemptMetadataTableCache::default();
         let key = AttemptMetadataTableKey {
+definer:None,
             owner: 17,
             namespace: "original".into(),
             table: "typed_failure".into(),

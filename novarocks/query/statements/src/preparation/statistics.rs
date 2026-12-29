@@ -133,7 +133,10 @@ pub async fn project_statistics_evidence_async(
                 facts.columns(),
                 &binding,
                 metrics.metrics(),
-                connector_context,
+                &bindings.context_for_binding(binding_id,connector_context).map_err(|message|StatisticsSnapshotFailure{
+                    label:facts.label().to_owned(),
+                    error:novarocks_connector_types::ConnectorError::new(novarocks_connector_types::ConnectorErrorKind::Internal,message),
+                })?,
             )
             .await?,
         );
@@ -158,7 +161,7 @@ pub async fn resolve_statistics_need_async(
                 facts.columns(),
                 &binding,
                 need.metrics(),
-                connector_context,
+                &bindings.context_for_binding(binding_id,connector_context)?,
             )
             .await
             .map_err(|error| error.to_string())?

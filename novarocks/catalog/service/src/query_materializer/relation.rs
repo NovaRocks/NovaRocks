@@ -333,7 +333,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                         )
                     },
                 );
-                let binding = self.bind_for_sql(key, |binding| {
+                let binding = self.bind_for_subject(key,need.subject(), |binding| {
                     PreparedQueryTableBinding {
                         materialization: *materialization,
                         catalog: relation.catalog.clone(),
@@ -375,7 +375,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             &relation.namespace,
             &relation.table,
         );
-        let Some(Ok(binding)) = self.bindings.resolved_lookup(&key) else {
+        let Some(Ok(binding)) = self.bindings.resolved_for(&key,need.subject()) else {
             return None;
         };
         Some(self.memoized_relation_fact(
@@ -409,7 +409,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             &relation.table,
             snapshot,
         );
-        let Some(Ok(binding)) = self.bindings.resolved_lookup(&key) else {
+        let Some(Ok(binding)) = self.bindings.resolved_for(&key,need.subject()) else {
             return None;
         };
         Some(

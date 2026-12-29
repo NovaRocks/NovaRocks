@@ -186,7 +186,7 @@ pub(crate) async fn establish_in(
         .read_to_end()
         .await
         .map_err(|_| BindingFailure::ConfigFetch)?;
-    let mut config: Configuration =
+    let config: Configuration =
         serde_json::from_slice(&bytes).map_err(|_| BindingFailure::InvalidServerConfig)?;
     // ConfigResponse.merge applies deletion only after all three layers.
     let mut values=config.defaults;

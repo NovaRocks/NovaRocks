@@ -52,6 +52,7 @@ pub trait PlanningReads: Send + Sync {
 }
 /// A read can consult admitted tokens. It cannot add or replace table bindings.
 pub trait ReadBindings: Send + Sync {
+    fn access_context(&self,id:SqlTableBindingId,context:&ConnectorRequestContext)->Result<ConnectorRequestContext,String>;
     fn binding(&self, id: SqlTableBindingId) -> Result<Arc<QueryTableBinding>, String>;
     fn frozen_read_input(
         &self,
@@ -68,6 +69,9 @@ impl<C: CatalogBindings, M: Default> ReadBindings for BindingScope<C, M>
 where
     Self: Send + Sync,
 {
+    fn access_context(&self,id:SqlTableBindingId,context:&ConnectorRequestContext)->Result<ConnectorRequestContext,String>{
+        self.context_for_binding(id,context)
+    }
     fn binding(&self, id: SqlTableBindingId) -> Result<Arc<QueryTableBinding>, String> {
         self.binding(id)
     }
@@ -892,7 +896,8 @@ pub fn prepare_read_opening(
     // resolved while answering -- the sealed access is then a view of that pin
     // -- and asking through a second control would seal against a request that
     // was never asked anything.
-    let request_control = request_control_for(&read, context)
+    let access=bindings.access_context(need.binding(),context)?;
+    let request_control = request_control_for(&read, &access)
         .map_err(|error| error.context(format!("connector read of {name}")))?;
     // A connector spells one of its metadata relations as the base relation
     // plus the kind's suffix; the plan states the two separately, because

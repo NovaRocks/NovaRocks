@@ -922,6 +922,8 @@ impl ConnectorRequestContext {
     }
 
     /// Equal names and groups do not imply inheritance of the caller's credentials.
+    pub fn definer(&self)->Option<&novarocks_connector_types::ConnectorIdentity>{self.definer.as_ref()}
+
     pub fn is_definer(&self) -> bool {
         self.definer.is_some()
     }

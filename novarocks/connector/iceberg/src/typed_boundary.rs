@@ -1221,6 +1221,7 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             }
         };
         Ok(mint.seal(Arc::new(IcebergAttemptAccessReacquirer {
+            definer:self.boundary.request_context.as_ref().and_then(|c|c.definer().cloned()),
             template: Arc::clone(&self.template),
             name,
             table_changes_metadata,
@@ -1471,6 +1472,7 @@ impl IcebergAttemptAccessRecipe {
 }
 
 struct IcebergAttemptAccessReacquirer {
+    definer:Option<novarocks_connector_types::ConnectorIdentity>,
     template: Arc<IcebergTypedBoundary>,
     name: SchemaTableName,
     table_changes_metadata: Option<[u8; 32]>,
@@ -1479,12 +1481,10 @@ struct IcebergAttemptAccessReacquirer {
 
 /// One frozen table view under one catalog generation.
 ///
-/// This key deliberately contains no request identity: the surrounding
-/// `ConnectorRequestScope` is minted for exactly one admitted attempt. The
-/// frozen metadata location prevents two time-separated table views with the
-/// same SQL name from sharing one request-local reacquisition result.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+/// A single statement can read the same object through several definers.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct AttemptReacquiredTableKey {
+    definer:Option<novarocks_connector_types::ConnectorIdentity>,
     catalog: novarocks_connector_types::CatalogHandle,
     table: SchemaTableName,
     metadata_identity: String,
@@ -1501,7 +1501,7 @@ struct AttemptReacquiredTableKey {
 /// its request context would retain the cache that owns it.
 #[derive(Default)]
 struct AttemptReacquiredTableCache {
-    tables: Mutex<BTreeMap<AttemptReacquiredTableKey, IcebergAttemptTableAccess>>,
+    tables: Mutex<HashMap<AttemptReacquiredTableKey, IcebergAttemptTableAccess>>,
 }
 
 impl AttemptReacquiredTableCache {
@@ -1549,7 +1549,11 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
         request: &'a novarocks_connector_api::connector::ConnectorAttemptContext,
     ) -> futures::future::BoxFuture<'a, Result<ConnectorReadAttemptRuntime, ConnectorError>> {
         Box::pin(async move {
-            let request = request.request();
+            let projected;
+            let request=if let Some(identity)=&self.definer{
+                projected=request.request().clone().with_definer(identity.clone());
+                &projected
+            }else{request.request()};
             // The enclosing SPI source checks this before dispatching us. Repeat
             // it here because a cache hit must retain the same cancellation and
             // deadline boundary as a connector reacquisition.
@@ -1568,6 +1572,7 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
             let cache = request
                 .request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
             let key = AttemptReacquiredTableKey {
+                definer:self.definer.clone(),
                 catalog: self.template.binding.catalog_handle().clone(),
                 table: self.name.clone(),
                 metadata_identity: self.access.access().request_cache_identity(),
@@ -5368,6 +5373,7 @@ mod attempt_access_tests {
         let cache =
             attempt.request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
         let key = AttemptReacquiredTableKey {
+            definer:None,
             catalog: template.binding.catalog_handle().clone(),
             table: name.clone(),
             metadata_identity: access.request_cache_identity(),

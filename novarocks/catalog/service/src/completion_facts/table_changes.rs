@@ -222,10 +222,11 @@ pub async fn prepare_change_read<M: Default>(
     catalogs: Option<&dyn crate::CatalogApplicationPort>,
     controls: &crate::ConnectorControlHost,
 ) -> Result<PreparedChangeRead, SqlCompileError> {
+    let subject=need.invocation().subject();
+    let context=&novarocks_query::preparation::bindings::for_subject(context,subject);
     let key = QueryTableBindingKey::table_changes(selectors, need);
     if let Some(id) = bindings
-        .known_table_changes_binding(&key)
-        .map_err(SqlCompileError::Compilation)?
+        .resolved_for(&key,subject).transpose().map_err(CatalogResolutionError::into_compile)?
     {
         let known = bindings.binding(id).map_err(SqlCompileError::Compilation)?;
         let table = novarocks_sql::planning::catalog::catalog_table(&known.resolved);
@@ -243,7 +244,8 @@ pub async fn prepare_change_read<M: Default>(
     let name = &selectors.relation;
     let (original, pin) = {
         let mut sources = bindings.table_changes_sources.lock().await;
-        if let Some(pair) = sources.get(name) {
+        let source_key=(name.clone(),subject.clone());
+        if let Some(pair) = sources.get(&source_key) {
             pair.clone()
         } else {
             let catalogs = catalogs.ok_or_else(|| {
@@ -279,7 +281,7 @@ pub async fn prepare_change_read<M: Default>(
             bindings
                 .verify_table_changes_pin(need.catalog_binding(), catalogs, &pin)
                 .map_err(CatalogResolutionError::into_compile)?;
-            sources.insert(name.clone(), (original.clone(), pin.clone()));
+            sources.insert(source_key, (original.clone(), pin.clone()));
             (original, pin)
         }
     };
@@ -349,7 +351,7 @@ impl ChangeSource {
         let Self { original, pin } = self;
         let key = QueryTableBindingKey::table_changes(selectors, need);
         let id = bindings
-            .resolve_or_insert_with_id(key, |id| {
+            .insert_for(key,need.invocation().subject(), |id| {
                 let fact = TableChangesFact::new(need, selectors, id, columns.clone())
                     .map_err(|error| error.to_string())?;
                 Ok(QueryTableBinding {
