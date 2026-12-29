@@ -236,6 +236,20 @@ impl FieldAdaptation {
     ) -> Result<Adaptation, AdaptationError> {
         let physical = source.data_type();
         let desired = target.data_type();
+        let logical_variant = target
+            .metadata()
+            .get(NR_LOGICAL_TYPE_KEY)
+            .and_then(|value| ValueLogicalType::from_metadata_value(value).ok())
+            == Some(ValueLogicalType::Variant);
+        if matches!(physical, DataType::Struct(_))
+            && crate::schema_mapping::parquet_variant(source) != logical_variant
+        {
+            return Err(corrupt(format!(
+                "Parquet VARIANT annotation differs from Iceberg field {}",
+                target.name()
+            ))
+            .into());
+        }
         if physical == desired {
             return Ok(Adaptation::Leaf(IcebergPhysicalAdaptation::Identity));
         }
@@ -270,11 +284,6 @@ impl FieldAdaptation {
                 )?))
             }
             _ => {
-                let logical_variant = target
-                    .metadata()
-                    .get(NR_LOGICAL_TYPE_KEY)
-                    .and_then(|value| ValueLogicalType::from_metadata_value(value).ok())
-                    == Some(ValueLogicalType::Variant);
                 let adaptation = physical_adaptation(physical, desired, logical_variant).map_err(
                     |read_error| AdaptationError::TypeMismatch {
                         field: target.name().clone(),

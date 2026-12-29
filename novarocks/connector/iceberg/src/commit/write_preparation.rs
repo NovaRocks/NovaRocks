@@ -275,9 +275,11 @@ pub(crate) fn insert_intent_support_denial(
     if intent != ConnectorWriteIntent::Append {
         return None;
     }
-    if let Err(error) =
-        crate::commit::validation::deny_unwritable_data_files(metadata.current_schema(), target_fqn)
-    {
+    if let Err(error) = crate::commit::validation::validate_data_file_schema(
+        metadata.current_schema(),
+        metadata.format_version() as u8,
+        target_fqn,
+    ) {
         return Some(error);
     }
     let invalid =

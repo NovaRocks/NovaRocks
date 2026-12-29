@@ -163,6 +163,8 @@ impl RegistrationPreparation<'_> {
                     "ADD FILES without Parquet field IDs requires an Iceberg catalog with atomic metadata version comparison and installation",
                 ));
             }
+            crate::schema_mapping::check_registration_ids(footer.schema(), source.last_column_id())
+                .map_err(unsupported_scan_carrier)?;
             let columns = footer.physical_columns().len();
             let _leaf_retention = self
                 .byte_author

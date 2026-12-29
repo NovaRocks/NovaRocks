@@ -28,7 +28,11 @@ pub(crate) mod typed_value;
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use novarocks_connector_types::ConnectorError;
 use novarocks_scalar_types::CanonicalFactWriter;
-pub use novarocks_scalar_types::variant::is_variant_struct_data_type;
+/// With SkipArrowHint the Parquet reader derives this extension from
+/// the group logical type, independently of any embedded Arrow schema.
+pub(crate) fn parquet_variant(field: &Field) -> bool {
+    field.has_valid_extension_type::<parquet::variant::VariantType>()
+}
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use crate::default_value::ICEBERG_INITIAL_DEFAULT_META_KEY;
@@ -326,13 +330,82 @@ fn validate_name_mapping_json(value: &serde_json::Value) -> Result<(), String> {
 }
 
 pub fn schema_field_id_coverage(schema: &SchemaRef) -> Result<(usize, usize), String> {
-    schema
-        .fields()
-        .iter()
-        .try_fold((0usize, 0usize), |(identified, total), field| {
-            let (field_identified, field_total) = field_id_coverage(field.as_ref())?;
-            Ok::<_, String>((identified + field_identified, total + field_total))
-        })
+    let mut counts = (0, 0);
+    visit_physical_fields(schema, &mut |_, id| {
+        counts.0 += usize::from(id.is_some());
+        counts.1 += 1;
+        Ok(())
+    })?;
+    Ok(counts)
+}
+
+/// Visit Iceberg path segments rather than Parquet's list/map wrappers.
+/// Raw identity includes parents and fields that a projection would ignore.
+pub(crate) fn visit_physical_fields(
+    schema: &SchemaRef,
+    observe: &mut impl FnMut(&[&str], Option<i32>) -> Result<(), String>,
+) -> Result<(), String> {
+    fn visit<'a>(
+        field: &'a Field,
+        segment: &'a str,
+        path: &mut Vec<&'a str>,
+        observe: &mut impl FnMut(&[&str], Option<i32>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        path.push(segment);
+        observe(path, field_id_for_arrow_field(field)?)?;
+        match field.data_type() {
+            DataType::Struct(children) if !parquet_variant(field) => {
+                for child in children {
+                    visit(child, child.name(), path, observe)?;
+                }
+            }
+            DataType::List(item) | DataType::LargeList(item) | DataType::FixedSizeList(item, _) => {
+                visit(item, "element", path, observe)?;
+            }
+            DataType::Map(entries, _) => {
+                let DataType::Struct(children) = entries.data_type() else {
+                    return Err(format!("map field {} has non-struct entries", field.name()));
+                };
+                let [key, value] = children.as_ref() else {
+                    return Err(format!(
+                        "map field {} needs a key and a value",
+                        field.name()
+                    ));
+                };
+                visit(key, "key", path, observe)?;
+                visit(value, "value", path, observe)?;
+            }
+            _ => {}
+        }
+        path.pop();
+        Ok(())
+    }
+    let mut path = Vec::new();
+    for field in schema.fields() {
+        visit(field, field.name(), &mut path, observe)?;
+    }
+    Ok(())
+}
+
+/// Ignore only IDs reserved for metadata columns by the Iceberg format.
+/// A retired ID below the high-water mark is safe because it cannot be reused.
+pub(crate) fn check_registration_ids(
+    schema: &SchemaRef,
+    last_column_id: i32,
+) -> Result<(), String> {
+    const LAST_USER_ID: i32 = i32::MAX - 200;
+    visit_physical_fields(schema, &mut |path, id| {
+        if let Some(id) = id
+            && id > last_column_id
+            && id <= LAST_USER_ID
+        {
+            return Err(format!(
+                "ADD FILES field {} has ID {id} above the table's last-column-id {last_column_id} and could conflict with a future column",
+                path.join(".")
+            ));
+        }
+        Ok(())
+    })
 }
 
 pub fn apply_name_mapping_to_schema(
@@ -350,9 +423,7 @@ pub(crate) fn apply_name_mapping(
     name_mapping: &NameMapping,
     observe: impl FnMut(&[&str], Option<i32>),
 ) -> Result<SchemaRef, String> {
-    apply_name_mapping_with(schema, name_mapping, observe, |field| {
-        is_variant_struct_data_type(field.data_type())
-    })
+    apply_name_mapping_with(schema, name_mapping, observe, parquet_variant)
 }
 
 /// A physical VARIANT's children belong to the encoding, not the mapping.
@@ -610,39 +681,6 @@ fn mapped_field_for_name<'a>(
     Ok(mapped)
 }
 
-fn field_id_coverage(field: &Field) -> Result<(usize, usize), String> {
-    let identified = usize::from(field_id_for_arrow_field(field)?.is_some());
-    if is_variant_struct_data_type(field.data_type()) {
-        return Ok((identified, 1));
-    }
-    let (children_identified, children_total) = match field.data_type() {
-        DataType::Struct(children) => {
-            children
-                .iter()
-                .try_fold((0usize, 0usize), |(identified, total), child| {
-                    let (child_identified, child_total) = field_id_coverage(child.as_ref())?;
-                    Ok::<_, String>((identified + child_identified, total + child_total))
-                })?
-        }
-        DataType::List(child) | DataType::LargeList(child) | DataType::FixedSizeList(child, _) => {
-            field_id_coverage(child.as_ref())?
-        }
-        DataType::Map(entries, _) => {
-            let DataType::Struct(children) = entries.data_type() else {
-                return Err(format!("map field {} has non-struct entries", field.name()));
-            };
-            children
-                .iter()
-                .try_fold((0usize, 0usize), |(identified, total), child| {
-                    let (child_identified, child_total) = field_id_coverage(child.as_ref())?;
-                    Ok::<_, String>((identified + child_identified, total + child_total))
-                })?
-        }
-        _ => (0, 0),
-    };
-    Ok((identified + children_identified, 1 + children_total))
-}
-
 pub fn field_id_for_arrow_field(field: &Field) -> Result<Option<i32>, String> {
     field
         .metadata()
@@ -656,23 +694,6 @@ pub fn field_id_for_arrow_field(field: &Field) -> Result<Option<i32>, String> {
             })
         })
         .transpose()
-}
-
-pub fn unidentified_fields_are_only_opaque_variants(schema: &SchemaRef) -> Result<bool, String> {
-    let mut found_unidentified_variant = false;
-    for field in schema.fields() {
-        if is_variant_struct_data_type(field.data_type()) {
-            if field_id_for_arrow_field(field)?.is_none() {
-                found_unidentified_variant = true;
-            }
-            continue;
-        }
-        let (identified, total) = field_id_coverage(field.as_ref())?;
-        if identified != total {
-            return Ok(false);
-        }
-    }
-    Ok(found_unidentified_variant)
 }
 
 #[cfg(test)]

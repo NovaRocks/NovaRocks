@@ -1,0 +1,6 @@
+-- query 4
+-- types	integer	decimal(4, 2)	boolean	boolean	integer	boolean	integer
+id	price	embedded	missing	code	absent	x
+3	NULL	NULL	true	NULL	true	NULL
+11	1.23	true	true	7	false	1
+12	NULL	NULL	false	NULL	false	NULL

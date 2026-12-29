@@ -222,10 +222,9 @@ fn validate_staged_columns(
     table: &ConnectorTableIdentity,
     columns: &[ConnectorColumnDefinition],
 ) -> Result<(), ConnectorError> {
-    use crate::commit::validation::{NewColumnDomain, deny_column_definitions};
+    use crate::commit::validation::deny_column_definitions;
     let name = format!("{}.{}", table.namespace, table.table);
-    deny_column_definitions(columns, &name, NewColumnDomain::Variant)?;
-    deny_column_definitions(columns, &name, NewColumnDomain::Json)?;
+    deny_column_definitions(columns, &name)?;
     super::catalog_mutation::validate_create_column_names(columns)
 }
 

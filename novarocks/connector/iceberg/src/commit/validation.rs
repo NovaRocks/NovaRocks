@@ -25,57 +25,39 @@ use arrow::datatypes::SchemaRef as ArrowSchemaRef;
 use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
-/// A data-file writer cannot encode these logical types, regardless of their
-/// physical Arrow carrier or depth in the target schema.
-// Design: ADR-0178 (docs/adr/ADR-0178-iceberg-write-type-boundary-and-variant-layering.md)
-pub(crate) fn deny_unwritable_data_files(
+/// The Iceberg format version, not the shape of the Arrow carrier, decides
+/// whether a schema containing VARIANT can be written.
+pub(crate) fn validate_data_file_schema(
     schema: &crate::iceberg::spec::Schema,
+    version: u8,
     table: &str,
 ) -> Result<(), ConnectorError> {
-    deny_schema_types(schema, table)
-}
-
-fn deny_schema_types(
-    schema: &crate::iceberg::spec::Schema,
-    table: &str,
-) -> Result<(), ConnectorError> {
-    for field in schema.as_struct().fields() {
-        deny_type(&field.field_type, &field.name, table)?;
+    if version != 3
+        && let Some(id) = schema
+            .field_id_to_fields()
+            .values()
+            .filter(|field| {
+                matches!(
+                    field.field_type.as_ref(),
+                    crate::iceberg::spec::Type::Variant(_)
+                )
+            })
+            .map(|field| field.id)
+            .min()
+    {
+        let name = schema.name_by_field_id(id).ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::Internal,
+                format!("unnamed Iceberg field {id}"),
+            )
+        })?;
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            format!("Iceberg VARIANT requires format-version 3: table {table}, column {name}"),
+        )
+        .with_public_failure_detail());
     }
     Ok(())
-}
-
-fn deny_type(
-    data_type: &crate::iceberg::spec::Type,
-    path: &str,
-    table: &str,
-) -> Result<(), ConnectorError> {
-    use crate::iceberg::spec::Type;
-    match data_type {
-        Type::Variant(_) => return Err(unwritable_error("Variant", table, path)),
-        Type::Struct(fields) => {
-            for field in fields.fields() {
-                deny_type(&field.field_type, &format!("{path}.{}", field.name), table)?;
-            }
-        }
-        Type::List(list) => {
-            deny_type(
-                &list.element_field.field_type,
-                &format!("{path}.element"),
-                table,
-            )?;
-        }
-        Type::Map(map) => {
-            deny_type(&map.key_field.field_type, &format!("{path}.key"), table)?;
-            deny_type(&map.value_field.field_type, &format!("{path}.value"), table)?;
-        }
-        Type::Primitive(_) => {}
-    }
-    Ok(())
-}
-
-fn unwritable_error(kind: &str, table: &str, path: &str) -> ConnectorError {
-    IcebergWriteTypeRefusal::new(kind, table, path).into_error()
 }
 
 /// The write type diagnostic may cross an existence read before it is admitted
@@ -94,28 +76,19 @@ impl IcebergWriteTypeRefusal {
     }
 }
 
-/// The caller chooses which new column domain to check at its admission point.
-#[derive(Clone, Copy)]
-pub(crate) enum NewColumnDomain {
-    Variant,
-    Json,
-}
-
 pub(crate) fn deny_column_definitions(
     columns: &[ConnectorColumnDefinition],
     table: &str,
-    domain: NewColumnDomain,
 ) -> Result<(), ConnectorError> {
-    check_column_definitions(columns, table, domain).map_err(IcebergWriteTypeRefusal::into_error)
+    check_column_definitions(columns, table).map_err(IcebergWriteTypeRefusal::into_error)
 }
 
 pub(crate) fn check_column_definitions(
     columns: &[ConnectorColumnDefinition],
     table: &str,
-    domain: NewColumnDomain,
 ) -> Result<(), IcebergWriteTypeRefusal> {
     for column in columns {
-        check_column_definition(&column.data_type, &column.name, table, domain)?;
+        check_column_definition(&column.data_type, &column.name, table)?;
     }
     Ok(())
 }
@@ -126,39 +99,32 @@ pub(crate) fn deny_column_definition(
     data_type: &ConnectorDataType,
     path: &str,
     table: &str,
-    domain: NewColumnDomain,
 ) -> Result<(), ConnectorError> {
-    check_column_definition(data_type, path, table, domain)
-        .map_err(IcebergWriteTypeRefusal::into_error)
+    check_column_definition(data_type, path, table).map_err(IcebergWriteTypeRefusal::into_error)
 }
 
 fn check_column_definition(
     data_type: &ConnectorDataType,
     path: &str,
     table: &str,
-    domain: NewColumnDomain,
 ) -> Result<(), IcebergWriteTypeRefusal> {
-    match (data_type, domain) {
-        (ConnectorDataType::Variant, NewColumnDomain::Variant) => {
-            return Err(IcebergWriteTypeRefusal::new("Variant", table, path));
-        }
-        (ConnectorDataType::Json, NewColumnDomain::Json) => {
+    match data_type {
+        ConnectorDataType::Json => {
             return Err(IcebergWriteTypeRefusal::new("JSON", table, path));
         }
-        (ConnectorDataType::Array(element), _) => {
-            check_column_definition(element, &format!("{path}.element"), table, domain)?
+        ConnectorDataType::Array(element) => {
+            check_column_definition(element, &format!("{path}.element"), table)?
         }
-        (ConnectorDataType::Map(key, value), _) => {
-            check_column_definition(key, &format!("{path}.key"), table, domain)?;
-            check_column_definition(value, &format!("{path}.value"), table, domain)?;
+        ConnectorDataType::Map(key, value) => {
+            check_column_definition(key, &format!("{path}.key"), table)?;
+            check_column_definition(value, &format!("{path}.value"), table)?;
         }
-        (ConnectorDataType::Struct(fields), _) => {
+        ConnectorDataType::Struct(fields) => {
             for field in fields {
                 check_column_definition(
                     &field.data_type,
                     &format!("{path}.{}", field.name),
                     table,
-                    domain,
                 )?;
             }
         }
@@ -332,7 +298,11 @@ pub fn row_mutation_strategy_from_metadata(
             }
         }
         ConnectorRowMutationIntent::Update | ConnectorRowMutationIntent::Merge { .. } => {
-            deny_unwritable_data_files(metadata.current_schema(), table)?;
+            validate_data_file_schema(
+                metadata.current_schema(),
+                metadata.format_version() as u8,
+                table,
+            )?;
             Ok(ConnectorRowMutationStrategy::MergeOnRead)
         }
     }

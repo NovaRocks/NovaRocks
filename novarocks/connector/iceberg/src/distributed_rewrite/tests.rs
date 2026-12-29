@@ -700,24 +700,11 @@ fn data_rewrite_checks_payload_before_writing_plan_artifacts() {
                 &mut work,
             );
         let result = adapter.plan_rewrite(request, &mut creation);
-        if matches!(
-            *metadata.current_schema().field_by_id(1).unwrap().field_type,
-            Type::Primitive(PrimitiveType::Uuid)
-        ) {
-            result.unwrap();
-        } else {
-            let novarocks_connector_types::PureConnectorCompileError::Connector(error) =
-                result.unwrap_err()
-            else {
-                panic!("connector denial")
-            };
-            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-            assert!(error.message().contains("column payload"), "{error}");
-        }
+        result.unwrap();
         assert_eq!(
             files(warehouse.path()),
             before,
-            "refused data rewrite writes nothing"
+            "empty rewrite planning writes nothing"
         );
         assert_eq!(
             warehouse

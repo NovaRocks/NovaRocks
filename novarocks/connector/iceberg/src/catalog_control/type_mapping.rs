@@ -261,6 +261,13 @@ fn iceberg_type_with_output(
                 }
             })
         }
+        ConnectorDataType::Variant if format_version != FormatVersion::V3 => {
+            Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Iceberg VARIANT requires format-version 3",
+            )
+            .with_public_failure_detail())
+        }
         ConnectorDataType::Variant => Ok(Type::Variant(crate::iceberg::spec::VariantType)),
         ConnectorDataType::Array(element) => {
             let item = match declaration.map(ValueTypeRef::kind) {

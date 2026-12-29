@@ -957,7 +957,7 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
         None,
     );
     let variant_message =
-        "Iceberg Variant writes are not supported yet: table ice.db.t, column payload";
+        "Iceberg VARIANT requires format-version 3: table ice.db.t, column payload";
     let unsupported_variant = (
         ConnectorErrorKind::Unsupported,
         FailureClass::Unsupported,
@@ -986,8 +986,8 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
             invalid_branch,
         ),
         (
-            "v3 Variant UPDATE",
-            FormatVersion::V3,
+            "v2 Variant UPDATE",
+            FormatVersion::V2,
             "main",
             ConnectorRowMutationIntent::Update,
             Some(Type::Variant(VariantType)),
@@ -995,8 +995,8 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
             unsupported_variant,
         ),
         (
-            "v3 Variant insert-only MERGE",
-            FormatVersion::V3,
+            "v2 Variant insert-only MERGE",
+            FormatVersion::V2,
             "main",
             merge(&[ConnectorRowMutationEffect::Insert]),
             Some(Type::Variant(VariantType)),

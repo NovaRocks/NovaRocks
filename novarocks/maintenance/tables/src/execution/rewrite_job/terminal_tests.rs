@@ -552,7 +552,7 @@ async fn connector_terminal_message_and_original_cause_survive_statement_project
     for error in [
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            "Iceberg Variant writes are not supported yet: table ice.ns.orders, column v",
+            "Iceberg VARIANT requires format-version 3: table ice.ns.orders, column v",
         )
         .with_public_failure_detail(),
         ConnectorError::new(

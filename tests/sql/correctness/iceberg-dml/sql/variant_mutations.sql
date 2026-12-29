@@ -17,7 +17,7 @@
 
 -- @order_sensitive=true
 -- @expect_error_tier=drift
--- Data-producing writes reject Variant even when the table has no rows.
+-- Rewrites preserve the entire typed value, including an omitted assignment.
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
@@ -27,33 +27,37 @@ INSERT INTO ${case_db}.s_v3_variant_mut VALUES ROW(3,30);
 
 -- query 2
 -- @result_contains=ICEBERG_TABLE_CHANGED
--- NovaRocks does not create Variant columns. The table has no snapshot.
+-- Start from an externally created table.
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 't_v3_variant_mut' create id long v variant --property format-version=3 --property write.row-lineage=true
 
 -- query 3
--- @expect_error=Iceberg Variant writes are not supported
+-- @skip_result_check=true
+INSERT INTO ice_rest.${case_db}.t_v3_variant_mut VALUES
+    (1, CAST(DECIMAL '1.23' AS VARIANT)), (3, CAST(DECIMAL '3.45' AS VARIANT));
 UPDATE ice_rest.${case_db}.t_v3_variant_mut SET id = 10 WHERE id = 1;
 
 -- query 4
--- @expect_error=Iceberg Variant writes are not supported
+-- @skip_result_check=true
 MERGE INTO ice_rest.${case_db}.t_v3_variant_mut t USING ${case_db}.s_v3_variant_mut s
 ON t.id = s.id WHEN MATCHED THEN UPDATE SET id = s.new_id;
 
 -- query 5
--- @expect_error=Iceberg Variant writes are not supported
+-- @skip_result_check=true
 MERGE INTO ice_rest.${case_db}.t_v3_variant_mut t USING ${case_db}.s_v3_variant_mut s
 ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id,v) VALUES (s.id,NULL);
 
 -- query 6
--- @expect_error=Iceberg Variant writes are not supported
+-- @skip_result_check=true
 INSERT INTO ice_rest.${case_db}.t_v3_variant_mut VALUES ROW(20,CAST(JSON '{"a":20}' AS VARIANT));
 
 -- query 7
--- @skip_result_check=true
+SELECT id, TRY_CAST(v AS DECIMAL(4,2)) AS price, v IS NULL AS absent
+FROM ice_rest.${case_db}.t_v3_variant_mut WHERE id <> 20 ORDER BY id;
+
+-- query 8
 DELETE FROM ice_rest.${case_db}.t_v3_variant_mut WHERE id = 2;
 TRUNCATE TABLE ice_rest.${case_db}.t_v3_variant_mut;
 
--- query 8
 SELECT COUNT(*) AS remaining_rows FROM ice_rest.${case_db}.t_v3_variant_mut;
 
 -- query 9
@@ -61,7 +65,7 @@ SELECT COUNT(*) AS remaining_rows FROM ice_rest.${case_db}.t_v3_variant_mut;
 ALTER TABLE ice_rest.${case_db}.t_v3_variant_mut EXECUTE add_equality_delete(columns => ARRAY['v'], rows => ARRAY[ROW(NULL)]);
 
 -- query 10
--- @expect_error=Iceberg Variant writes are not supported
+-- @expect_error=variant columns cannot appear in the partition spec
 CREATE TABLE ${case_db}.t_v3_variant_partition_bad (id BIGINT,v VARIANT) WITH (partitioning = ARRAY['v'], format_version = 3);
 
 -- query 11
@@ -70,11 +74,11 @@ ALTER TABLE ice_rest.${case_db}.t_v3_variant_mut SET PROPERTIES partitioning = A
 
 -- query 12
 -- @result_contains=ICEBERG_TABLE_CHANGED
--- NovaRocks does not create Variant columns. The table has no snapshot.
+-- Start from an externally created table.
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 't_v3_variant_part_mut' create id long region string v variant --partition 'identity(region)' --property format-version=3
 
 -- query 13
--- @expect_error=Iceberg Variant writes are not supported
+-- @skip_result_check=true
 INSERT INTO ice_rest.${case_db}.t_v3_variant_part_mut
 VALUES ROW(4,'us',CAST(JSON '{"a":4}' AS VARIANT));
 

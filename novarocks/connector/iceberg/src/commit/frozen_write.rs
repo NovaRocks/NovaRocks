@@ -153,6 +153,12 @@ fn prepare_schema_core(
         crate::metadata_json::from_str(&facts.target_schema_json)
             .map_err(|error| format!("decode frozen Iceberg target schema: {error}"))
     })?;
+    super::validation::validate_data_file_schema(
+        &target_schema,
+        facts.format_version,
+        "frozen write target",
+    )
+    .map_err(|error| FrozenWriteSchemaError::Source(error.to_string()))?;
     let mut by_name = std::collections::HashMap::new();
     for field in target_schema.as_struct().fields() {
         work.step()?;

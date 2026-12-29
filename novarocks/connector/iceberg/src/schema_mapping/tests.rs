@@ -22,8 +22,8 @@ use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use super::{
     ICEBERG_INITIAL_DEFAULT_META_KEY, annotate_read_schema_from_scan_model,
-    apply_scan_field_id_recursive, canonical_name_mapping, is_variant_struct_data_type,
-    sql_read_field, sql_read_schema_from_iceberg,
+    apply_scan_field_id_recursive, canonical_name_mapping, sql_read_field,
+    sql_read_schema_from_iceberg,
 };
 use crate::iceberg::spec::{
     ListType, MapType, NestedField, PrimitiveType, Schema as IcebergSchema, StructType, Type,
@@ -568,80 +568,53 @@ fn two_physical_aliases_cannot_claim_one_iceberg_field() {
     assert!(error.contains("multiple physical fields to ID 1"));
 }
 
-fn struct_of(fields: Vec<Field>) -> DataType {
-    DataType::Struct(fields.into())
+#[test]
+fn only_the_parquet_variant_annotation_hides_encoding_fields() {
+    use super::{apply_name_mapping_to_schema, parse_name_mapping, schema_field_id_coverage};
+    use arrow::datatypes::Schema;
+    let row = Field::new(
+        "payload",
+        DataType::Struct(
+            vec![
+                Field::new("metadata", DataType::Binary, false),
+                Field::new("value", DataType::Binary, true),
+            ]
+            .into(),
+        ),
+        true,
+    );
+    let plain = Arc::new(Schema::new(vec![row.clone()]));
+    assert_eq!(schema_field_id_coverage(&plain).unwrap(), (0, 3));
+    let mapping = parse_name_mapping(r#"[{"field-id":1,"names":["payload"],"fields":[{"field-id":2,"names":["metadata"]},{"field-id":3,"names":["value"]}]}]"#).unwrap();
+    let mapped = apply_name_mapping_to_schema(&plain, &mapping).unwrap();
+    assert_eq!(schema_field_id_coverage(&mapped).unwrap(), (3, 3));
+    let identified =
+        row.with_metadata([(PARQUET_FIELD_ID_META_KEY.to_string(), "1".into())].into());
+    let partial = Arc::new(Schema::new(vec![identified.clone()]));
+    assert!(crate::file_reader::field_identity::original_field_id_coverage(&partial).is_err());
+    let variant = Arc::new(Schema::new(vec![
+        identified.with_extension_type(parquet::variant::VariantType),
+    ]));
+    assert_eq!(schema_field_id_coverage(&variant).unwrap(), (1, 1));
 }
 
 #[test]
-fn variant_struct_gate_accepts_unshredded() {
-    let dt = struct_of(vec![
-        Field::new("metadata", DataType::Binary, false),
-        Field::new("value", DataType::Binary, true),
-    ]);
-    assert!(is_variant_struct_data_type(&dt));
-}
-
-#[test]
-fn variant_struct_gate_accepts_shredded_three_child() {
-    let typed_value = struct_of(vec![Field::new(
-        "a",
-        struct_of(vec![
-            Field::new("value", DataType::Binary, true),
-            Field::new("typed_value", DataType::Int64, true),
-        ]),
-        false,
-    )]);
-    let dt = struct_of(vec![
-        Field::new("metadata", DataType::Binary, false),
-        Field::new("value", DataType::Binary, true),
-        Field::new("typed_value", typed_value, true),
-    ]);
-    assert!(is_variant_struct_data_type(&dt));
-}
-
-#[test]
-fn variant_struct_gate_accepts_metadata_plus_typed_value_only() {
-    let dt = struct_of(vec![
-        Field::new("metadata", DataType::Binary, false),
-        Field::new("typed_value", DataType::Int64, true),
-    ]);
-    assert!(is_variant_struct_data_type(&dt));
-}
-
-#[test]
-fn variant_struct_gate_accepts_binary_view_children() {
-    let dt = struct_of(vec![
-        Field::new("metadata", DataType::BinaryView, false),
-        Field::new("value", DataType::BinaryView, true),
-    ]);
-    assert!(is_variant_struct_data_type(&dt));
-}
-
-#[test]
-fn variant_struct_gate_rejects_non_variant_shapes() {
-    // missing metadata
-    assert!(!is_variant_struct_data_type(&struct_of(vec![Field::new(
-        "value",
-        DataType::Binary,
-        true
-    )])));
-    // unknown extra field
-    assert!(!is_variant_struct_data_type(&struct_of(vec![
-        Field::new("metadata", DataType::Binary, false),
-        Field::new("value", DataType::Binary, true),
-        Field::new("extra", DataType::Int32, true),
-    ])));
-    // metadata only
-    assert!(!is_variant_struct_data_type(&struct_of(vec![Field::new(
-        "metadata",
-        DataType::Binary,
-        false
-    )])));
-    // metadata wrong type
-    assert!(!is_variant_struct_data_type(&struct_of(vec![
-        Field::new("metadata", DataType::Int32, false),
-        Field::new("value", DataType::Binary, true),
-    ])));
-    // not a struct
-    assert!(!is_variant_struct_data_type(&DataType::LargeBinary));
+fn extra_field_ids_must_not_overlap_future_allocations() {
+    use super::check_registration_ids;
+    use arrow::datatypes::Schema;
+    let field = |name: &str, ty, id: i32| {
+        Field::new(name, ty, true)
+            .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_owned(), id.to_string())].into())
+    };
+    let item = field("item", DataType::Int32, 9);
+    let list = field("old", DataType::List(Arc::new(item)), 4);
+    let schema = Arc::new(Schema::new(vec![
+        list,
+        field("_row_id", DataType::Int64, i32::MAX - 107),
+    ]));
+    let error = check_registration_ids(&schema, 3).unwrap_err();
+    assert!(error.contains("old has ID 4"), "{error}");
+    let error = check_registration_ids(&schema, 5).unwrap_err();
+    assert!(error.contains("old.element has ID 9"), "{error}");
+    check_registration_ids(&schema, 9).unwrap();
 }

@@ -255,9 +255,16 @@ fn expect_prepared(outcome: ConnectorWritePreparationOutcome) -> ConnectorWriteP
 
 #[test]
 fn data_admission_precedes_input_binding() {
-    for data_type in [
-        Type::Variant(crate::iceberg::spec::VariantType),
-        Type::Primitive(PrimitiveType::Uuid),
+    for (version, data_type) in [
+        (
+            FormatVersion::V3,
+            Type::Variant(crate::iceberg::spec::VariantType),
+        ),
+        (FormatVersion::V3, Type::Primitive(PrimitiveType::Uuid)),
+        (
+            FormatVersion::V2,
+            Type::Variant(crate::iceberg::spec::VariantType),
+        ),
     ] {
         let metadata = TableMetadataBuilder::new(
             Schema::builder()
@@ -267,7 +274,7 @@ fn data_admission_precedes_input_binding() {
             PartitionSpec::unpartition_spec().into_unbound(),
             SortOrder::unsorted_order(),
             "file:///warehouse/db/t".to_owned(),
-            FormatVersion::V3,
+            version,
             HashMap::new(),
         )
         .unwrap()
@@ -280,10 +287,7 @@ fn data_admission_precedes_input_binding() {
             "main",
             "ice.db.t",
         );
-        if matches!(
-            *metadata.current_schema().field_by_id(1).unwrap().field_type,
-            Type::Primitive(PrimitiveType::Uuid)
-        ) {
+        if version == FormatVersion::V3 {
             assert!(denial.is_none());
             continue;
         }

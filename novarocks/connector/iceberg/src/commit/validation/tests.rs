@@ -246,22 +246,24 @@ fn data_file_admission_checks_every_nested_logical_type() {
             .with_fields(vec![NestedField::optional(1, "payload", data_type).into()])
             .build()
             .unwrap();
+        validate_data_file_schema(&schema, 3, "ice.db.t").unwrap();
+        assert!(
+            crate::commit::frozen_write::validate_equality_key_type(
+                &schema.field_by_id(1).unwrap().field_type
+            )
+            .is_err()
+        );
+        let result = validate_data_file_schema(&schema, 2, "ice.db.t");
         if kind == "uuid" {
-            deny_unwritable_data_files(&schema, "ice.db.t").unwrap();
-            assert!(
-                crate::commit::frozen_write::validate_equality_key_type(
-                    &schema.field_by_id(1).unwrap().field_type
-                )
-                .is_err()
-            );
+            result.unwrap();
             continue;
         }
-        let error = deny_unwritable_data_files(&schema, "ice.db.t").expect_err("unsupported write");
+        let error = result.expect_err("VARIANT requires v3");
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         assert_eq!(
             error.message(),
             format!(
-                "Iceberg {kind} writes are not supported yet: table ice.db.t, column payload{suffix}"
+                "Iceberg VARIANT requires format-version 3: table ice.db.t, column payload{suffix}"
             )
         );
         assert_eq!(error.public_failure_detail(), Some(error.message()));
@@ -279,7 +281,6 @@ fn data_file_types_are_independent_of_deletion_vectors() {
         Type::Variant(VariantType),
         Type::Primitive(PrimitiveType::Uuid),
     ] {
-        let writable = matches!(data_type, Type::Primitive(PrimitiveType::Uuid));
         let table = make_table_with(
             vec![NestedField::optional(1, "payload", data_type).into()],
             vec![],
@@ -292,16 +293,7 @@ fn data_file_types_are_independent_of_deletion_vectors() {
             },
         ] {
             let result = row_mutation_strategy_from_metadata(table.metadata(), &intent, "ice.db.t");
-            if writable {
-                assert_eq!(
-                    result.unwrap(),
-                    ConnectorRowMutationStrategy::DeletionVector
-                );
-                continue;
-            }
-            let error = result.unwrap_err();
-            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-            assert!(error.message().contains("column payload"), "{error}");
+            assert_eq!(result.unwrap(), ConnectorRowMutationStrategy::MergeOnRead);
         }
         assert_eq!(
             row_mutation_strategy_from_metadata(
