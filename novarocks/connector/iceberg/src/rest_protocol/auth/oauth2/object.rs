@@ -36,7 +36,7 @@ struct Key {
     owner:CredentialAcquisitionOwnerId,
     table:TableIdent,
     view:bool,
-    user:Option<Arc<str>>,
+    identity:Option<novarocks_connector_types::ConnectorIdentity>,
     definer:bool,
 }
 
@@ -73,7 +73,7 @@ impl crate::rest_protocol::endpoints::RestEndpoints {
     fn operation(&self,context:&RequestContext,table:&TableIdent,view:bool)->Option<(Arc<Operations>,Key)> {
         let request=context.connector()?;
         let key=Key{owner:self.acquisition_owner(),table:table.clone(),view,
-            user:request.access_identity().map(|identity|identity.user().clone()),
+            identity:request.access_identity().cloned(),
             definer:request.is_definer()};
         Some((request.request_scope_extension_or_insert_with(Operations::default),key))
     }

@@ -371,15 +371,16 @@ impl RestEndpoints {
     }
 
     /// One page of namespaces. `parent` is never sent (L27).
-    pub(crate) async fn list_namespaces_page(
+    pub(crate) async fn list_namespaces_page_in(
         &self,
         page_token: Option<&str>,
         page_size: usize,
+    context: &RequestContext,
     ) -> Result<ListNamespaceResponse, ConnectorError> {
         const OPERATION: &str = "list namespaces";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
-        match self.get(OPERATION, &binding, url, &[200]).await? {
+        match self.get_in(OPERATION,&binding,url,&[200],context).await? {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
@@ -413,35 +414,37 @@ impl RestEndpoints {
     }
 
     /// One page of tables in `namespace`.
-    pub(crate) async fn list_tables_page(
+    pub(crate) async fn list_tables_page_in(
         &self,
         namespace: &NamespaceIdent,
         page_token: Option<&str>,
         page_size: usize,
+    context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         const OPERATION: &str = "list tables";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         let url = page_url(
             binding.tables_url(namespace)?,
             page_token,
             page_size,
             OPERATION,
         )?;
-        match self.get(OPERATION, &binding, url, &[200]).await? {
+        match self.get_in(OPERATION,&binding,url,&[200],context).await? {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
     }
 
     /// One page of views in `namespace`; a missing namespace is `NotFound`.
-    pub(crate) async fn list_views_page(
+    pub(crate) async fn list_views_page_in(
         &self,
         namespace: &NamespaceIdent,
         page_token: Option<&str>,
         page_size: usize,
+    context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         const OPERATION: &str = "list views";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         self.require_view_endpoint(&binding, LIST_VIEWS)?;
         let url = page_url(
             binding.views_url(namespace)?,
@@ -449,7 +452,7 @@ impl RestEndpoints {
             page_size,
             OPERATION,
         )?;
-        match self.get(OPERATION, &binding, url, &[200]).await? {
+        match self.get_in(OPERATION,&binding,url,&[200],context).await? {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
@@ -975,23 +978,6 @@ impl RestEndpoints {
             }
             Answer::Status(code) => Err(retryable(status_error(OPERATION, code))),
         }
-    }
-
-    async fn get(
-        &self,
-        operation: &'static str,
-        binding: &SessionBinding,
-        url: String,
-        success: &[u16],
-    ) -> Result<Answer, ConnectorError> {
-        self.get_in(
-            operation,
-            binding,
-            url,
-            success,
-            &RequestContext::for_read(),
-        )
-        .await
     }
 
     async fn get_in(
@@ -1811,15 +1797,15 @@ mod tests {
         let db = NamespaceIdent::new("db".to_string());
 
         endpoints
-            .list_namespaces_page(Some("a b&c"), 10)
+            .list_namespaces_page_in(Some("a b&c"), 10,&super::RequestContext::for_read())
             .await
             .expect("namespaces");
         endpoints
-            .list_tables_page(&db, None, 7)
+            .list_tables_page_in(&db, None, 7,&super::RequestContext::for_read())
             .await
             .expect("tables");
         endpoints
-            .list_views_page(&db, Some("t1"), 3)
+            .list_views_page_in(&db, Some("t1"), 3,&super::RequestContext::for_read())
             .await
             .expect("views");
 
@@ -2033,7 +2019,7 @@ mod tests {
         assert!(!exists.expect("existence"));
         // Later reads keep the first binding.
         endpoints
-            .list_tables_page(&db, None, 5)
+            .list_tables_page_in(&db, None, 5,&super::RequestContext::for_read())
             .await
             .expect("tables");
         assert!(endpoints.namespace_exists(&db).await.expect("namespace"));

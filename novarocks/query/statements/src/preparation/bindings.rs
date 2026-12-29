@@ -1498,6 +1498,27 @@ mod tests {
     }
 
     #[test]
+    fn one_table_observation_requires_independent_authority_for_each_subject() {
+        use super::Access;
+        let store = QueryTableBindingStore::try_new().expect("store");
+        let key = QueryTableBindingKey::strict_base("default_catalog", "db", "orders");
+        let owner = |group: &str| Access::Explicit(
+            novarocks_connector_types::ConnectorIdentity::new("owner", vec![group.to_owned()]).unwrap()
+        );
+        let allowed = owner("writers");
+        let denied = owner("guests");
+        let bind = |subject: &Access| store.insert_for(key.clone(), subject, |id| Ok(local_binding_for(id))).unwrap();
+        let caller = bind(&Access::Statement);
+        assert!(store.resolved_for(&key, &allowed).is_none());
+        let definer = bind(&allowed);
+        assert_ne!(caller, definer);
+        assert!(store.insert_for(key.clone(), &denied, |_| Err("permission denied".into())).is_err());
+        assert!(store.resolved_for(&key, &denied).is_none());
+        assert_eq!(caller, bind(&Access::Statement));
+        assert_eq!(definer, bind(&allowed));
+    }
+
+    #[test]
     fn prepared_source_selectors_keep_exact_endpoints_and_original_admission() {
         use ConnectorReadSourceProjection as P;
         use ConnectorReadSourceSelection as S;
