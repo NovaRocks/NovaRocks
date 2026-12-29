@@ -2901,6 +2901,7 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
     use serde_json::Value;
     let control = SqlCompileControl::unbounded();
     let mut saw_exchange = false;
+    let mut saw_merge = false;
     for sql in [
         "SELECT 1 AS a, 1 AS a",
         "SELECT count(order_key) FROM orders WHERE order_key >= 100",
@@ -2940,9 +2941,15 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
                 assert_eq!(children.len(), node.inputs.len());
                 pending.extend(node.inputs.iter().copied().zip(children));
                 if let NodeKind::ExchangeSource { edge, .. } = &node.kind {
-                    saw_exchange = true;
-                    let source = plan.edges()[edge].source.fragment;
-                    assert_eq!(rendered["name"], "RemoteSource");
+                    let exchange = &plan.edges()[edge];
+                    let source = exchange.source.fragment;
+                    if exchange.merge_keys.is_some() {
+                        saw_merge = true;
+                        assert_eq!(rendered["name"], "RemoteMerge");
+                    } else {
+                        saw_exchange = true;
+                        assert_eq!(rendered["name"], "RemoteSource");
+                    }
                     assert_eq!(
                         rendered["descriptor"]["sourceFragmentIds"],
                         format!("[{}]", source.get())
@@ -2951,7 +2958,7 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
             }
         }
     }
-    assert!(saw_exchange);
+    assert!(saw_exchange && saw_merge);
 }
 
 #[test]
