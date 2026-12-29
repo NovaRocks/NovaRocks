@@ -20,3 +20,4 @@
 //! disk records, file locations or credentials through the public read API.
 mod request;
 mod plan;
+mod store;
