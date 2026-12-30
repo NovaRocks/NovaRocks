@@ -319,11 +319,20 @@ impl ProfileTerminalBuilder {
             // reader of these trees already looks for it: `ProfileNode.node_id`
             // is set only on a fragment root, so a real plan node zero and an
             // unset field are indistinguishable there.
-            let operator = task.child(format!(
+            let mut name = format!(
                 "{} (plan_node_id={})",
                 statistics.operator().as_str(),
                 statistics.plan_node_id()
-            ));
+            );
+            // Children share a name only if they are one operator. A node can
+            // run the same operator in several pipelines of this Task.
+            if let Some(position) = statistics.position() {
+                name += &format!(
+                    " (pipeline={} operator={})",
+                    position.pipeline_id, position.operator_id
+                );
+            }
+            let operator = task.child(name);
             let common = operator.child(COMMON_METRICS);
             if let Some(rows) = statistics.input_rows() {
                 common.counter_set(
@@ -824,7 +833,7 @@ pub(crate) fn collect_merge_tasks(
         .filter(|p| p.fragment_id() == Some(fragment))
         .map(|p| {
             let root = &p.tree.root;
-            let operator = root.children.iter().find(|op| op.name == label);
+            let operator = root.children.iter().find(|op| op.name.starts_with(&label));
             let counter = |group: &str, name: &str| {
                 let group = operator?
                     .children
