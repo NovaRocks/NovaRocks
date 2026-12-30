@@ -25,6 +25,8 @@ mod access_tokens;
 mod external_authentication;
 mod fixture;
 mod gateway_cutover;
+mod migration_edge_ui;
+mod migration_sql_catalog;
 mod refresh;
 mod session_authorization;
 mod web_ui_jwt;
@@ -44,5 +46,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(session_authorization::SessionAuthorization::default()),
         Box::new(web_ui_jwt::WebUiJwt::default()),
         Box::new(web_ui_oauth2::WebUiOAuth2::default()),
+        Box::new(migration_sql_catalog::MigrationSqlCatalog::default()),
+        Box::new(migration_edge_ui::MigrationEdgeUi::default()),
     ]
 }

@@ -381,6 +381,7 @@ mod tests {
         assert_eq!(
             named(&|scenario| scenario.private_installation()),
             [
+                "oauth/migration-edge-ui",
                 "oauth/web-ui-jwt",
                 "oauth/web-ui-oauth2",
                 "web-ui/authentication",
@@ -395,6 +396,7 @@ mod tests {
         assert_eq!(
             package,
             [
+                "oauth/migration-edge-ui",
                 "oauth/web-ui-jwt",
                 "oauth/web-ui-oauth2",
                 "web-ui/installation"
@@ -429,6 +431,15 @@ mod tests {
                 ReferenceInput::TrinoImage,
                 ReferenceInput::TrinoJdbcDriver
             ]
+        );
+        let edge = scenario("oauth/migration-edge-ui");
+        assert!(edge.is_explicit_stage());
+        assert_eq!(edge.declaration().reference_inputs, cutover.declaration().reference_inputs);
+        let catalog = scenario("oauth/migration-sql-catalog");
+        assert!(catalog.is_explicit_stage());
+        assert_eq!(
+            catalog.declaration().reference_inputs,
+            [ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver]
         );
         let nodes = scenario("auth-g5/nodes").declaration();
         assert!(nodes.reference_inputs.is_empty());

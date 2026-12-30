@@ -120,7 +120,9 @@ impl Fixture {
         port: u16,
         deadline: Instant,
     ) -> Result<()> {
-        let script = if phase.starts_with("gateway-") {
+        let script = if phase.starts_with("ui-oauth-edge") {
+            "migration_edge_ui.py"
+        } else if phase.starts_with("gateway-") {
             "gateway_cutover.py"
         } else {
             "clients.py"

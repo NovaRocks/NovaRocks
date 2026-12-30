@@ -82,7 +82,7 @@ impl Scenario for GatewayCutover {
         for path in ["gateway_cutover.py", "gateway_edge.py"] {
             declaration.owned_inputs.push(OwnedInput {
                 path: format!("tests/system-test-runner/src/scenarios/oauth/{path}"),
-                kind: InputKind::Member,
+                kind: InputKind::Container,
             });
         }
         declaration
