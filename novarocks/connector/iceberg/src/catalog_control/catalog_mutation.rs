@@ -6352,11 +6352,26 @@ mod tests {
         }
     }
 
+    fn publication_counts(
+        fixture: &crate::testkit::rest_catalog::RestTestCatalog,
+        table: &crate::iceberg::table::Table,
+    ) -> (usize, usize) {
+        let namespace = table.identifier().namespace().join("%1F");
+        let path = format!(
+            "/v1/namespaces/{namespace}/tables/{}",
+            table.identifier().name()
+        );
+        (
+            metadata_file_count(table.metadata().location()),
+            fixture.requests_to("POST", &path).len(),
+        )
+    }
+
     fn assert_one_rest_metadata_publication(
         fixture: &crate::testkit::rest_catalog::RestTestCatalog,
         before: &crate::iceberg::table::Table,
         after: &crate::iceberg::table::Table,
-        before_count: usize,
+        before_count: (usize, usize),
     ) {
         let previous = before.metadata_location().unwrap();
         let published = after.metadata_location().unwrap();
@@ -6371,15 +6386,9 @@ mod tests {
             previous
         );
         assert_eq!(
-            metadata_file_count(after.metadata().location()),
-            before_count + 1
+            publication_counts(fixture, after),
+            (before_count.0 + 1, before_count.1 + 1)
         );
-        let namespace = after.identifier().namespace().join("%1F");
-        let path = format!(
-            "/v1/namespaces/{namespace}/tables/{}",
-            after.identifier().name()
-        );
-        assert_eq!(fixture.requests_to("POST", &path).len(), 1);
     }
 
     fn metadata_file_count(table_location: &str) -> usize {
@@ -7467,7 +7476,7 @@ mod tests {
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
         let property = "read.split.target-size";
-        let before_count = metadata_file_count(before.table.metadata().location());
+        let before_count = publication_counts(&warehouse, &before.table);
         assert_ne!(
             before
                 .table
@@ -7596,7 +7605,7 @@ mod tests {
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
         let original = initial.table.metadata();
-        let before_count = metadata_file_count(initial.table.metadata().location());
+        let before_count = publication_counts(&warehouse, &initial.table);
         assert_eq!(original.format_version(), FormatVersion::V1);
         assert_eq!(original.default_partition_spec().fields()[0].name, "id");
         let request = ConnectorCatalogMutationRequest {
@@ -10009,7 +10018,7 @@ mod tests {
             .load_table(&table.namespace, &table.table)
             .unwrap();
 
-        let before_count = metadata_file_count(before.table.metadata().location());
+        let before_count = publication_counts(&warehouse, &before.table);
         let rejected = ConnectorCatalogMutationReceiving::new();
         executor
             .block_on(lease.execute_async_in(
@@ -10068,8 +10077,15 @@ mod tests {
             metadata.properties().get(property).map(String::as_str),
             Some("16777216")
         );
-        assert_eq!(metadata.snapshots().len(), 1);
+        assert_eq!(
+            metadata.snapshots().len(),
+            before.table.metadata().snapshots().len() + 1
+        );
         let selected = metadata.current_snapshot().unwrap();
+        assert_eq!(
+            selected.parent_snapshot_id(),
+            before.table.metadata().current_snapshot_id()
+        );
         let observed =
             crate::document_storage::keyed::view::parse_properties(metadata.properties()).unwrap();
         assert_eq!(
@@ -10134,7 +10150,7 @@ mod tests {
                 .unwrap()
                 .summary()
                 .operation,
-            Operation::Append
+            Operation::Replace
         );
         let late = keyed_channel_request(&connector, &table, keyed_configuration_change());
         let next = keyed_channel_request(&connector, &table, keyed_configuration_change());
@@ -10180,7 +10196,7 @@ mod tests {
                 .metadata()
                 .snapshots()
                 .len(),
-            2
+            3
         );
     }
 
@@ -10314,7 +10330,9 @@ mod tests {
                 context: context(),
             })
             .unwrap();
-        assert!(full.snapshots.is_empty());
+        let creation = loaded.table.metadata().current_snapshot_id().unwrap();
+        assert_eq!(full.snapshots.len(), 1);
+        assert_eq!(full.snapshots[0].snapshot_id, creation);
         let request = keyed_channel_request(
             &connector,
             &table,
@@ -10332,7 +10350,11 @@ mod tests {
             .load_table(&table.namespace, &table.table)
             .unwrap();
         assert!(!loaded.table.metadata().properties().contains_key(&key));
-        assert_eq!(loaded.table.metadata().snapshots().len(), 0);
+        assert_eq!(loaded.table.metadata().snapshots().len(), 1);
+        assert_eq!(
+            loaded.table.metadata().current_snapshot_id(),
+            Some(creation)
+        );
     }
 
     #[test]
@@ -10581,7 +10603,7 @@ mod tests {
                 .unwrap()
                 .summary()
                 .operation,
-            Operation::Append
+            Operation::Replace
         );
         assert!(
             receiving
@@ -10613,7 +10635,7 @@ mod tests {
                 .metadata()
                 .snapshots()
                 .len(),
-            1
+            2
         );
 
         let late = keyed_channel_request(&connector, &table, keyed_configuration_change());
@@ -10681,7 +10703,7 @@ mod tests {
                 .metadata()
                 .snapshots()
                 .len(),
-            2
+            3
         );
     }
 

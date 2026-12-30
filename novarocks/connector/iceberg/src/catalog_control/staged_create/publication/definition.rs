@@ -221,18 +221,29 @@ pub(in crate::catalog_control) async fn publish_definition(
     let prefix = staged.prefix();
     let policy = RetryPolicy::from_properties(staged.table.metadata().properties())
         .map_err(|error| invalid(error.to_string()))?;
-    let publisher = active.observe_prepared(Arc::new(DefinitionPublisher {
+    let definition = Arc::new(DefinitionPublisher {
         runtime: Arc::clone(runtime),
         staged,
         publication,
         operation_id: request.operation_id,
-    }));
+    });
+    // Hand Applied to the original statement before the finalization child
+    // exits. The synchronous adapter has no statement receiver.
+    let observed;
+    let direct;
+    let publisher: &dyn attempt::Publisher = if let Some(receiving) = receiving {
+        observed = active.observe_catalog_prepared(definition, receiving, &request.context);
+        &observed
+    } else {
+        direct = active.observe_prepared(definition);
+        &direct
+    };
     let report = attempt::run(
         &operation,
         &intent,
         &prefix,
         &[&crate::commit::fast_append::FastAppendPreparer],
-        &publisher,
+        publisher,
         policy,
     )
     .await;

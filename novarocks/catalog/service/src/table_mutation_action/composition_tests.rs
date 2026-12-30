@@ -859,6 +859,10 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
         ));
     });
     let (previous, original_metadata) = fixture.catalog.load_table("atomic", "events").await;
+    let initial_commits = fixture
+        .catalog
+        .requests_to("POST", "/v1/namespaces/atomic/tables/events")
+        .len();
     let (mut action, operation_id) = fixture.set_properties_action().await;
     fixture.retire_current();
     assert!(matches!(
@@ -884,7 +888,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
             .catalog
             .requests_to("POST", "/v1/namespaces/atomic/tables/events")
             .len(),
-        1
+        initial_commits + 1
     );
     assert_eq!(
         m.properties().get("gc.enabled").map(String::as_str),

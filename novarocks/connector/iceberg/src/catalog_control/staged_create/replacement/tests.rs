@@ -102,8 +102,8 @@ async fn replacement_reuses_names_allocates_siblings_first_and_detaches_only_mai
     assert_eq!(replay.refs()["audit"].snapshot_id, head);
 }
 
-#[test]
-fn a_replacement_cannot_move_the_table_or_downgrade_the_format() {
+#[tokio::test]
+async fn a_replacement_cannot_move_the_table_or_downgrade_the_format() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V3);
     assert!(layout(&metadata, proposed(FormatVersion::V2)).is_err());
@@ -115,8 +115,8 @@ fn a_replacement_cannot_move_the_table_or_downgrade_the_format() {
     assert!(InvalidTableProperty::from_connector_error(&error).is_some());
 }
 
-#[test]
-fn a_replacement_does_not_follow_a_recreated_or_changed_table() {
+#[tokio::test]
+async fn a_replacement_does_not_follow_a_recreated_or_changed_table() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V3);
     let original = ConnectorReplacementTarget::Existing {

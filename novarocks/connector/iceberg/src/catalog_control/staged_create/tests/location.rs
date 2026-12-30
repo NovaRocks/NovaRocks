@@ -377,10 +377,11 @@ fn empty_create_sends_one_snapshot_with_the_original_creation_condition() {
         let snapshot = &snapshots[0]["snapshot"];
         assert_eq!(snapshot["summary"][CTAS_OPERATION_MARKER], marker);
         assert!(snapshot["parent-snapshot-id"].is_null());
-        assert!(matches!(
-            outcome,
-            ExternalMutationOutcome::KnownUncommitted { .. }
-        ));
+        // A REST 400 can follow publication. Keep the files and evidence.
+        assert!(
+            matches!(outcome, ExternalMutationOutcome::CommitUnknown { .. }),
+            "{outcome:?}"
+        );
         assert!(
             server
                 .requests_to("DELETE", "/v1/namespaces/db/tables/t")

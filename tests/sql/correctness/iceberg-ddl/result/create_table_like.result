@@ -2,11 +2,13 @@
 -- types	bigint
 n
 2
+
 -- query 8
 -- types	integer	varchar	bigint
 id	name	v
 1	alice	100
 2	bob	200
+
 -- query 10
 -- types	integer	integer	varchar	bigint	integer	bigint	varchar
 prefix_col	id	name	v	middle_col	n	suffix_col

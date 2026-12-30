@@ -1246,9 +1246,9 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
 }
 
 #[test]
-fn ordinary_ctas_binds_narrow_integers_to_target_field_ids() {
+fn ordinary_ctas_widens_narrow_integers_without_nominal_declarations() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use crate::scalar_integer_domain::{ScalarIntegerDomain, declarations};
+    use crate::scalar_integer_domain::declarations;
     use novarocks_connector_types::ConnectorDataType;
 
     let server = TestServer::start(Script::new());
@@ -1275,15 +1275,19 @@ fn ordinary_ctas_binds_narrow_integers_to_target_field_ids() {
     }
 
     let table = prepare_typed_staged_table(&request, "s3://warehouse/base").unwrap();
-    let id = |name| table.schema.field_by_name(name).unwrap().id;
+    for name in ["small", "tiny"] {
+        assert_eq!(
+            table
+                .schema
+                .field_by_name(name)
+                .unwrap()
+                .field_type
+                .as_ref(),
+            &crate::iceberg::spec::Type::Primitive(crate::iceberg::spec::PrimitiveType::Int)
+        );
+    }
     let properties = table.properties.into_iter().collect();
-    assert_eq!(
-        declarations(&table.schema, &properties).unwrap(),
-        BTreeMap::from([
-            (id("small"), ScalarIntegerDomain::Int16),
-            (id("tiny"), ScalarIntegerDomain::Int8),
-        ])
-    );
+    assert!(declarations(&table.schema, &properties).unwrap().is_empty());
     assert!(server.requests().is_empty());
 }
 
