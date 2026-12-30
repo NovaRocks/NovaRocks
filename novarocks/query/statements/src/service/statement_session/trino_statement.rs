@@ -579,7 +579,7 @@ async fn capture_view_definition(
     let mut preparation = pending
         .capture_definition(control.clone(), qualifications)
         .map_err(failed)?;
-    preparation.bind_period_context(&semantics);
+    preparation.bind_period_context(semantics);
     if semantics.has_default_computation_semantics() {
         preparation = preparation.allow_fresh_mv_storage();
     }

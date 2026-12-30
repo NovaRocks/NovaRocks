@@ -123,6 +123,23 @@ class Table:
         request("POST", f"{self.namespace_url}/register",
                 {"name": alias, "metadata-location": location})
 
+    def register_history(self, alias, times):
+        """Publish a read-only test alias with controlled main-branch switch times."""
+        loaded = request("GET", self.url)
+        metadata = loaded["metadata"]
+        log = metadata["snapshot-log"]
+        for entry, millis in zip(log, times, strict=True):
+            entry["timestamp-ms"] = millis
+        directory = loaded["metadata-location"].rpartition("/")[0]
+        location = f"{directory}/90001-{alias}.metadata.json"
+        object_store.put(location, json.dumps(metadata).encode("utf-8"))
+        request("POST", f"{self.namespace_url}/register",
+                {"name": alias, "metadata-location": location})
+        address = f"{self.namespace_url}/tables/{quote(alias, safe='')}"
+        observed = request("GET", address)["metadata"]["snapshot-log"]
+        if observed != log:
+            raise ValueError("REST did not preserve the supplied snapshot log")
+
     def set_snapshot_id(self, chosen):
         """Give the latest data snapshot a stable ID without changing its ancestors."""
         loaded = request("GET", self.url)
@@ -295,6 +312,9 @@ def main():
         .add_argument("column")
     actions.add_parser("register", help="register the same metadata file under another name") \
         .add_argument("alias")
+    history = actions.add_parser("register-history")
+    history.add_argument("alias")
+    history.add_argument("times", type=int, nargs="+")
     add = actions.add_parser("add-column", help="append a column; TYPE! is required")
     add.add_argument("column")
     add.add_argument("type")
@@ -328,6 +348,8 @@ def main():
         case "sketches":
             print(f"SKETCHES {sketch_counts(table.metadata())}")
             return
+        case "register-history":
+            table.register_history(args.alias, args.times)
         case "register":
             table.register(args.alias)
         case "add-column":
