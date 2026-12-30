@@ -61,9 +61,8 @@ impl TlsFixture {
         let key = KeyPair::generate()?;
         let ca = params.self_signed(&key)?;
         fs::write(dir.join("ca.pem"), ca.pem())?;
-        let leaf = |name: &str, hosts: &[&str], usage| -> Result<_> {
-            let hosts: Vec<_> = hosts.iter().map(|&host| host.to_owned()).collect();
-            let mut params = CertificateParams::new(hosts)?;
+        let leaf = |name: &str, host: &str, usage| -> Result<_> {
+            let mut params = CertificateParams::new(vec![host.to_owned()])?;
             params.distinguished_name.push(DnType::CommonName, name);
             params.extended_key_usages = vec![usage];
             let identity = KeyPair::generate()?;
@@ -78,22 +77,9 @@ impl TlsFixture {
             ))
         };
         // Primary HTTPS reserves the node IP for its automatic identity.
-        leaf(
-            "server",
-            &["auth.test"],
-            ExtendedKeyUsagePurpose::ServerAuth,
-        )?;
-        leaf(
-            "client",
-            &["client.test"],
-            ExtendedKeyUsagePurpose::ClientAuth,
-        )?;
-        // Roles reach a source on loopback and reference containers through the host.
-        let (server, key) = leaf(
-            "source",
-            &["127.0.0.1", "auth.test"],
-            ExtendedKeyUsagePurpose::ServerAuth,
-        )?;
+        leaf("server", "auth.test", ExtendedKeyUsagePurpose::ServerAuth)?;
+        leaf("client", "client.test", ExtendedKeyUsagePurpose::ClientAuth)?;
+        let (server, key) = leaf("source", "127.0.0.1", ExtendedKeyUsagePurpose::ServerAuth)?;
         Ok(Self {
             ca: ca.der().clone(),
             server,
