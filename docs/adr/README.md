@@ -526,6 +526,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0463](ADR-0463-execute-row-patterns-over-ordered-partitions.md) — MATCH_RECOGNIZE 为何是独立的关系节点，条件和度量怎样读取已归类的行（active）
 - [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）
 - [ADR-0459](ADR-0459-limit-lateral-rows-by-window-position.md) — 读左列的 LATERAL 怎样按左行排序取行，LEFT 展开左数组时怎样区分元素和补行（active）
 - [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）

@@ -111,8 +111,8 @@ fn values_inputs_expose_the_nested_pattern_and_set_operation_gates() {
             "CORRESPONDING set operations are not supported",
         ),
         (
-            "SELECT * FROM (VALUES 1) AS facts(x) MATCH_RECOGNIZE (PATTERN (A) DEFINE A AS TRUE)",
-            "MATCH_RECOGNIZE is not supported",
+            "SELECT * FROM (VALUES 1) AS facts(x) MATCH_RECOGNIZE (PATTERN (A*) DEFINE A AS TRUE)",
+            "Row pattern can only concatenate pattern variables",
         ),
     ] {
         let query = parse_query(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
@@ -127,10 +127,10 @@ fn values_inputs_expose_the_nested_pattern_and_set_operation_gates() {
 #[test]
 fn unsupported_relations_in_unused_definitions_are_refused_before_table_lookup() {
     let source = "WITH unused AS (SELECT 1 FROM missing_inner, (VALUES 1) AS facts(x) \
-        MATCH_RECOGNIZE (PATTERN (A) DEFINE A AS TRUE)) SELECT 1 FROM missing_outer";
+        CROSS JOIN NEAREST (FROM facts MATCH x > 0)) SELECT 1 FROM missing_outer";
     let (error, _) = assert_unsupported(parse_query(source).unwrap(), source);
     assert!(
-        error.message().contains("MATCH_RECOGNIZE is not supported"),
+        error.message().contains("NEAREST is not supported"),
         "{error}"
     );
 }

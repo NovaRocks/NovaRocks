@@ -24,6 +24,7 @@ use novarocks_scalar_types::FunctionValueType;
 
 use crate::analysis::{ExprKind, OutputColumn, ProjectItem, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
+use crate::common::RowPatternSpec;
 use crate::optimizer::operator::{
     AggregateOutputLayout, ScalarAggregateSpec, ScalarProjectItem, ScalarWindowSpec,
 };
@@ -100,6 +101,30 @@ pub(crate) fn materialize_sort_keys(
     keys.iter()
         .map(|key| materialize_sort_key(arena, key, control))
         .collect()
+}
+
+pub(crate) fn intern_row_pattern(
+    arena: &mut ScalarArena,
+    spec: &RowPatternSpec<TypedExpr, SortItem>,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<RowPatternSpec<ScalarId, SortKey>, crate::compiler::SqlCompileError> {
+    spec.try_map(
+        arena,
+        |arena, expr| intern_typed(arena, expr, control),
+        |arena, key| intern_sort_item(arena, key, control),
+    )
+}
+
+pub(crate) fn materialize_row_pattern(
+    arena: &ScalarArena,
+    spec: &RowPatternSpec<ScalarId, SortKey>,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<RowPatternSpec<TypedExpr, SortItem>, crate::compiler::SqlCompileError> {
+    spec.try_map(
+        &mut (),
+        |_, expr| materialize(arena, *expr, control),
+        |_, key| materialize_sort_key(arena, key, control),
+    )
 }
 
 pub(crate) fn intern_project_item(

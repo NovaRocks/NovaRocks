@@ -1,0 +1,28 @@
+-- query 2
+-- types	integer	integer	integer
+uid	viewed	bought
+1	2	3
+
+-- query 4
+-- types	integer	integer	integer
+uid	viewed	bought
+1	1	3
+
+-- query 5
+-- types	integer	integer	integer
+first_user	second_user	seq
+2	1	1
+
+-- query 7
+-- types	integer	integer	integer
+uid	viewed	bought
+
+-- query 8
+-- types	bigint	bigint	bigint	bigint	bigint
+matches	partitions	consecutive	first	last
+2425	97	2425	1	99
+
+-- query 9
+-- types	integer	integer	integer	integer
+g	a	b	c
+1	NULL	2	1

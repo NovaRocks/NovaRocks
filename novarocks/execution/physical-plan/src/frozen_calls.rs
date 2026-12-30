@@ -641,6 +641,7 @@ pub(crate) fn visit_relational_node_calls_observed<'a, E: From<FrozenCallError>>
             | NodeKind::Values { .. }
             | NodeKind::SystemRelation { .. }
             | NodeKind::Repeat { .. }
+            | NodeKind::RowPattern(_)
             | NodeKind::GenerateSeries { .. }
             | NodeKind::AssertOneRow(_)
             | NodeKind::ChangeEventExpand { .. }

@@ -17,28 +17,28 @@ line	rule	alternative	label	clause	sql	gate
 360	pivotValueGroup	1		2	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	pivot
 361	pivotValueGroup	1		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	pivot
 362	pivotValueGroup	2		0	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	pivot
-373	patternRecognition	1		1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-374	patternRecognition	1		2	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-375	patternRecognition	1		3	SELECT * FROM x MATCH_RECOGNIZE ( ORDER BY ? PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-376	patternRecognition	1		4	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-377	patternRecognition	1		5	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-378	patternRecognition	1		6	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-379	patternRecognition	1		7	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-380	patternRecognition	1		8	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-381	patternRecognition	1		9	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	match_recognize
-382	patternRecognition	1		10	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	match_recognize
-383	patternRecognition	1		11	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	match_recognize
-384	patternRecognition	1		12	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) AS x	match_recognize
-385	patternRecognition	1		13	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x ( x )	match_recognize
-386	patternRecognition	1		14	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	match_recognize
-387	patternRecognition	1		15	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	match_recognize
+373	patternRecognition	1		1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	pattern
+374	patternRecognition	1		2	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	pattern
+375	patternRecognition	1		3	SELECT * FROM x MATCH_RECOGNIZE ( ORDER BY ? PATTERN ( $ ) DEFINE x AS ? )	pattern
+376	patternRecognition	1		4	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
+377	patternRecognition	1		5	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
+378	patternRecognition	1		6	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	pattern
+379	patternRecognition	1		7	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+380	patternRecognition	1		8	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+381	patternRecognition	1		9	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	pattern_clause
+382	patternRecognition	1		10	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	pattern_clause
+383	patternRecognition	1		11	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	pattern
+384	patternRecognition	1		12	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) AS x	pattern
+385	patternRecognition	1		13	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x ( x )	pattern
+386	patternRecognition	1		14	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	pattern
+387	patternRecognition	1		15	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	pattern
 388	patternRecognition	1		0	SELECT * FROM x	feature_absent
-390	rowsPerMatch	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-391	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-392	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-393	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-394	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-395	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	match_recognize
+390	rowsPerMatch	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	pattern
+391	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+392	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+393	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+394	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+395	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
 417	relationPrimary	5	tableFunctionInvocation	0	SELECT * FROM TABLE ( x ( ) )	unknown_table_function
 424	relationPrimary	8	nearest	0	SELECT * FROM NEAREST ( FROM x MATCH ? )	nearest
 454	tableFunctionCall	1		1	SELECT * FROM TABLE ( x ( ? , ? ) )	unknown_table_function
@@ -79,18 +79,18 @@ line	rule	alternative	label	clause	sql	gate
 2069	pivotColumns	2		g1.b1	SELECT * FROM x PIVOT ( ? FOR ( x , x ) IN ( ? ) )	pivot
 2070	pivotValueGroup	1		g1.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	pivot
 2071	pivotValueGroup	1		g2.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	pivot
-2072	patternRecognition	1		g1.b1.g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-2073	patternRecognition	1		g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-2074	patternRecognition	1		g1.b1.g2.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-2075	patternRecognition	1		g1.b1.g2.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-2076	patternRecognition	1		g1.b1.g3.b1	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-2077	patternRecognition	1		g1.b1.g4.b1	SELECT * FROM x MATCH_RECOGNIZE ( INITIAL PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-2078	patternRecognition	1		g1.b1.g4.b2	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	match_recognize
-2079	patternRecognition	1		g1.b1.g5.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	match_recognize
-2080	patternRecognition	1		g1.b1.g5.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	match_recognize
-2081	patternRecognition	1		g1.b1.g6.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	match_recognize
-2082	patternRecognition	1		g1.b1.g7.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	match_recognize
-2083	patternRecognition	1		g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	match_recognize
+2072	patternRecognition	1		g1.b1.g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	pattern
+2073	patternRecognition	1		g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	pattern
+2074	patternRecognition	1		g1.b1.g2.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
+2075	patternRecognition	1		g1.b1.g2.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
+2076	patternRecognition	1		g1.b1.g3.b1	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+2077	patternRecognition	1		g1.b1.g4.b1	SELECT * FROM x MATCH_RECOGNIZE ( INITIAL PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+2078	patternRecognition	1		g1.b1.g4.b2	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+2079	patternRecognition	1		g1.b1.g5.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	pattern_clause
+2080	patternRecognition	1		g1.b1.g5.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	pattern_clause
+2081	patternRecognition	1		g1.b1.g6.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	pattern
+2082	patternRecognition	1		g1.b1.g7.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	pattern
+2083	patternRecognition	1		g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	pattern
 2123	tableFunctionCall	1		g1.b1.g1.b1	SELECT * FROM TABLE ( x ( ? , ? ) )	unknown_table_function
 2124	tableFunctionCall	1		g1.b1	SELECT * FROM TABLE ( x ( ? ) )	unknown_table_function
 2125	tableFunctionCall	1		g2.b1.g1.b1	SELECT * FROM TABLE (generate_series(1, 2 COPARTITION (t, t), (u, u)))	table_function_argument_profile

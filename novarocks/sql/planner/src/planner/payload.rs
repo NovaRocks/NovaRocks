@@ -275,6 +275,17 @@ pub(crate) struct PlanWindowNode {
     pub output_columns: Vec<OutputColumn>,
 }
 
+/// Finds the matches of one row pattern in each ordered partition.
+#[derive(Clone, Debug)]
+pub(crate) struct PlanRowPatternNode {
+    pub spec: crate::common::RowPatternSpec<TypedExpr, SortItem>,
+    /// Partition columns that decide which instance receives a row.
+    pub effective_keys: Vec<ColumnId>,
+    pub local: Option<Box<crate::planner::physical::LocalWindowPlan>>,
+    /// Input columns of the first matched row, then the measures.
+    pub output_columns: Vec<OutputColumn>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PlanGenerateSeriesNode {

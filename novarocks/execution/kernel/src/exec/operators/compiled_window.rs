@@ -44,8 +44,8 @@ use novarocks_local_program::{
     ProgramRootRef, ProgramStateTemplate, WindowFrame, WindowFunctionKind,
 };
 use std::sync::Arc;
-mod history;
-mod keys;
+pub(super) mod history;
+pub(super) mod keys;
 mod lane;
 mod stream;
 use history::{Binding, CallInput};
@@ -53,7 +53,7 @@ use keys::{Boundary, Stream};
 use lane::Lane;
 use stream::{Arrival, Partition, Wait};
 #[path = "compiled_window_batch.rs"]
-mod output_batch;
+pub(super) mod output_batch;
 use super::compiled_expression::{RuntimeKernelControl, root_value_type_ref};
 use super::compiled_window_geometry::admit_frame;
 use super::output_batch::BatchedOutput;

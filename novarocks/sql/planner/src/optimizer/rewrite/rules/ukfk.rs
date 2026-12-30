@@ -29,7 +29,8 @@ use novarocks_scalar_types::{
 use crate::column_id::ColumnId;
 use crate::common::{JoinKind, binary_operator};
 use crate::optimizer::operator::{
-    FilterOp, LogicalJoinOp, Operator, ProjectOp, ScalarAggregateSpec, ScalarProjectItem, ScanOp,
+    FilterOp, LogicalJoinOp, Operator, ProjectOp, RowPatternOp, ScalarAggregateSpec,
+    ScalarProjectItem, ScanOp, WindowOp,
 };
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
@@ -594,8 +595,8 @@ fn output_column_name_map(expr: &OptExpr) -> HashMap<ColumnId, String> {
             .filter(|column| column.column_id != ColumnId::UNSET)
             .map(|column| (column.column_id, normalize_identifier(&column.name)))
             .collect(),
-        Operator::LogicalWindow(window) => window
-            .output_columns
+        Operator::LogicalWindow(WindowOp { output_columns, .. })
+        | Operator::LogicalRowPattern(RowPatternOp { output_columns, .. }) => output_columns
             .iter()
             .filter(|column| column.column_id != ColumnId::UNSET)
             .map(|column| (column.column_id, normalize_identifier(&column.name)))

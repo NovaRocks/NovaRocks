@@ -31,10 +31,9 @@ impl Writer {
         }
         // A parenthesized relation returns its actual child in AstBuilder.
         // This preserves nested recognition, aliases and sampled inputs.
-        self.character('(');
-        self.relation(&value.input)?;
+        self.relation_operand(&value.input)?;
         let child_end = self.parameter_events.len();
-        self.text(") MATCH_RECOGNIZE (");
+        self.text(" MATCH_RECOGNIZE (");
         if !value.partition_by.is_empty() {
             self.text("PARTITION BY ");
             self.expressions(&value.partition_by)?;

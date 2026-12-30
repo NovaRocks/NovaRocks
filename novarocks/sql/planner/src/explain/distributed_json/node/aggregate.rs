@@ -144,6 +144,49 @@ impl Context<'_> {
         Ok(())
     }
 
+    pub(super) fn row_pattern(
+        &self,
+        desc: &mut Description,
+        spec: &novarocks_physical_plan::RowPatternSpec,
+    ) -> Result<()> {
+        use crate::explain::row_pattern::{NavigationText, pattern_text};
+        if !spec.partition_by.is_empty() {
+            desc.put("partitionBy", self.list(&spec.partition_by)?);
+        }
+        if !spec.order_by.is_empty() {
+            let keys = spec
+                .order_by
+                .iter()
+                .map(|key| {
+                    Ok(format!(
+                        "{} {} NULLS {}",
+                        self.symbol(key.value)?,
+                        crate::explain::completed::sort_direction(key.direction),
+                        crate::explain::completed::null_ordering(key.null_ordering)
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            desc.put("orderBy", format!("[{}]", keys.join(", ")));
+        }
+        desc.details.push(format!(
+            "PATTERN {}",
+            pattern_text(&spec.pattern, &spec.labels)
+        ));
+        for read in spec.reads.iter().chain(&spec.measures) {
+            let source = self.symbol(read.source)?;
+            let source = NavigationText(&read.navigation, &spec.labels, source);
+            desc.assignment(self.symbol(read.output)?, &source.to_string());
+        }
+        for (label, condition) in &spec.definitions {
+            desc.details.push(format!(
+                "{} := {}",
+                spec.labels[label.index()],
+                self.expression(*condition)?
+            ));
+        }
+        Ok(())
+    }
+
     fn frame(&self, frame: WindowFrame) -> Result<String> {
         let units = match frame.units {
             WindowFrameUnits::Rows => "ROWS",

@@ -115,6 +115,14 @@ impl CompiledExprSet {
     pub fn input(&self, id: ExpressionUseId) -> Option<InputBinding> {
         self.inputs.get(&id).copied()
     }
+    /// The input channels one root reads, in use order. A channel read twice
+    /// is reported twice.
+    pub fn root_inputs(&self, root: RootOrdinal) -> impl Iterator<Item = InputBinding> + '_ {
+        self.inputs
+            .iter()
+            .filter(move |(id, _)| self.owners.get(id) == Some(&root))
+            .map(|(_, input)| *input)
+    }
     pub fn root_of_use(&self, id: ExpressionUseId) -> Option<RootOrdinal> {
         self.owners.get(&id).copied()
     }

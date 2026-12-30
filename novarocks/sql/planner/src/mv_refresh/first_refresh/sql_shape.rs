@@ -465,6 +465,9 @@ fn walk_factor(
         ast::Relation::Aliased(node) => walk_factor(&mut node.relation, visible_ctes, state),
         ast::Relation::Sampled(node) => walk_factor(&mut node.relation, visible_ctes, state),
         ast::Relation::Pivot(node) => walk_factor(&mut node.input, visible_ctes, state),
+        ast::Relation::PatternRecognition(node) => {
+            walk_factor(&mut node.input, visible_ctes, state)
+        }
         ast::Relation::Join(node) => {
             walk_factor(&mut node.left, visible_ctes, state);
             walk_factor(&mut node.right, visible_ctes, state);

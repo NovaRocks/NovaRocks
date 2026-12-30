@@ -421,9 +421,7 @@ impl Writer {
                 {
                     return Err(unsupported("a TABLESAMPLE around an implicit comma join"));
                 }
-                self.character('(');
-                self.relation(&value.relation)?;
-                self.character(')');
+                self.relation_operand(&value.relation)?;
                 self.text(match value.kind {
                     SamplingType::Bernoulli => " TABLESAMPLE BERNOULLI (",
                     SamplingType::System => " TABLESAMPLE SYSTEM (",
@@ -437,6 +435,18 @@ impl Writer {
                 self.advanced_relation(value)?
             }
         }
+        Ok(())
+    }
+
+    /// The input of a postfix clause. A second pair of parentheses around a
+    /// subquery would belong to its query.
+    pub(super) fn relation_operand(&mut self, value: &Relation) -> PrintResult {
+        if matches!(value, Relation::TableSubquery(_)) {
+            return self.relation(value);
+        }
+        self.character('(');
+        self.relation(value)?;
+        self.character(')');
         Ok(())
     }
 

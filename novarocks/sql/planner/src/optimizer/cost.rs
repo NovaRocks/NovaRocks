@@ -86,6 +86,7 @@ pub(crate) fn compute_cost(
         | Operator::LogicalLimit(_)
         | Operator::LogicalTopN(_)
         | Operator::LogicalWindow(_)
+        | Operator::LogicalRowPattern(_)
         | Operator::LogicalUnion(_)
         | Operator::LogicalIntersect(_)
         | Operator::LogicalExcept(_)
@@ -186,6 +187,7 @@ pub(crate) fn compute_cost(
         // Window, Repeat, Union, Intersect, Except, Values, GenerateSeries,
         // and CTE operators use a lightweight default.
         Operator::PhysicalWindow(_)
+        | Operator::PhysicalRowPattern(_)
         | Operator::PhysicalRepeat(_)
         | Operator::PhysicalChangeEventExpand(_)
         | Operator::LogicalContentApply(_)

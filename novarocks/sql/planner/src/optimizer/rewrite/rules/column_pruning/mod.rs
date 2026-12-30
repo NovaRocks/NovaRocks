@@ -30,6 +30,7 @@ pub(crate) mod prune_join;
 pub(crate) mod prune_limit;
 pub(crate) mod prune_project;
 pub(crate) mod prune_repeat;
+pub(crate) mod prune_row_pattern;
 pub(crate) mod prune_scan;
 pub(crate) mod prune_sort;
 pub(crate) mod prune_system_table;
@@ -61,6 +62,7 @@ pub(crate) fn all_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
         Box::new(prune_sort::PruneSortColumns),
         Box::new(prune_limit::PruneLimitColumns),
         Box::new(prune_window::PruneWindowColumns),
+        Box::new(prune_row_pattern::PruneRowPatternColumns),
         Box::new(prune_union::PruneUnionColumns),
         Box::new(prune_intersect::PruneIntersectColumns),
         Box::new(prune_except::PruneExceptColumns),

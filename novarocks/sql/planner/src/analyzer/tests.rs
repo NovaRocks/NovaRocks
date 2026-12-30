@@ -3714,6 +3714,7 @@ fn relation_contains_grouping_marker_literal(rel: &Relation) -> bool {
                 || relation_contains_grouping_marker_literal(&join.right)
         }
         Relation::Sampled(sampled) => relation_contains_grouping_marker_literal(&sampled.input),
+        Relation::RowPattern(pattern) => relation_contains_grouping_marker_literal(&pattern.input),
         Relation::Unnest(unnest) => unnest.args.iter().any(contains_grouping_marker_literal),
         Relation::SystemTable { .. }
         | Relation::Scan(_)

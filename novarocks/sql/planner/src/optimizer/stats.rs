@@ -238,6 +238,9 @@ pub(crate) fn derive_statistics(
                     &window.output_columns,
                 )
             }
+            Operator::LogicalRowPattern(pattern) | Operator::PhysicalRowPattern(pattern) => {
+                row_pattern_statistics(child_statistics(memo, &expr.children, 0), pattern)
+            }
             Operator::LogicalRepeat(repeat) | Operator::PhysicalRepeat(repeat) => {
                 let mut child = child_statistics(memo, &expr.children, 0);
                 let n = repeat.repeat_column_ref_list.len() as f64;
@@ -416,6 +419,22 @@ fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
         child.apply_row_bound(n.max(0.));
     }
     child.row_count_confidence = Confidence::Estimated;
+    child
+}
+
+/// Matches do not overlap, so each one consumes as many rows as the pattern
+/// has variables. Nothing estimates how many rows match.
+fn row_pattern_statistics(
+    mut child: Statistics,
+    pattern: &super::operator::RowPatternOp,
+) -> Statistics {
+    let rows_per_match = pattern.spec.pattern.labels().count() as f64;
+    child.filter = None;
+    child.output_row_count /= rows_per_match;
+    child.grounded_rows = child.grounded_rows.map(|rows| rows / rows_per_match);
+    child.row_count_confidence = Confidence::Estimated;
+    let measures = pattern.output_columns.len() - pattern.spec.measures.len();
+    child.append_outputs(&pattern.output_columns[measures..]);
     child
 }
 
@@ -2516,6 +2535,7 @@ fn derive_output_columns(
         Operator::LogicalAggregate(a) => a.output_columns.clone(),
         Operator::LogicalChangeEventExpand(e) => e.output_columns.clone(),
         Operator::LogicalWindow(w) => w.output_columns.clone(),
+        Operator::LogicalRowPattern(p) => p.output_columns.clone(),
         Operator::LogicalValues(v) => v.columns.clone(),
         Operator::LogicalSystemTable(v) => v.columns.clone(),
         Operator::LogicalCTEAnchor(_) => child_output_columns(memo, &expr.children, 1),
@@ -2606,6 +2626,7 @@ fn derive_output_columns(
             op.output_columns.clone()
         }
         Operator::PhysicalWindow(w) => w.output_columns.clone(),
+        Operator::PhysicalRowPattern(p) => p.output_columns.clone(),
         Operator::PhysicalValues(v) => v.columns.clone(),
         Operator::PhysicalSystemTable(v) => v.columns.clone(),
         Operator::PhysicalCTEAnchor(_) => child_output_columns(memo, &expr.children, 1),

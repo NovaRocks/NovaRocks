@@ -834,7 +834,7 @@ pub(crate) fn lower_join_with_creation<
     crate::creation::finish_attempt(result, work)
 }
 
-fn layout_role_channels(
+pub(crate) fn layout_role_channels(
     node: ProgramNodeId,
     role: ProgramChannelLayoutRole,
     types: impl IntoIterator<Item = FunctionValueType>,

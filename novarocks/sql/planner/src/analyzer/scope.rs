@@ -30,6 +30,8 @@ use novarocks_scalar_types::{
     CompileControlError, FunctionParameterTypes, FunctionValueType, PureCompileControl,
 };
 
+use super::row_pattern::PatternScope;
+
 type ScopedField = (
     Option<String>,
     String,
@@ -58,6 +60,8 @@ pub(super) struct AnalyzerScope {
     ambiguous_qualified: HashSet<(String, String)>,
     lambda_frames: RefCell<Vec<Vec<LambdaParam>>>,
     next_lambda_slot: Rc<Cell<i32>>,
+    /// Set inside DEFINE and MEASURES, where a name reads a matched row.
+    pattern: Option<Rc<PatternScope>>,
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +81,19 @@ impl AnalyzerScope {
             ambiguous_qualified: HashSet::new(),
             lambda_frames: RefCell::default(),
             next_lambda_slot: Rc::default(),
+            pattern: None,
         }
+    }
+
+    pub(super) fn inside_pattern(&self, pattern: Rc<PatternScope>) -> Self {
+        Self {
+            pattern: Some(pattern),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn pattern(&self) -> Option<&PatternScope> {
+        self.pattern.as_deref()
     }
 
     pub(super) fn inside_lambda(&self) -> bool {

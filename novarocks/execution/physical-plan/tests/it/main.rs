@@ -35,6 +35,7 @@ mod partitioning;
 mod plan;
 mod properties;
 mod property_law;
+mod row_pattern;
 mod runtime_filter;
 mod runtime_filter_binding;
 mod runtime_filter_wait;

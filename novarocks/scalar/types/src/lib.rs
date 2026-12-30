@@ -106,8 +106,12 @@ pub use value_type::{
 };
 mod operator_function;
 pub use operator_function::{ComparisonDomain, OperatorFunction};
+mod row_pattern;
 mod value_arithmetic;
 mod value_projection;
+pub use row_pattern::{
+    RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead, RowPatternTerm,
+};
 mod window;
 
 pub use type_fingerprint::{

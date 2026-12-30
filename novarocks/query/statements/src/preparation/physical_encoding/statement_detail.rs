@@ -123,6 +123,7 @@ fn operator_name(kind: &NodeKind) -> &'static str {
         NodeKind::LocalExchange(_) => "localExchange",
         NodeKind::RowNumber(_) => "rowNumber",
         NodeKind::Window(_) => "window",
+        NodeKind::RowPattern(_) => "patternRecognition",
         NodeKind::SetOp { .. } => "setOp",
         NodeKind::Values { .. } => "values",
         NodeKind::SystemRelation { .. } => "systemRelation",

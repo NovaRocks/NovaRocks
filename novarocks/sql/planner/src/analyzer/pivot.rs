@@ -171,7 +171,7 @@ impl AnalyzerContext<'_> {
             None => group
                 .values
                 .iter()
-                .map(pivot_label)
+                .map(expression_text)
                 .collect::<Result<Vec<_>, _>>()?
                 .join("_"),
         };
@@ -211,7 +211,7 @@ impl AnalyzerContext<'_> {
         }
         if !expression_is_deterministic(&typed, self.control).map_err(semantic_comparison_error)? {
             return Err(not_constant(
-                format!("be non-deterministic: {}", pivot_label(value)?),
+                format!("be non-deterministic: {}", expression_text(value)?),
                 value.span(),
             ));
         }
@@ -302,7 +302,7 @@ impl AnalyzerContext<'_> {
                 AnalyzeErrorKind::ExpressionNotAggregate,
                 format!(
                     "PIVOT expression must contain an aggregate function: {}",
-                    pivot_label(slot)?
+                    expression_text(slot)?
                 ),
                 slot.span(),
             ));
@@ -590,7 +590,10 @@ fn both(left: TypedExpr, right: TypedExpr) -> TypedExpr {
     }
 }
 
-fn resolved_query(select: ResolvedSelect, output_columns: Vec<OutputColumn>) -> ResolvedQuery {
+pub(super) fn resolved_query(
+    select: ResolvedSelect,
+    output_columns: Vec<OutputColumn>,
+) -> ResolvedQuery {
     ResolvedQuery {
         body: QueryBody::Select(select),
         order_by: Vec::new(),
@@ -602,7 +605,8 @@ fn resolved_query(select: ResolvedSelect, output_columns: Vec<OutputColumn>) -> 
     }
 }
 
-fn pivot_label(value: &ast::Expr) -> Result<String, AnalyzeError> {
+/// The text of an expression in names and messages.
+pub(super) fn expression_text(value: &ast::Expr) -> Result<String, AnalyzeError> {
     label::label(value)
         .map_err(|error| AnalyzeError::unsupported_expression(error.to_string(), value.span()))
 }

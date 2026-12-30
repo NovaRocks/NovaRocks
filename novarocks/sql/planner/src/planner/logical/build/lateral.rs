@@ -825,6 +825,13 @@ fn node_reads(kind: &LogicalPlanKind, columns: &HashSet<ColumnId>) -> bool {
             )
             .any(read)
         }),
+        // The conditions reference only the columns that `reads` creates.
+        LogicalPlanKind::RowPattern(pattern) => {
+            let spec = &pattern.spec;
+            spec.partition_by.iter().any(read)
+                || spec.order_by.iter().any(|key| read(&key.expr))
+                || spec.read_sources().any(|id| columns.contains(&id))
+        }
         LogicalPlanKind::TableFunction(function) => function.args.iter().any(read),
         LogicalPlanKind::Aggregate(aggregate) => {
             aggregate.group_by.iter().any(read)

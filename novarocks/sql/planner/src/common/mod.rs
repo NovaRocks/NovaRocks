@@ -25,6 +25,7 @@ pub(crate) mod negation;
 pub(crate) mod plan_hints;
 pub(crate) mod preimage;
 pub(crate) mod row_lineage;
+pub(crate) mod row_pattern;
 pub(crate) mod schema;
 
 #[allow(unused_imports)]
@@ -39,5 +40,6 @@ pub(crate) use plan_hints::{ApplyKind, SqlTopNType};
 pub(crate) use row_lineage::{
     ICEBERG_FILE_PATH_COL, ICEBERG_LAST_UPDATED_SEQ_COL, ICEBERG_ROW_ID_COL, ICEBERG_ROW_POS_COL,
 };
+pub(crate) use row_pattern::{PatternRead, RowPatternSpec};
 pub use schema::CteId;
 pub(crate) use schema::OutputColumn;

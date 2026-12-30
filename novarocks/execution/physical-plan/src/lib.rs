@@ -36,6 +36,7 @@ mod package;
 mod plan;
 mod relation;
 mod resource;
+mod row_pattern;
 mod runtime_filter_binding;
 mod structure_input;
 mod system_relation;
@@ -73,6 +74,7 @@ pub use package::*;
 
 pub use plan::*;
 pub use relation::*;
+pub use row_pattern::*;
 pub use runtime_filter_binding::*;
 pub use structure_input::FragmentStructureInput;
 pub use validation::*;

@@ -113,7 +113,7 @@ impl FragmentBuilder {
     }
 
     /// Exact input declarations, in the node's input order. A Scan sees only
-    /// its connector outputs.
+    /// its connector outputs, and a row pattern only its declared reads.
     pub fn node_ports(&self, node: NodeId) -> Result<Vec<ExprPort>, BuildError> {
         let definition = self
             .nodes
@@ -123,6 +123,9 @@ impl FragmentBuilder {
             NodeKind::Scan {
                 connector_outputs, ..
             } => vec![connector_outputs.iter().map(|(_, v)| *v).collect()],
+            NodeKind::RowPattern(spec) => {
+                vec![spec.reads.iter().map(|read| read.output).collect()]
+            }
             _ => definition
                 .inputs
                 .iter()
@@ -991,6 +994,39 @@ impl FragmentBuilder {
                 columns: output,
             },
             kind,
+        })
+    }
+
+    /// Adds a row pattern over ordered, colocated partitions. Matches stay
+    /// where their partition is but promise no order.
+    pub fn add_row_pattern(
+        &mut self,
+        node: NodeId,
+        input: NodeId,
+        spec: crate::RowPatternSpec,
+    ) -> Result<(), BuildError> {
+        let source = self
+            .nodes
+            .get(&input)
+            .ok_or(BuildError::UndefinedInput { node, input })?;
+        let required = source.output_properties.clone();
+        let columns = source
+            .data_output_columns()
+            .iter()
+            .copied()
+            .chain(spec.measures.iter().map(|measure| measure.output))
+            .collect();
+        self.insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: node,
+            inputs: Box::from([input]),
+            output_properties: crate::PhysicalProperties {
+                ordering: Box::default(),
+                ..required.clone()
+            },
+            required_inputs: Box::from([required]),
+            output: OutputPort { node, columns },
+            kind: NodeKind::RowPattern(spec),
         })
     }
 

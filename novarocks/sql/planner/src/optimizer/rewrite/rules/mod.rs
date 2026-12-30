@@ -115,6 +115,7 @@ mod tests {
                 "PruneLimitColumns",
                 "PruneProjectColumns",
                 "PruneRepeatColumns",
+                "PruneRowPatternColumns",
                 "PruneScanColumns",
                 "PruneSortColumns",
                 "PruneSystemTableColumns",

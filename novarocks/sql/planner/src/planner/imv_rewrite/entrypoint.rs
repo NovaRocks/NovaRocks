@@ -408,6 +408,18 @@ fn collect_plan_column_ids(plan: &LogicalPlanNode, max_id: &mut u32) {
             }
             collect_output_columns(&window.output_columns, max_id);
         }
+        LogicalPlanKind::RowPattern(pattern) => {
+            let spec = &pattern.spec;
+            let conditions = spec.definitions.iter().map(|(_, condition)| condition);
+            for expr in spec.partition_by.iter().chain(conditions) {
+                collect_expr_column_ids(expr, max_id);
+            }
+            collect_sort_items(&spec.order_by, max_id);
+            for column_id in spec.created_columns() {
+                collect_column_id(column_id, max_id);
+            }
+            collect_output_columns(&pattern.output_columns, max_id);
+        }
         LogicalPlanKind::GenerateSeries(generate) => {
             collect_column_id(generate.output_column_id, max_id);
         }

@@ -52,6 +52,8 @@ pub enum ProgramChannelLayoutRole {
     JoinLeft,
     JoinRight,
     JoinScope,
+    /// The navigated reads that row pattern conditions consume.
+    RowPatternReads,
 }
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProgramChannelSite {
@@ -728,6 +730,36 @@ impl ChannelValidation<'_> {
                         same_value(self.output(node_id, ordinal)?, expected, false, work)?;
                     }
                 }
+                ProgramNodeKind::RowPattern { input, spec } => {
+                    let passed = node.output_layout().slots().len() - spec.measures.len();
+                    for ordinal in 0..passed {
+                        same_value(
+                            self.output(node_id, ordinal)?,
+                            self.output(*input, ordinal)?,
+                            false,
+                            work,
+                        )?;
+                    }
+                    for (role, reads) in [
+                        (Role::RowPatternReads, &spec.reads),
+                        (Role::NodeOutput, &spec.measures),
+                    ] {
+                        for read in reads {
+                            work.step()?;
+                            let target = self.actual_slot(node_id, role, read.output)?;
+                            // A label can lack a matching row.
+                            if !target.nullable() {
+                                return Err(ProgramChannelTypeError::TypeMismatch);
+                            }
+                            same_value(
+                                self.actual_slot(*input, Role::NodeOutput, read.source)?,
+                                target,
+                                true,
+                                work,
+                            )?;
+                        }
+                    }
+                }
                 ProgramNodeKind::TableWriter {
                     projection,
                     writer_multiplex_layout,
@@ -1116,6 +1148,9 @@ fn layout_for<'a>(
                 join_scope_layout, ..
             },
         ) => Some(join_scope_layout),
+        (Role::RowPatternReads, ProgramNodeKind::RowPattern { spec, .. }) => {
+            Some(&spec.reads_layout)
+        }
         _ => None,
     }
 }
@@ -1133,6 +1168,7 @@ fn visit_layouts<E>(
         Role::JoinLeft,
         Role::JoinRight,
         Role::JoinScope,
+        Role::RowPatternReads,
     ] {
         if let Some(layout) = layout_for(kind, output, role) {
             visit(role, layout)?;

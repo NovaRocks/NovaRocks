@@ -1022,7 +1022,9 @@ impl ContractLoweringVisitor<'_> {
         self.work.flush()?;
         match origin {
             // Independently produced counters have no row-input NULL propagation.
+            // A pattern read admits NULL for a missing row from the start.
             ValueOrigin::JoinMark { .. }
+            | ValueOrigin::RowPatternRead { .. }
             | ValueOrigin::Summary { .. }
             | ValueOrigin::ConnectorField { .. } => {}
             ValueOrigin::Expr { node, root } => {
@@ -1296,6 +1298,7 @@ impl ContractLoweringVisitor<'_> {
                     | NodeKind::WriteLayoutKey { .. }
                     | NodeKind::PersistentGroupingHash { .. }
                     | NodeKind::ContentApply(_)
+                    | NodeKind::RowPattern(_)
                     | NodeKind::PositionShard(_) => {}
                     NodeKind::Scan { .. }
                     | NodeKind::Filter { .. }

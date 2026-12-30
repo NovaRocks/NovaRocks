@@ -278,7 +278,12 @@ message ValueOrigin {
     WriterDerivedOrigin writer_derived = 9;
     SummaryField summary = 12;
     uint32 join_mark_node_id = 11;
+    RowPatternReadOrigin row_pattern_read = 13;
   }
+}
+message RowPatternReadOrigin {
+  optional uint32 node_id = 1;
+  uint32 read_ordinal = 2;
 }
 enum SummaryKind {
   SUMMARY_KIND_UNSPECIFIED = 0;
@@ -662,6 +667,7 @@ message PhysicalNode {
     ContentApplyNode content_apply = 31;
     PersistentGroupingHashNode persistent_grouping_hash = 32;
     LocalExchangeNode local_exchange = 33;
+    RowPatternNode row_pattern = 34;
   }
 }
 message PersistentGroupingHashNode {
@@ -893,6 +899,33 @@ message WindowNode {
     novarocks.physical_control_v2.Empty analytic = 5;
     RowNumberNode row_number = 6;
   }
+}
+message RowPatternNode {
+  repeated uint32 partition_by_value_ids = 1;
+  repeated OrderingKey order_by = 2;
+  // Primary pattern variables. Every label field is an ordinal in this list.
+  repeated string labels = 3;
+  // Postfix steps that combine into exactly one pattern.
+  repeated RowPatternTerm pattern = 4;
+  repeated RowPatternRead reads = 5;
+  repeated RowPatternDefinition definitions = 6;
+  repeated RowPatternRead measures = 7;
+}
+message RowPatternTerm {
+  oneof kind {
+    uint32 label = 1;
+    uint32 concatenation = 2;
+  }
+}
+message RowPatternRead {
+  optional uint32 source_value_id = 1;
+  // Ascending. Empty means the last matched row, whatever its label is.
+  repeated uint32 labels = 2;
+  optional uint32 output_value_id = 3;
+}
+message RowPatternDefinition {
+  uint32 label = 1;
+  optional uint32 root_ordinal = 2;
 }
 message SetOperationNode {
   SetOperationKind kind = 1;

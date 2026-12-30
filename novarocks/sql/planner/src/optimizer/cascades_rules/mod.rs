@@ -45,6 +45,7 @@ pub(crate) fn all_implementation_rules() -> Vec<Box<dyn Rule>> {
         Box::new(implement::AssertOneRowToPhysical),
         Box::new(implement::TopNToPhysical), // NEW
         Box::new(implement::WindowToPhysical),
+        Box::new(implement::RowPatternToPhysical),
         Box::new(implement::CTEAnchorToPhysical),
         Box::new(implement::CTEProduceToPhysical),
         Box::new(implement::CTEConsumeToPhysical),
