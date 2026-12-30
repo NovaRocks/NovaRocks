@@ -89,7 +89,7 @@ async fn request(
         for _ in 0..=REDIRECTS {
             // Plain HTTP needs no trust roots unless redirected to HTTPS.
             if url.scheme() == "https" && tls.is_none() {
-                tls = Some(Arc::new(client_tls(None, None)?));
+                tls = Some(Arc::new(client_tls(None)?));
             }
             let (socket, stream) = timeout(CONNECT, connect(&url, tls.as_ref()))
                 .await

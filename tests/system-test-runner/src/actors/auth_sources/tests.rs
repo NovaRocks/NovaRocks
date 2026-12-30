@@ -108,3 +108,37 @@ async fn directory_holds_only_the_target_bind_and_releases_on_disconnect() -> Re
     assert_eq!(proxy.binds("u"), 2);
     proxy.close()
 }
+
+#[tokio::test]
+async fn directory_adds_references_unless_the_client_manages_them() -> Result<()> {
+    // One SearchResultDone per request, for message IDs 1 and 2.
+    let upstream = Listener::start(None, false, |mut client| async move {
+        let mut buf = [0; 512];
+        for id in 1.. {
+            if client.read(&mut buf).await? == 0 {
+                break;
+            }
+            let done = [0x30, 12, 2, 1, id, 0x65, 7, 10, 1, 0, 4, 0, 4, 0];
+            client.write_all(&done).await?;
+        }
+        Ok(())
+    })?;
+    let mut proxy = LdapProxy::start(upstream.address, None, false)?;
+    proxy.referral(Some("ldap://elsewhere"));
+    let (connection, mut ldap) = ldap3::LdapConnAsync::new(&proxy.url()).await?;
+    let driver = tokio::spawn(connection.drive());
+    for managed in [false, true] {
+        if managed {
+            ldap.with_controls(ldap3::controls::ManageDsaIt);
+        }
+        let result = ldap
+            .with_timeout(Duration::from_secs(5))
+            .search(BASE, ldap3::Scope::Base, "(uid=a)", ["1.1"])
+            .await?;
+        // The library collects references apart from entries.
+        assert_eq!(result.1.refs.is_empty(), managed);
+    }
+    drop(ldap);
+    driver.await??;
+    proxy.close()
+}

@@ -736,7 +736,8 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 - [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md)）
 
 - [ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) — 查询级失败域与有界等待，如何结算原语句、移交等待责任、区分本地分离与实际退休并限制角色关闭等待（active，部分替代 ADR-0198、0217、工作凭证 ADR-0218 和 ADR-0237）（算子工作不再保留未决退出，由 ADR-0387 更新）（Root 编码由 ADR-0393 更新）（[ADR-0414](ADR-0414-own-statement-admission-delivery-and-execution-separately.md) 更新实际作业监督方式，保留首因、限时等待和真实退出）
-- [ADR-0357](ADR-0357-own-directory-logins-and-verification-keys-per-role.md) — 角色如何共享目录登录、选择验签资源及监督密钥轮换与退出（active，补充 ADR-0334）
+- [ADR-0468](ADR-0468-look-up-ldap-groups-under-shared-directory-rules.md) — 登录与取组怎样共用目录连接规则，目录答不出时何时算没有组、何时让请求失败（active，补充 ADR-0334 和 ADR-0357）
+- [ADR-0357](ADR-0357-own-directory-logins-and-verification-keys-per-role.md) — 角色如何共享目录登录、选择验签资源及监督密钥轮换与退出（active，补充 ADR-0334，取组和连接规则见 ADR-0468）
 - [ADR-0444](ADR-0444-authenticate-oauth2-access-tokens-at-the-coordinator.md) — FE 如何区分 OAuth2 与 JWT，保留挑战顺序并交接已映射身份（active）
 - [ADR-0447](ADR-0447-deliver-browser-login-results-on-the-original-coordinator.md) — CLI 与 JDBC 如何从原 FE 取得浏览器授权结果并独立重发 SQL（active）
 - [ADR-0457](ADR-0457-renew-coordinator-sessions-before-sql-admission.md) — FE 怎样验证会话、按需续期并把重发留给客户端（active）
@@ -1104,7 +1105,8 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - [ADR-0362](ADR-0362-authorize-original-operations-with-role-local-policies.md) — 原语句、元数据和查询控制如何使用可刷新的系统与实例策略（active，部分替代 ADR-0102、0334、0335，保留原取消、认证、登记与结算）
 - [ADR-0344](ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md) — FE 从常规轮结束计时，准入和重试按实际绑定补扫（active，部分替代 ADR-0338）
 - [ADR-0338](ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md) — FE 按来源反查并回湖核验 MV，角色启动移除本地库（active，部分替代 ADR-0294、0122、0143）。后台发现和重启后的冷索引窗口由 ADR-0344 补充裁决。答复空间规则由 ADR-0374 取代，公开名上限和资格核验保留
-- [ADR-0357](ADR-0357-own-directory-logins-and-verification-keys-per-role.md) — 角色如何共享目录登录、选择验签资源及监督密钥轮换与退出（active，补充 ADR-0334）
+- [ADR-0468](ADR-0468-look-up-ldap-groups-under-shared-directory-rules.md) — 登录与取组怎样共用目录连接规则，目录答不出时何时算没有组、何时让请求失败（active，补充 ADR-0334 和 ADR-0357）
+- [ADR-0357](ADR-0357-own-directory-logins-and-verification-keys-per-role.md) — 角色如何共享目录登录、选择验签资源及监督密钥轮换与退出（active，补充 ADR-0334，取组和连接规则见 ADR-0468）
 - [ADR-0334](ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md) — 角色主监听怎样取得客户端身份、冻结语句用户和组并隔离节点公告与数据源凭据（active，部分替代 ADR-0203、0217、角色配置 0282 和 0310）（保留认证和登记，冒充及查询权限见 ADR-0362）
 
 - [ADR-0298](ADR-0298-bind-trino-session-properties-to-role-and-query-owners.md) — Trino 会话缺省如何归消费角色与 catalog 实例，显式覆盖如何随原语句生效（active）

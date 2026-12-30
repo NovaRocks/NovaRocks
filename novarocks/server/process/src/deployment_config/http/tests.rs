@@ -303,7 +303,7 @@ fn selected_ldap_templates_are_validated_after_resolution_and_mode_selection() {
             ("ldap.user-bind-pattern=${USER}\nldap.user-base-dn=private-base\nldap.group-auth-pattern=(uid=private-fixed)".to_owned(),"ldap.group-auth-pattern","${USER}"),
             (format!("{service}ldap.group-auth-pattern=(uid=private-fixed)"),"ldap.group-auth-pattern","${USER}"),
             ("file.password-file=private-path".to_owned(),"file.password-file","Unsupported"),
-            ("ldap.user-bind-pattern=uid=${USER}\nldap.ssl.keystore.path=etc/private.jks".to_owned(),"ldap.ssl.keystore.path","PEM"),
+            ("ldap.user-bind-pattern=uid=${USER}\nldap.ssl.keystore.path=etc/private.jks".to_owned(),"ldap.ssl.keystore.path","Cannot read the file"),
         ] {
             fs::write(etc.join("c"),format!("{plugin}{body}")).unwrap();
             let failure = try_prepare(root.path(),role,settings).err().unwrap();
@@ -359,4 +359,261 @@ fn jwt_requires_a_source_and_rejects_client_overrides() {
             Some("jwk.http-client.connect-timeout")
         );
     }
+}
+
+const LDAP_LOGIN: &str = "password-authenticator.name=ldap\nldap.user-bind-pattern=uid=${USER}\n";
+const LDAP_GROUPS: &str =
+    "group-provider.name=ldap\nldap.admin-user=\nldap.admin-password=\nldap.user-base-dn=\n";
+
+/// Prepare one selected LDAP plugin file, whose own keys start with `plugin`.
+fn try_ldap(role: ClusterRole, plugin: &str, body: &str) -> Result<EffectiveReport, Diagnostic> {
+    let root = tempfile::tempdir().unwrap();
+    let etc = root.path().join("role");
+    fs::create_dir_all(&etc).unwrap();
+    let certificate = rcgen::generate_simple_self_signed(["directory.test".to_owned()]).unwrap();
+    fs::write(etc.join("ca.pem"), certificate.cert.pem()).unwrap();
+    let (file, settings) = if plugin == LDAP_LOGIN {
+        (
+            "password-authenticator.properties",
+            "http-server.authentication.type=PASSWORD\nhttp-server.process-forwarded=ACCEPT\n",
+        )
+    } else {
+        ("group-provider.properties", "")
+    };
+    fs::write(etc.join(file), format!("{plugin}{body}")).unwrap();
+    try_prepare(root.path(), role, settings).map(|(_, report)| report)
+}
+
+#[test]
+fn both_ldap_plugins_accept_trino_connection_settings() {
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        for plugin in [LDAP_LOGIN, LDAP_GROUPS] {
+            for body in [
+                "ldap.url=ldap://a ldaps://b:636/dc=x\nldap.allow-insecure=true",
+                // Malformed addresses fail when they are used.
+                "ldap.url=ldaps://a,ldaps://b",
+                "ldap.url=ldaps://a ldap://b\nldap.timeout.connect=0s\nldap.timeout.read=0s",
+                "ldap.url=ldaps://a\nldap.ssl.truststore.path=etc/ca.pem\nldap.ssl.truststore.password=ignored",
+                "ldap.url=ldaps://a\nldap.ssl-trust-certificate=etc/ca.pem",
+                "ldap.url=ldap://a\nldap.allow-insecure=TRUE\nldap.ignore-referrals=true",
+                "ldap.url=ldaps://a\nldap.ssl.keystore.password=\nldap.ssl.truststore.password=",
+            ] {
+                if let Err(error) = try_ldap(role, plugin, body) {
+                    panic!("{plugin}{body}: {error}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_ldap_connection_settings_name_their_line() {
+    let missing = DiagnosticKind::MissingValue;
+    let invalid = DiagnosticKind::InvalidValue;
+    let tls = "ldap.url=ldaps://a\n";
+    for plugin in [LDAP_LOGIN, LDAP_GROUPS] {
+        for (body, key, kind) in [
+            ("".to_owned(), "ldap.url", missing),
+            ("ldap.url=a:636".to_owned(), "ldap.url", invalid),
+            ("ldap.url=LDAPS://a".to_owned(), "ldap.url", invalid),
+            (
+                "ldap.url=ldap://a ldaps://b".to_owned(),
+                "ldap.url",
+                invalid,
+            ),
+            (
+                format!("{tls}ldap.allow-insecure=maybe"),
+                "ldap.allow-insecure",
+                invalid,
+            ),
+            (
+                format!("{tls}ldap.timeout.read=-1s"),
+                "ldap.timeout.read",
+                invalid,
+            ),
+            (
+                format!("{tls}ldap.ssl.keystore.path=etc/ca.pem"),
+                "ldap.ssl.keystore.path",
+                invalid,
+            ),
+            (
+                format!("{tls}ldap.ssl-trust-certificate=etc/private-ca.jks"),
+                "ldap.ssl-trust-certificate",
+                invalid,
+            ),
+            (
+                format!(
+                    "{tls}ldap.ssl.truststore.path=etc/ca.pem\nldap.ssl-trust-certificate=etc/ca.pem"
+                ),
+                "ldap.ssl.truststore.path",
+                DiagnosticKind::AliasConflict,
+            ),
+        ] {
+            let error = try_ldap(ClusterRole::Coordinator, plugin, &body).unwrap_err();
+            assert_eq!(error.source.key.as_deref(), Some(key), "{body}: {error}");
+            assert_eq!(error.kind, kind, "{body}");
+            let line = plugin.lines().count()
+                + body
+                    .lines()
+                    .position(|line| line.starts_with(&format!("{key}=")))
+                    .unwrap_or(0)
+                + 1;
+            assert_eq!(error.source.line, (kind != missing).then_some(line));
+            assert!(!error.to_string().contains("private-"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn ldap_group_settings_follow_the_selected_lookup() {
+    let url = "ldap.url=ldaps://a\n";
+    let search = format!("{url}ldap.use-group-filter=true\nldap.group-base-dn=\n");
+    for body in [
+        url.to_owned(),
+        // Filters are checked by each lookup, not at startup.
+        format!("{url}ldap.user-search-filter=((uid={{0}}))\nldap.user-member-of-attribute=groups"),
+        format!(
+            "{url}ldap.use-group-filter=false\nldap.group-name-attribute=\ngroup-provider.group-case=uPPer"
+        ),
+        search.clone(),
+        format!("{search}ldap.group-search-filter=\nldap.group-search-member-attribute="),
+    ] {
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            if let Err(error) = try_ldap(role, LDAP_GROUPS, &body) {
+                panic!("{body}: {error}");
+            }
+        }
+    }
+    let unsupported = DiagnosticKind::UnsupportedPlugin(crate::deployment_config::Impact::Security);
+    for (body, key, kind) in [
+        (
+            format!("{url}ldap.use-group-filter=true"),
+            "ldap.group-base-dn",
+            DiagnosticKind::MissingValue,
+        ),
+        (
+            format!("{url}ldap.group-base-dn=ou=g"),
+            "ldap.group-base-dn",
+            DiagnosticKind::WrongBinding,
+        ),
+        (
+            format!("{url}ldap.group-search-filter=(cn=a)"),
+            "ldap.group-search-filter",
+            DiagnosticKind::WrongBinding,
+        ),
+        (
+            format!("{url}ldap.group-search-member-attribute=member"),
+            "ldap.group-search-member-attribute",
+            DiagnosticKind::WrongBinding,
+        ),
+        (
+            format!("{search}ldap.user-member-of-attribute=memberOf"),
+            "ldap.user-member-of-attribute",
+            DiagnosticKind::WrongBinding,
+        ),
+        (
+            format!("{url}ldap.user-member-of-attribute="),
+            "ldap.user-member-of-attribute",
+            DiagnosticKind::InvalidValue,
+        ),
+        (
+            format!("{url}group-provider.group-case=title"),
+            "group-provider.group-case",
+            DiagnosticKind::InvalidValue,
+        ),
+        (
+            format!("{url}ldap.group-search-mode=NESTED"),
+            "ldap.group-search-mode",
+            unsupported,
+        ),
+        (
+            format!("{url}file.group-file=a"),
+            "file.group-file",
+            unsupported,
+        ),
+        (format!("{url}ldap.bind-dn=a"), "ldap.bind-dn", unsupported),
+    ] {
+        let error = try_ldap(ClusterRole::Coordinator, LDAP_GROUPS, &body).unwrap_err();
+        assert_eq!(error.source.key.as_deref(), Some(key), "{body}: {error}");
+        assert_eq!(error.kind, kind, "{body}");
+    }
+    for key in [
+        "ldap.admin-user",
+        "ldap.admin-password",
+        "ldap.user-base-dn",
+    ] {
+        let plugin = LDAP_GROUPS.replace(&format!("{key}=\n"), "");
+        let error = try_ldap(ClusterRole::Worker, &plugin, url).unwrap_err();
+        assert_eq!(error.source.key.as_deref(), Some(key));
+        assert_eq!(error.kind, DiagnosticKind::MissingValue);
+    }
+}
+
+#[test]
+fn ldap_passwords_are_redacted_from_the_preview() {
+    let plugin = "group-provider.name=ldap\nldap.admin-user=cn=private-admin\nldap.admin-password=private-one\nldap.user-base-dn=ou=private-people\n";
+    let body = "ldap.url=ldaps://a\nldap.ssl.truststore.path=etc/ca.pem\nldap.ssl.truststore.password=private-two\nldap.ssl.keystore.password=private-three\n";
+    let report = try_ldap(ClusterRole::Coordinator, plugin, body).unwrap();
+    for key in [
+        "ldap.admin-password",
+        "ldap.ssl.truststore.password",
+        "ldap.ssl.keystore.password",
+    ] {
+        assert_eq!(fact(&report, key).runtime, RuntimeState::Redacted);
+    }
+    assert!(!format!("{report:?}").contains("private-"));
+}
+
+#[test]
+fn omitted_ldap_group_settings_use_trino_defaults() {
+    use novarocks_http_security::config::{GroupCase, GroupConfig, GroupLookup};
+    let groups = |body: &str| {
+        let root = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            ("config.properties", "coordinator=true\n".to_owned()),
+            (
+                "node.properties",
+                format!("node.data-dir={}\n", root.path().join("state").display()),
+            ),
+            (
+                "group-provider.properties",
+                format!("{LDAP_GROUPS}ldap.url=ldaps://a\n{body}"),
+            ),
+        ] {
+            fs::write(root.path().join(file), text).unwrap();
+        }
+        let mut directory = RoleDirectory::read_with_env(
+            root.path(),
+            root.path(),
+            &root.path().join("install"),
+            ClusterRole::Coordinator,
+            false,
+            |_| None,
+        )
+        .unwrap();
+        match security_plugins(&mut directory, false).unwrap().groups {
+            Some(GroupConfig::Ldap(groups)) => *groups,
+            _ => panic!("expected LDAP groups"),
+        }
+    };
+    let default = groups("");
+    assert_eq!(default.user_filter, "(uid={0})");
+    assert_eq!(default.name_attribute, "cn");
+    assert!(matches!(default.case, GroupCase::Keep));
+    assert!(matches!(
+        &default.lookup,
+        GroupLookup::MemberOf { attribute } if attribute == "memberOf"
+    ));
+    let connection = &default.connection;
+    assert_eq!(connection.url, "ldaps://a");
+    assert!(connection.tls.is_some());
+    assert!(!connection.force_tls && !connection.ignore_referrals);
+    assert_eq!(connection.connect_timeout, Duration::from_secs(60));
+    assert_eq!(connection.read_timeout, Duration::from_secs(60));
+    let search = groups("ldap.use-group-filter=true\nldap.group-base-dn=ou=g\n");
+    assert!(matches!(
+        &search.lookup,
+        GroupLookup::Search { base, filter: None, member_attribute }
+            if base == "ou=g" && member_attribute == "member"
+    ));
 }

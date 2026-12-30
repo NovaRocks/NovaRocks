@@ -881,11 +881,14 @@ async fn submitting_with_password_freezes_groups_before_the_first_claim() {
             }
             .into(),
         ],
-        groups: Some(GroupFile {
-            path: group_path.clone(),
-            refresh: Duration::from_millis(1),
-            case: GroupCase::Keep,
-        }),
+        groups: Some(
+            GroupFile {
+                path: group_path.clone(),
+                refresh: Duration::from_millis(1),
+                case: GroupCase::Keep,
+            }
+            .into(),
+        ),
     })
     .unwrap()
     .start(1)
@@ -1473,11 +1476,14 @@ async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_def
         oauth2: None,
         jwt: None,
         passwords: vec![],
-        groups: Some(GroupFile {
-            path: groups.clone(),
-            refresh: Duration::from_millis(1),
-            case: GroupCase::Keep,
-        }),
+        groups: Some(
+            GroupFile {
+                path: groups.clone(),
+                refresh: Duration::from_millis(1),
+                case: GroupCase::Keep,
+            }
+            .into(),
+        ),
     })
     .unwrap()
     .with_access_control(policy.clone())

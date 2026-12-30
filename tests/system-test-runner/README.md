@@ -63,10 +63,12 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 | 显式成员 | 需要的外部输入 | 验证对象 |
 |---|---|---|
-| `auth-2/ldap-bind` | OpenLDAP、Trino JDBC | 两种绑定、组撤销、缓存到期、转介、超时、按 ID 重新认证和原分页权限 |
+| `auth-2/ldap-bind` | OpenLDAP、Trino JDBC | 两种绑定、组撤销、缓存到期、转介、超时、多地址与地址路径、按 ID 重新认证和原分页权限 |
 | `auth-2/ldap-concurrency` | OpenLDAP | FE 与一台 BE 各自的跨插件 200 个许可、撤回和同凭据共享 |
 | `auth-2/jwt-keys` | Trino JDBC | 两类本地密钥、HTTP 与 HTTPS 签发方、连续失败及成功撤钥 |
 | `auth-2/mixed-identity` | OpenLDAP | 挑战顺序、协议与用户映射、双监听共用刷新、登录期间的公告和分页进展 |
+| `auth-10/ldap-groups` | OpenLDAP、Trino 484 镜像 | 与 Trino 读取同一目录和配置，比较两种取组方式、PEM 与 Java 证书文件、错误过滤器、查询账号被拒绝和目录断开 |
+| `auth-10/ldap-group-access` | OpenLDAP、`image:iceberg-rest` | 按组授权和选资源组、视图所有者的当前组、排队语句保留提交时的组、BE 用自己的配置取组 |
 
 网页界面的三个显式场景也用 `--cluster-size 3 --timeout-secs 900`，只经 HTTP 核对，不启动浏览器。它们把所选 Server 复制到本次私有安装根，在那里增删网页文件，原程序和共用目录不变。
 

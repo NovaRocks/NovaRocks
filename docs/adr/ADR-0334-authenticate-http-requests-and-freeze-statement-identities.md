@@ -5,7 +5,7 @@ domain: [runtime-role, configuration]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0357]
+related: [ADR-0357, ADR-0468]
 partially-superseded-by:
   - id: ADR-0362
     scope: "Replace fixed impersonation and query control decisions with system policy. Preserve authentication and frozen statement identity."

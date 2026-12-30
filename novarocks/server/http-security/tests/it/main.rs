@@ -16,4 +16,5 @@
 // under the License.
 
 mod authentication;
+mod directory;
 mod tls;

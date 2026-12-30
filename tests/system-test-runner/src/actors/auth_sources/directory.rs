@@ -42,9 +42,16 @@ use tokio::{
 };
 
 pub(crate) const BASE: &str = "dc=auth,dc=test";
+/// Users of the group lookups. `alice` is present only as an alias.
+pub(crate) const PEOPLE: &str = "ou=people,dc=auth,dc=test";
+/// The credential of `uid=lookup`, which appears nowhere else.
+pub(crate) const LOOKUP_PASSWORD: &str = "lookup-7d41f0c2";
 const CONFIG: &str = r#"include /etc/ldap/schema/core.schema
 include /etc/ldap/schema/cosine.schema
 include /etc/ldap/schema/inetorgperson.schema
+attributetype ( 1.2.840.113556.1.2.102 NAME 'memberOf'
+  EQUALITY distinguishedNameMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.12 )
+objectclass ( 1.3.6.1.4.1.32473.1.1 NAME 'groupMember' SUP top AUXILIARY MAY memberOf )
 pidfile /tmp/slapd.pid
 argsfile /tmp/slapd.args
 modulepath /usr/lib/ldap
@@ -57,6 +64,69 @@ access to attrs=userPassword by anonymous auth by * none
 access to * by users read by * none
 "#;
 
+/// Group entries, and the same memberships as attributes of their users. The
+/// server stores no malformed names, so unit tests cover those.
+const GROUPS: &str = r"dn: ou=people,dc=auth,dc=test
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=auth,dc=test
+objectClass: organizationalUnit
+ou: groups
+
+dn: uid=alice,ou=people,dc=auth,dc=test
+objectClass: alias
+objectClass: extensibleObject
+uid: alice
+aliasedObjectName: uid=alice,dc=auth,dc=test
+
+dn: uid=carol,ou=people,dc=auth,dc=test
+objectClass: inetOrgPerson
+objectClass: groupMember
+uid: carol
+cn: carol
+sn: carol
+memberOf: cn=trino_analysts,ou=groups,dc=auth,dc=test
+memberOf: cn=trino_admins,ou=groups,dc=auth,dc=test
+
+dn: uid=erin,ou=people,dc=auth,dc=test
+objectClass: inetOrgPerson
+uid: erin
+cn: erin
+sn: erin
+
+dn: cn=trino_analysts,ou=groups,dc=auth,dc=test
+objectClass: groupOfNames
+cn: trino_analysts
+member: uid=service,dc=auth,dc=test
+member: uid=alice,dc=auth,dc=test
+member: uid=carol,ou=people,dc=auth,dc=test
+
+dn: cn=trino_admins,ou=groups,dc=auth,dc=test
+objectClass: groupOfNames
+cn: trino_admins
+member: uid=carol,ou=people,dc=auth,dc=test
+
+dn: cn=Staff,ou=groups,dc=auth,dc=test
+objectClass: groupOfNames
+cn: Staff
+member: uid=alice,dc=auth,dc=test
+
+dn: ou=Ops,ou=groups,dc=auth,dc=test
+objectClass: organizationalUnit
+objectClass: extensibleObject
+ou: Ops
+member: uid=alice,dc=auth,dc=test
+
+";
+const ALICE_GROUPS: &str = r"objectClass: groupMember
+memberOf: cn=trino_analysts,ou=groups,dc=auth,dc=test
+memberOf: CN=Staff,ou=groups,dc=auth,dc=test
+memberOf: cn=Smith\, John,ou=groups,dc=auth,dc=test
+memberOf: ou=aa+cn=Multi2,ou=groups,dc=auth,dc=test
+memberOf: ou=Ops,ou=groups,dc=auth,dc=test
+";
+
 const START: &str = r#"set -eu
 mkdir /tmp/db
 slapadd -f /input/slapd.conf -l /input/users.ldif
@@ -64,6 +134,7 @@ exec slapd -d 0 -f /input/slapd.conf -h ldap://0.0.0.0:1389/"#;
 
 pub(crate) struct Directory {
     container: Container,
+    image: String,
     id: String,
     address: SocketAddr,
     files: TempDir,
@@ -80,17 +151,23 @@ impl Directory {
         fs::write(files.path().join("slapd.conf"), CONFIG)?;
         fs::write(files.path().join("password"), password)?;
         let mut entries = format!("dn: {BASE}\nobjectClass: domain\ndc: auth\n\n");
-        for name in ["service", "alice", "bob"]
+        for name in ["service", "lookup", "alice", "bob"]
             .into_iter()
             .map(String::from)
             .chain((0..205).map(|n| format!("cold{n}")))
         {
+            let (password, groups) = match name.as_str() {
+                "lookup" => (LOOKUP_PASSWORD, ""),
+                "alice" => (password, ALICE_GROUPS),
+                _ => (password, ""),
+            };
             writeln!(
                 entries,
-                "dn: uid={name},{BASE}\nobjectClass: inetOrgPerson\nuid: {name}\ncn: {name}\nsn: {name}\ndescription: member\nuserPassword:: {}\n",
+                "dn: uid={name},{BASE}\nobjectClass: inetOrgPerson\n{groups}uid: {name}\ncn: {name}\nsn: {name}\ndescription: member\nuserPassword:: {}\n",
                 STANDARD.encode(password)
             )?;
         }
+        entries.push_str(GROUPS);
         fs::write(files.path().join("users.ldif"), entries)?;
         let mount = format!(
             "type=bind,src={},dst=/input,readonly",
@@ -125,6 +202,7 @@ impl Directory {
         )?;
         Ok(Self {
             container,
+            image: image.to_owned(),
             id,
             address,
             files,
@@ -142,13 +220,35 @@ impl Directory {
     pub(crate) fn set_member(&self, user: &str, member: bool, deadline: Instant) -> Result<()> {
         ensure!(user.bytes().all(|b| b.is_ascii_alphanumeric()));
         let group = if member { "member" } else { "revoked" };
+        self.modify(
+            &format!("dn: uid={user},{BASE}\nchangetype: modify\nreplace: description\ndescription: {group}\n"),
+            deadline,
+        )
+    }
+
+    /// Add `dn` to a group entry or remove it.
+    pub(crate) fn set_group_member(
+        &self,
+        group: &str,
+        dn: &str,
+        member: bool,
+        deadline: Instant,
+    ) -> Result<()> {
+        let action = if member { "add" } else { "delete" };
+        self.modify(
+            &format!("dn: cn={group},ou=groups,{BASE}\nchangetype: modify\n{action}: member\nmember: {dn}\n"),
+            deadline,
+        )
+    }
+
+    /// The image also provides OpenSSL.
+    pub(crate) fn image(&self) -> &str {
+        &self.image
+    }
+
+    fn modify(&self, change: &str, deadline: Instant) -> Result<()> {
         let filename = format!("{}.ldif", uuid::Uuid::now_v7());
-        fs::write(
-            self.files.path().join(&filename),
-            format!(
-                "dn: uid={user},{BASE}\nchangetype: modify\nreplace: description\ndescription: {group}\n"
-            ),
-        )?;
+        fs::write(self.files.path().join(&filename), change)?;
         self.container.command(
             &[
                 "exec",
@@ -340,6 +440,23 @@ fn field(value: &mut StructureTag, index: usize) -> Result<&mut Vec<u8>> {
     Ok(bytes)
 }
 
+/// RFC 3296: the client asks for referral objects as ordinary entries, so a
+/// server does not generate references.
+fn manages_dsa_it(request: &[StructureTag]) -> bool {
+    let Some(StructureTag {
+        payload: PL::C(controls),
+        ..
+    }) = request.get(2)
+    else {
+        return false;
+    };
+    controls.iter().any(|control| {
+        matches!(&control.payload, PL::C(fields)
+            if matches!(fields.first(), Some(StructureTag { payload: PL::P(oid), .. })
+                if oid == b"2.16.840.1.113730.3.4.2"))
+    })
+}
+
 async fn forward(stream: Connection, address: SocketAddr, state: Arc<State>) -> Result<()> {
     if state.controls.borrow().offline {
         return Ok(());
@@ -381,6 +498,7 @@ async fn forward(stream: Connection, address: SocketAddr, state: Arc<State>) -> 
             }
             3 => {
                 state.searches.fetch_add(1, Ordering::SeqCst);
+                let manage_dsa_it = manages_dsa_it(&request);
                 server.send(request).await?;
                 client.wait(&state, |c| c.pause_search).await?;
                 loop {
@@ -390,7 +508,10 @@ async fn forward(stream: Connection, address: SocketAddr, state: Arc<State>) -> 
                     if response[1].id == 4 && settings.different_dn {
                         *field(&mut response[1], 0)? = format!("uid=alic2,{BASE}").into_bytes();
                     }
-                    if done && let Some(url) = settings.referral {
+                    if done
+                        && !manage_dsa_it
+                        && let Some(url) = settings.referral
+                    {
                         let target = StructureTag {
                             class: TagClass::Universal,
                             id: 4,

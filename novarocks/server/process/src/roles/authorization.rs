@@ -55,7 +55,7 @@ impl RoleReader {
             .get_or_try_init(|| async {
                 self.files
                     .run(|| {
-                        let tls = novarocks_http_security::outbound::client_tls(None, None)
+                        let tls = novarocks_http_security::outbound::client_tls(None)
                             .map_err(str::to_owned)?;
                         reqwest::Client::builder()
                             .use_preconfigured_tls(tls)

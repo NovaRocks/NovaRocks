@@ -518,7 +518,7 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 ## 文件认证器和用户组
 
-密码选项写入 password-authenticator.properties，组提供器和组文件选项写入 group-provider.properties。刷新周期可分别设置。选用组件时核对文件所有者、格式和刷新后的新请求，错误时先查报告中的插件文件路径。
+密码选项写入 password-authenticator.properties，组提供器选项写入 group-provider.properties。文件来源的刷新周期可分别设置。选用组件时核对文件所有者、格式和刷新后的新请求，错误时先查报告中的插件文件路径。
 
 ### `password-authenticator.name`
 
@@ -528,25 +528,93 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 `plugin properties` · FE、BE · `file` 或 `ldap` · 每份密码认证器配置必填。示例为 `password-authenticator.name=ldap`。
 
-## LDAP 目录认证
+## LDAP 目录连接
 
-以下选项写入选择 `password-authenticator.name=ldap` 的插件文件。直接绑定和服务账号搜索的完整示例见 [LDAP 登录](../security/README.md#ldap-登录)。
+以下选项在 [LDAP 登录](../security/README.md#ldap-登录)和[取得用户组](../security/README.md#从-ldap-取得用户组)中含义相同，分别写入 password-authenticator.properties 和 group-provider.properties。两份文件互不继承，都用目录时各写一遍。
 
 ### `ldap.url`
 
 <!-- doc:config plugin properties -->
 
-指定目录地址。先验证每个角色都能连接目录并信任其证书，再测试登录。
+目录地址，多个地址用空格分隔，按顺序尝试。连不上时试下一个，目录回答密码错误时立即停止。地址可以带路径，如 `ldaps://directory.example:636/dc=example`，路径接在各搜索起点之后。启动时只检查开头是否为 `ldap://` 或 `ldaps://`，其余错误在连接时才报告。先验证每个角色都能连接目录并信任其证书。
 
-`plugin properties` · FE、BE · 启用 LDAP 时必填。示例为 `ldap.url=ldaps://directory.example:636`。
+`plugin properties` · FE、BE · 使用 LDAP 时必填。示例为 `ldap.url=ldaps://ldap1.example:636 ldaps://ldap2.example:636`。
 
 ### `ldap.allow-insecure`
 
 <!-- doc:config plugin properties -->
 
-显式允许 `ldap://`。明文连接会传输密码，优先使用 `ldaps://`。
+允许 `ldap.url` 以 `ldap://` 开头。没有配置信任库和密钥库时，这种连接会明文传输密码，优先使用 `ldaps://`。
 
 `plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.allow-insecure=false`。
+
+### `ldap.ignore-referrals`
+
+<!-- doc:config plugin properties -->
+
+默认跟随目录转介，并把同一账号的密码发给转介目标，需信任这些目标。设为 `true` 后只用本地条目，并要求目录把转介当作普通条目返回。目录仍返回转介时，需要读完全部结果的搜索按失败处理。
+
+`plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.ignore-referrals=true`。
+
+### `ldap.timeout.connect`
+
+<!-- doc:config plugin properties -->
+
+分别限制建连和每次绑定等待。设为 `0s` 关闭此计时器。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.connect=5s`。
+
+### `ldap.timeout.read`
+
+<!-- doc:config plugin properties -->
+
+分别限制启动搜索和等待下一条目录响应的时间。设为 `0s` 关闭此计时器。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.read=10s`。
+
+### `ldap.ssl.truststore.path`
+
+<!-- doc:config plugin properties -->
+
+校验目录服务器的证书文件，可以是 PEM、JKS 或 PKCS#12，按内容识别。设置后只信任其中的证书，而且所有目录连接都使用 TLS，写成 `ldap://` 的地址和转介也一样。旧名 `ldap.ssl-trust-certificate` 仍有效，两个名字都写会启动失败。PKCS#12 只采用带 Java 可信标记的证书，`keytool` 导入的证书都有。
+
+`plugin properties` · FE、BE · 可选，默认使用密钥库中的证书，两者都没有时使用系统信任根。示例为 `ldap.ssl.truststore.path=/etc/novarocks/directory-ca.pem`。
+
+### `ldap.ssl.truststore.password`
+
+<!-- doc:config plugin properties -->
+
+信任库的密码。PEM 忽略它。JKS 不写密码也能读取。加密的 PKCS#12 不写密码时可以启动，但读不出证书，之后的连接都会失败。使用密钥引用。
+
+`plugin properties` · FE、BE · 可选。示例为 `ldap.ssl.truststore.password=${ENV:LDAP_TRUST_PASSWORD}`。
+
+### `ldap.ssl.keystore.path`
+
+<!-- doc:config plugin properties -->
+
+目录要求客户端证书时，提供含证书和私钥的 PEM、JKS 或 PKCS#12 文件。证书不在有效期内会启动失败。没有配置信任库时，目录服务器只能由这个文件中的证书校验。设置后所有目录连接都使用 TLS。限制文件读取权限。
+
+`plugin properties` · FE、BE · 可选，默认不提供客户端证书。示例为 `ldap.ssl.keystore.path=/etc/novarocks/directory-client.p12`。
+
+### `ldap.ssl.keystore.password`
+
+<!-- doc:config plugin properties -->
+
+密钥库的密码。JKS、PKCS#12 和加密的 PEM 私钥必须填写，未加密的 PEM 忽略它。使用密钥引用。
+
+`plugin properties` · FE、BE · 按文件格式可选或必填。示例为 `ldap.ssl.keystore.password=${ENV:LDAP_KEY_PASSWORD}`。
+
+### `ldap.user-base-dn`
+
+<!-- doc:config plugin properties -->
+
+查找用户条目的起点，搜索整个子树，范围需覆盖目标用户。直接绑定且不检查登录资格时无需搜索。取组时允许写空值，此时从地址中的路径或目录根开始。
+
+`plugin properties` · FE、BE · 登录插件配置搜索过滤器时必填，取组必填。示例为 `ldap.user-base-dn=ou=people,dc=example`。
+
+## LDAP 目录认证
+
+以下选项写入选择 `password-authenticator.name=ldap` 的插件文件，还要配置上述[目录连接](#ldap-目录连接)。直接绑定和服务账号搜索的完整示例见 [LDAP 登录](../security/README.md#ldap-登录)。
 
 ### `ldap.user-bind-pattern`
 
@@ -572,29 +640,13 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 `plugin properties` · FE、BE · 服务账号模式必填。示例为 `ldap.bind-password=${ENV:LDAP_BIND_PASSWORD}`。
 
-### `ldap.user-base-dn`
-
-<!-- doc:config plugin properties -->
-
-指定用户搜索的起点，范围需覆盖目标用户。直接绑定且不检查登录组时无需搜索。
-
-`plugin properties` · FE、BE · 配置搜索过滤器时必填。示例为 `ldap.user-base-dn=ou=people,dc=example`。
-
 ### `ldap.group-auth-pattern`
 
 <!-- doc:config plugin properties -->
 
-过滤器须包含 `${USER}`。直接绑定时用于检查登录资格，服务账号模式下用于查找唯一 DN。SQL 用户组仍由组提供器决定。
+过滤器须包含 `${USER}`。直接绑定时用于检查登录资格，服务账号模式下用于查找唯一 DN。它不产生 SQL 用户组，用户组由[组提供器](#group-providername)决定。
 
 `plugin properties` · FE、BE · 直接绑定时可选，服务账号模式必填。示例为 `ldap.group-auth-pattern=(&(uid=${USER})(description=member))`。
-
-### `ldap.ignore-referrals`
-
-<!-- doc:config plugin properties -->
-
-默认跟随目录转介，需信任转介目标。设为 true 后只检查本次搜索返回的本地条目。
-
-`plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.ignore-referrals=true`。
 
 ### `ldap.cache-ttl`
 
@@ -604,37 +656,81 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 `plugin properties` · FE、BE · 非负时长，默认 1 小时。示例为 `ldap.cache-ttl=5m`。
 
-### `ldap.timeout.connect`
+## LDAP 用户组
+
+以下选项写入选择 `group-provider.name=ldap` 的 group-provider.properties，还要配置上述[目录连接](#ldap-目录连接)。先按[两种查询方式](../security/README.md#从-ldap-取得用户组)选择，写了另一种方式的选项会启动失败。过滤器在启动时不检查，写错会使所有用户的组为空，角色日志中有 ERROR。
+
+### `ldap.admin-user`
 
 <!-- doc:config plugin properties -->
 
-分别限制建连和每次绑定等待。设为 `0s` 关闭此计时器。
+查询用户和组所用账号的完整 DN，与登录用户无关。与密码同时写空值表示匿名访问。
 
-`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.connect=5s`。
+`plugin properties` · FE、BE · 取组必填，允许空值。示例为 `ldap.admin-user=uid=lookup,ou=service,dc=example`。
 
-### `ldap.timeout.read`
-
-<!-- doc:config plugin properties -->
-
-分别限制启动搜索和等待下一条目录响应的时间。设为 `0s` 关闭此计时器。
-
-`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.read=10s`。
-
-### `ldap.ssl.truststore.path`
+### `ldap.admin-password`
 
 <!-- doc:config plugin properties -->
 
-指定用于校验目录服务器的 PEM CA 文件。显式设置时只信任该文件中的根证书。
+查询账号的密码。目录拒绝它时，提交语句返回 500，管理请求和按 ID 的查询操作返回 403。使用密钥引用。
 
-`plugin properties` · FE、BE · 可选，默认使用系统信任根。示例为 `ldap.ssl.truststore.path=/etc/novarocks/directory-ca.pem`。
+`plugin properties` · FE、BE · 取组必填，允许空值。示例为 `ldap.admin-password=${ENV:LDAP_ADMIN_PASSWORD}`。
 
-### `ldap.ssl.keystore.path`
+### `ldap.user-search-filter`
 
 <!-- doc:config plugin properties -->
 
-目录要求客户端证书时，提供包含证书链和未加密私钥的 PEM 文件。限制文件读取权限。
+查找用户条目的过滤器，`{0}` 代表用户名，其中的特殊字符会自动转义。匹配多个条目时取第一个。
 
-`plugin properties` · FE、BE · 可选，默认不提供客户端证书。示例为 `ldap.ssl.keystore.path=/etc/novarocks/directory-client.pem`。
+`plugin properties` · FE、BE · LDAP 过滤器，默认 `(uid={0})`。示例为 `ldap.user-search-filter=(sAMAccountName={0})`。
+
+### `ldap.group-name-attribute`
+
+<!-- doc:config plugin properties -->
+
+组名取自哪个属性。读用户条目时与组 DN 最前面一段的类型比较，搜索组条目时读取该属性的第一个值。对不上或没有值时，用组的完整 DN 作为组名。
+
+`plugin properties` · FE、BE · 属性名，默认 `cn`。示例为 `ldap.group-name-attribute=cn`。
+
+### `ldap.use-group-filter`
+
+<!-- doc:config plugin properties -->
+
+`false` 读取用户条目上的组属性，`true` 按成员搜索组条目。Trino 484 的文档写默认 `true`，实际默认是 `false`，NovaRocks 与实际行为一致。
+
+`plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.use-group-filter=true`。
+
+### `ldap.user-member-of-attribute`
+
+<!-- doc:config plugin properties -->
+
+用户条目上列出组 DN 的属性。目录需要维护这个属性。
+
+`plugin properties` · FE、BE · `ldap.use-group-filter=false` 时可用，不能为空，默认 `memberOf`。示例为 `ldap.user-member-of-attribute=memberOf`。
+
+### `ldap.group-base-dn`
+
+<!-- doc:config plugin properties -->
+
+查找组条目的起点，搜索整个子树。
+
+`plugin properties` · FE、BE · `ldap.use-group-filter=true` 时必填，允许空值。示例为 `ldap.group-base-dn=ou=groups,dc=example`。
+
+### `ldap.group-search-filter`
+
+<!-- doc:config plugin properties -->
+
+只保留符合该条件的组，与成员条件同时生效。
+
+`plugin properties` · FE、BE · `ldap.use-group-filter=true` 时可选。示例为 `ldap.group-search-filter=(cn=trino_*)`。
+
+### `ldap.group-search-member-attribute`
+
+<!-- doc:config plugin properties -->
+
+组条目上列出成员 DN 的属性。
+
+`plugin properties` · FE、BE · `ldap.use-group-filter=true` 时可用，默认 `member`。示例为 `ldap.group-search-member-attribute=uniqueMember`。
 
 ## 密码文件和组文件
 
@@ -666,9 +762,9 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 <!-- doc:config plugin properties -->
 
-组提供器使用本地文件，核对加载结果以及 current_groups() 的返回值。
+选择用户组的来源，[本地组文件](#filegroup-file)或 [LDAP 目录](#ldap-用户组)。每个角色最多一个来源，没有该文件时用户组为空。用 `current_groups()` 核对结果。
 
-`plugin properties` · FE、BE · 仅 file · 选用此模式时必填。示例为 `group-provider.name=file`。
+`plugin properties` · FE、BE · `file` 或 `ldap` · 安装 group-provider.properties 时必填。示例为 `group-provider.name=ldap`。
 
 ### `file.group-file`
 
@@ -682,7 +778,7 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 <!-- doc:config plugin properties -->
 
-保留、转小写或转大写组名。核对的是组名，用户名映射另行配置。
+保留、转小写或转大写组名，两种来源都适用。核对的是组名，用户名映射另行配置。
 
 `plugin properties` · FE、BE · KEEP、LOWER、UPPER · 默认值为 `KEEP`。示例为 `group-provider.group-case=LOWER`。
 

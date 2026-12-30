@@ -21,11 +21,13 @@ hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 jose4rs = "1.1.0"
 ldap3 = { workspace = true, features = ["tls-rustls-ring"] }
+p12-keystore = "0.4"
 p521 = { workspace = true, features = ["ecdsa"] }
 p256 = "0.13"
 p384 = "0.13"
 pem = "3"
 pkcs1 = { version = "0.7", features = ["alloc"] }
+pkcs8 = { version = "0.11", features = ["encryption"] }
 spki = { version = "0.7", features = ["alloc"] }
 rustls-native-certs.workspace = true
 url.workspace = true
@@ -46,14 +48,17 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "net", "macros", "
 tokio-rustls.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
+x509-parser = "0.18"
 
 [dev-dependencies]
+bytes.workspace = true
 tower.workspace = true
 novarocks-access-control-testkit.workspace = true
 novarocks-rpc-trust.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+tracing-subscriber.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

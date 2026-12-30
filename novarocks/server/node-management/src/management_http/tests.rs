@@ -314,7 +314,7 @@ async fn both_primary_listeners_share_one_authorization_service() {
             ))
         };
         request(connect(false).await.unwrap()).await;
-        let tls = tokio_rustls::TlsConnector::from(Arc::new(client_tls(Some(&pem), None).unwrap()));
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client_tls(Some(&pem)).unwrap()));
         request(
             tls.connect(
                 "localhost".try_into().unwrap(),

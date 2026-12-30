@@ -17,7 +17,7 @@
 
 //! The password cache belongs to the file generation, never to the process.
 
-use super::config::{GroupCase, GroupFile, PasswordFile};
+use super::config::{GroupFile, PasswordFile};
 use crate::compute::ComputePool;
 use base64::Engine;
 use lru::LruCache;
@@ -165,11 +165,7 @@ pub(super) fn load_groups(config: &GroupFile) -> Result<Groups, String> {
             .split_once(':')
             .filter(|(group, _)| !group.trim().is_empty())
             .ok_or_else(|| format!("invalid file.group-file entry at line {}", i + 1))?;
-        let group = match config.case {
-            GroupCase::Keep => group.trim().to_owned(),
-            GroupCase::Upper => group.trim().to_uppercase(),
-            GroupCase::Lower => group.trim().to_lowercase(),
-        };
+        let group = config.case.apply(group.trim());
         for user in users
             .split(',')
             .map(str::trim)

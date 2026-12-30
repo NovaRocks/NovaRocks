@@ -158,9 +158,22 @@ impl HttpAccess {
                             {
                                 request.extensions_mut().insert(ImpersonationDenied);
                             }
+                            // Trino reports this as an internal error of a
+                            // submission and as a refusal everywhere else.
+                            Err(AuthenticationError::ServiceCredentialRejected)
+                                if level == AccessLevel::Statement
+                                    && request.method() == axum::http::Method::POST =>
+                            {
+                                return (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "Access Denied: Invalid credentials",
+                                )
+                                    .into_response();
+                            }
                             Err(
                                 AuthenticationError::Disabled
-                                | AuthenticationError::PermissionDenied,
+                                | AuthenticationError::PermissionDenied
+                                | AuthenticationError::ServiceCredentialRejected,
                             ) => return StatusCode::FORBIDDEN.into_response(),
                             Err(AuthenticationError::Unauthorized(challenges)) => {
                                 return unauthorized(challenges);

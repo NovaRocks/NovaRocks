@@ -137,6 +137,18 @@ pub(super) fn run(cx: &mut ScenarioContext, s: &State) -> Result<()> {
         2,
         &format!("ldap.user-bind-pattern=uid=${{USER}},{BASE}"),
     )?;
+    // The first address refuses connections, and the second one names the parent
+    // of the configured search base.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let (child, parent) = BASE.split_once(',').context("nested directory base")?;
+    fs::write(
+        s.dir().join("rooted"),
+        format!(
+            "password-authenticator.name=ldap\nldap.url=ldaps://{closed} {}/{parent}\nldap.ssl-trust-certificate={}\nldap.bind-dn=uid=service,{BASE}\nldap.bind-password={PASSWORD}\nldap.user-base-dn={child}\nldap.group-auth-pattern=(&((uid=${{USER}})) (description=member) )\nldap.cache-ttl=0s\n",
+            b.url(),
+            s.path("ca.pem"),
+        ),
+    )?;
     let unrelated = tempfile::tempdir()?;
     let _other = TlsFixture::new(unrelated.path())?;
     fs::write(
@@ -157,10 +169,10 @@ pub(super) fn run(cx: &mut ScenarioContext, s: &State) -> Result<()> {
         s.passwords(
             &mut plain,
             role,
-            if role == RoleTarget::Be(2) {
-                &["file", "untrusted"]
-            } else {
-                &["plain"]
+            match role {
+                RoleTarget::Be(1) => &["rooted"],
+                RoleTarget::Be(2) => &["file", "untrusted"],
+                _ => &["plain"],
             },
         );
     }
@@ -174,8 +186,11 @@ pub(super) fn run(cx: &mut ScenarioContext, s: &State) -> Result<()> {
         let count = s.proxies[2].binds("cold0");
         other.check(1, &only_directory, 200, &[])?;
         ensure!(s.proxies[2].binds("cold0") == count + 1);
+        let searches = b.searches();
+        other.check(2, &only_directory, 200, &[])?;
+        ensure!(b.searches() == searches + 1);
         other.check(3, &only_directory, 401, &[BASIC])
     })?;
-    cx.action("Explicit plaintext LDAP succeeded, unrelated LDAPS CA failed");
+    cx.action("Explicit plaintext LDAP succeeded, unrelated LDAPS CA failed, a second address with a search root answered");
     Ok(())
 }

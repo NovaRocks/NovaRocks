@@ -122,6 +122,18 @@ skip = [
     { crate = "sha2@0.11.1", reason = "Reqsign 3 requires sha2 0.11; workspace consumers and retained SDKs use sha2 0.10" },
     { crate = "wasi@0.14.7+wasi-0.2.4", reason = "HDFS whoami 2 uses wasite 1 and WASI 0.13-0.14; mio and getrandom retain the WASI 0.11 ABI" },
 
+    # Directory key and trust stores: p12-keystore 0.4 needs the DER 0.8 family,
+    # including the cms and pkcs12 release candidates.
+    { crate = "aead@0.6.1", reason = "aes-gcm 0.11 requires aead 0.6; Iceberg aes-gcm 0.10 retains aead 0.5" },
+    { crate = "aes-gcm@0.11.1", reason = "pkcs5 0.8 requires aes-gcm 0.11; Iceberg retains aes-gcm 0.10" },
+    { crate = "der@0.8.3", reason = "p12-keystore 0.4 and pkcs8 0.11 require der 0.8; the elliptic-curve 0.13 family retains der 0.7" },
+    { crate = "ghash@0.6.0", reason = "aes-gcm 0.11 requires ghash 0.6; Iceberg aes-gcm 0.10 retains ghash 0.5" },
+    { crate = "pem-rfc7468@1.0.0", reason = "der 0.8 requires pem-rfc7468 1; der 0.7 retains pem-rfc7468 0.7" },
+    { crate = "pkcs8@0.11.0", reason = "p12-keystore 0.4 and encrypted PEM keys require pkcs8 0.11; the elliptic-curve 0.13 family retains pkcs8 0.10" },
+    { crate = "polyval@0.7.3", reason = "ghash 0.6 requires polyval 0.7; ghash 0.5 retains polyval 0.6" },
+    { crate = "spki@0.8.1", reason = "pkcs8 0.11 requires spki 0.8; HTTP security and the elliptic-curve 0.13 family retain spki 0.7" },
+    { crate = "universal-hash@0.6.1", reason = "polyval 0.7 requires universal-hash 0.6; polyval 0.6 retains universal-hash 0.5" },
+
     # Macro ecosystems are pinned by upstream provider versions.
     { crate = "darling@0.20.11", reason = "transitive through derive_builder" },
     { crate = "darling_core@0.20.11", reason = "transitive through darling 0.20" },

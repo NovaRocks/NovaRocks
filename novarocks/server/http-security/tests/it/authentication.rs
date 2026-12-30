@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::directory::{LdapServer, Request};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::HeaderMap;
 use novarocks_http_access::{
@@ -213,11 +214,14 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
         }
         .into(),
     );
-    cfg.groups = Some(GroupFile {
-        path: group.clone(),
-        refresh,
-        case: GroupCase::Lower,
-    });
+    cfg.groups = Some(
+        GroupFile {
+            path: group.clone(),
+            refresh,
+            case: GroupCase::Lower,
+        }
+        .into(),
+    );
     write(&group, "# users\nStaff: a, b\nstaff:b\nOther:b").unwrap();
     for invalid in [
         format!("b:{PBKDF}\nb:{PBKDF}"),
@@ -621,18 +625,199 @@ async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
 
 fn directory(address: std::net::SocketAddr) -> LdapConfig {
     LdapConfig {
-        url: format!("ldap://{address}").parse().unwrap(),
-        allow_insecure: true,
-        ignore_referrals: true,
+        connection: LdapConnection {
+            url: format!("ldap://{address}"),
+            force_tls: false,
+            tls: None,
+            ignore_referrals: true,
+            connect_timeout: Duration::from_secs(2),
+            read_timeout: Duration::from_secs(2),
+        },
         bind: LdapBind::Direct {
             patterns: vec!["uid=${USER}".into()],
             group: None,
         },
-        connect_timeout: Duration::from_secs(2),
-        read_timeout: Duration::from_secs(2),
         cache_ttl: Duration::from_secs(60),
-        tls: None,
     }
+}
+
+#[tokio::test]
+async fn directory_searches_dereference_aliases_and_announce_ignored_referrals() {
+    for ignore_referrals in [true, false] {
+        let server = LdapServer::start(|request| match request {
+            Request::Bind { .. } => (0, vec![]),
+            Request::Search { .. } => (0, vec![("uid=alice,dc=test", "unused", vec![])]),
+        })
+        .await;
+        let mut connection = server.connection();
+        connection.ignore_referrals = ignore_referrals;
+        let mut cfg = config();
+        cfg.https_methods = vec![Method::Password];
+        cfg.passwords = vec![PasswordConfig::Ldap(Box::new(LdapConfig {
+            connection,
+            bind: LdapBind::Service {
+                dn: "uid=service".into(),
+                password: SecretValue::new("secret"),
+                search: LdapSearch {
+                    base: "dc=test".into(),
+                    filter: "(uid=${USER})".into(),
+                },
+            },
+            cache_ttl: Duration::ZERO,
+        }))];
+        let role = PreparedAuthentication::prepare(cfg)
+            .unwrap()
+            .start(0)
+            .unwrap();
+        let identity = role
+            .authenticate(&basic(b"alice:pw"), origin(true), Statement)
+            .await;
+        assert_eq!(identity.unwrap().user, "alice");
+        let requests = server.take();
+        let bind = |dn: &str| Request::Bind { dn: dn.into() };
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0], bind("uid=service"));
+        assert_eq!(requests[2], bind("uid=alice,dc=test"));
+        let Request::Search {
+            base,
+            aliases,
+            attributes,
+            manage_dsa_it,
+            ..
+        } = &requests[1]
+        else {
+            panic!("expected a search");
+        };
+        assert_eq!((base.as_str(), *aliases), ("dc=test", 3));
+        assert_eq!(attributes, &["1.1"]);
+        assert_eq!(*manage_dsa_it, ignore_referrals);
+        role.shutdown().await;
+    }
+}
+
+fn directory_groups(server: &LdapServer) -> GroupConfig {
+    GroupConfig::Ldap(Box::new(LdapGroups {
+        connection: server.connection(),
+        admin_user: "cn=admin".into(),
+        admin_password: SecretValue::new("secret"),
+        user_base: "ou=people".into(),
+        user_filter: "(uid={0})".into(),
+        name_attribute: "cn".into(),
+        lookup: GroupLookup::MemberOf {
+            attribute: "memberOf".into(),
+        },
+        case: GroupCase::Keep,
+    }))
+}
+
+async fn staff_directory() -> LdapServer {
+    LdapServer::start(|request| match request {
+        Request::Bind { .. } => (0, vec![]),
+        Request::Search { .. } => (
+            0,
+            vec![("uid=any,ou=people", "memberOf", vec!["cn=staff,ou=groups"])],
+        ),
+    })
+    .await
+}
+
+#[tokio::test]
+async fn directory_groups_are_requested_once_for_the_effective_and_original_users() {
+    let server = staff_directory().await;
+    let mut cfg = config();
+    cfg.groups = Some(directory_groups(&server));
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .with_access_control(std::sync::Arc::new(
+            novarocks_access_control_testkit::TestPolicy::default(),
+        ))
+        .start(0)
+        .unwrap();
+    for (original, user, searched) in [
+        (None, "alice", vec!["alice"]),
+        (Some("carol"), "carol", vec!["carol"]),
+        (Some("bob"), "carol", vec!["carol", "bob"]),
+    ] {
+        let mut headers = basic(b"alice:");
+        if let Some(original) = original {
+            headers.insert("x-trino-original-user", original.parse().unwrap());
+        }
+        headers.insert("x-trino-user", user.parse().unwrap());
+        let identity = role
+            .authenticate(&headers, origin(false), Statement)
+            .await
+            .unwrap();
+        assert_eq!(identity.groups, ["staff"]);
+        assert_eq!(identity.original_groups.as_ref(), ["staff"]);
+        let filters: Vec<_> = server
+            .take()
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Search { filter, .. } => Some(filter),
+                Request::Bind { .. } => None,
+            })
+            .collect();
+        assert_eq!(filters.len(), searched.len());
+        for (filter, name) in filters.iter().zip(searched) {
+            assert!(filter.windows(name.len()).any(|w| w == name.as_bytes()));
+        }
+    }
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_lookup_credentials_precede_an_impersonation_denial() {
+    use novarocks_access_control::AccessError;
+    let server = LdapServer::start(|_| (49, vec![])).await;
+    let mut cfg = config();
+    cfg.groups = Some(directory_groups(&server));
+    let policy = std::sync::Arc::new(novarocks_access_control_testkit::TestPolicy::default());
+    policy.decide(|_, _| Err(AccessError::Denied("denied".into())));
+    let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+    let role = prepared
+        .clone()
+        .with_access_control(policy.clone())
+        .start(0)
+        .unwrap();
+    let mut headers = basic(b"alice:");
+    headers.insert("x-trino-user", "bob".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&headers, origin(false), Statement).await,
+        Err(Error::ServiceCredentialRejected)
+    );
+    assert!(policy.calls().is_empty());
+    use novarocks_access_control::UserGroups;
+    assert_eq!(
+        prepared.subject("alice").await,
+        Err(AccessError::Denied("Invalid credentials".into()))
+    );
+    role.shutdown().await;
+}
+
+// The test thread never enters the runtime that serves the role and its directory.
+#[test]
+fn directory_groups_follow_the_role_and_need_no_caller_runtime() {
+    use futures::executor::block_on;
+    use novarocks_access_control::{AccessError, UserGroups};
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(staff_directory());
+    let mut cfg = config();
+    cfg.groups = Some(directory_groups(&server));
+    let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+    let unavailable = || {
+        let result = block_on(prepared.subject("alice"));
+        assert!(matches!(result, Err(AccessError::SourceUnavailable(_))));
+    };
+    unavailable();
+    let role = runtime.block_on(async { prepared.start(0) }).unwrap();
+    let subject = block_on(prepared.subject("alice")).unwrap();
+    assert_eq!(subject.groups(), ["staff"]);
+    runtime.block_on(role.shutdown());
+    unavailable();
 }
 
 // A single short-form BindResponse with the same message ID as the request.
@@ -852,11 +1037,14 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
     let groups = dir.path().join("groups");
     write(&groups, "Staff:alice\nSales:bob\nAudit:carol").unwrap();
     let mut cfg = config();
-    cfg.groups = Some(GroupFile {
-        path: groups,
-        refresh: Duration::from_secs(30),
-        case: GroupCase::Lower,
-    });
+    cfg.groups = Some(
+        GroupFile {
+            path: groups,
+            refresh: Duration::from_secs(30),
+            case: GroupCase::Lower,
+        }
+        .into(),
+    );
     let policy = std::sync::Arc::new(TestPolicy::default());
     let role = PreparedAuthentication::prepare(cfg)
         .unwrap()
@@ -880,16 +1068,17 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
     };
     let calls = policy.calls();
     let expected = [
-        ("alice", "staff", set("bob")),
-        ("alice", "staff", SystemAction::Impersonate("bob".into())),
-        ("bob", "sales", set("carol")),
-        ("bob", "sales", SystemAction::Impersonate("carol".into())),
+        // The mapped user's own groups never matter, so they are not looked up.
+        ("alice", &[][..], set("bob")),
+        ("alice", &[], SystemAction::Impersonate("bob".into())),
+        ("bob", &["sales"], set("carol")),
+        ("bob", &["sales"], SystemAction::Impersonate("carol".into())),
     ];
     assert_eq!(calls.len(), expected.len());
-    for (index, (actor, group, action)) in expected.into_iter().enumerate() {
+    for (index, (actor, groups, action)) in expected.into_iter().enumerate() {
         let (subject, call) = &calls[index];
         assert_eq!(subject.user().as_ref(), actor);
-        assert_eq!(subject.groups(), &[group]);
+        assert_eq!(subject.groups(), groups);
         assert_eq!(call, &Call::System(action));
         let forbidden = call.clone();
         policy.decide(move |_, call| {
@@ -920,11 +1109,14 @@ async fn submitted_original_groups_survive_a_refresh_between_requests() {
     let groups = dir.path().join("groups");
     write(&groups, "staff:proxy\neast:alice\nreports:reporter").unwrap();
     let mut cfg = config();
-    cfg.groups = Some(GroupFile {
-        path: groups.clone(),
-        refresh: Duration::from_millis(1),
-        case: GroupCase::Keep,
-    });
+    cfg.groups = Some(
+        GroupFile {
+            path: groups.clone(),
+            refresh: Duration::from_millis(1),
+            case: GroupCase::Keep,
+        }
+        .into(),
+    );
     let role = PreparedAuthentication::prepare(cfg)
         .unwrap()
         .with_access_control(std::sync::Arc::new(
@@ -1164,11 +1356,14 @@ async fn owner_refresh_uses_the_login_snapshot_from_a_regular_thread() {
     let path = dir.path().join("groups");
     let refresh = Duration::from_millis(100);
     let mut cfg = config();
-    cfg.groups = Some(GroupFile {
-        path: path.clone(),
-        refresh,
-        case: GroupCase::Lower,
-    });
+    cfg.groups = Some(
+        GroupFile {
+            path: path.clone(),
+            refresh,
+            case: GroupCase::Lower,
+        }
+        .into(),
+    );
     write(&path, "Staff:Owner").unwrap();
     let source = PreparedAuthentication::prepare(cfg).unwrap();
     let role = source.start(0).unwrap();
@@ -1235,11 +1430,14 @@ fn concurrent_login_and_owner_lookup_share_one_expired_group_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("groups");
         let mut cfg = config();
-        cfg.groups = Some(GroupFile {
-            path: path.clone(),
-            refresh: Duration::ZERO,
-            case: GroupCase::Lower,
-        });
+        cfg.groups = Some(
+            GroupFile {
+                path: path.clone(),
+                refresh: Duration::ZERO,
+                case: GroupCase::Lower,
+            }
+            .into(),
+        );
         write(&path, "initial:etl").unwrap();
         let source = PreparedAuthentication::prepare(cfg).unwrap();
         let role = source.start(0).unwrap();

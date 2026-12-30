@@ -17,7 +17,7 @@
 
 //! Register an isolated bridge and its one labelled container before creation.
 //! As with role-health probes, keep the work deadline separate from cleanup.
-use crate::scenario::ScenarioContext;
+use crate::{actors::trino_protocol::TrinoClient, scenario::ScenarioContext};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::resource_registration::{Registration, register};
 use novarocks_test_support::{ManagedCommand, capture_command_until};
@@ -183,6 +183,123 @@ pub(crate) fn submit_labelled(
         .strip_prefix("QUERY ")
         .context("The labelled query returned no ID")?
         .to_owned())
+}
+
+/// Passwords of the stores written by [`java_stores`].
+pub(crate) const TRUST_PASSWORD: &str = "trust-secret";
+pub(crate) const KEY_PASSWORD: &str = "key-secret";
+
+/// Convert `ca.pem` and `client.pem` in `dir` to `trust.jks` and `client.p12`
+/// with the reference image's own `keytool`.
+pub(crate) fn java_stores(
+    root: &Path,
+    dir: &Path,
+    openssl_image: &str,
+    java_image: &str,
+    deadline: Instant,
+) -> Result<()> {
+    let mount = format!("type=bind,src={},dst=/stores", dir.display());
+    let uid = std::os::unix::fs::MetadataExt::uid(&fs::metadata(dir)?).to_string();
+    let run = |image: &str, script: &str| -> Result<()> {
+        let (mut container, _) = Container::start(
+            root,
+            &[
+                "--user",
+                &uid,
+                "--mount",
+                &mount,
+                "--entrypoint",
+                "/bin/sh",
+                image,
+                "-euc",
+                script,
+            ],
+            deadline,
+        )?;
+        container.close()
+    };
+    run(
+        openssl_image,
+        &format!(
+            "openssl pkcs12 -export -in /stores/client.pem -name client -passout pass:{KEY_PASSWORD} -out /stores/source.p12"
+        ),
+    )?;
+    run(
+        java_image,
+        &format!(
+            r#"cd /stores
+tool="$JAVA_HOME/bin/keytool"
+"$tool" -importcert -noprompt -storetype JKS -keystore trust.jks -storepass {TRUST_PASSWORD} -alias ca -file ca.pem
+"$tool" -importkeystore -noprompt -srcstoretype PKCS12 -srckeystore source.p12 -srcstorepass {KEY_PASSWORD} -deststoretype PKCS12 -destkeystore client.p12 -deststorepass {KEY_PASSWORD}
+chmod 644 trust.jks client.p12"#
+        ),
+    )
+}
+
+/// One stock Trino coordinator that accepts asserted user names.
+pub(crate) struct ReferenceTrino {
+    container: Container,
+    origin: String,
+}
+
+impl ReferenceTrino {
+    pub(crate) fn start(
+        root: &Path,
+        image: &str,
+        group_provider: &Path,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let provider = format!(
+            "type=bind,src={},dst=/etc/trino/group-provider.properties,readonly",
+            group_provider.display()
+        );
+        let (container, id) = Container::start(
+            root,
+            &[
+                "-d",
+                "--publish",
+                "127.0.0.1::8080",
+                "--add-host",
+                "auth.test:host-gateway",
+                "--mount",
+                &provider,
+                image,
+            ],
+            deadline,
+        )?;
+        let address = container.command(&["port", &id, "8080/tcp"], deadline)?;
+        let trino = Self {
+            container,
+            origin: format!("http://{address}"),
+        };
+        let client = reqwest::blocking::Client::builder().no_proxy().build()?;
+        loop {
+            let started = client
+                .get(format!("{}/v1/info", trino.origin))
+                .timeout(Duration::from_secs(5))
+                .send()
+                .and_then(|response| response.json::<serde_json::Value>())
+                .is_ok_and(|info| info["starting"] == false);
+            if started {
+                return Ok(trino);
+            }
+            ensure!(Instant::now() < deadline, "reference Trino did not start");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    pub(crate) fn client(
+        &self,
+        user: &str,
+        evidence: &Path,
+        deadline: Instant,
+    ) -> Result<TrinoClient> {
+        TrinoClient::at_origin(&self.origin, user, deadline, evidence, None)
+    }
+
+    pub(crate) fn close(mut self) -> Result<()> {
+        self.container.close()
+    }
 }
 
 pub(crate) fn jdbc(

@@ -637,7 +637,7 @@ async fn https_checks_the_configured_root_and_times_out_an_unfinished_handshake(
 
     for (root, valid) in [(&unrelated, false), (&trusted, true)] {
         fs::write(&roots, root.cert.pem()).unwrap();
-        let config = Arc::new(client_tls(Some(&roots), None).unwrap());
+        let config = Arc::new(client_tls(Some(&roots)).unwrap());
         let (result, ()) = tokio::join!(fetch::fetch(&url, Some(config)), async {
             let (tcp, _) = listener.accept().await.unwrap();
             let stream = acceptor.accept(tcp).await;
@@ -663,7 +663,7 @@ async fn https_checks_the_configured_root_and_times_out_an_unfinished_handshake(
             assert_eq!(result.unwrap_err(), "TLS failure");
         }
     }
-    let config = Arc::new(client_tls(Some(&roots), None).unwrap());
+    let config = Arc::new(client_tls(Some(&roots)).unwrap());
     let (result, _stream) = tokio::join!(fetch::fetch(&url, Some(config)), async {
         let (mut tcp, _) = listener.accept().await.unwrap();
         tcp.read_u8().await.unwrap();
