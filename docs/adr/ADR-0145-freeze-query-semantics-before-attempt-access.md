@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0129]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0469
+  - id: ADR-0471
     scope: "新尝试可采用原表重新签发的范围。表 UUID 和冻结的元数据保持不变，按实际文件选取授权。"
-    link: "ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md"
+    link: "ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md"
 date: 2026-09-11
 updated: 2026-09-20
 provenance:
@@ -90,4 +90,4 @@ delegation-only `load_table` 会返回一份当前 metadata，但消费侧取得
 
 ## Iceberg REST 文件委派
 
-[ADR-0469](ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md) 调整本决策中的表授权范围。新尝试可采用原表重新签发的范围。表 UUID 和冻结的元数据保持不变，按实际文件选取授权。
+[ADR-0471](ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md) 调整本决策中的表授权范围。新尝试可采用原表重新签发的范围。表 UUID 和冻结的元数据保持不变，按实际文件选取授权。

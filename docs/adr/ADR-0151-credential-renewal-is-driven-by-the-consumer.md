@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0149]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0469
+  - id: ADR-0471
     scope: "委派范围保留原文与顺序。首次获取、刷新开关与可选到期时间独立判断。"
-    link: "ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md"
+    link: "ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md"
   - id: ADR-0292
     scope: "Locally installed catalog authority replaces purpose/name/generation credential references, while original consumers still drive renewal"
     link: "ADR-0292-install-catalogs-and-credentials-per-native-role.md"
@@ -144,4 +144,4 @@ deadline：operator 是进程级的、跨查询复用的，没有 per-query 上�
 
 ## Iceberg REST 文件委派
 
-[ADR-0469](ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md) 调整本决策中的表授权范围。委派范围保留原文与顺序。首次获取、刷新开关与可选到期时间独立判断。
+[ADR-0471](ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md) 调整本决策中的表授权范围。委派范围保留原文与顺序。首次获取、刷新开关与可选到期时间独立判断。

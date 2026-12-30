@@ -22,9 +22,9 @@ partially-supersedes:
     link: "ADR-0283-bind-test-catalogs-before-fe-startup.md"
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0469
+  - id: ADR-0471
     scope: "角色沿原表委派重建 USER 上下文。独立端点只使用本角色可以取得的等价授权。"
-    link: "ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md"
+    link: "ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md"
   - id: ADR-0343
     scope: "References to other StateStore families in rule 6 and upgrade notes only."
     link: "ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md"
@@ -90,4 +90,4 @@ iceberg.rest.allowed-credential-origins=https://credentials.example
 
 ## Iceberg REST 文件委派
 
-[ADR-0469](ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md) 调整本决策中的表授权范围。角色沿原表委派重建 USER 上下文。独立端点只使用本角色可以取得的等价授权。
+[ADR-0471](ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md) 调整本决策中的表授权范围。角色沿原表委派重建 USER 上下文。独立端点只使用本角色可以取得的等价授权。

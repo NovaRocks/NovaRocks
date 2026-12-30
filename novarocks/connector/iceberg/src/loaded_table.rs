@@ -202,6 +202,7 @@ pub(crate) struct IcebergVendedCredentialLeaseSeed {
 use novarocks_connector_api::connector::{CredentialSetBinding, CredentialSource};
 use novarocks_connector_types::CredentialSetId;
 
+// Design: ADR-0471 (docs/adr/ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md)
 /// The immutable part of an observation. Secrets remain in the local
 /// refresher and never enter the frozen table or execution descriptor.
 #[derive(Clone)]
