@@ -15,7 +15,13 @@ id
 n
 0
 
--- query 10
+-- query 12
+-- types	integer	timestamp(6) with time zone
+id	changed_at
+7	2026-05-01 16:00:00.123000 UTC
+NULL	NULL
+
+-- query 14
 -- types	integer	varchar
 a	b
 7	xy

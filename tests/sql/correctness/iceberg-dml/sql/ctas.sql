@@ -42,6 +42,7 @@ SELECT id, CAST(uname AS VARCHAR) AS uname FROM ${case_db}.ctas_dst ORDER BY id;
 SELECT id FROM ${case_db}.ctas_dst_if_missing ORDER BY id;
 
 -- query 7
+-- @expect_update_count=0
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.ctas_empty (renamed)
 AS SELECT 10 / (id - id) FROM ${case_db}.src WITH NO DATA;
@@ -50,19 +51,38 @@ AS SELECT 10 / (id - id) FROM ${case_db}.src WITH NO DATA;
 SELECT count(*) AS n FROM ${case_db}.ctas_empty;
 
 -- query 9
+-- @expect_update_count=1
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.load_log (id, changed_at) AS
+SELECT CAST(7 AS SMALLINT), TIMESTAMP '2026-05-01 16:00:00.123 UTC';
+
+-- query 10
+-- @expect_update_count=0
+-- @skip_result_check=true
+CREATE TABLE IF NOT EXISTS ${case_db}.load_log AS SELECT 1 / (id - id) AS bad FROM ${case_db}.src;
+
+-- query 11
+-- @skip_result_check=true
+INSERT INTO ${case_db}.load_log VALUES (NULL, NULL);
+
+-- query 12
+SELECT * FROM ${case_db}.load_log ORDER BY id NULLS LAST;
+
+-- query 13
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.ctas_aliases (a, b)
 AS SELECT CAST(7 AS SMALLINT), CAST('xy' AS CHAR(2)) WITH DATA;
 INSERT INTO ${case_db}.ctas_aliases VALUES (NULL, NULL);
 
--- query 10
+-- query 14
 SELECT * FROM ${case_db}.ctas_aliases ORDER BY a NULLS LAST;
 
--- query 11
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.ctas_empty;
 DROP TABLE IF EXISTS ${case_db}.ctas_aliases;
 DROP TABLE IF EXISTS ${case_db}.ctas_dst_if_missing;
 DROP TABLE IF EXISTS ${case_db}.ctas_dst;
+DROP TABLE IF EXISTS ${case_db}.load_log;
 DROP TABLE IF EXISTS ${case_db}.src;
