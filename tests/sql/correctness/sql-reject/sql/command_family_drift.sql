@@ -76,8 +76,9 @@ COMMENT ON MATERIALIZED VIEW reject_ice.reject_ns.mv 'note';
 COMMENT ON COLUMN reject_ice.reject_ns.t.id IS 42;
 
 -- query 14
+-- @non_trino=Trino looks up the missing source before checking the cross-catalog rename.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER TABLE IF EXISTS reject_ice.reject_ns.t RENAME TO reject_ice.reject_ns.t2;
+ALTER TABLE reject_ice.reject_ns.t RENAME TO other_ice.reject_ns.t2;
 
 -- query 15
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.

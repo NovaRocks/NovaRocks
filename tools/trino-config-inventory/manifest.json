@@ -99,6 +99,14 @@
       },
       "value": "100"
     },
+    "iceberg.register-table-procedure.enabled": {
+      "binding": {
+        "anchor": "private boolean registerTableProcedureEnabled;",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java",
+        "project": "trino"
+      },
+      "value": "false"
+    },
     "iceberg.remove-orphan-files.min-retention": {
       "binding": {
         "anchor": "removeOrphanFilesMinRetention = new Duration(7, DAYS)",

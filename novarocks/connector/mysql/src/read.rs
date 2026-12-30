@@ -18,6 +18,7 @@
 //! Current reads pin a metadata observation, never a database snapshot.
 pub(crate) mod codec;
 pub(crate) mod pages;
+mod push;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -68,6 +69,8 @@ impl ColumnHandle for Key {}
 pub(crate) struct Table {
     id: Id,
     remote: (String, String),
+    query: Option<crate::native::NativeQuery>,
+    plan: Option<Box<push::Plan>>,
     columns: Vec<ColumnFacts>,
     row_count: String,
     suffix: String,
@@ -87,6 +90,15 @@ impl std::fmt::Debug for Table {
     }
 }
 impl Table {
+    fn requires_result_check(&self) -> bool {
+        use crate::columns::AggregateWire;
+        self.columns.iter().any(|c| {
+            matches!(
+                c.aggregate,
+                Some(AggregateWire::IntegerSum | AggregateWire::DecimalSum)
+            )
+        })
+    }
     fn project(&self, keys: &[Assignment<Key>]) -> Result<Self, Error> {
         let mut out = self.clone();
         out.columns.clear();
@@ -177,7 +189,7 @@ impl Table {
             creation.work(1)?;
             let (ty, value) = crate::discovery::typed(&c, creation)?;
             fields.push(creation.arc(Field::new(
-                c.original.name.to_lowercase(),
+                c.original.output_name(self.query.is_some()),
                 ty,
                 c.nullable,
             ))?);
@@ -208,11 +220,18 @@ impl Table {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Split(Id);
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Split(Id, Option<Box<push::Expr>>);
+impl std::fmt::Debug for Split {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MySqlSplit")
+            .field("filtered", &self.1.is_some())
+            .finish()
+    }
+}
 impl ConnectorSplit for Split {
     fn retained_size_in_bytes(&self) -> u64 {
-        size_of::<Self>() as u64
+        size_of::<Self>() as u64 + self.1.as_ref().map_or(0, |p| p.retained_size())
     }
 }
 
@@ -238,10 +257,11 @@ impl TypedConnectorReadMetadata for Runtime {
         Box::pin(async move {
             if !matches!(
                 r.kind(),
-                ConnectorReadRelationPreparationKind::Table {
-                    version: ConnectorReadRelationVersion::Current,
-                    reference: None
-                }
+                ConnectorReadRelationPreparationKind::TableFunction
+                    | ConnectorReadRelationPreparationKind::Table {
+                        version: ConnectorReadRelationVersion::Current,
+                        reference: None
+                    }
             ) {
                 return Err(unsupported());
             }
@@ -251,7 +271,11 @@ impl TypedConnectorReadMetadata for Runtime {
             let source = original
                 .source
                 .value::<Binding>(catalog.key.catalog_name.as_str())?;
-            if original.table.owner() != &catalog.key.catalog_name
+            if matches!(
+                r.kind(),
+                ConnectorReadRelationPreparationKind::TableFunction
+            ) != source.query.is_some()
+                || original.table.owner() != &catalog.key.catalog_name
                 || source.identity.namespace.as_ref() != r.name().schema_name()
                 || source.identity.table.as_ref() != r.name().table_name()
                 || serde_json::to_vec(&source.remote)
@@ -272,6 +296,8 @@ impl TypedConnectorReadMetadata for Runtime {
             Ok(Some(Table {
                 id: uuid::Uuid::now_v7().into_bytes(),
                 remote: source.remote.clone(),
+                query: source.query.clone(),
+                plan: None,
                 columns: source
                     .columns
                     .iter()
@@ -326,7 +352,7 @@ impl TypedConnectorReadMetadata for Runtime {
             .iter()
             .map(|c| {
                 TypedConnectorReadColumnBinding::new(
-                    c.name.to_lowercase(),
+                    c.output_name(t.query.is_some()),
                     Key(t.id, Some(c.ordinal)),
                     false,
                 )
@@ -357,6 +383,22 @@ impl TypedConnectorReadMetadata for Runtime {
             return Err(invalid().into());
         }
         t.schema(creation)
+    }
+    fn apply_relation(
+        &self,
+        session: &ConnectorSession,
+        inputs: &[novarocks_connector_types::relation::RelationInput<'_, Table, Key>],
+        proposal: &novarocks_connector_types::relation::RelationProposal,
+    ) -> RelationApplication<Table, Key> {
+        let settings = self
+            .catalog
+            .as_ref()
+            .ok_or_else(invalid)?
+            .config
+            .pushdown
+            .effective(Some(session))
+            .map_err(|_| invalid())?;
+        push::apply(inputs, proposal, settings)
     }
     fn apply_filter(
         &self,
@@ -399,20 +441,38 @@ impl TypedConnectorReadMetadata for Runtime {
     }
 }
 
-struct Single(Option<Split>);
+use push::dynamic::{Restriction, Targets};
+struct Single(Option<Split>, Option<Targets>);
 impl TypedConnectorSplitSource<Runtime> for Single {
+    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
+        None
+    }
+    fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
+        self.1
+            .as_ref()
+            .map_or(std::time::Duration::ZERO, |t| t.wait)
+    }
     fn next_batch(
         &mut self,
         max_size: usize,
-        _: &DynamicFilterSnapshot<Key>,
+        snapshot: &DynamicFilterSnapshot<Key>,
     ) -> Result<ConnectorSplitBatch<Split>, Error> {
         if max_size == 0 && self.0.is_some() {
             return Ok(ConnectorSplitBatch::empty());
         }
-        Ok(ConnectorSplitBatch::new(
-            self.0.take().into_iter().collect(),
-            true,
-        ))
+        let mut split = self.0.take();
+        if let (Some(s), Some(targets)) = (&mut split, self.1.take()) {
+            match targets.restrict(snapshot.current_predicate())? {
+                Restriction::Empty => split = None,
+                Restriction::Read(expr) => s.1 = expr,
+            }
+            tracing::debug!(
+                empty = split.is_none(),
+                filtered = split.as_ref().is_some_and(|s| s.1.is_some()),
+                "Froze MySQL first batch"
+            );
+        }
+        Ok(ConnectorSplitBatch::new(split.into_iter().collect(), true))
     }
     fn is_finished(&self) -> bool {
         self.0.is_none()
@@ -425,14 +485,24 @@ impl TypedConnectorSplitSource<Runtime> for Single {
 impl TypedConnectorSplitManager for Runtime {
     fn get_splits<'a>(
         &'a self,
-        _: &'a ConnectorSession,
+        session: &'a ConnectorSession,
         t: &'a Table,
         _: &'a [Assignment<Key>],
-        _: &'a BTreeSet<Key>,
-        _: &'a Constraint<Key>,
+        keys: &'a BTreeSet<Key>,
+        constraint: &'a Constraint<Key>,
     ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
         Box::pin(async move {
-            Ok(Box::new(Single(Some(Split(t.id)))) as Box<dyn TypedConnectorSplitSource<Self>>)
+            let settings = self
+                .catalog
+                .as_ref()
+                .ok_or_else(invalid)?
+                .config
+                .pushdown
+                .effective(Some(session))
+                .map_err(|_| invalid())?;
+            let targets = Targets::new(t, keys, settings, constraint.summary())?;
+            Ok(Box::new(Single(Some(Split(t.id, None)), targets))
+                as Box<dyn TypedConnectorSplitSource<Self>>)
         })
     }
 }

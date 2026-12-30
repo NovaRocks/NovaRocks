@@ -18,7 +18,7 @@
 //! Logical EXPLAIN's pure catalog observation and original analysis terminal.
 
 mod estimates;
-pub use estimates::{SqlColumnEstimates, SqlOutputEstimates};
+pub use estimates::{SqlColumnEstimates, SqlEstimateInput, SqlOutputEstimates};
 
 use super::{
     CatalogRelationFact, CatalogRelationNeed, ExplainLevel, SqlAnalyzeRequest, SqlCompileControl,

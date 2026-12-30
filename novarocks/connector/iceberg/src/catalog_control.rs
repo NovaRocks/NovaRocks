@@ -42,6 +42,7 @@ pub(crate) mod maintenance_error;
 pub(crate) mod metadata_maintenance;
 
 mod orphan_files;
+pub(crate) mod registration;
 pub mod staged_create;
 #[path = "catalog_control/statistics.rs"]
 pub mod statistics;

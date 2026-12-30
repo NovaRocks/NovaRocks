@@ -148,7 +148,16 @@ pub(super) fn run(
         let tracking = (|| -> Result<()> {
             while !worker.is_finished() {
                 drain(proxy, &mut events)?;
-                if name == "pressure" && held.is_empty() {
+                if name == "affinity" && held.is_empty() {
+                    if let Some((target, lines)) = evidence::overflow(context, &selected, case)? {
+                        write(
+                            root.join("affinity-held.json"),
+                            json!({"target":target,"events":lines}),
+                        )?;
+                        end(context, &selected, &mut live, |_| true)?;
+                        held.push(target);
+                    }
+                } else if name == "pressure" && held.is_empty() {
                     if let Some((targets, lines)) = evidence::stopped(context, &selected)? {
                         write(
                             root.join("pressure-held.json"),
@@ -197,7 +206,7 @@ pub(super) fn run(
             .and_then(|answer| answer.map_err(Into::into));
         succeeded = result.is_ok();
         let result = with_cleanup(result, tracking)?;
-        if name == "pressure" {
+        if matches!(name, "pressure" | "affinity") {
             ensure!(
                 !held.is_empty() && live.is_empty(),
                 "query finished before the held queues stopped and the first one resumed"

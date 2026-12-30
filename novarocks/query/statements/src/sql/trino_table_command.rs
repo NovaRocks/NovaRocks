@@ -47,15 +47,42 @@ use super::{
 };
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 
-pub fn lower_trino_rename_table(
+pub(super) fn lower_trino_rename_table(
     source: &str,
     statement: &ast::TrinoRenameTable,
+    catalog: Option<&str>,
+    schema: Option<&str>,
 ) -> Result<CatalogSqlCommand, QueryServiceError> {
-    Err(unsupported_statement(
-        source,
-        statement.span,
-        "ALTER TABLE RENAME TO",
-    ))
+    use novarocks_catalog_types::naming::resolve_catalog_table_name;
+    // Admission requires an explicit session schema for a one-part source.
+    let from = resolve_catalog_table_name(
+        &lower_object_name(&statement.source).parts,
+        catalog,
+        schema.unwrap_or_default(),
+    )
+    .map_err(invalid_value)?;
+    let to = resolve_catalog_table_name(
+        &lower_object_name(&statement.target).parts,
+        Some(&from.catalog),
+        &from.namespace,
+    )
+    .map_err(invalid_value)?;
+    if to.catalog != from.catalog {
+        return Err(unsupported_statement(
+            source,
+            statement.span,
+            "Table rename across catalogs",
+        ));
+    }
+    Ok(CatalogSqlCommand::RenameTable {
+        name: ObjectName {
+            parts: vec![from.catalog, from.namespace, from.table],
+        },
+        target: ObjectName {
+            parts: vec![to.catalog, to.namespace, to.table],
+        },
+        if_exists: statement.exists,
+    })
 }
 
 pub fn lower_trino_add_column(

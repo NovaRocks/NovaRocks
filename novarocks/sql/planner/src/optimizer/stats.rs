@@ -1998,7 +1998,7 @@ fn derive_window_statistics_scalar(
 }
 
 /// Derive scan statistics from a `ScanOp`.
-fn derive_scan(
+pub(crate) fn derive_scan(
     scan: &super::operator::ScanOp,
     scalars: &ScalarArena,
     stats_input: &OptimizerStatsInput,
@@ -2021,6 +2021,27 @@ fn derive_scan(
             .enumerate()
             .map(|(position, c)| {
                 let mut stat = ColumnStatistic::width_only(c.value_type.data_type());
+                let observation = source
+                    .derived_estimate
+                    .as_ref()
+                    .and_then(|s| s.columns.get(position))
+                    .or_else(|| source.estimate.as_ref()?.columns.get(&c.name));
+                if let Some(o) = observation {
+                    if let Some(ndv) = o.distinct {
+                        let n = ndv.min(rows) as f64;
+                        stat.set_known_ndv(
+                            n,
+                            Confidence::Estimated,
+                            StatsSource::ConnectorEstimate,
+                        );
+                        stat.grounded.ndv = Some(n);
+                    }
+                    if let Some(nulls) = o.null_fraction() {
+                        stat.nulls_fraction = nulls;
+                        stat.nulls_estimated = true;
+                        stat.grounded.nulls = Some(nulls);
+                    }
+                }
                 let size = source
                     .derived_estimate
                     .as_ref()
@@ -2043,7 +2064,11 @@ fn derive_scan(
             reported_scan_rows: Some(rows as f64),
             output_row_count: estimate,
             row_count_confidence: Confidence::Estimated,
-            grounded_rows: GroundedRows::known(estimate),
+            grounded_rows: if rows == 0 {
+                GroundedRows::MissingBase
+            } else {
+                GroundedRows::known(estimate)
+            },
             column_statistics,
             ..Default::default()
         }

@@ -122,6 +122,14 @@ impl CatalogCommandConsumer for CatalogCommands {
             .acquire_namespace_property_binding(name, request_context)
     }
 
+    fn acquire_procedure_binding(
+        &self,
+        name: &novarocks_connector_types::CatalogName,
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>, CommandError>
+    {
+        self.catalog.acquire_procedure_binding(name)
+    }
+
     fn acquire_table_read_binding(
         &self,
         name: &novarocks_sql::semantic::ObjectName,
@@ -140,7 +148,7 @@ impl CatalogCommandConsumer for CatalogCommands {
             .acquire_table_property_binding(name, request_context)
     }
 
-    fn prepare_catalog_drop_action(
+    fn prepare_catalog_publication_action(
         &self,
         command: &novarocks_sql::semantic::CatalogSqlCommand,
         request_context: &RequestContext,
@@ -149,7 +157,7 @@ impl CatalogCommandConsumer for CatalogCommands {
         Option<Box<dyn novarocks_query::session_control::GovernedStatementAction>>,
         CommandError,
     > {
-        crate::drop_action::prepare(
+        crate::catalog_publication_action::prepare(
             &self.catalog,
             &self.connector_io,
             command,

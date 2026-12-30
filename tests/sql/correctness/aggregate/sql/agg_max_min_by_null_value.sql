@@ -48,3 +48,58 @@ FROM ${case_db}.max_min_by_null_value WHERE seq=4;
 -- query 6
 SELECT max_by(v,k) AS max_empty, min_by(v,k) AS min_empty
 FROM ${case_db}.max_min_by_null_value WHERE seq=999;
+
+-- query 7
+SELECT seq, max_by(DISTINCT v,k) OVER w AS max_v, min_by(DISTINCT v,k) OVER w AS min_v,
+       max_by(DISTINCT v,neg_k) OVER w AS max_neg, min_by(DISTINCT v,neg_k) OVER w AS min_neg
+FROM ${case_db}.max_min_by_null_value
+WINDOW w AS (ORDER BY seq ROWS UNBOUNDED PRECEDING)
+ORDER BY seq;
+
+-- query 8
+SELECT typeof(every(DISTINCT b) OVER ()) AS flag_type,
+       typeof(max_by(DISTINCT amount, i) OVER ()) AS value_type,
+       typeof(min(DISTINCT amount) OVER ()) AS min_type
+FROM (VALUES (1,TRUE,CAST(1 AS DECIMAL(10,2)))) t(i,b,amount);
+
+-- query 9
+-- @skip_result_check=true
+-- @result_contains=every	boolean	boolean	aggregate	true
+SHOW FUNCTIONS LIKE 'every';
+
+-- query 10
+-- @skip_result_check=true
+-- @result_contains=bool_and	boolean	boolean	aggregate	true
+SHOW FUNCTIONS LIKE 'bool_and';
+
+-- query 11
+-- @skip_result_check=true
+-- @result_contains=bool_or	boolean	boolean	aggregate	true
+SHOW FUNCTIONS LIKE 'bool_or';
+
+-- query 12
+-- @skip_result_check=true
+-- @result_contains=min	T	T	aggregate	true
+SHOW FUNCTIONS LIKE 'min';
+
+-- query 13
+-- @skip_result_check=true
+-- @result_contains=max	T	T	aggregate	true
+SHOW FUNCTIONS LIKE 'max';
+
+-- query 14
+-- @skip_result_check=true
+-- @result_contains=min_by	V	V, K	aggregate	true
+SHOW FUNCTIONS LIKE 'min_by';
+
+-- query 15
+-- @skip_result_check=true
+-- @result_contains=max_by	V	V, K	aggregate	true
+SHOW FUNCTIONS LIKE 'max_by';
+
+-- query 16
+WITH SESSION distinct_aggregations_strategy = 'SINGLE_STEP'
+SELECT i, every(DISTINCT (x > 0)) OVER (
+    PARTITION BY g ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS all_positive
+FROM (VALUES (1,1,1,4), (1,2,1,5), (1,3,3,5)) t(g,i,x,y)
+ORDER BY i;

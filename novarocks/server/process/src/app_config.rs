@@ -318,9 +318,12 @@ pub struct RuntimeConfig {
     pub be_mem_limit_bytes: u64,
     pub optimizer_query_mem_limit_bytes: u64,
     pub coordinator_workload: CoordinatorWorkloadRuntimeConfig,
+    /// Only the coordinator uses these settings to place splits.
+    pub cache_preferred_hosts_count: usize,
+    pub optimized_local_scheduling: bool,
     /// Maximum time a connector split source may wait for its first usable
     /// runtime-filter feedback domain. Zero disables this optimization wait.
-    pub connector_split_initial_dynamic_filter_wait_cap_ms: u64,
+    pub connector_split_initial_dynamic_filter_wait_cap_ms: Option<u64>,
     pub local_exchange_buffer_bytes: usize,
     pub io_coalesce_read_enable: bool,
     pub io_coalesce_read_max_buffer_size: u64,
@@ -773,10 +776,6 @@ fn default_optimizer_query_mem_limit_bytes() -> u64 {
     2 * 1024 * 1024 * 1024
 }
 
-fn default_connector_split_initial_dynamic_filter_wait_cap_ms() -> u64 {
-    1_000
-}
-
 fn default_local_exchange_buffer_bytes() -> usize {
     128 * 1024 * 1024
 }
@@ -947,8 +946,9 @@ impl Default for RuntimeConfig {
             be_mem_limit_bytes: default_be_mem_limit_bytes(),
             optimizer_query_mem_limit_bytes: default_optimizer_query_mem_limit_bytes(),
             coordinator_workload: CoordinatorWorkloadRuntimeConfig::default(),
-            connector_split_initial_dynamic_filter_wait_cap_ms:
-                default_connector_split_initial_dynamic_filter_wait_cap_ms(),
+            cache_preferred_hosts_count: 2,
+            optimized_local_scheduling: true,
+            connector_split_initial_dynamic_filter_wait_cap_ms: None,
             local_exchange_buffer_bytes: default_local_exchange_buffer_bytes(),
             io_coalesce_read_enable: default_io_coalesce_read_enable(),
             io_coalesce_read_max_buffer_size: default_io_coalesce_read_max_buffer_size(),

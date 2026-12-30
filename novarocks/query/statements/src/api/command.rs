@@ -611,6 +611,14 @@ pub trait CatalogCommandConsumer: Send + Sync + 'static {
     }
 
     /// Acquire one real read source without deriving a mutation capability.
+    fn acquire_procedure_binding(
+        &self,
+        _name: &novarocks_connector_types::CatalogName,
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>, CommandError>
+    {
+        Ok(None)
+    }
+
     fn acquire_table_read_binding(
         &self,
         _name: &novarocks_sql::semantic::ObjectName,
@@ -635,7 +643,7 @@ pub trait CatalogCommandConsumer: Send + Sync + 'static {
         ))
     }
 
-    fn prepare_catalog_drop_action(
+    fn prepare_catalog_publication_action(
         &self,
         _command: &CatalogSqlCommand,
         _request_context: &RequestContext,

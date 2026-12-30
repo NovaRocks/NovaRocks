@@ -25,6 +25,9 @@ use crate::runtime::task::ExecutionFailureCause;
 use novarocks_functions::FunctionKind;
 
 fn source(rows: &[Row], running: bool) -> (Arc<LocalProgram>, RecordBatch) {
+    by_source(rows, running, false)
+}
+fn by_source(rows: &[Row], running: bool, distinct: bool) -> (Arc<LocalProgram>, RecordBatch) {
     use WindowBound::{CurrentRow, UnboundedPreceding};
     let shape = Shape {
         partition: vec![],
@@ -32,7 +35,8 @@ fn source(rows: &[Row], running: bool) -> (Arc<LocalProgram>, RecordBatch) {
         calls: ["max_by", "min_by"]
             .into_iter()
             .map(|name| {
-                let call = Call::aggregate(name, &[Arg::Column(X), Arg::Column(O)]);
+                let mut call = Call::aggregate(name, &[Arg::Column(X), Arg::Column(O)]);
+                call.distinct = distinct;
                 if running {
                     call.framed(WindowFrameUnits::Rows, UnboundedPreceding, CurrentRow)
                 } else {
@@ -98,8 +102,8 @@ fn by_window_compiled_actual_owner_frame_null_winner_and_last_array_drop() {
         vec![Some(1), Some(2), None],
         vec![Some(1), Some(3), Some(9)],
     ];
-    for running in [false, true] {
-        let (program, batch) = source(&rows, running);
+    for (running, distinct) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (program, batch) = by_source(&rows, running, distinct);
         for step in [1, 2, 3] {
             for limit in [WorkPages::ENGINE.output_rows(), NonZeroU32::MIN] {
                 let tracker = LayoutProbe::new("actual tracked BY window");

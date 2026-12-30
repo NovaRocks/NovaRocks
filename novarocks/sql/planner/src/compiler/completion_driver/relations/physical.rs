@@ -28,22 +28,48 @@ pub(super) struct Selected {
 }
 
 fn estimate(node: &OptimizedOperatorNode) -> RelationEstimate {
-    let rows = node
-        .stats
-        .rows_known()
-        .then(|| node.stats.output_row_count.ceil() as u64);
-    let bytes = node
-        .stats
-        .bytes_known()
-        .then(|| node.stats.compute_size().ceil() as u64);
-    if rows.is_none() && bytes.is_none() {
+    derived(&node.stats, &node.output_columns)
+}
+
+pub(super) fn derived(
+    stats: &optimizer::statistics::Statistics,
+    outputs: &[OutputColumn],
+) -> RelationEstimate {
+    // Cost-only unbounded estimates and unreported variable widths are
+    // insufficient to authorize a cost-based connector join.
+    let Some(rows) = stats.grounded_rows.value() else {
         return RelationEstimate::default();
+    };
+    let mut columns = Vec::with_capacity(outputs.len());
+    let mut column_bytes = Vec::with_capacity(outputs.len());
+    for out in outputs {
+        let c = stats.column_statistics.get(&out.column_id);
+        columns.push(
+            c.map(|c| {
+                novarocks_connector_types::StatementColumnEstimate::new(
+                    c.grounded.ndv.map(|n| n.ceil() as u64),
+                    c.grounded.nulls,
+                )
+            })
+            .unwrap_or_default(),
+        );
+        column_bytes.push(c.and_then(|c| {
+            if matches!(c.width, optimizer::statistics::ColumnWidth::Variable { .. })
+                && c.reported_width_source.is_none()
+            {
+                return None;
+            }
+            Some((rows * c.row_size()).ceil() as u64)
+        }));
     }
     RelationEstimate {
+        columns,
         origin: EstimateOrigin::Derived,
-        rows,
-        bytes,
-        column_bytes: Vec::new(),
+        rows: Some(rows.ceil() as u64),
+        bytes: column_bytes
+            .iter()
+            .try_fold(0u64, |total, n| total.checked_add((*n)?)),
+        column_bytes,
     }
 }
 
@@ -185,7 +211,7 @@ impl Batch {
             ),
             Op::PhysicalFilter(f) => {
                 return Ok(self
-                    .filter(path, inputs[0], &[f.predicate], arena)?
+                    .filter(path, inputs[0], &[f.predicate], arena, estimate(node))?
                     .map(|input| Selected {
                         input,
                         joined: true,

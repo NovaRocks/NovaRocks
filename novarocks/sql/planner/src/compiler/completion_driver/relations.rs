@@ -120,6 +120,14 @@ impl Batch {
             return Ok(None);
         }
         let retain = matches!(op, RelationOperation::TopN { .. });
+        let label = match &op {
+            RelationOperation::Project(_) => "Project",
+            RelationOperation::Filter(_) => "Filter",
+            RelationOperation::Limit(_) => "Limit",
+            RelationOperation::TopN { .. } => "TopN",
+            RelationOperation::Join { .. } => "Join",
+            RelationOperation::Aggregate { .. } => "Aggregate",
+        };
         let proposal = RelationProposal {
             operation: op,
             outputs: outputs.iter().map(|c| c.value_type.clone()).collect(),
@@ -129,11 +137,15 @@ impl Batch {
             inputs: inputs.iter().map(|c| c.id).collect(),
             proposal,
         })?;
-        let candidate = Candidate {
-            id,
-            scan: inputs[0].scan.clone(),
-            outputs,
-        };
+        let mut scan = inputs[0].scan.clone();
+        let ScanSource::Sql(source) = &mut scan.table.source;
+        for input in &inputs[1..] {
+            source
+                .remote_operations
+                .extend_from_slice(&input.source().remote_operations)
+        }
+        source.remote_operations.push(label);
+        let candidate = Candidate { id, scan, outputs };
         self.edits.push(Edit {
             path: path.to_vec(),
             candidate: candidate.clone(),
@@ -195,6 +207,11 @@ impl Pending {
             let ScanSource::Sql(source) = &mut scan.table.source;
             source.derived_estimate = Some(Arc::new(answers[&edit.candidate.id].estimate.clone()));
             if let RelationGuarantee::Filter(decisions) = guarantee {
+                if decisions.contains(&RelationPredicate::Pruning)
+                    && let Some(last) = source.remote_operations.last_mut()
+                {
+                    *last = "Filter(pruning-only)"
+                }
                 scan.predicates = edit
                     .residual
                     .iter()

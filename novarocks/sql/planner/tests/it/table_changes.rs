@@ -441,7 +441,9 @@ mod stored {
                     need.invocation().stored_view().unwrap().table,
                     "changes_view"
                 );
-                let [schema, table, start, _] = need.arguments();
+                let [schema, table, start, _] = need.arguments() else {
+                    panic!("expected change selectors")
+                };
                 assert_eq!(session_string(schema), "saved");
                 assert_eq!(session_string(table), "ice");
                 let snapshot = session_string(start).parse::<i64>().unwrap();
@@ -645,5 +647,125 @@ mod stored {
     #[test]
     fn one_preparation_for_the_same_subject_still_checks_both_references() {
         run(false, true);
+    }
+}
+
+#[test]
+fn query_function_describes_each_call_and_projects_ordered_labels() {
+    use novarocks_sql::compiler::{AccessTarget, ConnectorReadRelationNeed};
+    let control = SqlCompileControl::unbounded();
+    for name in [
+        "system.query('SELECT secret')",
+        "ice.system.query(query => 'SELECT secret')",
+    ] {
+        let sql = format!("SELECT b FROM TABLE({name}) AS q(a,b)");
+        let SqlCompileProgress::Incomplete(p) = start(&sql, "mysql", &control).unwrap() else {
+            panic!()
+        };
+        let SqlNeedBatch::TableChanges(needs) = p.needs() else {
+            panic!("{:?}", p.needs())
+        };
+        assert_eq!(needs.len(), 1);
+        let n = &needs[0];
+        assert!(n.is_query());
+        assert_eq!(session_string(&n.arguments()[0]), "SELECT secret");
+        assert!(
+            matches!(n.query_access().target,AccessTarget::Function{function,..} if function=="query")
+        );
+        let column = ColumnDef::from_value_type(
+            "x".into(),
+            FunctionValueType::new(DataType::Int32, false),
+            None,
+        )
+        .unwrap();
+        let fact = TableChangesFact::query(
+            n,
+            SqlTableBindingAllocator::new_unique()
+                .unwrap()
+                .allocate()
+                .unwrap(),
+            vec![column.clone(), column],
+            Some("$rows".into()),
+        )
+        .unwrap();
+        assert!(!format!("{fact:?}").contains("secret"));
+        let SqlCompileProgress::Incomplete(r) =
+            SqlCompiler::finish(p, SqlFactBatch::TableChanges(Box::new([fact])), &control).unwrap()
+        else {
+            panic!()
+        };
+        let SqlNeedBatch::ConnectorReads(reads) = r.needs() else {
+            panic!("{:?}", r.needs())
+        };
+        assert!(matches!(
+            reads[0].relation(),
+            ConnectorReadRelationNeed::TableFunction { .. }
+        ));
+        assert_eq!(reads[0].columns()[0].relation_column_index(), Some(1));
+    }
+    for args in ["", "'a','b'", "wrong=>'a'", "query=>'a',query=>'b'", "100"] {
+        assert!(
+            start(
+                &format!("SELECT * FROM TABLE(system.query({args}))"),
+                "mysql",
+                &control
+            )
+            .is_err(),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn query_function_reentry_preserves_delegation_to_the_same_owner() {
+    use novarocks_connector_types::{ConnectorIdentity, ViewExecutionMode};
+    use novarocks_sql::compiler::CatalogRelationFact;
+    let control = SqlCompileControl::unbounded();
+    let sql = "SELECT x FROM direct_view UNION ALL SELECT x FROM other_view";
+    let mut progress = start(sql, "mysql", &control).unwrap();
+    loop {
+        let SqlCompileProgress::Incomplete(p) = progress else {
+            panic!("no query description")
+        };
+        match p.needs() {
+            SqlNeedBatch::CatalogRelations(needs) => {
+                let facts = needs
+                    .iter()
+                    .map(|need| {
+                        let direct = need.relation().table == "direct_view";
+                        let user = if direct { "reader" } else { "other" };
+                        let sql = if direct {
+                            "SELECT x FROM TABLE(system.query('SELECT 1 AS x'))"
+                        } else {
+                            "SELECT x FROM direct_view"
+                        };
+                        let mut view =
+                            novarocks_sql::testkit::completion::view_definition(need, sql);
+                        std::sync::Arc::make_mut(&mut view).execution_mode =
+                            ViewExecutionMode::Definer { owner: user.into() };
+                        let mut fact = CatalogRelationFact::view(need, view).unwrap();
+                        if direct {
+                            fact = fact
+                                .with_view_qualifications(qualifications("mysql"))
+                                .unwrap();
+                        }
+                        fact.set_view_owner(ConnectorIdentity::new(user, vec![]).unwrap());
+                        fact
+                    })
+                    .collect();
+                progress = SqlCompiler::finish(p, SqlFactBatch::CatalogRelations(facts), &control)
+                    .unwrap();
+            }
+            SqlNeedBatch::TableChanges(needs) => {
+                assert_eq!(needs.len(), 2);
+                let direct = needs[0].query_access().context;
+                let delegated = needs[1].query_access().context;
+                assert_eq!(direct.subject, delegated.subject);
+                assert_ne!(direct.delegated, delegated.delegated);
+                assert!(needs[0].invocation() != needs[1].invocation());
+                return;
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

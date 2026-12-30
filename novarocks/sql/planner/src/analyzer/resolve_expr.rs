@@ -2391,7 +2391,11 @@ impl<'a> super::AnalyzerContext<'a> {
         // DISTINCT compares sort keys with the original SQL arguments.
         // An implicit widening may replace a column reference with a cast.
         let mut distinct_columns = Vec::new();
-        if is_distinct && func.original.is_some_and(|call| call.order_by.is_some()) {
+        if is_distinct
+            && func
+                .original
+                .is_some_and(|call| call.window.is_none() && call.order_by.is_some())
+        {
             for arg in &args_typed {
                 if let ExprKind::ColumnRef { column_id, .. } = &arg.kind {
                     distinct_columns.push(*column_id);
@@ -3082,8 +3086,11 @@ impl<'a> super::AnalyzerContext<'a> {
             func_name.trim_matches('"'),
             "multimap_agg" | "qdigest_agg" | "merge"
         );
+        // Only grouped DISTINCT requires ORDER BY expressions to occur in
+        // the arguments. Windows include retained sort keys in row identity.
         let distinct_order = func.distinct
-            && (trino_order || ((ignores_order || ordered_aggregate) && func.window.is_none()));
+            && func.window.is_none()
+            && (trino_order || ignores_order || ordered_aggregate);
         let distinct_arguments = if distinct_order {
             func.arguments
                 .iter()
@@ -3110,10 +3117,11 @@ impl<'a> super::AnalyzerContext<'a> {
                         ob.sort_key.span(),
                     ));
                 }
-                // ARRAY_AGG and LISTAGG diagnose JSON in overload binding,
+                // Grouped ARRAY_AGG and LISTAGG diagnose JSON in overload binding,
                 // including when the payload is a prepared parameter.
-                let binding_checks_json =
-                    trino_order && typed.value_type.value_type().contains_json_leaf();
+                let binding_checks_json = trino_order
+                    && func.window.is_none()
+                    && typed.value_type.value_type().contains_json_leaf();
                 if !binding_checks_json
                     && !novarocks_functions::position_order::is_orderable_type(
                         typed.value_type.value_type(),

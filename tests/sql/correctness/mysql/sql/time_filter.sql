@@ -33,18 +33,15 @@ SELECT elapsed FROM mysql.${mysql_db}.durations;
 SELECT id FROM mysql.${mysql_db}.durations;
 
 -- query 5
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT id FROM mysql.${mysql_db}.durations;
 
 -- query 6
--- @only_trino=true
 WITH SESSION allow_pushdown_into_connectors = false
 SELECT id FROM mysql.${mysql_db}.durations;
 
 -- query 7
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
@@ -54,18 +51,15 @@ SELECT id FROM mysql.${mysql_db}.durations;
 SELECT 1 AS one FROM mysql.${mysql_db}.durations;
 
 -- query 9
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT 1 AS one FROM mysql.${mysql_db}.durations;
 
 -- query 10
--- @only_trino=true
 WITH SESSION allow_pushdown_into_connectors = false
 SELECT 1 AS one FROM mysql.${mysql_db}.durations;
 
 -- query 11
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
@@ -75,18 +69,15 @@ SELECT 1 AS one FROM mysql.${mysql_db}.durations;
 SELECT count(*) AS total FROM mysql.${mysql_db}.durations;
 
 -- query 13
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT count(*) AS total FROM mysql.${mysql_db}.durations;
 
 -- query 14
--- @only_trino=true
 WITH SESSION allow_pushdown_into_connectors = false
 SELECT count(*) AS total FROM mysql.${mysql_db}.durations;
 
 -- query 15
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false

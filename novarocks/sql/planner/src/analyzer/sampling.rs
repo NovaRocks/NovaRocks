@@ -43,7 +43,7 @@ impl super::AnalyzerContext<'_> {
             relation => relation,
         };
         if let ast::Relation::TableFunction(call) = base
-            && (crate::compiler::table_changes::is_table_changes(&call.name)
+            && (crate::compiler::table_changes::is_catalog_function(&call.name)
                 || super::table_expansion::Expansion::lookup(&call.name)?.is_some())
         {
             return Err(AnalyzeError::at(

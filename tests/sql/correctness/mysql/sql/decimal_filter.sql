@@ -43,18 +43,15 @@ FROM mysql.${mysql_db}.amounts ORDER BY customer_code;
 SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY customer_code;
 
 -- query 8
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY customer_code;
 
 -- query 9
--- @only_trino=true
 WITH SESSION allow_pushdown_into_connectors = false
 SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY customer_code;
 
 -- query 10
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
@@ -63,3 +60,36 @@ SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY c
 -- query 11
 -- @skip_trino=Trino pushes the original decimal comparison. Local comparison uses both rounded values.
 SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY customer_code;
+
+-- query 12
+-- @skip_trino=Grouping or joining the original MySQL values can precede conversion.
+SELECT amount, count(*) AS n FROM mysql.${mysql_db}.amounts GROUP BY amount ORDER BY amount;
+
+-- query 13
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT amount, count(*) AS n FROM mysql.${mysql_db}.amounts GROUP BY amount ORDER BY amount;
+
+-- query 14
+-- @skip_trino=Grouping or joining the original MySQL values can precede conversion.
+SELECT count(*) AS n FROM mysql.${mysql_db}.amounts a JOIN mysql.${mysql_db}.amounts b ON a.amount = b.amount;
+
+-- query 15
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT count(*) AS n FROM mysql.${mysql_db}.amounts a JOIN mysql.${mysql_db}.amounts b ON a.amount = b.amount;
+
+-- query 16
+SET SESSION mysql.decimal_default_scale = 2;
+
+-- query 17
+SELECT amount, count(*) AS n FROM mysql.${mysql_db}.amounts GROUP BY amount ORDER BY amount;
+
+-- query 18
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT amount, count(*) AS n FROM mysql.${mysql_db}.amounts GROUP BY amount ORDER BY amount;
+
+-- query 19
+SELECT count(*) AS n FROM mysql.${mysql_db}.amounts a JOIN mysql.${mysql_db}.amounts b ON a.amount = b.amount;
+
+-- query 20
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT count(*) AS n FROM mysql.${mysql_db}.amounts a JOIN mysql.${mysql_db}.amounts b ON a.amount = b.amount;

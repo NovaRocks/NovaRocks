@@ -265,6 +265,42 @@ async fn middle_cover_is_private_and_a_prepared_hit_is_only_accepted_once() {
 }
 
 #[tokio::test]
+async fn repeated_reader_range_charges_delivery_on_both_hits_and_zero_ttl_bypasses() {
+    const CHUNK: u64 = 64 * 1024;
+    let stop = FileCancellation::new();
+    for ttl in [0, 600] {
+        let f = Fixture::new(M, M, ttl);
+        for pass in 0..2 {
+            let (scan, cache, external) = f.counts();
+            let mut target = vec![0; CHUNK as usize];
+            f.file
+                .read_into(range(CHUNK, CHUNK), &mut target, &stop)
+                .await
+                .unwrap();
+            assert_eq!(target, f.source[CHUNK as usize..(2 * CHUNK) as usize]);
+            let (physical, cached, fetched) = f.counts();
+            let delta = (physical - scan, cached - cache, fetched - external);
+            if ttl == 0 {
+                assert_eq!(delta, (CHUNK, 0, CHUNK));
+            } else if pass == 0 {
+                assert_eq!(delta, (CHUNK, 0, M));
+            } else {
+                assert_eq!(delta, (CHUNK, CHUNK, 0));
+            }
+        }
+        let stats = &f.store.catalog_stats()["lake"];
+        let operations = (stats.hits, stats.misses, stats.bypasses);
+        if ttl == 0 {
+            assert_eq!(operations, (0, 0, 2));
+            assert_eq!(f.store.snapshot()[0].entries, 0);
+        } else {
+            assert_eq!(operations, (1, 1, 0));
+            assert_eq!(f.store.snapshot()[0].entries, 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn exact_ranges_on_zero_ttl_pressure_unknown_generation_and_narrow_authorization() {
     let stop = FileCancellation::new();
     for ttl in [0, 600] {

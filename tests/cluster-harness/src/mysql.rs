@@ -242,14 +242,38 @@ impl MySqlBatch {
         self.client.execute(
             "root",
             "mysql",
-            "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;",
+            "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON; SET GLOBAL long_query_time=0; SET GLOBAL slow_query_log=ON;",
             Instant::now() + self.client.timeout,
         )?;
         Ok(())
     }
+    /// Observe native preparation separately from execution for the two
+    /// application accounts. Exclude observer and fixture administration SQL.
+    pub fn native_calls(&self) -> Result<NativeRows> {
+        let data=self.client.execute("root","mysql",
+            "SELECT thread_id, command_type, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type IN ('Prepare','Execute') AND SUBSTRING_INDEX(user_host,'[',1) IN ('novarocks_ro','novarocks') ORDER BY event_time,thread_id;",
+            Instant::now()+self.client.timeout)?;
+        NativeRows::decode(&data)
+    }
+
+    pub fn writer_waiting(&self) -> Result<bool> {
+        let data=self.client.execute("root","mysql",
+            "SELECT PROCESSLIST_ID AS id FROM performance_schema.threads WHERE PROCESSLIST_USER='novarocks' AND PROCESSLIST_STATE='User lock';",
+            Instant::now()+self.client.timeout)?;
+        Ok(!NativeRows::decode(&data)?.rows.is_empty())
+    }
+
     pub fn executed_reads(&self) -> Result<NativeRows> {
         let data=self.client.execute("root","mysql",
             "SELECT thread_id, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type='Execute' AND SUBSTRING_INDEX(user_host,'[',1)='novarocks_ro' ORDER BY event_time, thread_id;",
+            Instant::now()+self.client.timeout)?;
+        NativeRows::decode(&data)
+    }
+    /// Inspect completed statements only. MySQL records the actual transfer
+    /// separately from the general log's execution-start entry.
+    pub fn completed_reads(&self) -> Result<NativeRows> {
+        let data=self.client.execute("root","mysql",
+            "SELECT thread_id, rows_sent, CONVERT(sql_text USING utf8mb4) AS statement_text FROM mysql.slow_log WHERE SUBSTRING_INDEX(user_host,'[',1)='novarocks_ro' ORDER BY start_time,thread_id;",
             Instant::now()+self.client.timeout)?;
         NativeRows::decode(&data)
     }

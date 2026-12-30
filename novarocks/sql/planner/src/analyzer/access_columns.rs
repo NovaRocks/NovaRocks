@@ -47,6 +47,14 @@ pub struct CheckContext {
     pub delegated: bool,
 }
 
+impl CheckContext {
+    pub(crate) fn enter(&self, subject: CheckSubject, settings: &SqlSemanticSettings) -> Self {
+        let delegated = self.delegated
+            || self.subject.identity(settings).map(|s| s.user())
+                != subject.identity(settings).map(|s| s.user());
+        Self { subject, delegated }
+    }
+}
 impl CheckSubject {
     /// Discovery skips blank owners. Analysis diagnoses them at the reference.
     pub(crate) fn for_view(
@@ -548,9 +556,7 @@ impl AccessColumns {
                 span,
             )
         })?;
-        let delegated = parent.delegated
-            || parent.subject.identity(settings).map(|s| s.user())
-                != subject.identity(settings).map(|s| s.user());
+
         let occurrence = self.bind(view.identity.clone(), span, []);
         let site = self.policy_site(catalog, occurrence, span)?;
         let definition_view = if self.active_mv_policy().is_none() {
@@ -569,7 +575,7 @@ impl AccessColumns {
             definition_view,
             occurrence,
             argument_settings: Some(subject.argument_settings(view, settings)),
-            context: CheckContext { subject, delegated },
+            context: parent.enter(subject, settings),
         });
         Ok(())
     }
@@ -594,7 +600,12 @@ impl AccessColumns {
     }
 
     /// Direct calls have already been checked while acquiring the description.
-    pub(super) fn table_changes(&mut self, table: &ResolvedAnalyzerTable) {
+    pub(super) fn catalog_function(&mut self, table: &ResolvedAnalyzerTable) {
+        if matches!(&table.planner.source, crate::planner::table::ScanSource::Sql(source) if matches!(source.kind,crate::planner::table::SqlScanKind::TableFunction))
+        {
+            // Every invocation, including stored calls, was authorized before description.
+            return;
+        }
         let Some(outer) = self.views.first() else {
             return;
         };

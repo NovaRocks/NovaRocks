@@ -48,6 +48,7 @@ pub mod trino_admission;
 /// Typed user-data errors for DDL property scopes and stable descriptors.
 pub mod property_admit;
 
+pub mod catalog_call;
 mod maintenance_call;
 /// Declared DDL-property evaluation through the original required-constant port.
 pub mod property_evaluation;
@@ -113,7 +114,7 @@ impl ProductCommandRouter {
             .acquire_table_property_binding(name, request_context)
     }
 
-    pub fn prepare_catalog_drop_action(
+    pub fn prepare_catalog_publication_action(
         &self,
         command: &CatalogSqlCommand,
         request_context: &RequestContext,
@@ -123,7 +124,7 @@ impl ProductCommandRouter {
         crate::api::CommandError,
     > {
         self.catalog
-            .prepare_catalog_drop_action(command, request_context, command_context)
+            .prepare_catalog_publication_action(command, request_context, command_context)
     }
 
     pub fn prepare_catalog_statement_action(

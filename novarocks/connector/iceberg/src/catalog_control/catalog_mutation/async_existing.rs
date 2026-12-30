@@ -17,6 +17,9 @@
 
 //! Direct async leaves for catalog and table publications.
 
+#[path = "handoff.rs"]
+mod handoff;
+
 use super::*;
 use crate::catalog::publication_send::PreparationFailure;
 use crate::commit::attempt::observation::{
@@ -83,6 +86,11 @@ pub(super) fn execute_async<'a>(
             }
             ConnectorCatalogMutationOperation::CreateTable { .. } => {
                 create_table(&original, receiving).await
+            }
+            ConnectorCatalogMutationOperation::RegisterTable { .. }
+            | ConnectorCatalogMutationOperation::UnregisterTable { .. }
+            | ConnectorCatalogMutationOperation::RenameTable { .. } => {
+                handoff::execute(&original, receiving).await
             }
             ConnectorCatalogMutationOperation::DropTable { .. } => {
                 drop_table(&original, receiving).await

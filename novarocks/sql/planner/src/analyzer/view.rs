@@ -668,7 +668,7 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
         invocation: &novarocks_sql_parser::ast::TableFunctionInvocation,
         catalog: Option<&str>,
         stored_view: Option<&novarocks_catalog_types::naming::TableIdentity>,
-        subject: &crate::compiler::CheckSubject,
+        subject: &crate::compiler::CheckContext,
     ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
         self.inner.resolve_table_changes(
             invocation,

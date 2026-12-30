@@ -41,6 +41,22 @@ use novarocks_connector_types::{
     ConnectorTableObjectId, ConnectorTableObjectSelector, ConnectorTablePlanningFacts,
 };
 
+/// Fixed signatures in the system schema of an opted-in catalog.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorSystemRoutine {
+    /// query(query varchar) returns a relation.
+    Query,
+    /// execute(query varchar) returns no rows.
+    Execute,
+    /// flush_metadata_cache() returns no rows.
+    FlushMetadataCache,
+}
+
+pub enum ConnectorProcedure<'a> {
+    Execute(&'a str),
+    FlushMetadataCache,
+}
+
 /// Non-type facts published with one exact catalog load. Source IDs, defaults,
 /// visibility and definition/display facts never supply missing execution types.
 #[derive(Clone)]
@@ -490,6 +506,34 @@ pub enum ConnectorDropPreparation {
 }
 
 pub trait ConnectorMetadata: Send + Sync {
+    fn system_routines(&self) -> &'static [ConnectorSystemRoutine] {
+        &[]
+    }
+    fn prepare_table_query(
+        &self,
+        _request: ConnectorTableRequest,
+        _sql: String,
+    ) -> ConnectorTablePreparationFuture<'_> {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "Table query is not registered",
+            ))
+        })
+    }
+
+    fn run_procedure<'a>(
+        &'a self,
+        _procedure: ConnectorProcedure<'a>,
+        _context: &'a ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "Procedure is not registered",
+            ))
+        })
+    }
     fn prepare_table_drop(
         &self,
         _request: ConnectorTableRequest,
@@ -501,6 +545,11 @@ pub trait ConnectorMetadata: Send + Sync {
 
     /// Optional live statistics of the exact admitted observation. Never cached
     /// in the snapshot statistics resolver or used to identify a read version.
+    fn statement_estimate_profile(
+        &self,
+    ) -> Result<Option<super::ConnectorMetadataMaintenanceIoProfile>, ConnectorError> {
+        Ok(None)
+    }
     fn statement_estimate<'a>(
         &'a self,
         _table: &'a ConnectorTableMetadata,

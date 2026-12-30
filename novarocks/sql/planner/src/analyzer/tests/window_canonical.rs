@@ -1480,7 +1480,7 @@ fn typeof_keeps_original_window_resolution() {
 }
 
 #[test]
-fn distinct_count_resolves_the_public_signature_before_order_and_checks_pruned_columns() {
+fn distinct_windows_resolve_the_public_signature_before_order_and_check_pruned_columns() {
     let source = SourceCatalog {
         offset_nullable: false,
     };
@@ -1492,6 +1492,27 @@ fn distinct_count_resolves_the_public_signature_before_order_and_checks_pruned_c
             UnknownFunction,
         ),
         ("count_if(DISTINCT v) OVER ()", UnknownFunction),
+        (
+            "every(DISTINCT true ORDER BY missing) OVER ()",
+            UnknownColumn,
+        ),
+        (
+            "min_by(DISTINCT v, off ORDER BY missing) OVER ()",
+            UnknownColumn,
+        ),
+        (
+            "max_by(DISTINCT v, off) IGNORE NULLS OVER ()",
+            NullTreatmentNotAllowed,
+        ),
+        (
+            "bool_or(DISTINCT true) FILTER (WHERE true) OVER ()",
+            UnsupportedExpression,
+        ),
+        ("min(DISTINCT row_number() OVER ()) OVER ()", NestedWindow),
+        (
+            "max(DISTINCT v ORDER BY off) OVER () GROUP BY v",
+            ExpressionNotAggregate,
+        ),
         ("count(DISTINCT v ORDER BY missing) OVER ()", UnknownColumn),
         ("count(DISTINCT v ORDER BY j) OVER ()", TypeMismatch),
         (
@@ -1768,6 +1789,30 @@ fn statistical_windows_preserve_frame_direction_and_null_placement_after_pruning
         assert_eq!(frame.start.shape(), start);
         assert_eq!(frame.end.shape(), end);
     }
+}
+
+#[test]
+fn distinct_by_resolves_the_orderable_key_before_function_order() {
+    let source = SourceCatalog {
+        offset_nullable: true,
+    };
+    let functions = sql_catalog![Window, Aggregate, Collection, Value, Numeric, Conversion];
+    for expression in [
+        "max_by(DISTINCT v, MAP(ARRAY[v], ARRAY[off]) ORDER BY missing)",
+        "min(DISTINCT MAP(ARRAY[v], ARRAY[off]) ORDER BY missing)",
+    ] {
+        let sql = format!("SELECT {expression} OVER () FROM source");
+        assert_eq!(
+            analyze(&sql, &source, functions).unwrap_err().kind(),
+            AnalyzeErrorKind::UnknownFunction
+        );
+    }
+    analyze(
+        "SELECT max_by(DISTINCT MAP(ARRAY[v], ARRAY[off]), v) OVER () FROM source",
+        &source,
+        functions,
+    )
+    .expect("MAP is comparable as a payload");
 }
 
 #[test]

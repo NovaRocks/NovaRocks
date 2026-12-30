@@ -18,14 +18,57 @@
 use super::{Dialect, Field, Item, Query, Relation, Sql};
 
 impl<P> Sql<P> {
-    pub(super) fn text(text: impl Into<String>) -> Self {
+    pub fn bind<D: Dialect<Parameter = P>>(value: P) -> Self {
+        Self {
+            text: D::placeholder(&value),
+            params: vec![value],
+        }
+    }
+    pub fn finish(self) -> (String, Vec<P>) {
+        (self.text, self.params)
+    }
+    pub fn derived(self, side: usize) -> Self {
+        Self {
+            text: format!("({}\n) AS t{side}", self.text),
+            params: self.params,
+        }
+    }
+    /// Name all derived outputs by position, independently of their SQL labels.
+    pub fn with_column_aliases(mut self, width: usize) -> Self {
+        let names = (0..width)
+            .map(|index| format!("c{index}"))
+            .collect::<Vec<_>>();
+        let aliases = if names.is_empty() {
+            String::new()
+        } else {
+            format!("({})", names.join(", "))
+        };
+        // A newline terminates a trailing line comment in native SQL.
+        self.text = format!("({}\n) AS t{aliases}", self.text);
+        self
+    }
+    pub fn select(items: impl IntoIterator<Item = Self>, from: Self) -> Self {
+        let mut sql = Self::text("SELECT ");
+        let mut any = false;
+        for (i, item) in items.into_iter().enumerate() {
+            sql.append(if any { ", " } else { "" }, item);
+            sql.text.push_str(&format!(" AS c{i}"));
+            any = true;
+        }
+        if !any {
+            sql.text.push_str("1 AS c0")
+        }
+        sql.append(" FROM ", from);
+        sql
+    }
+    pub fn text(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             params: vec![],
         }
     }
 
-    pub(super) fn append(&mut self, token: &str, sql: Self) {
+    pub fn append(&mut self, token: &str, sql: Self) {
         self.text.push_str(token);
         self.text.push_str(&sql.text);
         self.params.extend(sql.params);
@@ -34,22 +77,14 @@ impl<P> Sql<P> {
 
 impl<D: Dialect> Relation<D> {
     pub(super) fn parameter(value: D::Parameter) -> Sql<D::Parameter> {
-        Sql {
-            text: D::placeholder(&value),
-            params: vec![value],
-        }
+        Sql::bind::<D>(value)
     }
 
     pub(super) fn render(&self) -> Sql<D::Parameter> {
-        let mut select = Sql::text("SELECT ");
-        if self.items.is_empty() {
-            select.text.push_str("1 AS c0");
-        }
-        for (index, item) in self.items.iter().enumerate() {
-            select.append(if index == 0 { "" } else { ", " }, item.expression.clone());
-            select.text.push_str(&format!(" AS c{index}"));
-        }
-        select.append(" FROM ", self.source.clone());
+        let mut select = Sql::select(
+            self.items.iter().map(|item| item.expression.clone()),
+            self.source.clone(),
+        );
         for (index, filter) in self.predicates.iter().enumerate() {
             select.append(if index == 0 { " WHERE " } else { " AND " }, filter.clone());
         }
@@ -78,17 +113,8 @@ impl<D: Dialect> Relation<D> {
         }
     }
 
-    pub(super) fn derived(mut source: Sql<D::Parameter>, fields: Vec<Field<D::Mapping>>) -> Self {
-        let names = (0..fields.len())
-            .map(|index| format!("c{index}"))
-            .collect::<Vec<_>>();
-        let aliases = if names.is_empty() {
-            String::new()
-        } else {
-            format!("({})", names.join(", "))
-        };
-        // A newline terminates a trailing line comment in native SQL.
-        source.text = format!("({}\n) AS t{aliases}", source.text);
+    pub(super) fn derived(source: Sql<D::Parameter>, fields: Vec<Field<D::Mapping>>) -> Self {
+        let source = source.with_column_aliases(fields.len());
         let items = fields
             .into_iter()
             .enumerate()

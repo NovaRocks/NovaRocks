@@ -53,8 +53,8 @@ alternative	statement	15	commentTable	0	COMMENT ON TABLE lake.ns.t IS 'note'	sup
 alternative	statement	16	commentView	0	COMMENT ON VIEW lake.ns.v IS 'note'	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	17	commentMaterializedView	0	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note'	supported	accept	reviewed-grammar-path	none
 alternative	statement	18	commentColumn	0	COMMENT ON COLUMN lake.ns.t.id IS 'note'	supported	accept	reviewed-grammar-path	none
-optional	statement	19		1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	19	renameTable	0	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	19		1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	supported	accept	reviewed-grammar-path	none
+alternative	statement	19	renameTable	0	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	supported	accept	reviewed-grammar-path	none
 optional	statement	20		1	ALTER TABLE IF EXISTS lake.ns.t ADD COLUMN added bigint	supported	accept	reviewed-grammar-path	none
 optional	statement	20		2	ALTER TABLE lake.ns.t ADD COLUMN IF NOT EXISTS added bigint	supported	accept	reviewed-grammar-path	none
 optional	statement	20		3	ALTER TABLE lake.ns.t ADD COLUMN added bigint FIRST	supported	accept	reviewed-grammar-path	none
@@ -1869,7 +1869,7 @@ alternative	statement	17		g1.b1	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note
 alternative	statement	17		g1.b2	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS NULL	supported	accept	reviewed-grammar-path	none
 alternative	statement	18		g1.b1	COMMENT ON COLUMN lake.ns.t.id IS 'note'	supported	accept	reviewed-grammar-path	none
 alternative	statement	18		g1.b2	COMMENT ON COLUMN lake.ns.t.id IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	19		g1.b1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	19		g1.b1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	supported	accept	reviewed-grammar-path	none
 alternative	statement	20		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ADD COLUMN added bigint	supported	accept	reviewed-grammar-path	none
 alternative	statement	20		g2.b1	ALTER TABLE lake.ns.t ADD COLUMN IF NOT EXISTS added bigint	supported	accept	reviewed-grammar-path	none
 alternative	statement	20		g3.b1	ALTER TABLE lake.ns.t ADD COLUMN added bigint FIRST	supported	accept	reviewed-grammar-path	none

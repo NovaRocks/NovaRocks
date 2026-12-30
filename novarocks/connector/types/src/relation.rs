@@ -26,6 +26,7 @@ pub enum RelationValue {
     Integer(i128),
     FloatBits(u64),
     Decimal(String),
+    Date(i32),
     Text(String),
     Binary(Vec<u8>),
 }
@@ -157,6 +158,7 @@ pub enum EstimateOrigin {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelationEstimate {
+    pub columns: Vec<crate::StatementColumnEstimate>,
     pub origin: EstimateOrigin,
     pub rows: Option<u64>,
     pub bytes: Option<u64>,

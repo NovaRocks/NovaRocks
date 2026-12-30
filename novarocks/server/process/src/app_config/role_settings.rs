@@ -321,6 +321,50 @@ pub(crate) fn apply_runtime_and_state(
 ) -> Result<()> {
     let runtime = &mut config.runtime;
     task::apply_driver_settings(input, runtime)?;
+    let count = public_declaration("node-scheduler.cache-preferred-hosts-count");
+    if let Some(value) = input.take_public(count)? {
+        let parsed = value
+            .as_str()
+            .parse::<i32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid(input, &value, "Expected an integer from 1 to 2147483647"))?;
+        runtime.cache_preferred_hosts_count = parsed as usize;
+        public_record(input, count.key, &value, parsed, count.description);
+    } else if input.role() == ClusterRole::Coordinator {
+        public_default(
+            input,
+            count.key,
+            runtime.cache_preferred_hosts_count,
+            count.description,
+        );
+    }
+    let local = public_declaration("node-scheduler.optimized-local-scheduling");
+    if input.role() == ClusterRole::Coordinator {
+        runtime.optimized_local_scheduling = public_bool(
+            input,
+            local.key,
+            runtime.optimized_local_scheduling,
+            local.description,
+        )?;
+    } else if let Some(value) = input.take_public(local)? {
+        parse_boolean(value.as_str())
+            .map_err(|_| invalid(input, &value, "Expected true or false"))?;
+        input.record_value(
+            local.key,
+            &value,
+            RuntimeState::AcceptedNoEffect,
+            local.description,
+        );
+    } else {
+        input.record_default(
+            FilePurpose::Server,
+            local.key,
+            RuntimeState::AcceptedNoEffect,
+            DefaultSource::Trino,
+            local.description,
+        );
+    }
     apply_task_duration(
         input,
         "task.termination-timeout",
@@ -474,6 +518,8 @@ pub(crate) fn apply_runtime_and_state(
         "task-operation-create-wait-cap-ms" => task_operation_create_wait_cap_ms: "Milliseconds",
         "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",
         "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
+    });
+    optional_settings!("novarocks.runtime.", runtime, Coordinator, {
         "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
     });
     settings!("novarocks.runtime.", runtime, Worker, {

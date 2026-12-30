@@ -9,10 +9,13 @@ use std::sync::Arc;
 
 pub(crate) mod candidate;
 mod client;
+pub(crate) mod handoff;
 mod listing;
 pub(crate) mod projection;
 mod publication;
 pub(crate) mod read;
+mod registration;
+pub(crate) mod rename;
 #[cfg(test)]
 mod tests;
 pub(crate) mod update;
@@ -56,6 +59,9 @@ impl GlueCatalog {
 }
 #[async_trait]
 impl NovaRocksCatalog for GlueCatalog {
+    fn native_glue(&self) -> Option<&GlueCatalog> {
+        Some(self)
+    }
     async fn resolve_create_table_location(
         &self,
         table: &CatalogTableName,
@@ -193,6 +199,9 @@ impl NovaRocksCatalog for GlueCatalog {
             operation,
             CatalogOperation::CreateNamespace
                 | CatalogOperation::DropNamespace
+                | CatalogOperation::RegisterTable
+                | CatalogOperation::UnregisterTable
+                | CatalogOperation::RenameTable
                 | CatalogOperation::DropTable
                 | CatalogOperation::CreateTable(
                     super::CatalogCreateIntent::EmptyTable

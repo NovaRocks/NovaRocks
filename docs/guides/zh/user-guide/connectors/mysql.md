@@ -38,7 +38,7 @@ WHERE table_schema = 'sales' AND table_name = 'orders'
 ORDER BY ordinal_position;
 ```
 
-远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。写入和动态建目录尚未开放。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
+远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。普通表写入和动态建目录尚未开放。原生过程可以改变远端数据。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
 
 ## 扫描与转换
 
@@ -52,7 +52,7 @@ ORDER BY paid_count DESC, customer_id
 LIMIT 10;
 ```
 
-每次表扫描由一个匹配目录版本的 BE 发起。上例从 MySQL 取出 `customer_id` 和 `status_id`，NovaRocks 执行过滤、聚合、排序和截取。单独查询 `count(*)` 时每行只取一个常量，`count(status)` 则需要读取并转换该列。读取较大的表时要考虑跨网络返回的行数。
+每次表扫描由一个匹配目录版本的 BE 发起。上例可由 MySQL 按数字条件过滤，再按客户分组。用 `EXPLAIN` 查看 `connector-operations` 的远端操作和估计来源，最终顺序由引擎保证。单独查询 `count(*)` 时可以只传回一行。零日期转空后，`count(dt)` 必须按转换后的值计算。
 
 扫描使用独立连接。自连接的两个输入可能看见不同的提交，不支持指定历史版本或重试读取。远端 TIME 必须落在一天内，负时长或超过 24 小时的值会报错。TIMESTAMP 以连接的偏移换算成时间点，DATETIME 保留本地日历字段。数值比较和空值判断在转换后进行。比如按 HALF_UP 读作整数时，原列中的 12.01 会命中 `amount = 12`。
 
@@ -65,7 +65,15 @@ WITH SESSION allow_pushdown_into_connectors = false
 SELECT count(*) FROM shop.sales.orders WHERE status_id = 1;
 ```
 
-这条语句仍只读所需列。Connector 不会收到可选过滤或动态过滤，NovaRocks 仍在本地执行过滤。语句结束后恢复原有设置，默认值为 `true`。当前 MySQL 只执行必需投影，两种设置都保留本地计算。比较时请确保远端数据未变。
+这条语句仍只读所需列。Connector 不会收到可选过滤或动态过滤，NovaRocks 仍在本地执行过滤。语句结束后恢复原有设置，默认值为 `true`。比较时请确保远端数据未变。
+
+### 确定执行位置
+
+字符列上的等值和 LIKE 条件只用于筛选候选行。NovaRocks 会复查大小写和尾空格，字符排序、分组与最值也在本地进行。日期比较在本地执行，确保零日期仍按配置转成 NULL 或报告错误。超精度小数可能在读取时舍入，不能按原值筛选、分组或连接。有符号整数求和可能在抵消前溢出，只有已知行数上限能排除这种情况时才下推。
+
+`SHOW STATS FOR shop.shop.orders` 按当前身份读取估计。未知值显示 NULL，估计零行的表仍会正常执行扫描。默认只在左右输入和结果大小都已知且满足[传输量条件](../configuration/connector-keys.md#experimentaljoin-pushdownautomaticmax-join-to-tables-ratio)时合并同目录连接。`SET SESSION shop.join_pushdown_strategy = 'EAGER'` 跳过收益判断。`SET SESSION shop.join_pushdown_enabled = false` 关闭连接合并，保留动态过滤。
+
+动态过滤默认最多等 20 秒。FE 显式配置的上限可以缩短等待。取首批时再次查看已就绪的条件，之后不重发查询。详见[目录设置](../configuration/connector-keys.md#dynamic-filteringwait-timeout)。
 
 ## 连接与身份
 
@@ -95,3 +103,27 @@ SELECT count(*) FROM shop.sales.orders WHERE status_id = 1;
 ```
 
 `metadata.cache-ttl` 默认 0 秒。启用后，`metadata.schemas.cache-ttl` 和 `metadata.tables.cache-ttl` 默认沿用该值。`metadata.cache-maximum-size` 默认 10000。显式配置这三项要求总有效期非零。`metadata.cache-missing` 默认关闭。外部变更可能在缓存到期前不可见。
+
+## 原生查询和过程
+
+要使用 MySQL 的 `GROUP_CONCAT`，可把查询作为表函数的常量参数，继续在外层排序、过滤或连接。下面假设已安装 `shop` 目录，MySQL 中有 `shop.orders`。
+
+```sql
+SELECT customer_id, order_ids
+FROM TABLE(shop.system.query(
+    query => 'SELECT customer_id, GROUP_CONCAT(order_id ORDER BY order_id) AS order_ids
+              FROM shop.orders GROUP BY customer_id'
+))
+ORDER BY customer_id;
+```
+
+省略目录名时使用当前目录。参数可按位置传入。普通 EXPLAIN 会请求结果列描述。执行时原文必须能作为派生表，不能包含末尾的语句分隔符。遇到没有返回列或无法映射的列会报错。
+
+```sql
+CALL shop.system.execute('ALTER TABLE shop.orders ADD COLUMN source_tag VARCHAR(20)');
+CALL shop.system.flush_metadata_cache();
+```
+
+每次执行只接受一条无结果集命令，完成时没有影响行数。每条命令独立建连，不能依靠前一次的会话变量或事务。连接断开且结果未知时，请先在 MySQL 核对实际效果。刷新只清当前目录的元数据和名称缓存。已经开始的查询和其他目录保留各自的绑定。
+
+**权限边界**　分别控制 `system.query` 的函数执行权限和两个过程的执行权限。原文中的表由 MySQL 账号授权，外层的列过滤、行策略和掩码不会进入原文。即使只开放查询函数，也要核对远端账号能访问哪些对象。查询历史会保留实参，避免在 SQL 中写入口令。

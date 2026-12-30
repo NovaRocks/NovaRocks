@@ -41,7 +41,7 @@ pub(crate) async fn load_position_deletes_async_with_metrics(
     data_file_path: &str,
     access: &FsAccessHandle,
     context: &FileReadContext,
-    sizing: novarocks_fs::ReaderSizing,
+    read: (novarocks_fs::ReaderSizing, novarocks_fs::FileReaderOptions),
     mut on_decoded: impl FnMut(usize) + Send,
 ) -> Result<(RoaringTreemap, usize), ConnectorError> {
     let mut deleted = RoaringTreemap::new();
@@ -86,7 +86,7 @@ pub(crate) async fn load_position_deletes_async_with_metrics(
                     spec.length,
                     data_file_path,
                     context.clone(),
-                    (sizing, Default::default()),
+                    read,
                     |batch| {
                         decoded_rows += batch.batch.num_rows();
                         on_decoded(batch.batch.num_rows());
@@ -744,7 +744,10 @@ mod tests {
                 "/data/a.parquet",
                 &access,
                 &context,
-                crate::file_reader::default_reader_sizing(),
+                (
+                    crate::file_reader::default_reader_sizing(),
+                    Default::default(),
+                ),
                 |decoded| progress.push(decoded),
             ))
             .unwrap();
@@ -914,7 +917,10 @@ mod tests {
                 "/data/a.parquet",
                 &access,
                 &context,
-                crate::file_reader::default_reader_sizing(),
+                (
+                    crate::file_reader::default_reader_sizing(),
+                    Default::default(),
+                ),
                 |_| {},
             ))
         };

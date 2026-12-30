@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0462
+    scope: "Rule 1 only. Ordered DISTINCT windows accept independent ordering keys and include retained keys in frame identity."
+    link: "ADR-0462-include-retained-order-keys-in-window-distinct.md"
   - id: ADR-0364
     scope: "Rule 1 only. A window aggregate may discard independent ordering keys after validation when the selected overload ignores input order."
     link: "ADR-0364-preserve-grouping-before-pruning-aggregate-order.md"

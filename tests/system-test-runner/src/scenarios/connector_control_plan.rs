@@ -844,7 +844,10 @@ mod tests {
             StaticCredentialGeneration::control_recipe(),
             AccessDomainCacheIsolation::control_recipe(),
         ];
-        for recipe in recipes {
+        for recipe in recipes
+            .into_iter()
+            .chain(super::super::cache_affinity::recipes())
+        {
             let owner = Owner::default();
             let deadline = Instant::now() + Duration::from_secs(5);
             let plan = recipe.freeze(&owner, 3, deadline).unwrap();

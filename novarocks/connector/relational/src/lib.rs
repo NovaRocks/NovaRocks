@@ -86,7 +86,9 @@ pub enum Join {
 }
 
 #[derive(Clone)]
-struct Sql<P> {
+/// A dialect-produced SQL fragment. Bind markers travel with their values
+/// even when a projection precedes the input that created it.
+pub struct Sql<P> {
     text: String,
     params: Vec<P>,
 }

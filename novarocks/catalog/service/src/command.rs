@@ -117,6 +117,34 @@ impl CatalogCommandExecutor {
         }
     }
 
+    pub fn acquire_procedure_binding(
+        &self,
+        name: &CatalogName,
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>, CommandError>
+    {
+        let Some(app) = &self.catalog_application else {
+            return Ok(None);
+        };
+        let admission = app.admit_catalog_configuration(name);
+        if matches!(admission, crate::CatalogConfigurationAdmission::Absent) {
+            return Ok(None);
+        }
+        let current = admission
+            .require_ready(name)
+            .map_err(|e| CommandError::from(e.to_string()))?;
+        let pin = self.connector_control.acquire_current(name).map_err(|e| {
+            CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(e))
+        })?;
+        if pin.binding().control_runtime_id() != current.control_runtime_id
+            || pin.binding().incarnation() != current.binding_key.incarnation
+        {
+            return Err(CommandError::from(
+                "Catalog changed while resolving procedure".to_string(),
+            ));
+        }
+        Ok(Some(pin))
+    }
+
     /// Resolve the existing source and retain one actual metadata generation.
     /// No table read or mutation capability is derived by this preparation.
     pub fn acquire_table_read_binding(
@@ -259,7 +287,10 @@ impl CatalogCommandExecutor {
             CatalogSqlCommand::TruncateTable { .. } => {
                 Err(("TRUNCATE belongs to the DML lifecycle executor".to_string()).into())
             }
-            CatalogSqlCommand::CreateCatalog(_)
+            CatalogSqlCommand::RegisterTable { .. }
+            | CatalogSqlCommand::UnregisterTable { .. }
+            | CatalogSqlCommand::RenameTable { .. }
+            | CatalogSqlCommand::CreateCatalog(_)
             | CatalogSqlCommand::DropCatalog { .. }
             | CatalogSqlCommand::ShowCreateTable { .. }
             | CatalogSqlCommand::CreateTable(_)

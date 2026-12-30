@@ -207,6 +207,12 @@ FE 访问 Glue 的静态访问密钥 ID，与 `hive.metastore.glue.aws-secret-ke
 
 并发调用 Glue 的上限，取正整数，默认 `30`。
 
+### `hive.metastore.glue.skip-archive`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 更新 Glue 表时是否跳过归档上一版 Glue 表定义，默认 `true`。此设置独立于 Iceberg 的历史元数据保留和文件缓存。
+
 ### `hive.metastore.glue.max-error-retries`
 
 <!-- doc:config catalog/*.properties -->
@@ -399,6 +405,18 @@ REST 视图端点，需服务实现对应操作。用普通视图的创建、读
 
 `catalog/*.properties` · FE · 正整数，分区数 · 默认值为 `100`。示例为 `iceberg.max-partitions-per-writer=100`。
 
+### `iceberg.table-statistics-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+协调节点是否向查询提供该目录的表统计。布尔值，默认 `true`。设为 `false` 时，规划器也不会使用已缓存的统计。会话可用 [statistics_enabled](session-usage.md#statistics_enabled) 覆盖。
+
+### `iceberg.extended-statistics.collect-on-write`
+
+<!-- doc:config catalog/*.properties -->
+
+协调节点是否在写入时收集扩展统计。布尔值，默认 `true`。关闭后仍可读取已有统计。适用范围及会话覆盖见 [collect_extended_statistics_on_write](session-usage.md#collect_extended_statistics_on_write)。
+
 ### `iceberg.target-max-file-size`
 
 <!-- doc:config catalog/*.properties -->
@@ -532,6 +550,72 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 <!-- doc:config novarocks/catalog/*.properties -->
 
 `FILE` 模式必填。指定本机的 properties 凭据文件，确保每个角色进程可读。
+
+### `aggregation-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。只有整层分组和聚合都能精确表达时才交给 MySQL。
+
+### `complex-expression-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。允许翻译复合条件和 LIKE 等表达式。字符比较仍需本地复查。
+
+### `domain-compaction-threshold`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+正整数，默认 `256`。超过阈值的离散值可压成范围，无法保证覆盖所有匹配值时放弃该条件。
+
+### `dynamic-filtering.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。允许用取首批时已知的连接键缩小远端读取。
+
+### `dynamic-filtering.wait-timeout`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+非负时长，默认 `20s`。仅在存在可用目标时等待首批。显式设置的 [FE 上限](runtime-keys.md#novarocksruntimeconnector-split-initial-dynamic-filter-wait-cap-ms) 仍生效。
+
+### `experimental.join-pushdown.automatic.max-join-to-tables-ratio`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `1.25`。自动模式要求估计结果字节数严格小于两侧输入字节之和乘以该值。
+
+### `experimental.join-pushdown.automatic.max-table-size`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+自动模式对任一侧输入估计大小的上限，默认不设，例如 `64MB`。
+
+### `join-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。只允许合并同一目录版本及相同有效会话下可精确执行的连接。
+
+### `join-pushdown.strategy`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `AUTOMATIC`，按估计的传输量判断收益。选 `EAGER` 时跳过收益判断。
+
+### `statistics.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。按需读取表行数、索引基数和可用的直方图，关闭后不向 MySQL 查询估计。
+
+### `topn-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。允许远端筛选有序的前 N 行，最终顺序仍由引擎保证。
 
 ### `mysql.connection-timeout`
 

@@ -107,8 +107,17 @@ pub const DDL_SCHEMA_NOT_EMPTY: FailureReason =
 pub const DDL_CATALOG_ALREADY_EXISTS: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(73).unwrap());
 
+/// The catalog does not allow the caller to register an existing table.
+pub const REGISTER_TABLE_DISABLED: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(74).unwrap());
+
+/// A catalog procedure or DDL statement requires an existing schema.
+pub const DDL_SCHEMA_NOT_FOUND: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(75).unwrap());
+
 #[derive(Debug)]
 pub enum CatalogDdlFailure {
+    SchemaNotFound(String),
     RelationNotFound(String),
     RelationAlreadyExists(String),
     /// Complete public diagnostic for the missing catalog name.
@@ -125,7 +134,8 @@ pub enum CatalogDdlFailure {
 impl std::fmt::Display for CatalogDdlFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let detail = match self {
-            Self::RelationNotFound(detail)
+            Self::SchemaNotFound(detail)
+            | Self::RelationNotFound(detail)
             | Self::RelationAlreadyExists(detail)
             | Self::CatalogNotFound(detail)
             | Self::CatalogAlreadyExists(detail)
@@ -144,6 +154,7 @@ impl std::error::Error for CatalogDdlFailure {}
 impl FailureProjection for CatalogDdlFailure {
     fn failure_fact(&self) -> FailureFact {
         let reason = match self {
+            Self::SchemaNotFound(_) => DDL_SCHEMA_NOT_FOUND,
             Self::RelationNotFound(_) => DDL_RELATION_NOT_FOUND,
             Self::RelationAlreadyExists(_) => DDL_RELATION_ALREADY_EXISTS,
             Self::CatalogNotFound(_) => DDL_CATALOG_NOT_FOUND,

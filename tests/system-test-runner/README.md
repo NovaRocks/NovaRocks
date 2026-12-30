@@ -527,3 +527,20 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 默认场景 `connector/glue-native-lifecycle` 通过 1 FE 和 3 BE 上的 Trino HTTP 核对 Glue 目录与 S3 身份、首次快照、混合目录保护、文件删除和失答后同名重建。使用进程独占的回环服务。`NOVA_AWS_EMULATOR_RESULT` 指定的镜像仅供独立 STS、Glue 与 S3 探测，不能据此推断 AWS 上的 IAM 权限或并发效果。
 
 默认场景 `connector/glue-native-publication` 复用上述回环服务，沿 Trino HTTP 检查条件更新失答后的请求重放、ALTER 历史清理、版本冲突残留以及有行和零行 CTAS 的首次发布。可通过同一环境变量启用独立模拟器探测。
+
+默认场景 `connector/glue-native-maintenance` 比对 Native Glue 写入、整理、优化、统计和维护故障中的表版本与物理文件。`connector/glue-native-handoff` 在同一服务安装两个原生目录，核对注册开关、跨库改名、终页重放、取消、失答、同名重建及补偿。它按请求方法和文件内容检查移交期间没有写删。两个场景都沿用上述 AWS Emulator 回执。
+
+### 独立引擎交接验收
+
+使用单独的库名、表根和元数据前缀，记录 Spark、Iceberg、Trino 484、NovaRocks 的实际版本以及各自的目录和表格式。每次只有一个写入者。让三端通过各自的目录客户端读取同一份元数据。开始前确认所有旧维护任务和物理清理已结束。独立引擎验收需要相应服务和显式测试输入，默认回环场景只证明 NovaRocks 一侧的行为。
+
+| 轮次 | 写入与目录动作 | 其他引擎需要核对的事实 |
+|---|---|---|
+| Spark 建表 | 以 Parquet V2 建表，写入 `(1,'a'),(2,'b')` | NovaRocks 和 Trino 读取两行，记录表 UUID、字段 ID 和父快照 |
+| NovaRocks 修改 | 追加 `(3,'c')`，将字符串列改名，更新第 2 行为 `'bb'`，删除第 1 行，执行 `optimize` | Trino 484 分别按初始和最新快照读取，核对列 ID、删除文件及清单引用。最新结果为 `(2,'bb'),(3,'c')` |
+| Trino 续写 | 追加 `(4,'d')` | Spark 读取第 2、3、4 行，再从 Glue 核对父快照链 |
+| NovaRocks 建表 | 在另一表根重复建表，按 Spark、Trino 顺序分别追加第 3、4 行 | 三端核对初始快照和最新四行，记录实际物理文件集合 |
+| 转交另一目录 | 先暂停旧版本删除和维护删除，确认交接仍在等待。解除暂停并等两项退出，停止旧目录清理，再[改名、注销并显式登记](../../docs/guides/zh/user-guide/connectors/iceberg/lifecycle.md#交接-glue-基表) | 逐一核对旧名、目标名、最后确认的指针、表 UUID、历史和所有被引用文件。任一移除或创建失答时保持停写，独立查明两侧状态 |
+| 新目录续写 | 确认所有权后由 NovaRocks 追加 `(5,'e')` | Spark 和 Trino 读取五行，并按原快照读回原始两行 |
+
+每轮保存脱敏的目录请求、对象读写清单与查询结果。只有已归属的测试文件且不再被任一目录引用时才回收。真实 AWS 的 IAM、跨账号、配额和故障条件仍需单独验收。

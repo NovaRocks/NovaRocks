@@ -964,6 +964,12 @@ impl IcebergTypedBoundary {
             .collect()
     }
 
+    /// Split placement follows this catalog generation, including when a zero
+    /// disk TTL bypasses page reuse. Session settings only affect the ranges.
+    fn disk_enabled(&self) -> bool {
+        self.runtime.resources().planning_binding().disk_enabled()
+    }
+
     /// Enumerate one frozen change window as the difference of its endpoints.
     async fn change_window_split_enumerator(
         &self,
@@ -993,6 +999,7 @@ impl IcebergTypedBoundary {
             },
             &partition_types,
             self.split_enumerator_options,
+            self.disk_enabled(),
             self.request_context.as_ref(),
         )
     }
@@ -2297,6 +2304,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                 pinned_change_window_handle(name, physical.table.metadata(), *window)?
                     .map(crate::typed_read::IcebergRuntimeRelation::ChangeWindow)
             }
+            K::TableFunction => return Err(invalid("unsupported Iceberg table function")),
             K::TableChanges { window } => {
                 let metadata = physical.table.metadata();
                 let handle = crate::typed_read::table_changes_relation::bind_table_changes(
@@ -2828,6 +2836,7 @@ fn known_empty_prepared_table_source(
             &enumeration,
             Vec::new(),
             options,
+            false, // A known-empty scan cannot emit a split.
         )?)
         .with_initial_dynamic_filter_wait(wait),
     )))
@@ -3035,6 +3044,7 @@ impl IcebergTypedBoundary {
                         &enumeration_handle,
                         planned,
                         self.split_enumerator_options,
+                        self.disk_enabled(),
                     )?)
                     .with_initial_dynamic_filter_wait(initial_dynamic_filter_wait),
                 ))
@@ -3089,8 +3099,11 @@ impl IcebergTypedBoundary {
         window: Arc<crate::typed_read::WindowFiles>,
     ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
         self.check_request_active()?;
-        let cursor =
-            IcebergChangeWindowSplitEnumerator::open(window, self.split_enumerator_options)?;
+        let cursor = IcebergChangeWindowSplitEnumerator::open(
+            window,
+            self.split_enumerator_options,
+            self.disk_enabled(),
+        )?;
         Ok(Box::new(IcebergRuntimeSplitSource::new(cursor)))
     }
 
@@ -3121,6 +3134,7 @@ impl IcebergTypedBoundary {
                         &enumeration_handle,
                         files,
                         self.split_enumerator_options,
+                        self.disk_enabled(),
                     )?)
                     .with_initial_dynamic_filter_wait(wait)
                     .with_source_retention([None, Some(retention)]),
@@ -3150,7 +3164,11 @@ impl IcebergTypedBoundary {
     ) -> Result<Option<ManifestSplitSource>, ConnectorError> {
         let schema = Arc::new(handle.parse_table_schema()?);
         let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
-        let cutter = SplitCutter::try_new(enumeration_handle, self.split_enumerator_options)?;
+        let cutter = SplitCutter::try_new(
+            enumeration_handle,
+            self.split_enumerator_options,
+            self.disk_enabled(),
+        )?;
         if predicate.is_none() || enumeration_handle.reads_nothing()? {
             return Ok(None);
         }

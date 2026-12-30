@@ -54,7 +54,7 @@ pub(super) fn operation(name: &str) -> Option<BasicOperation> {
         "avg" => Avg,
         "count_if" => CountIf,
         "bool_or" | "boolor_agg" => Or,
-        "bool_and" | "booland_agg" => And,
+        "every" | "bool_and" | "booland_agg" => And,
         "var_pop" | "variance_pop" => VarPop,
         "variance" | "var_samp" | "variance_samp" => VarSamp,
         "std" | "stddev_pop" => StdPop,
@@ -243,11 +243,15 @@ fn add_count(s: &mut BasicState, n: i64) -> Result<(), KernelFailure> {
     Ok(())
 }
 impl super::aggregate_window_adapter::InlineAggregateWindowKernel for BasicKernel {
+    fn ignores_repetitions(&self) -> bool {
+        self.operation.boolean()
+    }
+
     fn copy_state(&self, state: &BasicState) -> Result<BasicState, KernelFailure> {
         Ok(*state)
     }
 
-    fn supports_window_distinct(&self) -> bool {
+    fn uses_numeric_frames(&self) -> bool {
         self.operation == BasicOperation::Avg
     }
 

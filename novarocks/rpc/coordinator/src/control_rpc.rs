@@ -314,6 +314,55 @@ impl ControlRpc {
         ))
     }
 
+    pub fn split_placement(&self, placement: novarocks_coordination::split::SplitPlacement<'_>) {
+        let task = placement.targets[placement.chosen].task;
+        let Ok(node) = novarocks_execution_types::PlanNodeId::new(placement.scan.plan_node_id())
+        else {
+            return;
+        };
+        let Some(label) = self.split_label(task, node) else {
+            return;
+        };
+        // Never print a connector's opaque location. Only the range digest
+        // may be correlated with the control fixture's object inventory.
+        let key = match placement.key {
+            Some(digest) if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                digest
+            }
+            Some(_) => "opaque",
+            None => "none",
+        };
+        let targets = placement
+            .targets
+            .iter()
+            .map(|t| {
+                format!(
+                    "{}:{}:{}:{}:{}:{}:{}:{}:{}",
+                    t.node_id,
+                    t.task.worker_process_id(),
+                    t.task.task_id().get(),
+                    t.preferred,
+                    t.ready,
+                    t.needed,
+                    t.outstanding_weight,
+                    t.usage.weight,
+                    t.usage.bytes
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        eprintln!(
+            "{} {label} fragment={} ordinal={} catalog={} range_key={key} next={} chosen={} window_bytes={} targets={targets}",
+            markers::TASK_SPLIT_PLACEMENT,
+            u64::from(placement.scan.fragment_id()),
+            placement.ordinal,
+            placement.catalog.escape_default(),
+            placement.next,
+            placement.chosen,
+            placement.window_bytes
+        );
+    }
+
     pub fn split_window(
         &self,
         marker: &'static str,

@@ -966,7 +966,39 @@ fn inline_sum_rebuilds_after_a_real_exclusion_and_after_the_upper_bound_retreats
 }
 
 #[test]
-fn unsupported_aggregate_over_shapes_are_refused_by_name() {
+fn distinct_extrema_preserve_first_float_bits_after_frame_changes() {
+    let nan = f64::from_bits(0x7ff8_0000_0000_0123);
+    let values: ArrayRef = Arc::new(Float64Array::from(vec![
+        nan,
+        f64::NAN,
+        -0.0,
+        0.0,
+        -0.0,
+        f64::INFINITY,
+    ]));
+    let frames = ranges(&[(0, 1), (0, 2), (0, 3), (0, 4), (3, 5), (3, 6)]);
+    for (name, last) in [("min", 0.0), ("max", f64::INFINITY)] {
+        let fixture = Fixture::new(name, nullable(&values), DecimalOverflowPolicy::ReportError);
+        for distinct in [false, true] {
+            let kernel = fixture
+                .try_window(None, false, distinct, &CompileControl::default())
+                .unwrap();
+            let array = run_window(&kernel, &values, &frames).unwrap();
+            let out = array.as_any().downcast_ref::<Float64Array>().unwrap();
+            assert_eq!(out.null_count(), 0);
+            for (i, value) in [nan, nan, -0.0, -0.0, 0.0, last].into_iter().enumerate() {
+                assert_eq!(
+                    out.value(i).to_bits(),
+                    value.to_bits(),
+                    "{name} distinct={distinct} row={i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn installed_owners_admit_distinct_extrema_and_reject_ignore_nulls() {
     let control = CompileControl::default();
     let values = int64s(&[Some(1)]);
     let sum = Fixture::new("sum", nullable(&values), DecimalOverflowPolicy::ReportError);
@@ -975,10 +1007,9 @@ fn unsupported_aggregate_over_shapes_are_refused_by_name() {
         "aggregate OVER IGNORE NULLS is unsupported"
     );
     let min = Fixture::new("min", nullable(&values), DecimalOverflowPolicy::ReportError);
-    assert_eq!(
-        refusal(min.try_window(None, false, true, &control)),
-        "aggregate OVER DISTINCT has no window adapter"
-    );
+    let kernel = min.try_window(None, false, true, &control).unwrap();
+    let result = run_window(&kernel, &values, &whole(1)).unwrap();
+    assert_eq!(result.as_ref(), values.as_ref());
     // The scalar aggregate and OVER path share each exact installed owner.
     let catalog = &sum.catalog;
     for name in ["sum", "min", "max", "avg"] {
@@ -1146,7 +1177,7 @@ fn admit_extrema_profile(
 }
 
 #[test]
-fn extrema_static_utf8_supports_plain_window_without_modifiers() {
+fn extrema_static_utf8_supports_plain_and_distinct_windows() {
     for name in ["min", "max"] {
         let text = Fixture::new(
             name,
@@ -1170,15 +1201,20 @@ fn extrema_static_utf8_supports_plain_window_without_modifiers() {
         )
         .unwrap();
         assert!(text.window().supports_owned_partition());
-        assert!(matches!(
-            admit_extrema_profile(
-                &text,
-                PureCallLifecycle::AggregateWindow { distinct: true, ordered: false },
-                &CompileControl::default(),
-            ),
-            Err(FunctionBindingError::UnavailableImplementation(overload))
-                if overload == text.selected.overload
-        ));
+        admit_extrema_profile(
+            &text,
+            PureCallLifecycle::AggregateWindow {
+                distinct: true,
+                ordered: false,
+            },
+            &CompileControl::default(),
+        )
+        .unwrap();
+        assert!(
+            text.try_window(None, false, true, &CompileControl::default())
+                .unwrap()
+                .supports_owned_partition()
+        );
         let fixed = Fixture::new(
             name,
             FunctionValueType::new(DataType::Int64, true),
@@ -1817,6 +1853,36 @@ fn tracked_array_distinct_json_keeps_the_first_actual_value_in_each_frame() {
     partition.finish(&control).unwrap();
     drop((partition, array));
     assert_eq!(host.live(), 0);
+
+    // Equal JSON representations share one identity only when the sort key
+    // also agrees. A replacement must still expose its own physical bytes.
+    let keys = int64s(&[Some(2), Some(2), Some(1), None, None, None]);
+    let order = [EvaluatedArgument::Column(&keys)];
+    let frames = ranges(&[(0, 1), (0, 2), (0, 3), (1, 3), (3, 5), (4, 5)]);
+    let kernel =
+        tracked_window_with_options("array_agg", &logical, &order, true, Some(&json), None);
+    let mut partition =
+        begin_tracked(kernel, &logical, &order, &frames, Arc::clone(&host)).unwrap();
+    let array = partition.evaluate(Selection::all(6), 6, &control).unwrap();
+    let result = array.values().as_any().downcast_ref::<ListArray>().unwrap();
+    for (row, expected) in [
+        vec![Some(one.as_slice())],
+        vec![Some(one.as_slice())],
+        vec![Some(equal.as_slice()), Some(one.as_slice())],
+        vec![Some(equal.as_slice()), Some(equal.as_slice())],
+        vec![None, Some(json_null.as_slice())],
+        vec![Some(json_null.as_slice())],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = result.value(row);
+        let json = value.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
+        assert_eq!(json.iter().collect::<Vec<_>>(), expected);
+    }
+    partition.finish(&control).unwrap();
+    drop((partition, array));
+    assert_eq!(host.live(), 0);
 }
 
 #[test]
@@ -1873,29 +1939,31 @@ fn tracked_listagg_uses_original_order_and_measures_utf8_truncation() {
     ];
     let order = [EvaluatedArgument::Column(&key)];
     let frames = ranges(&[(0, 0), (0, 1), (0, 3)]);
-    let kernel = tracked_window("listagg", &logical, &order, false);
-    let host = Arc::new(TrackedHost::default());
-    let mut partition =
-        begin_tracked(kernel.clone(), &logical, &order, &frames, Arc::clone(&host)).unwrap();
-    let control = Control::default();
-    let output = partition
-        .evaluate(Selection::all(3), 3, &control)
-        .inspect(|out| assert_window(kernel.contract(), out))
-        .unwrap();
-    let result = output
-        .values()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap();
-    assert_eq!(
-        result.iter().collect::<Vec<_>>(),
-        [None, Some("über"), Some("über|…(1)")]
-    );
-    partition.finish(&control).unwrap();
-    drop(partition);
-    assert!(host.live() > 0);
-    drop(output);
-    assert_eq!(host.live(), 0);
+    for distinct in [false, true] {
+        let kernel = tracked_window("listagg", &logical, &order, distinct);
+        let host = Arc::new(TrackedHost::default());
+        let mut partition =
+            begin_tracked(kernel.clone(), &logical, &order, &frames, Arc::clone(&host)).unwrap();
+        let control = Control::default();
+        let output = partition
+            .evaluate(Selection::all(3), 3, &control)
+            .inspect(|out| assert_window(kernel.contract(), out))
+            .unwrap();
+        let result = output
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(
+            result.iter().collect::<Vec<_>>(),
+            [None, Some("über"), Some("über|…(1)")]
+        );
+        partition.finish(&control).unwrap();
+        drop(partition);
+        assert!(host.live() > 0);
+        drop(output);
+        assert_eq!(host.live(), 0);
+    }
 }
 
 #[test]
