@@ -18,7 +18,7 @@
 //! Row pattern recognition over one ordered, colocated input.
 
 use crate::{OrderingKey, RootOrdinal, ValueId};
-use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternRead};
+use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternRead, RowPatternSkip};
 
 /// Every output row is one input row followed by the measure reads. The
 /// expressions of MEASURES belong to a projection above this node.
@@ -32,6 +32,7 @@ pub struct RowPatternSpec {
     /// Canonical variable names. A `RowPatternLabel` is an ordinal in it.
     pub labels: Box<[Box<str>]>,
     pub pattern: RowPattern,
+    pub skip: RowPatternSkip,
     pub reads: Box<[RowPatternRead<ValueId, ValueId>]>,
     /// A label without a definition accepts every row.
     pub definitions: Box<[(RowPatternLabel, RootOrdinal)]>,

@@ -140,6 +140,11 @@ const TABLE_HAS_NO_COLUMNS: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const INVALID_RANGE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_range"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const NULL_TREATMENT_NOT_ALLOWED: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.null_treatment_not_allowed"),
     phase: ErrorPhase::Analyze,
@@ -393,6 +398,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     EXPRESSION_NOT_SCALAR,
     EXPRESSION_NOT_IN_DISTINCT,
     NESTED_WINDOW,
+    INVALID_RANGE,
     INVALID_LABEL,
     NESTED_ROW_PATTERN_RECOGNITION,
     TABLE_HAS_NO_COLUMNS,
@@ -457,6 +463,7 @@ pub enum AnalyzeErrorKind {
     ExpressionNotScalar,
     ExpressionNotInDistinct,
     NestedWindow,
+    InvalidRange,
     InvalidLabel,
     NestedRowPatternRecognition,
     TableHasNoColumns,
@@ -533,6 +540,7 @@ impl AnalyzeErrorKind {
             Self::ExpressionNotScalar => EXPRESSION_NOT_SCALAR,
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
             Self::NestedWindow => NESTED_WINDOW,
+            Self::InvalidRange => INVALID_RANGE,
             Self::InvalidLabel => INVALID_LABEL,
             Self::NestedRowPatternRecognition => NESTED_ROW_PATTERN_RECOGNITION,
             Self::TableHasNoColumns => TABLE_HAS_NO_COLUMNS,

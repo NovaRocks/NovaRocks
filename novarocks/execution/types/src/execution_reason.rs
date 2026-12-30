@@ -390,6 +390,8 @@ pub enum ExecutionReason {
     // 673 retired with per-sort key encoding.
     DriverNoProgressObligation = 674,
     DriverControlPageWithoutProgress = 675,
+    RowPatternSkip = 676,
+    // 677 names the recursion depth limit in `novarocks-failure-types`.
 }
 impl ExecutionReason {
     pub const fn code(self) -> NonZeroU16 {

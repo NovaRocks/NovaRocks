@@ -27,7 +27,7 @@ use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     EvaluationDemand, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead,
-    RowPatternTerm,
+    RowPatternSkip, RowPatternTerm,
 };
 
 /// `PARTITION BY key ORDER BY order MEASURES A.order PATTERN (A)`.
@@ -50,6 +50,7 @@ fn finish(
         order_by: Box::from([ordering(order, NullOrdering::Last)]),
         labels: Box::from(["A".into()]),
         pattern: RowPattern::try_new(Box::from([RowPatternTerm::Label(label)])).unwrap(),
+        skip: RowPatternSkip::PastLastRow,
         reads: Box::default(),
         definitions: Box::default(),
         measures: Box::from([RowPatternRead {
@@ -138,6 +139,16 @@ fn labels_must_be_declared_once() {
         navigation,
         "row pattern read must name ascending declared labels"
     ));
+    let label = RowPatternLabel::new;
+    for target in [vec![], vec![label(1)], vec![label(0), label(0)]] {
+        let skip = finish(true, |_, spec, _| {
+            spec.skip = RowPatternSkip::ToLast(target.into());
+        });
+        assert!(contains_error(
+            skip,
+            "row pattern skip must name ascending declared labels"
+        ));
+    }
 }
 
 #[test]

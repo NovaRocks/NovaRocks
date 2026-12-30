@@ -18,7 +18,7 @@
 //! The planning description of one row pattern relation. Analysis and plan
 //! nodes carry typed expressions. The optimizer carries interned scalars.
 
-use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternRead};
+use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternRead, RowPatternSkip};
 
 use std::collections::HashSet;
 
@@ -37,6 +37,7 @@ pub(crate) struct RowPatternSpec<Expr, Key> {
     /// Canonical names of the primary pattern variables.
     pub labels: Vec<String>,
     pub pattern: RowPattern,
+    pub skip: RowPatternSkip,
     /// The only columns that `definitions` can reference.
     pub reads: Vec<PatternRead>,
     /// Conditions of the defined variables. Other variables match every row.
@@ -66,6 +67,7 @@ impl<Expr, Key> RowPatternSpec<Expr, Key> {
                 .collect::<Result<_, _>>()?,
             labels: self.labels.clone(),
             pattern: self.pattern.clone(),
+            skip: self.skip.clone(),
             reads: self.reads.clone(),
             definitions: self
                 .definitions

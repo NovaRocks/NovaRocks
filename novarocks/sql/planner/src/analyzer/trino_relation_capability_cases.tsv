@@ -23,10 +23,10 @@ line	rule	alternative	label	clause	sql	gate
 376	patternRecognition	1		4	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
 377	patternRecognition	1		5	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
 378	patternRecognition	1		6	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	pattern
-379	patternRecognition	1		7	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+379	patternRecognition	1		7	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	pattern
 380	patternRecognition	1		8	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
-381	patternRecognition	1		9	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	pattern_clause
-382	patternRecognition	1		10	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	pattern_clause
+381	patternRecognition	1		9	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	pattern
+382	patternRecognition	1		10	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	pattern
 383	patternRecognition	1		11	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	pattern
 384	patternRecognition	1		12	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) AS x	pattern
 385	patternRecognition	1		13	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x ( x )	pattern
@@ -83,11 +83,11 @@ line	rule	alternative	label	clause	sql	gate
 2073	patternRecognition	1		g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	pattern
 2074	patternRecognition	1		g1.b1.g2.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
 2075	patternRecognition	1		g1.b1.g2.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	pattern
-2076	patternRecognition	1		g1.b1.g3.b1	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+2076	patternRecognition	1		g1.b1.g3.b1	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	pattern
 2077	patternRecognition	1		g1.b1.g4.b1	SELECT * FROM x MATCH_RECOGNIZE ( INITIAL PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
 2078	patternRecognition	1		g1.b1.g4.b2	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
-2079	patternRecognition	1		g1.b1.g5.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	pattern_clause
-2080	patternRecognition	1		g1.b1.g5.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	pattern_clause
+2079	patternRecognition	1		g1.b1.g5.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	pattern
+2080	patternRecognition	1		g1.b1.g5.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	pattern
 2081	patternRecognition	1		g1.b1.g6.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	pattern
 2082	patternRecognition	1		g1.b1.g7.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	pattern
 2083	patternRecognition	1		g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	pattern

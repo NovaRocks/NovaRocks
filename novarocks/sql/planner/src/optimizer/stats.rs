@@ -422,13 +422,19 @@ fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
     child
 }
 
-/// Matches do not overlap, so each one consumes as many rows as the pattern
-/// has variables. Nothing estimates how many rows match.
+/// The most matches that the input has room for. Nothing estimates how many
+/// rows match.
 fn row_pattern_statistics(
     mut child: Statistics,
     pattern: &super::operator::RowPatternOp,
 ) -> Statistics {
-    let rows_per_match = pattern.spec.pattern.labels().count() as f64;
+    // Matches overlap unless the search continues after the last row.
+    let rows_per_match = match pattern.spec.skip {
+        novarocks_scalar_types::RowPatternSkip::PastLastRow => {
+            pattern.spec.pattern.least_rows().max(1) as f64
+        }
+        _ => 1.0,
+    };
     child.filter = None;
     child.output_row_count /= rows_per_match;
     child.grounded_rows = child.grounded_rows.map(|rows| rows / rows_per_match);

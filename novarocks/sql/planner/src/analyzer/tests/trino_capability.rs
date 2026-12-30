@@ -384,6 +384,8 @@ fn pattern_query(source: &str) -> Query {
         .replace("DEFINE x AS ? , x AS ?", "DEFINE x AS true , y AS true")
         .replace("DEFINE x AS ?", "DEFINE x AS true")
         .replace("( $ )", if twice { "( x y )" } else { "( x )" })
+        .replace("SUBSET x = ( x )", "SUBSET u = ( x )")
+        .replace(", x = ( x )", ", v = ( x )")
         .replace("BY ? , ?", "BY x , x")
         .replace("BY ?", "BY x");
     if !source.contains("MEASURES") && !source.contains("PARTITION BY") {
@@ -510,7 +512,7 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
         }
     }
     assert_eq!((capability, unknown, absent, pivot), (47, 10, 2, 23));
-    assert_eq!((pattern, pattern_clause), (19, 14));
+    assert_eq!((pattern, pattern_clause), (25, 8));
 }
 
 #[test]
