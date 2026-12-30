@@ -108,6 +108,10 @@ pub(crate) struct DefinitionAccess {
 // Design: ADR-0451 (docs/adr/ADR-0451-publish-materialized-view-inputs-by-occurrence.md)
 /// Return only the data checks required by this particular expansion. The
 /// unfiltered report remains the authority for policies and their dependencies.
+#[expect(
+    clippy::mutable_key_type,
+    reason = "ConnectorIdentity hashes only immutable user and groups, excluding its allocation tracker"
+)]
 pub(crate) async fn definition_data_checks(
     io: &MvRefreshPreparationIo,
     ports: &IcebergMvCorePorts,

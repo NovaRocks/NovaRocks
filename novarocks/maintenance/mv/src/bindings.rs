@@ -75,7 +75,7 @@ impl MvBindings {
 }
 #[async_trait::async_trait]
 impl StorageViews for MvBindings {
-    type Snapshot = HashMap<ViewLookup, crate::domain::view_read::MvStorageReadCandidate>;
+    type Snapshot = Vec<(ViewLookup, crate::domain::view_read::MvStorageReadCandidate)>;
     async fn freeze(&self) -> Self::Snapshot {
         self.mv_view_reads
             .lock()
