@@ -5,11 +5,12 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
-partially-supersedes: []
+partially-supersedes:
+  - {id: ADR-0162, link: "ADR-0162-in-memory-query-execution-boundary.md", scope: "Gathering the whole working set of a global sort in one process."}
 date: 2026-12-31
 provenance:
   - "discussion: 2026-12-30 parallel global ordering, aligned with Trino 484 distributed-sort"
-related: [ADR-0361, ADR-0365, ADR-0420, ADR-0431, ADR-0459, ADR-0470]
+related: [ADR-0361, ADR-0365, ADR-0420, ADR-0427, ADR-0431, ADR-0459, ADR-0460, ADR-0463, ADR-0467, ADR-0470]
 code-anchors:
   - "novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs (lower_global_sort, lower_topn)"
   - "novarocks/sql/planner/src/optimizer/window_order.rs"
@@ -52,6 +53,7 @@ code-anchors:
 
 - 小输入也会支付本地交接的成本。需要时可以按会话或语句关闭 `distributed_sort`。
 - 不为全排增加远端轮转。Worker 之间的数据倾斜仍可能决定完成时间，Trino 会多做一次轮转来缓解。
+- 排序仍在内存中完成，不溢出到磁盘。分摊只让全排的工作集落到各个 Worker，单个 Worker 分到的数据超过限额时仍然失败。
 - 空闲路的水位不能借给快的一路，活跃的批和页随路数增加，宽表可能在排序和归并时各组一次页。
 - 同一实例内最后的比较和组页仍是单路，可能成为吞吐上限。
 - 没有分区键的窗口先在各处排序再归并集中，这一点与 Trino 不同，更接近 StarRocks、Doris 和 DataFusion。外层次序不同时要再排一次。
