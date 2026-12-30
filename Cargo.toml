@@ -147,6 +147,7 @@ tonic = "0.12"
 tonic-build = "0.12"
 tower = "0.5"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
 url = "2"
 uuid = "1.8"
 xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }

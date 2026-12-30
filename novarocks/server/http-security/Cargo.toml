@@ -58,7 +58,7 @@ novarocks-rpc-trust.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
+tracing-subscriber.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

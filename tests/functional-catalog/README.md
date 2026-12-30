@@ -268,6 +268,7 @@ View definition, replacement, resolution, and removal
 
 **System secondary**
 
+- `system-scenario:auth-10/ldap-group-access` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
@@ -1841,6 +1842,7 @@ Query concurrency, capacity, and Work admission
 
 **System secondary**
 
+- `system-scenario:auth-10/ldap-group-access` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
 - `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
@@ -2390,6 +2392,8 @@ SQL session configuration and property semantics
 
 **System primary**
 
+- `system-scenario:auth-10/ldap-group-access` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
+- `system-scenario:auth-10/ldap-groups` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-2/mixed-identity` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 
@@ -2671,6 +2675,7 @@ Compatibility with Trino clients and independent Trino oracles
 
 **System secondary**
 
+- `system-scenario:auth-10/ldap-groups` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)

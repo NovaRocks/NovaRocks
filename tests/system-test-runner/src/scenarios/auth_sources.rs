@@ -31,6 +31,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use novarocks_cluster_harness::{
     CrossProcessCluster, PrimaryFixture, RoleFile, RoleTarget, RpcTrustFixture, TestClusterOwner,
+    isolated_iceberg_rest::LocalWarehouseRestFixture,
     reference_inputs::ReferenceInput,
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
@@ -47,6 +48,8 @@ use tempfile::TempDir;
 
 mod concurrency;
 mod directory;
+mod group_access;
+mod groups;
 mod http;
 mod keys;
 mod mixed;
@@ -72,6 +75,8 @@ enum Mode {
     Concurrent,
     Keys,
     Mixed,
+    Groups,
+    GroupAccess,
 }
 
 struct Sources {
@@ -88,19 +93,27 @@ struct State {
     new: SigningKey,
     issuer: Option<Issuer>,
     gates: keys::Rounds,
+    rest: Option<LocalWarehouseRestFixture>,
 }
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
-    [Mode::Bind, Mode::Concurrent, Mode::Keys, Mode::Mixed]
-        .into_iter()
-        .map(|mode| {
-            Box::new(Sources {
-                mode,
-                state: Mutex::default(),
-                ldap_image: Mutex::default(),
-            }) as Box<dyn Scenario>
-        })
-        .collect()
+    [
+        Mode::Bind,
+        Mode::Concurrent,
+        Mode::Keys,
+        Mode::Mixed,
+        Mode::Groups,
+        Mode::GroupAccess,
+    ]
+    .into_iter()
+    .map(|mode| {
+        Box::new(Sources {
+            mode,
+            state: Mutex::default(),
+            ldap_image: Mutex::default(),
+        }) as Box<dyn Scenario>
+    })
+    .collect()
 }
 
 /// Resolve the provisioned directory image to the identity that will run.
@@ -134,6 +147,8 @@ impl Scenario for Sources {
             Mode::Concurrent => "auth-2/ldap-concurrency",
             Mode::Keys => "auth-2/jwt-keys",
             Mode::Mixed => "auth-2/mixed-identity",
+            Mode::Groups => "auth-10/ldap-groups",
+            Mode::GroupAccess => "auth-10/ldap-group-access",
         }
     }
     fn is_explicit_stage(&self) -> bool {
@@ -145,7 +160,7 @@ impl Scenario for Sources {
                 Mode::Bind => "trino.client",
                 Mode::Concurrent => "role.health",
                 Mode::Keys => "trino.protocol",
-                Mode::Mixed => "sql.session",
+                Mode::Mixed | Mode::Groups | Mode::GroupAccess => "sql.session",
             },
             // Only domains this mode asserts for itself. `http::controls` checks
             // who may stop a query, so it does not claim `query.cancel`.
@@ -153,6 +168,8 @@ impl Scenario for Sources {
                 Mode::Bind | Mode::Keys => &["role.configuration"],
                 Mode::Concurrent => &[],
                 Mode::Mixed => &["role.configuration", "worker.membership"],
+                Mode::Groups => &["trino.interop"],
+                Mode::GroupAccess => &["query.admission", "catalog.view"],
             },
         }
     }
@@ -160,11 +177,18 @@ impl Scenario for Sources {
         let mut d = ScenarioDeclaration::container(file!())
             .with_workers(3)
             .with_heavy(EXPLICIT_DISTRIBUTED)
-            .with_fixture(ScenarioFixture::Docker)
+            .with_fixture(if self.mode == Mode::GroupAccess {
+                ScenarioFixture::PrivateLocalWarehouseRest
+            } else {
+                ScenarioFixture::Docker
+            })
             .with_environment(DOCKER_ENVIRONMENT);
         let jdbc = matches!(self.mode, Mode::Bind | Mode::Keys);
         if jdbc {
             d = d.with_references(&[ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver]);
+        }
+        if self.mode == Mode::Groups {
+            d = d.with_references(&[ReferenceInput::TrinoImage]);
         }
         if self.mode != Mode::Keys {
             d = d.with_environment(&[LDAP]);
@@ -200,6 +224,11 @@ impl Scenario for Sources {
             Mode::Bind => add("scenarios/auth_sources/directory.rs", InputKind::Member),
             Mode::Concurrent => add("scenarios/auth_sources/concurrency.rs", InputKind::Member),
             Mode::Mixed => add("scenarios/auth_sources/mixed.rs", InputKind::Member),
+            Mode::Groups => add("scenarios/auth_sources/groups.rs", InputKind::Member),
+            Mode::GroupAccess => {
+                add("scenarios/auth_sources/group_access.rs", InputKind::Member);
+                d.owned_inputs.extend(group_access::template_inputs());
+            }
         }
         d
     }
@@ -239,11 +268,18 @@ impl Scenario for Sources {
                 proxies.push(db.proxy(encrypted.then_some(&tls), client)?);
             }
             directory = Some(db);
-            if matches!(self.mode, Mode::Bind | Mode::Mixed) {
-                fs::write(
-                    dir.join("passwords"),
-                    format!("alice:{PBKDF}\nalice@corp:{PBKDF}\nbob:{PBKDF}\n"),
-                )?;
+            if self.mode != Mode::Concurrent {
+                let users: &[&str] = match self.mode {
+                    Mode::Groups | Mode::GroupAccess => {
+                        &["alice", "carol", "erin", "ghost", "admin", "dana"]
+                    }
+                    _ => &["alice", "alice@corp", "bob"],
+                };
+                let passwords: String = users
+                    .iter()
+                    .map(|user| format!("{user}:{PBKDF}\n"))
+                    .collect();
+                fs::write(dir.join("passwords"), passwords)?;
                 fs::write(
                     dir.join("file"),
                     format!(
@@ -270,13 +306,17 @@ impl Scenario for Sources {
             new,
             issuer,
             gates: Default::default(),
+            rest: None,
         });
-        let mut launch = state.base(self.mode != Mode::Bind, self.mode == Mode::Mixed);
+        let bearer = matches!(self.mode, Mode::Concurrent | Mode::Keys | Mode::Mixed);
+        let mut launch = state.base(bearer, self.mode == Mode::Mixed);
         match self.mode {
             Mode::Keys => state.remote(&mut launch, state.issuer.as_ref().unwrap(), "JWT"),
             Mode::Bind => directory::configure(state, &mut launch)?,
             Mode::Concurrent => concurrency::configure(state, &mut launch)?,
             Mode::Mixed => mixed::configure(state, &mut launch)?,
+            Mode::Groups => launch = groups::launch(state, groups::MEMBER_OF)?,
+            Mode::GroupAccess => launch = group_access::configure(state, root, deadline)?,
         }
         Ok(launch)
     }
@@ -313,12 +353,15 @@ impl Scenario for Sources {
             Mode::Concurrent => concurrency::run(cx, state),
             Mode::Keys => keys::run(cx, state),
             Mode::Mixed => mixed::run(cx, state),
+            Mode::Groups => groups::run(cx, state),
+            Mode::GroupAccess => group_access::run(cx, state),
         }?;
         let token = fs::read_to_string(state.dir().join("token")).ok();
         for log in logs(cx.handle())? {
             ensure!(
                 !log.contains("BEGIN PRIVATE KEY")
                     && !log.contains("synthetic-service-rejected")
+                    && !log.contains(LOOKUP_PASSWORD)
                     && token.as_ref().is_none_or(|s| !log.contains(s)),
                 "authentication input in role log"
             );
@@ -338,6 +381,9 @@ impl Scenario for Sources {
         }
         if let Some(issuer) = state.issuer.as_mut() {
             result = result.and(issuer.close());
+        }
+        if let Some(rest) = state.rest.as_mut() {
+            result = result.and(rest.shutdown());
         }
         result.and(state.files.close().map_err(Into::into))
     }
@@ -366,6 +412,19 @@ impl State {
         self.dir().join(name).display().to_string()
     }
     fn base(&self, bearer: bool, dual: bool) -> ScenarioLaunchConfig {
+        let groups = [
+            ("group-provider.name", "file".to_owned()),
+            ("file.group-file", self.path("groups")),
+        ];
+        self.with_groups(bearer, dual, &groups)
+    }
+    /// Every role reads the same group source.
+    fn with_groups(
+        &self,
+        bearer: bool,
+        dual: bool,
+        groups: &[(&str, String)],
+    ) -> ScenarioLaunchConfig {
         let primary = if bearer {
             PrimaryFixture::BearerHttps {
                 token_file: self.dir().join("token"),
@@ -399,15 +458,11 @@ impl State {
                     "(.*)@corp",
                 );
             }
-            launch
-                .config_overlay
-                .set(role, RoleFile::GroupProvider, "group-provider.name", "file");
-            launch.config_overlay.set(
-                role,
-                RoleFile::GroupProvider,
-                "file.group-file",
-                self.path("groups"),
-            );
+            for (key, value) in groups {
+                launch
+                    .config_overlay
+                    .set(role, RoleFile::GroupProvider, *key, value.as_str());
+            }
         }
         set(
             &mut launch,
