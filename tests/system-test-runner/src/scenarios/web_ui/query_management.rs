@@ -714,7 +714,8 @@ fn workers(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
             positive(&page["processors"])
                 && positive(&page["heapUsed"])
                 && positive(&page["heapAvailable"])
-                && positive(&page["nonHeapUsed"])
+                // The allocator can report more than the process keeps resident.
+                && page["nonHeapUsed"].is_u64()
                 && share(&page["processCpuLoad"])
                 && share(&page["systemCpuLoad"]),
             "unexpected readings {page}"

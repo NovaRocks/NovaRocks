@@ -122,7 +122,7 @@ curl -fsS -H 'X-Trino-User: root' "$FE/v1/query/$QID"
 |---|---|
 | Heap memory | 进程内存上限 |
 | Heap utilization | 内存分配器占用的常驻内存与上限之比 |
-| Non-Heap memory used | 分配器以外的常驻内存 |
+| Non-Heap memory used | 分配器以外的常驻内存。分配器的读数可能大于进程实际常驻的部分，此时显示 0 |
 | Process CPU utilization | 该进程在两次读取之间的平均占用，占满全部处理器为 100% |
 | System CPU utilization | 整台机器在同一时间段的平均占用。容器中也按宿主机计算 |
 | Memory usage | BE 的查询内存池。FE 没有查询内存池，不显示这一块 |
