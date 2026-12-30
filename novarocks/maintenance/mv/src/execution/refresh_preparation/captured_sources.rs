@@ -37,6 +37,7 @@ pub(crate) enum RefreshSourceSchema {
 
 pub(crate) struct CapturedRefreshSource {
     schema: RefreshSourceSchema,
+    pub(crate) reader: novarocks_sql::compiler::CheckSubject,
     pub(crate) choice: novarocks_sql::planning::catalog::SqlMvReadChoice,
     pub(crate) selected: ConnectorTableMetadata,
     pub(crate) table: TableIdentity,
@@ -61,6 +62,7 @@ impl CapturedRefreshSource {
     ) -> Self {
         Self {
             schema,
+            reader: novarocks_sql::compiler::CheckSubject::Statement,
             choice: novarocks_sql::planning::catalog::SqlMvReadChoice::Current,
             selected: observed.clone(),
             table,
@@ -74,6 +76,13 @@ impl CapturedRefreshSource {
             receipts: Mutex::new(Vec::new()),
         }
     }
+    pub(crate) fn read_context(
+        &self,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> novarocks_connector_api::connector::ConnectorRequestContext {
+        novarocks_query::preparation::bindings::for_subject(context, &self.reader)
+    }
+
     pub(crate) fn connector_choice(
         &self,
     ) -> novarocks_connector_api::connector::ConnectorMvSourceChoice<'_> {
@@ -415,14 +424,20 @@ impl CapturedRefreshSources {
         value: CapturedRefreshSource,
     ) -> Result<(), PreparationError> {
         let mut occurrences = self.occurrences.lock().expect("MV occurrences");
-        let shared = occurrences
-            .values()
-            .find(|prior| prior.table == value.table && prior.choice == value.choice)
-            .cloned();
-        let capture = if let Some(prior) = shared {
+        // Freeze the input across readers, but share prepared reads only within one grant.
+        let mut shared = None;
+        for prior in occurrences.values().filter(|prior| {
+            prior.table == value.table && prior.choice == value.choice
+        }) {
             if prior.revision != value.revision || prior.binding() != value.binding() {
                 return Err("One MV selection resolved to different source observations".into());
             }
+            if prior.reader == value.reader {
+                shared = Some(prior.clone());
+                break;
+            }
+        }
+        let capture = if let Some(prior) = shared {
             prior
         } else {
             let source = Arc::new(value);

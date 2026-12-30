@@ -96,7 +96,7 @@ impl PreparedAggregateRepairToSlice {
             window.occurrence.get(),
         );
         let pin = &self.source.planning_pin;
-        let binding = store.resolve_or_insert_with_id(key, |id| {
+        let binding = store.insert_for(key, &self.source.reader, |id| {
             let mut materialization = connector_table_materialization_from_metadata(
                 self.receipt.to_metadata().clone(),
                 pin.clone(),
@@ -198,7 +198,7 @@ pub(super) async fn prepare(
         ports.storage_observation(),
         &source.planning_pin,
         to,
-        context.clone(),
+        source.read_context(context),
     )?;
     if schema.table() != &to.identity
         || schema.table_object_id() != original.object_id()
@@ -252,7 +252,7 @@ pub(super) async fn prepare(
             ports,
             &source.planning_pin,
             request.clone(),
-            context.clone(),
+            source.read_context(context),
         )
         .await?;
     if !matches_snapshot_request(receipt.request(), &request)

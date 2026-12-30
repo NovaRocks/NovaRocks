@@ -274,7 +274,7 @@ impl MvRefreshPreparationIo {
             source.storage_observation(),
             &lease,
             &metadata,
-            context.clone(),
+            captured.read_context(context),
         )?;
         crate::domain::refresh::observation::validate_observed_schema_locator(
             observed.table(),
@@ -296,7 +296,7 @@ impl MvRefreshPreparationIo {
             source.storage_observation(),
             &captured.planning_pin,
             &captured.selected,
-            context.clone(),
+            captured.read_context(context),
         )?;
         crate::domain::refresh::observation::validate_observed_schema_locator(
             observed.table(),
@@ -383,7 +383,8 @@ impl MvRefreshPreparationIo {
                 .get(&relation.occurrence_id().get())
                 .ok_or("MV analyzed occurrence has no exact data revision")?;
             let lease = binding.admission.exact_planning_pin()?;
-            let context = &bindings.context_for_binding(relation.binding(), context)?;
+            let reader = bindings.subject_for_binding(relation.binding())?;
+            let context = &novarocks_query::preparation::bindings::for_subject(context, &reader);
             let held = crate::domain::persistence::mapping::source_observation(
                 bindings, metadata, context,
             )
@@ -430,6 +431,7 @@ impl MvRefreshPreparationIo {
                 snapshot,
                 exact.clone(),
             );
+            captured.reader = reader;
             captured.held = Some(held);
             captured.choice = relation.choice().clone();
             captured.selected = metadata.clone();
@@ -470,6 +472,7 @@ impl MvRefreshPreparationIo {
         for relation in &binding.occurrences {
             context.original_operation_control().check_active()?;
             let captured = self.captured_sources().occurrence(relation.occurrence_id)?;
+            let context = captured.read_context(context);
             let Some(to) = captured.snapshot else {
                 continue;
             };
@@ -581,7 +584,7 @@ impl MvRefreshPreparationIo {
                 ),
             };
             let receipt = self
-                .source_read(source, &captured.planning_pin, request, context.clone())
+                .source_read(source, &captured.planning_pin, request, context)
                 .await?;
             captured.install(receipt)?;
         }

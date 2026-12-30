@@ -529,7 +529,7 @@ pub(crate) fn bind_definition_reads(
                 captured.planning_pin.clone(),
             )?;
         materialization.read_selector = ConnectorReadSelector::SnapshotId(snapshot);
-        let binding = bindings.resolve_or_insert_with_id(key, |id| {
+        let binding = bindings.insert_for(key, &captured.reader, |id| {
             let mut read = connector_query_binding_from_materialization(
                 materialization,
                 &table.catalog,
@@ -591,6 +591,7 @@ pub(crate) fn freeze_captured_source_overlays(
             Some(id) => QueryTableBindingKey::snapshot(&catalog, &namespace, &table, id),
             None => QueryTableBindingKey::strict_base(&catalog, &namespace, &table),
         };
+        let reader = captured.reader.clone();
         overlays.push(QueryLocalTableOverlay::for_catalog(
             catalog.clone(),
             namespace.clone(),
@@ -626,7 +627,7 @@ pub(crate) fn freeze_captured_source_overlays(
                 }
                 Ok(result)
             },
-        ));
+        ).with_reader(reader));
     }
     Ok(overlays)
 }

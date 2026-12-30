@@ -1228,17 +1228,21 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
             .ok_or_else(|| "SQL table binding token is missing from this request".to_string())
     }
 
+    pub fn subject_for_binding(&self, id: SqlTableBindingId) -> Result<Access, String> {
+        self.by_id
+            .lock()
+            .expect("query table binding by-id lock")
+            .get(&id)
+            .map(|(_, subject)| subject.clone())
+            .ok_or_else(|| "SQL table binding token is missing from this request".to_owned())
+    }
+
     pub fn context_for_binding(
         &self,
         id: SqlTableBindingId,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
-        self.by_id
-            .lock()
-            .expect("query table binding by-id lock")
-            .get(&id)
-            .map(|(_, subject)| for_subject(context, subject))
-            .ok_or_else(|| "SQL table binding token is missing from this request".to_owned())
+        Ok(for_subject(context, &self.subject_for_binding(id)?))
     }
 
     /// Recover connector scan facts only through the exact request-local token.
