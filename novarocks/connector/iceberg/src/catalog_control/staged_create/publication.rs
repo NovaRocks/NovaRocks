@@ -123,7 +123,7 @@ pub(super) fn create_intent(
     }
 }
 
-impl RestStagedTableCreate {
+impl StagedTableCreate {
     fn intent(
         &self,
         token: OperationToken,
@@ -170,7 +170,7 @@ impl RestStagedTableCreate {
                 CommitProtocol::CreateTable
             },
             shape: RequestShape::Create,
-            summary: if managed {
+            summary: if managed || matches!(self.base, CreateBase::Staged(StageSource::Native)) {
                 BTreeMap::new()
             } else {
                 BTreeMap::from([(CTAS_OPERATION_MARKER.into(), marker)])
@@ -183,7 +183,7 @@ impl RestStagedTableCreate {
             updates: self.publication_updates.clone(),
             requirements: match &self.base {
                 CreateBase::Replace(base) => base.requirements.clone(),
-                CreateBase::Created | CreateBase::Staged => Vec::new(),
+                CreateBase::Created | CreateBase::Staged(_) => Vec::new(),
             },
         }
     }
@@ -238,7 +238,7 @@ pub(super) struct CreatePublisher {
     pub(super) journal: PublicationJournal<ConnectorStagedCreateReceipt>,
 }
 
-impl RestStagedTableCreate {
+impl StagedTableCreate {
     async fn load_base(
         &self,
         runtime: &IcebergMetadataContext,
@@ -271,7 +271,7 @@ impl RestStagedTableCreate {
             });
         }
         Ok(StagingBase::Create {
-            native: self.source == StageSource::Native,
+            native: matches!(self.base, CreateBase::Staged(StageSource::Native)),
             staged: StagedCreateIdentity::new(token, Arc::new(self.table.metadata().clone())),
             initialization_updates: self.initialization_updates.clone(),
         })
@@ -372,8 +372,11 @@ impl PublicationPreparer for CreatePublisher {
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
-        let expectation = (self.prepared.staged.source == StageSource::Rest && matches!(self.prepared.staged.base, CreateBase::Staged))
-            .then(|| publication_expectation(&self.prepared, request.ref_snapshot_after("main")));
+        let expectation = matches!(
+            self.prepared.staged.base,
+            CreateBase::Staged(StageSource::Rest)
+        )
+        .then(|| publication_expectation(&self.prepared, request.ref_snapshot_after("main")));
         self.adapter
             .runtime
             .novarocks_catalog()
@@ -756,8 +759,7 @@ mod tests {
                 publication_id,
                 handle_digest: [9; 32],
                 staged: StagedTableCreate {
-                    source: StageSource::Rest,
-                    base: CreateBase::Staged,
+                    base: CreateBase::Staged(StageSource::Rest),
                     table,
                     initialization_updates,
                     publication_updates: vec![TableUpdate::SetProperties {
@@ -1489,7 +1491,7 @@ mod tests {
             ] {
                 let mut fixture = Fixture::new(with_data);
                 if source == StageSource::Native {
-                    fixture.prepared.staged.source = source;
+                    fixture.prepared.staged.base = CreateBase::Staged(source);
                     fixture.prepared.staged.publication_updates.clear();
                 }
                 let operation_id = fixture.prepared.operation_id();
@@ -1571,6 +1573,12 @@ mod tests {
                     assert_eq!(metadata.history().len(), 1);
                     assert_eq!(metadata.history()[0].snapshot_id, snapshot_id);
                     let current = metadata.snapshot_for_ref("main").unwrap();
+                    assert!(
+                        !current
+                            .summary()
+                            .additional_properties
+                            .contains_key(CTAS_OPERATION_MARKER)
+                    );
                     assert_eq!(current.snapshot_id(), snapshot_id);
                     assert_eq!(current.parent_snapshot_id(), None);
                     let list =

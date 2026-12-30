@@ -188,8 +188,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
         publication_id,
         handle_digest: [7u8; 32],
         staged: StagedTableCreate {
-            source: StageSource::Rest,
-            base: CreateBase::Staged,
+            base: CreateBase::Staged(StageSource::Rest),
             table,
             initialization_updates: Vec::new(),
             publication_updates: Vec::new(),

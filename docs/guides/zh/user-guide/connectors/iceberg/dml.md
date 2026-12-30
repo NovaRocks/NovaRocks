@@ -274,9 +274,11 @@ REST CTAS 与普通 `CREATE TABLE` 共用位置规则。优先使用显式或继
 | `OR REPLACE`，目标已存在 | 保留原位置和 UUID，提交新定义和新根。指定不同位置时报 `INVALID_TABLE_PROPERTY` |
 
 格式版本缺省 2，可通过 `format_version` 选择 1、2 或 3。显式 `write.row-lineage` 作为普通表属性保留，
-v3 的 lineage 能力由格式版本决定。
+v3 的 lineage 能力由格式版本决定。REST 替换要求原表为 V2 或 V3，且不能降级。
+替换 V3 表时，请指定 `WITH (format_version = 3)` 或从来源继承该版本。缺省的 2 会导致降级失败。
+Native Glue 只支持首次创建，不支持 `OR REPLACE`。
 
-普通定义建表、`WITH NO DATA` 和零行结果都发布空 append
+REST 普通定义建表、`WITH NO DATA` 和零行结果都发布空 append
 快照并跳过写时统计。`IF NOT EXISTS` 在分析阶段发现表已存在时返回 0 行。分析后被并发建表抢先时，
 返回 `TABLE_ALREADY_EXISTS`。确定拒绝时清理本语句拥有的对象，结果未知时按
 [lake publication](lake-publication.md#不确定提交) 核对。

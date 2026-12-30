@@ -274,7 +274,7 @@ pub(super) async fn stage(
     context: &ConnectorRequestContext,
     proposed: PreparedStagedTable,
     original: &ConnectorReplacementTarget,
-) -> Result<super::RestStagedTableCreate, super::ConnectorMutationFailure> {
+) -> Result<super::StagedTableCreate, super::ConnectorMutationFailure> {
     let loaded = runtime
         .observe_table_original_for_request_with_snapshots_async(
             &target.namespace,
@@ -315,7 +315,7 @@ pub(super) async fn stage(
         .metadata_location(location)
         .build()
         .map_err(|error| super::failure_from_connector(invalid(error.to_string())))?;
-    Ok(super::RestStagedTableCreate {
+    Ok(super::StagedTableCreate {
         table: target,
         initialization_updates: Vec::new(),
         publication_updates: change.updates,

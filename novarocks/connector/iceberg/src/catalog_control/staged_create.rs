@@ -88,7 +88,7 @@ struct ReplacementBase {
 
 #[derive(Clone)]
 enum CreateBase {
-    Staged,
+    Staged(StageSource),
     Created,
     Replace(ReplacementBase),
 }
@@ -97,7 +97,7 @@ impl CreateBase {
     fn recovery(&self) -> crate::commit::recovery::CreateOrigin<'_> {
         use crate::commit::recovery::CreateOrigin;
         match self {
-            Self::Staged => CreateOrigin::Staged,
+            Self::Staged(_) => CreateOrigin::Staged,
             Self::Created => CreateOrigin::Created,
             Self::Replace(original) => CreateOrigin::Replace(
                 original.metadata.current_snapshot_id(),
@@ -109,7 +109,6 @@ impl CreateBase {
 
 #[derive(Clone)]
 pub(crate) struct StagedTableCreate {
-    source: StageSource,
     base: CreateBase,
     pub(crate) table: crate::iceberg::table::Table,
     pub(crate) initialization_updates: Vec<TableUpdate>,
@@ -962,7 +961,7 @@ impl IcebergStagedCreateAdapter {
     }
 }
 
-// Design: ADR-0461 (docs/adr/ADR-0461-publish-iceberg-replacements-against-the-original-table.md).
+// Design: ADR-0462 (docs/adr/ADR-0462-publish-iceberg-replacements-against-the-original-table.md).
 struct NewTableRequest<'a> {
     table: &'a ConnectorTableIdentity,
     context: &'a ConnectorRequestContext,
@@ -1296,11 +1295,10 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
     novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     Ok(StagedTableCreate {
-        source: StageSource::Rest,
         base: if immediate {
             CreateBase::Created
         } else {
-            CreateBase::Staged
+            CreateBase::Staged(StageSource::Rest)
         },
         table,
         initialization_updates: if immediate {
@@ -1390,13 +1388,21 @@ impl IcebergStagedCreateAdapter {
         };
         let replacement = request
             .ordinary_typed_properties()?
-            .and_then(ConnectorStagedCtasProperties::replacement)
-            .filter(|target| {
-                matches!(
-                    target,
-                    novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }
-                )
+            .and_then(ConnectorStagedCtasProperties::replacement);
+        if replacement.is_some() && !self.runtime.novarocks_catalog().creates_with_snapshot() {
+            return Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted {
+                failure: ConnectorMutationFailure::new(
+                    ConnectorMutationFailureKind::Unsupported,
+                    "Catalog does not support atomic replacement",
+                ),
             });
+        }
+        let replacement = replacement.filter(|target| {
+            matches!(
+                target,
+                novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }
+            )
+        });
         let mut stage_publication = StagePublication {
             journal: crate::commit::attempt::observation::PublicationJournal::for_runtime(
                 crate::commit::model::OperationToken::from_mutation(request.operation_id),
@@ -2737,7 +2743,10 @@ fn publication_matches(
     let metadata = table.metadata();
     // The fresh UUID survives later updates and snapshot expiration.
     // Native Glue never writes a REST staging marker.
-    if prepared.staged.source == StageSource::Native {
+    if matches!(
+        prepared.staged.base,
+        CreateBase::Staged(StageSource::Native)
+    ) {
         return metadata.uuid() == prepared.staged.table.metadata().uuid();
     }
     metadata.uuid() == prepared.staged.table.metadata().uuid()
@@ -2756,7 +2765,7 @@ fn publication_matches(
                         .metadata_location()
                         .is_some_and(|uri| expected.contains_metadata_file(uri))
             })
-        && if !matches!(prepared.staged.base, CreateBase::Staged) {
+        && if !matches!(prepared.staged.base, CreateBase::Staged(_)) {
             // A later replacement can supersede every table property. The
             // original root and its marker survive in snapshot history.
             expected_snapshot_id

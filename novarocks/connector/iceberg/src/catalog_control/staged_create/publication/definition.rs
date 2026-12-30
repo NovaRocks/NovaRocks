@@ -28,7 +28,7 @@ type Outcome = ExternalMutationOutcome<Receipt>;
 
 struct DefinitionPublisher {
     runtime: Arc<IcebergMetadataContext>,
-    staged: RestStagedTableCreate,
+    staged: StagedTableCreate,
     publication: StagePublication<Receipt>,
     operation_id: ConnectorStagedCreateOperationId,
 }
@@ -80,18 +80,19 @@ impl PublicationPreparer for DefinitionPublisher {
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
-        let expectation = matches!(self.staged.base, CreateBase::Staged).then(|| {
-            crate::catalog::StagedPublicationExpectation {
-                staged_table_uuid: self.staged.table.metadata().uuid(),
-                snapshot_id: request.ref_snapshot_after("main"),
-                final_table_location: None,
-                final_metadata_path: None,
-                properties: vec![(
-                    CTAS_OPERATION_MARKER.into(),
-                    operation_marker(self.operation_id),
-                )],
-            }
-        });
+        let expectation =
+            matches!(self.staged.base, CreateBase::Staged(StageSource::Rest)).then(|| {
+                crate::catalog::StagedPublicationExpectation {
+                    staged_table_uuid: self.staged.table.metadata().uuid(),
+                    snapshot_id: request.ref_snapshot_after("main"),
+                    final_table_location: None,
+                    final_metadata_path: None,
+                    properties: vec![(
+                        CTAS_OPERATION_MARKER.into(),
+                        operation_marker(self.operation_id),
+                    )],
+                }
+            });
         self.runtime
             .novarocks_catalog()
             .prepare_frozen_publication(

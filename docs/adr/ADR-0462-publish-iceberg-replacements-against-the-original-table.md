@@ -1,5 +1,5 @@
 ---
-id: ADR-0461
+id: ADR-0462
 title: "Publish Iceberg replacements against the original table"
 domain: [provider-spi, frontend-dml]
 status: active
@@ -9,7 +9,7 @@ partially-supersedes:
   - id: ADR-0262
     scope: "Select the create transaction by intent and location, and validate append files against each attempt's schema. Preserve compact receiving and exact cleanup."
     link: "ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md"
-related: [ADR-0460]
+related: [ADR-0461]
 date: 2026-12-30
 provenance:
   - "discussion: 2026-12-29 Iceberg table creation and atomic replacement with Trino 484 semantics"
