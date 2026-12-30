@@ -3068,6 +3068,7 @@ fn delayed_first_batch(context: &mut ScenarioContext) -> Result<()> {
             proto::AbortNodeExecutionRequest {
                 node_execution: header.node_execution.clone(),
                 cause,
+                protocol_retention_millis: Some(75_000),
             },
         ),
     )?;
@@ -3349,6 +3350,7 @@ fn release_session_with_wait(
         proto::task_control_operation::Control::ReleaseNodeExecution(
             proto::ReleaseNodeExecutionRequest {
                 node_execution: Some(node_execution.clone()),
+                protocol_retention_millis: Some(75_000),
             },
         ),
         max_wait_millis,

@@ -93,6 +93,7 @@ fn the_production_timer_expires_the_original_early_abort() {
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     );
     let WorkerCloseDelivery::Directory(delivery) = await_original(node.control.abort(
         request,
@@ -377,8 +378,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
             task_operation_id(),
             node_execution,
             catalogs, filter, options, credential,
-            novarocks_worker_execution::connector_scan_test_support::test_support::operation_identity(),
-        ),
+            novarocks_worker_execution::connector_scan_test_support::test_support::operation_identity(), novarocks_execution_types::testkit::node_execution_timing()),
         control.now().saturating_add(Duration::from_secs(10)),
     )).expect("original node delivery");
     assert!(
@@ -394,7 +394,11 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         .map(str::to_string);
     drop(ingress);
     await_original(control.release(
-        ReleaseNodeExecution::new(task_operation_id(), node_execution),
+        ReleaseNodeExecution::new(
+            task_operation_id(),
+            node_execution,
+            novarocks_execution_types::testkit::protocol_retention(),
+        ),
         control.now().saturating_add(Duration::from_secs(10)),
     ))
     .expect("original release delivery");

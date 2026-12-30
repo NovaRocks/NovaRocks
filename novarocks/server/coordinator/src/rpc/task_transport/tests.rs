@@ -118,6 +118,7 @@ fn abort_intent(node_execution: NodeExecutionRef) -> OperationIntent {
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     ))
 }
 
@@ -173,6 +174,7 @@ fn creation_header(
             ),
         ),
         novarocks_connector_types::testkit::statement_operation_identity(),
+        novarocks_execution_types::testkit::node_execution_timing(),
     )
 }
 
@@ -240,6 +242,7 @@ fn both_managed_catalog_assignments_survive_header_encoding() {
                 Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
             ),
             novarocks_connector_types::testkit::statement_operation_identity(),
+            novarocks_execution_types::testkit::node_execution_timing(),
         );
         let intent = OperationIntent::CreationHeader(Arc::new(request));
         let batch =
@@ -4209,6 +4212,7 @@ async fn repeated_release_requires_the_original_terminal_receipt() {
         let intent = OperationIntent::ReleaseNodeExecution(ReleaseNodeExecution::new(
             novarocks_execution_types::testkit::task_operation_id(),
             node_execution,
+            novarocks_execution_types::testkit::protocol_retention(),
         ));
         let acks = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
         if missing {

@@ -157,6 +157,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
                 operation(Control::ReleaseNodeExecution(
                     proto::ReleaseNodeExecutionRequest {
                         node_execution: Some(node_execution.clone()),
+                        protocol_retention_millis: Some(75_000),
                     },
                 )),
             ];
@@ -2273,6 +2274,7 @@ fn control_release(
                 proto::task_control_operation::Control::ReleaseNodeExecution(
                     proto::ReleaseNodeExecutionRequest {
                         node_execution: Some(target_node_execution),
+                        protocol_retention_millis: Some(75_000),
                     },
                 ),
             ),

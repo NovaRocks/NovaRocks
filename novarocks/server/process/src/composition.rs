@@ -919,6 +919,8 @@ fn compose_coordinator_workload_runtime(
     let supervisor = LogicalExecutionSupervisorConfig::new(
         Duration::from_millis(runtime.remote_task_max_error_duration_ms),
         operation_wait_caps(runtime)?,
+        // P05 replaces this default with task.info-update-interval.
+        Duration::from_secs(3),
         rows,
     );
     let cpu = CoordinatorCpuExecutorConfig::for_workers(

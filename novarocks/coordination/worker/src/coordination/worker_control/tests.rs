@@ -95,6 +95,7 @@ async fn concurrent_misses_share_the_first_header_and_a_stale_abort_reaches_that
             abort,
             node(),
             AbortCause::QueryFailed,
+            novarocks_execution_types::testkit::protocol_retention(),
         )),
         slot,
     ));
@@ -251,7 +252,12 @@ async fn a_replacement_answers_apply_with_a_receipt_and_subscription_with_its_pr
     let op = task_operation_id();
     let result = control
         .abort(
-            AbortNodeExecution::new(op, foreign, AbortCause::QueryFailed),
+            AbortNodeExecution::new(
+                op,
+                foreign,
+                AbortCause::QueryFailed,
+                novarocks_execution_types::testkit::protocol_retention(),
+            ),
             deadline(),
         )
         .await

@@ -44,7 +44,7 @@ fn fixture_execution_input(message: &'static str) -> ExecutionFailureInput {
 fn supervisor_config() -> LogicalExecutionSupervisorConfig {
     LogicalExecutionSupervisorConfig::new(
         std::time::Duration::from_secs(5),
-        novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        novarocks_execution_types::OperationWaitCaps::DEFAULT, std::time::Duration::from_secs(3),
         LogicalExecutionRowsConfig::new(NonZeroUsize::new(2).unwrap()),
     )
 }
@@ -206,7 +206,7 @@ impl crate::api::LogicalRuntimeInstall for TestExecutions {
     fn install(
         &self,
         _: novarocks_logical_execution::start::LogicalStart,
-        _: novarocks_execution_types::OperationWaitCaps,
+        _: novarocks_coordination::execution::LogicalExecutionSupervisorConfig,
         _: crate::coordination::executor::LogicalExecutors,
     ) -> Result<crate::api::InstalledRun, crate::api::LogicalInstallRefusal> {
         unreachable!("these executions end before installation")

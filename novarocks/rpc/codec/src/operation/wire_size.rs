@@ -91,6 +91,11 @@ pub fn minimum_reply_capacity_refusal() -> SizeResult {
     )
 }
 
+/// An explicitly present scalar takes its field bytes even at zero.
+fn present(tag: u32, value: u64) -> usize {
+    prost::encoding::uint64::encoded_len(tag, &value)
+}
+
 fn max_u64(tag: u32) -> usize {
     uint(tag, u64::MAX)
 }
@@ -568,7 +573,8 @@ pub fn abort(value: AbortNodeExecution, control: bool) -> SizeResult {
         if control { 4 } else { 6 },
         add(
             message(1, node_execution(value.node_execution())?)?,
-            uint(2, encode_abort_cause(value.cause()) as u64),
+            uint(2, encode_abort_cause(value.cause()) as u64)
+                + present(3, value.protocol_retention().as_millis()),
         )?,
     )
 }
@@ -576,7 +582,10 @@ pub fn release(value: ReleaseNodeExecution, control: bool) -> SizeResult {
     operation(
         value.envelope(),
         if control { 5 } else { 7 },
-        message(1, node_execution(value.node_execution())?)?,
+        add(
+            message(1, node_execution(value.node_execution())?)?,
+            present(2, value.protocol_retention().as_millis()),
+        )?,
     )
 }
 pub fn advance(value: &AdvanceNodeExecutionDomain) -> SizeResult {
@@ -617,6 +626,7 @@ pub fn creation_header(value: &NodeExecutionCreationHeader) -> SizeResult {
             query_options: value.query_options().as_ref(),
             initial_credential: value.initial_credential(),
             has_query_deadline: value.query_deadline().is_some(),
+            timing: value.timing(),
         },
     )
 }
@@ -631,6 +641,7 @@ pub struct PendingCreationHeader<'a> {
     pub query_options: &'a dyn novarocks_execution_types::CodecOwnedContent,
     pub initial_credential: &'a CredentialUpdate,
     pub has_query_deadline: bool,
+    pub timing: NodeExecutionTiming,
 }
 pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) -> SizeResult {
     let catalog = stored_message::<catalog::NodeExecutionCatalogAssignment>(value.catalog_binding)
@@ -654,6 +665,8 @@ pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) 
         // Presence is fixed before quoting. fixed64 keeps the same space
         // when a later send projects a smaller remaining budget.
         if value.has_query_deadline { 9 } else { 0 },
+        present(15, update_interval_nanos(value.timing)),
+        present(16, value.timing.protocol_retention.as_millis()),
     ])?;
     message(3, body)
 }

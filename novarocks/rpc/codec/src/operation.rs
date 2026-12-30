@@ -46,9 +46,9 @@ use novarocks_execution_types::task_execution::identity::{
 use novarocks_execution_types::task_execution::operation::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, CreateTaskReceipt,
     FetchTaskDynamicFilters, GetFinalTaskInfo, MaxWait, NodeExecutionCreationHeader,
-    NodeExecutionDomainReceipt, NodeExecutionReceipt, OperationEnvelope, OperationKind,
-    OperationOutcome, ReleaseNodeExecution, TaskDomainReceipt, TaskDomainUpdate, UpdateTask,
-    UpdateTaskReceipt,
+    NodeExecutionDomainReceipt, NodeExecutionReceipt, NodeExecutionTiming, OperationEnvelope,
+    OperationKind, OperationOutcome, ProtocolRetention, ReleaseNodeExecution, TaskDomainReceipt,
+    TaskDomainUpdate, UpdateTask, UpdateTaskReceipt,
 };
 use novarocks_execution_types::task_execution::status::TaskStatus;
 use novarocks_execution_types::task_execution::task_stop::{
@@ -184,6 +184,7 @@ pub struct DecodedCreationHeader {
     query_options: Arc<WireContent<novarocks::QueryOptions>>,
     initial_credential: DecodedNodeExecutionDomain,
     query_deadline: Option<std::time::Instant>,
+    timing: NodeExecutionTiming,
 }
 
 impl DecodedCreationHeader {
@@ -237,6 +238,7 @@ impl DecodedCreationHeader {
                 Arc::clone(&request.query_options) as Arc<dyn CodecOwnedContent>,
                 update.clone(),
                 request.identity.clone(),
+                request.timing,
             )
             .with_max_wait(request.envelope.max_wait())
             .with_query_deadline(request.query_deadline),
@@ -432,9 +434,10 @@ pub fn decode_operation(
                 node_execution,
                 abort_path.clone().field("node_execution"),
             )?;
-            let cause = decode_abort_cause(abort.cause, abort_path.field("cause"))?;
+            let cause = decode_abort_cause(abort.cause, abort_path.clone().field("cause"))?;
+            let retention = decode_protocol_retention(abort.protocol_retention_millis, abort_path)?;
             Ok(DecodedOperation::AbortNodeExecution(
-                AbortNodeExecution::new(envelope.operation_id(), node_execution, cause)
+                AbortNodeExecution::new(envelope.operation_id(), node_execution, cause, retention)
                     .with_max_wait(envelope.max_wait()),
             ))
         }
@@ -447,17 +450,30 @@ pub fn decode_operation(
             )?;
             let node_execution = release.node_execution.as_ref().ok_or_else(|| {
                 missing(
-                    release_path.field("node_execution"),
+                    release_path.clone().field("node_execution"),
                     "release requires a node execution reference",
                 )
             })?;
-            let node_execution = decode_node_execution_ref(node_execution, release_path)?;
+            let node_execution = decode_node_execution_ref(node_execution, release_path.clone())?;
+            let retention =
+                decode_protocol_retention(release.protocol_retention_millis, release_path)?;
             Ok(DecodedOperation::ReleaseNodeExecution(
-                ReleaseNodeExecution::new(envelope.operation_id(), node_execution)
+                ReleaseNodeExecution::new(envelope.operation_id(), node_execution, retention)
                     .with_max_wait(envelope.max_wait()),
             ))
         }
     }
+}
+
+fn decode_protocol_retention(
+    millis: Option<u64>,
+    path: FieldPath,
+) -> Result<ProtocolRetention, ProtocolError> {
+    let path = path.field("protocol_retention_millis");
+    let millis = millis
+        .ok_or_else(|| missing(path.clone(), "the operation requires a protocol retention"))?;
+    ProtocolRetention::new(std::time::Duration::from_millis(millis))
+        .ok_or_else(|| invalid(path, "the protocol retention must be nonzero"))
 }
 
 fn decode_identity_field(
@@ -590,6 +606,28 @@ pub fn decode_creation_header(
         CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
         query_options,
     ));
+    let interval_path = header_path.clone().field("task_info_update_interval_nanos");
+    let timing = NodeExecutionTiming {
+        protocol_retention: decode_protocol_retention(
+            header.protocol_retention_millis,
+            header_path.clone(),
+        )?,
+        task_info_update_interval: match header.task_info_update_interval_nanos {
+            Some(0) => {
+                return Err(invalid(
+                    interval_path,
+                    "the task info update interval must be nonzero",
+                ));
+            }
+            Some(nanos) => std::time::Duration::from_nanos(nanos),
+            None => {
+                return Err(missing(
+                    interval_path,
+                    "creation header requires a task info update interval",
+                ));
+            }
+        },
+    };
     let credential = header.initial_credential.as_ref().ok_or_else(|| {
         missing(
             header_path.clone().field("initial_credential"),
@@ -615,6 +653,7 @@ pub fn decode_creation_header(
         query_options,
         initial_credential,
         query_deadline,
+        timing,
     })
 }
 fn decode_update_node_execution(
@@ -1281,6 +1320,7 @@ pub fn encode_abort_node_execution(request: AbortNodeExecution) -> novarocks::Ta
             novarocks::AbortNodeExecutionRequest {
                 node_execution: Some(encode_node_execution_ref(request.node_execution())),
                 cause: encode_abort_cause(request.cause()),
+                protocol_retention_millis: Some(request.protocol_retention().as_millis()),
             },
         )),
     }
@@ -1292,6 +1332,7 @@ pub fn encode_release_node_execution(request: ReleaseNodeExecution) -> novarocks
         operation: Some(novarocks::task_operation::Operation::ReleaseNodeExecution(
             novarocks::ReleaseNodeExecutionRequest {
                 node_execution: Some(encode_node_execution_ref(request.node_execution())),
+                protocol_retention_millis: Some(request.protocol_retention().as_millis()),
             },
         )),
     }
@@ -1313,6 +1354,10 @@ pub fn encode_advance_node_execution_domain(
             },
         )),
     }
+}
+
+fn update_interval_nanos(timing: NodeExecutionTiming) -> u64 {
+    u64::try_from(timing.task_info_update_interval.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Encode the remaining query budget separately from the immutable header.
@@ -1351,6 +1396,8 @@ pub fn encode_creation_header(
         }),
         query_credentials: material.encode_query_credentials().collect(),
         query_options: Some(query_options),
+        task_info_update_interval_nanos: Some(update_interval_nanos(request.timing())),
+        protocol_retention_millis: Some(request.timing().protocol_retention.as_millis()),
         query_deadline_remaining_ms: request.query_deadline().map(|deadline| {
             deadline
                 .saturating_duration_since(now)

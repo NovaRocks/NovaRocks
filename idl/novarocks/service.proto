@@ -864,6 +864,11 @@ message NodeExecutionCreationHeader {
     NodeExecutionBackgroundIdentity background = 12;
   }
   repeated QueryLoginOverride query_credentials = 14;  // sorted by owner, unique
+  // Interval of the diagnostic part of the Task status, from the coordinator.
+  optional uint64 task_info_update_interval_nanos = 15;  // required, nonzero
+  // How long the worker keeps its close decision and the final statistics,
+  // measured on its own clock from the first close or early abort.
+  optional uint64 protocol_retention_millis = 16;  // required, nonzero
 }
 
 // Advance one shared domain of an existing query context. It cannot create
@@ -908,12 +913,16 @@ enum NodeExecutionAbortCause {
 message AbortNodeExecutionRequest {
   NodeExecutionRef node_execution = 1;
   NodeExecutionAbortCause cause = 2;
+  // The abort can arrive before the creation header, so it carries the same
+  // retention.
+  optional uint64 protocol_retention_millis = 3;  // required, nonzero
 }
 
 // Close admission and assume cleanup responsibility. The acknowledgement
 // does not wait for local work, final counters or diagnostics.
 message ReleaseNodeExecutionRequest {
   NodeExecutionRef node_execution = 1;
+  optional uint64 protocol_retention_millis = 2;  // required, nonzero
 }
 
 // Read one task's dynamic filter domains without changing task status.

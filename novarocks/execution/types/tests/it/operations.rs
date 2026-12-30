@@ -219,6 +219,7 @@ fn only_a_creation_header_may_create_a_node_execution() {
         content(),
         credential(),
         novarocks_execution_types::OperationIdentity::Background,
+        novarocks_execution_types::testkit::node_execution_timing(),
     );
     let advance = AdvanceNodeExecutionDomain::new(
         novarocks_execution_types::testkit::task_operation_id(),
@@ -261,6 +262,7 @@ fn creation_header_identity_tracks_each_public_semantic_fact() {
                     Arc::new(FakeSecret(secret)),
                 ),
                 novarocks_execution_types::OperationIdentity::Background,
+                novarocks_execution_types::testkit::node_execution_timing(),
             )
         };
     let baseline = establish(
@@ -364,6 +366,7 @@ fn creation_header_identity_tracks_each_public_semantic_fact() {
             Arc::new(FakeSecret("different secret")),
         ),
         novarocks_execution_types::OperationIdentity::Background,
+        novarocks_execution_types::testkit::node_execution_timing(),
     );
     assert_eq!(baseline, different_routing_identity.semantic_identity());
 
@@ -425,6 +428,7 @@ fn the_remaining_requests_carry_their_own_kind_and_deadline() {
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
         AbortCause::Abandoned,
+        novarocks_execution_types::testkit::protocol_retention(),
     );
     assert_eq!(abort.envelope().kind(), OperationKind::AbortNodeExecution);
     assert_eq!(abort.cause(), AbortCause::Abandoned);
@@ -432,6 +436,7 @@ fn the_remaining_requests_carry_their_own_kind_and_deadline() {
     let release = ReleaseNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
+        novarocks_execution_types::testkit::protocol_retention(),
     );
     assert_eq!(
         release.envelope().kind(),

@@ -104,6 +104,7 @@ pub(crate) fn header_for(op: TaskOperationId, node: NodeExecutionRef) -> Request
             Arc::new(Bytes),
         ),
         OperationIdentity::Background,
+        novarocks_execution_types::testkit::node_execution_timing(),
     ))
 }
 impl SharedHostFactory for Host {
@@ -313,7 +314,12 @@ impl Fixture {
         let op = task_operation_id();
         self.enqueue(
             op,
-            RequestKind::Abort(AbortNodeExecution::new(op, node(), AbortCause::QueryFailed)),
+            RequestKind::Abort(AbortNodeExecution::new(
+                op,
+                node(),
+                AbortCause::QueryFailed,
+                novarocks_execution_types::testkit::protocol_retention(),
+            )),
             200,
         )
     }

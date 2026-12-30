@@ -323,6 +323,7 @@ impl Service {
             LogicalExecutionSupervisorConfig::new(
                 WAIT,
                 OperationWaitCaps::DEFAULT,
+                std::time::Duration::from_secs(3),
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(2).unwrap()),
             ),
         );

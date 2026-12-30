@@ -4425,6 +4425,7 @@ pub(crate) mod tests {
                         novarocks_execution_types::testkit::task_operation_id(),
                         self.node_execution,
                         AbortCause::QueryFailed,
+                        novarocks_execution_types::testkit::protocol_retention(),
                     ),
                     self.node.deadline(),
                 ))
@@ -4443,6 +4444,7 @@ pub(crate) mod tests {
                     ReleaseNodeExecution::new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         self.node_execution,
+                        novarocks_execution_types::testkit::protocol_retention(),
                     ),
                     self.node.deadline(),
                 ))
@@ -4776,6 +4778,7 @@ pub(crate) mod tests {
                 ReleaseNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
                     node_execution,
+                    novarocks_execution_types::testkit::protocol_retention(),
                 ),
                 deadline,
             ))
@@ -6650,6 +6653,7 @@ pub(crate) mod tests {
                         novarocks_execution_types::testkit::task_operation_id(),
                         node_execution,
                         AbortCause::QueryFailed,
+                        novarocks_execution_types::testkit::protocol_retention(),
                     ),
                     node.deadline(),
                 ))

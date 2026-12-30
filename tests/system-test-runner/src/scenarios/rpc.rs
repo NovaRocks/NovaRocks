@@ -102,6 +102,8 @@ pub(super) fn raw_creation_header(
         }),
         query_options: Some(raw_query_options()),
         query_deadline_remaining_ms: None,
+        task_info_update_interval_nanos: Some(3_000_000_000),
+        protocol_retention_millis: Some(75_000),
     }
 }
 

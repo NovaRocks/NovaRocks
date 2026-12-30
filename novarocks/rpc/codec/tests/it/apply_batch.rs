@@ -1255,6 +1255,8 @@ fn header_checks_scope_and_credentials() {
             }),
             query_options: Some(query_options(1)),
             query_deadline_remaining_ms: None,
+            task_info_update_interval_nanos: Some(3_000_000_000),
+            protocol_retention_millis: Some(75_000),
         }),
     };
     let decode = |request: &novarocks::ApplyTaskOperationsRequest| {
@@ -1747,7 +1749,11 @@ fn what_the_coordinator_encodes_is_what_the_backend_decodes() {
     let cancel_id = novarocks_execution_types::testkit::task_operation_id();
     let cancel = CancelTask::new(cancel_id, identity, CancelReason::UpstreamNoLongerNeeded);
     let release_id = novarocks_execution_types::testkit::task_operation_id();
-    let release = ReleaseNodeExecution::new(release_id, node_execution);
+    let release = ReleaseNodeExecution::new(
+        release_id,
+        node_execution,
+        novarocks_execution_types::testkit::protocol_retention(),
+    );
 
     let batch = encode_operation_batch(
         vec![
@@ -2768,6 +2774,7 @@ fn both_apply_encoders_include_the_decoding_limit_at_varint_boundaries() {
         encode_release_node_execution(novarocks_execution_types::ReleaseNodeExecution::new(
             envelope(OperationKind::ReleaseNodeExecution).0,
             node_execution(process),
+            novarocks_execution_types::testkit::protocol_retention(),
         ));
     let path = FieldPath::root("request");
     assert!(decode_apply_response_limit(0, path.clone()).is_err());

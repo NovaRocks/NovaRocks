@@ -27,7 +27,7 @@ use novarocks_coordination::header::HeaderInputs;
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_execution_types::domain::{CodecOwnedContent, CredentialDomainId, CredentialEpoch};
 use novarocks_execution_types::identity::NodeExecutionRef;
-use novarocks_execution_types::operation::CredentialUpdate;
+use novarocks_execution_types::operation::{CredentialUpdate, NodeExecutionTiming};
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment;
 
@@ -77,6 +77,7 @@ pub struct AttemptCreationHeaderFacts {
     filters: BTreeMap<WorkerProcessId, Arc<dyn CodecOwnedContent>>,
     query_options: Arc<dyn CodecOwnedContent>,
     query_deadline: Option<std::time::Instant>,
+    timing: NodeExecutionTiming,
 }
 
 struct CatalogCreationHeaderBinding {
@@ -128,6 +129,7 @@ impl AttemptCreationHeaderFacts {
             filters,
             query_options,
             novarocks_connector_types::testkit::statement_operation_identity(),
+            novarocks_execution_types::testkit::node_execution_timing(),
         ))
     }
 
@@ -144,6 +146,7 @@ impl AttemptCreationHeaderFacts {
             query_credentials,
             identity,
             deadline,
+            timing,
         } = input;
         let definitions = if mode == CatalogManagementMode::DevMemory {
             development_catalogs
@@ -223,6 +226,7 @@ impl AttemptCreationHeaderFacts {
             filters,
             crate::query_options::encode_query_options(query_options),
             identity,
+            timing,
         )
         .with_query_deadline(deadline))
     }
@@ -232,6 +236,7 @@ impl AttemptCreationHeaderFacts {
         filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
         query_options: QueryOptions,
         identity: novarocks_connector_types::OperationIdentity,
+        timing: NodeExecutionTiming,
     ) -> Self {
         Self {
             identity,
@@ -251,6 +256,7 @@ impl AttemptCreationHeaderFacts {
                 query_options,
             )),
             query_deadline: None,
+            timing,
         }
     }
 
@@ -312,6 +318,7 @@ impl NodeExecutionCreationHeaderSource for AttemptCreationHeaderFacts {
             initial_runtime_filter,
             query_options: Arc::clone(&self.query_options),
             initial_credential: binding.credential.clone(),
+            timing: self.timing,
         })
     }
 }
@@ -514,6 +521,7 @@ mod tests {
             query_credentials: &overrides,
             identity: novarocks_connector_types::testkit::statement_operation_identity(),
             deadline: None,
+            timing: novarocks_execution_types::testkit::node_execution_timing(),
         })
         .unwrap();
         for (node_execution, handle) in tasks {

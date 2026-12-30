@@ -194,6 +194,7 @@ async fn abort(
         protocol::AbortNodeExecutionRequest {
             node_execution: Some(node_execution.clone()),
             cause: protocol::NodeExecutionAbortCause::QueryFailed as i32,
+            protocol_retention_millis: Some(75_000),
         },
     );
     let response = send(
