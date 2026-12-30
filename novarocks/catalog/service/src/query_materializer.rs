@@ -230,7 +230,15 @@ pub struct CatalogServiceMaterializer<'a, M> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     selected_overlays: Vec<QueryLocalTableOverlay>,
-    query_local_overlays: HashMap<(String, String, String, novarocks_sql::compiler::CheckSubject), QueryLocalTableOverlay>,
+    query_local_overlays: HashMap<
+        (
+            String,
+            String,
+            String,
+            novarocks_sql::compiler::CheckSubject,
+        ),
+        QueryLocalTableOverlay,
+    >,
 }
 
 pub use novarocks_query::read_catalog::QueryLocalTableOverlay;
@@ -706,7 +714,12 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
         database: &str,
         table: &str,
     ) -> CatalogResolutionResult<ResolvedAnalyzerTable> {
-        self.resolve_table_for_analysis_once(catalog, database, table, &novarocks_sql::compiler::CheckSubject::Statement)
+        self.resolve_table_for_analysis_once(
+            catalog,
+            database,
+            table,
+            &novarocks_sql::compiler::CheckSubject::Statement,
+        )
     }
 
     /// Resolve an Iceberg metadata relation with the same typed absence

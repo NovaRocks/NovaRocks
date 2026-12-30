@@ -406,7 +406,12 @@ pub(crate) async fn prepare_partition_replacement(
                 .to_snapshot_request()
                 .with_exact_partition_slice(predicate)?;
             let read = io
-                .source_read(source, &pinned.planning_pin, request, pinned.read_context(context))
+                .source_read(
+                    source,
+                    &pinned.planning_pin,
+                    request,
+                    pinned.read_context(context),
+                )
                 .await?;
             if read.exact_partition_slice_volume().is_none() {
                 return Ok(None);

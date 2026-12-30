@@ -592,42 +592,45 @@ pub(crate) fn freeze_captured_source_overlays(
             None => QueryTableBindingKey::strict_base(&catalog, &namespace, &table),
         };
         let reader = captured.reader.clone();
-        overlays.push(QueryLocalTableOverlay::for_catalog(
-            catalog.clone(),
-            namespace.clone(),
-            table.clone(),
-            key,
-            move |binding| {
-                let mut result = connector_query_binding_from_materialization(
-                    materialization.clone(),
-                    &catalog,
-                    &namespace,
-                    &table,
-                    binding,
-                )?;
-                if let Some(to) = &to {
-                    result.install_prepared_source_read(
-                        to.clone(),
-                        Projection::To,
-                        materialization.planning_pin.clone(),
+        overlays.push(
+            QueryLocalTableOverlay::for_catalog(
+                catalog.clone(),
+                namespace.clone(),
+                table.clone(),
+                key,
+                move |binding| {
+                    let mut result = connector_query_binding_from_materialization(
+                        materialization.clone(),
+                        &catalog,
+                        &namespace,
+                        &table,
+                        binding,
                     )?;
-                }
-                for receipt in &receipts {
-                    if receipt.window_facts().is_some() {
-                        for projection in [Projection::From, Projection::Delta] {
-                            if receipt.permits(projection) {
-                                result.install_prepared_source_read(
-                                    receipt.clone(),
-                                    projection,
-                                    materialization.planning_pin.clone(),
-                                )?;
+                    if let Some(to) = &to {
+                        result.install_prepared_source_read(
+                            to.clone(),
+                            Projection::To,
+                            materialization.planning_pin.clone(),
+                        )?;
+                    }
+                    for receipt in &receipts {
+                        if receipt.window_facts().is_some() {
+                            for projection in [Projection::From, Projection::Delta] {
+                                if receipt.permits(projection) {
+                                    result.install_prepared_source_read(
+                                        receipt.clone(),
+                                        projection,
+                                        materialization.planning_pin.clone(),
+                                    )?;
+                                }
                             }
                         }
                     }
-                }
-                Ok(result)
-            },
-        ).with_reader(reader));
+                    Ok(result)
+                },
+            )
+            .with_reader(reader),
+        );
     }
     Ok(overlays)
 }

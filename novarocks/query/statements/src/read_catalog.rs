@@ -137,7 +137,14 @@ impl QueryLocalTableOverlay {
         })
     }
 
-    pub fn lookup_key(&self) -> (String, String, String, novarocks_sql::compiler::CheckSubject) {
+    pub fn lookup_key(
+        &self,
+    ) -> (
+        String,
+        String,
+        String,
+        novarocks_sql::compiler::CheckSubject,
+    ) {
         (
             self.catalog.to_lowercase(),
             self.namespace.to_ascii_lowercase(),

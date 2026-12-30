@@ -426,9 +426,10 @@ impl CapturedRefreshSources {
         let mut occurrences = self.occurrences.lock().expect("MV occurrences");
         // Freeze the input across readers, but share prepared reads only within one grant.
         let mut shared = None;
-        for prior in occurrences.values().filter(|prior| {
-            prior.table == value.table && prior.choice == value.choice
-        }) {
+        for prior in occurrences
+            .values()
+            .filter(|prior| prior.table == value.table && prior.choice == value.choice)
+        {
             if prior.revision != value.revision || prior.binding() != value.binding() {
                 return Err("One MV selection resolved to different source observations".into());
             }

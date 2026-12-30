@@ -291,7 +291,12 @@ async fn right_from_metadata(
         revision.clone(),
     );
     let historical = io
-        .historical_cost_source(source, &captured.planning_pin, request, captured.read_context(context))
+        .historical_cost_source(
+            source,
+            &captured.planning_pin,
+            request,
+            captured.read_context(context),
+        )
         .await?;
     let retained = historical.request();
     if retained.selection() != ConnectorReadSourceSelection::Snapshot(from)
