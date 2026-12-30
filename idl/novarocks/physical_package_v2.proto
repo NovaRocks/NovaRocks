@@ -910,12 +910,42 @@ message RowPatternNode {
   repeated RowPatternRead reads = 5;
   repeated RowPatternDefinition definitions = 6;
   repeated RowPatternRead measures = 7;
+  RowPatternSkip skip = 8;
 }
 message RowPatternTerm {
   oneof kind {
     uint32 label = 1;
     uint32 concatenation = 2;
+    RowPatternMark mark = 3;
+    uint32 alternation = 4;
+    uint32 permutation = 5;
+    RowPatternQuantifier quantified = 6;
   }
+}
+// Matches without a row.
+enum RowPatternMark {
+  ROW_PATTERN_MARK_UNSPECIFIED = 0;
+  ROW_PATTERN_MARK_EMPTY = 1;
+  ROW_PATTERN_MARK_PARTITION_START = 2;
+  ROW_PATTERN_MARK_PARTITION_END = 3;
+}
+message RowPatternQuantifier {
+  uint32 at_least = 1;
+  // Absent repeats without a limit.
+  optional uint32 at_most = 2;
+  bool greedy = 3;
+}
+enum RowPatternSkipKind {
+  ROW_PATTERN_SKIP_KIND_UNSPECIFIED = 0;
+  ROW_PATTERN_SKIP_KIND_PAST_LAST_ROW = 1;
+  ROW_PATTERN_SKIP_KIND_TO_NEXT_ROW = 2;
+  ROW_PATTERN_SKIP_KIND_TO_FIRST = 3;
+  ROW_PATTERN_SKIP_KIND_TO_LAST = 4;
+}
+message RowPatternSkip {
+  RowPatternSkipKind kind = 1;
+  // Ascending labels of the target row, only for TO_FIRST and TO_LAST.
+  repeated uint32 labels = 2;
 }
 message RowPatternRead {
   optional uint32 source_value_id = 1;
@@ -1010,6 +1040,8 @@ enum RowCountComparison {
   ROW_COUNT_COMPARISON_LE = 4;
   ROW_COUNT_COMPARISON_GT = 5;
   ROW_COUNT_COMPARISON_GE = 6;
+  // LE 1 with the scalar-subquery cardinality violation.
+  ROW_COUNT_COMPARISON_SCALAR_SUBQUERY = 7;
 }
 message AssertionApplicability {
   oneof kind {

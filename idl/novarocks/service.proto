@@ -56,6 +56,8 @@ service WorkerService {
       returns (FetchCatalogManifestPageResponse);
   // Complete pool and live query balances from one Worker process.
   rpc GetMemoryInfo(GetMemoryInfoRequest) returns (GetMemoryInfoResponse);
+  // Processor, uptime and process memory facts, read when a viewer opens the node.
+  rpc GetNodeStatus(GetNodeStatusRequest) returns (GetNodeStatusResponse);
 
   // Task mutations, observation reads, status subscription and Root results.
   //
@@ -141,6 +143,23 @@ message GetMemoryInfoResponse {
   optional sint64 accounted_bytes = 3;
   optional sint64 residual_bytes = 4;
   repeated QueryMemoryBalance balances = 5;
+}
+
+message GetNodeStatusRequest {
+  WorkerProcessId expected_process_id = 1;
+}
+
+message GetNodeStatusResponse {
+  WorkerProcessId process_id = 1;
+  optional uint32 processors = 2;
+  optional uint64 uptime_millis = 3;
+  // Shares from 0 to 1 since the previous reading. Absent when unknown.
+  optional double process_cpu_load = 4;
+  optional double system_cpu_load = 5;
+  optional uint64 memory_limit_bytes = 6;
+  // Resident bytes inside and outside the allocator. Absent when unknown.
+  optional uint64 allocator_bytes = 7;
+  optional uint64 other_resident_bytes = 8;
 }
 
 message FetchCatalogManifestPageRequest {
@@ -1291,9 +1310,10 @@ message TaskResourceFacts {
 }
 
 // Writer facts of a distributed write task. Absent for a read task.
+// Written amounts belong to TaskExecutionCounters.
 message TaskWriterFacts {
-  optional uint64 written_rows = 1;
-  optional uint64 written_bytes = 2;
+  reserved 1, 2;
+  reserved "written_rows", "written_bytes";
   optional uint32 prepared_write_entries = 3;
 }
 
@@ -1313,6 +1333,20 @@ message TaskExecutionCounters {
   // the current split page does not count as blocked.
   optional uint64 blocked_drivers = 10;
   optional bool waiting_for_memory = 11;  // any blocked driver waits for memory
+  optional uint64 scheduled_nanos = 12;  // monotonic time spent on execution threads
+  // Request time of the file reads this task received first, or the elapsed
+  // fetch time a source without files reports.
+  optional uint64 physical_input_read_nanos = 13;
+  optional uint64 physical_input_rows = 14;  // before engine deletes and filters
+  optional uint64 internal_network_input_rows = 15;
+  optional uint64 processed_bytes = 16;  // logical size of processed_rows
+  optional uint64 output_rows = 17;  // accepted by the task's output once
+  optional uint64 output_bytes = 18;
+  optional uint64 written_rows = 19;
+  optional uint64 logical_written_bytes = 20;  // before file encoding
+  // One snapshot of early destination effects, including on failure and stop.
+  optional uint64 committed_write_rows = 21;  // cumulative confirmed affected rows
+  optional uint64 unknown_write_rows = 22;    // outstanding rows, can decrease
 }
 
 // The entire bound node set travels with each installed snapshot.

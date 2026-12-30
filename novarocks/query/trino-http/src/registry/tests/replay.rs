@@ -40,6 +40,14 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     let token = next(&data);
     fixture.outcome(&entry).await;
     fixture.assert_decided();
+    let facts = entry.registration().facts().unwrap();
+    assert_eq!(facts.submitted().catalog.as_deref(), Some("input_lake"));
+    assert_eq!(facts.submitted().schema.as_deref(), Some("input_schema"));
+    let finishing = || {
+        let query = fixture.observe(entry.id.as_str(), false).unwrap();
+        query.finishing
+    };
+    assert!(finishing().is_some(), "success was sealed");
     let observation = &fixture.registry.observation;
     assert_eq!(observation.pending_terminal_deliveries(), 1);
     tokio::time::advance(fixture.idle_timeout / 2).await;
@@ -115,9 +123,13 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
     drop(old_data);
     fixture.assert_released().await;
     assert_eq!(fixture.protocol_metrics(), (0, 1));
+    let finished = finishing();
     let repeated = get(&fixture.registry, &entry, token).await;
     assert!(Arc::ptr_eq(&terminal, &repeated));
     assert_eq!(bytes(&repeated), bytes(&terminal));
+    assert_eq!(finishing(), finished);
+    assert!(Arc::ptr_eq(&facts, &entry.registration().facts().unwrap()));
+    drop(facts);
     assert_eq!(
         fixture.registry.get(&entry, 0).await.err().unwrap(),
         crate::delivery::GetError::Status(StatusCode::GONE)

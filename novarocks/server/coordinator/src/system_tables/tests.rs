@@ -1034,6 +1034,7 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
                 value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             }],
             vec![],
+            Default::default(),
         ))
     }
 }
@@ -1794,7 +1795,7 @@ async fn runtime_queries_checks_distinct_foreign_owners_for_id_filters_and_itera
             .register_client_query(
                 control.mint_client_query_id(),
                 StatementIdentity::declared(owner).unwrap(),
-                None,
+                Default::default(),
                 None,
                 ClientQueryTime::now(),
             )

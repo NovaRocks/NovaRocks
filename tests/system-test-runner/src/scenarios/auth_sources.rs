@@ -52,12 +52,12 @@ mod keys;
 mod mixed;
 use http::*;
 
-const LDAP: ScenarioEnv = ScenarioEnv::required_file(
+pub(super) const LDAP: ScenarioEnv = ScenarioEnv::required_file(
     "NOVA_AUTH_LDAP_RESULT",
     "Provisioned OpenLDAP image receipt",
 );
-const PASSWORD: &str = "password";
-const PBKDF: &str = "1000:5b4240333032306164:f38d165fce8ce42f59d366139ef5d9e1ca1247f0e06e503ee1a611dd9ec40876bb5edb8409f5abe5504aab6628e70cfb3d3a18e99d70357d295002c3d0a308a0";
+pub(super) const PASSWORD: &str = "password";
+pub(super) const PBKDF: &str = "1000:5b4240333032306164:f38d165fce8ce42f59d366139ef5d9e1ca1247f0e06e503ee1a611dd9ec40876bb5edb8409f5abe5504aab6628e70cfb3d3a18e99d70357d295002c3d0a308a0";
 const ROLES: [RoleTarget; 4] = [
     RoleTarget::Fe,
     RoleTarget::Be(0),
@@ -101,6 +101,30 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
             }) as Box<dyn Scenario>
         })
         .collect()
+}
+
+/// Resolve the provisioned directory image to the identity that will run.
+pub(super) fn bind_ldap_image(
+    inspect: &mut dyn FnMut(&str) -> Result<(String, String)>,
+) -> Result<(String, serde_json::Value)> {
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(LDAP.read()?)?).context("decode LDAP image receipt")?;
+    let image = receipt["images"]["ldap"]["image_id"]
+        .as_str()
+        .context("missing LDAP image ID")?;
+    ensure!(
+        image
+            .strip_prefix("sha256:")
+            .is_some_and(|id| id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+        "invalid LDAP image identity"
+    );
+    let (id, platform) = inspect(image).context("LDAP image")?;
+    ensure!(id == image, "prepared LDAP image identity changed");
+    let evidence = json!({"ldap_image":{"image_id":id,"platform":platform}});
+    Ok((id, evidence))
 }
 
 impl Scenario for Sources {
@@ -186,24 +210,9 @@ impl Scenario for Sources {
         if self.mode == Mode::Keys {
             return Ok(json!({}));
         }
-        let receipt: serde_json::Value = serde_json::from_slice(&fs::read(LDAP.read()?)?)
-            .context("decode LDAP image receipt")?;
-        let image = receipt["images"]["ldap"]["image_id"]
-            .as_str()
-            .context("missing LDAP image ID")?;
-        ensure!(
-            image
-                .strip_prefix("sha256:")
-                .is_some_and(|id| id.len() == 64
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
-            "invalid LDAP image identity"
-        );
-        let (id, platform) = inspect(image).context("LDAP image")?;
-        ensure!(id == image, "prepared LDAP image identity changed");
-        *self.ldap_image.lock().unwrap() = Some(id.clone());
-        Ok(json!({"ldap_image":{"image_id":id,"platform":platform}}))
+        let (id, evidence) = bind_ldap_image(inspect)?;
+        *self.ldap_image.lock().unwrap() = Some(id);
+        Ok(evidence)
     }
 
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {

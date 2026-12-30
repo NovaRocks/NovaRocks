@@ -9,11 +9,13 @@ partially-supersedes: []
 date: 2026-12-30
 provenance:
   - "discussion: 2026-12-30 TRC-12-36 MATCH_RECOGNIZE in FROM"
+  - "discussion: 2026-12-30 TRC-12-37 alternatives, repetitions and skips"
 related: [ADR-0238, ADR-0239, ADR-0241]
 code-anchors:
   - "novarocks/scalar/types/src/row_pattern.rs (RowPattern, RowPatternNavigation, RowPatternRead)"
   - "novarocks/sql/planner/src/analyzer/row_pattern.rs (PatternScope, analyze_row_pattern)"
   - "novarocks/execution/kernel/src/exec/operators/compiled_pattern.rs (RowPatternOperatorFactory)"
+  - "novarocks/execution/kernel/src/exec/operators/compiled_pattern/matcher.rs (Program, Matcher)"
 ---
 
 ## 问题
@@ -32,6 +34,8 @@ code-anchors:
 - **给表达式增加读取其他行的节点，否决。** 求值器要持有分区缓冲和匹配历史，每一种宿主都要处理它。
 - **作为窗口函数的一种，否决。** 窗口每行输出一行，这里的输出行数由匹配决定，度量也不是函数调用。
 - **独立的关系节点，读取声明为普通列，采用。**
+- **用回溯搜索处理分支和量词，否决。** `(A+)+ B` 这样的模式在失败时要试指数多条路径。
+- **所有路径按优先次序同时推进，将来无法区分的只留最优先的一条，采用。** 与 Trino 484 相同。
 
 ## 裁决
 
@@ -42,10 +46,15 @@ code-anchors:
 5. **顺序由输入属性保证。** 分区键散列、分区键加排序键排序，没有分区键时汇总到一个实例。匹配保留分区分布，不承诺输出顺序。外层过滤不下推到匹配之下，它会改变哪些行相邻。
 6. **条件报错就是查询报错。** 不把错误当作不匹配。没有尝试过的行不求值。
 7. **缓冲只保留当前尝试需要的行。** 起点之前的批次随起点前移释放。
+8. **两条路径何时算相同。** 停在同一处、量词计数相同，且之后的条件要读的行相同，就合并为优先的那一条。读取的行不同则都保留。
+9. **一轮重复不占行就结束这个循环。** 循环不会停在原地，这也决定空轮次与继续循环谁优先，以 Trino 484 的实测结果为准。
+10. **跳转没有前进就报错。** 目标是匹配首行，或匹配中没有这个变量，都是用户错误，不改成别的起点。
 
 ## 接受的妥协（诚实记录）
 
-- 每次失败从起点的下一行重试，最坏情况的条件求值次数是行数乘以模式长度，与 Trino 相同。
+- 每次失败从起点的下一行重试。带量词的模式在最坏情况下要对每个起点看完整个分区，与 Trino 相同。
+- 同时等待的路径都会求值条件，优先级低的路径报错也会使查询失败，与 Trino 484 相同。
+- `PERMUTE` 展开为已取变量的集合，路径数随变量个数按指数增长，不设上限，由查询内存和取消约束。
 - 条件逐行求值，没有按批预先计算只读当前行的部分。
 - 分区键必须可排序。MAP 和 JSON 键返回类型错误，Trino 484 对它们报内部错误。
 - 物化视图定义拒绝 `MATCH_RECOGNIZE`，增量维护无法从变化的行推出受影响的匹配。

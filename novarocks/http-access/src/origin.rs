@@ -23,6 +23,60 @@ use axum::http::{
     HeaderMap, header,
     uri::{Authority, PathAndQuery},
 };
+use std::net::{IpAddr, SocketAddr};
+
+/// Where a request came from, without its port. Display only: a proxy that
+/// keeps the forwarding headers of its own clients lets them choose it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClientAddress(pub String);
+
+impl ClientAddress {
+    pub(super) fn resolve(
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        policy: ForwardedPolicy,
+    ) -> Option<Self> {
+        let forwarded = (policy == ForwardedPolicy::Accept)
+            .then(|| {
+                standard(headers)
+                    .and_then(|fields| fields.client)
+                    .or_else(|| node_host(first(headers, "x-forwarded-for").flatten()?))
+            })
+            .flatten();
+        forwarded
+            .or_else(|| Some(peer?.ip().to_canonical().to_string()))
+            .map(Self)
+    }
+}
+
+/// The host of an RFC 7239 node. Unknown and obfuscated nodes name nobody.
+fn node_host(node: &str) -> Option<String> {
+    if let Ok(address) = node.parse::<IpAddr>() {
+        return Some(address.to_canonical().to_string());
+    }
+    let (host, port) = match node.strip_prefix('[') {
+        Some(rest) => {
+            let (host, port) = rest.split_once(']')?;
+            host.parse::<std::net::Ipv6Addr>().ok()?;
+            (host, port)
+        }
+        None => node.split_at(node.find(':').unwrap_or(node.len())),
+    };
+    if !port.is_empty() && !port.starts_with(':')
+        || host.starts_with('_')
+        || host.eq_ignore_ascii_case("unknown")
+    {
+        return None;
+    }
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return Some(address.to_canonical().to_string());
+    }
+    (!host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+    .then(|| host.to_owned())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicOrigin {
@@ -143,6 +197,7 @@ fn first<'a>(headers: &'a HeaderMap, key: &str) -> Option<Option<&'a str>> {
 struct Standard<'a> {
     proto: Option<&'a str>,
     host: Option<&'a str>,
+    client: Option<String>,
 }
 
 fn standard(headers: &HeaderMap) -> Option<Standard<'_>> {
@@ -170,6 +225,12 @@ fn standard(headers: &HeaderMap) -> Option<Standard<'_>> {
                         continue;
                     }
                     let (key, raw) = part.split_once('=')?;
+                    if key.trim().eq_ignore_ascii_case("for") {
+                        if out.client.is_none() {
+                            out.client = node_host(raw.trim().trim_matches('"'));
+                        }
+                        continue;
+                    }
                     let target = if key.trim().eq_ignore_ascii_case("host") {
                         &mut out.host
                     } else if key.trim().eq_ignore_ascii_case("proto") {

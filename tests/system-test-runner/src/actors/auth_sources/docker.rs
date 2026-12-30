@@ -134,6 +134,57 @@ impl Drop for Container {
     }
 }
 
+/// Run one query with a source and tags through the driver on plain HTTP.
+pub(crate) fn submit_labelled(
+    cx: &ScenarioContext,
+    user: &str,
+    source: &str,
+    tags: &str,
+    deadline: Instant,
+) -> Result<String> {
+    let references = cx.reference();
+    let image = references
+        .trino_image
+        .as_ref()
+        .context("Missing JDBC client image")?;
+    let driver = references
+        .trino_jdbc_driver
+        .as_ref()
+        .context("Missing JDBC driver")?;
+    let java =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/scenarios/web_ui/LabelledQuery.java");
+    let mount = |src: &Path, dst: &str| {
+        format!("type=bind,src={},dst=/probe/{dst},readonly", src.display())
+    };
+    let program = mount(&java, "LabelledQuery.java");
+    let jar = mount(&driver.path, "driver.jar");
+    let address = format!("coordinator.test:{}", cx.fe_http_port());
+    let args = [
+        "--add-host",
+        "coordinator.test:host-gateway",
+        "--mount",
+        &program,
+        "--mount",
+        &jar,
+        "--entrypoint",
+        "java",
+        image.bound_id()?,
+        "--class-path",
+        "/probe/driver.jar",
+        "/probe/LabelledQuery.java",
+        &address,
+        user,
+        source,
+        tags,
+    ];
+    let (mut container, output) = Container::start(cx.scenario_root(), &args, deadline)?;
+    container.close()?;
+    Ok(output
+        .strip_prefix("QUERY ")
+        .context("The labelled query returned no ID")?
+        .to_owned())
+}
+
 pub(crate) fn jdbc(
     cx: &ScenarioContext,
     dir: &Path,

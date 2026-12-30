@@ -146,6 +146,17 @@ impl SessionSqlState {
         }
     }
 
+    /// What an observer may read of this session.
+    pub(crate) fn client_query_session(
+        &self,
+        admitted: StatementTimeEnvironment,
+    ) -> crate::query_control::ClientQuerySession {
+        crate::query_control::ClientQuerySession {
+            time_zone: self.statement_time(admitted).zone.name(),
+            properties: self.property_inputs.raw_values(),
+        }
+    }
+
     pub(crate) fn set_connector_origin(
         &mut self,
         origin: novarocks_connector_api::connector::read_stack::ConnectorSession,

@@ -80,9 +80,9 @@ FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failure
 
 ## 查询详情与历史
 
-客户端沿初始 SQL 响应的 `infoUri` 读取原语句详情。在 SQL listener 上携带同一身份头请求。记录存在且当前身份有权查看时返回 200，已认证但无权时返回 403，记录缺失时返回 410。`?pruned=true` 只缩减本次响应的字段。查询详情和 `system.runtime.queries` 使用同一索引。
+在 FE 地址后加 `/v1/query/{id}` 读取原语句详情，其中 `id` 来自初始 SQL 响应。请求携带同一身份头。未启用[网页界面](web-ui.md#启用后客户端链接的变化)时，响应中的 `infoUri` 就是这个地址。启用后它指向网页。记录存在且当前身份有权查看时返回 200，已认证但无权时返回 403，记录缺失时返回 410。`?pruned=true` 只缩减本次响应的字段。查询详情和 `system.runtime.queries` 使用同一索引。
 
-按原查询 ID 查 `infoUri`。准入器接收申请前，详情省略 `resourceGroupId` 和
+按原查询 ID 查详情。准入器接收申请前，详情省略 `resourceGroupId` 和
 `nova.resourceGroupWaitMillis`。接收后即使建组失败或队满，也保留所选路径。
 `queryStats.queuedTime` 包含领取前的等待，`nova.resourceGroupWaitMillis` 只计实际排队。
 领取运行名额后的状态依次为 `WAITING_FOR_RESOURCES`、`PLANNING`、`STARTING` 和 `RUNNING`，短查询可能跳过其中几个，见[查询状态](../sql-statements/system-tables.md#systemruntimequeries)。

@@ -21,11 +21,14 @@
 //! operator never re-sorts. It scans each partition from left to right. An
 //! attempt labels one row at a time and tests that row's condition with the
 //! tentative label already in place. A failed attempt restarts one row after
-//! its own start, and a match restarts after its last row. Rows before the
-//! current start are released, so a partition is held only while a match
-//! still needs it.
+//! its own start. After a match, the skip clause names the next start. Rows
+//! before the current start are released, so a partition is held only while a
+//! match still needs it.
+
+mod matcher;
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, BooleanArray, new_null_array};
@@ -35,6 +38,7 @@ use novarocks_expression::{
     CompiledExpressionInstance, EvaluationBatch, EvaluationInput, InputColumnProjection,
     RequiredExpressionRowError,
 };
+use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
 use novarocks_functions::control_values::assemble_indexed_values_in;
 use novarocks_functions::{
     AggregateStateAllocator, EvaluationCheckpoints, RowDataError, ScalarInvocationActivation,
@@ -45,10 +49,11 @@ use novarocks_local_program::{
 };
 use novarocks_scalar_types::{
     FunctionValueType, FunctionVolatility, RowPatternLabel, RowPatternNavigation, RowPatternRead,
-    ValueTypeStorageLifetime,
+    RowPatternSkip, ValueTypeStorageLifetime,
 };
 use novarocks_value_arrays::ordered::Order;
 
+use self::matcher::{Dependencies, Match, Matcher, Program};
 use super::compiled_expression::{RuntimeKernelControl, instances};
 use super::compiled_window::{
     history::retain_input,
@@ -74,7 +79,7 @@ use crate::exec::pipeline::{
     step::{NextStep, StepResult},
 };
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
-use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
 
 /// Partition keys are only compared for equality, so any order does.
 const PARTITION_ORDER: Order = Order {
@@ -84,6 +89,32 @@ const PARTITION_ORDER: Order = Order {
 
 fn binding_failure(message: &'static str) -> ExecutionFailure {
     program_binding_failure(FragmentBindingErrorKind::InvalidAssignment, message)
+}
+
+/// The skip clause names no row that the search can continue at.
+#[derive(Debug)]
+enum SkipFailure {
+    AbsentLabel,
+    FirstRow,
+}
+
+impl fmt::Display for SkipFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AbsentLabel => {
+                "AFTER MATCH SKIP failed: pattern variable is not present in match"
+            }
+            Self::FirstRow => "AFTER MATCH SKIP failed: cannot skip to first row of match",
+        })
+    }
+}
+
+impl std::error::Error for SkipFailure {}
+
+impl FailureProjection for SkipFailure {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, ExecutionReason::RowPatternSkip.reason())
+    }
 }
 
 /// One navigated input column.
@@ -112,11 +143,20 @@ impl Read {
     }
 }
 
+/// One channel of a condition.
+struct ConditionRead {
+    /// Ordinal into the reads.
+    ordinal: usize,
+    column: usize,
+    /// Ordinal of the tracked read, or the row being tested.
+    tracked: Option<usize>,
+}
+
 /// The condition of one label and the only channels it reads.
 struct Condition {
     root: ProgramRootRef,
-    /// Ordinals into the reads, ascending.
-    reads: Vec<usize>,
+    /// In ascending order of their ordinals.
+    reads: Vec<ConditionRead>,
     projection: Arc<InputColumnProjection>,
     /// The value for a row depends on that row alone, so a run of rows can
     /// be evaluated at once. A row's error is raised only if the row is tested.
@@ -126,12 +166,11 @@ struct Condition {
 struct PatternPlan {
     layout: StaticLayout,
     keys: Vec<OrderKey>,
-    /// Labels in the order a match assigns them.
-    sequence: Vec<RowPatternLabel>,
+    matcher: Program,
+    skip: RowPatternSkip,
     /// By label. A label without a condition accepts every row.
     conditions: Vec<Option<Condition>>,
     roots: Vec<ProgramRootRef>,
-    reads: Vec<Read>,
     reads_schema: SchemaRef,
     input_width: usize,
     measures: Vec<Read>,
@@ -175,18 +214,27 @@ impl RowPatternOperatorFactory {
         let mut conditions = Vec::new();
         conditions.resize_with(spec.labels.len(), || None);
         let mut roots = Vec::with_capacity(spec.definitions.len());
+        let reads = Read::bind(&spec.reads, input.slots())?;
+        let mut dependencies = Dependencies {
+            tracked: Vec::new(),
+            conditions: vec![Vec::new(); spec.labels.len()],
+        };
         for (label, root) in &spec.definitions {
-            conditions[label.index()] = Some(Condition::bind(program, *root, &spec.reads)?);
+            let condition =
+                Condition::bind(program, *label, *root, &reads, &mut dependencies.tracked)?;
+            let tracked = condition.reads.iter().filter_map(|read| read.tracked);
+            dependencies.conditions[label.index()].extend(tracked);
+            conditions[label.index()] = Some(condition);
             roots.push(*root);
         }
         Ok(Self {
             program: Arc::clone(program),
             plan: Arc::new(PatternPlan {
                 keys,
-                sequence: spec.pattern.labels().collect(),
+                matcher: Program::compile(&spec.pattern, dependencies),
+                skip: spec.skip.clone(),
                 conditions,
                 roots,
-                reads: Read::bind(&spec.reads, input.slots())?,
                 reads_schema: Arc::clone(spec.reads_layout.schema()),
                 input_width: input.slots().len(),
                 measures: Read::bind(&spec.measures, input.slots())?,
@@ -207,8 +255,10 @@ impl RowPatternOperatorFactory {
 impl Condition {
     fn bind(
         program: &LocalProgram,
+        label: RowPatternLabel,
         site: ProgramRootRef,
-        reads: &[RowPatternRead<SlotId, SlotId>],
+        reads: &[Read],
+        tracked: &mut Vec<Box<[RowPatternLabel]>>,
     ) -> ExecutionResult<Self> {
         let absent = || binding_failure("row pattern condition is absent");
         let unit = program.unit(site.unit).ok_or_else(absent)?;
@@ -227,20 +277,34 @@ impl Condition {
             && !effects.may_raise_invocation_data
             && !effects.has_instance_state
             && effects.observable_effects.is_empty();
+        let mut bound = Vec::with_capacity(ordinals.len());
         for ordinal in &ordinals {
-            row_local &= reads
+            let read = reads
                 .get(*ordinal)
-                .ok_or_else(|| binding_failure("row pattern condition reads an absent channel"))?
-                .navigation
-                .is_current();
+                .ok_or_else(|| binding_failure("row pattern condition reads an absent channel"))?;
+            let labels = &read.navigation.labels;
+            // The tested row already has this label, so it is the latest one.
+            let current = read.navigation.is_current() || labels.contains(&label);
+            row_local &= current;
+            bound.push(ConditionRead {
+                ordinal: *ordinal,
+                column: read.column,
+                tracked: (!current).then(|| {
+                    let known = tracked.iter().position(|known| known == labels);
+                    known.unwrap_or_else(|| {
+                        tracked.push(labels.clone());
+                        tracked.len() - 1
+                    })
+                }),
+            });
         }
         Ok(Self {
             root: site,
             projection: Arc::new(InputColumnProjection::from_owned(
-                ordinals.clone(),
+                ordinals,
                 ValueTypeStorageLifetime::pure(),
             )),
-            reads: ordinals,
+            reads: bound,
             row_local,
         })
     }
@@ -251,8 +315,6 @@ impl OperatorFactory for RowPatternOperatorFactory {
         "ROW_PATTERN"
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        let mut blocks = Vec::new();
-        blocks.resize_with(self.plan.conditions.len(), || None);
         Box::new(Transform::hydrating(RowPatternOperator {
             program: Arc::clone(&self.program),
             plan: Arc::clone(&self.plan),
@@ -260,10 +322,10 @@ impl OperatorFactory for RowPatternOperatorFactory {
                 .at_expression_node(self.node),
             output: None,
             instances: None,
-            blocks,
             stream: Stream::default(),
             rows: Rows::default(),
             scan: Scan::default(),
+            matcher: Matcher::default(),
             page: None,
             batch: BatchedOutput::new(self.prompt),
         }))
@@ -273,6 +335,8 @@ impl OperatorFactory for RowPatternOperatorFactory {
 struct Segment {
     start: usize,
     chunk: Chunk,
+    /// By label, the row-local conditions that were evaluated for every row.
+    truths: Vec<Option<Truth>>,
 }
 
 /// Retained input, addressed by its position in the whole input.
@@ -283,23 +347,30 @@ struct Rows {
 }
 
 impl Rows {
-    fn push(&mut self, chunk: Chunk) {
+    fn push(&mut self, chunk: Chunk, labels: usize) {
         if chunk.is_empty() {
             return;
         }
         let start = self.end;
         self.end += chunk.len();
-        self.segments.push_back(Segment { start, chunk });
+        let mut truths = Vec::new();
+        truths.resize_with(labels, || None);
+        self.segments.push_back(Segment {
+            start,
+            chunk,
+            truths,
+        });
     }
 
-    fn locate(&self, position: usize) -> ExecutionResult<(&Segment, usize)> {
+    /// The index of a segment and the row inside it.
+    fn locate(&self, position: usize) -> ExecutionResult<(usize, usize)> {
         let index = self
             .segments
             .partition_point(|segment| segment.start + segment.chunk.len() <= position);
         self.segments
             .get(index)
             .filter(|segment| segment.start <= position)
-            .map(|segment| (segment, position - segment.start))
+            .map(|segment| (index, position - segment.start))
             .ok_or_else(|| invalid_batch("row pattern position was released").into())
     }
 
@@ -327,55 +398,48 @@ struct Scan {
     ended: bool,
     /// First row of the current attempt.
     start: usize,
-    /// Labels of the attempt's rows, from its first row on.
-    labels: Vec<RowPatternLabel>,
-    /// The labels form a match that has not reached the output yet.
-    matched: bool,
+    /// The attempt has begun.
+    attempting: bool,
+    /// A match that has not reached the output yet, and where the search
+    /// continues after it. It begins at `start`.
+    matched: Option<(Match, usize)>,
 }
 
 impl Scan {
-    /// The last matched row a navigation selects.
-    fn resolve(&self, navigation: &RowPatternNavigation) -> Option<usize> {
-        let index = if navigation.is_current() {
-            self.labels.len().checked_sub(1)?
-        } else {
-            self.labels
-                .iter()
-                .rposition(|label| navigation.labels.contains(label))?
-        };
-        Some(self.start + index)
-    }
-
-    fn restart(&mut self, start: usize) {
-        self.start = start;
-        self.labels.clear();
-        self.matched = false;
-    }
-
     fn drained(&self, rows: &Rows) -> bool {
         self.ended && self.start == rows.end
     }
-}
 
-/// Truth of a row-local condition for a run of rows.
-struct Block {
-    start: usize,
-    truth: BooleanArray,
-    errors: Vec<RowDataError>,
-}
-
-impl Block {
-    fn index(&self, position: usize) -> Option<usize> {
-        position
-            .checked_sub(self.start)
-            .filter(|index| *index < self.truth.len())
+    /// Where the search continues after a match.
+    fn skip(&self, matched: &Match, skip: &RowPatternSkip) -> Result<usize, SkipFailure> {
+        // An empty match has no rows to skip.
+        if matched.length == 0 {
+            return Ok(self.start + 1);
+        }
+        let target = match skip {
+            RowPatternSkip::PastLastRow => return Ok(self.start + matched.length),
+            RowPatternSkip::ToNextRow => return Ok(self.start + 1),
+            RowPatternSkip::ToFirst(labels) => matched.first(labels),
+            RowPatternSkip::ToLast(labels) => matched.last(labels),
+        };
+        match target {
+            None => Err(SkipFailure::AbsentLabel),
+            Some(0) => Err(SkipFailure::FirstRow),
+            Some(row) => Ok(self.start + row),
+        }
     }
+}
+
+/// The values of one condition for a run of rows.
+struct Truth {
+    values: BooleanArray,
+    errors: Vec<RowDataError>,
 }
 
 /// Output rows chosen so far. Each row names its source rows, and the values
 /// are copied when the page is complete.
 struct Page {
-    segments: Vec<Segment>,
+    segments: Vec<(usize, Chunk)>,
     /// The input row each output row repeats.
     rows: Vec<Option<(usize, usize)>>,
     /// By measure read. An absent position yields NULL.
@@ -397,17 +461,12 @@ impl Page {
 
     fn select(&mut self, rows: &Rows, position: usize) -> ExecutionResult<(usize, usize)> {
         let (segment, row) = rows.locate(position)?;
-        let index = match self
-            .segments
-            .iter()
-            .rposition(|held| held.start == segment.start)
-        {
+        let segment = &rows.segments[segment];
+        let held = &self.segments;
+        let index = match held.iter().rposition(|(start, _)| *start == segment.start) {
             Some(index) => index,
             None => {
-                self.segments.push(Segment {
-                    start: segment.start,
-                    chunk: segment.chunk.clone(),
-                });
+                self.segments.push((segment.start, segment.chunk.clone()));
                 self.segments.len() - 1
             }
         };
@@ -417,20 +476,24 @@ impl Page {
     /// `false` leaves the match to the next page.
     fn push(
         &mut self,
-        scan: &Scan,
+        start: usize,
+        matched: &Match,
         rows: &Rows,
         plan: &PatternPlan,
         schema: &ChunkSchemaRef,
         pages: WorkPages,
         control: &RuntimeKernelControl,
     ) -> ExecutionResult<bool> {
-        let source = self.select(rows, scan.start)?;
+        let source = self.select(rows, start)?;
         let mut selected = Vec::with_capacity(plan.measures.len());
         for read in &plan.measures {
-            selected.push(match scan.resolve(&read.navigation) {
-                Some(position) => Some(self.select(rows, position)?),
-                None => None,
-            });
+            let row = if read.navigation.is_current() {
+                matched.length.checked_sub(1)
+            } else {
+                matched.last(&read.navigation.labels)
+            };
+            let selection = row.map(|row| self.select(rows, start + row));
+            selected.push(selection.transpose()?);
         }
         let first = self.extent.rows == 0;
         let mut bytes = 0;
@@ -443,7 +506,7 @@ impl Page {
             let Some((segment, row)) = choice else {
                 continue;
             };
-            let array = &self.segments[segment].chunk.columns()[column];
+            let array = &self.segments[segment].1.columns()[column];
             if !self.layout.fits(index, array, row, first, control)? {
                 return Ok(false);
             }
@@ -486,7 +549,7 @@ impl Page {
             sources.extend(
                 self.segments
                     .iter()
-                    .map(|segment| Some(&segment.chunk.columns()[column])),
+                    .map(|(_, chunk)| Some(&chunk.columns()[column])),
             );
             columns.push(assemble_indexed_values_in(
                 slot.field().data_type(),
@@ -515,6 +578,14 @@ impl Page {
     }
 }
 
+/// What the current attempt can do with the rows known so far.
+enum Next {
+    /// Follow the steps that take no row.
+    Expand,
+    /// Test the next row.
+    Test,
+}
+
 struct RowPatternOperator {
     program: Arc<LocalProgram>,
     plan: Arc<PatternPlan>,
@@ -522,11 +593,10 @@ struct RowPatternOperator {
     output: Option<ChunkSchemaRef>,
     /// In the order of `PatternPlan::roots`.
     instances: Option<Vec<CompiledExpressionInstance>>,
-    /// By label.
-    blocks: Vec<Option<Block>>,
     stream: Stream,
     rows: Rows,
     scan: Scan,
+    matcher: Matcher,
     page: Option<Page>,
     batch: BatchedOutput,
 }
@@ -600,31 +670,52 @@ impl RowPatternOperator {
         let control = self.control.clone();
         let mut work = EvaluationCheckpoints::new(&control);
         loop {
-            if self.scan.matched {
+            if let Some((matched, next)) = &self.scan.matched {
                 let page = match &mut self.page {
                     Some(page) => page,
                     None => self.page.insert(Page::new(&schema, plan.measures.len())?),
                 };
-                let full = if page.push(&self.scan, &self.rows, &plan, &schema, pages, &control)? {
-                    let full = page.full(pages);
-                    self.scan.restart(self.scan.start + self.scan.labels.len());
-                    self.rows.release(self.scan.start);
-                    full
-                } else {
-                    true
-                };
+                let (start, next) = (self.scan.start, *next);
+                let pushed =
+                    page.push(start, matched, &self.rows, &plan, &schema, pages, &control)?;
+                let full = !pushed || page.full(pages);
+                if pushed {
+                    self.restart(next);
+                }
                 if full {
                     return Ok((self.finish_page(&schema)?, false));
                 }
                 continue;
             }
-            let position = self.scan.start + self.scan.labels.len();
-            let testable = position < self.scan.admitted;
+            // An attempt needs its first row before it begins.
+            let active = self.scan.start < self.scan.admitted;
+            if active && !self.scan.attempting {
+                self.matcher.start(&plan.matcher);
+                self.scan.attempting = true;
+            }
+            let position = self.scan.start + self.matcher.length();
+            let present = position < self.scan.admitted;
+            let next = if !active {
+                None
+            } else if !self.matcher.is_expanded() {
+                let known = present || self.scan.closed || !plan.matcher.needs_end();
+                known.then_some(Next::Expand)
+            } else if self.matcher.is_done() || (!present && self.scan.closed) {
+                match self.matcher.take_match() {
+                    Some(matched) => {
+                        // A match without a valid continuation is not returned.
+                        let next = self.scan.skip(&matched, &plan.skip);
+                        let next = next.map_err(ExecutionFailure::from_domain)?;
+                        self.scan.matched = Some((matched, next));
+                    }
+                    None => self.restart(self.scan.start + 1),
+                }
+                continue;
+            } else {
+                present.then_some(Next::Test)
+            };
             let exhausted = self.scan.admitted == self.rows.end;
-            if !testable
-                && exhausted
-                && (!self.scan.closed || self.scan.start == self.scan.admitted)
-            {
+            if next.is_none() && exhausted && (!self.scan.closed || !active) {
                 work.finish()?;
                 return Ok((self.finish_page(&schema)?, true));
             }
@@ -633,17 +724,20 @@ impl RowPatternOperator {
                 return Ok((None, false));
             }
             work.step()?;
-            if testable {
-                self.test(position)?;
-            } else if self.scan.closed {
-                if self.scan.start < self.scan.admitted {
-                    // The attempt ran out of rows.
-                    self.fail_attempt();
-                } else {
-                    self.scan.closed = false;
-                    self.scan.partition = self.scan.admitted;
-                    self.scan.admitted += 1;
+            if let Some(next) = next {
+                match next {
+                    Next::Expand => {
+                        let at_start = self.scan.start == self.scan.partition;
+                        let program = &plan.matcher;
+                        self.matcher
+                            .expand(program, at_start, !present, &mut work)?;
+                    }
+                    Next::Test => self.test(position)?,
                 }
+            } else if self.scan.closed {
+                self.scan.closed = false;
+                self.scan.partition = self.scan.admitted;
+                self.scan.admitted += 1;
             } else {
                 let ((start, _), keys) = incoming
                     .as_ref()
@@ -671,87 +765,136 @@ impl RowPatternOperator {
             .transpose()
     }
 
-    fn fail_attempt(&mut self) {
-        self.scan.restart(self.scan.start + 1);
-        self.rows.release(self.scan.start);
+    fn restart(&mut self, start: usize) {
+        self.scan.start = start;
+        self.scan.attempting = false;
+        self.scan.matched = None;
+        self.rows.release(start);
     }
 
-    /// Label one row and test it. The label is visible to its own condition.
+    /// Tests the label of every waiting thread against one row. A label is
+    /// visible to its own condition.
     fn test(&mut self, position: usize) -> ExecutionResult<()> {
-        let label = self.plan.sequence[self.scan.labels.len()];
-        self.scan.labels.push(label);
-        if self.accepts(label, position)? {
-            self.scan.matched = self.scan.labels.len() == self.plan.sequence.len();
-        } else {
-            self.fail_attempt();
+        let plan = Arc::clone(&self.plan);
+        let labels = self.matcher.labels(&plan.matcher).collect::<Vec<_>>();
+        let mut accepted = vec![true; labels.len()];
+        let mut failure = None::<(usize, ExecutionFailure)>;
+        for (first, label) in labels.iter().enumerate() {
+            let Some(condition) = &plan.conditions[label.index()] else {
+                continue;
+            };
+            if labels[..first].contains(label) {
+                continue;
+            }
+            let threads = (first..labels.len())
+                .filter(|thread| labels[*thread] == *label)
+                .collect::<Vec<_>>();
+            let mut settle = |thread: usize, answer: ExecutionResult<bool>| match answer {
+                Ok(answer) => accepted[thread] = answer,
+                // The preferred thread meets its error first.
+                Err(error) if failure.as_ref().is_none_or(|(known, _)| thread < *known) => {
+                    failure = Some((thread, error));
+                }
+                Err(_) => {}
+            };
+            if condition.row_local {
+                let (segment, row) = self.rows.locate(position)?;
+                if self.rows.segments[segment].truths[label.index()].is_none() {
+                    let chunk = &self.rows.segments[segment].chunk;
+                    let rows = chunk.len();
+                    let columns = condition.reads.iter();
+                    let columns = columns
+                        .map(|read| chunk.columns()[read.column].clone())
+                        .collect();
+                    let truth = self.evaluate(condition, columns, rows)?;
+                    self.rows.segments[segment].truths[label.index()] = Some(truth);
+                }
+                let truth = self.rows.segments[segment].truths[label.index()]
+                    .as_ref()
+                    .expect("the condition was just evaluated");
+                match self.answer(condition, truth, row) {
+                    Ok(answer) => threads.iter().for_each(|it| settle(*it, Ok(answer))),
+                    error => settle(first, error),
+                }
+            } else {
+                let columns = self.gather(condition, &threads, position)?;
+                let truth = self.evaluate(condition, columns, threads.len())?;
+                for (row, thread) in threads.iter().enumerate() {
+                    settle(*thread, self.answer(condition, &truth, row));
+                }
+            }
         }
+        if let Some((_, error)) = failure {
+            return Err(error);
+        }
+        self.matcher.accept(&plan.matcher, &accepted);
         Ok(())
     }
 
-    fn accepts(&mut self, label: RowPatternLabel, position: usize) -> ExecutionResult<bool> {
-        let plan = Arc::clone(&self.plan);
-        let Some(condition) = &plan.conditions[label.index()] else {
-            return Ok(true);
-        };
-        let known = self.blocks[label.index()]
-            .as_ref()
-            .and_then(|block| Some((block, block.index(position)?)));
-        if let Some((block, index)) = known {
-            return self.settle(condition, block, index);
-        }
-        let block = if condition.row_local {
-            let (segment, row) = self.rows.locate(position)?;
-            let rows = segment.chunk.len() - row;
-            let mut columns = Vec::with_capacity(condition.reads.len());
-            for read in &condition.reads {
-                let column = &segment.chunk.columns()[plan.reads[*read].column];
-                columns.push(column.slice(row, rows));
-            }
-            self.evaluate(condition, columns, position, rows)?
-        } else {
-            let mut columns = Vec::with_capacity(condition.reads.len());
-            for read in &condition.reads {
-                let bound = &plan.reads[*read];
-                columns.push(match self.scan.resolve(&bound.navigation) {
-                    Some(position) => {
-                        let (segment, row) = self.rows.locate(position)?;
-                        segment.chunk.columns()[bound.column].slice(row, 1)
-                    }
-                    None => new_null_array(plan.reads_schema.field(*read).data_type(), 1),
+    /// The values that a condition reads, one row for each thread.
+    fn gather(
+        &self,
+        condition: &Condition,
+        threads: &[usize],
+        position: usize,
+    ) -> ExecutionResult<Vec<ArrayRef>> {
+        let program = &self.plan.matcher;
+        let current = self.rows.locate(position)?;
+        let mut columns = Vec::with_capacity(condition.reads.len());
+        for read in &condition.reads {
+            let mut choices = Vec::with_capacity(threads.len());
+            for thread in threads {
+                choices.push(match read.tracked {
+                    None => Some(current),
+                    Some(tracked) => self
+                        .matcher
+                        .tracked(program, *thread, tracked)
+                        .map(|row| self.rows.locate(self.scan.start + row))
+                        .transpose()?,
                 });
             }
-            self.evaluate(condition, columns, position, 1)?
-        };
-        let accepted = self.settle(condition, &block, 0)?;
-        if condition.row_local {
-            self.blocks[label.index()] = Some(block);
+            let column = |segment: usize| &self.rows.segments[segment].chunk.columns()[read.column];
+            let declared = self.plan.reads_schema.field(read.ordinal).data_type();
+            columns.push(match choices[..] {
+                [Some((segment, row))] => column(segment).slice(row, 1),
+                [None] => new_null_array(declared, 1),
+                _ => {
+                    let sources = (0..self.rows.segments.len()).map(|it| Some(column(it)));
+                    assemble_indexed_values_in(
+                        declared,
+                        &sources.collect::<Vec<_>>(),
+                        &choices,
+                        self.control.state_host(),
+                        &self.control,
+                    )?
+                }
+            });
         }
-        Ok(accepted)
+        Ok(columns)
     }
 
     /// Only a tested row can raise the error its condition met.
-    fn settle(&self, condition: &Condition, block: &Block, index: usize) -> ExecutionResult<bool> {
-        if let Ok(error) = block
+    fn answer(&self, condition: &Condition, truth: &Truth, row: usize) -> ExecutionResult<bool> {
+        if let Ok(error) = truth
             .errors
-            .binary_search_by_key(&index, RowDataError::selected_ordinal)
+            .binary_search_by_key(&row, RowDataError::selected_ordinal)
         {
             let error = RequiredExpressionRowError::try_new(
                 condition.root.root,
-                Selection::all(block.truth.len()),
-                block.errors[error].clone(),
+                Selection::all(truth.values.len()),
+                truth.errors[error].clone(),
             )?;
             return Err(self.control.project_required_failure(error.into()));
         }
-        Ok(block.truth.is_valid(index) && block.truth.value(index))
+        Ok(truth.values.is_valid(row) && truth.values.value(row))
     }
 
     fn evaluate(
         &mut self,
         condition: &Condition,
         columns: Vec<ArrayRef>,
-        start: usize,
         rows: usize,
-    ) -> ExecutionResult<Block> {
+    ) -> ExecutionResult<Truth> {
         let control = &self.control;
         instances(
             &mut self.instances,
@@ -775,7 +918,7 @@ impl RowPatternOperator {
             .iter()
             .zip(&columns)
             .map(|(read, column)| {
-                let field = declared.field(*read);
+                let field = declared.field(read.ordinal);
                 field.clone().with_data_type(column.data_type().clone())
             })
             .collect();
@@ -797,7 +940,7 @@ impl RowPatternOperator {
         )?;
         let selection = Selection::all(rows);
         let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
-        let (_, truth, errors) = instance
+        let (_, values, errors) = instance
             .evaluate_on_batch(
                 &EvaluationBatch::new(input),
                 ScalarInvocationScope::new(selection, selection),
@@ -808,14 +951,13 @@ impl RowPatternOperator {
             .map_err(ExecutionFailure::from)
             .map_err(|cause| control.project_required_failure(cause))?
             .into_parts();
-        let truth = truth
+        let values = values
             .as_any()
             .downcast_ref::<BooleanArray>()
             .ok_or_else(|| invalid_batch("row pattern condition is not boolean"))?
             .clone();
-        Ok(Block {
-            start,
-            truth,
+        Ok(Truth {
+            values,
             errors: errors.into_vec(),
         })
     }
@@ -844,8 +986,8 @@ impl OperatorLifecycle for RowPatternOperator {
         Ok(())
     }
     fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
-        self.blocks.clear();
         self.rows = Rows::default();
+        self.matcher = Matcher::default();
         self.page = None;
         self.instances = None;
         self.batch.clear();
@@ -868,7 +1010,7 @@ impl TransformKernel for RowPatternOperator {
         )?;
         let chunk = retain_input(chunk, &self.control)?;
         let count = chunk.len() as u64;
-        self.rows.push(chunk);
+        self.rows.push(chunk, self.plan.conditions.len());
         self.run(ctx, count)
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {

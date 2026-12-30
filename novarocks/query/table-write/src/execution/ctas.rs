@@ -1166,6 +1166,7 @@ async fn plan_query_for_ctas_source_async(
         )
         .await
         .map_err(CtasFailure::from_compile)?;
+    cpu.publish_references(&bound);
     let workers = novarocks_query::preparation::planning::wait_for_workers(execution)
         .await
         .map_err(CtasFailure::from_application)?;

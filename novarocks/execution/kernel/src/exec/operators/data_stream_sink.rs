@@ -29,6 +29,7 @@
 
 use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task_measurements::DataVolume;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StreamStepContract(novarocks_failure_types::BoundedDetail);
@@ -1116,6 +1117,7 @@ mod data_stream_sink_hash_partition {
             },
         )
     }
+    #[cfg(test)]
     pub(crate) fn partition_chunk_by_hash_arrays_created<'a>(
         chunk: &Chunk,
         keys: &[ArrayRef],
@@ -1560,11 +1562,11 @@ mod data_stream_sink_hash_partition {
     }
 }
 
-#[cfg(test)]
-pub(crate) use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays;
 use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays_created_with;
+pub(crate) use data_stream_sink_hash_partition::take_partition_rows_created;
+#[cfg(test)]
 pub(crate) use data_stream_sink_hash_partition::{
-    partition_chunk_by_hash_arrays_created, take_partition_rows_created,
+    partition_chunk_by_hash_arrays, partition_chunk_by_hash_arrays_created,
 };
 
 /// The caller freezes the partition algorithm independently of the transport
@@ -3174,6 +3176,12 @@ impl DataStreamSinkOperator {
     ) -> ExecutionResult<()> {
         if chunk.is_empty() || self.groups().streams.is_empty() {
             return Ok(());
+        }
+        if let Some(state) = &self.error_state
+            && let Some(measurements) = state.execution_measurements()
+        {
+            // The original batch once, before routing copies it to anyone.
+            measurements.record_output(DataVolume::of(&chunk));
         }
         let projected_rows = if self.groups().broadcast {
             None

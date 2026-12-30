@@ -67,6 +67,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
     let novarocks_sql::compiler::SqlMvDefinitionAnalysis {
         refresh_input,
         access,
+        references,
     } = novarocks_sql::compiler::analyze_mv_refresh_input(
         novarocks_sql::compiler::SqlMvRefreshAnalysisContext {
             query: Box::new(query.clone()),
@@ -102,6 +103,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
         output_columns,
         refresh_input,
         access,
+        references,
     })
 }
 

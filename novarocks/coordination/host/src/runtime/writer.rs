@@ -80,6 +80,10 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 pub type Result<T = ()> = std::result::Result<T, QueryExecutionError>;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an effect moves by value from its core to the writer that runs it"
+)]
 enum Action {
     Statement(LogicalEffect),
     Attempt(AttemptEffect),

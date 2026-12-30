@@ -19,6 +19,7 @@ mod apply_batch;
 mod connector_handle_envelope;
 mod connector_read_wire_compat;
 mod memory_info;
+mod node_status;
 mod reply_capacity;
 mod root_result;
 mod rpc;

@@ -18,6 +18,7 @@
 
 """Cloud-side ownership of a development attempt and its fixed launch request."""
 from __future__ import annotations
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -70,6 +71,24 @@ def attempt_root(config, opening):
     return f"{task_root(config, opening['task'])}/attempts/{opening['attempt']}"
 
 
+def extension_root(prefix, deadline):
+    return f'{prefix}/extensions/{timestamp(parse_time(deadline))}'
+
+
+def refresh_deadlines(oss, prefix, opening):
+    """Apply confirmed extensions in order without changing the launch tags or open.json."""
+    identifier = None
+    while receipt := optional(oss, extension_root(prefix, opening['deadline']) + '/confirmed.json'):
+        if identifier is None:
+            identifier = json.loads(oss.get(prefix + '/instance.json'))['instance_id']
+        shift = parse_time(receipt['auto_release']) - parse_time(opening['auto_release'])
+        if (receipt['instance_id'] != identifier or receipt['previous_auto_release'] != opening['auto_release']
+                or receipt['previous_deadline'] != opening['deadline'] or shift <= timedelta(0)
+                or parse_time(receipt['deadline']) != parse_time(opening['deadline']) + shift):
+            raise ValueError('extension does not match the original development attempt')
+        opening.update(deadline=receipt['deadline'], auto_release=receipt['auto_release'])
+
+
 def latest(config, oss, task):
     root = task_root(config, task)
     attempts = [int(match[1]) for key in oss.list(root + '/attempts/')
@@ -83,6 +102,7 @@ def latest(config, oss, task):
     if (str(opening['account_id']), opening['region'], opening['repository']) != (
             str(config['account_id']), config['region'], config['repository']):
         raise ValueError('attempt belongs to a different account, region or repository')
+    refresh_deadlines(oss, prefix, opening)
     return opening, optional(oss, prefix + '/closed.json')
 
 
@@ -366,6 +386,90 @@ def exact(config, ecs, opening, instance_id, *, ownership_only=False):
         owned(config, instances[0], opening['tags'])
         return instances[0]
     return verify_instance(config, instance_plan(opening), instances[0], opening['template']['image_id'])
+
+
+def require_running(instance):
+    if not instance or instance['Status'] != 'Running':
+        raise ValueError('extension requires the original running instance')
+    if any(lock['LockReason'] == 'Recycling' for lock in instance.get('OperationLocks', {}).get('LockReason', [])):
+        raise ValueError('the spot instance is being reclaimed')
+
+
+def extension_request(oss, base, receipt, current, *, recover):
+    """Keep an unknown write bound to its target, but never pin a refused or stale request."""
+    number = 1
+    while True:
+        key = f'{base}/requests/{number}'
+        pending = optional(oss, key + '/request.json')
+        if not pending:
+            if recover:
+                raise ValueError('unexpected ECS auto release time, no matching extension request')
+            pending = elect(oss, key + '/request.json', receipt)
+        if not optional(oss, key + '/refusal.json'):
+            if pending == receipt:
+                return key
+            # A new request may replace a stale target only while ECS still reports
+            # the old release. Readback can only confirm a previously recorded target.
+            if (not recover and parse_time(pending['deadline']) > current
+                    and parse_time(pending['auto_release']) >= current + timedelta(minutes=30)):
+                raise ValueError(f"recover the pending extension to {pending['auto_release']} first")
+        number += 1
+
+
+def extend(config, ecs, oss, opening, identifier, auto_release, now, require_open):
+    """Extend the same running instance, including recovery after a lost reply."""
+    root = attempt_root(config, opening)
+    saved = optional(oss, root + '/instance.json')
+    if not saved or saved['instance_id'] != identifier:
+        raise ValueError('extension requires the current task instance ID')
+    target = parse_time(auto_release)
+    previous = parse_time(opening['auto_release'])
+    if timestamp(target) != auto_release or target.second or target < previous:
+        raise ValueError('specify a later auto release in UTC as YYYY-MM-DDTHH:MM:00Z')
+    deadline = parse_time(opening['deadline']) + (target - previous)
+    receipt = dict(task=opening['task'], attempt=opening['attempt'], instance_id=identifier,
+                   previous_deadline=opening['deadline'], previous_auto_release=opening['auto_release'],
+                   deadline=timestamp(deadline), auto_release=auto_release)
+    base = extension_root(root, opening['deadline'])
+    instance = exact(config, ecs, opening, identifier, ownership_only=True)
+    require_running(instance)
+    observed = parse_time(instance.get('AutoReleaseTime', ''))
+    current = now()
+    if observed == previous:
+        verify_instance(config, instance_plan(opening), instance, opening['template']['image_id'])
+        require_open()
+        if target == previous:
+            return dict(receipt, state='unchanged')
+        if current >= previous or deadline <= current:
+            raise ValueError('extend before auto release and leave time for work after reserves')
+        # ModifyInstanceAutoReleaseTime accepts 30 minutes to three calendar years.
+        year = current.year + 3
+        last = current.replace(year=year, day=min(current.day, monthrange(year, current.month)[1]))
+        if not current + timedelta(minutes=30) <= target <= last:
+            raise ValueError('choose an auto release between 30 minutes and three years from now')
+        key = extension_request(oss, base, receipt, current, recover=False)
+        require_open()
+        if optional(oss, base + '/confirmed.json'):
+            raise ValueError('another controller already confirmed an extension, refresh dev-status')
+        try:
+            ecs.call('ModifyInstanceAutoReleaseTime', RegionId=opening['region'],
+                     InstanceId=identifier, AutoReleaseTime=auto_release)
+        except APIError as error:
+            if error.code in ('Forbidden', 'Forbidden.RAM', 'InvalidAutoReleaseTime.Malformed'):
+                oss.put(key + '/refusal.json', encode({'code': error.code}), write_once=True)
+            if error.code not in UNKNOWN:
+                raise
+        except (TimeoutError, ConnectionError):
+            pass  # An unknown write outcome needs the same readback as a successful reply.
+    elif observed == target:
+        # A close may already own the next round. Only complete the readback.
+        extension_request(oss, base, receipt, current, recover=True)
+    else:
+        raise ValueError('unexpected ECS auto release time, check the original extension request')
+    renewed = dict(opening, deadline=receipt['deadline'], auto_release=auto_release)
+    require_running(exact(config, ecs, renewed, identifier))
+    oss.put(base + '/confirmed.json', encode(receipt), write_once=True)
+    return dict(receipt, state='extended')
 
 
 def check_role(ecs, opening, instance_id):

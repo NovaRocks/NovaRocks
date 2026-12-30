@@ -21,13 +21,13 @@
 //! above it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::{
-    FunctionValueType, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead,
-    RowPatternTerm,
+    FunctionValueType, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier,
+    RowPatternRead, RowPatternSkip, RowPatternTerm,
 };
 use novarocks_sql_parser::printer::print_object_name;
 use novarocks_sql_parser::{Span, ast};
@@ -54,9 +54,13 @@ const PATTERN_FUNCTIONS: [&str; 6] = [
     "MATCH_NUMBER",
 ];
 
+/// The variables that a qualified name can use. A subset stands for several
+/// primary variables, which are ascending here.
+type Variables = HashMap<String, Box<[RowPatternLabel]>>;
+
 /// How a name reads the input inside DEFINE or MEASURES.
 pub(super) struct PatternScope {
-    labels: Rc<HashMap<String, RowPatternLabel>>,
+    variables: Rc<Variables>,
     reads: RefCell<Vec<PatternRead>>,
 }
 
@@ -105,20 +109,17 @@ impl AnalyzerContext<'_> {
             });
         }
 
-        let mut labels = Vec::new();
-        let pattern = pattern_steps(&node.pattern, &mut labels)?;
-        let ordinals: Rc<HashMap<_, _>> = Rc::new(
-            labels
-                .iter()
-                .zip(0..)
-                .map(|(name, ordinal)| (name.clone(), RowPatternLabel::new(ordinal)))
-                .collect(),
-        );
-        let defined = defined_labels(node, &ordinals)?;
+        let (labels, primary) = self.primary_variables(&node.pattern)?;
+        let variables = with_subsets(&node.subsets, primary)?;
+        let defined = defined_labels(node, &variables)?;
+        self.check_quantifiers(&node.pattern)?;
+        let skip = skip_target(node.after_match_skip_to.as_ref(), &variables)?;
+        let variables = Rc::new(variables);
         self.check_pattern_expressions(node)?;
         check_supported_clauses(node)?;
+        let pattern = self.pattern_steps(&node.pattern, &variables)?;
 
-        let conditions = PatternScope::over(scope, &ordinals);
+        let conditions = PatternScope::over(scope, &variables);
         let mut definitions = Vec::with_capacity(defined.len());
         for (label, definition) in defined {
             let condition = self.analyze_expr(&definition.expression, &conditions)?;
@@ -134,7 +135,7 @@ impl AnalyzerContext<'_> {
             definitions.push((label, condition));
         }
 
-        let results = PatternScope::over(scope, &ordinals);
+        let results = PatternScope::over(scope, &variables);
         for measure in &node.measures {
             let expr = self.analyze_expr(&measure.expression, &results)?;
             let name = measure.name.value.clone();
@@ -175,6 +176,7 @@ impl AnalyzerContext<'_> {
                 order_by,
                 labels,
                 pattern,
+                skip,
                 reads: PatternScope::reads(&conditions),
                 definitions,
                 measures,
@@ -308,7 +310,7 @@ impl AnalyzerContext<'_> {
             [name] => (*name, RowPatternNavigation::current()),
             [first, rest @ ..] => {
                 let label = canonical_name(first);
-                let Some(&ordinal) = pattern.labels.get(&label) else {
+                let Some(labels) = pattern.variables.get(&label) else {
                     return Err(unresolved(format!(
                         "Column '{}' cannot be resolved",
                         written(&parts)
@@ -327,7 +329,7 @@ impl AnalyzerContext<'_> {
                     return Err(prefixed());
                 }
                 let navigation = RowPatternNavigation {
-                    labels: Box::from([ordinal]),
+                    labels: labels.clone(),
                 };
                 (*name, navigation)
             }
@@ -405,6 +407,151 @@ impl AnalyzerContext<'_> {
         output
     }
 
+    /// The steps of a pattern in written order, each before its operands.
+    fn walk_pattern<'p>(
+        &self,
+        pattern: &'p ast::RowPattern,
+        mut visit: impl FnMut(&'p ast::RowPattern) -> Result<(), AnalyzeError>,
+    ) -> Result<(), AnalyzeError> {
+        let mut pending = vec![pattern];
+        while let Some(pattern) = pending.pop() {
+            self.check_control()?;
+            visit(pattern)?;
+            pending.extend(operands(pattern).iter().rev());
+        }
+        Ok(())
+    }
+
+    /// The variables get their ordinals in the order of their first use.
+    fn primary_variables(
+        &self,
+        pattern: &ast::RowPattern,
+    ) -> Result<(Vec<String>, Variables), AnalyzeError> {
+        let mut names = Vec::new();
+        let mut variables = Variables::new();
+        self.walk_pattern(pattern, |pattern| {
+            if let ast::RowPattern::Variable { name, .. } = pattern {
+                let name = canonical_name(name);
+                if !variables.contains_key(&name) {
+                    let ordinal = u32::try_from(names.len()).map_err(|_| too_large(pattern))?;
+                    variables.insert(name.clone(), Box::from([RowPatternLabel::new(ordinal)]));
+                    names.push(name);
+                }
+            }
+            Ok(())
+        })?;
+        Ok((names, variables))
+    }
+
+    fn check_quantifiers(&self, pattern: &ast::RowPattern) -> Result<(), AnalyzeError> {
+        self.walk_pattern(pattern, |pattern| {
+            let ast::RowPattern::Quantified {
+                quantifier:
+                    ast::PatternQuantifier::Range {
+                        at_least,
+                        at_most,
+                        span,
+                        ..
+                    },
+                ..
+            } = pattern
+            else {
+                return Ok(());
+            };
+            let invalid = |kind, message: String| {
+                let message = format!("Pattern quantifier {message}");
+                Err(AnalyzeError::at(kind, message, *span))
+            };
+            for (bound, side, least) in [(at_least, "lower", 0), (at_most, "upper", 1)] {
+                let Some(value) = bound.as_ref().map(|bound| bound.parsed_value) else {
+                    continue;
+                };
+                if value < least {
+                    return invalid(
+                        AnalyzeErrorKind::NumericOutOfRange,
+                        format!("{side} bound must be greater than or equal to {least}"),
+                    );
+                }
+                if value > i64::from(i32::MAX) {
+                    return invalid(
+                        AnalyzeErrorKind::NumericOutOfRange,
+                        format!("{side} bound must not exceed {}", i32::MAX),
+                    );
+                }
+            }
+            match (at_least, at_most) {
+                (Some(least), Some(most)) if least.parsed_value > most.parsed_value => invalid(
+                    AnalyzeErrorKind::InvalidRange,
+                    "lower bound must not exceed upper bound".to_owned(),
+                ),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    /// The parser combines two operands at a time. More than two in a row are
+    /// one step, which changes neither the order nor the preference.
+    fn flat_operands<'p>(
+        &self,
+        pattern: &'p ast::RowPattern,
+        output: &mut Vec<&'p ast::RowPattern>,
+    ) -> Result<(), AnalyzeError> {
+        let mut pending = operands(pattern).iter().rev().collect::<Vec<_>>();
+        while let Some(operand) = pending.pop() {
+            self.check_control()?;
+            match (pattern, operand) {
+                (ast::RowPattern::Concatenation { .. }, ast::RowPattern::Concatenation { .. })
+                | (ast::RowPattern::Alternation { .. }, ast::RowPattern::Alternation { .. }) => {
+                    pending.extend(operands(operand).iter().rev());
+                }
+                _ => output.push(operand),
+            }
+        }
+        Ok(())
+    }
+
+    /// Every operand comes before the step that combines it.
+    fn pattern_steps(
+        &self,
+        pattern: &ast::RowPattern,
+        variables: &Variables,
+    ) -> Result<RowPattern, AnalyzeError> {
+        // Steps in reverse: each before its operands, the last operand first.
+        let mut pending = vec![pattern];
+        let mut steps = Vec::new();
+        while let Some(pattern) = pending.pop() {
+            self.check_control()?;
+            let first = pending.len();
+            self.flat_operands(pattern, &mut pending)?;
+            let count = pending.len() - first;
+            let count = u32::try_from(count).map_err(|_| too_large(pattern))?;
+            steps.push(match pattern {
+                ast::RowPattern::Variable { name, .. } => {
+                    RowPatternTerm::Label(variables[&canonical_name(name)][0])
+                }
+                ast::RowPattern::Empty { .. } => RowPatternTerm::Empty,
+                ast::RowPattern::Anchor { kind, .. } => match kind {
+                    ast::PatternAnchorKind::PartitionStart => RowPatternTerm::PartitionStart,
+                    ast::PatternAnchorKind::PartitionEnd => RowPatternTerm::PartitionEnd,
+                },
+                ast::RowPattern::Concatenation { .. } => RowPatternTerm::Concatenation(count),
+                ast::RowPattern::Alternation { .. } => RowPatternTerm::Alternation(count),
+                ast::RowPattern::Permutation { .. } => RowPatternTerm::Permutation(count),
+                ast::RowPattern::Quantified { quantifier, .. } => {
+                    RowPatternTerm::Quantified(repetitions(quantifier))
+                }
+                ast::RowPattern::Excluded { span, .. } => {
+                    return Err(AnalyzeError::unsupported_expression(
+                        "Pattern exclusion is not supported in MATCH_RECOGNIZE",
+                        *span,
+                    ));
+                }
+            });
+        }
+        steps.reverse();
+        Ok(RowPattern::try_new(steps.into()).expect("one complete pattern"))
+    }
+
     /// Rejects what a condition or a measure cannot contain.
     fn check_pattern_expressions(
         &self,
@@ -437,9 +584,9 @@ impl AnalyzerContext<'_> {
 }
 
 impl PatternScope {
-    fn over(input: &AnalyzerScope, labels: &Rc<HashMap<String, RowPatternLabel>>) -> AnalyzerScope {
+    fn over(input: &AnalyzerScope, variables: &Rc<Variables>) -> AnalyzerScope {
         input.inside_pattern(Rc::new(Self {
-            labels: Rc::clone(labels),
+            variables: Rc::clone(variables),
             reads: RefCell::default(),
         }))
     }
@@ -538,49 +685,106 @@ fn nested_pattern(expression: &ast::Expr) -> Option<Span> {
     find.0
 }
 
-/// The variables get their ordinals in the order of their first use.
-fn pattern_steps(
-    pattern: &ast::RowPattern,
-    labels: &mut Vec<String>,
-) -> Result<RowPattern, AnalyzeError> {
-    let mut pending = vec![pattern];
-    let mut steps = Vec::new();
-    while let Some(pattern) = pending.pop() {
-        match pattern {
-            ast::RowPattern::Variable { name, .. } => {
-                let name = canonical_name(name);
-                let ordinal = match labels.iter().position(|label| *label == name) {
-                    Some(ordinal) => ordinal,
-                    None => {
-                        labels.push(name);
-                        labels.len() - 1
-                    }
-                };
-                let ordinal = u32::try_from(ordinal).map_err(|_| too_large(pattern))?;
-                steps.push(RowPatternTerm::Label(RowPatternLabel::new(ordinal)));
-            }
-            // Grouping does not change which rows a concatenation matches.
-            ast::RowPattern::Concatenation { patterns, .. } => {
-                pending.extend(patterns.iter().rev());
-            }
-            ast::RowPattern::Empty { .. }
-            | ast::RowPattern::Alternation { .. }
-            | ast::RowPattern::Permutation { .. }
-            | ast::RowPattern::Anchor { .. }
-            | ast::RowPattern::Excluded { .. }
-            | ast::RowPattern::Quantified { .. } => {
-                return Err(AnalyzeError::unsupported_expression(
-                    "Row pattern can only concatenate pattern variables",
-                    pattern.span(),
-                ));
-            }
+fn operands(pattern: &ast::RowPattern) -> &[ast::RowPattern] {
+    match pattern {
+        ast::RowPattern::Alternation { patterns, .. }
+        | ast::RowPattern::Concatenation { patterns, .. }
+        | ast::RowPattern::Permutation { patterns, .. } => patterns,
+        ast::RowPattern::Excluded { pattern, .. } | ast::RowPattern::Quantified { pattern, .. } => {
+            std::slice::from_ref(pattern)
         }
+        ast::RowPattern::Variable { .. }
+        | ast::RowPattern::Empty { .. }
+        | ast::RowPattern::Anchor { .. } => &[],
     }
-    if steps.len() > 1 {
-        let count = u32::try_from(steps.len()).map_err(|_| too_large(pattern))?;
-        steps.push(RowPatternTerm::Concatenation(count));
+}
+
+/// The bounds were checked before.
+fn repetitions(quantifier: &ast::PatternQuantifier) -> RowPatternQuantifier {
+    let bound = |bound: &ast::PatternInteger| bound.parsed_value as u32;
+    let (at_least, at_most, greedy) = match quantifier {
+        ast::PatternQuantifier::ZeroOrMore { greedy, .. } => (0, None, greedy),
+        ast::PatternQuantifier::OneOrMore { greedy, .. } => (1, None, greedy),
+        ast::PatternQuantifier::ZeroOrOne { greedy, .. } => (0, Some(1), greedy),
+        ast::PatternQuantifier::Range {
+            greedy,
+            at_least,
+            at_most,
+            ..
+        } => (
+            at_least.as_ref().map_or(0, bound),
+            at_most.as_ref().map(bound),
+            greedy,
+        ),
+    };
+    RowPatternQuantifier {
+        at_least,
+        at_most,
+        greedy: *greedy,
     }
-    Ok(RowPattern::try_new(steps.into()).expect("one complete pattern"))
+}
+
+fn invalid_label(message: String, name: &ast::Ident) -> AnalyzeError {
+    AnalyzeError::at(AnalyzeErrorKind::InvalidLabel, message, name.span)
+}
+
+/// Adds the subsets to the primary variables.
+fn with_subsets(
+    subsets: &[ast::SubsetDefinition],
+    primary: Variables,
+) -> Result<Variables, AnalyzeError> {
+    let mut variables = primary.clone();
+    for subset in subsets {
+        let name = &subset.name;
+        let label = canonical_name(name);
+        let repeated = if primary.contains_key(&label) {
+            Some("a duplicate of primary pattern variable name")
+        } else {
+            variables.contains_key(&label).then_some("declared twice")
+        };
+        if let Some(reason) = repeated {
+            return Err(invalid_label(
+                format!("union pattern variable name: {} is {reason}", name.value),
+                name,
+            ));
+        }
+        let mut labels = BTreeSet::new();
+        for element in &subset.identifiers {
+            let Some(label) = primary.get(&canonical_name(element)) else {
+                return Err(invalid_label(
+                    format!(
+                        "subset element: {} is not a primary pattern variable",
+                        element.value
+                    ),
+                    element,
+                ));
+            };
+            labels.extend(label.iter().copied());
+        }
+        variables.insert(label, labels.into_iter().collect());
+    }
+    Ok(variables)
+}
+
+fn skip_target(
+    skip: Option<&ast::SkipTo>,
+    variables: &Variables,
+) -> Result<RowPatternSkip, AnalyzeError> {
+    let target = |name: &ast::Ident| {
+        variables
+            .get(&canonical_name(name))
+            .cloned()
+            .ok_or_else(|| {
+                let message = format!("{} is not a primary or union pattern variable", name.value);
+                invalid_label(message, name)
+            })
+    };
+    Ok(match skip {
+        None | Some(ast::SkipTo::PastLast { .. }) => RowPatternSkip::PastLastRow,
+        Some(ast::SkipTo::Next { .. }) => RowPatternSkip::ToNextRow,
+        Some(ast::SkipTo::First { identifier, .. }) => RowPatternSkip::ToFirst(target(identifier)?),
+        Some(ast::SkipTo::Last { identifier, .. }) => RowPatternSkip::ToLast(target(identifier)?),
+    })
 }
 
 fn too_large(pattern: &ast::RowPattern) -> AnalyzeError {
@@ -589,16 +793,26 @@ fn too_large(pattern: &ast::RowPattern) -> AnalyzeError {
 
 fn defined_labels<'n>(
     node: &'n ast::PatternRecognitionRelation,
-    labels: &HashMap<String, RowPatternLabel>,
+    variables: &Variables,
 ) -> Result<Vec<(RowPatternLabel, &'n ast::VariableDefinition)>, AnalyzeError> {
-    let invalid = |message, name: &ast::Ident| {
-        AnalyzeError::at(AnalyzeErrorKind::InvalidLabel, message, name.span)
-    };
     let mut defined = Vec::<(RowPatternLabel, _)>::new();
     for definition in &node.variable_definitions {
         let name = &definition.name;
-        let Some(&label) = labels.get(&canonical_name(name)) else {
-            return Err(invalid(
+        let label = canonical_name(name);
+        // A subset has no condition of its own.
+        let is_subset = |label: &str| {
+            let mut names = node
+                .subsets
+                .iter()
+                .map(|subset| canonical_name(&subset.name));
+            names.any(|name| name == label)
+        };
+        let Some(label) = variables
+            .get(&label)
+            .filter(|_| !is_subset(&label))
+            .map(|labels| labels[0])
+        else {
+            return Err(invalid_label(
                 format!(
                     "defined variable: {} is not a primary pattern variable",
                     name.value
@@ -607,7 +821,7 @@ fn defined_labels<'n>(
             ));
         };
         if defined.iter().any(|(known, _)| *known == label) {
-            return Err(invalid(
+            return Err(invalid_label(
                 format!(
                     "pattern variable with name: {} is defined twice",
                     name.value
@@ -633,22 +847,13 @@ fn check_supported_clauses(node: &ast::PatternRecognitionRelation) -> Result<(),
             mode.span,
         ));
     }
-    let unsupported = |clause: &str, span| {
-        Err(AnalyzeError::unsupported_expression(
-            format!("{clause} is not supported in MATCH_RECOGNIZE"),
-            span,
-        ))
-    };
-    if let Some(subset) = node.subsets.first() {
-        return unsupported("SUBSET", subset.span);
-    }
     if !matches!(node.rows_per_match, None | Some(ast::RowsPerMatch::One)) {
-        return unsupported("ALL ROWS PER MATCH", node.span);
+        return Err(AnalyzeError::unsupported_expression(
+            "ALL ROWS PER MATCH is not supported in MATCH_RECOGNIZE",
+            node.span,
+        ));
     }
-    match &node.after_match_skip_to {
-        None | Some(ast::SkipTo::PastLast { .. }) => Ok(()),
-        Some(skip) => unsupported("An AFTER MATCH SKIP other than PAST LAST ROW", skip.span()),
-    }
+    Ok(())
 }
 
 fn push_output(

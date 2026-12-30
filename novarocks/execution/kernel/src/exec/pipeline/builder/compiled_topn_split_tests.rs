@@ -1069,6 +1069,10 @@ fn run_plan(
         let merged = ROWS.len().min(window);
         let skipped = merged.min(offset);
         assert_eq!(counters.snapshot().processed_rows, Some(merged as u64));
+        assert_eq!(
+            counters.snapshot().internal_network_input_rows,
+            Some(metric("receivedRows"))
+        );
         assert_eq!(metric("mergedRows"), merged as u64);
         assert_eq!(metric("skippedRows"), skipped as u64);
         assert_eq!(source.output_rows(), Some((merged - skipped) as u64));

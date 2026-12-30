@@ -43,6 +43,24 @@ pub enum QueryType {
     Merge,
 }
 
+impl QueryType {
+    /// The name Trino gives this kind in its configuration and its JSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Select => "SELECT",
+            Self::Explain => "EXPLAIN",
+            Self::Describe => "DESCRIBE",
+            Self::Insert => "INSERT",
+            Self::Update => "UPDATE",
+            Self::Delete => "DELETE",
+            Self::Analyze => "ANALYZE",
+            Self::DataDefinition => "DATA_DEFINITION",
+            Self::AlterTableExecute => "ALTER_TABLE_EXECUTE",
+            Self::Merge => "MERGE",
+        }
+    }
+}
+
 /// Borrowed only during selection. The queue retains no request text or identity.
 pub struct SelectionCriteria<'a> {
     pub user: &'a str,

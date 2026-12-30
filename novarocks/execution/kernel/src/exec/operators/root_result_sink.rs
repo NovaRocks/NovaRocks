@@ -250,8 +250,12 @@ impl StepOperator for RootResultSinkOperator {
             };
         }
         let rows = input.rows() as u64;
+        let volume = input.volume();
         let accepted = self.accept(ctx, input);
         InputResult::Accepted(accepted.map(|()| {
+            if let Some(measurements) = ctx.failure_port().execution_measurements() {
+                measurements.record_output(volume);
+            }
             self.holding = Some(rows);
             self.next = NextStep::Runnable;
             StepResult::new(None, self.next.clone(), 0)

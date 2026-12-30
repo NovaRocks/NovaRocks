@@ -267,7 +267,7 @@ fn shared_invoker_bodies_replay_the_exact_callers_catalog_answer() {
                 assert_eq!(error.kind(), AnalyzeErrorKind::InvalidView);
                 assert!(error.message().contains(&format!("ice.db.v_{name}")));
             } else {
-                let (_, reads) = result.unwrap();
+                let (_, reads, _) = result.unwrap();
                 let orders = reads.iter().filter(|record| {
                     record
                         .relation()

@@ -108,10 +108,33 @@ pub struct PreparedFileInput {
     pending: Option<PendingRead>,
 }
 
+/// What one completed read reports beside its bytes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ReadReceipt {
+    /// Bytes served by the shared cache.
+    pub(crate) cached: usize,
+    /// Summed duration of the reads. Queueing before a read, and the time its
+    /// bytes wait for a reader, are excluded.
+    pub(crate) nanos: u64,
+}
+
+impl ReadReceipt {
+    pub(crate) fn since(began: std::time::Instant, cached: usize) -> Self {
+        Self {
+            cached,
+            nanos: elapsed_nanos(began),
+        }
+    }
+}
+
+pub(crate) fn elapsed_nanos(began: std::time::Instant) -> u64 {
+    u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
 struct PendingRead {
     recorder: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
     meter: Option<Arc<crate::file_system_cache::disk::DiskCounters>>,
-    cached: usize,
+    receipt: ReadReceipt,
     bytes: usize,
 }
 
@@ -144,7 +167,14 @@ impl Debug for PreparedFileInput {
 impl PreparedFileInput {
     pub fn new(file: &BoundFile, offset: u64, backing: BytesMut) -> FileResult<Self> {
         let capacity = backing.capacity();
-        Self::from_completed(file, offset, backing.freeze(), capacity, 0, 0)
+        Self::from_completed(
+            file,
+            offset,
+            backing.freeze(),
+            capacity,
+            0,
+            ReadReceipt::default(),
+        )
     }
 
     pub(crate) fn from_completed(
@@ -153,7 +183,7 @@ impl PreparedFileInput {
         bytes: Bytes,
         retained_backing_capacity: usize,
         missing_bytes: usize,
-        cached: usize,
+        receipt: ReadReceipt,
     ) -> FileResult<Self> {
         if bytes.is_empty() {
             return Err(FileError::invalid("prepared file input must be nonempty"));
@@ -189,7 +219,7 @@ impl PreparedFileInput {
             pending: (missing_bytes != 0).then(|| PendingRead {
                 recorder: file.recorder().cloned(),
                 meter: file.disk_counters().cloned(),
-                cached,
+                receipt,
                 bytes: missing_bytes,
             }),
         })
@@ -199,13 +229,13 @@ impl PreparedFileInput {
     pub fn accept(&mut self) {
         if let Some(pending) = self.pending.take() {
             if let Some(recorder) = pending.recorder {
-                recorder.record(pending.bytes as u64);
-                if pending.cached != 0 {
-                    recorder.record_cache(pending.cached as u64);
+                recorder.record_read(pending.bytes as u64, pending.receipt.nanos);
+                if pending.receipt.cached != 0 {
+                    recorder.record_cache(pending.receipt.cached as u64);
                 }
             }
             if let Some(meter) = pending.meter {
-                meter.accept(pending.cached);
+                meter.accept(pending.receipt.cached);
             }
         }
     }

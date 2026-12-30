@@ -17,14 +17,23 @@
 
 //! One attempt's share of its statement's usage, kept by frozen Task slot.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use novarocks_coordination_types::CounterObservation;
-use novarocks_execution_types::{TaskExecutionCounters, TaskIdentity, TaskState, TaskStatus};
+use novarocks_execution_types::{StageId, TaskExecutionCounters, TaskState, TaskStatus};
 use novarocks_statement_context::statement_usage::{StatementUsageWriter, UsageSums};
 
 use super::{FrozenAttemptProtocol, protocol_error};
 use crate::error::TaskExecutionError;
+
+/// Which stages the input and output of the whole query are read from. The
+/// frozen graph decides it, whether or not optional details are kept.
+#[derive(Clone, Debug, Default)]
+pub struct CountedStages {
+    pub scanning: BTreeSet<StageId>,
+    /// The root stage, when it delivers rows to the client.
+    pub client_output: Option<StageId>,
+}
 
 /// Task counts that decide whether a stage's original scheduling finished.
 #[derive(Clone, Copy, Debug, Default)]
@@ -60,6 +69,11 @@ pub(super) struct AttemptUsage {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct TaskUsage {
+    scans: bool,
+    client_output: bool,
+    /// Its final counters can still arrive. Only facts about the counters end
+    /// this, never the Task's own terminal status.
+    awaited: bool,
     /// The last accepted reading. A missing item keeps its earlier value.
     counters: TaskExecutionCounters,
     user_memory_bytes: Option<u64>,
@@ -71,6 +85,10 @@ pub(super) struct TaskUsage {
     ended: bool,
     /// The actual stop was counted, so a delayed status adds no work.
     stopped: bool,
+    /// Only a writer can have changed the destination.
+    writer: bool,
+    /// The observer lost the writer before receiving a terminal reading.
+    unavailable: bool,
 }
 
 impl TaskUsage {
@@ -79,6 +97,7 @@ impl TaskUsage {
             return Err(protocol_error("Task creation evidence conflicts"));
         }
         self.ended |= !accepted;
+        self.awaited &= accepted;
         Ok(())
     }
 
@@ -89,6 +108,11 @@ impl TaskUsage {
         self.installed |= status.installed() || status.is_terminal();
         self.advanced |= status.state() != TaskState::Planned;
         self.ended |= status.is_terminal();
+        // Driver completion seals the write counters, even if the later
+        // actual-stop sample is lost with the process.
+        if status.is_terminal() {
+            self.unavailable = false;
+        }
         if self.stopped {
             return Ok(());
         }
@@ -112,38 +136,42 @@ impl TaskUsage {
         self.count(counters)?;
         self.stopped = true;
         self.ended = true;
+        self.awaited = false;
         Ok(())
     }
 
     fn count(&mut self, next: TaskExecutionCounters) -> Result<(), TaskExecutionError> {
         let last = &mut self.counters;
-        for (last, next, regressed) in [
-            (
-                &mut last.cpu_time_nanos,
-                next.cpu_time_nanos,
-                "Task execution CPU time regressed",
-            ),
-            (
-                &mut last.physical_input_bytes,
-                next.physical_input_bytes,
-                "Task physical input bytes regressed",
-            ),
-            (
-                &mut last.internal_network_input_bytes,
-                next.internal_network_input_bytes,
-                "Task network input bytes regressed",
-            ),
-            (
-                &mut last.processed_rows,
-                next.processed_rows,
-                "Task processed rows regressed",
-            ),
-        ] {
-            if next.is_some_and(|next| last.is_some_and(|last| next < last)) {
-                return Err(protocol_error(regressed));
-            }
-            *last = next.or(*last);
+        macro_rules! cumulative {
+            ($($field:ident: $name:literal),+ $(,)?) => {
+                $(
+                    if next.$field.zip(last.$field).is_some_and(|(next, last)| next < last) {
+                        return Err(protocol_error(concat!("Task ", $name, " regressed")));
+                    }
+                    last.$field = next.$field.or(last.$field);
+                )+
+            };
         }
+        cumulative!(
+            cpu_time_nanos: "execution CPU time",
+            physical_input_bytes: "physical input bytes",
+            internal_network_input_bytes: "network input bytes",
+            processed_rows: "processed rows",
+            physical_written_bytes: "physical written bytes",
+            scheduled_nanos: "scheduled time",
+            physical_input_read_nanos: "physical input read time",
+            physical_input_rows: "physical input rows",
+            internal_network_input_rows: "network input rows",
+            processed_bytes: "processed bytes",
+            output_rows: "output rows",
+            output_bytes: "output bytes",
+            committed_write_rows: "committed write rows",
+            written_rows: "written rows",
+            logical_written_bytes: "logical written bytes",
+        );
+        // Confirmation or rollback can reduce this quantity. An omitted
+        // measurement cannot settle an earlier uncertain write.
+        last.unknown_write_rows = next.unknown_write_rows.or(last.unknown_write_rows);
         last.total_drivers = next.total_drivers.or(last.total_drivers);
         last.completed_drivers = next.completed_drivers.or(last.completed_drivers);
         // These describe one instant together, so an absent one is unknown.
@@ -162,11 +190,32 @@ impl TaskUsage {
             physical_input_bytes: known(counters.physical_input_bytes),
             network_input_bytes: known(counters.internal_network_input_bytes),
             processed_rows: known(counters.processed_rows),
+            committed_write_rows: known(counters.committed_write_rows),
+            unknown_write_rows: known(counters.unknown_write_rows),
+            lost_tasks: i128::from(
+                self.unavailable && !self.stopped && self.accepted != Some(false),
+            ),
             total_drivers: known(counters.total_drivers),
             completed_drivers: known(counters.completed_drivers),
             cumulative_user_memory_byte_millis: self.cumulative_memory.unwrap_or(0.0),
+            scheduled_nanos: known(counters.scheduled_nanos),
+            physical_input_read_nanos: known(counters.physical_input_read_nanos),
+            physical_input_rows: known(counters.physical_input_rows),
+            network_input_rows: known(counters.internal_network_input_rows),
+            written_rows: known(counters.written_rows),
+            logical_written_bytes: known(counters.logical_written_bytes),
+            physical_written_bytes: known(counters.physical_written_bytes),
+            awaited_tasks: self.awaited.into(),
             ..Default::default()
         };
+        if self.scans {
+            share.scanned_rows = known(counters.processed_rows);
+            share.scanned_bytes = known(counters.processed_bytes);
+        }
+        if self.client_output {
+            share.output_rows = known(counters.output_rows);
+            share.output_bytes = known(counters.output_bytes);
+        }
         if self.accepted != Some(false) {
             share.tasks_without_progress = i128::from(
                 counters.total_drivers.is_none() || counters.completed_drivers.is_none(),
@@ -199,7 +248,12 @@ impl TaskUsage {
 }
 
 impl AttemptUsage {
-    pub(super) fn new(writer: StatementUsageWriter, tasks: &[TaskIdentity]) -> Self {
+    pub(super) fn new(
+        writer: StatementUsageWriter,
+        frozen: &FrozenAttemptProtocol,
+        counted: &CountedStages,
+    ) -> Self {
+        let tasks = &frozen.tasks;
         let mut stages = Vec::<StageProgress>::new();
         let mut ordinals = BTreeMap::new();
         let stage_of = tasks
@@ -216,7 +270,16 @@ impl AttemptUsage {
         Self {
             writer,
             started: false,
-            tasks: vec![TaskUsage::default(); tasks.len()].into(),
+            tasks: tasks
+                .iter()
+                .map(|task| TaskUsage {
+                    scans: counted.scanning.contains(&task.stage_id()),
+                    client_output: counted.client_output == Some(task.stage_id()),
+                    awaited: true,
+                    writer: frozen.writers.contains(task),
+                    ..Default::default()
+                })
+                .collect(),
             stage_of,
             stages: stages.into(),
         }
@@ -302,7 +365,11 @@ impl AttemptUsage {
             }
             // Lost counters prove neither an exit nor idleness.
             CounterObservation::Unavailable(task) => {
-                frozen.index(*task)?;
+                let index = frozen.index(*task)?;
+                let mut next = self.task(index);
+                next.awaited = false;
+                next.unavailable = next.writer && !next.ended;
+                batch.push((index, next));
             }
         }
         self.commit(batch);
@@ -310,19 +377,26 @@ impl AttemptUsage {
     }
 }
 
-/// The attempt left, so nothing more will report what its Tasks still hold.
+/// The attempt left, so nothing more will report what its Tasks still hold or
+/// their final counters, including for a Task that already ended.
 impl Drop for AttemptUsage {
     fn drop(&mut self) {
         if !self.started {
             return;
         }
         let held = (self.tasks.iter().copied().enumerate())
-            .filter(|(_, task)| !task.ended)
+            .filter(|(_, task)| !task.ended || task.awaited)
             .map(|(index, task)| {
                 (
                     index,
                     TaskUsage {
+                        // Supervision can lose the original attempt before
+                        // the counter stream reports its own closure. Do not
+                        // infer a send from an unclaimed plan slot.
+                        unavailable: task.unavailable
+                            || (task.writer && !task.ended && task.accepted == Some(true)),
                         ended: true,
+                        awaited: false,
                         ..task
                     },
                 )

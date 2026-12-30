@@ -69,6 +69,7 @@ enum PhaseRequest {
     CompileMor(Arc<PreparedMorMutationWrite>, Arc<WriteSource>),
 }
 enum PhaseValue {
+    Direct(Result<u64, Box<DmlExecutionError>>),
     Facts(Arc<PreparedMutationFacts>),
     Mor(Arc<PreparedMorMutationWrite>),
     Assembly(Box<PreparedDmlWriteAssembly>),
@@ -86,15 +87,17 @@ async fn prepare_phase(
                 &input.sql,
                 &input.target,
                 &input.reference,
-                input.request.session().current_catalog(),
+                &input.request,
                 input.planning_pin.clone(),
                 execution,
                 &context,
                 input.operation,
             )
             .await
-            .map(Arc::new)
-            .map(PhaseValue::Facts)
+            .map(|v| match v {
+                mutation_flow::PreparedChange::Direct(r) => PhaseValue::Direct(r.map_err(Box::new)),
+                mutation_flow::PreparedChange::Rows(f) => PhaseValue::Facts(Arc::new(f)),
+            })
         }
         PhaseRequest::Mor(facts) => facts
             .prepare_mor_write_async(&input.kernel, Arc::clone(&input.receiving))
@@ -169,6 +172,7 @@ enum MutationAffectedRows {
     #[default]
     Pending,
     MorSummary(u64),
+    Direct(Option<u64>),
 }
 impl MutationAffectedRows {
     fn receive_write(&mut self, session: &ConnectorWriteSession) -> Result<(), QueryServiceError> {
@@ -181,13 +185,16 @@ impl MutationAffectedRows {
                 })?);
                 Ok(())
             }
-            Self::MorSummary(_) => Err(internal_error("mutation write count was already received")),
+            Self::MorSummary(_) | Self::Direct(_) => {
+                Err(internal_error("mutation write count was already received"))
+            }
         }
     }
     fn get(&self) -> Option<u64> {
         match self {
             Self::Pending => None,
             Self::MorSummary(rows) => Some(*rows),
+            Self::Direct(rows) => *rows,
         }
     }
 }
@@ -376,6 +383,18 @@ impl MutationAction {
                         }
                     };
                     match value {
+                        PhaseValue::Direct(result) => {
+                            // A native command owns both its count and its failure certainty.
+                            // No lake publication is attempted, even on a lost acknowledgement.
+                            self.affected_rows =
+                                MutationAffectedRows::Direct(result.as_ref().ok().copied());
+                            self.selected = Some(
+                                result
+                                    .map(|_| ())
+                                    .map_err(|e| project_failure(&e, &self.original.sql)),
+                            );
+                            self.phase = Phase::Publication;
+                        }
                         PhaseValue::Facts(facts) => {
                             self.facts = Some(facts);
                             if self.selected.is_some() || cancellation.reason().is_some() {
@@ -445,6 +464,13 @@ impl MutationAction {
                     self.phase = Phase::Compute;
                 }
                 Phase::Compute => {
+                    if self
+                        .session()
+                        .is_some_and(|s| s.targets().iter().any(|t| t.allows_early_effects()))
+                        && let Some(decision) = cancellation.decision()
+                    {
+                        decision.allow_early_writes();
+                    }
                     let computation = match self.original.kernel.write_runtime() {
                         Ok(runtime) => self.computation.as_mut().unwrap().poll_ready(
                             runtime,
@@ -543,7 +569,9 @@ impl MutationAction {
                     {
                         return Poll::Pending;
                     }
-                    self.publication.as_mut().unwrap().freeze_terminal()?;
+                    if !matches!(self.affected_rows, MutationAffectedRows::Direct(_)) {
+                        self.publication.as_mut().unwrap().freeze_terminal()?;
+                    }
                     #[cfg(novarocks_dev_controls)]
                     if let (Some(observer), Some(session)) =
                         (self.finish_observer.take(), session.as_ref())
@@ -828,13 +856,6 @@ pub fn prepare(
     kernel: crate::kernel::DmlExecutionKernel,
     input: MutationStatementInput,
 ) -> Result<Box<dyn GovernedStatementAction>, novarocks_catalog::resolver::TargetResolutionError> {
-    let root = input
-        .context
-        .execution()
-        .result_capacity()
-        .ok_or_else(|| "mutation has no original Root result capacity".to_owned())?
-        .root_scope()
-        .clone();
     let (target, reference) = mutation::resolve_target(
         &kernel,
         &input.statement,
@@ -845,6 +866,23 @@ pub fn prepare(
         kernel.connector_control().as_ref(),
         &target.catalog,
     )?;
+    prepare_bound(kernel, input, target, reference, planning_pin)
+}
+
+pub(super) fn prepare_bound(
+    kernel: crate::kernel::DmlExecutionKernel,
+    input: MutationStatementInput,
+    target: novarocks_catalog::resolver::ResolvedTableTarget,
+    reference: String,
+    planning_pin: ConnectorControlPlanningPin,
+) -> Result<Box<dyn GovernedStatementAction>, novarocks_catalog::resolver::TargetResolutionError> {
+    let root = input
+        .context
+        .execution()
+        .result_capacity()
+        .ok_or_else(|| "mutation has no original Root result capacity".to_owned())?
+        .root_scope()
+        .clone();
     let stack = kernel
         .connector_control_host()
         .acquire_exact_write_stack(planning_pin.control_runtime_id())

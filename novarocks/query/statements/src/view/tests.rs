@@ -188,7 +188,7 @@ impl ViewEngine for FakeViewEngine {
         *self.analyzed_count.lock().unwrap() += 1;
         if self.analyze_local_sql {
             return declarations::analyze_local_definition(preparation)
-                .map(|columns| (columns, vec![]));
+                .map(|columns| (columns, vec![], Default::default()));
         }
         Ok((
             vec![ViewColumnDefinition {
@@ -199,6 +199,7 @@ impl ViewEngine for FakeViewEngine {
                 ),
             }],
             vec![],
+            Default::default(),
         ))
     }
 }

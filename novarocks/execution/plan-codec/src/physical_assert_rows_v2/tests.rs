@@ -332,6 +332,10 @@ fn assertion_mut(node: &mut wire::PhysicalNode) -> &mut wire::RowCountAssertionN
 fn all_six_global_comparisons_preserve_zero_max_count_and_complete_hand_wire() {
     let control = Control::default();
     with_namespaces(&definitions(), &control, |encoded, decoded| {
+        let scalar = global(p::RowCountAssertion::ScalarSubquery, 1);
+        let (wire, _) = encode_assert_rows_node(&scalar, encoded, SOURCE, limits()).unwrap();
+        let (received, _) = decode_assert_rows_node(&wire, decoded, SOURCE, limits()).unwrap();
+        assert_eq!(received, scalar);
         for (comparison, number) in [
             (p::RowCountAssertion::Eq, 1),
             (p::RowCountAssertion::Ne, 2),
@@ -545,7 +549,7 @@ fn original_fragment_constructor_remains_the_semantic_owner_after_receiving() {
 fn wire_presence_unknown_comparison_and_exact_value_namespace_refuse() {
     let control = Control::default();
     with_namespaces(&definitions(), &control, |encoded, decoded| {
-        for bad_number in [0, -1, 7, i32::MAX] {
+        for bad_number in [0, -1, 8, i32::MAX] {
             let bad = expected(wire::row_count_assertion_node::Kind::Global(
                 wire::GlobalRowCountAssertion {
                     subject: "x".into(),

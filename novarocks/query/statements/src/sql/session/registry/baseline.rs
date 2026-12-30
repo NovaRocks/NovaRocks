@@ -38,6 +38,8 @@ pub struct SessionPropertyBaseline {
     pub(super) task_concurrency_visibility: SessionPropertyDefaultVisibility,
     pub(super) required_workers_visibility: SessionPropertyDefaultVisibility,
     pub(super) required_workers_max_wait_visibility: SessionPropertyDefaultVisibility,
+    pub(super) hide_inaccessible_columns: bool,
+    pub(super) hide_inaccessible_columns_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth: i32,
     pub(super) enable_dynamic_filtering: bool,
     pub(super) join_distribution_type: JoinDistributionType,
@@ -95,6 +97,8 @@ impl SessionPropertyBaseline {
             task_concurrency_visibility: SessionPropertyDefaultVisibility::Public,
             required_workers_visibility: SessionPropertyDefaultVisibility::Public,
             required_workers_max_wait_visibility: SessionPropertyDefaultVisibility::Public,
+            hide_inaccessible_columns: false,
+            hide_inaccessible_columns_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth,
             enable_dynamic_filtering,
             join_distribution_type: JoinDistributionType::default(),
@@ -111,6 +115,16 @@ impl SessionPropertyBaseline {
             max_recursion_depth_visibility: SessionPropertyDefaultVisibility::Public,
             enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility::Public,
         })
+    }
+
+    pub fn with_hide_inaccessible_columns(
+        mut self,
+        value: bool,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.hide_inaccessible_columns = value;
+        self.hide_inaccessible_columns_visibility = visibility;
+        self
     }
 
     pub fn with_task_concurrency(
@@ -246,6 +260,7 @@ impl SessionPropertyBaseline {
         state.sql_semantics = state
             .sql_semantics
             .clone()
-            .with_recursive_cte_max_depth(self.max_recursion_depth);
+            .with_recursive_cte_max_depth(self.max_recursion_depth)
+            .with_hide_inaccessible_columns(self.hide_inaccessible_columns);
     }
 }

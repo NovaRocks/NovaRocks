@@ -57,6 +57,17 @@ pub struct LocalColumnView<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalDeprecation;
 
+impl LogicalDeprecation {
+    // Design: ADR-0456 (docs/adr/ADR-0456-map-display-ids-once-per-distributed-plan.md)
+    pub const WARNINGS: &'static [crate::query_control::ClientQueryWarning] = &[
+        crate::query_control::ClientQueryWarning {
+            code: 5,
+            name: "DEPRECATED_SYNTAX",
+            message: "EXPLAIN TYPE LOGICAL is deprecated. Please use EXPLAIN TYPE DISTRIBUTED instead.",
+        },
+    ];
+}
+
 /// Authorizes allocation and delivery against one admitted result window.
 /// Each allocated backing needs a receipt tied to its actual owner.
 pub struct LocalResultProducer {

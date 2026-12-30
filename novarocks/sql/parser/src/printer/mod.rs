@@ -170,7 +170,9 @@ struct Writer {
 impl Writer {
     fn dereference_base(&mut self, expression: &Expr) -> PrintResult {
         match expression {
-            Expr::Identifier(_) | Expr::Dereference(_) => self.expression(expression),
+            Expr::Identifier(_) | Expr::Dereference(_) | Expr::Subquery(_) => {
+                self.expression(expression)
+            }
             _ => self.parenthesized_expression(expression),
         }
     }

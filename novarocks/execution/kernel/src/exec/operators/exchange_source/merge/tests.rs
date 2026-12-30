@@ -182,7 +182,7 @@ fn waits_for_every_head_and_only_confirms_the_ordered_window() {
     f.send(1, Some(&[1]), false);
     let first = f.next();
     assert!(first.output.is_none());
-    assert_eq!(first.merged_input_rows, Some(0));
+    assert_eq!(first.merged_input.map(|input| input.rows), Some(0));
     let NextStep::Wait(wait) = first.next else {
         panic!("missing empty stream End")
     };
@@ -191,12 +191,14 @@ fn waits_for_every_head_and_only_confirms_the_ordered_window() {
     assert!(wait.is_ready());
     let skipped = f.published();
     assert!(skipped.output.is_none());
-    assert_eq!(skipped.merged_input_rows, Some(1));
+    // A step that only skips still consumed its rows.
+    assert_eq!(skipped.merged_input, Some(DataVolume { rows: 1, bytes: 4 }));
     assert!(matches!(f.next().next, NextStep::Wait(_)));
     f.send(1, Some(&[3]), true);
     let page = f.next();
     assert_eq!(int32_values(page.output.as_ref().unwrap()), [3, 4]);
-    assert_eq!(page.merged_input_rows, Some(3));
+    // One skipped and two published rows; the tail stays unread.
+    assert_eq!(page.merged_input, Some(DataVolume { rows: 3, bytes: 12 }));
     let control = f.state.error_state();
     let (stats, truncated) = control
         .execution_measurements()
@@ -240,10 +242,13 @@ fn work_and_unit_boundaries_preserve_one_interleaved_page() {
         f.send(0, Some(&[3]), true);
         f.send(1, Some(&[2]), false);
         f.send(1, Some(&[4]), true);
-        let mut accepted = 0;
+        let (mut accepted, mut bytes) = (0, 0);
         for _ in 0..80 {
             let step = f.poll(false, work);
-            accepted += step.merged_input_rows.unwrap();
+            let input = step.merged_input.unwrap();
+            accepted += input.rows;
+            bytes += input.bytes;
+            assert_eq!(bytes, accepted * 4);
             if let Some(output) = step.output {
                 assert_eq!(int32_values(&output), [1, 2, 3, 4]);
                 assert_eq!(accepted, 4);
@@ -322,13 +327,13 @@ fn final_partial_unit_is_withdrawn_only_when_the_page_is_accepted() {
         f.send(0, Some(&[1, 2]), false);
         f.send(0, Some(&[3, 4, 5, 6]), true);
         let step = f.published();
-        assert_eq!(step.merged_input_rows, Some(2));
+        assert_eq!(step.merged_input.map(|input| input.rows), Some(2));
         assert!(step.output.is_none());
         let step = f.published();
-        assert_eq!(step.merged_input_rows, Some(2));
+        assert_eq!(step.merged_input.map(|input| input.rows), Some(2));
         assert_eq!(int32_values(step.output.as_ref().unwrap()), [4]);
         let step = f.next();
-        assert_eq!(step.merged_input_rows, Some(1));
+        assert_eq!(step.merged_input.map(|input| input.rows), Some(1));
         assert_eq!(int32_values(step.output.as_ref().unwrap()), [5]);
         let handoff = step.exchange_handoff.unwrap();
         assert!(f.source.endpoint.is_open());
@@ -360,7 +365,7 @@ fn an_offset_beyond_all_rows_uses_eof_and_never_builds_an_output() {
     for _ in 0..8 {
         let step = f.published();
         assert!(step.output.is_none());
-        merged += step.merged_input_rows.unwrap();
+        merged += step.merged_input.unwrap().rows;
         if matches!(step.next, NextStep::Finished) {
             break;
         }
@@ -431,15 +436,15 @@ fn a_parent_limit_ends_demand_with_live_cursors_and_queued_successors() {
             .iter()
             .all(|s| s.disposition == ExchangeCloseDisposition::Withdrawn)
     );
-    assert_eq!(
-        f.state
-            .error_state()
-            .execution_measurements()
-            .unwrap()
-            .snapshot()
-            .processed_rows,
-        Some(2)
-    );
+    let counters = f
+        .state
+        .error_state()
+        .execution_measurements()
+        .unwrap()
+        .snapshot();
+    // One skipped and one returned INTEGER, each counted where it was merged.
+    assert_eq!(counters.processed_rows, Some(2));
+    assert_eq!(counters.processed_bytes, Some(8));
 }
 
 #[test]
@@ -588,7 +593,7 @@ fn only_prompt_flushes_a_safe_prefix_while_the_next_head_already_has_credit() {
             .unwrap();
         assert!(grant.facts.credit_end_offset > end);
         let step = f.published();
-        assert_eq!(step.merged_input_rows, Some(1));
+        assert_eq!(step.merged_input.map(|input| input.rows), Some(1));
         if demand.is_some() {
             assert_eq!(int32_values(step.output.as_ref().unwrap()), [1]);
             assert!(matches!(f.next().next, NextStep::Wait(_)));
@@ -666,7 +671,7 @@ fn a_large_prefix_retires_only_its_own_backlog_and_keeps_the_accepted_page_live(
     // B is decoded but cannot win before A has provided its first key.
     let wait = f.next();
     assert!(matches!(wait.next, NextStep::Wait(_)));
-    assert_eq!(wait.merged_input_rows, Some(0));
+    assert_eq!(wait.merged_input.map(|input| input.rows), Some(0));
     let losing_unit = Arc::downgrade(
         &f.source.state.as_ref().unwrap().cursors.0[1]
             .unit
@@ -734,7 +739,7 @@ fn byte_limited_pages_retry_a_winning_last_row_without_advancing_its_unit() {
     f.send(1, Some(&[2, 4]), true);
     let page = f.published();
     assert_eq!(int32_values(page.output.as_ref().unwrap()), [1, 2]);
-    assert_eq!(page.merged_input_rows, Some(2));
+    assert_eq!(page.merged_input.map(|input| input.rows), Some(2));
     let merge = f.source.state.as_ref().unwrap();
     assert_eq!(merge.take, Some(2));
     assert!(
@@ -746,7 +751,42 @@ fn byte_limited_pages_retry_a_winning_last_row_without_advancing_its_unit() {
     );
     let page = f.published();
     assert_eq!(int32_values(page.output.as_ref().unwrap()), [3, 4]);
-    assert_eq!(page.merged_input_rows, Some(2));
+    assert_eq!(page.merged_input.map(|input| input.rows), Some(2));
     assert!(matches!(page.next, NextStep::Finished));
     assert_input_consumed(&f.source.endpoint, 2);
+}
+
+#[test]
+fn a_unit_consumed_over_many_steps_measures_every_row_once() {
+    // Rows interleave one by one, so every run confirms a single row, and the
+    // pages end inside live Units.
+    let mut f = Input::new(3, Some((5, 40)), 4);
+    for sender in 0..3 {
+        let values = (0..12).map(|row| row * 3 + sender).collect::<Vec<_>>();
+        f.send(sender as usize, Some(&values), true);
+    }
+    let mut total = DataVolume::default();
+    let mut published = 0;
+    let mut partial_steps = 0;
+    for _ in 0..200 {
+        let step = f.published();
+        let input = step.merged_input.unwrap();
+        assert_eq!(input.bytes, input.rows * 4);
+        partial_steps += usize::from(input.rows != 0);
+        total.rows += input.rows;
+        total.bytes += input.bytes;
+        published += step.output.map_or(0, |page| page.len());
+        if matches!(step.next, NextStep::Finished) {
+            break;
+        }
+    }
+    assert_eq!(published, 31);
+    assert!(partial_steps > 3, "each Unit spans several steps");
+    assert_eq!(
+        total,
+        DataVolume {
+            rows: 36,
+            bytes: 144
+        }
+    );
 }

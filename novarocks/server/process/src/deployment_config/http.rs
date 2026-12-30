@@ -120,8 +120,8 @@ fn source(input: &RoleDirectory, key: &str) -> Source {
         .unwrap_or_else(|| input.source(FilePurpose::Server, key))
 }
 
-/// Without `web_ui_root`, the installation holding the UI files, every UI key
-/// remains an unsupported role property.
+/// `web_ui_root` is the installation that can hold the UI files. A worker has
+/// none, and its declarations refuse every UI key.
 pub(crate) fn http_policy(
     input: &mut RoleDirectory,
     web_ui_root: Option<&Path>,

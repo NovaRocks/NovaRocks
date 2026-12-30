@@ -589,17 +589,18 @@ async fn run_description(
         family,
         producer,
     };
-    let (result, relations) = cpu
-        .evaluate(move || input.run())
-        .await
-        .map_err(|failure| {
-            *health = Some(failure);
-            internal_error("Description CPU has no proven exit")
-        })??;
+    let (result, relations, references) =
+        cpu.evaluate(move || input.run())
+            .await
+            .map_err(|failure| {
+                *health = Some(failure);
+                internal_error("Description CPU has no proven exit")
+            })??;
     catalog
         .check_relation_access(&relations)
         .await
         .map_err(sql_error)?;
+    execution.cancellation().publish_references(references);
     Ok(result)
 }
 
@@ -626,8 +627,14 @@ struct DescriptionWrite {
     result_field: ResultField,
 }
 
-pub(crate) type DescriptionCpuResult =
-    Result<(OwnedLocalResult, Vec<novarocks_sql::compiler::AccessRecord>), QueryServiceError>;
+pub(crate) type DescriptionCpuResult = Result<
+    (
+        OwnedLocalResult,
+        Vec<novarocks_sql::compiler::AccessRecord>,
+        novarocks_sql::compiler::StatementReferences,
+    ),
+    QueryServiceError,
+>;
 
 impl DescriptionCpuInput {
     pub(crate) fn run(self) -> DescriptionCpuResult {
@@ -686,6 +693,7 @@ impl DescriptionCpuInput {
         Ok((
             self.producer.finish_prepaid(result, backing)?,
             described.relation_access,
+            described.references,
         ))
     }
 }

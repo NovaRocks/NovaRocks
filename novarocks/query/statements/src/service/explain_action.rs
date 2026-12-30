@@ -647,6 +647,7 @@ pub(super) fn build_explain_action(
         environment,
         ExplainActionAdmission {
             scope,
+            cancellation: cancellation.clone(),
             family,
             planning_cpu,
             prefix: None,
@@ -684,6 +685,7 @@ pub(super) fn build_explain_action(
 
 pub struct ExplainActionAdmission {
     pub scope: crate::cancellation::deadlines::StatementContext,
+    pub cancellation: crate::cancellation::QueryCancellationView,
     pub family: novarocks_result_types::ClientPresentationFamily,
     pub planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
     pub prefix: Option<Arc<dyn ExplainPrefix>>,
@@ -705,6 +707,7 @@ pub fn build_scoped_explain(
 ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
     let ExplainActionAdmission {
         scope,
+        cancellation,
         family,
         planning_cpu,
         prefix,
@@ -723,8 +726,11 @@ pub fn build_scoped_explain(
         .map_err(|error| internal_error(error.to_string()))?;
     let stage = StatementStageAdmission::new(scope.clone());
     let connector_source = crate::completion_custody::CoordinatorCompletionCustody::new();
-    let planning_cpu =
-        planning_cpu.unwrap_or_else(|| environment.compiler.new_planning_cpu_source());
+    let planning_cpu = planning_cpu.unwrap_or_else(|| {
+        environment
+            .compiler
+            .statement_planning_cpu_source(&cancellation)
+    });
     let close_prefix = prefix.clone();
     let close_connector_source = connector_source.clone();
     let close_cpu = planning_cpu.clone();

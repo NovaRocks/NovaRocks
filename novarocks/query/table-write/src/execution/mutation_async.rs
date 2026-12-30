@@ -39,8 +39,16 @@ type Target = novarocks_catalog::resolver::ResolvedTableTarget;
 /// Pure connector-signed preparation of the exact admitted UPDATE or MERGE.
 /// Its original signed facts remain stable through asynchronous preparation.
 pub enum PreparedMutationFacts {
-    Update(Box<PreparedUpdateMutation>),
+    Update(
+        Box<PreparedUpdateMutation>,
+        novarocks_sql::compiler::RelationPolicyFacts,
+    ),
     Merge(Box<PreparedMergeMutation>),
+}
+
+pub enum PreparedChange {
+    Direct(Result<u64, DmlError>),
+    Rows(PreparedMutationFacts),
 }
 
 pub async fn prepare_mutation_facts_async(
@@ -49,13 +57,14 @@ pub async fn prepare_mutation_facts_async(
     source: &str,
     target: &Target,
     target_ref: &str,
-    current_catalog: Option<&str>,
+    request: &novarocks_query::admitted_query_context::RequestContext,
     planning_pin: ConnectorControlPlanningPin,
     execution: QueryExecutionContext,
     connector_context: &ConnectorRequestContext,
     operation_id: ConnectorWriteOperationId,
-) -> Result<PreparedMutationFacts, crate::dml::error::DmlExecutionError> {
-    let binding = load_authorized_mutation_target(
+) -> Result<PreparedChange, DmlError> {
+    let current_catalog = request.session().current_catalog();
+    let (binding, policies) = load_authorized_mutation_target(
         state,
         &execution,
         statement,
@@ -65,6 +74,20 @@ pub async fn prepare_mutation_facts_async(
         source,
     )
     .await?;
+    if let OwnedMutationStatement::Update(stmt) = statement
+        && let Some(outcome) = complete_command(
+            state,
+            request,
+            &binding,
+            target,
+            stmt,
+            &policies,
+            connector_context,
+        )
+        .await?
+    {
+        return Ok(PreparedChange::Direct(outcome));
+    }
     // The same pure signers own strategy, base, complete target types and
     // assignment/partition admission. No second preparation or lease is minted.
     match statement {
@@ -79,7 +102,7 @@ pub async fn prepare_mutation_facts_async(
             operation_id,
         )
         .map(Box::new)
-        .map(PreparedMutationFacts::Update),
+        .map(|p| PreparedChange::Rows(PreparedMutationFacts::Update(p, policies))),
         OwnedMutationStatement::Merge(statement) => finish_merge_mutation_preparation(
             statement,
             target.clone(),
@@ -90,7 +113,7 @@ pub async fn prepare_mutation_facts_async(
             operation_id,
         )
         .map(Box::new)
-        .map(PreparedMutationFacts::Merge),
+        .map(|p| PreparedChange::Rows(PreparedMutationFacts::Merge(p))),
     }
 }
 
@@ -102,14 +125,25 @@ pub(super) async fn load_authorized_mutation_target(
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
     source: &str,
-) -> Result<crate::write_target::ConnectorWriteTargetBinding, DmlError> {
+) -> Result<
+    (
+        crate::write_target::ConnectorWriteTargetBinding,
+        novarocks_sql::compiler::RelationPolicyFacts,
+    ),
+    DmlError,
+> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_query::session_error::QueryServiceError;
     use novarocks_sql::analyze_error::AnalyzeError;
     let (mutation, span) = match statement {
-        OwnedMutationStatement::Update(update) => {
-            (crate::protection::WriteMutation::Update, update.table.span)
-        }
+        OwnedMutationStatement::Update(update) => (
+            if update.delete {
+                crate::protection::WriteMutation::Delete
+            } else {
+                crate::protection::WriteMutation::Update
+            },
+            update.table.span,
+        ),
         OwnedMutationStatement::Merge(merge) => {
             (crate::protection::WriteMutation::Merge, merge.table.span)
         }
@@ -145,67 +179,76 @@ pub(super) async fn load_authorized_mutation_target(
         binding.metadata(),
         connector_context.clone(),
     )?;
+    let explicit_branch = match statement {
+        OwnedMutationStatement::Update(u) => u.table.branch_is_explicit(),
+        OwnedMutationStatement::Merge(m) => m.table.branch_is_explicit(),
+    };
+    if explicit_branch && binding.derive_write_lease()?.keyed_dml().is_some() {
+        return Err("Keyed targets cannot select branches".into());
+    }
     use crate::execution::target_policy::{self, Operation};
     let kind = match statement {
+        OwnedMutationStatement::Update(u) if u.delete => Operation::Delete,
         OwnedMutationStatement::Update(_) => Operation::Update,
         OwnedMutationStatement::Merge(_) => Operation::Merge,
     };
-    target_policy::select(state, target, &binding, execution, connector_context, kind).await?;
-    Ok(binding)
+    let policies =
+        target_policy::select(state, target, &binding, execution, connector_context, kind).await?;
+    Ok((binding, policies))
 }
 
 impl PreparedMutationFacts {
     pub fn target(&self) -> &Target {
         match self {
-            Self::Update(p) => &p.target,
+            Self::Update(p, _) => &p.target,
             Self::Merge(p) => &p.target,
         }
     }
     pub fn target_ref(&self) -> &str {
         match self {
-            Self::Update(p) => &p.target_ref,
+            Self::Update(p, _) => &p.target_ref,
             Self::Merge(p) => &p.target_ref,
         }
     }
     pub fn execution(&self) -> &QueryExecutionContext {
         match self {
-            Self::Update(p) => &p.execution,
+            Self::Update(p, _) => &p.execution,
             Self::Merge(p) => &p.execution,
         }
     }
     pub fn context(&self) -> &ConnectorRequestContext {
         match self {
-            Self::Update(p) => &p.connector_context,
+            Self::Update(p, _) => &p.connector_context,
             Self::Merge(p) => &p.connector_context,
         }
     }
     fn strategy(&self) -> ConnectorRowMutationStrategy {
         match self {
-            Self::Update(p) => p.mode,
+            Self::Update(p, _) => p.mode,
             Self::Merge(p) => p.table_write_mode,
         }
     }
     fn columns(&self) -> &[novarocks_catalog_types::schema::ColumnDef] {
         match self {
-            Self::Update(p) => &p.target_columns,
+            Self::Update(p, _) => &p.target_columns,
             Self::Merge(p) => &p.target_columns,
         }
     }
     fn planning_pin(&self) -> &ConnectorControlPlanningPin {
         match self {
-            Self::Update(p) => &p.planning_pin,
+            Self::Update(p, _) => &p.planning_pin,
             Self::Merge(p) => &p.planning_pin,
         }
     }
     fn write(&self) -> &novarocks_connector_api::connector::ConnectorWrite {
         match self {
-            Self::Update(p) => &p.write,
+            Self::Update(p, _) => &p.write,
             Self::Merge(p) => &p.write,
         }
     }
     fn signed(&self) -> Result<&ConnectorRowMutationPreparation, String> {
         let preparations = match self {
-            Self::Update(p) => p.mor_preparations.as_ref(),
+            Self::Update(p, _) => p.mor_preparations.as_ref(),
             Self::Merge(p) => p.mor_preparations.as_ref(),
         }
         .ok_or_else(|| {
@@ -219,7 +262,10 @@ impl PreparedMutationFacts {
         state: &DmlExecutionKernel,
         receiving: Arc<WriteBeginReceiving>,
     ) -> Result<PreparedMorMutationWrite, DmlError> {
-        if self.strategy() != ConnectorRowMutationStrategy::MergeOnRead {
+        if !matches!(
+            self.strategy(),
+            Strategy::MergeOnRead | Strategy::PrimaryKey
+        ) {
             return Err("MOR preparation requires the signed merge-on-read strategy".into());
         }
         let catalog_properties = self.write().catalog_properties().cloned().ok_or_else(|| {
@@ -235,7 +281,9 @@ impl PreparedMutationFacts {
                 self.target(),
                 self.target_ref(),
                 novarocks_connector_api::connector::ConnectorWriteIntent::RowDelta,
-                mor_change_stream_input_request(self.columns(), self.signed()?.match_contract())?,
+                if self.strategy()==Strategy::PrimaryKey{
+                    keyed_input(self.signed()?.match_contract())?
+                }else{mor_change_stream_input_request(self.columns(), self.signed()?.match_contract())?},
                 novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::OrdinaryDml,
                 Some(self.signed()?.base_version().clone()),
                 novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::RowMutation {
@@ -253,27 +301,27 @@ impl PreparedMutationFacts {
         let (mut query, kind, assertion) = cpu
             .run("mutation_source", move |_| {
                 Ok::<_, DmlError>(match facts.as_ref() {
-                    Self::Update(p) => build_update_mor_producer(
+                    Self::Update(p, _) => build_update_mor_producer(
                         &p.target,
                         &p.stmt,
                         p.current_catalog.as_deref(),
                         &p.target_columns,
                         &p.target_ref,
-                        MutationIdentity::from_contract(facts.signed()?.match_contract())?,
+                        MutationIdentity::from_preparation(facts.signed()?)?,
                     )?,
                     Self::Merge(p) => build_merge_mor_producer(
                         &p.target,
                         &p.stmt,
                         &p.target_columns,
                         &p.target_ref,
-                        MutationIdentity::from_contract(facts.signed()?.match_contract())?,
+                        MutationIdentity::from_preparation(facts.signed()?)?,
                     )?,
                 })
             })
             .await?;
         let from = mutation_match_select(&mut query)?;
         let (target_factor, preparations, explicit_branch) = match self.as_ref() {
-            Self::Update(p) => {
+            Self::Update(p, _) => {
                 let target = match from {
                     novarocks_sql_parser::ast::Relation::Join(join) => join.left.as_mut(),
                     relation => relation,
@@ -312,6 +360,12 @@ impl PreparedMutationFacts {
             &self.target().table,
             explicit_branch.then(|| self.target_ref().to_owned()),
         );
+        let match_read = match self.as_ref() {
+            Self::Update(p, policies) if p.stmt.delete => {
+                match_read.with_target_policies(policies.clone())
+            }
+            _ => match_read,
+        };
         let bindings = Arc::new(WriteBindings::try_new()?);
         novarocks_catalog::query_bindings::register_row_mutation_current(
             &bindings,
@@ -355,7 +409,7 @@ impl PreparedMorMutationWrite {
             self.facts.planning_pin(),
             self.bindings.as_ref(),
         )?;
-        compile_routed_mutation_write(
+        let assembly = compile_routed_mutation_write(
             RoutedMutationWrite {
                 state: &self.state,
                 namespace,
@@ -373,7 +427,14 @@ impl PreparedMorMutationWrite {
             connector,
             options,
         )
-        .await
+        .await?;
+        if self.facts.strategy() == Strategy::PrimaryKey {
+            self.session
+                .prepare_writers(self.facts.context())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(assembly)
     }
 }
 
@@ -446,6 +507,7 @@ pub async fn compile_routed_mutation_write(
             |(_, _, assignments), _| Ok(assignments.clone()),
         )
         .await?;
+    cpu.publish_references(&bound);
     let workers = novarocks_query::preparation::planning::wait_for_workers(execution)
         .await
         .map_err(DmlError::from)?;
@@ -645,7 +707,7 @@ pub fn describe_mutation_write_assignments(
     })
 }
 
-fn bind_mutation_write_assignments(
+pub(super) fn bind_mutation_write_assignments(
     query: &ast::Query,
     kind: &DmlChangeStreamKind,
     control: &novarocks_sql::compiler::SqlCompileControl,
@@ -666,6 +728,9 @@ fn bind_mutation_write_assignments(
     use novarocks_sql::compiler::{SqlCompileError, SqlWriteAssignmentSite, SqlWriteAssignments};
     let (layout, clauses) = match kind {
         DmlChangeStreamKind::Delete { .. } => return Ok(None),
+        DmlChangeStreamKind::Keyed {
+            layout, clauses, ..
+        } => (layout, layout.action.map(|_| clauses)),
         DmlChangeStreamKind::Update { layout, .. } => (layout, None),
         DmlChangeStreamKind::Merge {
             layout, clauses, ..
@@ -719,7 +784,11 @@ fn bind_mutation_write_assignments(
     sites.sort_unstable_by_key(SqlWriteAssignmentSite::output_ordinal);
     let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), control)?;
     let assignments = if let Some(clauses) = clauses {
-        assignments.for_merge(layout.clone(), clauses.clone())
+        assignments.for_merge(
+            layout.clone(),
+            clauses.clone(),
+            matches!(kind, DmlChangeStreamKind::Merge { .. }),
+        )
     } else {
         assignments
     };
@@ -734,3 +803,186 @@ fn bind_mutation_write_assignments(
 #[cfg(test)]
 #[path = "mutation_async/typed_assignment_tests.rs"]
 mod typed_assignment_tests;
+
+fn literal(
+    expr: &ast::Expr,
+) -> Option<novarocks_connector_api::connector::keyed_dml::CommandValue> {
+    use ast::LiteralKind as L;
+    use novarocks_connector_api::connector::keyed_dml::CommandValue as V;
+    let (expr, negative) = match expr {
+        ast::Expr::Unary(u) if u.operator == ast::UnaryOperator::Minus => {
+            (u.expression.as_ref(), true)
+        }
+        _ => (expr, false),
+    };
+    let ast::Expr::Literal(l) = expr else {
+        return None;
+    };
+    Some(match &l.kind {
+        L::Long {
+            parsed_value: n, ..
+        } => V::Integer(if negative { n.checked_neg()? } else { *n }),
+        L::Decimal(s)
+            if s.split_once('.').is_some_and(|(whole, fraction)| {
+                !whole.is_empty()
+                    && !fraction.is_empty()
+                    && whole
+                        .bytes()
+                        .chain(fraction.bytes())
+                        .all(|v| v.is_ascii_digit())
+            }) =>
+        {
+            V::Decimal(if negative { format!("-{s}") } else { s.clone() })
+        }
+        L::String(s) if !negative => V::Text(s.clone()),
+        L::Binary(v) if !negative => V::Binary(v.clone()),
+        L::Boolean(b) if !negative => V::Boolean(*b),
+        L::Null if !negative => V::Null,
+        _ => return None,
+    })
+}
+
+async fn complete_command(
+    state: &DmlExecutionKernel,
+    request: &novarocks_query::admitted_query_context::RequestContext,
+    binding: &crate::write_target::ConnectorWriteTargetBinding,
+    target: &Target,
+    stmt: &PreparedUpdateStatement,
+    policies: &novarocks_sql::compiler::RelationPolicyFacts,
+    context: &ConnectorRequestContext,
+) -> Result<Option<Result<u64, DmlError>>, DmlError> {
+    use novarocks_connector_api::connector::keyed_dml::*;
+    use novarocks_sql::compiler::DeleteAbsorption;
+    let lease = binding.derive_write_lease()?;
+    let Some(api) = lease.keyed_dml() else {
+        return Ok(None);
+    };
+    if !policies.filters.is_empty() || stmt.source.is_some() || stmt.alias.is_some() {
+        return Ok(None);
+    }
+    let columns = binding.dml_target_columns()?;
+    let ordinals =
+        validate_update_assignments(&stmt.assignments, &columns).map_err(DmlError::Analyze)?;
+    let Some(values) = ordinals
+        .iter()
+        .zip(&stmt.assignments)
+        .map(|(&n, a)| {
+            let expr = match &a.value {
+                ast::Expr::Parameter(param) => request
+                    .execution()
+                    .prepared_parameters()?
+                    .argument_at(param.span)?,
+                value => value,
+            };
+            Some((columns[n].name.clone(), literal(expr)?))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let mut filter = CommandFilter(Vec::new());
+    if let Some(predicate) = &stmt.selection {
+        let facts = state.source();
+        let result = crate::execution::delete::absorption::command_predicate(
+            state,
+            target,
+            binding,
+            predicate,
+            policies.clone(),
+            request,
+            context,
+            facts.as_ref(),
+        )
+        .await;
+        facts
+            .close()
+            .await
+            .map_err(|_| "Mutation predicate preparation did not close".to_string())?;
+        match result?.0 {
+            DeleteAbsorption::Empty => return Ok(Some(Ok(0))),
+            DeleteAbsorption::RowLevel => return Ok(None),
+            DeleteAbsorption::AllRows => {}
+            DeleteAbsorption::Filter(need) => {
+                if need
+                    .predicates()
+                    .iter()
+                    .any(|p| !p.extraction_exact() || !p.exact_eligible())
+                {
+                    return Ok(None);
+                }
+                let domains = need
+                    .filter()
+                    .summary()
+                    .domains()
+                    .ok_or("Missing exact command filter")?;
+                for (index, domain) in domains {
+                    let column = need
+                        .columns()
+                        .get(*index as usize)
+                        .ok_or("Missing exact command column")?;
+                    filter.0.push((column.name().to_owned(), domain.clone()));
+                }
+            }
+        }
+    }
+    let command = if stmt.delete {
+        TableCommand::Delete(filter)
+    } else {
+        TableCommand::Update(values, filter)
+    };
+    Ok(
+        match api.command(binding.metadata(), command, context).await {
+            Ok(CommandChoice::RowLevel) => None,
+            Ok(CommandChoice::Counted(n)) => Some(Ok(n)),
+            Ok(CommandChoice::NoCount) => Some(Err("Mutation command requires a count".into())),
+            Err(e) => Some(Err(
+                novarocks_query::session_error::QueryServiceError::from_failure_cause(
+                    novarocks_failure_types::SharedFailureCause::new(e),
+                )
+                .into(),
+            )),
+        },
+    )
+}
+
+fn keyed_input(
+    contract: &novarocks_connector_api::connector::ConnectorMutationMatchContract,
+) -> Result<novarocks_connector_api::connector::ConnectorWriteInputRequest, String> {
+    use arrow::datatypes::Field;
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
+    use novarocks_scalar_types::FunctionValueType;
+    let field = |name: &str, value: FunctionValueType| {
+        ConnectorWriteFieldRequest::try_new_typed(
+            Field::new(name, value.data_type().clone(), value.nullable()),
+            value,
+        )
+        .map_err(|e| e.to_string())
+    };
+    let mut fields = Vec::new();
+    for column in contract.after_fields() {
+        fields.push(field(
+            column.field().name(),
+            column
+                .execution_type()
+                .ok_or("Missing change column type")?
+                .clone(),
+        )?);
+    }
+    for key in contract.identity_fields() {
+        let value = key
+            .execution_type()
+            .ok_or("Missing locator type")?
+            .with_nullable(true)
+            .map_err(|e| e.to_string())?;
+        fields.push(field(key.field().name(), value)?);
+    }
+    let mut name = "__nr_clause".to_string();
+    while fields
+        .iter()
+        .any(|f| f.field().name().eq_ignore_ascii_case(&name))
+    {
+        name.push('_')
+    }
+    fields.push(field(&name, FunctionValueType::new(DataType::Int64, true))?);
+    Ok(novarocks_connector_api::connector::ConnectorWriteInputRequest::Data { fields })
+}

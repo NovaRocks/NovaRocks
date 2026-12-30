@@ -54,10 +54,15 @@ pub(crate) use novarocks_functions::FunctionVolatility;
 pub(crate) const ASSERT_TRUE_ID: &str = "builtin.scalar/assert_true/v1";
 
 pub(crate) const ASSERT_INSERT_ROW_ID: &str = "builtin.scalar/assert_insert_row/v1";
+pub(crate) const ASSERT_SCALAR_SUBQUERY_ID: &str = "builtin.scalar/assert_scalar_subquery/v1";
 pub(crate) fn is_assertion(id: &str) -> bool {
-    matches!(id, ASSERT_TRUE_ID | ASSERT_INSERT_ROW_ID)
+    matches!(
+        id,
+        ASSERT_TRUE_ID | ASSERT_INSERT_ROW_ID | ASSERT_SCALAR_SUBQUERY_ID
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn bind_assert_true(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arguments: &[FunctionArgument],

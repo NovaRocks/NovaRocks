@@ -66,13 +66,6 @@ pub(super) fn resolve_target(
     // Resolve only local catalog admission facts.
     let target =
         resolve_existing_table_target(state, table_name, current_catalog, current_database)?;
-    if target.connector_name.as_str() != "iceberg" {
-        return Err((format!(
-            "phase 1 DELETE only supports iceberg backends, got `{}`",
-            target.connector_name.as_str()
-        ))
-        .into());
-    }
     Ok((target, target_ref.to_owned()))
 }
 

@@ -214,14 +214,19 @@ impl NodeTask {
             NodeJob::Materialize => Input::MaterializationExited,
             NodeJob::Execute(task) => {
                 let row = &self.tasks[&task];
-                let counters = Some(row.execution.statistics.counters());
+                // The Task retains any early writes when the job unwinds.
+                let counters = row.execution.statistics.counters();
                 let input = if failed {
                     Input::JobPanicked(JobPanic::Execute {
                         task,
                         failure: task_failure(task),
+                        counters: Box::new(counters),
                     })
                 } else {
-                    Input::ExecutionExited { task, counters }
+                    Input::ExecutionExited {
+                        task,
+                        counters: Some(counters),
+                    }
                 };
                 self.finish_execution(task);
                 input

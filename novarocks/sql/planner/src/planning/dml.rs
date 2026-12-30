@@ -26,6 +26,7 @@ pub use crate::analyzer::iceberg_ref::{IcebergRefSuffix, split_ref_suffix};
 use crate::column_value_type::ColumnValueType;
 pub use crate::planner::distributed::write::ConnectorWriteInputBinding;
 
+mod keyed;
 mod source;
 pub use source::{InsertIo, begin_insert_io};
 
@@ -1297,6 +1298,14 @@ pub struct DmlMergeClause {
 
 #[derive(Clone, Debug)]
 pub enum DmlChangeStreamKind {
+    /// One row per selected clause. The first `keys` child slots carry
+    /// original locator values, even when a new key is assigned.
+    Keyed {
+        layout: DmlMatchLayout,
+        target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
+        keys: usize,
+        clauses: Vec<DmlMergeClause>,
+    },
     Delete {
         position_input: [usize; 4],
     },
@@ -1631,6 +1640,71 @@ impl DmlFinalChangeStreamPlan {
     }
 }
 
+fn build_dml_change_events(
+    kind: DmlChangeStreamKind,
+    tree: crate::optimizer::OptimizedOperatorNode,
+    control: &crate::compiler::SqlCompileControl,
+    functions: &dyn crate::compiler::SqlFunctionCatalog,
+    keyed_assert: &mut Option<DmlPreExpandKeyedAssert>,
+) -> Result<crate::optimizer::OptimizedOperatorNode, crate::compiler::SqlCompileError> {
+    let producer = match kind {
+        DmlChangeStreamKind::Keyed {
+            layout,
+            target_columns,
+            keys,
+            clauses,
+        } => {
+            let (producer, applicability) = keyed::expand(
+                tree,
+                &target_columns,
+                keys,
+                clauses,
+                control,
+                layout,
+                functions,
+            )?;
+            if let Some(ordinal) = applicability {
+                let assertion = keyed_assert
+                    .as_mut()
+                    .ok_or("Keyed MERGE requires a duplicate-match assertion")?;
+                assertion.applicability_output_ordinal = Some(ordinal);
+            }
+            producer
+        }
+        DmlChangeStreamKind::Delete { position_input } => {
+            if keyed_assert.is_some() {
+                return Err("plain DELETE does not accept a matched-row assertion".into());
+            }
+            build_delete_change_event_expand(tree, position_input, control)?
+        }
+        DmlChangeStreamKind::Update {
+            layout,
+            target_columns,
+        } => build_update_change_event_expand(tree, &target_columns, control, layout)?,
+        DmlChangeStreamKind::Merge {
+            layout,
+            target_columns,
+            clauses,
+            primary,
+        } => {
+            let (producer, applicability_ordinal) = build_merge_change_event_expand(
+                tree,
+                &target_columns,
+                clauses,
+                primary,
+                control,
+                layout,
+                functions,
+            )?;
+            if let Some(assertion) = keyed_assert {
+                assertion.applicability_output_ordinal = Some(applicability_ordinal);
+            }
+            producer
+        }
+    };
+    Ok(producer)
+}
+
 /// Optimize a generated change stream and state every connector read before
 /// its writer graph is lowered against the frozen connector facts.
 pub fn begin_final_dml_change_stream(
@@ -1650,43 +1724,13 @@ pub fn begin_final_dml_change_stream(
         .into_optimized_output()
         .map_err(|_| "change-stream intent did not produce an optimized SQL plan".to_string())?;
     let mut keyed_assert = request.pre_expand_keyed_assert;
-    let mut producer = match request.kind {
-        DmlChangeStreamKind::Delete { position_input } => {
-            if keyed_assert.is_some() {
-                return Err("plain DELETE does not accept a matched-row assertion".into());
-            }
-            build_delete_change_event_expand(compiled.optimized_tree, position_input, &control)?
-        }
-        DmlChangeStreamKind::Update {
-            layout,
-            target_columns,
-        } => build_update_change_event_expand(
-            compiled.optimized_tree,
-            &target_columns,
-            &control,
-            layout,
-        )?,
-        DmlChangeStreamKind::Merge {
-            layout,
-            target_columns,
-            clauses,
-            primary,
-        } => {
-            let (producer, applicability_ordinal) = build_merge_change_event_expand(
-                compiled.optimized_tree,
-                &target_columns,
-                clauses,
-                primary,
-                &control,
-                layout,
-                compiled.function_catalog.as_ref(),
-            )?;
-            if let Some(assertion) = &mut keyed_assert {
-                assertion.applicability_output_ordinal = Some(applicability_ordinal);
-            }
-            producer
-        }
-    };
+    let mut producer = build_dml_change_events(
+        request.kind,
+        compiled.optimized_tree,
+        &control,
+        compiled.function_catalog.as_ref(),
+        &mut keyed_assert,
+    )?;
     attach_change_write_inputs(&mut producer, &request.routes, &control)?;
     let effect_output_ordinal = producer
         .output_columns
@@ -1721,43 +1765,13 @@ pub fn compile_final_dml_change_stream(
         .into_optimized_output()
         .map_err(|_| "change-stream intent did not produce an optimized SQL plan".to_string())?;
     let mut keyed_assert = request.pre_expand_keyed_assert;
-    let producer = match request.kind {
-        DmlChangeStreamKind::Delete { position_input } => {
-            if keyed_assert.is_some() {
-                return Err("plain DELETE does not accept a matched-row assertion".into());
-            }
-            build_delete_change_event_expand(compiled.optimized_tree, position_input, &control)?
-        }
-        DmlChangeStreamKind::Update {
-            layout,
-            target_columns,
-        } => build_update_change_event_expand(
-            compiled.optimized_tree,
-            &target_columns,
-            &control,
-            layout,
-        )?,
-        DmlChangeStreamKind::Merge {
-            layout,
-            target_columns,
-            clauses,
-            primary,
-        } => {
-            let (producer, applicability_ordinal) = build_merge_change_event_expand(
-                compiled.optimized_tree,
-                &target_columns,
-                clauses,
-                primary,
-                &control,
-                layout,
-                compiled.function_catalog.as_ref(),
-            )?;
-            if let Some(assertion) = &mut keyed_assert {
-                assertion.applicability_output_ordinal = Some(applicability_ordinal);
-            }
-            producer
-        }
-    };
+    let producer = build_dml_change_events(
+        request.kind,
+        compiled.optimized_tree,
+        &control,
+        compiled.function_catalog.as_ref(),
+        &mut keyed_assert,
+    )?;
     seal_final_change_stream_producer(
         producer,
         request.routes,
@@ -2130,7 +2144,17 @@ fn attach_change_write_inputs(
         ) {
             continue;
         }
-        for field in &route.sink.0.contract.target.fields {
+        // The signed projection owns each declaration. A user column can
+        // have the same spelling as an internal key or clause marker.
+        let fields = &route.sink.0.contract.target.fields;
+        if fields.len() != route.input_ordinals.len() {
+            return Err("change-stream route input width differs from its target".into());
+        }
+        for (source, field) in route.input_ordinals.iter().zip(fields) {
+            let column = producer
+                .output_columns
+                .get(source.input_ordinal() as usize)
+                .ok_or("change-stream writer declaration is outside the producer output")?;
             let input = field
                 .column
                 .declared_value_type_observed::<ContractLoweringError>(|| {
@@ -2143,8 +2167,7 @@ fn attach_change_write_inputs(
                 input,
                 storage: field.storage_type.clone(),
             };
-            if let Some(original) =
-                declarations.insert(field.column.name.as_str(), declaration.clone())
+            if let Some(original) = declarations.insert(column.column_id, declaration.clone())
                 && original != declaration
             {
                 return Err("change-stream routes disagree on their complete write input".into());
@@ -2160,12 +2183,7 @@ fn attach_change_write_inputs(
             if assignment.expr.is_none() {
                 continue;
             }
-            let output = expand
-                .output_columns
-                .iter()
-                .find(|output| output.column_id == assignment.output_column_id)
-                .ok_or_else(|| "change-stream assignment lost its original output".to_owned())?;
-            if let Some(declaration) = declarations.get(output.name.as_str()) {
+            if let Some(declaration) = declarations.get(&assignment.output_column_id) {
                 assignment.write_input = Some(declaration.clone());
             }
         }
@@ -2535,12 +2553,12 @@ fn build_merge_change_event_expand(
     Ok((expanded, applicability_ordinal))
 }
 
-/// Append the matched-target scope after action selection, preserving the
-/// exact file occurrence independently of whether a WHEN clause selected an action.
+/// Mark rows with a target by its non-null locator, independently of WHEN.
+/// A left join null-extends the locator only for unmatched source rows.
 fn project_merge_assertion_applicability(
     child: crate::optimizer::OptimizedOperatorNode,
     arena: &mut crate::optimizer::scalar::ScalarArena,
-    file_ordinal: usize,
+    locator_ordinal: usize,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(crate::optimizer::OptimizedOperatorNode, usize), crate::compiler::SqlCompileError> {
     use crate::optimizer::operator::{Operator, ProjectOp, ScalarProjectItem};
@@ -2571,16 +2589,16 @@ fn project_merge_assertion_applicability(
             })
         })
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?;
-    let file = child_expr(
+    let locator = child_expr(
         arena,
         &output_columns,
-        file_ordinal,
-        "MERGE old file",
+        locator_ordinal,
+        "MERGE target locator",
         control,
     )?;
     let expr = arena.intern_observed(
         crate::optimizer::scalar::ScalarNode::IsNull {
-            child: file,
+            child: locator,
             negated: true,
         },
         mask.value_type.clone(),
@@ -2649,6 +2667,26 @@ type ChangeOutputs = (
     crate::analysis::OutputColumn,
 );
 
+fn nullable_change_value(
+    column: &novarocks_catalog_types::schema::ColumnDef,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<novarocks_scalar_types::FunctionValueType, crate::compiler::SqlCompileError> {
+    // An event can leave a global occurrence unassigned. A selected value
+    // still has its complete, independently declared write obligation.
+    let declared = column
+        .declared_value_type_observed::<crate::planner::distributed::build::ContractLoweringError>(
+            || {
+                control
+                    .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
+                    .map_err(Into::into)
+            },
+        )
+        .map_err(final_lowering_error)?;
+    declared
+        .with_nullable(true)
+        .map_err(|err| final_lowering_error(err.into()))
+}
+
 fn allocate_change_outputs(
     node: &crate::optimizer::OptimizedOperatorNode,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
@@ -2681,18 +2719,7 @@ fn allocate_change_outputs(
     let targets = target_columns
         .iter()
         .map(|column| {
-            // The catalog declaration, rather than its Arrow carrier, owns
-            // every root/nested domain. Event rows may leave this occurrence
-            // unassigned; connector NOT NULL remains the writer's row obligation.
-            let declared = column.declared_value_type_observed::<
-                crate::planner::distributed::build::ContractLoweringError,
-            >(|| {
-                control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 1)
-                    .map_err(Into::into)
-            }).map_err(final_lowering_error)?;
-            let value_type = declared
-                .with_nullable(true)
-                .map_err(|error| final_lowering_error(error.into()))?;
+            let value_type = nullable_change_value(column, control)?;
             Ok(allocate(&column.name, value_type, false))
         })
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?;

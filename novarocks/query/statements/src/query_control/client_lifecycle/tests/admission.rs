@@ -471,7 +471,7 @@ fn drain_counts_registration_and_first_claim_without_an_admission_request() {
         f.service.register_client_query(
             f.service.mint_client_query_id(),
             crate::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             f.at(2),
         ),
@@ -668,4 +668,84 @@ async fn prepared_statement_includes_group_configuration_only_in_dispatch_time()
     assert_eq!(history.queued, row.queued);
     assert_eq!(history.resource_group_wait, row.resource_group_wait);
     assert_eq!(service.admission.snapshot().admitted_queries, 0);
+}
+
+#[test]
+fn statement_facts_are_entered_once_and_leave_with_their_history_row() {
+    use novarocks_resource_group_types::QueryType;
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 0,
+        min_expire_age: Duration::from_millis(10),
+        ..Default::default()
+    }));
+    let properties = |value: &str| [("query_priority".to_owned(), value.to_owned())].into();
+    let registration = fixture
+        .service
+        .register_client_query(
+            fixture.service.mint_client_query_id(),
+            crate::identity::StatementIdentity::declared("root").unwrap(),
+            ClientQuerySubmission {
+                client_tags: ["b".to_owned(), "a".to_owned()].into_iter().collect(),
+                properties: properties("2"),
+                client_address: Some("192.0.2.9".into()),
+                ..Default::default()
+            },
+            None,
+            fixture.created,
+        )
+        .unwrap();
+    let facts = registration.facts().unwrap();
+    assert_eq!(facts.properties(), &properties("2"));
+    assert!(facts.query_type().is_none() && facts.time_zone().is_none());
+    assert!(facts.update_type().is_none() && facts.warnings().is_empty());
+
+    let session = |zone, value: &str| ClientQuerySession {
+        time_zone: zone,
+        properties: properties(value),
+    };
+    let text: Arc<str> = "SELECT 1".into();
+    facts.record_parsed(Some(QueryType::Select), Some(&text));
+    facts.record_parsed(Some(QueryType::Insert), Some(&"SELECT 2".into()));
+    facts.record_session(session("UTC", "3"));
+    assert_eq!(facts.time_zone(), Some("UTC"));
+    facts.record_statement_session(session("Asia/Tokyo", "7"));
+    facts.record_statement_session(session("UTC", "8"));
+    facts.record_update_type(None);
+    facts.record_update_type(Some("INSERT"));
+    facts.record_update_type(Some("DELETE"));
+    assert_eq!(facts.query_type(), Some(QueryType::Select));
+    assert_eq!(facts.prepared_text(), Some("SELECT 1"));
+    assert_eq!(facts.time_zone(), Some("Asia/Tokyo"));
+    assert_eq!(facts.properties(), &properties("7"));
+    assert_eq!(facts.update_type(), Some("INSERT"));
+    assert!(!format!("{facts:?}").contains("192.0.2.9"));
+
+    let weak = Arc::downgrade(&facts);
+    drop(facts);
+    fixture
+        .service
+        .settle_client_query(&registration, user_canceled(), fixture.at(1))
+        .unwrap();
+    let status = fixture.service.client_query_history_status().unwrap();
+    assert_eq!(status.rows, 1);
+    assert!(status.facts_bytes > "SELECT 1".len());
+    let ClientQueryDetailLookup::Found(detail) = fixture.service.observe_client_query_detail(
+        "root",
+        registration.id().as_str(),
+        false,
+        fixture.at(2),
+    ) else {
+        panic!("history keeps the statement");
+    };
+    assert!(Arc::ptr_eq(&detail.facts, &weak.upgrade().unwrap()));
+    assert!(
+        detail.observation.finishing.is_none(),
+        "a query that never succeeded has no finishing time"
+    );
+    drop(detail);
+    let status = fixture
+        .service
+        .evict_client_query_history(fixture.at(20).monotonic);
+    assert_eq!((status.rows, status.facts_bytes), (0, 0));
+    assert!(weak.upgrade().is_none() && registration.facts().is_none());
 }

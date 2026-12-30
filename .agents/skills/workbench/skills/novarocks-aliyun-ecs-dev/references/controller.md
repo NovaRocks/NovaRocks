@@ -12,7 +12,7 @@ aliyun sts GetCallerIdentity --profile "$ALIBABA_CLOUD_PROFILE"
 workbench version
 ```
 
-首次配置或认证过期时，由用户执行 `aliyun configure --mode OAuth --profile "$ALIBABA_CLOUD_PROFILE"`，在浏览器完成登录。Workbench 首次配置用 `workbench config --mode AliyunCLI --profile "$ALIBABA_CLOUD_PROFILE"`，选择复用上述阿里云 CLI profile。控制端 OAuth 用于申请、查询和释放实例；来宾读写任务数据使用实例 RAM 角色。登录缓存、临时令牌和私钥留在各自持有端。[阿里云 CLI OAuth](https://help.aliyun.com/zh/cli/oauth-credentials) · [Workbench CLI](https://help.aliyun.com/zh/ecs/user-guide/connect-to-an-instance-through-workbench-cli/)
+首次配置或认证过期时，由用户执行 `aliyun configure --mode OAuth --profile "$ALIBABA_CLOUD_PROFILE"`，在浏览器完成登录。Workbench 首次配置用 `workbench config --mode AliyunCLI --profile "$ALIBABA_CLOUD_PROFILE"`，选择复用上述阿里云 CLI profile。控制端 OAuth 用于申请、查询、续期和释放实例。来宾读写任务数据使用实例 RAM 角色。登录缓存、临时令牌和私钥留在各自持有端。[阿里云 CLI OAuth](https://help.aliyun.com/zh/cli/oauth-credentials) · [Workbench CLI](https://help.aliyun.com/zh/ecs/user-guide/connect-to-an-instance-through-workbench-cli/)
 
 已有 operator venv 时直接使用其 Python。新建时从可信控制端的依赖锁安装。
 
@@ -51,6 +51,16 @@ aliyun ecs DescribeLaunchTemplateVersions --profile "$ALIBABA_CLOUD_PROFILE" \
 | `deadline`、`launch_overrides` | 为编译测试、上传和释放留出时间。按部署给出所需安全组、交换机等，默认沿用模板的购买方式。 |
 | `work_disk` | 指定 `zone_id`、`category=cloud_essd`、`performance_level=PL0` 和新盘的 `size_gib`。指定已有盘时按实际容量登记。 |
 | `cargo_registry` | 独立工作盘部署的可选顶层字段。默认 `aliyun`，显式选择官方源用 `crates-io`。 |
+
+## 托管实例续期
+
+按[原机续期](../SKILL.md#原机续期)运行。旧控制端缺少 `dev-extend` 时，切换到支持它的可信 checkout，沿用原部署、任务和 `preparation_sha`。同一任务的续期、新轮提交和关闭串行执行。不改镜像、不切换抢占策略、不新建任务。制镜、镜像资格验证和 G16 单批次不使用这个入口。
+
+1. 从 `dev-status` 取原机 ID 和两项期限。新 `auto_release` 等于预计需要工作到的时间加上原来的 `auto_release - deadline`，向上取整到 UTC 整分钟，格式为 `YYYY-MM-DDTHH:MM:00Z`。例如 09:05 UTC 时工作截止 09:12、自动释放 09:42，还需多用一小时，就把自动释放延到 10:42，工作截止同步到 10:12。原工作截止已过、原机仍在自动释放前运行时，也可以续期。
+2. [ModifyInstanceAutoReleaseTime](https://help.aliyun.com/zh/ecs/developer-reference/api-ecs-2014-05-26-modifyinstanceautoreleasetime) 支持按量和抢占式实例，需要控制端有 `ecs:ModifyInstanceAutoReleaseTime` 权限。新释放时间须比当前时间至少晚 30 分钟、至多晚三年。原机只剩几分钟也能申请。延期不增加抢占保护期。[抢占式实例仍可能因库存或价格被回收](https://help.aliyun.com/zh/ecs/instance-management-and-operations-faqs)。若 `OperationLocks` 显示 `Recycling`，优先保存现场并核实回收状态。
+3. 控制端先在原尝试下追加续期请求，用原实例 ID 修改并回读 `AutoReleaseTime`，确认后追加回执。核对本地 `extend.json` 与 `dev-status`。启动时的 `deadline` 标签和 `open.json` 保留原值。后续新轮次使用新期限，已经写入 `request.json` 的轮次沿用其原截止时间和 systemd 的 `RuntimeMaxSec`。
+4. 断线或回执未确认时，从本次证据目录的 `invocation.json` 取原实例 ID 和原目标时间，按相同参数重试。已生效的延期不会叠加。任务已进入关闭流程时，只能补记云端已生效的原申请，再继续收尾。续期被明确拒绝或原目标已过有效窗口时，先核实原机仍按旧时间释放，再按需要选新目标。遇到权限或实例状态异常，记录错误并暂停提交，不擅自改权限、取消自动释放、释放原机或另开一台。
+5. 续期后恢复旧请求时，如果原截止时间已过且确认从未派发，控制端将该轮记为 `not_started`。核对后用新 `--request-id` 提交未完成的工作。已派发或结果不明时继续用 `dev-status --follow` 查原轮次。
 
 ## 冷机与预制机
 

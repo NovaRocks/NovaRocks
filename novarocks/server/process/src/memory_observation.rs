@@ -369,7 +369,7 @@ pub fn purge_all_arenas() -> Result<(), PurgeError> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_resident_bytes() -> Option<u64> {
+pub(crate) fn process_resident_bytes() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     // SAFETY: `sysconf` has no preconditions.
     let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
@@ -389,7 +389,7 @@ fn resident_bytes_from_statm(statm: &str, page_size: u64) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_resident_bytes() -> Option<u64> {
+pub(crate) fn process_resident_bytes() -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_taskinfo>()).ok()?;
     // SAFETY: the buffer is one `proc_taskinfo` of exactly `size` bytes, which
@@ -411,7 +411,7 @@ fn process_resident_bytes() -> Option<u64> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn process_resident_bytes() -> Option<u64> {
+pub(crate) fn process_resident_bytes() -> Option<u64> {
     None
 }
 

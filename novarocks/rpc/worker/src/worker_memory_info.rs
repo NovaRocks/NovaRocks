@@ -15,25 +15,25 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A single in-memory read on the original authenticated Control listener.
+//! In-memory reads of this process on the original authenticated Control listener.
 
 use std::{sync::Arc, time::Instant};
 
-use novarocks_cluster_types::WorkerProcessId;
+use novarocks_cluster_types::{NodeReader, WorkerProcessId};
 use novarocks_execution_types::QueryId;
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
-use novarocks_rpc_codec::{ProtocolError, ProtocolErrorKind, memory_info::MemoryInfoRequest};
+use novarocks_rpc_codec::{
+    ProtocolError, ProtocolErrorKind, memory_info::MemoryInfoRequest, node_status,
+};
 use novarocks_rpc_trust::{AuthenticatedRpcCaller, RpcProcessIdentity};
 use tonic::{Request, Status};
 
 use crate::rpc_ingress::RpcIngressOwnership;
 
-pub(super) fn respond(
-    request: Request<proto::GetMemoryInfoRequest>,
-    process_id: WorkerProcessId,
-    manager: Option<&LocalMemoryManager>,
-) -> Result<proto::GetMemoryInfoResponse, Status> {
+/// Both process reads accept only a coordinator on the Control ingress. The
+/// result is the response limit of that ingress.
+fn admit<T>(request: &Request<T>) -> Result<usize, Status> {
     match request
         .extensions()
         .get::<AuthenticatedRpcCaller>()
@@ -42,22 +42,44 @@ pub(super) fn respond(
         Some(RpcProcessIdentity::Coordinator(_)) => {}
         Some(RpcProcessIdentity::Worker(_)) => {
             return Err(Status::permission_denied(
-                "only a coordinator may read worker memory",
+                "only a coordinator may read a worker process",
             ));
         }
         None => {
             return Err(Status::unauthenticated(
-                "worker memory requires an authenticated process identity",
+                "reading a worker process requires an authenticated process identity",
             ));
         }
     }
     let ingress = request.extensions().get::<Arc<RpcIngressOwnership>>();
     let limit = ingress
         .and_then(|owner| owner.control_response_max_bytes())
-        .ok_or_else(|| Status::failed_precondition("worker memory requires control ingress"))?;
+        .ok_or_else(|| {
+            Status::failed_precondition("reading a worker process requires control ingress")
+        })?;
     if ingress.is_some_and(|owner| Instant::now() >= owner.deadline()) {
-        return Err(Status::deadline_exceeded("worker memory request expired"));
+        return Err(Status::deadline_exceeded("worker process read expired"));
     }
+    Ok(limit)
+}
+
+pub(super) fn node_status(
+    request: Request<proto::GetNodeStatusRequest>,
+    process_id: WorkerProcessId,
+    reader: Option<&NodeReader>,
+) -> Result<proto::GetNodeStatusResponse, Status> {
+    admit(&request)?;
+    node_status::check_request(request.get_ref(), process_id).map_err(status)?;
+    let read = reader.ok_or_else(|| Status::unavailable("worker node reading is unavailable"))?;
+    Ok(node_status::respond(process_id, read()))
+}
+
+pub(super) fn respond(
+    request: Request<proto::GetMemoryInfoRequest>,
+    process_id: WorkerProcessId,
+    manager: Option<&LocalMemoryManager>,
+) -> Result<proto::GetMemoryInfoResponse, Status> {
+    let limit = admit(&request)?;
     let request = MemoryInfoRequest::parse_for_worker(request.into_inner(), process_id, limit)
         .map_err(status)?;
     let snapshot = manager

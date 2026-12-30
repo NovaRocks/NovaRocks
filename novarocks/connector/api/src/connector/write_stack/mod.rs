@@ -22,7 +22,7 @@
 //! writer execution, independent commit fragments, and coordinator receiving
 //! before publication.
 //!
-//! The production flow it describes has exactly one shape:
+//! All targets hand their success fragments to the coordinator:
 //!
 //! ```text
 //! FE begin_write
@@ -31,9 +31,11 @@
 //!   -> one Root BE TableFinishOperator (bounded aggregation only)
 //!   -> RESULT_SINK / FetchResult
 //!   -> FE arrive_write_fragments / confirm_write_received
-//!   -> FE finish_write (the only external commit)
+//!   -> FE finish_write (final publication of staged artifacts)
 //! ```
 //!
+//! Direct batches can take effect before finish on explicitly admitted targets.
+//! Their effects travel in Task reports independently of these fragments.
 //! The RPC codec validates public write envelopes at the FE/BE boundary.
 //! The selected connector's codec interprets the private payload.
 //!
@@ -97,7 +99,8 @@ pub use session::{
 };
 pub use target::{validate_dense_target_ordinals, validate_query_target_ordinals};
 pub use writer::{
-    ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorPositionShardSource,
-    ConnectorPreparedWriter, ConnectorPreparedWriterFinish, ConnectorWriteExecution,
-    ConnectorWriteExecutionFactory, ConnectorWriterPhysicalContext,
+    ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorPendingWrite,
+    ConnectorPositionShardSource, ConnectorPreparedWriter, ConnectorPreparedWriterFinish,
+    ConnectorWriteEffects, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
+    ConnectorWriterPhysicalContext,
 };

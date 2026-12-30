@@ -156,7 +156,7 @@ impl MvWritePreparationCustody {
             .map_err(|error| MvWritePreparationFailure::Domain(contract_error(error)))
     }
     fn install_phase(&mut self, request: MvWriteActivationRequest) {
-        let original = MvWriteActivationOriginal::new(request);
+        let original = MvWriteActivationOriginal::planning(request, self.execution.cancellation());
         assert!(
             self.turn.install_activation(original).is_ok(),
             "preceding original MV phase transferred before its successor"

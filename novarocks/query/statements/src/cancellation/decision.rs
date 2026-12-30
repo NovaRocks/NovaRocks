@@ -75,6 +75,12 @@ struct Operation {
     pending: bool,
 }
 
+#[derive(Clone, Copy)]
+struct EffectSnapshot {
+    facts: PublicationFacts,
+    writes: Option<crate::statement_usage::StatementWriteEffects>,
+}
+
 #[derive(Default)]
 struct State {
     failure: Option<FirstFailure>,
@@ -82,7 +88,7 @@ struct State {
     next: u64,
     current: BTreeMap<u64, Operation>,
     completed: PublicationFacts,
-    frozen: Option<PublicationFacts>,
+    frozen: Option<EffectSnapshot>,
     settled_at: Option<Instant>,
     jobs: Vec<Arc<crate::cpu::bounded_worker::BoundedWorkerActualExit>>,
     cleanup_kind: Option<crate::reclaim::QueryWorkKind>,
@@ -93,9 +99,6 @@ struct State {
 
 impl State {
     fn facts(&self) -> PublicationFacts {
-        if let Some(frozen) = self.frozen {
-            return frozen;
-        }
         let mut total = self.completed;
         for op in self.current.values() {
             let mut facts = op.confirmed;
@@ -143,6 +146,8 @@ pub struct StatementDecision {
     pub(crate) place: Arc<StatementPlace>,
     executions: ExecutionSet,
     usage: StatementUsageWriter,
+    description: OnceLock<PublicDescription>,
+    early_writes: OnceLock<()>,
     pub(crate) progress: StatementProgress,
     #[cfg(any(test, novarocks_dev_controls))]
     on_return: OnceLock<Box<dyn Fn(crate::statement_usage::StatementUsage) + Send + Sync>>,
@@ -152,6 +157,12 @@ pub struct StatementDecision {
     changed: Notify,
     rules: StatementRuleSummaries,
     rule_totals: Arc<OptimizerRuleTotals>,
+}
+
+/// Where the original client statement is described. History owns the facts.
+struct PublicDescription {
+    facts: std::sync::Weak<crate::query_control::ClientQueryFacts>,
+    user: Arc<str>,
 }
 
 pub struct CommandReturn(Arc<StatementDecision>);
@@ -181,6 +192,8 @@ impl StatementDecision {
             place: cancellation.requester().place().clone(),
             executions: ExecutionSet::default(),
             usage: StatementUsageWriter::new(),
+            description: OnceLock::new(),
+            early_writes: OnceLock::new(),
             progress: StatementProgress::default(),
             #[cfg(any(test, novarocks_dev_controls))]
             on_return: OnceLock::new(),
@@ -191,6 +204,32 @@ impl StatementDecision {
             rules: StatementRuleSummaries::default(),
             rule_totals,
         })
+    }
+
+    pub(crate) fn describe_in(
+        &self,
+        facts: &Arc<crate::query_control::ClientQueryFacts>,
+        user: &Arc<str>,
+    ) {
+        let _ = self.description.set(PublicDescription {
+            facts: Arc::downgrade(facts),
+            user: Arc::clone(user),
+        });
+    }
+
+    pub(super) fn publish_references(
+        &self,
+        references: novarocks_sql::compiler::StatementReferences,
+    ) {
+        if let Some(description) = self.description.get()
+            && let Some(facts) = description.facts.upgrade()
+        {
+            facts.record_references(references.for_user(&description.user));
+        }
+    }
+
+    pub(super) fn planning_usage(&self) -> Option<&StatementUsageWriter> {
+        self.progress.is_planning().then_some(&self.usage)
     }
 
     pub fn usage_writer(&self) -> StatementUsageWriter {
@@ -206,6 +245,10 @@ impl StatementDecision {
 
     pub fn usage_reader(&self) -> StatementUsageReader {
         self.usage.reader()
+    }
+
+    pub(crate) fn settle_usage(&self) -> crate::statement_usage::StatementSample {
+        self.usage.settle()
     }
 
     /// This statement does its work without Tasks from here on.
@@ -336,7 +379,13 @@ impl StatementDecision {
         if let Some(disposition) = observed.external_effect_disposition() {
             selected = selected.attach_external_effect_disposition(disposition);
         }
-        selected.with_statement_facts(self.facts())
+        let snapshot = self.snapshot(&self.state.lock().unwrap());
+        let selected = selected.with_statement_facts(snapshot.facts);
+        if let Some(effects) = snapshot.writes {
+            selected.with_early_writes(effects)
+        } else {
+            selected
+        }
     }
 
     pub fn terminal_error(&self) -> QueryServiceError {
@@ -533,10 +582,11 @@ impl StatementDecision {
         if Instant::now() < self.cut(&state, &first) {
             return None;
         }
-        let facts = state.facts();
+        let snapshot = self.snapshot(&state);
+        let facts = snapshot.facts;
         state.failure = Some(first.clone());
         state.settled_at = Some(Instant::now());
-        state.frozen = Some(facts);
+        state.frozen = Some(snapshot);
         Some(StatementCut { first, facts })
     }
 
@@ -587,8 +637,36 @@ impl StatementDecision {
         self.state.lock().unwrap().frozen.is_some()
     }
 
+    pub fn allow_early_writes(&self) {
+        self.early_writes.get_or_init(|| ());
+    }
+
+    fn early_effects(&self) -> Option<crate::statement_usage::StatementWriteEffects> {
+        self.early_writes.get()?;
+        let evidence = self.usage.write_effects();
+        (evidence != Default::default()).then_some(evidence)
+    }
+    fn snapshot(&self, state: &State) -> EffectSnapshot {
+        if let Some(frozen) = state.frozen {
+            return frozen;
+        }
+        let mut facts = state.facts();
+        let writes = self.early_effects();
+        if let Some(e) = writes {
+            facts.disposition = Effect::combine(
+                facts.disposition,
+                Some(if e.committed_rows > 0 {
+                    Effect::KnownCommitted
+                } else {
+                    Effect::CommitUnknown
+                }),
+            );
+        }
+        EffectSnapshot { facts, writes }
+    }
+
     pub fn facts(&self) -> PublicationFacts {
-        self.state.lock().unwrap().facts()
+        self.snapshot(&self.state.lock().unwrap()).facts
     }
 
     /// The winner closes every subsequent handoff before publishing its
@@ -604,11 +682,12 @@ impl StatementDecision {
         if state.frozen.is_some() {
             return None;
         }
-        let facts = state.facts();
+        let snapshot = self.snapshot(&state);
+        let facts = snapshot.facts;
         let first = state.first(&self.view);
         state.failure = first.clone();
         state.settled_at = Some(Instant::now());
-        state.frozen = Some(facts);
+        state.frozen = Some(snapshot);
         Some((first, facts))
     }
 

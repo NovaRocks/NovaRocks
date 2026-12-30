@@ -340,6 +340,10 @@ impl ViewChain {
     }
 
     fn analyze_sql(&self, reader: &str, sql: &str) -> Vec<AccessRecord> {
+        self.bind(reader, sql).take()
+    }
+
+    fn bind(&self, reader: &str, sql: &str) -> AccessColumns {
         let settings = SqlSemanticSettings::default().with_statement_session(Some(
             StatementSessionEnvironment::new(
                 novarocks_access_control::AccessSubject::new(reader, vec!["submitted".into()])
@@ -352,13 +356,13 @@ impl ViewChain {
             &parse_query(sql).unwrap(),
             self,
             "db",
-            sql_catalog![Value, Aggregate],
+            sql_catalog![Value, Aggregate, Numeric],
             &settings,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap();
-        factory.access.take()
+        *std::mem::take(&mut factory.access)
     }
 }
 
@@ -660,4 +664,120 @@ fn materialized_view_creation_through_the_users_own_view_is_not_delegated() {
     // Definition analysis has no session, so the default subject has no user
     // name to compare with the view owner. Creation must name its user.
     assert!(contexts(CheckSubject::Statement)[1].delegated);
+}
+
+type Described<'a> = (Vec<(&'a str, &'a str, bool)>, Vec<(&'a str, &'a str)>);
+
+/// `(table, user, direct)`, with "-" for the statement's own user.
+fn described(references: &StatementReferences) -> Described<'_> {
+    fn user(user: &Option<std::sync::Arc<str>>) -> &str {
+        user.as_deref().unwrap_or("-")
+    }
+    (
+        references
+            .relations
+            .iter()
+            .map(|r| (r.table.as_str(), user(&r.user), r.direct))
+            .collect(),
+        references
+            .functions
+            .iter()
+            .map(|f| (f.name.as_str(), user(&f.user)))
+            .collect(),
+    )
+}
+
+#[test]
+fn references_name_what_the_text_names_and_merge_equal_ones() {
+    let chain = ViewChain::default();
+    for (sql, tables, functions) in [
+        (
+            "SELECT count(*), COUNT(k1), max(k1 + 1) FROM t1 a WHERE k1 IN (SELECT k1 FROM t1)",
+            vec![("t1", "-", true)],
+            vec![("count", "-"), ("max", "-")],
+        ),
+        (
+            "WITH c AS (SELECT k1 FROM t1) SELECT CAST(k1 AS varchar) FROM c UNION ALL SELECT 'a'",
+            vec![("t1", "-", true)],
+            vec![],
+        ),
+        (
+            "SELECT k1, grouping(k1), sum(k2) OVER () FROM t1 GROUP BY k1, k2",
+            vec![("t1", "-", true)],
+            vec![("sum", "-")],
+        ),
+        ("SELECT 1", vec![], vec![]),
+        (
+            r#"SELECT record_count FROM ice.db."orders$partitions""#,
+            vec![("orders$partitions", "-", true)],
+            vec![],
+        ),
+    ] {
+        let mut access = chain.bind("alice", sql);
+        access.take();
+        assert_eq!(described(&access.references), (tables, functions), "{sql}");
+    }
+}
+
+#[test]
+fn references_reached_through_a_view_keep_the_identity_that_was_checked() {
+    let mut chain = ViewChain::default();
+    chain.add("v", Some("etl"), "SELECT max(x) AS x FROM nested");
+    chain.add("nested", None, "SELECT k1 AS x FROM t1");
+    let access = chain.bind(
+        "alice",
+        "SELECT min(x) FROM v JOIN ice.db.t1 ON v.x = t1.k1",
+    );
+    assert_eq!(
+        described(&access.references),
+        (
+            vec![
+                ("nested", "etl", false),
+                ("t1", "-", true),
+                ("t1", "etl", false),
+                ("v", "-", true),
+            ],
+            vec![("max", "etl"), ("min", "-")],
+        )
+    );
+    // The definer is the reader here, so naming the reader joins nothing but
+    // equal references.
+    let access = chain.bind("etl", "SELECT max(x) FROM v");
+    let named = access.references.for_user(&"etl".into());
+    assert_eq!(
+        described(&named),
+        (
+            vec![
+                ("nested", "etl", false),
+                ("t1", "etl", false),
+                ("v", "etl", true),
+            ],
+            vec![("max", "etl")],
+        )
+    );
+
+    let mut admitted = crate::analyzer::analyze_mv_definition(
+        &parse_query("SELECT x FROM nested").unwrap(),
+        &chain,
+        "db",
+        CheckSubject::Explicit(owner("carol")),
+        sql_catalog![Value, Aggregate],
+        crate::constant::test_constant_policy(),
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    assert_eq!(
+        described(&admitted.take_references()).0,
+        [("nested", "carol", true), ("t1", "carol", false)]
+    );
+}
+
+#[test]
+fn a_materialized_view_that_serves_the_read_is_the_only_reference() {
+    let chain = ViewChain {
+        available: vec!["daily"],
+        ..ViewChain::default()
+    };
+    let access = chain.bind("alice", "SELECT x FROM daily");
+    assert_eq!(described(&access.references).0, [("daily", "-", true)]);
 }

@@ -162,8 +162,8 @@ WITH SESSION enable_dynamic_filtering = false SELECT 1;
 
 `queries` 省略时允许查询操作，空数组拒绝执行。匹配的是请求者身份和可选的目标查询所有者 `queryOwner`，命中即检查该行的权限数组，各行不会叠加。提交语句的 EXECUTE 检查没有目标所有者。**同一条规则中不能同时写 `queryOwner` 和 EXECUTE**。例如把上例第一行改成 `"allow":["view","execute"]` 会在解析规则时失败。应在隔离副本启动并检查初次加载结果，配置预检不会验证规则内容。
 
-1. 两人各执行 `SELECT 1` 并记下响应中的 `id`、`infoUri`。两人都能执行，趁历史仍保留时用各自身份读取自己的详情。
-2. bob 对 alice 的 `infoUri` 发 GET，应能看到该条查询。alice 读取 bob 的详情则得到 403。先核实[查询记录仍存在](../administration/queries.md#查询详情与历史)，410 不能证明拒绝。若把通用 EXECUTE 行移到最前，bob 也会失去查看 alice 查询的权限。
+1. 两人各执行 `SELECT 1` 并记下响应中的 `id`。两人都能执行，趁历史仍保留时用各自身份读取自己的详情。
+2. bob 对 alice 的 `/v1/query/{id}` 发 GET，应能看到该条查询。alice 读取 bob 的详情则得到 403。先核实[查询记录仍存在](../administration/queries.md#查询详情与历史)，410 不能证明拒绝。若把通用 EXECUTE 行移到最前，bob 也会失去查看 alice 查询的权限。
 3. 在[两个账号的等待练习](../administration/multi-user.md#分开验证查看权取消权和名额释放)中，bob 对 alice 仍在运行的测试查询发 `DELETE /v1/query/{id}`，应因没有 KILL 被拒。用 alice 完成或取消原查询并核对终态。不要用续页地址代替这个管理请求。
 
 结束时清除设置、还原两层规则并核对重新加载。保留原有的表和管理限制，关闭本次连接。

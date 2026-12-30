@@ -210,13 +210,22 @@ fn decode(row: &Row) -> Result<ColumnFacts> {
             _ => return Err(invalid()),
         },
         comment: get!(12),
-        key: get!(13),
+        primary_key_ordinal: get!(13),
+        locator: None,
     })
 }
 
 fn column_query(schema: &str, names: &[String]) -> (String, Vec<Value>) {
     let mut sql = String::from(
-        "SELECT TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,DATA_TYPE,COLUMN_TYPE,NUMERIC_PRECISION,NUMERIC_SCALE,DATETIME_PRECISION,CHARACTER_MAXIMUM_LENGTH,CHARACTER_OCTET_LENGTH,COLLATION_NAME,IS_NULLABLE,COLUMN_COMMENT,COLUMN_KEY,TABLE_TYPE FROM information_schema.COLUMNS JOIN information_schema.TABLES USING (TABLE_SCHEMA,TABLE_NAME) WHERE TABLE_SCHEMA = CAST(? AS BINARY) AND TABLE_NAME ",
+        "SELECT c.TABLE_NAME,c.COLUMN_NAME,c.ORDINAL_POSITION,c.DATA_TYPE,c.COLUMN_TYPE,\
+         c.NUMERIC_PRECISION,c.NUMERIC_SCALE,c.DATETIME_PRECISION,c.CHARACTER_MAXIMUM_LENGTH,\
+         c.CHARACTER_OCTET_LENGTH,c.COLLATION_NAME,c.IS_NULLABLE,c.COLUMN_COMMENT,\
+         k.ORDINAL_POSITION,t.TABLE_TYPE FROM information_schema.COLUMNS c \
+         JOIN information_schema.TABLES t USING (TABLE_SCHEMA,TABLE_NAME) \
+         LEFT JOIN information_schema.KEY_COLUMN_USAGE k ON k.TABLE_SCHEMA=c.TABLE_SCHEMA \
+         AND k.TABLE_NAME=c.TABLE_NAME AND k.COLUMN_NAME=c.COLUMN_NAME \
+         AND k.CONSTRAINT_NAME='PRIMARY' \
+         WHERE c.TABLE_SCHEMA = CAST(? AS BINARY) AND c.TABLE_NAME ",
     );
     let mut params = vec![Value::from(schema)];
     if names.len() == 1 {
@@ -227,7 +236,7 @@ fn column_query(schema: &str, names: &[String]) -> (String, Vec<Value>) {
         sql.push(')');
     }
     params.extend(names.iter().map(|s| Value::from(s.as_str())));
-    sql.push_str(" ORDER BY TABLE_NAME,ORDINAL_POSITION");
+    sql.push_str(" ORDER BY c.TABLE_NAME,c.ORDINAL_POSITION");
     (sql, params)
 }
 impl Lookup<'_> {

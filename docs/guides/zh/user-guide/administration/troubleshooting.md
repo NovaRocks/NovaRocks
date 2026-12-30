@@ -63,7 +63,7 @@ ORDER BY created DESC, query_id DESC LIMIT 10;
 
 第一条检查当前可见角色。第二条可能包含自身。用客户端返回的 ID 找原请求，历史会按容量和保留期裁剪。共享结果时先删除身份和敏感业务信息。
 
-如果保留了客户端给出的 `infoUri`，可以直接用同一身份读取。以下示例沿用本机地址，把变量换成真实 ID。
+如果保留了客户端给出的 `id`，可以用同一身份读取详情。启用[网页界面](web-ui.md)后，响应中的 `infoUri` 打开的是网页。以下示例沿用本机地址，把变量换成真实 ID。
 
 ```bash
 QID='replace_with_your_query_id'

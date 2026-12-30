@@ -30,7 +30,7 @@
 //!   ran; inner is NOT an aggregate): build a `GROUP BY corr-key` aggregate with
 //!   `count(1)` and `any_value(scalar)`, `LEFT OUTER JOIN` on the correlation,
 //!   then a `Project` that maps the Apply output column to `anyval` and adds an
-//!   internal `assert_true(cnt IS NULL OR cnt <= 1, ...)` per-group row-check.
+//!   internal `assert_scalar_subquery(cnt IS NULL OR cnt <= 1)` per-group row-check.
 
 use crate::compiler::SqlCompileError;
 use std::collections::HashSet;
@@ -217,27 +217,12 @@ fn apply_opt(
     })?;
     let mut factory = factory.borrow_mut();
 
-    let inner_scalar_value_type = scalar_utils::opt_output_columns(&right, arena)
-        .map_err(SqlCompileError::Compilation)?
-        .into_iter()
-        .find(|column| column.column_id == a.inner_output_column_id)
-        .map(|column| column.value_type)
-        .ok_or_else(|| {
-            SqlCompileError::Compilation("missing scalar subquery output column".into())
-        })?;
-
+    let inner_ids = scalar_inputs(&a, arena)?;
     let cnt_id = factory.create(
         None,
         "count(1)".to_string(),
         novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
     );
-    let anyval_id = factory.create(None, "any_value".to_string(), {
-        let mut value_type = inner_scalar_value_type.clone();
-        value_type = value_type
-            .with_nullable(true)
-            .expect("validated root NULL contract");
-        value_type
-    });
     // Mint internal assertion column id.
     let assert_id = factory.create(
         None,
@@ -267,12 +252,7 @@ fn apply_opt(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Build the vector aggregate: group by corr-key, count(1), any_value(scalar).
-    let inner_scalar_ref = arena.intern_observed(
-        ScalarNode::ColumnRef(a.inner_output_column_id),
-        inner_scalar_value_type.clone(),
-        &ctx.control_view(),
-    )?;
+    // A single count governs every value of the same inner row.
     let count_argument = scalar_utils::int_literal(arena, 1, &ctx.control_view())?;
     let count_resolved = crate::optimizer::scalar::resolve_aggregate_binding(
         ctx.function_catalog(),
@@ -284,50 +264,66 @@ fn apply_opt(
         ctx.decimal_overflow_policy(),
         &ctx.control_view(),
     )?;
-    let any_value_resolved = crate::optimizer::scalar::resolve_aggregate_binding(
-        ctx.function_catalog(),
-        arena,
-        "any_value",
-        &[inner_scalar_ref],
-        &[],
-        true,
-        ctx.decimal_overflow_policy(),
-        &ctx.control_view(),
-    )?;
-    if let Some(inner_column) =
-        scalar_utils::find_output_column(&agg_input_columns, a.inner_output_column_id)
-    {
-        arena.remember_project_output_display(
-            inner_column.column_id,
-            None,
-            inner_column.name.clone(),
-        );
-    };
-
-    let mut agg_output_cols = gk_output_cols.clone();
     let cnt_output = OutputColumn {
         column_id: cnt_id,
         name: "count(1)".to_string(),
         value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
         is_internal: false,
     };
-    let anyval_output = OutputColumn {
-        column_id: anyval_id,
-        name: "any_value".to_string(),
-        value_type: {
-            let mut value_type = inner_scalar_value_type.clone();
-            value_type = value_type
-                .with_nullable(true)
-                .expect("validated root NULL contract");
-            value_type
-        },
-
-        is_internal: false,
-    };
+    let mut agg_output_cols = gk_output_cols;
     agg_output_cols.push(cnt_output.clone());
-    agg_output_cols.push(anyval_output.clone());
-
+    let mut aggregates = vec![scalar_utils::count_one_spec(
+        arena,
+        cnt_id,
+        count_resolved,
+        &ctx.control_view(),
+    )?];
+    let mut results = Vec::with_capacity(inner_ids.len());
+    let factory = ctx
+        .column_ref_factory()
+        .ok_or("missing scalar subquery column factory")?;
+    for id in inner_ids {
+        let source = scalar_utils::find_output_column(&agg_input_columns, id)
+            .ok_or("missing scalar subquery output column")?;
+        let inner = scalar_utils::column_ref(arena, source, &ctx.control_view())?;
+        let resolved = crate::optimizer::scalar::resolve_aggregate_binding(
+            ctx.function_catalog(),
+            arena,
+            "any_value",
+            &[inner],
+            &[],
+            true,
+            ctx.decimal_overflow_policy(),
+            &ctx.control_view(),
+        )?;
+        arena.remember_project_output_display(id, None, source.name.clone());
+        let value_type = source
+            .value_type
+            .clone()
+            .with_nullable(true)
+            .expect("validated root NULL contract");
+        let output = OutputColumn {
+            column_id: factory.borrow_mut().create(
+                None,
+                "any_value".to_owned(),
+                value_type.clone(),
+            ),
+            name: "any_value".into(),
+            value_type,
+            is_internal: false,
+        };
+        aggregates.push(scalar_utils::any_value_spec(
+            inner,
+            output.column_id,
+            resolved,
+        ));
+        results.push(scalar_utils::column_ref(
+            arena,
+            &output,
+            &ctx.control_view(),
+        )?);
+        agg_output_cols.push(output);
+    }
     let output_layout = AggregateOutputLayout::new(
         agg_output_cols
             .iter()
@@ -343,10 +339,7 @@ fn apply_opt(
     let vector_agg = OptExpr::new(
         Operator::LogicalAggregate(LogicalAggregateOp::single(
             group_by,
-            vec![
-                scalar_utils::count_one_spec(arena, cnt_id, count_resolved, &ctx.control_view())?,
-                scalar_utils::any_value_spec(inner_scalar_ref, anyval_id, any_value_resolved),
-            ],
+            aggregates,
             output_layout,
             agg_output_cols,
         )),
@@ -361,17 +354,16 @@ fn apply_opt(
 
     // Build the output project.
     // Items: all left columns (pass-through) + anyval item (scalar output) +
-    // internal assert_true item (row-check).
+    // internal assert_scalar_subquery item (row-check).
     // Map output_column to anyval (the scalar subquery result).
-    let anyval_ref = scalar_utils::column_ref(arena, &anyval_output, &ctx.control_view())?;
     items.push(ScalarProjectItem {
-        expr: anyval_ref,
+        expr: scalar_result(&a, arena, results, &ctx.control_view())?,
         output_name: a.output_column.name.clone(),
         output_column_id: a.output_column.column_id,
         expr_display: None,
     });
 
-    // Build the assert_true condition: cnt IS NULL OR cnt <= 1
+    // Build the assert_scalar_subquery condition: cnt IS NULL OR cnt <= 1
     let mut joined_cnt_output = cnt_output.clone();
     joined_cnt_output.value_type = joined_cnt_output
         .value_type
@@ -401,11 +393,10 @@ fn apply_opt(
         &ctx.control_view(),
     )?
     .expect("row-count assertion has two disjuncts");
-    let assert_expr = scalar_utils::assert_true(
+    let assert_expr = scalar_utils::assert_scalar_subquery(
         ctx.function_catalog(),
         arena,
         assert_cond,
-        "correlate scalar subquery result must 1 row",
         ctx.decimal_overflow_policy(),
         &ctx.control_view(),
     )?;
@@ -419,9 +410,9 @@ fn apply_opt(
     let project = scalar_utils::simple_project(join, items);
 
     // The assertion project item is a regular Project item. PruneProjectColumns
-    // preserves it via the assert_true carve-out: items whose expr is an
-    // assert_true FunctionCall are never dropped, even when their output_column_id
-    // is not referenced upstream. tag_required_columns also unions the assert_true
+    // preserves it via the assert_scalar_subquery carve-out: items whose expr is an
+    // assert_scalar_subquery FunctionCall are never dropped, even when their output_column_id
+    // is not referenced upstream. tag_required_columns also unions the assert_scalar_subquery
     // item's column refs (cnt) into child_needed so the count column survives
     // through the aggregate below.
 
@@ -438,6 +429,39 @@ fn inner_is_single_row(plan: &OptExpr) -> bool {
     }
 }
 
+// A multi-column scalar subquery constructs its ROW *after* null extension.
+// A single ROW-valued column instead preserves a missing parent as NULL.
+fn scalar_inputs(apply: &ApplyOp, arena: &ScalarArena) -> Result<Vec<ColumnId>, SqlCompileError> {
+    match arena.node(apply.subquery_expr) {
+        ScalarNode::FunctionCall { args, .. } => args
+            .iter()
+            .map(|arg| {
+                scalar_utils::is_column_ref(arena, *arg).ok_or_else(|| {
+                    SqlCompileError::Compilation("expected a scalar subquery output column".into())
+                })
+            })
+            .collect(),
+        _ => Ok(vec![apply.inner_output_column_id]),
+    }
+}
+
+fn scalar_result(
+    apply: &ApplyOp,
+    arena: &mut ScalarArena,
+    values: Vec<ScalarId>,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<ScalarId, SqlCompileError> {
+    if let [one] = values.as_slice() {
+        return Ok(*one);
+    }
+    let mut row = arena.node(apply.subquery_expr).clone();
+    let ScalarNode::FunctionCall { args, .. } = &mut row else {
+        return Err("missing scalar subquery ROW binding".to_owned().into());
+    };
+    *args = values;
+    arena.intern_observed(row, apply.output_column.value_type.clone(), control)
+}
+
 fn build_output_project_items(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
@@ -448,41 +472,37 @@ fn build_output_project_items(
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<ScalarProjectItem>, SqlCompileError> {
-    let inner_output_column_id = apply.inner_output_column_id;
     let output_col = &apply.output_column;
     let mut items = scalar_utils::left_project_items(left, arena, control)?;
-    let inner_value_type = scalar_utils::opt_output_columns(right, arena)
-        .map_err(SqlCompileError::Compilation)?
-        .into_iter()
-        .find(|column| column.column_id == inner_output_column_id)
-        .map(|column| column.value_type)
-        .ok_or_else(|| {
-            SqlCompileError::Compilation("missing scalar subquery output column".into())
-        })?;
-    let inner_value_type = if join_type == JoinKind::LeftOuter {
-        inner_value_type
-            .with_nullable(true)
-            .expect("validated root NULL contract")
-    } else {
-        inner_value_type
-    };
-    let inner_col_ref = arena.intern_observed(
-        ScalarNode::ColumnRef(inner_output_column_id),
-        inner_value_type,
-        control,
-    )?;
-
-    let scalar_expr = if !apply.correlation_column_ids.is_empty()
-        && scalar_utils::is_count_aggregate_result(right, arena, inner_output_column_id)
-    {
-        // Only a group introduced by decorrelation needs the empty COUNT value.
-        scalar_utils::coalesce_count_zero(function_catalog, arena, inner_col_ref, policy, control)?
-    } else {
-        inner_col_ref
-    };
-
+    let columns =
+        scalar_utils::opt_output_columns(right, arena).map_err(SqlCompileError::Compilation)?;
+    let mut values = Vec::new();
+    for id in scalar_inputs(apply, arena)? {
+        let source = scalar_utils::find_output_column(&columns, id)
+            .ok_or("missing scalar subquery output column")?;
+        let mut ty = source.value_type.clone();
+        if join_type == JoinKind::LeftOuter
+            || matches!(
+                arena.node(apply.subquery_expr),
+                ScalarNode::FunctionCall { .. }
+            )
+        {
+            ty = ty
+                .with_nullable(true)
+                .expect("validated root NULL contract");
+        }
+        let value = arena.intern_observed(ScalarNode::ColumnRef(id), ty, control)?;
+        let value = if !apply.correlation_column_ids.is_empty()
+            && scalar_utils::is_count_aggregate_result(right, arena, id)
+        {
+            scalar_utils::coalesce_count_zero(function_catalog, arena, value, policy, control)?
+        } else {
+            value
+        };
+        values.push(value);
+    }
     items.push(ScalarProjectItem {
-        expr: scalar_expr,
+        expr: scalar_result(apply, arena, values, control)?,
         output_name: output_col.name.clone(),
         output_column_id: output_col.column_id,
         expr_display: None,

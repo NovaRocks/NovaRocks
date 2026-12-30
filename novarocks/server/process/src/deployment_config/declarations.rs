@@ -419,17 +419,6 @@ pub(crate) fn public_declaration(key: &str) -> &'static PropertyDeclaration {
         .unwrap_or_else(|| panic!("Missing Server declaration for public property {key}"))
 }
 
-/// Select one of the keys that a component prepares itself.
-pub(crate) fn component_declaration(
-    set: &'static DeclarationSet,
-    key: &str,
-) -> &'static PropertyDeclaration {
-    set.properties
-        .iter()
-        .find(|row| row.key == key)
-        .unwrap_or_else(|| panic!("Missing component declaration for property {key}"))
-}
-
 use DefaultPolicy::{DerivedByOwner, Fixed, Required, Trino, Unavailable};
 use FilePurpose::{Node, Plugin, Server, Sidecar};
 use Policy::{AcceptedNoEffect, Resource, Supported};
@@ -458,9 +447,7 @@ macro_rules! role_inputs {
     };
 }
 
-/// Keys of the prepared web UI. They stay outside [`DECLARATIONS`] until the
-/// product serves the UI, so a deployed role still rejects them.
-pub(crate) const WEB_UI: DeclarationSet = DeclarationSet {
+pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
     Server, "web-ui.enabled", Fe, Supported(Boolean), DerivedByOwner("Installed web UI files"),
@@ -473,12 +460,6 @@ pub(crate) const WEB_UI: DeclarationSet = DeclarationSet {
         "Web UI session lifetime";
     Server, "web-ui.shared-secret", Fe, Supported(NonEmptyText), Unavailable,
         "Web UI session signing secret", true;
-    },
-};
-
-pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
-    owner: SERVER,
-    properties: role_inputs! {
     Plugin, "cache-manager.name", Both, Supported(Enum(&["memory", "alluxio"])), Required,
         "Cache manager selected by literal name";
     Plugin, "fs.cache.directories", Both, Supported(List), Required,
@@ -737,6 +718,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Minimum age of a completed query eligible for expiration";
     Server, "query.reported-rule-stats-limit", Fe, Supported(Text), Trino("10"),
         "Optimizer rules listed in the details of a query, the slowest first";
+    Server, "hide-inaccessible-columns", Fe, Supported(Boolean), Trino("false"),
+        "Hide inaccessible columns in SELECT *";
     Server, "max-recursion-depth", Fe, Supported(Text), Trino("10"),
         "Maximum permitted recursive query depth";
     Server, "join-distribution-type", Fe, Supported(Enum(&["BROADCAST", "PARTITIONED", "AUTOMATIC"])), Trino("AUTOMATIC"),

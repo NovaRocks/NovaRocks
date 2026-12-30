@@ -36,6 +36,7 @@ pub use demand_test_support::{SharedLimitDrivers, shared_limit_drivers_for_test}
 mod progress;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::task_measurements::DataVolume;
 use progress::ProgressEndpoint;
 
 #[cfg(test)]
@@ -2464,11 +2465,11 @@ impl Driver {
         if e == 0
             && self.task_input_pipeline
             && let Some(measurements) = control.execution_measurements()
-            && let Some(rows) = step
-                .merged_input_rows
-                .or_else(|| step.output.as_ref().map(|chunk| chunk.len() as u64))
+            && let Some(input) = step
+                .merged_input
+                .or_else(|| step.output.as_ref().map(DataVolume::of))
         {
-            measurements.record_input_rows(rows);
+            measurements.record_input(input);
         }
         if let Some(chunk) = step.output {
             let rows = chunk.len() as u64;

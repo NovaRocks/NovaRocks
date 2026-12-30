@@ -20,6 +20,7 @@
 //! Setup and observation sessions connect directly to the container.
 use anyhow::{Result, ensure};
 use std::{
+    collections::HashMap,
     io,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -39,6 +40,13 @@ pub(super) enum Step {
     CreateIds,
     FillIds,
     Import,
+    Insert,
+    Update,
+    Delete,
+    Truncate,
+    Rename,
+    Commit,
+    Rollback,
     Drop,
     DropStage,
     DropIds,
@@ -64,9 +72,27 @@ fn command(text: &[u8]) -> Option<Event> {
         .ok()?
         .replace('`', "")
         .to_ascii_lowercase();
-    let (statement, name) = ["create table ", "insert into ", "drop table "]
-        .into_iter()
-        .find_map(|p| normalized.strip_prefix(p).map(|s| (p, s)))?;
+    let sql = normalized.trim().trim_end_matches(';');
+    if matches!(sql, "commit" | "rollback") {
+        return Some(Event {
+            step: if sql == "commit" { Commit } else { Rollback },
+            table: String::new(),
+            error: None,
+        });
+    }
+    let (statement, name) = [
+        "create table ",
+        "insert into ",
+        "drop table ",
+        "update ",
+        "delete from ",
+        "truncate table ",
+        "truncate ",
+        "rename table ",
+        "alter table ",
+    ]
+    .into_iter()
+    .find_map(|p| sql.strip_prefix(p).map(|s| (p, s)))?;
     let name = name.strip_prefix("if exists ").unwrap_or(name);
     let name = name.strip_prefix("if not exists ").unwrap_or(name);
     let table = name.split([' ', '(', '\n']).next()?.rsplit('.').next()?;
@@ -78,7 +104,14 @@ fn command(text: &[u8]) -> Option<Event> {
         "create table " => Create,
         "insert into " if stage => Write,
         "insert into " if ids => FillIds,
-        "insert into " => Import,
+        "insert into " if name.contains("select ") => Import,
+        "insert into " => Insert,
+        "update " => Update,
+        "delete from " => Delete,
+        "truncate table " | "truncate " => Truncate,
+        "rename table " => Rename,
+        "alter table " if name.contains(" rename ") => Rename,
+        "alter table " => return None,
         _ if stage => DropStage,
         _ if ids => DropIds,
         _ => Drop,
@@ -92,8 +125,9 @@ fn command(text: &[u8]) -> Option<Event> {
 
 #[derive(Default)]
 struct State {
+    dispatches: Vec<Step>,
     events: Vec<Event>,
-    gates: Vec<(Step, At, Arc<Gate>)>,
+    gates: Vec<(Step, At, usize, Arc<Gate>)>,
 }
 
 struct Gate {
@@ -131,18 +165,22 @@ impl Observer {
     async fn arrive(&self, event: &Event, point: At) -> bool {
         let gate = {
             let mut state = self.0.lock().unwrap();
-            let Some(index) = state.gates.iter().position(|(s, p, _)| {
+            let Some(index) = state.gates.iter().position(|(s, p, _, _)| {
                 *s == event.step && (*p == point || (point == At::BeforeOk && *p == At::LoseOk))
             }) else {
                 return false;
             };
+            if state.gates[index].2 > 0 {
+                state.gates[index].2 -= 1;
+                return false;
+            }
             state.gates.remove(index)
         };
-        *gate.2.hit.lock().unwrap() = Some(event.table.clone());
+        *gate.3.hit.lock().unwrap() = Some(event.table.clone());
         if gate.1 == At::LoseOk {
             return true;
         }
-        let mut resume = gate.2.resume.subscribe();
+        let mut resume = gate.3.resume.subscribe();
         let _ = resume.wait_for(|ready| *ready).await;
         false
     }
@@ -173,6 +211,9 @@ impl Relay {
         })
     }
     pub fn pause(&self, step: Step, point: At) -> Pause {
+        self.pause_after(step, point, 0)
+    }
+    pub fn pause_after(&self, step: Step, point: At, skip: usize) -> Pause {
         let gate = Arc::new(Gate {
             hit: Mutex::default(),
             resume: watch::channel(false).0,
@@ -182,8 +223,14 @@ impl Relay {
             .lock()
             .unwrap()
             .gates
-            .push((step, point, gate.clone()));
+            .push((step, point, skip, gate.clone()));
         Pause(gate)
+    }
+    pub fn dispatch_mark(&self) -> usize {
+        self.observer.0.lock().unwrap().dispatches.len()
+    }
+    pub fn dispatched(&self, since: usize) -> Vec<Step> {
+        self.observer.0.lock().unwrap().dispatches[since..].to_vec()
     }
     pub fn mark(&self) -> usize {
         self.observer.0.lock().unwrap().events.len()
@@ -209,24 +256,37 @@ async fn forward(mut client: TcpStream, server: SocketAddr, observer: Observer) 
     client.set_nodelay(true)?;
     let (mut from_client, mut to_client) = client.split();
     let (mut from_server, mut to_server) = upstream.split();
-    // Each application connection owns one prepared statement at a time.
+    // A MERGE writer can prepare different assignments on one connection.
+    // Associate only the server-issued ID with the destination and action.
+    let prepared = Mutex::new(HashMap::<[u8; 4], Event>::new());
     let pending = Mutex::new(None::<(Event, bool)>);
     let upload = async {
-        let mut prepared = None;
         loop {
             let data = packet(&mut from_client).await?;
             if data[3] == 0 {
-                match data.get(4) {
+                let execution = match data.get(4) {
                     Some(0x16) => {
-                        prepared = command(&data[5..]);
-                        if let Some(event) = &prepared {
-                            observer.arrive(event, At::BeforePrepare).await;
-                            *pending.lock().unwrap() = Some((event.clone(), true));
+                        if let Some(event) = command(&data[5..]) {
+                            observer.arrive(&event, At::BeforePrepare).await;
+                            *pending.lock().unwrap() = Some((event, true));
                         }
+                        None
                     }
-                    Some(0x17) => *pending.lock().unwrap() = prepared.clone().map(|e| (e, false)),
-                    Some(0x19) => prepared = None,
-                    _ => {}
+                    Some(0x17) => data
+                        .get(5..9)
+                        .and_then(|id| prepared.lock().unwrap().get(id).cloned()),
+                    Some(0x19) => {
+                        if let Some(id) = data.get(5..9) {
+                            prepared.lock().unwrap().remove(id);
+                        }
+                        None
+                    }
+                    Some(0x03) => command(&data[5..]),
+                    _ => None,
+                };
+                if let Some(event) = execution {
+                    observer.0.lock().unwrap().dispatches.push(event.step);
+                    *pending.lock().unwrap() = Some((event, false));
                 }
             }
             to_server.write_all(&data).await?;
@@ -243,6 +303,13 @@ async fn forward(mut client: TcpStream, server: SocketAddr, observer: Observer) 
                 if let Some((mut event, preparing)) = next {
                     if let [0xff, lo, hi, ..] = &data[4..] {
                         event.error = Some(u16::from_le_bytes([*lo, *hi]));
+                    }
+                    if preparing && data.get(4) == Some(&0) {
+                        let id = data.get(5..9).ok_or(io::ErrorKind::InvalidData)?;
+                        prepared
+                            .lock()
+                            .unwrap()
+                            .insert(id.try_into().unwrap(), event.clone());
                     }
                     if event.error.is_some() || (!preparing && data.get(4) == Some(&0)) {
                         observer.0.lock().unwrap().events.push(event.clone());
@@ -284,5 +351,22 @@ mod tests {
             Step::Stage
         );
         assert!(command(b"SELECT * FROM information_schema.tables").is_none());
+    }
+
+    #[test]
+    fn distinguishes_transactions_and_direct_changes_from_staging() {
+        for (sql, step) in [
+            ("INSERT INTO d.t (id) VALUES (?)", Step::Insert),
+            ("UPDATE d.t SET qty=? WHERE id=?", Step::Update),
+            ("DELETE FROM d.t WHERE id=?", Step::Delete),
+            ("TRUNCATE TABLE d.t", Step::Truncate),
+            ("RENAME TABLE d.nr_stage_x TO d.t", Step::Rename),
+            ("ALTER TABLE d.nr_stage_x RENAME TO d.t", Step::Rename),
+            ("COMMIT", Step::Commit),
+            ("ROLLBACK", Step::Rollback),
+        ] {
+            assert_eq!(command(sql.as_bytes()).unwrap().step, step);
+        }
+        assert!(command(b"ALTER TABLE d.nr_stage_x ADD COLUMN nr_sink_id BIGINT").is_none());
     }
 }

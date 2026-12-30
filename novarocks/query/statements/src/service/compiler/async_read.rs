@@ -46,6 +46,16 @@ impl CoordinatorQueryCompiler {
         CoordinatorPlanningCpuSource::new(self.owners.dispatch_executor().clone())
     }
 
+    pub fn statement_planning_cpu_source(
+        &self,
+        statement: &crate::cancellation::QueryCancellationView,
+    ) -> Arc<CoordinatorPlanningCpuSource> {
+        CoordinatorPlanningCpuSource::for_statement(
+            self.owners.dispatch_executor().clone(),
+            statement,
+        )
+    }
+
     pub async fn prepare_read_async(
         &self,
         statement: ReadStatementInput,
@@ -253,6 +263,12 @@ impl CoordinatorQueryCompiler {
         else {
             return Ok(Err(bind_error(connector_source)));
         };
+        // SHOW names no relation. The query behind it is the engine's own.
+        execution.cancellation().publish_references(if is_show {
+            Default::default()
+        } else {
+            authorized.references()
+        });
         let workers = match wait_for_workers(execution, &authorized).await {
             Ok(workers) => workers,
             Err(error) => return Ok(Err(error)),

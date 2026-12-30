@@ -140,6 +140,7 @@ async fn submit(
     denied: Option<Extension<ImpersonationDenied>>,
     admitted: Option<Extension<RequestIdentity>>,
     policy: Option<Extension<Arc<dyn novarocks_access_control::SystemAccessControl>>>,
+    address: Option<Extension<novarocks_http_access::ClientAddress>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -188,7 +189,7 @@ async fn submit(
         policy,
         state.limit,
     ) {
-        Ok(request) => request,
+        Ok(request) => request.with_client_address(address.map(|Extension(address)| address.0)),
         Err(error) => return (error.status, error.message).into_response(),
     };
     let page = registry.register(request, base.base);

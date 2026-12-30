@@ -114,6 +114,8 @@ pub struct WorkerServerConfig {
     pub static_plan_interpreter: CompiledStaticPlan,
     /// This process's memory readings for the `/metrics` endpoint, supplied
     /// by the process that owns the allocator and the probes.
+    /// Read when a coordinator asks about this node.
+    pub node_reader: novarocks_cluster_types::NodeReader,
     pub process_memory: crate::worker_metrics::ProcessMemoryObservation,
 }
 
@@ -925,6 +927,7 @@ impl WorkerApplicationHost {
             catalog_deployment,
             execution_role_binding_factories,
             static_plan_interpreter,
+            node_reader,
             process_memory,
         } = config;
         if control_grpc_port == 0 || grpc_port == 0 || control_grpc_port == grpc_port {
@@ -1198,7 +1201,7 @@ impl WorkerApplicationHost {
                     Arc::clone(&serving),
                 ),
                 readiness_runtime.transport_memory_observation().cloned(),
-            ).with_local_memory(local_memory);
+            ).with_local_memory(local_memory).with_node_reader(node_reader);
             let service = match &services.catalog_manifest {
                 Some((_, manifest)) => service
                     .with_catalog_manifest(Arc::clone(manifest))

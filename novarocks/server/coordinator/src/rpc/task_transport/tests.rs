@@ -1757,6 +1757,15 @@ impl WorkerService for TaskWirePeer {
         ))
     }
 
+    async fn get_node_status(
+        &self,
+        _request: tonic::Request<proto::GetNodeStatusRequest>,
+    ) -> Result<tonic::Response<proto::GetNodeStatusResponse>, tonic::Status> {
+        Err(tonic::Status::resource_exhausted(
+            "complete memory report too large",
+        ))
+    }
+
     async fn fetch_catalog_manifest_page(
         &self,
         _request: Request<proto::FetchCatalogManifestPageRequest>,

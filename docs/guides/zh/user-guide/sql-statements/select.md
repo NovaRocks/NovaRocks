@@ -95,6 +95,38 @@ FROM TABLE(system.builtin.exclude_columns(
 
 表函数的外层关系别名不能与输入关系同名。给结果列重新命名时，`SELECT *` 会将未加引号的别名显示为大写。例如在结果后写 `AS s("Id", amount)`，星号展开后的列名为 `Id` 和 `AMOUNT`。
 
+### 把 ROW 展开成列
+
+```sql
+SELECT (ROW(1, 'Alice')).* AS (id, name);
+```
+
+一行结果有两列，`ID` 是 INTEGER，值为 1，`NAME` 是 VARCHAR(5)，值为 Alice。展开项的别名按位置对应，数量必须和字段数一致。未加引号的别名转为大写，`AS ("id", "Name")` 则保留大小写。省略别名时沿用声明的字段名。匿名字段显示为 `_col0` 等标签，外层需要按名引用时请在内层指定别名。
+
+```sql
+WITH profiles(seq, profile) AS (
+    VALUES
+        (1, CAST(ROW(1, 'Alice') AS ROW(uid INTEGER, label VARCHAR(5)))),
+        (2, CAST(NULL AS ROW(uid INTEGER, label VARCHAR(5)))),
+        (3, CAST(ROW(3, NULL) AS ROW(uid INTEGER, label VARCHAR(5))))
+)
+SELECT p.seq, p.profile.* AS (id, name), p.profile IS NULL AS missing
+FROM profiles p
+ORDER BY 1;
+```
+
+| seq | ID | NAME | missing |
+|---:|---:|---|---|
+| 1 | 1 | Alice | false |
+| 2 | NULL | NULL | true |
+| 3 | 3 | NULL | false |
+
+`p.*` 给出关系 p 的可见列，`p.profile.*` 只拆开画像的第一层。嵌套 ROW 仍占一列。引用 ROW 列时写上表名或关系别名，单独的 `profile.*` 会查找名为 profile 的关系。开启[隐藏不可访问列](../configuration/session-usage.md#隐藏不可访问列)后，显式读取画像仍须有权读取整列。
+
+ORDER BY 和 GROUP BY 的序号从展开后的第一列开始数。分组时还要检查原表达式，例如 `SELECT p.profile.*, count(*) FROM profiles p GROUP BY p.profile` 按整个画像分组。把分组键改为两个字段的位置不能代替整个画像。
+
+标量子查询有多列时，可以直接写 `SELECT (SELECT 1 AS a, 2 AS b).*`。没有匹配行时，`(SELECT 1, 2 WHERE false) IS NULL` 返回 false，两个字段都为空。单列 ROW 的 `(SELECT ROW(1, 2) WHERE false) IS NULL` 返回 true。标量子查询返回多行时，读取其中一个字段也会报 `SUBQUERY_MULTIPLE_ROWS`。
+
 ### 输出列、分组与窗口
 
 `*` 展开当前范围的列，`t.*` 限定来源，也可以写 `expression AS name`。省略 FROM 能计算一行常量。默认 ALL 保留重复行，DISTINCT 比较完整的输出行。WHERE 在分组之前筛行。分组后的普通输出列必须来自分组键或聚合。HAVING 用于筛选组。输出别名不能用在同一层的其他输出项、WHERE、GROUP BY 或 HAVING 中，否则返回 `COLUMN_NOT_FOUND`。需要引用时重写表达式，GROUP BY 也可以写输出位置，或者先用子查询命名。要同时得到明细分组和小计，参见[多级汇总](query-forms.md#按商品地区和全表汇总)。

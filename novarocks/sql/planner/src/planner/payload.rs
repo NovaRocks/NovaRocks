@@ -312,6 +312,8 @@ pub(crate) struct PlanTableFunctionNode {
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanRowCountAssertion {
+    /// A scalar subquery permits at most one row and owns a distinct SQL error.
+    ScalarSubquery,
     Eq,
     Ne,
     Lt,
@@ -365,7 +367,7 @@ impl PlanAssertOneRowNode {
             declared_violation: None,
             subquery_text: subquery_text.into(),
             desired_num_rows: Some(1),
-            assertion: PlanRowCountAssertion::Le,
+            assertion: PlanRowCountAssertion::ScalarSubquery,
             group_key_column_ids: Vec::new(),
             partition_keys: None,
             group_key_labels: Vec::new(),

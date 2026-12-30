@@ -17,12 +17,14 @@
 
 """Authorization and mask output are per occurrence, before upper operators."""
 import json
+from urllib.parse import quote
 from client import check
 from g4_common import EAST, apply, orders, rule, run_each
 
 
 def reads(p, c):
     t = orders(p, c)
+    profiles(p,c,t)
     version = p.snapshot("orders", p.schema)[1]
     apply(p, rule(where=EAST, masks={"phone": "'****'"}, group="analysts"))
     c.expect(f"SELECT id,phone FROM {t}", [[1, "****"]])
@@ -64,6 +66,37 @@ def reads(p, c):
         output = f"lake.{p.schema}.masked_{index}"
         c.sql(f"CREATE TABLE {output} AS SELECT id FROM {t}")
         c.as_user("admin").expect(f"SELECT count(id),count(*) FROM {output}", [[3-nulls, 3]])
+
+
+def profiles(p, c, orders_table):
+    admin = c.as_user("admin")
+    table = f"lake.{p.schema}.profiles"
+    properties = " WITH (format_version = 3)" if c.nova else ""
+    admin.sql(f"CREATE TABLE {table} (id integer, profile row(uid integer, label varchar)){properties}")
+    admin.sql(f"INSERT INTO {table} VALUES (1, ROW(1, 'Alice'))")
+    apply(p, rule(), rule("profiles", masks={"profile": "ROW(1, '*****')"}))
+    c.expect(f"SELECT t.profile.* AS (id, name) FROM {table} t", [[1, "*****"]])
+    apply(p, rule(), rule("profiles", denied=["profile"]))
+    header = {"X-Trino-Session": "hide_inaccessible_columns=true"}
+    for star in ["*", "t.*"]:
+        query = f"SELECT {star} FROM {table} t"
+        c.denied(query)
+        c.expect(query, [[1]], headers=header)
+        c.denied("WITH SESSION hide_inaccessible_columns=false " + query, headers=header)
+    c.denied(f"SELECT t.profile.* AS (a,b) FROM {table} t", headers=header)
+    c.denied(f"SELECT t.profile FROM {table} t", headers=header)
+    short = f"SELECT t.* AS (x) FROM {table} t"
+    c.expect(short, [[1]], headers=header)
+    c.reject(short, error="MISMATCHED_COLUMN_ALIASES")
+    c.reject(f"SELECT t.* AS (x,y) FROM {table} t", error="MISMATCHED_COLUMN_ALIASES",
+             headers=header)
+    prepared = {**header, "X-Trino-Prepared-Statement": "q=" + quote(short, safe="")}
+    description = c.sql("DESCRIBE OUTPUT q", headers=prepared)
+    check(len(description) == 1 and description[0][0] == "X" and not description[0][-1],
+          "DESCRIBE OUTPUT exposed an inaccessible field or changed wildcard aliasing")
+    apply(p, rule(), rule("profiles", denied=["id", "profile"]))
+    c.reject(f"SELECT t.* FROM {table} t", error="TABLE_NOT_FOUND", headers=header)
+    c.expect(f"SELECT count(*) FROM {orders_table}", [[3]])
 
 
 def run(p):

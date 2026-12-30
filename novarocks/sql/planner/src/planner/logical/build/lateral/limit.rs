@@ -42,9 +42,6 @@ impl LateralPlanner<'_> {
         input: LogicalPlanNode,
         limit: PlanLimitNode,
     ) -> Result<LogicalPlanNode> {
-        if limit.limit == Some(0) {
-            return self.push(left, no_rows(&input)?);
-        }
         if keeps_first_row(&limit) && aggregate::has_one_row(&input) {
             return self.push(left, input);
         }
@@ -63,9 +60,6 @@ impl LateralPlanner<'_> {
         limit: PlanLimitNode,
         left_ids: &HashSet<ColumnId>,
     ) -> Result<Body> {
-        if limit.limit == Some(0) {
-            return self.decompose(no_rows(&input)?, left_ids);
-        }
         let (input, order) = ordered_input(input, &limit);
         let mut body = self.decompose(input, left_ids)?;
         if body.base.is_none() {
@@ -259,7 +253,7 @@ impl LateralPlanner<'_> {
 }
 
 pub(super) fn keeps_first_row(limit: &PlanLimitNode) -> bool {
-    limit.limit != Some(0) && limit.offset.unwrap_or(0) == 0
+    limit.offset.unwrap_or(0) == 0
 }
 
 /// Whether `plan` only projects and limits an expansion of left arrays.
@@ -273,18 +267,6 @@ pub(super) fn expands_left(plan: &LogicalPlanNode, left_ids: &HashSet<ColumnId>)
         LogicalPlanKind::Limit(limit) => input(keeps_first_row(limit)),
         _ => false,
     }
-}
-
-/// Nothing below a limit of zero rows is evaluated.
-fn no_rows(input: &LogicalPlanNode) -> Result<LogicalPlanNode> {
-    Ok(LogicalPlanNode::new(
-        LogicalPlanKind::Values(PlanValuesNode {
-            rows: vec![],
-            columns: plan_output_columns(input)?,
-        }),
-        vec![],
-        None,
-    ))
 }
 
 /// The input of `limit` and the order that the limit reads.

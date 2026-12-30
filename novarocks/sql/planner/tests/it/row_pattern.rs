@@ -19,6 +19,9 @@
 use arrow::datatypes::{DataType, Field};
 use novarocks_functions::testkit::bundle_metadata;
 use novarocks_physical_plan::{NodeKind, PhysicalNode, PhysicalPlan, RowPatternSpec};
+use novarocks_scalar_types::{
+    RowPatternLabel, RowPatternQuantifier, RowPatternSkip, RowPatternTerm,
+};
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind as Kind};
 use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
 use novarocks_sql::testkit::EmptyCatalog;
@@ -116,6 +119,52 @@ fn reads_are_shared_and_unused_measures_are_dropped() {
         panic!("one row pattern");
     };
     assert!(spec.measures.is_empty());
+}
+
+#[test]
+fn the_pattern_keeps_its_grouping_and_its_preferences() {
+    let label = |ordinal| RowPatternTerm::Label(RowPatternLabel::new(ordinal));
+    let quantified = |at_least, at_most, greedy| {
+        RowPatternTerm::Quantified(RowPatternQuantifier {
+            at_least,
+            at_most,
+            greedy,
+        })
+    };
+    let plan = plan(
+        "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b
+         MEASURES U.b AS u
+         AFTER MATCH SKIP TO U
+         PATTERN (^ (A | B)+? PERMUTE(C, A?){2,} () D{,3} $)
+         SUBSET U = (C, A, C)
+         DEFINE D AS U.b < b)",
+    );
+    let [spec] = patterns(&plan)[..] else {
+        panic!("one row pattern");
+    };
+    let terms = [
+        RowPatternTerm::PartitionStart,
+        label(0),
+        label(1),
+        RowPatternTerm::Alternation(2),
+        quantified(1, None, false),
+        label(2),
+        label(0),
+        quantified(0, Some(1), true),
+        RowPatternTerm::Permutation(2),
+        quantified(2, None, true),
+        RowPatternTerm::Empty,
+        label(3),
+        quantified(0, Some(3), true),
+        RowPatternTerm::PartitionEnd,
+        RowPatternTerm::Concatenation(6),
+    ];
+    assert_eq!(spec.pattern.terms(), terms);
+    // A subset is its variables, whatever their order and number.
+    let subset: Box<[_]> = [0, 2].map(RowPatternLabel::new).into();
+    assert_eq!(spec.measures[0].navigation.labels, subset);
+    assert!(spec.reads.iter().any(|it| it.navigation.labels == subset));
+    assert_eq!(spec.skip, RowPatternSkip::ToLast(subset));
 }
 
 /// A filter on the matches would change which rows can match.
@@ -281,6 +330,54 @@ fn the_first_mistake_is_reported_at_its_own_text() {
             Kind::NestedRowPatternRecognition,
             "nested row pattern recognition in row pattern recognition",
             "t MATCH_RECOGNIZE (PARTITION BY g PATTERN (A) DEFINE A AS true)",
+        ),
+        (
+            "PARTITION BY g PATTERN (A{0}) DEFINE A AS true",
+            Kind::NumericOutOfRange,
+            "Pattern quantifier upper bound must be greater than or equal to 1",
+            "{0}",
+        ),
+        (
+            "PARTITION BY g PATTERN (A{3,2}) DEFINE A AS true",
+            Kind::InvalidRange,
+            "Pattern quantifier lower bound must not exceed upper bound",
+            "{3,2}",
+        ),
+        (
+            "PARTITION BY g PATTERN (A{2147483648,}) DEFINE A AS true",
+            Kind::NumericOutOfRange,
+            "Pattern quantifier lower bound must not exceed 2147483647",
+            "{2147483648,}",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) SUBSET a = (A) DEFINE A AS true",
+            Kind::InvalidLabel,
+            "union pattern variable name: a is a duplicate of primary pattern variable name",
+            "a",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) SUBSET u = (A), U = (A) DEFINE A AS true",
+            Kind::InvalidLabel,
+            "union pattern variable name: U is declared twice",
+            "U",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) SUBSET U = (A), V = (u) DEFINE A AS true",
+            Kind::InvalidLabel,
+            "subset element: u is not a primary pattern variable",
+            "u",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) SUBSET U = (A) DEFINE U AS true",
+            Kind::InvalidLabel,
+            "defined variable: U is not a primary pattern variable",
+            "U",
+        ),
+        (
+            "PARTITION BY g AFTER MATCH SKIP TO FIRST Z PATTERN (A) DEFINE A AS true",
+            Kind::InvalidLabel,
+            "Z is not a primary or union pattern variable",
+            "Z",
         ),
         (
             "PARTITION BY g SEEK PATTERN (A) DEFINE A AS true",

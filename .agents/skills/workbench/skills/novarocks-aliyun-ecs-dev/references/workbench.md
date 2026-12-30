@@ -16,6 +16,18 @@ workbench connect "${wb[@]}"
 
 每次 `workbench exec` 启动独立 shell。把依赖同一工作目录或环境变量的命令放在同一次调用，或进入 `connect` 会话。免密连接返回 `ClientNotRunning` 时，先查原 ECS 的运行状态和云助手状态。可从已授权的控制台会话登录时，用 `systemctl status aliyun.service` 查看来宾代理。重启后核验工作盘挂载及原轮次，再判断编译是否还在运行。
 
+## 手动实例续期
+
+仅用于已核实由用户或本任务手动申请、没有托管记录的原机。托管机使用 [`cloud dev-extend`](../SKILL.md#原机续期)。先按上节核对实例 ID、地域、账号、`Running` 状态和原释放时间，确认未处于 `Recycling`。在原授权内按剩余工作和收尾时间选择更晚的 UTC 整分钟，遵守[阿里云的时间范围](https://help.aliyun.com/zh/ecs/developer-reference/api-ecs-2014-05-26-modifyinstanceautoreleasetime)。不要省略 `AutoReleaseTime`，省略会取消自动释放。
+
+```bash
+aliyun ecs ModifyInstanceAutoReleaseTime --RegionId "$region" --InstanceId "$instance_id" \
+  --AutoReleaseTime "${new_release_utc:?set the new UTC release time}" --profile "$ALIBABA_CLOUD_PROFILE"
+aliyun ecs DescribeInstances --RegionId "$region" --InstanceIds "$ids" --profile "$ALIBABA_CLOUD_PROFILE"
+```
+
+回查同一个 ID 的 `AutoReleaseTime`，按 UTC 时刻比较，保存原值、目标值和回查结果。响应丢失先查询，未确认时不要换机。实例延期不会改变已经启动的命令自身的超时。
+
 ## 在手动实例交付代码
 
 另一任务留下的托管工作盘须先走[按 ID 交接工作盘](controller.md#按-id-交接工作盘)。仅挂载和手动切换工作树都不会触发托管改名。遇到用户修改或冲突，保留现场并报告，不运行 `reset`、`clean` 或自动暂存。

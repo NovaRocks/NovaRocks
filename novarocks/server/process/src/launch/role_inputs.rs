@@ -17,6 +17,7 @@
 
 use std::fmt::Display;
 use std::net::IpAddr;
+use std::path::Path;
 
 use anyhow::Result;
 use novarocks_cluster_types::InstallationNodeId;
@@ -70,6 +71,7 @@ pub(super) struct WorkerRpcEndpoints {
 
 pub(super) fn apply_endpoints(
     input: &mut RoleDirectory,
+    install_root: &Path,
     config: &mut NovaRocksConfig,
 ) -> Result<RoleEndpoints> {
     let role = input.role();
@@ -121,7 +123,9 @@ pub(super) fn apply_endpoints(
         DefaultSource::DerivedByOwner,
         "Deployment JWT, RPC key derivation and membership domain",
     );
-    let policy = crate::deployment_config::http::http_policy(input, None)?;
+    // Only the coordinator has a UI.
+    let web_ui_root = (role == ClusterRole::Coordinator).then_some(install_root);
+    let policy = crate::deployment_config::http::http_policy(input, web_ui_root)?;
     let access_control = input.system_access_control()?;
     let address = select_address(input, policy.internal_https)?;
     let worker_rpc = worker_rpc_endpoints(input, &address)?;

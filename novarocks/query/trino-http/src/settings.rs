@@ -17,16 +17,37 @@
 
 use std::time::Duration;
 
+/// Where `infoUri` leads. Both start at the public base of the original POST.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum QueryInfoPage {
+    /// The native query details, which need an SQL identity.
+    #[default]
+    Details,
+    /// The query's page in the served web UI.
+    WebUi,
+}
+
+impl QueryInfoPage {
+    pub(crate) fn uri(self, base: &str, id: &str) -> String {
+        match self {
+            Self::Details => format!("{base}/v1/query/{id}"),
+            Self::WebUi => format!("{base}/ui#/queries/{id}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrinoServiceSettings {
     pub client_timeout: Duration,
     pub query_max_length: crate::QueryTextLimit,
+    pub info_page: QueryInfoPage,
 }
 impl Default for TrinoServiceSettings {
     fn default() -> Self {
         Self {
             client_timeout: Duration::from_millis(300_000),
             query_max_length: crate::QueryTextLimit::default(),
+            info_page: QueryInfoPage::default(),
         }
     }
 }
@@ -39,5 +60,6 @@ mod tests {
         let settings = TrinoServiceSettings::default();
         assert_eq!(settings.client_timeout, Duration::from_secs(300));
         assert_eq!(settings.query_max_length.units(), 1_000_000);
+        assert_eq!(settings.info_page, QueryInfoPage::Details);
     }
 }

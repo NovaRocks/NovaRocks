@@ -502,6 +502,18 @@ fn invalid_merge_targets_keep_the_original_assignment_location() {
 }
 
 #[test]
+fn assignment_can_target_an_actual_column_named_like_file_metadata() {
+    assert_eq!(
+        validate_update_assignments(
+            &[prepared_assignment("_file", "1")],
+            &[col("id"), col("_file")]
+        )
+        .unwrap(),
+        vec![1],
+    );
+}
+
+#[test]
 fn reject_reserved_update_columns() {
     let err = validate_update_assignments(
         &[prepared_assignment("_row_id", "1")],

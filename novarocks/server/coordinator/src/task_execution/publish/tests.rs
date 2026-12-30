@@ -343,7 +343,7 @@ fn usage_without_details_keeps_missing_values_until_the_original_stop() {
         let reader = owner.decision().usage_reader();
         record
             .protocol_mut()
-            .bind_statement_usage(owner.decision().usage_writer());
+            .bind_statement_usage(owner.decision().usage_writer(), &Default::default());
         let check = |cpu, input| {
             let usage = reader.read();
             assert_eq!(
@@ -440,7 +440,7 @@ fn saturation_keeps_the_shared_stage_slots_monotonic_and_the_batch_atomic() {
         let reader = owner.decision().usage_reader();
         record
             .protocol_mut()
-            .bind_statement_usage(owner.decision().usage_writer());
+            .bind_statement_usage(owner.decision().usage_writer(), &Default::default());
         record
             .protocol_mut()
             .bind_statement_execution(writer.clone());
@@ -511,7 +511,7 @@ fn saturating_stops_reach_details_and_close_the_original_slots() {
         let reader = owner.decision().usage_reader();
         record
             .protocol_mut()
-            .bind_statement_usage(owner.decision().usage_writer());
+            .bind_statement_usage(owner.decision().usage_writer(), &Default::default());
         record
             .protocol_mut()
             .bind_statement_execution(writer.clone());

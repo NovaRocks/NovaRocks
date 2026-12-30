@@ -86,7 +86,11 @@ pub struct ColumnFacts {
     pub collation: Option<String>,
     pub nullable: bool,
     pub comment: Option<String>,
-    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) primary_key_ordinal: Option<u32>,
+    // Set only for the binary projection of an original key component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) locator: Option<String>,
 }
 #[derive(Clone)]
 pub struct BoundColumn {
@@ -122,7 +126,10 @@ impl ColumnFacts {
         };
         let mut source = NativeType::Other(self.declaration.clone());
         let mut read = Conversion::Identity;
-        let output = if self.aggregate.is_none() && forced.contains(&typename) {
+        let output = if self.locator.is_some() {
+            source = NativeType::Varbinary;
+            ValueKind::Binary
+        } else if self.aggregate.is_none() && forced.contains(&typename) {
             read = Conversion::ToVarchar;
             ValueKind::String
         } else {

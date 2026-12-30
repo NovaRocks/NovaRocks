@@ -19,13 +19,14 @@
 
 use super::execution_info::{ReleasedStatementDetails, StatementExecutionInfo};
 use super::{
-    ClientQueryColumns, ClientQueryDetail, ClientQueryFailure, ClientQueryHistoryConfig,
-    ClientQueryHistoryStatus, ClientQueryObservation, ClientQueryState, ClientQueryText,
-    ClientQueryTime, LiveQuery, ObservationTimes, StatementDetailStage, StatementExecutionSnapshot,
+    ClientQueryColumns, ClientQueryDescription, ClientQueryDetail, ClientQueryFacts,
+    ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus, ClientQueryObservation,
+    ClientQueryState, ClientQueryText, ClientQueryTime, LiveQuery, ObservationTimes,
+    StatementDetailStage, StatementExecutionSnapshot,
 };
 use crate::optimizer_rules::OptimizerRuleSummary;
 use novarocks_query_results::ResultPayloadBytes;
-use novarocks_statement_context::statement_usage::StatementSample;
+use novarocks_statement_context::statement_usage::{StatementSample, StatementUsageReader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{Arc, Weak};
@@ -61,9 +62,16 @@ pub(super) struct HistoricalQuery {
     pub(super) id: ClientQueryText,
     pub(super) user: ClientQueryText,
     source: Option<ClientQueryText>,
+    facts: Arc<ClientQueryFacts>,
+    facts_bytes: usize,
     text: Option<ClientQueryText>,
     error: Option<ClientQueryFailure>,
+    principal: Arc<str>,
+    original_user: Arc<str>,
     times: ObservationTimes,
+    /// Late reports reach the query pages through it. It holds no permit and no
+    /// execution, and is absent for a statement that never ran.
+    usage: Option<StatementUsageReader>,
     ended: SystemTime,
     pub(super) created_at: Instant,
     pub(super) ended_at: Instant,
@@ -113,6 +121,7 @@ impl HistoricalQuery {
         let message = self.message.as_ref().and_then(|slot| slot.text.get());
         ClientQueryDetail {
             process,
+            facts: Arc::clone(&self.facts),
             current_group: None,
             failure_message: message.filter(|_| !pruned).cloned().flatten(),
             observation: self.observe(columns, now),
@@ -133,6 +142,26 @@ impl HistoricalQuery {
             storage_unavailable: self.storage_unavailable
                 || storage_unavailable
                 || matches!(message, Some(None)),
+        }
+    }
+
+    pub(super) fn describe(&self, now: ClientQueryTime) -> ClientQueryDescription {
+        let mut observation = self.observe(ClientQueryColumns::ALL, now);
+        let mut fixed = true;
+        if let Some(usage) = &self.usage {
+            (observation.usage, fixed) = usage.page_sample();
+        }
+        // One reading decides both the text and whether it is still awaited.
+        let message = self.message.as_ref().map(|slot| slot.text.get());
+        ClientQueryDescription {
+            observation,
+            facts: Arc::clone(&self.facts),
+            principal: Arc::clone(&self.principal),
+            original_user: Arc::clone(&self.original_user),
+            elapsed: self.ended_at.saturating_duration_since(self.created_at),
+            current_group: None,
+            failure_message: message.flatten().cloned().flatten(),
+            finalized: fixed && !matches!(message, Some(None)),
         }
     }
 
@@ -172,6 +201,7 @@ pub(super) enum HistoryRelease {
 
 pub(super) struct RecentClientQueries {
     messages: super::ClientQueryTextTracker,
+    facts_bytes: usize,
     config: Option<ClientQueryHistoryConfig>,
     rows: BTreeMap<HistoryId, HistoricalQuery>,
     finished: BTreeSet<Finished>,
@@ -183,6 +213,7 @@ impl RecentClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
             messages: Default::default(),
+            facts_bytes: 0,
             config,
             rows: BTreeMap::new(),
             finished: BTreeSet::new(),
@@ -241,6 +272,7 @@ impl RecentClientQueries {
     pub(super) fn status(&self) -> ClientQueryHistoryStatus {
         ClientQueryHistoryStatus {
             failure_messages: self.messages.status(),
+            facts_bytes: self.facts_bytes,
             rows: self.rows.len(),
             oldest_finished: self.finished.first().map(|(ended_at, _)| *ended_at),
             next_expiry: self.next_expiry(),
@@ -253,6 +285,7 @@ impl RecentClientQueries {
             "exact original history finish key"
         );
         let original = self.rows.remove(&key.1).expect("exact original history ID");
+        self.facts_bytes -= original.facts_bytes;
         if self.rows.is_empty() {
             self.rows = BTreeMap::new();
             self.finished = BTreeSet::new();
@@ -357,14 +390,28 @@ impl RecentClientQueries {
                 .expect("single history handoff");
             slot
         });
+        let page_usage = live
+            .decision
+            .as_ref()
+            .map(|decision| decision.usage_reader());
+        let facts_bytes = live.facts.retained_bytes()
+            + page_usage
+                .as_ref()
+                .map_or(0, StatementUsageReader::retained_bytes);
+        self.facts_bytes += facts_bytes;
         let row = HistoricalQuery {
             message,
+            facts: live.facts,
+            facts_bytes,
             id: live.id,
             user: live.user,
             source: live.source,
             text,
             error,
+            principal: Arc::clone(&live.registration.statement().principal),
+            original_user: Arc::clone(&live.registration.statement().original_user),
             times,
+            usage: page_usage,
             ended: time.wall_clock,
             created_at: live.created.monotonic,
             ended_at: time.monotonic,

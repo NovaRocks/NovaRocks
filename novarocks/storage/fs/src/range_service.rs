@@ -30,6 +30,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
 use novarocks_connector_api::connector::read_stack::{
@@ -44,6 +45,7 @@ use crate::{
 };
 
 use crate::file_system_cache::disk::{PageRead, PageSegment};
+use crate::read::{ReadReceipt, elapsed_nanos};
 pub(crate) const SEGMENT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -496,15 +498,15 @@ impl FileRangeRequest {
     }
 
     pub async fn result_ready(&mut self) -> FileResult<Bytes> {
-        let (bytes, cached) = self.source_ready().await?;
-        self.file.accept(self.missing_bytes, cached);
+        let (bytes, receipt) = self.source_ready().await?;
+        self.file.accept(self.missing_bytes, receipt);
         Ok(bytes)
     }
 
-    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes, usize)> {
+    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes, ReadReceipt)> {
         self.take_result()
             .await
-            .map(|output| (output.bytes, output.cached))
+            .map(|output| (output.bytes, output.receipt))
     }
 
     pub async fn prepared_input_ready(&mut self) -> FileResult<PreparedFileInput> {
@@ -515,7 +517,7 @@ impl FileRangeRequest {
             output.bytes,
             output.retained_backing_capacity,
             self.missing_bytes,
-            output.cached,
+            output.receipt,
         )
     }
 
@@ -576,7 +578,7 @@ impl FileRangeRequest {
 }
 
 struct RangeOutput {
-    cached: usize,
+    receipt: ReadReceipt,
     bytes: Bytes,
     retained_backing_capacity: usize,
 }
@@ -737,7 +739,7 @@ enum RequestWork {
     Read {
         pending: VecDeque<Segment>,
         completed: Vec<Option<BytesMut>>,
-        cached: usize,
+        receipt: ReadReceipt,
         expected_length: usize,
         result: Option<oneshot::Sender<FileResult<RangeOutput>>>,
     },
@@ -800,7 +802,7 @@ impl RequestWork {
                 Self::Read {
                     pending,
                     completed,
-                    cached,
+                    receipt,
                     ..
                 },
                 UnitOutput::Planned {
@@ -811,7 +813,7 @@ impl RequestWork {
             ) => {
                 *pending = work;
                 *completed = parts;
-                *cached = count;
+                receipt.cached = count;
             }
             (Self::Read { completed, .. }, UnitOutput::Parts(parts)) => {
                 for target in parts {
@@ -826,6 +828,13 @@ impl RequestWork {
         }
     }
 
+    /// Every unit reads for itself, so concurrent units add up.
+    fn add_read_time(&mut self, nanos: u64) {
+        if let Self::Read { receipt, .. } = self {
+            receipt.nanos = receipt.nanos.saturating_add(nanos);
+        }
+    }
+
     /// Prepares the final backing, then transfers it through the original
     /// result channel.
     fn publish(self, delivery: &ConnectorWorkDelivery) {
@@ -833,7 +842,7 @@ impl RequestWork {
             Self::Read {
                 completed,
                 expected_length,
-                cached,
+                receipt,
                 result: Some(sender),
                 ..
             } => {
@@ -853,7 +862,7 @@ impl RequestWork {
                         ));
                     }
                     Ok(RangeOutput {
-                        cached,
+                        receipt,
                         bytes: backing.freeze(),
                         retained_backing_capacity: expected_length,
                     })
@@ -982,6 +991,8 @@ struct ObservedFileIo {
     observation: ConnectorWorkObservation,
     delivery: ConnectorWorkDelivery,
     body: Option<RangeIoBody>,
+    /// Set at the first poll, so waiting to be scheduled is not read time.
+    began: Option<Instant>,
     slot: Option<Arc<RangeSlot>>,
 }
 
@@ -990,6 +1001,7 @@ impl Future for ObservedFileIo {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
+        let began = *this.began.get_or_insert_with(Instant::now);
         let body = this.body.as_mut().expect("live physical range job");
         let result = this.observation.run(|| {
             this.delivery.run(|| match body.as_mut().poll(cx) {
@@ -1002,7 +1014,10 @@ impl Future for ObservedFileIo {
             Ok(Poll::Ready(value)) => Ok(value),
             Err(error) => Err(error),
         };
-        this.slot.as_ref().expect("live range slot").record(result);
+        this.slot
+            .as_ref()
+            .expect("live range slot")
+            .record(result, elapsed_nanos(began));
         Poll::Ready(())
     }
 }
@@ -1024,29 +1039,29 @@ struct RangeSlot {
     service: Arc<FileRangeService>,
     id: u64,
     scope: FileRangeScope,
-    result: Mutex<Option<FileResult<UnitOutput>>>,
+    result: Mutex<Option<(FileResult<UnitOutput>, u64)>>,
 }
 
 impl RangeSlot {
-    fn record(&self, result: FileResult<UnitOutput>) {
-        *self.result.lock().expect("range result lock") = Some(result);
+    fn record(&self, result: FileResult<UnitOutput>, nanos: u64) {
+        *self.result.lock().expect("range result lock") = Some((result, nanos));
     }
 }
 
 impl Drop for RangeSlot {
     fn drop(&mut self) {
-        let result = self
+        let (result, nanos) = self
             .result
             .get_mut()
             .expect("range result lock")
             .take()
             .unwrap_or_else(|| {
-                Err(FileError::new(
-                    FileErrorKind::Internal,
-                    "range I/O ended without a result",
-                ))
+                let error =
+                    FileError::new(FileErrorKind::Internal, "range I/O ended without a result");
+                (Err(error), 0)
             });
-        self.service.complete_unit(self.id, self.scope, result);
+        self.service
+            .complete_unit(self.id, self.scope, nanos, result);
     }
 }
 
@@ -1206,7 +1221,7 @@ impl FileRangeService {
                     work: RequestWork::Read {
                         pending,
                         completed,
-                        cached: 0,
+                        receipt: ReadReceipt::default(),
                         expected_length: length,
                         result: Some(result_sender),
                     },
@@ -1700,6 +1715,7 @@ impl FileRangeService {
                     observation: observation.clone(),
                     delivery: delivery.clone(),
                     body: Some(body),
+                    began: None,
                     slot: Some(Arc::clone(&slot)),
                 });
                 Ok(task)
@@ -1707,12 +1723,18 @@ impl FileRangeService {
         });
         match prepared.and_then(|task| self.io_spawner.spawn(task)) {
             Ok(job) => job.detach(),
-            Err(error) => slot.record(Err(error)),
+            Err(error) => slot.record(Err(error), 0),
         }
         drop(Arc::into_inner(slot));
     }
 
-    fn complete_unit(&self, id: u64, scope: FileRangeScope, result: FileResult<UnitOutput>) {
+    fn complete_unit(
+        &self,
+        id: u64,
+        scope: FileRangeScope,
+        nanos: u64,
+        result: FileResult<UnitOutput>,
+    ) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -1731,6 +1753,7 @@ impl FileRangeService {
                 Ok(output) if !request.failed => {
                     let planned = matches!(output, UnitOutput::Planned { .. });
                     request.observation.run(|| request.work.record(output));
+                    request.work.add_read_time(nanos);
                     if planned && !request.work.has_pending() {
                         match request.class {
                             FileRangeClass::Demand => state.demand.retain(|queued| *queued != id),

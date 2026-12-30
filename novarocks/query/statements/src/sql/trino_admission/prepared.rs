@@ -99,6 +99,14 @@ impl TrinoStatementSource {
         }
     }
 
+    /// The body an EXECUTE selected for this statement.
+    pub fn prepared_sql(&self) -> Option<&Arc<str>> {
+        match &self.0 {
+            EffectiveSource::Request(_) => None,
+            EffectiveSource::Named { .. } | EffectiveSource::Immediate { .. } => Some(self.sql()),
+        }
+    }
+
     pub fn request_sql(&self) -> &Arc<str> {
         match &self.0 {
             EffectiveSource::Request(request) => request,

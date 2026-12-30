@@ -50,6 +50,7 @@ pub(crate) struct TrinoClient {
     root: Arc<PathBuf>,
     sequence: Arc<AtomicU64>,
     status_only_evidence: bool,
+    web_ui_links: bool,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RawResponse {
@@ -528,6 +529,7 @@ impl TrinoClient {
             root: Arc::new(root.to_owned()),
             sequence: Arc::new(AtomicU64::new(0)),
             status_only_evidence: false,
+            web_ui_links: false,
         })
     }
     /// Exercise the trusted edge-to-FE hop. Validate the externally published
@@ -537,6 +539,19 @@ impl TrinoClient {
         self.base = self.base.replacen("http://", "https://", 1);
         self.forwarded_tls = true;
         Ok(self.with_session(&[("x-forwarded-proto", "https")]))
+    }
+    /// The coordinator serves the web UI, so every page must link to it.
+    pub(crate) fn expecting_web_ui_links(mut self) -> Self {
+        self.web_ui_links = true;
+        self
+    }
+    /// The exact link of every page of this query.
+    pub(crate) fn info_uri(&self, id: &str) -> String {
+        if self.web_ui_links {
+            format!("{}/ui#/queries/{id}", self.base)
+        } else {
+            format!("{}/v1/query/{id}", self.base)
+        }
     }
     pub(crate) fn with_status_only_evidence(mut self) -> Self {
         self.status_only_evidence = true;
@@ -573,13 +588,13 @@ impl TrinoClient {
             .as_str()
             .context("original Trino POST omitted infoUri")?;
         ensure!(
-            uri == format!("{}/v1/query/{id}", self.base),
+            uri == self.info_uri(id),
             "original infoUri does not identify the submitting coordinator and query"
         );
         Ok(QueryDetails {
             actor: self.clone(),
             id: id.to_owned(),
-            uri: uri.to_owned(),
+            uri: format!("{}/v1/query/{id}", self.base),
         })
     }
     pub(crate) fn get(&self, uri: &str) -> Result<RawResponse> {

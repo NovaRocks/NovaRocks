@@ -31,6 +31,7 @@ use novarocks_config_declaration::{
     ValueSyntax,
 };
 use novarocks_connector_api::connector::read_stack::ConnectorSession;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorValue};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 
 use crate::{Endpoint, SecretValue, SessionOffset, Tls};
@@ -61,6 +62,18 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            "insert.non-transactional-insert.enabled",
+            Trino("false"),
+            false,
+            "Write INSERT batches directly to the target",
+        ),
+        property(
+            "merge.non-transactional-merge.enabled",
+            Trino("false"),
+            false,
+            "Allow non-transactional primary-key mutations",
+        ),
         property(
             "write.batch-size",
             Trino("1000"),
@@ -318,6 +331,8 @@ pub struct Config {
     pub zero_to_null: bool,
     pub types: TypeOptions,
     pub pushdown: Pushdown,
+    pub(crate) non_transactional_insert: bool,
+    pub(crate) non_transactional_merge: bool,
     pub batch_size: i32,
     pub parallelism: i32,
     pub forced: BTreeSet<String>,
@@ -326,6 +341,21 @@ pub struct Config {
     pub names_ttl: Duration,
     pub rules: Arc<crate::names::Rules>,
     comment: Option<Comment>,
+}
+
+fn write_switch(
+    session: Option<&ConnectorSession>,
+    name: &str,
+    default: bool,
+) -> Result<bool, ConnectorError> {
+    match session.and_then(|session| session.property(name)) {
+        Some(ConnectorValue::Boolean(value)) => Ok(*value),
+        None => Ok(default),
+        Some(_) => Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            format!("Expected a boolean for {name}"),
+        )),
+    }
 }
 
 struct Properties<'a>(&'a BTreeMap<String, String>);
@@ -477,6 +507,9 @@ impl Config {
             local_offset,
             timeout,
             zero_to_null,
+            non_transactional_insert: p
+                .boolean("insert.non-transactional-insert.enabled", false)?,
+            non_transactional_merge: p.boolean("merge.non-transactional-merge.enabled", false)?,
             batch_size,
             parallelism,
             pushdown: Pushdown::parse(&p)?,
@@ -513,6 +546,27 @@ impl Config {
                 .transpose()?,
         })
     }
+    pub(crate) fn non_transactional_insert(
+        &self,
+        session: Option<&ConnectorSession>,
+    ) -> Result<bool, ConnectorError> {
+        write_switch(
+            session,
+            "non_transactional_insert",
+            self.non_transactional_insert,
+        )
+    }
+    pub(crate) fn non_transactional_merge(
+        &self,
+        session: Option<&ConnectorSession>,
+    ) -> Result<bool, ConnectorError> {
+        write_switch(
+            session,
+            "non_transactional_merge",
+            self.non_transactional_merge,
+        )
+    }
+
     pub fn endpoint(&self) -> Result<Endpoint> {
         let mut endpoint = self.endpoint.clone();
         if self.local_offset {

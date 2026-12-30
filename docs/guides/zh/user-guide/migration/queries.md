@@ -33,14 +33,11 @@ under the License.
 | `UNNEST(a,b) WITH ORDINALITY` | 独立或关联调用都按最长输入展开，短输入补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
 | `CROSS JOIN LATERAL (SELECT t.x AS y)` | 投影、过滤和连接中的左列引用可直接使用，也支持 [LEFT JOIN LATERAL](../sql-statements/join.md#lateral-子查询) | 聚合、DISTINCT、ORDER BY 和 LIMIT 可用，部分 LEFT JOIN 形状除外。读取左列的子查询含窗口函数或集合运算时报 `NOT_SUPPORTED`。先排名，再用普通 JOIN 连接 |
 | `NEAREST` | 不支持。可以先按匹配条件连接候选，再按左行唯一标识分区，按离边界最近的方向排序取 `row_number() = 1` | 保留无匹配行时用 LEFT JOIN，候选条件放在 ON 中。并列时需要业务认可的决胜规则。重复左行缺少唯一标识时不要按业务键合并 |
-| `row_expression.* AS (a,b)` | 不支持计算出的 ROW 星号展开。先给 ROW 字段命名，再逐列投影。`t.*` 仍可展开关系 | 按字段位置核对列顺序和类型，不能把一个结构列直接交给期待两列的客户端 |
+| `row_expression.* AS (a,b)` | 可直接[展开 ROW](../sql-statements/select.md#把-row-展开成列)，每个顶层字段占一列 | 核对别名大小写、字段位置和空父值。要求小写时写 `AS ("a","b")` |
 
-例如，把源端的 `SELECT (ROW(7,'east')).* AS (id,region)` 改写为下面的查询。应得到一行两列 `(7,'east')`。
+旧查询和存储视图若依赖多段限定名只取最后一段，请显式改用真实别名。例如 `SELECT fake.t.* FROM (VALUES 7) t(x)` 现在报 `TABLE_NOT_FOUND`。写成 `SELECT t.* FROM (VALUES 7) t(x)` 仍返回 7。引号内的点属于名称本身。同一层中 `p.t.*` 既能指向关系又能指向 ROW 列时，给关系换一个明确的别名消除歧义。
 
-```sql
-SELECT r.id, r.region
-FROM (SELECT CAST(ROW(7,'east') AS ROW(id INTEGER, region VARCHAR(4))) AS r) t;
-```
+标量子查询返回多行时报 `SUBQUERY_MULTIPLE_ROWS`（28），请检查相关条件和匹配记录。展开后 ORDER BY 或 GROUP BY 序号越界时报 `INVALID_COLUMN_REFERENCE`（63）。使用[隐藏不可访问列](../configuration/session-usage.md#隐藏不可访问列)时，星号的别名数量和序号按实际可见列计算。
 
 按名称排除输入列用 [TABLE(exclude_columns(...))](../functions/table.md#用哪种方式改变行数)。它改变列集合，不会合并重复的订单。
 
@@ -100,4 +97,4 @@ ORDER BY region, item NULLS LAST;
 
 - `TABLESAMPLE BERNOULLI` 可以直接使用。在 WITH 里抽样并多次引用时，Trino 按引用各抽一次，这里各处共用同一批行，依赖独立样本的语句要把抽样写到每个引用后面，见[随机抽取一部分行](../sql-statements/select.md#随机抽取一部分行)。
 - `TABLESAMPLE SYSTEM` 按 Iceberg 数据段抽样，只用于单张基表。用在 JOIN、聚合、VALUES 或 WITH 引用上返回 `NOT_SUPPORTED`，Trino 对这些关系可能直接返回全部行。段的切法也与 Trino 不同，两端的样本不会相同。要在两端评估同一批样本，可先在源端物化样本并固定快照。需要每次重新抽样的统计任务应保留原抽样步骤。
-- `MATCH_RECOGNIZE` 支持依次排列的变量，每个匹配返回一行，见[按先后顺序找出几行](../sql-statements/query-forms.md#按先后顺序找出几行)。量词、多选、逐行输出、其他跳转和导航函数返回 `NOT_SUPPORTED`。单个 lag 能查看前一行，无法一般性地还原可变长度匹配，依赖它们时先在原系统产出带匹配标识的结果，再验证下游。
+- `MATCH_RECOGNIZE` 支持量词、多选、`SUBSET` 和各种跳转，每个匹配返回一行，见[按先后顺序找出几行](../sql-statements/query-forms.md#按先后顺序找出几行)。逐行输出、导航函数和聚合返回 `NOT_SUPPORTED`，依赖它们时先在原系统产出带匹配标识的结果，再验证下游。

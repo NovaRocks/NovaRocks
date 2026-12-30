@@ -169,6 +169,7 @@ enum Code {
     ExpressionNotScalar,
     ExpressionNotInDistinct,
     NestedWindow,
+    InvalidRange,
     InvalidLabel,
     NestedRowPatternRecognition,
     TableHasNoColumns,
@@ -187,6 +188,7 @@ enum Code {
     DuplicateColumnOrPathName,
     MissingPathName,
     InvalidPlan,
+    SubqueryMultipleRows,
     InvalidColumnReference,
     InvalidJsonPath,
     JsonInputConversion,
@@ -299,6 +301,7 @@ impl Code {
             ExpressionNotScalar => (74, "EXPRESSION_NOT_SCALAR", "USER_ERROR"),
             ExpressionNotInDistinct => (69, "EXPRESSION_NOT_IN_DISTINCT", "USER_ERROR"),
             NestedWindow => (68, "NESTED_WINDOW", "USER_ERROR"),
+            InvalidRange => (102, "INVALID_RANGE", "USER_ERROR"),
             InvalidLabel => (96, "INVALID_LABEL", "USER_ERROR"),
             NestedRowPatternRecognition => (100, "NESTED_ROW_PATTERN_RECOGNITION", "USER_ERROR"),
             TableHasNoColumns => (101, "TABLE_HAS_NO_COLUMNS", "USER_ERROR"),
@@ -316,6 +319,7 @@ impl Code {
             DuplicateColumnOrPathName => (127, "DUPLICATE_COLUMN_OR_PATH_NAME", "USER_ERROR"),
             MissingPathName => (128, "MISSING_PATH_NAME", "USER_ERROR"),
             InvalidPlan => (129, "INVALID_PLAN", "USER_ERROR"),
+            SubqueryMultipleRows => (28, "SUBQUERY_MULTIPLE_ROWS", "USER_ERROR"),
             InvalidColumnReference => (63, "INVALID_COLUMN_REFERENCE", "USER_ERROR"),
             InvalidJsonPath => (113, "INVALID_PATH", "USER_ERROR"),
             JsonInputConversion => (114, "JSON_INPUT_CONVERSION_ERROR", "USER_ERROR"),
@@ -494,6 +498,33 @@ impl fmt::Display for PublicMessage<'_> {
     }
 }
 fn project_source(
+    query_id: Option<&str>,
+    source: TrinoErrorSource<'_>,
+    effect: Option<StatementExternalEffectDisposition>,
+    registration: Option<&ClientQueryRegistration>,
+) -> TrinoQueryError {
+    let effects = match &source {
+        TrinoErrorSource::Service { error, .. } => error.early_writes(),
+        TrinoErrorSource::Session {
+            error: StatementSessionError::Service(error),
+            ..
+        } => error.early_writes(),
+        _ => None,
+    };
+    let mut result = project_failure(query_id, source, effect, registration);
+    if let Some(e) = effects {
+        let suffix = format!(
+            " Partial write effects, do not retry (committed_rows={}, unknown_rows={}, lost_tasks={})",
+            e.committed_rows, e.unknown_rows, e.lost_tasks
+        );
+        let mut message = diagnostics::bound_display(format_args!("{}{suffix}", result.message));
+        message.preserve_truncated_suffix(&suffix);
+        result.message = message.message;
+    }
+    result
+}
+
+fn project_failure(
     query_id: Option<&str>,
     source: TrinoErrorSource<'_>,
     effect: Option<StatementExternalEffectDisposition>,
@@ -937,6 +968,9 @@ fn row_match_message_for_code(code: &str) -> Option<&'static str> {
         MERGE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE, UPDATE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE,
     };
     match code {
+        "query.execution.subquery_multiple_rows" => {
+            Some("Scalar sub-query has returned multiple rows")
+        }
         "query.execution.merge_target_row_multiple_matches" => {
             Some(MERGE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE)
         }
@@ -1015,6 +1049,9 @@ fn is_insert_row_filter_violation(input: &ExecutionFailureInput) -> bool {
 }
 
 fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage<'_> {
+    if matches!(code, Code::SubqueryMultipleRows) {
+        return PublicMessage::Borrowed("Scalar sub-query has returned multiple rows");
+    }
     if is_insert_row_filter_violation(input) {
         return PublicMessage::Borrowed(
             novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_MESSAGE,
@@ -1238,6 +1275,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.expression_not_scalar" => ExpressionNotScalar,
         "sql.analyze.expression_not_in_distinct" => ExpressionNotInDistinct,
         "sql.analyze.nested_window" => NestedWindow,
+        "sql.analyze.invalid_range" => InvalidRange,
         "sql.analyze.invalid_label" => InvalidLabel,
         "sql.analyze.nested_row_pattern_recognition" => NestedRowPatternRecognition,
         "sql.analyze.table_has_no_columns" => TableHasNoColumns,
@@ -1257,6 +1295,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.duplicate_column_or_path_name" => DuplicateColumnOrPathName,
         "sql.analyze.missing_path_name" => MissingPathName,
         "sql.analyze.invalid_plan" => InvalidPlan,
+        "query.execution.subquery_multiple_rows" => SubqueryMultipleRows,
         "sql.analyze.invalid_column_reference" => InvalidColumnReference,
         "sql.analyze.unsupported_subquery" => UnsupportedSubquery,
         "sql.analyze.numeric_out_of_range" => NumericOutOfRange,

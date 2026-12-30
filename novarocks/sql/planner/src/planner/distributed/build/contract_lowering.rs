@@ -9704,6 +9704,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     .map(|name| name.as_str().into())
                     .collect(),
                 pattern: spec.pattern.clone(),
+                skip: spec.skip.clone(),
                 reads,
                 definitions: definitions.into_boxed_slice(),
                 measures,
@@ -12721,6 +12722,9 @@ fn lower_row_count_assertion(
         crate::planner::payload::PlanRowCountAssertion::Eq => RowCountAssertion::Eq,
         crate::planner::payload::PlanRowCountAssertion::Ne => RowCountAssertion::Ne,
         crate::planner::payload::PlanRowCountAssertion::Lt => RowCountAssertion::Lt,
+        crate::planner::payload::PlanRowCountAssertion::ScalarSubquery => {
+            RowCountAssertion::ScalarSubquery
+        }
         crate::planner::payload::PlanRowCountAssertion::Le => RowCountAssertion::Le,
         crate::planner::payload::PlanRowCountAssertion::Gt => RowCountAssertion::Gt,
         crate::planner::payload::PlanRowCountAssertion::Ge => RowCountAssertion::Ge,

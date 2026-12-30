@@ -65,7 +65,10 @@ impl Fixture {
             .register_client_query(
                 self.service.mint_client_query_id(),
                 crate::identity::StatementIdentity::declared("root").unwrap(),
-                Some("JDBC".into()),
+                ClientQuerySubmission {
+                    source: Some("JDBC".into()),
+                    ..Default::default()
+                },
                 text,
                 self.created,
             )
@@ -153,7 +156,13 @@ fn a_claim_requires_the_registered_method_and_group_snapshot() {
         let id = fixture.service.mint_client_query_id();
         let original = fixture
             .service
-            .register_client_query(id.clone(), password.clone(), None, None, fixture.created)
+            .register_client_query(
+                id.clone(),
+                password.clone(),
+                Default::default(),
+                None,
+                fixture.created,
+            )
             .unwrap();
         let claim = fixture.claim(&original);
         for pruned in [false, true] {
@@ -189,7 +198,13 @@ fn operation_identity_belongs_to_the_original_active_statement() {
         novarocks_connector_types::ConnectorIdentity::new("alice", vec!["sales".into()]).unwrap();
     let registration = fixture
         .service
-        .register_client_query(id.clone(), identity.clone(), None, None, fixture.created)
+        .register_client_query(
+            id.clone(),
+            identity.clone(),
+            Default::default(),
+            None,
+            fixture.created,
+        )
         .unwrap();
     let lease = fixture
         .service
@@ -957,6 +972,10 @@ async fn every_way_out_of_a_planning_segment_ends_its_time() {
             assert!(time < Duration::from_secs(30), "{limit:?}: {time:?}");
             assert_eq!(planning(120_000), Some(time), "{limit:?}");
         };
+        assert!(
+            cancellation.charge_planning_cpu().is_none(),
+            "no segment is open"
+        );
         let planned = cancellation.within_planning_limit(
             async {
                 assert_ne!(planning(60_000), planning(120_000));
@@ -983,6 +1002,76 @@ async fn every_way_out_of_a_planning_segment_ends_its_time() {
         }
         ended();
     }
+}
+
+#[tokio::test]
+async fn planning_charges_the_computing_thread_and_only_inside_a_segment() {
+    use crate::planning_cpu::CoordinatorPlanningCpuSource;
+    use novarocks_resource_api::thread_cpu_nanos;
+    use novarocks_sql::compiler::SqlCompileError;
+
+    fn compute() -> u64 {
+        let start = thread_cpu_nanos().unwrap();
+        loop {
+            let spent = thread_cpu_nanos().unwrap() - start;
+            if spent >= 5_000_000 {
+                return spent;
+            }
+        }
+    }
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let lease = fixture.session(&registration);
+    let statement = fixture.begin(lease.token()).unwrap();
+    let cancellation = statement.query_cancellation();
+    let reader = statement.decision().usage_reader();
+    let charged = || reader.sample().query.planning_cpu_nanos;
+    let mut dispatcher = crate::cpu::DispatchExecutorOwner::new();
+    let source = CoordinatorPlanningCpuSource::for_statement(dispatcher.executor(), &cancellation);
+
+    source.evaluate(|| Ok(compute())).await.unwrap().unwrap();
+    assert_eq!(charged(), 0, "outside a planning segment");
+    let spent = cancellation
+        .within_planning_limit(
+            async {
+                let spent = source.evaluate(|| Ok(compute())).await.unwrap().unwrap();
+                let slept = source.evaluate(|| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    Ok(())
+                });
+                slept.await.unwrap().unwrap();
+                Ok::<_, SqlCompileError>(spent)
+            },
+            |error| error,
+        )
+        .await
+        .unwrap();
+    let planned = charged();
+    assert!(planned >= spent, "{planned} < {spent}");
+    assert!(
+        planned - spent < 150_000_000,
+        "a blocked thread uses no CPU"
+    );
+
+    // The work before an unwinding failure was still done.
+    let segment = statement.decision().progress.plan();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _cpu = cancellation.charge_planning_cpu();
+        std::panic::panic_any(compute());
+    }))
+    .unwrap_err();
+    drop(segment);
+    assert!(charged() - planned >= *failed.downcast::<u64>().unwrap());
+    assert_eq!(
+        reader.read().cpu_time_millis,
+        0,
+        "quotas read Task CPU only"
+    );
+    drop(source);
+    dispatcher
+        .shutdown_until(std::time::Instant::now() + Duration::from_secs(20))
+        .await
+        .unwrap();
 }
 
 /// A command has no planning segment, so its start is where it does its work.
@@ -1013,7 +1102,7 @@ fn client_query_lifecycle_scan_keeps_the_original_creation_cut_after_history_tra
         .register_client_query(
             fixture.service.mint_client_query_id(),
             crate::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             fixture.at(10),
         )
@@ -1100,6 +1189,8 @@ fn client_query_lifecycle_retired_registration_cannot_install_work_in_its_old_se
     ));
 }
 
+mod description;
+mod references;
 mod statement_execution;
 mod summary;
 
@@ -1751,7 +1842,7 @@ async fn filtered_query_page_keeps_the_scanned_cursor_and_skips_the_policy_for_o
             .register_client_query(
                 ids[index].clone(),
                 crate::identity::StatementIdentity::declared(user).unwrap(),
-                None,
+                Default::default(),
                 None,
                 fixture.created,
             )
@@ -1821,7 +1912,7 @@ async fn an_authorized_kill_cannot_move_to_a_new_registration_for_the_same_id() 
         .register_client_query(
             original.id().clone(),
             crate::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             fixture.at(2),
         )

@@ -111,8 +111,8 @@ fn values_inputs_expose_the_nested_pattern_and_set_operation_gates() {
             "CORRESPONDING set operations are not supported",
         ),
         (
-            "SELECT * FROM (VALUES 1) AS facts(x) MATCH_RECOGNIZE (PATTERN (A*) DEFINE A AS TRUE)",
-            "Row pattern can only concatenate pattern variables",
+            "SELECT * FROM (VALUES 1) AS facts(x) MATCH_RECOGNIZE (PATTERN ({- A -}) DEFINE A AS TRUE)",
+            "Pattern exclusion is not supported in MATCH_RECOGNIZE",
         ),
     ] {
         let query = parse_query(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));

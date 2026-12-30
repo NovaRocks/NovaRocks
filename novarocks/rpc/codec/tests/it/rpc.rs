@@ -39,6 +39,7 @@ fn both_directions_follow_the_method_and_local_configuration() {
                 ApplyTaskControlOperations
                 | Heartbeat
                 | GetMemoryInfo
+                | GetNodeStatus
                 | FetchCatalogManifestPage
                 | RegisterExchangeDemand
                 | SubscribeExchangeGrants => (40, 60),

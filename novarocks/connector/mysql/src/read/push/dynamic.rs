@@ -30,7 +30,7 @@ use novarocks_connector_types::{Bound, ConnectorError, ConnectorValue as V, Doma
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-fn bind(value: &V) -> Option<Bind> {
+pub(crate) fn bind(value: &V) -> Option<Bind> {
     Some(match value {
         V::TinyInt(n) => Bind::Signed(i64::from(*n)),
         V::SmallInt(n) => Bind::Signed(i64::from(*n)),
@@ -132,6 +132,7 @@ impl Targets {
         constraint: &TupleDomain<Key>,
     ) -> Result<Option<Self>, ConnectorError> {
         if t.query.is_some()
+            || t.mutation.is_some()
             || !settings.dynamic
             || keys.is_empty()
             || t.requires_result_check()

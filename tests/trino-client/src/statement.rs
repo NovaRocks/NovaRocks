@@ -522,6 +522,7 @@ impl StatementDetailHandle {
         &self.request.query_id
     }
 
+    /// The link of the original response, which can open a browser page.
     pub fn info_uri(&self) -> &str {
         &self.request.uri
     }
@@ -534,8 +535,9 @@ impl StatementDetailHandle {
         self.request.deadline
     }
 
-    /// Fetch details without following redirects or acquiring a different
-    /// query's identity. A successful response has the original query id.
+    /// Fetch the native details from the submitting coordinator. The link must
+    /// name the original query there, but a browser page is never requested.
+    /// No redirect is followed. A successful response has the original id.
     pub fn get(
         &self,
         view: StatementDetailView,
@@ -546,16 +548,14 @@ impl StatementDetailHandle {
         struct Identity {
             query_id: String,
         }
-        let mut uri = self
-            .request
-            .client
-            .continuation(&self.request.uri)
-            .map_err(StatementDetailFailure::Request)?;
-        if uri.query().is_some()
-            || uri
-                .path_segments()
-                .is_none_or(|segments| !segments.eq(["v1", "query", self.query_id()]))
-        {
+        let client = &self.request.client;
+        let mut uri = client.base.clone();
+        uri.set_path(&format!("/v1/query/{}", self.query_id()));
+        let mut page = client.base.clone();
+        page.set_path("/ui");
+        page.set_fragment(Some(&format!("/queries/{}", self.query_id())));
+        let link = Url::parse(&self.request.uri).ok();
+        if link != Some(uri.clone()) && link != Some(page) {
             return Err(StatementDetailFailure::Request(StatementFailure::protocol(
                 "Trino infoUri does not identify the original query",
             )));

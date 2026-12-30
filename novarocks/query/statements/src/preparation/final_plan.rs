@@ -339,6 +339,14 @@ impl AuthorizedCompletion {
         &self.control
     }
 
+    pub(crate) fn references(&self) -> novarocks_sql::compiler::StatementReferences {
+        self.compilation
+            .bound_query()
+            .expect("an authorized completion holds its bound statement")
+            .references()
+            .clone()
+    }
+
     /// Whether the statement reads a table that workers scan. System and
     /// metadata relations alone answer `false`.
     pub fn reads_ordinary_table(&self) -> bool {

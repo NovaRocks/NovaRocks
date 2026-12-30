@@ -47,14 +47,19 @@ fn logical_terminal_refreshes_the_original_sample_before_the_independent_stop() 
     let control = fixture.host.controls.lock().unwrap()[&task].clone();
     let measurements = control.execution_measurements().unwrap();
     let initial = measurements.snapshot();
-    let bytes = measurements.physical_input_bytes().child().recorder();
+    let source = measurements.physical_input_bytes().child();
+    let bytes = source.recorder();
     let advance = |n| {
         measurements.add_cpu_time_for_test(n).unwrap();
-        bytes.record(n);
+        bytes.record_read(n, n);
+        source.record_page_source(n, 0);
     };
     let matches = |sample: TaskExecutionCounters, n| {
         sample.cpu_time_nanos == Some(initial.cpu_time_nanos.unwrap() + n)
             && sample.physical_input_bytes == Some(initial.physical_input_bytes.unwrap() + n)
+            && sample.physical_input_read_nanos == Some(n)
+            && sample.physical_input_rows == Some(n)
+            && sample.scheduled_nanos >= initial.scheduled_nanos
     };
     advance(2);
     let producer = fixture.host.statistics.lock().unwrap()[&task].clone();

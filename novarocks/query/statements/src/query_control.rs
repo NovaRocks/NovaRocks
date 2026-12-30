@@ -25,20 +25,23 @@ use client_lifecycle::ClientQueries;
 pub use client_lifecycle::{
     ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientBusiness, ClientQueryCancellation,
     ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion, ClientQueryEvent,
-    ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus,
-    ClientQueryLifecyclePort, ClientQueryObservation, ClientQueryRegistration, ClientQueryStart,
-    ClientQueryState, ClientQuerySummary, ClientQueryText, ClientQueryTextBackingStatus,
-    ClientQueryTextTracker, ClientQueryTime, ClientQueryWork, KillClientQueryError,
-    ManagementCancellationCut, ManagementCancellationReceipt, ManagementCancellationRequest,
-    StatementDetailAttempt, StatementDetailEdge, StatementDetailMissingReason,
-    StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput,
-    StatementDetailPlanNode, StatementDetailPlanNodeKind, StatementDetailStage,
-    StatementDetailStagePlan, StatementDetailTask, StatementExecutionError,
-    StatementExecutionSnapshot, StatementExecutionWriter, StatementMemoryStatistics,
-    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
-    StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
+    ClientQueryFacts, ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus,
+    ClientQueryLifecyclePort, ClientQueryObservation, ClientQueryRegistration, ClientQuerySession,
+    ClientQueryStart, ClientQueryState, ClientQuerySubmission, ClientQuerySummary, ClientQueryText,
+    ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime, ClientQueryWarning,
+    ClientQueryWork, KillClientQueryError, ManagementCancellationCut,
+    ManagementCancellationReceipt, ManagementCancellationRequest, StatementDetailAttempt,
+    StatementDetailEdge, StatementDetailMissingReason, StatementDetailOperators,
+    StatementDetailPlan, StatementDetailPlanInput, StatementDetailPlanNode,
+    StatementDetailPlanNodeKind, StatementDetailStage, StatementDetailStagePlan,
+    StatementDetailTask, StatementExecutionError, StatementExecutionSnapshot,
+    StatementExecutionWriter, StatementMemoryStatistics, StatementOutputStageGraph,
+    StatementStagePlan, StatementStageSnapshot, StatementStageState, StatementTaskAcceptance,
+    StatementTaskObservation, USER_CANCELED,
 };
-pub use client_lifecycle::{ClientQueryDetail, ClientQueryDetailLookup};
+pub use client_lifecycle::{
+    ClientQueryDescription, ClientQueryDetail, ClientQueryDetailLookup, VisibleQuery,
+};
 pub use novarocks_coordination_types::CounterObservation;
 
 use crate::cancellation::deadlines::CancellationReceipt;
@@ -2363,6 +2366,37 @@ mod tests {
             drive_original_statement_actions(&slot);
             assert!(!slot.has_sources());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn early_write_effects_freeze_at_the_original_command_cut() {
+        let (control, service, workload) = governed_control();
+        let session = register(&control, "root");
+        let owner = service
+            .begin_governed_query_statement(session, &workload, None, None, None)
+            .unwrap();
+        let decision = owner.decision().clone();
+        let returned = decision.start_command();
+        decision.allow_early_writes();
+        let usage = decision.usage_writer();
+        let batch = crate::statement_usage::UsageSums {
+            committed_write_rows: 4,
+            ..Default::default()
+        };
+        usage.apply(&batch, true);
+        decision.fail(crate::session_error::QueryServiceError::new(
+            crate::session_error::QueryServiceErrorKind::Internal,
+            "second batch failed",
+        ));
+        tokio::time::advance(service.termination_timeout()).await;
+        assert!(service.cut_statement(&decision, None).is_some());
+        usage.apply(&batch, true);
+        assert!(decision.facts().disposition.is_some());
+        let error = decision.terminal_error();
+        assert_eq!(error.early_writes().unwrap().committed_rows, 4);
+        drop(returned);
+        drop(owner);
+        service.command_joined(&decision);
     }
 
     #[tokio::test(start_paused = true)]

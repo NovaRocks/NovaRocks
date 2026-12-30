@@ -75,7 +75,7 @@ def submit(sql):
     return advance(call(origin + "/v1/statement", sql))
 
 def show(page):
-    detail = call(page["infoUri"])
+    detail = call(origin + "/v1/query/" + page["id"])
     print(detail["queryId"], detail["state"], detail["queryStats"]["queuedTime"],
           (detail.get("errorCode") or {}).get("name"))
 
@@ -119,7 +119,7 @@ finally:
 
 ## 找到这次取消的证据
 
-从输出取第一条 ID，等第二条完结后再按 [SQL 查询列表](troubleshooting.md#从-sql-找到查询-id)核对 `system.runtime.queries`。查询列表本身也占名额。需要独立观察时，使用原语句的 `infoUri`。
+从输出取第一条 ID，等第二条完结后再按 [SQL 查询列表](troubleshooting.md#从-sql-找到查询-id)核对 `system.runtime.queries`。查询列表本身也占名额。需要独立观察时，按原语句的 ID 读取 `/v1/query/{id}`。
 
 ```bash
 FE=http://127.0.0.1:18040

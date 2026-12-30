@@ -15,12 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Protocol task names derived only from the application's admitted statement kind.
-use novarocks_query::statement_kind::StatementKind;
+//! Trino task names derived only from the admitted statement kind.
+use super::{StatementAdmission, StatementOutputShape};
+use crate::statement_kind::StatementKind;
 
 /// Returns a candidate update type. Row carriers suppress it except when
 /// Trino table procedures report metrics and an update type.
-pub(crate) fn update_type(kind: StatementKind) -> Option<&'static str> {
+fn update_type(kind: StatementKind) -> Option<&'static str> {
     use StatementKind::*;
     Some(match kind {
         Empty
@@ -96,6 +97,30 @@ pub(crate) fn update_type(kind: StatementKind) -> Option<&'static str> {
         KillConnection => "KILL CONNECTION",
         Savepoint => "SAVEPOINT",
     })
+}
+
+impl StatementAdmission {
+    /// The update type clients and observers read. A CALL has none until its
+    /// route selected the actual carrier.
+    pub fn update_type(self) -> Option<&'static str> {
+        match self.shape {
+            StatementOutputShape::Rows | StatementOutputShape::Empty => update_type(self.kind),
+            StatementOutputShape::ResultSet
+                if matches!(
+                    self.kind,
+                    StatementKind::AddFiles
+                        | StatementKind::Optimize
+                        | StatementKind::RewriteManifests
+                        | StatementKind::ExpireSnapshots
+                        | StatementKind::MaterializedViewExecute
+                        | StatementKind::RemoveOrphanFiles
+                ) =>
+            {
+                update_type(self.kind)
+            }
+            StatementOutputShape::ResultSet | StatementOutputShape::UndeterminedCall => None,
+        }
+    }
 }
 
 #[cfg(test)]

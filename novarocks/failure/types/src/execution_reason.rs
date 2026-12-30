@@ -23,7 +23,10 @@ pub const ASSERT_ROWS_DUPLICATE_KEY: FailureReason =
     FailureReason::new(domain::EXECUTION, NonZeroU16::new(317).unwrap());
 
 pub const RECURSION_DEPTH_EXCEEDED: FailureReason =
-    FailureReason::new(domain::EXECUTION, NonZeroU16::new(674).unwrap());
+    FailureReason::new(domain::EXECUTION, NonZeroU16::new(677).unwrap());
+
+pub const SUBQUERY_MULTIPLE_ROWS: FailureReason =
+    FailureReason::new(domain::EXECUTION, NonZeroU16::new(676).unwrap());
 
 pub const DRIVER_DEADLINE_EXCEEDED: FailureReason =
     FailureReason::new(domain::EXECUTION, NonZeroU16::new(139).unwrap());

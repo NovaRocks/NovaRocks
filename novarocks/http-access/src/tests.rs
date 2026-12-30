@@ -319,3 +319,75 @@ async fn proxy_precedence_and_connection_security_are_independent() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_client_address_follows_the_forwarding_policy() {
+    let ask_from = async |mode, peer: &str, headers: &[(&'static str, &'static str)]| {
+        let router = HttpAccess::primary(HttpRole::Coordinator, mode)
+            .finish(Router::new().route(
+                "/",
+                get(|Extension(address): Extension<ClientAddress>| async move { address.0 }),
+            ))
+            .layer(Extension(ConnectionFacts {
+                peer: peer.parse().unwrap(),
+                tls: false,
+            }));
+        let response = ask(&router, Method::GET, "/", headers).await;
+        assert_eq!(response.status(), StatusCode::OK, "{headers:?}");
+        String::from_utf8(to_bytes(response.into_body(), 1024).await.unwrap().to_vec()).unwrap()
+    };
+    let peer = "192.0.2.9:4100";
+    let forwarded = [("x-forwarded-for", "198.51.100.7, 10.0.0.1")];
+    assert_eq!(
+        ask_from(ForwardedPolicy::Reject, peer, &[]).await,
+        "192.0.2.9"
+    );
+    assert_eq!(
+        ask_from(
+            ForwardedPolicy::Reject,
+            peer,
+            &[("forwarded", "for=198.51.100.7")]
+        )
+        .await,
+        "192.0.2.9"
+    );
+    assert_eq!(
+        ask_from(ForwardedPolicy::Ignore, peer, &forwarded).await,
+        "192.0.2.9"
+    );
+    assert_eq!(
+        ask_from(ForwardedPolicy::Ignore, "[::ffff:192.0.2.9]:4100", &[]).await,
+        "192.0.2.9"
+    );
+    for (headers, expected) in [
+        (&[][..], "192.0.2.9"),
+        (&forwarded[..], "198.51.100.7"),
+        (&[("x-forwarded-for", "[2001:db8::1]:443")], "2001:db8::1"),
+        (&[("x-forwarded-for", "2001:db8::1")], "2001:db8::1"),
+        (&[("x-forwarded-for", "unknown")], "192.0.2.9"),
+        (
+            &[
+                ("x-forwarded-for", "198.51.100.7"),
+                (
+                    "forwarded",
+                    r#"for=unknown, for=_gateway:80;proto=http, for="[2001:db8::2]:4711";by=x, for=203.0.113.5"#,
+                ),
+            ],
+            "2001:db8::2",
+        ),
+        (
+            &[
+                ("x-forwarded-for", "198.51.100.7"),
+                ("forwarded", "for=_hidden"),
+            ],
+            "198.51.100.7",
+        ),
+        (&[("forwarded", "for=203.0.113.5:99")], "203.0.113.5"),
+    ] {
+        assert_eq!(
+            ask_from(ForwardedPolicy::Accept, peer, headers).await,
+            expected,
+            "{headers:?}"
+        );
+    }
+}

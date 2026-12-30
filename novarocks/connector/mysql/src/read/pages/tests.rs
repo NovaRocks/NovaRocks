@@ -162,3 +162,41 @@ async fn pending_input_releases_staged_rows_when_consumer_stops() {
     assert!(output.next().await.is_none());
     assert_eq!(retained.load(Relaxed), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn read_time_covers_server_waits_and_not_the_consumer() {
+    let resources = ConnectorExecutionResources::from_admitted_ledger(Arc::new(Ledger {
+        retained: Default::default(),
+    }));
+    let counters = Counters::default();
+    let turn = ConnectorTurn::new(Arc::new(Turn));
+    let wait = std::time::Duration::from_millis(60);
+    let millis = || counters.read_time_nanos() / 1_000_000;
+    let rows = ENGINE_OUTPUT_POLICY.max_rows.get() as usize;
+    // The first page is ready at once. The second one waits for the server.
+    let input = futures::stream::iter((0..rows).map(|_| Ok(row()))).chain(futures::stream::once(
+        async move {
+            std::thread::sleep(wait);
+            tokio::task::yield_now().await;
+            std::thread::sleep(wait);
+            Ok(row())
+        },
+    ));
+    let mut output = Box::pin(pages(
+        input,
+        &[],
+        SessionOffset(0),
+        &resources,
+        &turn,
+        &counters,
+    ));
+    assert_eq!(output.next().await.unwrap().unwrap().position_count(), rows);
+    let first = millis();
+    assert!(first < 60);
+    std::thread::sleep(wait);
+    assert_eq!(millis(), first, "holding a page is not read time");
+    assert!(futures::poll!(output.next()).is_pending());
+    assert!(millis() >= first + 60, "an unfinished wait is visible");
+    assert_eq!(output.next().await.unwrap().unwrap().position_count(), 1);
+    assert!(millis() >= first + 120, "a wait spans its pending polls");
+}

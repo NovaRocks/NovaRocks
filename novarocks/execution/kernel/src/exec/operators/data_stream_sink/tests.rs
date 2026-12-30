@@ -3889,3 +3889,31 @@ mod worker_stack_tests;
 
 #[path = "output_group_tests.rs"]
 mod output_group_tests;
+
+#[test]
+fn broadcast_output_counts_the_original_batch_once() {
+    use crate::runtime::task_control::test_support::Owner;
+    use novarocks_execution_types::TaskFailurePhase;
+    let owner = Owner::new_measured();
+    let control = Arc::new(owner.view(TaskFailurePhase::Execution));
+    let fixture = Fixture::with_error(Arc::new(RuntimeErrorState::for_task(control.clone())));
+    let mut op = make_test_operator(&fixture);
+    gate_destinations(
+        &mut op,
+        vec![
+            destination_with_task_id(&fixture, 21),
+            destination_with_task_id(&fixture, 22),
+            destination_with_task_id(&fixture, 23),
+        ],
+    );
+    prepare_test_operator(&fixture, &mut op);
+    let output = || {
+        let counters = control.execution_measurements().unwrap().snapshot();
+        (counters.output_rows, counters.output_bytes)
+    };
+    push_batch(&mut op, &fixture, typed_int64_chunk(5));
+    assert_eq!(output(), (Some(5), Some(40)));
+    open_edges(&op, &[edge_id(1), edge_id(2), edge_id(3)]);
+    advance(&mut op, &fixture);
+    assert_eq!(output(), (Some(5), Some(40)), "sending adds nothing");
+}

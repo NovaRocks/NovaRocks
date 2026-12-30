@@ -43,6 +43,7 @@ pub struct MvAnalysis {
     pub refresh_input: SqlResolvedMvRefreshInput,
     /// Reads made by the definition, for the caller to authorize.
     pub(crate) access: Box<[novarocks_sql::compiler::AccessRecord]>,
+    pub(crate) references: novarocks_sql::compiler::StatementReferences,
 }
 
 pub(crate) fn output_column_to_table_column(

@@ -308,6 +308,10 @@ fn prune_project_single_item_dropped_auto_fill_is_changed() {
 fn prune_project_assert_true_item_survives_even_when_not_in_needed() {
     for (id, name) in [
         (crate::functions::ASSERT_TRUE_ID, "assert_true"),
+        (
+            crate::functions::ASSERT_SCALAR_SUBQUERY_ID,
+            "assert_scalar_subquery",
+        ),
         (crate::functions::ASSERT_INSERT_ROW_ID, "assert_insert_row"),
     ] {
         use novarocks_scalar_types::FunctionValueType;

@@ -43,6 +43,7 @@ impl TrinoService {
             sessions,
             control,
             settings.client_timeout,
+            settings.info_page,
         );
         let router = crate::transport::observe_responses(
             crate::routes::routes(Arc::clone(&registry), settings.query_max_length, access),

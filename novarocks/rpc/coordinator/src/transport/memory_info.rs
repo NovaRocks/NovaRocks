@@ -15,20 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One authenticated read with a single deadline from queueing through trailers.
+//! The memory report of one Worker process.
 
 use std::{num::NonZeroUsize, time::Instant};
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::RuntimeEndpoint;
-use novarocks_rpc_codec::{
-    memory_info::MemoryInfoRequest,
-    rpc::{RpcEndpointDomain, RpcMethod},
-};
-use tokio::time::{Instant as Clock, timeout_at};
-use tonic::{Code, Request};
+use novarocks_rpc_codec::{memory_info::MemoryInfoRequest, rpc::RpcMethod};
 
-use super::{Client, RpcChannelAttempt, WorkerCalls, is_observed_connection_loss};
+use super::{
+    WorkerCalls,
+    control_read::{ControlReadError, read_control},
+};
 
 pub use novarocks_coordination::cluster_memory::MemoryInfoError;
 use novarocks_coordination::cluster_memory::{MemoryInfo, MemoryReader};
@@ -50,74 +48,37 @@ pub async fn get_memory_info(
     process_id: WorkerProcessId,
     deadline: Instant,
 ) -> Result<MemoryInfo, MemoryInfoError> {
-    let deadline = Clock::from_std(deadline);
-    if Clock::now() >= deadline {
-        return Err(MemoryInfoError::Timeout);
-    }
-    let result = timeout_at(deadline, async {
-        let method = RpcMethod::GetMemoryInfo;
-        let client = Client::for_endpoint(
-            endpoint.rpc_endpoint().clone(),
-            RpcEndpointDomain::WorkerControl,
-            process_id,
-            runtime.clone(),
-        );
-        let (_, limit) = client.method_message_limits(method);
-        let request = MemoryInfoRequest::new(
+    let request = |limit| {
+        MemoryInfoRequest::new(
             process_id,
             NonZeroUsize::new(limit).expect("validated control response limit is nonzero"),
-        );
-        let (mut grpc, acquired) = client
-            .grpc_with_channel_identity_until(method, Some(deadline))
-            .await
-            .map_err(|error| MemoryInfoError::Transport(error.to_string()))?;
-        let mut attempt = RpcChannelAttempt::new(&client, method, acquired);
-        let mut wire = Request::new(request.to_proto());
-        let remaining = deadline.saturating_duration_since(Clock::now());
-        if remaining.is_zero() {
-            return Err(MemoryInfoError::Timeout);
-        }
-        wire.set_timeout(remaining);
-        let response = match grpc.get_memory_info(wire).await {
-            Ok(response) => response,
-            Err(status)
-                if is_observed_connection_loss(&status)
-                    || matches!(
-                        status.code(),
-                        Code::Cancelled | Code::Unknown | Code::Internal
-                    ) =>
-            {
-                return Err(MemoryInfoError::Transport(status.to_string()));
-            }
-            Err(status) => {
-                // A completed application refusal (including an oversize report)
-                // must not retire the shared Control connection used by renewals.
-                attempt.rpc_completed();
-                return Err(if status.code() == Code::DeadlineExceeded {
-                    MemoryInfoError::Timeout
-                } else {
-                    MemoryInfoError::Rejected(status.to_string())
-                });
-            }
-        };
-        attempt.rpc_completed();
-        request
-            .decode(response.into_inner())
-            .map(|report| MemoryInfo {
-                process_id: report.process_id,
-                capacity_bytes: report.capacity_bytes,
-                accounted_bytes: report.accounted_bytes,
-                residual_bytes: report.residual_bytes,
-                balances: report.balances,
-            })
-            .map_err(|error| MemoryInfoError::Invalid(error.to_string()))
-    })
-    .await;
-    // timeout_at may first poll a newly ready response after the deadline.
-    if Clock::now() >= deadline {
-        return Err(MemoryInfoError::Timeout);
-    }
-    result.map_err(|_| MemoryInfoError::Timeout)?
+        )
+    };
+    let (limit, reply) = read_control(
+        runtime,
+        endpoint,
+        process_id,
+        RpcMethod::GetMemoryInfo,
+        deadline,
+        |limit| request(limit).to_proto(),
+        |mut grpc, wire| async move { grpc.get_memory_info(wire).await },
+    )
+    .await
+    .map_err(|error| match error {
+        ControlReadError::Timeout => MemoryInfoError::Timeout,
+        ControlReadError::Rejected(reason) => MemoryInfoError::Rejected(reason),
+        ControlReadError::Transport(reason) => MemoryInfoError::Transport(reason),
+    })?;
+    request(limit)
+        .decode(reply)
+        .map(|report| MemoryInfo {
+            process_id: report.process_id,
+            capacity_bytes: report.capacity_bytes,
+            accounted_bytes: report.accounted_bytes,
+            residual_bytes: report.residual_bytes,
+            balances: report.balances,
+        })
+        .map_err(|error| MemoryInfoError::Invalid(error.to_string()))
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@
 //! Exercise compiled writer and finish bindings, pipeline preparation and
 //! the pages delivered to a recording connector through the actual Exchange.
 
+mod input_routing;
 mod inputs;
 mod router;
 mod statistics;
@@ -269,8 +270,6 @@ fn plan_with_cells(
         crate::exec::operators::family_fixture::constant_sources::Sources::from_pools(
             constants.clone(),
         );
-
-    let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
     let mut builder =
         crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
             FragmentId::new(1),
@@ -322,6 +321,30 @@ fn plan_with_cells(
             kind: NodeKind::Values { rows: cells },
         })
         .unwrap();
+    plan_over_input(
+        &fixture_sources,
+        builder,
+        (source, values, Distribution::Singleton),
+        draft,
+        constants,
+        None,
+    )
+}
+
+/// The writer over the node `input` of its own fragment, and the finish.
+/// An `upstream` fragment feeds that node through its edge.
+fn plan_over_input(
+    fixture_sources: &crate::exec::operators::family_fixture::constant_sources::Sources,
+    mut builder: crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
+    (source, values, distribution): (NodeId, Vec<novarocks_physical_plan::ValueId>, Distribution),
+    draft: &ConnectorWriteRecipeDraft,
+    constants: novarocks_physical_plan::ConstantPools,
+    upstream: Option<(
+        crate::exec::operators::family_fixture::constant_sources::Fragment,
+        Edge,
+    )>,
+) -> (PhysicalPlan, NodeId) {
+    let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
     let writer = builder.reserve_node_id().unwrap();
     let fields = relation_fields(&mut builder, writer, None);
     let projected_target_fields_0: Box<[novarocks_physical_plan::WriterTargetField]> = draft
@@ -358,7 +381,7 @@ fn plan_with_cells(
             expressions: None,
             id: writer,
             inputs: Box::from([source]),
-            required_inputs: Box::from([property(Distribution::Singleton)]),
+            required_inputs: Box::from([property(distribution.clone())]),
             output_properties: property(Distribution::Unconstrained),
             output: OutputPort {
                 node: writer,
@@ -369,7 +392,7 @@ fn plan_with_cells(
                     handle: draft.payload().clone(),
                     write_target_ordinal: ordinal,
                     input: values.clone().into_boxed_slice(),
-                    required_distribution: Distribution::Singleton,
+                    required_distribution: distribution,
                     target_fields: projected_target_fields_0,
                     output_schema: WriterRelationSchema {
                         revision: WRITER_MULTIPLEX_SCHEMA_REVISION,
@@ -393,7 +416,7 @@ fn plan_with_cells(
     let mut builder =
         crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
             FragmentId::new(2),
-            &fixture_sources,
+            fixture_sources,
         );
     let exchange = builder.reserve_node_id().unwrap();
     let imported = fields
@@ -484,9 +507,13 @@ fn plan_with_cells(
 
     let mut plan = crate::exec::operators::family_fixture::constant_sources::PlanBuilder::new(
         PlanVersionId::try_new([8; 16]).unwrap(),
-        &fixture_sources,
+        fixture_sources,
     )
     .with_constant_pools(constants);
+    if let Some((fragment, edge)) = upstream {
+        plan.add_fragment(fragment).unwrap();
+        plan.add_edge(edge).unwrap();
+    }
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(Edge {
@@ -620,6 +647,8 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Ar
 struct Recorded {
     opened: usize,
     batches: Vec<RecordBatch>,
+    /// The driver whose writer accepted the batch at the same position.
+    drivers: Vec<u32>,
 }
 
 struct RecordingExecution {
@@ -646,19 +675,23 @@ impl ConnectorWriteExecution for RecordingExecution {
         );
         self.recorded.lock().unwrap().opened += 1;
         Ok(Box::new(RecordingWriter {
+            driver: request.physical.driver_id(),
             recorded: Arc::clone(&self.recorded),
         }))
     }
 }
 
 struct RecordingWriter {
+    driver: u32,
     recorded: Arc<Mutex<Recorded>>,
 }
 
 #[async_trait::async_trait]
 impl ConnectorBatchWriter for RecordingWriter {
     async fn append(&mut self, batch: RecordBatch) -> Result<(), ConnectorError> {
-        self.recorded.lock().unwrap().batches.push(batch);
+        let mut recorded = self.recorded.lock().unwrap();
+        recorded.batches.push(batch);
+        recorded.drivers.push(self.driver);
         Ok(())
     }
 
@@ -783,7 +816,23 @@ fn run_insert(
     writer_dop: i32,
     recorded: &Arc<Mutex<Recorded>>,
 ) -> crate::runtime::task::ExecutionResult<Vec<Chunk>> {
-    let fixture = Fixture::new();
+    run_insert_in(
+        &Fixture::new(),
+        insert,
+        ExchangeBindings::default(),
+        writer_dop,
+        recorded,
+    )
+}
+
+/// The same run whose writer fragment reads the exchange inputs `input`.
+fn run_insert_in(
+    fixture: &Fixture,
+    insert: &Insert,
+    input: ExchangeBindings,
+    writer_dop: i32,
+    recorded: &Arc<Mutex<Recorded>>,
+) -> crate::runtime::task::ExecutionResult<Vec<Chunk>> {
     let bindings = fixture.receivers(&insert.finish, FINISH_FINST, |_| vec![WRITER_FINST]);
     let writer_sink = fixture
         .sink(
@@ -806,10 +855,10 @@ fn run_insert(
         )
         .expect("compiled stream sink");
     run(
-        &fixture,
+        fixture,
         &insert.writer,
         writer_sink,
-        ExchangeBindings::default(),
+        input,
         writer_bindings(&insert.writer, recorded),
         WRITER_FINST,
         writer_dop,
@@ -827,7 +876,7 @@ fn run_insert(
     )
     .expect("compiled result sink");
     run(
-        &fixture,
+        fixture,
         &insert.finish,
         finish_sink,
         bindings,

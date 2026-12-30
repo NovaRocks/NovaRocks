@@ -1561,6 +1561,9 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/decimal_filter`
 - `sql-case:mysql/decimal_mapping`
 - `sql-case:mysql/decimal_rounding`
+- `sql-case:mysql/direct_dml`
+- `sql-case:mysql/keyed_changes`
+- `sql-case:mysql/merge_actions`
 - `sql-case:mysql/metadata_mapping`
 - `sql-case:mysql/metadata_names`
 - `sql-case:mysql/metadata_zero`
@@ -1577,6 +1580,10 @@ MySQL connector compatibility, remote reads, and write effects
 
 **System primary**
 
+- `system-scenario:mysql/dml-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/dml-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/dml-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/dml-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/metadata-8` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/reads-8` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
@@ -1810,6 +1817,14 @@ Output expression binding, naming, and row projection
 - `sql-case:project/project_projection_and_limit_counts`
 - `sql-case:project/trino_output_column_naming`
 
+**SQL secondary**
+
+- `sql-case:complex-type/row_projection`
+
+**System primary**
+
+- `system-scenario:projection/row-expansion` · [definition](../system-test-runner/src/scenarios/row_projection.rs)
+
 **System secondary**
 
 - `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
@@ -1840,6 +1855,7 @@ Query concurrency, capacity, and Work admission
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 ### `query.cancel`
 
@@ -1869,10 +1885,12 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:projection/row-expansion` · [definition](../system-test-runner/src/scenarios/row_projection.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 ### `query.memory`
 
@@ -2001,6 +2019,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:deployment/example-role-directories` · [definition](../system-test-runner/src/scenarios/example_role_directories.rs)
 - `system-scenario:deployment/role-directories-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories.rs)
 - `system-scenario:deployment/role-startup-sigterm` · [definition](../system-test-runner/src/scenarios/role_startup.rs)
+- `system-scenario:web-ui/installation` · [definition](../system-test-runner/src/scenarios/web_ui/installation.rs)
 
 **System secondary**
 
@@ -2021,6 +2040,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
+- `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
 
 ### `role.health`
 
@@ -2052,6 +2072,7 @@ ROW fields, nested structure, ordering, and type compatibility
 - `sql-case:complex-type/complex_struct_prune`
 - `sql-case:complex-type/complex_struct_union_field_order`
 - `sql-case:complex-type/complex_struct_uppercase`
+- `sql-case:complex-type/row_projection`
 - `sql-case:complex-type/temporal_nested_grouping`
 
 ### `rpc.ingress`
@@ -2498,6 +2519,10 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
 
+**SQL secondary**
+
+- `sql-case:complex-type/row_projection`
+
 **System secondary**
 
 - `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
@@ -2635,6 +2660,8 @@ SQL client session, statement completion, and query control
 - `system-scenario:tools/trino-query` · [definition](../system-test-runner/src/scenarios/query_tool.rs)
 - `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
+- `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 **System secondary**
 
@@ -2716,6 +2743,9 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/installation` · [definition](../system-test-runner/src/scenarios/web_ui/installation.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 ### `variant`
 
@@ -2769,6 +2799,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/nth_value`
 - `sql-case:analytic/ordered_distinct_windows`
 - `sql-case:analytic/pattern_basics`
+- `sql-case:analytic/pattern_paths`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_filter_tie_expand`

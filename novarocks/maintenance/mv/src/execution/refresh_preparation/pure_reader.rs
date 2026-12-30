@@ -639,6 +639,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
         )
         .await?;
         analysis.access = authorization.checks;
+        analysis.references = policy.references.clone();
         eligible = authorization.storage.len();
         for read in &authorization.storage {
             execution.use_mv_storage(read.public_identity(), &read.subject, &read.public_table);
@@ -678,6 +679,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
     }
     io.check_definition_access(ports, &analysis.access, connector_context)
         .await?;
+    io.publish_references(std::mem::take(&mut analysis.references));
     analysis.refresh_input.validate_persistent_views()?;
     Ok((analysis, captured_catalog.bindings))
 }

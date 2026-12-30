@@ -161,6 +161,14 @@ impl QueryCancellationView {
         }
     }
 
+    /// The caller has completed every access and visibility check of the
+    /// statement's own analysis. Work without a client statement tells nobody.
+    pub fn publish_references(&self, references: novarocks_sql::compiler::StatementReferences) {
+        if let Some(decision) = &self.decision {
+            decision.publish_references(references);
+        }
+    }
+
     pub fn decision(&self) -> Option<&Arc<StatementDecision>> {
         self.decision.as_ref()
     }

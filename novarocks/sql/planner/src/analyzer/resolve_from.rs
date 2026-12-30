@@ -541,6 +541,18 @@ impl<'a> super::AnalyzerContext<'a> {
         node: &ast::Table,
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        let (relation, mut scope) = self.bind_table_relation(node, alias)?;
+        if alias.is_none() && node.name.parts.len() > 1 {
+            scope.register_relation_path(&node.name);
+        }
+        Ok((relation, scope))
+    }
+
+    fn bind_table_relation(
+        &self,
+        node: &ast::Table,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         if let Some((site, source)) = self.statement_relation
             && std::ptr::eq(site, node)
         {
@@ -821,6 +833,10 @@ impl<'a> super::AnalyzerContext<'a> {
             identity.namespace.clone_from(&db_lower);
             identity.table.clone_from(&tbl_lower);
         }
+        self.factory
+            .borrow_mut()
+            .access
+            .relation_reference(&identity, name.span);
         let occurrence = self.factory.borrow_mut().access.bind(
             identity,
             name.span,
@@ -968,12 +984,17 @@ impl<'a> super::AnalyzerContext<'a> {
             .borrow_mut()
             .access
             .unknown_policy_source(crate::planning::mv::SqlMvUnknownSourceKind::IcebergMetadata);
+        let identity = novarocks_catalog_types::naming::TableIdentity::new(
+            &source.table.catalog,
+            &database,
+            &relation_name,
+        );
+        self.factory
+            .borrow_mut()
+            .access
+            .relation_reference(&identity, span);
         let occurrence = self.factory.borrow_mut().access.bind(
-            novarocks_catalog_types::naming::TableIdentity::new(
-                &source.table.catalog,
-                &database,
-                &relation_name,
-            ),
+            identity,
             span,
             column_ids
                 .iter()
@@ -1130,6 +1151,10 @@ impl<'a> super::AnalyzerContext<'a> {
                 &declaration.schema,
                 &declaration.table,
             );
+            self.factory
+                .borrow_mut()
+                .access
+                .relation_reference(&origin, span);
             Some(
                 self.factory.borrow_mut().access.bind(
                     origin,
@@ -1268,7 +1293,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 &typed.value_type.data_type(),
                 DataType::List(_) | DataType::Map(_, _)
             ) {
-                return Err(AnalyzeError::invalid_argument(
+                return Err(AnalyzeError::invalid_function_argument(
                     format!(
                         "UNNEST argument {} must be ARRAY or MAP, got {:?}",
                         idx + 1,
@@ -1432,7 +1457,10 @@ impl<'a> super::AnalyzerContext<'a> {
                 .borrow_mut()
                 .access
                 .unknown_policy_source(crate::planning::mv::SqlMvUnknownSourceKind::TableChanges);
-            self.factory.borrow_mut().access.catalog_function(&resolved);
+            self.factory
+                .borrow_mut()
+                .access
+                .catalog_function(&resolved, invocation.span);
             let alias_name = alias.map(|alias| alias.name.value.clone());
             let column_aliases = alias
                 .map(|alias| alias.columns.to_vec())

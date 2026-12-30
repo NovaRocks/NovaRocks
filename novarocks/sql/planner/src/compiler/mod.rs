@@ -34,6 +34,7 @@ use crate::analyzer::QueryAnalysisPurpose;
 pub use crate::analyzer::access_columns::{
     AccessRecord, AccessTarget, CheckContext, CheckSubject, RelationRead,
 };
+pub use crate::analyzer::references::{FunctionReference, RelationReference, StatementReferences};
 pub use crate::explain::ExplainLevel;
 pub use crate::optimizer::options::{
     JoinDistributionType, JoinReorderingStrategy, OptimizerWorkerCount, SessionOptimizerSettings,
@@ -85,7 +86,9 @@ pub use crate::planner::distributed::build::{
 pub use crate::planner::distributed::build::{
     PackageSemanticsError, check_pure_call_definitions_observed,
 };
-pub use captured_catalog::{SqlCapturedCatalog, SqlCapturedCatalogPreparation};
+pub use captured_catalog::{
+    SqlCapturedCatalog, SqlCapturedCatalogPreparation, SqlViewDefinitionAnalysis,
+};
 #[cfg(test)]
 pub(crate) use completion_driver::{
     compile_authored_aggregate_for_test, complete_with_catalog_for_test,
@@ -2036,6 +2039,8 @@ pub struct SqlMvPolicyAnalysis {
     /// Hidden physical attributes read by a policy on this occurrence.
     pub physical_columns: Vec<(crate::binding::SqlTableBindingId, String)>,
     pub access: Box<[AccessRecord]>,
+    /// Includes what the policies of this definition read.
+    pub references: StatementReferences,
     pub bindings: Vec<crate::binding::SqlTableBindingId>,
     pub views: Vec<crate::planning::mv::SqlMvViewDependency>,
     pub unversioned: bool,
@@ -2066,6 +2071,7 @@ pub fn analyze_mv_policy_input(
 pub struct SqlMvDefinitionAnalysis {
     pub refresh_input: crate::planning::mv::SqlResolvedMvRefreshInput,
     pub access: Box<[AccessRecord]>,
+    pub references: StatementReferences,
 }
 
 /// Analyze a prepared MV query without exposing analyzer nodes, CTE state, or
@@ -2103,6 +2109,7 @@ pub fn analyze_mv_refresh_input(
     )
     .map_err(SqlCompileError::from)?;
     let access = admitted.take_access().into();
+    let references = admitted.take_references();
     let refresh_input =
         crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition_with_control(
             functions, admitted, &query, &control,
@@ -2110,6 +2117,7 @@ pub fn analyze_mv_refresh_input(
     Ok(SqlMvDefinitionAnalysis {
         refresh_input,
         access,
+        references,
     })
 }
 
@@ -2496,6 +2504,12 @@ enum BoundBody {
 impl SqlBoundQuery {
     pub fn take_relation_access(&mut self) -> Vec<AccessRecord> {
         self.factory.access.take()
+    }
+
+    /// What the bound statement names. Publish it only after its access has
+    /// been checked.
+    pub fn references(&self) -> &StatementReferences {
+        &self.factory.access.references
     }
 
     /// Whether binding met a table scan that workers execute, directly or

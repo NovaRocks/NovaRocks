@@ -190,6 +190,7 @@ pub(crate) fn lower<H>(
         order_by: order_by.into_boxed_slice(),
         labels: spec.labels.clone(),
         pattern: spec.pattern.clone(),
+        skip: spec.skip.clone(),
         reads: input.reads(&spec.reads, reads_layout.slots(), work)?,
         reads_layout,
         definitions: definitions.into_boxed_slice(),

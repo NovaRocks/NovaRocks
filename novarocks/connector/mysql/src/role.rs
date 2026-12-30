@@ -150,6 +150,14 @@ impl ConnectorCatalogControlFactory for Factory {
             let types = config.types;
             let mut defaults = config.pushdown.defaults();
             defaults.extend([
+                (
+                    "non_transactional_insert",
+                    Public(Boolean(config.non_transactional_insert)),
+                ),
+                (
+                    "non_transactional_merge",
+                    Public(Boolean(config.non_transactional_merge)),
+                ),
                 ("write_batch_size", Public(Integer(config.batch_size))),
                 ("write_parallelism", Public(Integer(config.parallelism))),
             ]);
@@ -162,7 +170,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 config,
             ));
             use ConnectorSessionDefault::Public;
-            use ConnectorSessionDefaultValue::{Enum, Integer};
+            use ConnectorSessionDefaultValue::{Boolean, Enum, Integer};
             let adapter = Arc::new(ReadRuntimeAdapter::new(Arc::new(Runtime {
                 binding: ConnectorReadBinding::new(
                     properties_ref.handle().clone(),

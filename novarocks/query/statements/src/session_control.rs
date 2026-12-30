@@ -46,10 +46,10 @@ use crate::cancellation::{
 use crate::identity::StatementIdentity;
 use crate::query_control::{
     ClientQueryCancellation, ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion,
-    ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
-    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQuerySummary,
-    ClientQueryText, ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
-    ManagementCancellationRequest,
+    ClientQueryDescription, ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus,
+    ClientQueryLifecyclePort, ClientQueryObservation, ClientQueryRegistration, ClientQueryStart,
+    ClientQuerySummary, ClientQueryText, ClientQueryTime, KillClientQueryError,
+    ManagementCancellationReceipt, ManagementCancellationRequest, VisibleQuery,
 };
 use crate::statement_error::StatementError;
 use novarocks_query_admission::UsageSource;
@@ -488,6 +488,12 @@ pub struct QueryControlService {
     port: Arc<dyn QueryControlPort>,
 }
 
+pub enum QueryViewLookup {
+    Visible(VisibleQuery),
+    Forbidden,
+    Missing,
+}
+
 /// A single checked request for the original registration. A target may finish
 /// or leave history while authorization or the final command stage waits.
 pub struct AuthorizedQueryCancellation {
@@ -620,12 +626,12 @@ impl QueryControlService {
         &self,
         id: ClientQueryId,
         statement: Arc<StatementIdentity>,
-        source: Option<Arc<str>>,
+        submission: crate::query_control::ClientQuerySubmission,
         text: Option<&ClientQueryText>,
         time: ClientQueryTime,
     ) -> Result<ClientQueryRegistration, QueryControlError> {
         self.client_query_lifecycle()?
-            .register_client_query(id, statement, source, text, time)
+            .register_client_query(id, statement, submission, text, time)
     }
 
     pub fn withdraw_client_query(&self, registration: &ClientQueryRegistration) -> bool {
@@ -756,23 +762,60 @@ impl QueryControlService {
         pruned: bool,
         now: ClientQueryTime,
     ) -> novarocks_access_control::AccessResult<ClientQueryDetailLookup> {
+        let target = match self.authorize_query_view(access, id, now).await? {
+            QueryViewLookup::Visible(target) => target,
+            QueryViewLookup::Forbidden => return Ok(ClientQueryDetailLookup::Forbidden),
+            QueryViewLookup::Missing => return Ok(ClientQueryDetailLookup::Missing),
+        };
+        Ok(self.readable_queries()?.observe_client_query_detail(
+            &target.0,
+            pruned,
+            ClientQueryTime::now(),
+        ))
+    }
+
+    fn readable_queries(
+        &self,
+    ) -> novarocks_access_control::AccessResult<&dyn ClientQueryLifecyclePort> {
+        self.client_query_lifecycle().map_err(|_| {
+            novarocks_access_control::AccessError::SourceUnavailable(
+                "Query control unavailable".into(),
+            )
+        })
+    }
+
+    /// Whether this viewer may see the query registered under this ID.
+    pub async fn authorize_query_view(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        id: &str,
+        now: ClientQueryTime,
+    ) -> novarocks_access_control::AccessResult<QueryViewLookup> {
         use novarocks_access_control::{AccessError, SystemAction};
-        let lifecycle = self
-            .client_query_lifecycle()
-            .map_err(|_| AccessError::SourceUnavailable("Query control unavailable".into()))?;
-        let Some((target, owner)) = lifecycle.query_owner(id, now) else {
-            return Ok(ClientQueryDetailLookup::Missing);
+        let Some((target, owner)) = self.readable_queries()?.query_owner(id, now) else {
+            return Ok(QueryViewLookup::Missing);
         };
         if owner.as_str() != access.subject.user().as_ref() {
             match access
                 .check_system(SystemAction::ViewQueryOwnedBy(owner.as_str().into()))
                 .await
             {
-                Err(AccessError::Denied(_)) => return Ok(ClientQueryDetailLookup::Forbidden),
+                Err(AccessError::Denied(_)) => return Ok(QueryViewLookup::Forbidden),
                 outcome => outcome?,
             }
         }
-        Ok(lifecycle.observe_client_query_detail(&target, pruned, ClientQueryTime::now()))
+        Ok(QueryViewLookup::Visible(VisibleQuery(target)))
+    }
+
+    /// Absent once the original registration has left history.
+    pub fn describe_query(
+        &self,
+        target: &VisibleQuery,
+        now: ClientQueryTime,
+    ) -> Option<ClientQueryDescription> {
+        self.client_query_lifecycle()
+            .ok()?
+            .describe_client_query(&target.0, now)
     }
 
     /// The cursor is the last scanned id, even if every row was filtered.
@@ -786,10 +829,28 @@ impl QueryControlService {
         columns: ClientQueryColumns,
         now: ClientQueryTime,
     ) -> novarocks_access_control::AccessResult<(Vec<ClientQueryObservation>, Option<String>)> {
-        use novarocks_access_control::{AccessError, Names};
-        let lifecycle = self
-            .client_query_lifecycle()
-            .map_err(|_| AccessError::SourceUnavailable("Query control unavailable".into()))?;
+        let (visible, cursor) = self.visible_queries(access, ids, after, limit, now).await?;
+        let lifecycle = self.readable_queries()?;
+        let rows = visible
+            .iter()
+            .filter_map(|target| lifecycle.observe_client_query(&target.0, columns, now))
+            .collect();
+        Ok((rows, cursor))
+    }
+
+    /// One batch of the queries registered by `now` that this viewer may see.
+    /// It holds only their IDs while the policy decides. The cursor is the last
+    /// scanned ID, even if every query was filtered.
+    pub async fn visible_queries(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        ids: Option<&std::collections::BTreeSet<String>>,
+        after: Option<&str>,
+        limit: usize,
+        now: ClientQueryTime,
+    ) -> novarocks_access_control::AccessResult<(Vec<VisibleQuery>, Option<String>)> {
+        use novarocks_access_control::Names;
+        let lifecycle = self.readable_queries()?;
         let mut candidates = Vec::new();
         if let Some(ids) = ids {
             let start = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
@@ -826,12 +887,38 @@ impl QueryControlService {
                 .filter_view_query_owned_by(&access.subject, owners)
                 .await?
         };
-        let rows = candidates
+        let queries = candidates
             .into_iter()
             .filter(|(_, owner)| owner.as_str() == caller || visible.contains(owner.as_str()))
-            .filter_map(|(target, _)| lifecycle.observe_client_query(&target, columns, now))
+            .map(|(target, _)| VisibleQuery(target))
             .collect();
-        Ok((rows, cursor))
+        Ok((queries, cursor))
+    }
+
+    /// The client query behind each execution, as far as this viewer may see it.
+    pub async fn visible_executions(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        executions: &std::collections::BTreeSet<novarocks_execution_types::QueryId>,
+        now: ClientQueryTime,
+    ) -> novarocks_access_control::AccessResult<
+        std::collections::BTreeMap<novarocks_execution_types::QueryId, String>,
+    > {
+        let running = self
+            .readable_queries()?
+            .executing_client_queries(executions);
+        let ids = running
+            .iter()
+            .map(|(_, id)| id.as_str().to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        let (visible, _) = self
+            .visible_queries(access, Some(&ids), None, ids.len(), now)
+            .await?;
+        Ok(running
+            .into_iter()
+            .filter(|(_, id)| visible.iter().any(|query| query.0.as_str() == id.as_str()))
+            .map(|(execution, id)| (execution, id.as_str().to_owned()))
+            .collect())
     }
 
     pub fn subscribe_client_query_history(

@@ -83,6 +83,7 @@ mod role_directories;
 mod role_local_rest_identity;
 mod role_local_rest_mv;
 mod role_startup;
+mod row_projection;
 mod rpc;
 mod rpc_ingress;
 mod rpc_trust;
@@ -100,6 +101,7 @@ mod task_creation;
 mod task_evidence;
 mod trino_interop;
 mod trino_protocol;
+mod web_ui;
 mod work_termination;
 mod worker_membership;
 mod write_after_worker_exit;
@@ -149,6 +151,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<ordered_memory::OrderedMemory>::default());
     scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());
+    scenarios.push(Box::<row_projection::RowProjection>::default());
     scenarios.extend(control_rpc_progress::scenarios());
     scenarios.extend(memory_attribution::scenarios());
     scenarios.push(Box::new(listing::CatalogListing::default()));
@@ -226,6 +229,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(auth_g2::scenarios());
     scenarios.extend(auth_g5::scenarios());
     scenarios.extend(auth_sources::scenarios());
+    scenarios.extend(web_ui::scenarios());
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]
     scenarios.push(Box::<role_directories::RoleDirectories>::default());
@@ -241,6 +245,10 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<mysql_writes::Writes<8, true>>::default());
     scenarios.push(Box::<mysql_writes::Writes<9, false>>::default());
     scenarios.push(Box::<mysql_writes::Writes<9, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<8, false, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<8, true, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<9, false, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<9, true, true>>::default());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,
     ));

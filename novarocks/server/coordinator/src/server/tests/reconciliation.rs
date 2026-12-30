@@ -53,6 +53,7 @@ pub(super) fn management_config() -> CoordinatorManagementConfig {
         environment: "test".into(),
         node_version: NodeVersion::try_new("novarocks-test").unwrap(),
         started_at: Instant::now(),
+        node_reader: super::web_ui::node_reader(),
         forwarded: ForwardedPolicy::Reject,
         internal_https: false,
         local_memory: Arc::new(novarocks_memory::LocalMemoryManager::for_coordinator(
@@ -226,7 +227,7 @@ async fn drain_waits_for_first_claim_before_session_and_still_observes_listener_
                     .register_client_query(
                         control.mint_client_query_id(),
                         novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-                        None,
+                        Default::default(),
                         None,
                         ClientQueryTime::now(),
                     )

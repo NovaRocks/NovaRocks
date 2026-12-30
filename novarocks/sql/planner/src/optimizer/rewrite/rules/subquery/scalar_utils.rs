@@ -82,18 +82,6 @@ pub(super) fn int_literal(
     )
 }
 
-pub(super) fn string_literal(
-    arena: &mut ScalarArena,
-    value: impl Into<String>,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    arena.intern_observed(
-        ScalarNode::Literal(HashableLiteral(LiteralValue::String(value.into()))),
-        novarocks_scalar_types::FunctionValueType::new(DataType::Utf8View, false),
-        control,
-    )
-}
-
 pub(super) fn combine_and(
     arena: &mut ScalarArena,
     exprs: Vec<ScalarId>,
@@ -565,21 +553,24 @@ pub(super) fn coalesce_count_zero(
     )
 }
 
-pub(crate) fn assert_true(
+pub(crate) fn assert_scalar_subquery(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     condition: ScalarId,
-    message: impl Into<String>,
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    let message = string_literal(arena, message, control)?;
-    let args = vec![condition, message];
+    let args = vec![condition];
     let arguments = args
         .iter()
         .map(|id| crate::optimizer::scalar::function_argument(arena, *id, control))
         .collect::<Result<Vec<_>, _>>()?;
-    let selected = crate::functions::bind_assert_true(function_catalog, &arguments, control)?;
+    let selected = crate::functions::bind_assertion(
+        function_catalog,
+        crate::functions::ASSERT_SCALAR_SUBQUERY_ID,
+        &arguments,
+        control,
+    )?;
     let binding = crate::binding::SqlFunctionBinding::from_plan(
         crate::optimizer::BINDING_AUTHORITY,
         selected,
@@ -588,7 +579,7 @@ pub(crate) fn assert_true(
     arena.intern_observed(
         ScalarNode::FunctionCall {
             volatility: crate::functions::FunctionVolatility::Immutable,
-            name: "assert_true".to_string(),
+            name: "assert_scalar_subquery".to_string(),
             args,
             distinct: false,
             binding,

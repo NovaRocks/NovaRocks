@@ -33,6 +33,7 @@ query.execution.representation	Execution	Active
 query.execution.resource_exhausted	Execution	Active
 query.execution.resource_group_parent_has_waiters	Execution	Active
 query.execution.resource_group_policy_conflict	Execution	Active
+query.execution.subquery_multiple_rows	Execution	Active
 query.execution.unexpected	Execution	Active
 query.execution.unknown_epoch_time_zone	Execution	Active
 query.execution.unsupported	Execution	Active
@@ -117,6 +118,7 @@ sql.analyze.invalid_order_by	Analyze	Active
 sql.analyze.invalid_partition_by	Analyze	Active
 sql.analyze.invalid_plan	Analyze	Active
 sql.analyze.invalid_query_shape	Analyze	Active
+sql.analyze.invalid_range	Analyze	Active
 sql.analyze.invalid_row_filter	Analyze	Active
 sql.analyze.invalid_table_function_invocation	Analyze	Active
 sql.analyze.invalid_type_argument	Analyze	Active

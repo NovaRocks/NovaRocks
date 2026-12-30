@@ -166,7 +166,7 @@ http-server.authentication.oauth2.user-mapping.pattern=^([^@]+)@example[.]com$
 
 [CLI](../clients/cli.md#通过浏览器登录) 和 [JDBC](../clients/jdbc.md#在-jdbc-中启用浏览器登录) 复用上述 FE 客户端。在提供方启用授权码流程和 Client Secret Basic，精确登记浏览器可达的 HTTPS 回调。直连示例为 `https://sql.example.com/oauth2/callback`。若边缘声明前缀 `/lake`，登记 `https://sql.example.com/lake/oauth2/callback`。边缘接收根路径 `/v1/statement` 与带前缀的握手请求，转发时去掉前缀并设置可信的协议、主机、端口和 `X-Forwarded-Prefix`。只让受信代理设置这些头。公开地址和连接安全判定冲突时，握手返回 400。让登录与轮询回到原 FE，重启后重新登录。
 
-`scopes` 含 `openid` 时 FE 验证 ID token。发现开关独立生效。NovaRocks 将临时 `__Secure-Trino-Nonce` Cookie 的路径设为公开回调路径，Trino 484 使用固定的根路径回调。同一路径一次仅有一个 nonce，同一浏览器同时发起两次登录可能需要重试。登录页独立于 Web UI，成功后回到原客户端核对查询。代理和应用日志应省略握手地址、回调参数、Cookie 和令牌。
+`scopes` 含 `openid` 时 FE 验证 ID token。发现开关独立生效。NovaRocks 将临时 `__Secure-Trino-Nonce` Cookie 的路径设为公开回调路径，Trino 484 使用固定的根路径回调。同一路径一次仅有一个 nonce，同一浏览器同时发起两次登录可能需要重试。登录页独立于[网页界面](../administration/web-ui.md#选择登录方式)，成功后回到原客户端核对查询。代理和应用日志应省略握手地址、回调参数、Cookie 和令牌。
 
 `challenge-timeout` 默认 `15m`，最小 `1ms`。驱动默认只等两分钟。可设置 `domain-hint` 提示提供方选择账号。`state-key` 缺省时 FE 随机生成密钥。详见[配置说明](../configuration/http-keys.md#http-serverauthenticationoauth2state-key)。
 
@@ -228,6 +228,10 @@ HTTPS JWKS 和未指定信任库的 LDAPS 使用系统根，尊重 `SSL_CERT_FIL
 ACCEPT 也可写作 `true`。限制所有直连来源，清除外来的 `Forwarded` 和全部 `X-Forwarded-*`。按真实来源写回 For、Proto、Host、Port，路径前缀单独用 `X-Forwarded-Prefix` 替换外部基路径。ACCEPT 优先采用标准 `Forwarded` 中存在的分量，再按各字段处理 X 系列。同级同字段用首先给出的分量，底层 TLS 的安全事实保留。选中值不能构成合法公开地址时返回 400。REJECT 下单独的 `Forwarded` 不改变地址，IGNORE 连前缀也忽略。检查实际返回的 `infoUri`、每个 `nextUri` 的协议、主机、端口和前缀，并按原地址取完页或取消。
 
 **保护分页地址如同保护凭据。** 续页、心跳和协议取消校验原查询 ID、随机 slug 和相应 token，无需重新登录。双开时，即使 HTTP 禁止自报，原查询的有效凭据仍可能用于另一主协议，分页基址沿用提交时的地址。请在业务入口关闭明文，日志只保留脱敏路径、用户、查询 ID、节点和阶段，不记录完整分页地址、认证头或密钥。
+
+### 网页界面的身份
+
+FE 安装[网页界面](../administration/web-ui.md)后，浏览器使用单独的会话，不能用来提交 SQL。登录名经过同一份用户映射，会话只保存映射后的名字。每次查看或终止查询都以这个名字作为主体和用户检查一次 `SetUser`，再检查查询规则。使用 `principals` 规则时，要允许映射后的名字代表它自己，否则登录成功后仍会得到 403。
 
 ## 启动与请求故障
 

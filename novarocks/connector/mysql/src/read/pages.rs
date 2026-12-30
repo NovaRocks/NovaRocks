@@ -29,7 +29,7 @@ use novarocks_connector_types::ConnectorError as Error;
 use std::{
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     task::{Context, Poll},
@@ -68,6 +68,8 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             query.project(&t.columns)?
         } else if let Some(plan) = &t.plan {
             plan.query().finish()
+        } else if t.columns.iter().any(|c| c.locator.is_some()) {
+            key_scan(t).finish()
         } else {
             let query = Relation::<MySql>::table(
                 &t.remote.0,
@@ -99,8 +101,10 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let observer = counters.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
+            let reading=observer.reading();
             let (mut read,offset)=config.open_read().await?;
             if let Some(native)=&native{native.verify_labels(&mut read).await?;}
+            drop(reading);
             let params=parameters.into_iter().map(crate::Bind::into_value).collect();
             let rows=read.rows(&sql,params,|header|if native.is_some(){crate::native::check_header(&columns,header)}else{decode::header::check(&columns,header)});
             let pages=pages(rows,&columns,offset,&resources,&turn,&observer);
@@ -115,10 +119,67 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
     }
 }
 
+pub(super) fn key_scan(table: &Table) -> novarocks_relational::Sql<crate::Bind> {
+    use crate::Dialect;
+    use novarocks_relational::Sql;
+    let fields = table.columns.iter().map(|column| {
+        Sql::text(match &column.locator {
+            Some(original) => format!("CAST({} AS BINARY)", MySql::quote(original)),
+            None => MySql::quote(&column.name),
+        })
+    });
+    Sql::select(
+        fields,
+        Sql::text(format!(
+            "{}.{}",
+            MySql::quote(&table.remote.0),
+            MySql::quote(&table.remote.1),
+        )),
+    )
+}
+
 #[derive(Default)]
 struct Counters {
     bytes: AtomicU64,
     retained: AtomicU64,
+    read_nanos: AtomicU64,
+    /// Set while the stream waits for the server.
+    reading_since: Mutex<Option<Instant>>,
+}
+
+/// One wait for the server, across however many polls it takes.
+struct Reading<'a>(&'a Counters);
+
+impl Counters {
+    fn reading(&self) -> Reading<'_> {
+        *self.since() = Some(Instant::now());
+        Reading(self)
+    }
+
+    fn since(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.reading_since.lock().expect("MySQL read clock")
+    }
+
+    /// Includes a wait still in progress, so a stream closed there keeps it.
+    fn read_time_nanos(&self) -> u64 {
+        let since = self.since();
+        self.read_nanos
+            .load(Relaxed)
+            .saturating_add(since.map_or(0, nanos_since))
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        let mut since = self.0.since();
+        if let Some(began) = since.take() {
+            self.0.read_nanos.fetch_add(nanos_since(began), Relaxed);
+        }
+    }
+}
+
+fn nanos_since(began: Instant) -> u64 {
+    u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 fn pages(
@@ -140,7 +201,10 @@ fn pages(
             while batch.len()<policy.max_rows.get() as usize && bytes<policy.soft_target_new_column_bytes {
                 turn.cooperate().await;
                 resources.checkpoint()?;
-                let Some(row)=rows.next().await else {eof=true;break};
+                let reading=counters.reading();
+                let next=rows.next().await;
+                drop(reading);
+                let Some(row)=next else {eof=true;break};
                 let row=row.map_err(remote)?;
                 let payload=(0..row.len()).filter_map(|i|row.as_ref(i)).map(|v|v.bin_len()).sum::<u64>();
                 let state=(size_of::<Row>()+row.len()*size_of::<Option<crate::Value>>()) as u64;
@@ -168,12 +232,7 @@ struct Pages {
 impl Stream for Pages {
     type Item = Result<SourcePage, Error>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let start = Instant::now();
         let next = self.stream.as_mut().poll_next(cx);
-        self.metrics.read_time_nanos = self
-            .metrics
-            .read_time_nanos
-            .saturating_add(start.elapsed().as_nanos() as u64);
         self.metrics.completed_bytes = self.counters.bytes.load(Relaxed);
         if let Poll::Ready(Some(Ok(page))) = &next {
             self.metrics.completed_positions += page.position_count() as u64;
@@ -187,7 +246,10 @@ impl Stream for Pages {
 }
 impl ConnectorPageStream for Pages {
     fn metrics(&self) -> PageSourceMetrics {
-        self.metrics
+        PageSourceMetrics {
+            read_time_nanos: self.counters.read_time_nanos(),
+            ..self.metrics
+        }
     }
     fn memory_usage_bytes(&self) -> u64 {
         self.counters.retained.load(Relaxed)

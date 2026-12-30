@@ -53,6 +53,10 @@ pub enum NodeExecutionLifecycleFact {
 
 /// One Worker-owned task-protocol fact for a process-local telemetry adapter.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one event at a time is handed by value to the telemetry adapter"
+)]
 pub enum TaskProtocolEvent {
     NodeExecutionCreationHeaderApplied {
         node_execution: NodeExecutionRef,

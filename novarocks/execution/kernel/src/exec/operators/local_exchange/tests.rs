@@ -42,12 +42,19 @@ fn int_chunk(value: i32) -> Chunk {
     Chunk::new_with_chunk_schema(batch, chunk_schema)
 }
 
+fn int_key() -> (SlotId, novarocks_scalar_types::FunctionValueType) {
+    (
+        SlotId::new(1),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int32, false),
+    )
+}
+
 #[test]
 fn closed_hash_partition_drops_late_chunks_without_rerouting() {
     let local_exchange = LocalExchange::with_watermark(
         2,
         1,
-        LocalExchangePartitionSpec::InputSlotIds(vec![SlotId::new(1)]),
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![int_key()]),
         1 << 30,
     );
     let queued = int_chunk(1);
@@ -128,7 +135,7 @@ fn closed_partition_leaves_the_existing_delta_for_the_open_partition_to_check() 
     let local_exchange = LocalExchange::with_watermark(
         2,
         1,
-        LocalExchangePartitionSpec::InputSlotIds(vec![SlotId::new(1)]),
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![int_key()]),
         1 << 30,
     );
     local_exchange

@@ -47,6 +47,7 @@
 | [`iceberg.metadata-cache.enabled`](../storage/properties.md#icebergmetadata-cacheenabled) | coordinator, worker | supported |
 | [`iceberg.metadata.parallelism`](connector-keys.md#icebergmetadataparallelism) | coordinator | supported |
 | [`iceberg.planning-threads`](connector-keys.md#icebergplanning-threads) | coordinator | supported |
+| [`iceberg.register-table-procedure.enabled`](catalogs.md#icebergregister-table-procedureenabled) | coordinator | supported |
 | [`iceberg.remove-orphan-files.min-retention`](connector-keys.md#icebergremove-orphan-filesmin-retention) | coordinator | supported |
 | [`iceberg.rest-catalog.http-headers`](connector-keys.md#icebergrest-cataloghttp-headers) | coordinator | supported |
 | [`iceberg.rest-catalog.oauth2.credential`](connector-keys.md#icebergrest-catalogoauth2credential) | coordinator, worker | supported |
@@ -107,6 +108,7 @@
 | [`exchange.http-client.max-response-content-length`](query-keys.md#exchangehttp-clientmax-response-content-length) | worker | supported |
 | [`exchange.max-buffer-size`](query-keys.md#exchangemax-buffer-size) | worker | supported |
 | [`exchange.max-response-size`](query-keys.md#exchangemax-response-size) | worker | supported |
+| [`hide-inaccessible-columns`](session-usage.md#hide-inaccessible-columns) | coordinator | supported |
 | [`http-server.authentication.allow-insecure-over-http`](http-keys.md#http-serverauthenticationallow-insecure-over-http) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.file`](http-keys.md#http-serverauthenticationinsecureuser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.pattern`](http-keys.md#http-serverauthenticationinsecureuser-mappingpattern) | coordinator, worker | supported |
@@ -205,6 +207,11 @@
 | [`task.max-local-exchange-buffer-size`](query-keys.md#taskmax-local-exchange-buffer-size) | worker | supported |
 | [`task.max-worker-threads`](runtime-keys.md#taskmax-worker-threads) | coordinator, worker | supported |
 | [`task.termination-timeout`](query-keys.md#tasktermination-timeout) | coordinator, worker | supported |
+| [`web-ui.authentication.type`](http-keys.md#web-uiauthenticationtype) | coordinator | supported |
+| [`web-ui.enabled`](http-keys.md#web-uienabled) | coordinator | supported |
+| [`web-ui.session-timeout`](http-keys.md#web-uisession-timeout) | coordinator | supported |
+| [`web-ui.shared-secret`](http-keys.md#web-uishared-secret) | coordinator | supported |
+| [`web-ui.user`](http-keys.md#web-uiuser) | coordinator | supported |
 
 ## `node.properties`
 

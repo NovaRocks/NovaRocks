@@ -18,7 +18,7 @@
 //! HTTP syntax is checked at submission; session semantics are checked at dispatch.
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header::InvalidHeaderValue};
 use novarocks_query::{
-    query_control::ClientQueryText,
+    query_control::{ClientQuerySubmission, ClientQueryText},
     session::StatementSelectionInputs,
     session_effects::{AuthorizationChange, PreparedStatementEffect, SessionEffects},
     session_value::{PreparedStatementSnapshot, SessionValue, StatementSessionError},
@@ -100,6 +100,7 @@ pub(crate) struct ParsedStatementRequest {
     authenticated_user: Option<std::sync::Arc<str>>,
     estimates: RequestEstimates,
     prepared: PreparedStatementSnapshot,
+    client_address: Option<String>,
 }
 
 impl std::fmt::Debug for ParsedStatementRequest {
@@ -323,6 +324,7 @@ impl ParsedStatementRequest {
             .map_err(|error| RequestRejection::malformed(error.to_string()))?;
         Ok(Self {
             prepared,
+            client_address: None,
             sql: sql.map(ClientQueryText::new),
             access: novarocks_access_control::StatementAccess {
                 subject: identity.effective.clone(),
@@ -359,6 +361,23 @@ impl ParsedStatementRequest {
     }
     pub fn identity(&self) -> std::sync::Arc<novarocks_query::identity::StatementIdentity> {
         std::sync::Arc::clone(&self.identity)
+    }
+    pub(crate) fn with_client_address(mut self, address: Option<String>) -> Self {
+        self.client_address = address;
+        self
+    }
+    /// The public values this submission declared. No header that can carry a
+    /// credential, group or role contributes to them.
+    pub(crate) fn submission(&self) -> ClientQuerySubmission {
+        ClientQuerySubmission {
+            source: self.observation.source.as_deref().map(Into::into),
+            client_tags: self.observation.client_tags.clone(),
+            trace_token: self.observation.trace_token.clone(),
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            properties: self.properties.iter().cloned().collect(),
+            client_address: self.client_address.clone(),
+        }
     }
     pub fn observation(&self) -> &RequestObservation {
         &self.observation

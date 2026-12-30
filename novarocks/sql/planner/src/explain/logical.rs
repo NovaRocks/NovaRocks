@@ -370,7 +370,8 @@ impl fmt::Display for Header<'_> {
             LogicalPlanKind::RowPattern(node) => {
                 let spec = &node.spec;
                 let pattern = super::row_pattern::pattern_text(&spec.pattern, &spec.labels);
-                write!(out, "ROW PATTERN {pattern}")?;
+                let skip = super::row_pattern::skip_text(&spec.skip, &spec.labels);
+                write!(out, "ROW PATTERN {pattern} {skip}")?;
                 if !spec.partition_by.is_empty() {
                     out.write_str(" PARTITION BY ")?;
                     expressions(out, &spec.partition_by, ", ", self.2)?;
@@ -451,7 +452,7 @@ fn assertion(
         PlanRowCountAssertion::Eq => "=",
         PlanRowCountAssertion::Ne => "!=",
         PlanRowCountAssertion::Lt => "<",
-        PlanRowCountAssertion::Le => "<=",
+        PlanRowCountAssertion::Le | PlanRowCountAssertion::ScalarSubquery => "<=",
         PlanRowCountAssertion::Gt => ">",
         PlanRowCountAssertion::Ge => ">=",
     };

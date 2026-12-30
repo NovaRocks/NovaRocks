@@ -40,6 +40,7 @@ use url::{Host, Url};
 
 use crate::file_system_cache::disk::{DiskBinding, DiskCounters, PageRead};
 use crate::http_transport::Reqwest012Transport;
+use crate::read::ReadReceipt;
 
 #[cfg(unix)]
 mod local_generation;
@@ -854,12 +855,14 @@ impl BoundFile {
         self.access.physical_read_bytes.as_ref()
     }
 
-    pub(crate) fn accept(&self, bytes: usize, cached: usize) {
+    /// Settle newly fetched bytes and their read time at first consumption.
+    pub(crate) fn accept(&self, bytes: usize, receipt: ReadReceipt) {
+        let ReadReceipt { cached, nanos } = receipt;
         if let Some(meter) = self.disk_counters() {
             meter.accept(cached);
         }
         if let Some(recorder) = self.recorder() {
-            recorder.record(bytes as u64);
+            recorder.record_read(bytes as u64, nanos);
             if cached != 0 {
                 recorder.record_cache(cached as u64);
             }
@@ -871,12 +874,22 @@ impl BoundFile {
         range: FileReadRange,
         cancellation: &FileCancellation,
     ) -> FileResult<Bytes> {
-        let (bytes, cached) = self.read_unaccepted(range, cancellation).await?;
-        self.accept(bytes.len(), cached);
+        let (bytes, receipt) = self.read_unaccepted(range, cancellation).await?;
+        self.accept(bytes.len(), receipt);
         Ok(bytes)
     }
 
     pub(crate) async fn read_unaccepted(
+        &self,
+        range: FileReadRange,
+        cancellation: &FileCancellation,
+    ) -> FileResult<(Bytes, ReadReceipt)> {
+        let began = std::time::Instant::now();
+        let (bytes, cached) = self.read_pages_or_source(range, cancellation).await?;
+        Ok((bytes, ReadReceipt::since(began, cached)))
+    }
+
+    async fn read_pages_or_source(
         &self,
         range: FileReadRange,
         cancellation: &FileCancellation,
@@ -987,10 +1000,10 @@ impl BoundFile {
         } else {
             usize::MAX
         };
-        let cached = self
+        let receipt = self
             .read_segmented(range, target, limit, cancellation)
             .await?;
-        self.accept(target.len(), cached);
+        self.accept(target.len(), receipt);
         Ok(())
     }
 
@@ -1012,6 +1025,20 @@ impl BoundFile {
     }
 
     pub(crate) async fn read_segmented(
+        &self,
+        range: FileReadRange,
+        target: &mut [u8],
+        limit: usize,
+        cancellation: &FileCancellation,
+    ) -> FileResult<ReadReceipt> {
+        let began = std::time::Instant::now();
+        let cached = self
+            .fill_segmented(range, target, limit, cancellation)
+            .await?;
+        Ok(ReadReceipt::since(began, cached))
+    }
+
+    async fn fill_segmented(
         &self,
         range: FileReadRange,
         target: &mut [u8],

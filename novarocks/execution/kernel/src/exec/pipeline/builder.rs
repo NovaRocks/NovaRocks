@@ -382,28 +382,6 @@ fn hand_off_to_dop(
     exchange_pipeline(build, ctx, owner, exchange, 1, StreamDesc::any(target_dop))
 }
 
-fn shuffle_compiled_group_input_slots(
-    build: PipelineBuildResult,
-    ctx: &mut PipelineBuildContext,
-    owner: FactoryOwner<'_>,
-    slots: Vec<novarocks_local_program::SlotId>,
-    partition_count: usize,
-) -> ExecutionResult<PipelineBuildResult> {
-    let distribution = Distribution::HashInputSlots {
-        slots: slots.clone(),
-        partitions: partition_count,
-        hash_version: 0,
-    };
-    shuffle_local_partition(
-        build,
-        ctx,
-        owner,
-        LocalExchangePartitionSpec::InputSlotIds(slots),
-        distribution,
-        partition_count,
-    )
-}
-
 fn shuffle_compiled_map_group_keys(
     build: PipelineBuildResult,
     ctx: &mut PipelineBuildContext,

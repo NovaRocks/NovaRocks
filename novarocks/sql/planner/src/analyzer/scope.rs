@@ -32,7 +32,7 @@ use novarocks_scalar_types::{
 
 use super::row_pattern::PatternScope;
 
-type ScopedField = (
+pub(super) type ScopedField = (
     Option<String>,
     String,
     ColumnId,
@@ -54,6 +54,9 @@ pub(super) struct AnalyzerScope {
     /// Ordered columns for SELECT * expansion:
     /// (qualifier, internal label, value ID, complete type, optional SQL name)
     ordered: Vec<ScopedField>,
+    /// Relation names are sequences of identifiers. A dot inside quotes is data.
+    relation_paths: HashMap<ColumnId, Rc<[String]>>,
+    outer_levels: HashMap<ColumnId, usize>,
     /// Keep ambiguity with the binding at the nearest query level. A name
     /// can be ambiguous without a qualifier and unique with one.
     ambiguous_names: HashSet<String>,
@@ -77,6 +80,8 @@ impl AnalyzerScope {
             qualified: HashMap::new(),
             unqualified: HashMap::new(),
             ordered: Vec::new(),
+            relation_paths: HashMap::new(),
+            outer_levels: HashMap::new(),
             ambiguous_names: HashSet::new(),
             ambiguous_qualified: HashSet::new(),
             lambda_frames: RefCell::default(),
@@ -631,6 +636,13 @@ impl AnalyzerScope {
 
     fn extend_bindings(&mut self, other: &AnalyzerScope, source: ScopeSource) {
         self.extend_names(other, source);
+        self.relation_paths.extend(other.relation_paths.clone());
+        for (_, _, id, _, _) in &other.ordered {
+            let level = other.level(*id) + usize::from(matches!(source, ScopeSource::Outer));
+            if level > 0 {
+                self.outer_levels.insert(*id, level);
+            }
+        }
         self.ordered.extend_from_slice(&other.ordered);
     }
 
@@ -728,23 +740,30 @@ impl AnalyzerScope {
         self.ordered.iter()
     }
 
-    /// Iterate columns that belong to a specific qualifier (for `table.*` expansion).
-    pub(super) fn iter_qualified_columns(
-        &self,
-        qualifier: &str,
-    ) -> impl Iterator<
-        Item = &(
-            Option<String>,
-            String,
-            ColumnId,
-            FunctionValueType,
-            Option<String>,
-        ),
-    > {
-        let q_lower = qualifier.to_lowercase();
-        self.ordered
+    pub(super) fn register_relation_path(&mut self, name: &ast::ObjectName) {
+        let path: Rc<[String]> = name
+            .parts
             .iter()
-            .filter(move |(q, _, _, _, _)| q.as_deref() == Some(q_lower.as_str()))
+            .map(|part| part.value.to_lowercase())
+            .collect();
+        for (_, _, id, _, _) in &self.ordered {
+            self.relation_paths.insert(*id, path.clone());
+        }
+    }
+
+    pub(super) fn level(&self, id: ColumnId) -> usize {
+        self.outer_levels.get(&id).copied().unwrap_or(0)
+    }
+
+    pub(super) fn matches_prefix(&self, field: &ScopedField, parts: &[String]) -> bool {
+        match parts {
+            [one] => field.0.as_ref() == Some(one),
+            [_, _] | [_, _, _] => self
+                .relation_paths
+                .get(&field.2)
+                .is_some_and(|path| path.ends_with(parts)),
+            _ => false,
+        }
     }
 
     /// The columns visible above a join of `left` and `right`.

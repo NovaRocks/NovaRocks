@@ -147,7 +147,7 @@ impl SqlDmlCatalogPreparation {
             Some(parameters) => parameters.complete_query(query)?,
             None => query,
         };
-        let catalog = CatalogCompletionState::try_new_with_qualifications(
+        let mut catalog = CatalogCompletionState::try_new_with_qualifications(
             query,
             &[],
             &[],
@@ -158,6 +158,7 @@ impl SqlDmlCatalogPreparation {
             qualifications,
         )?
         .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
+        catalog.hide_inaccessible_columns = session.sql_semantics.hide_inaccessible_columns();
         // Validate the producer's structural sites against the actual query
         // retained by the original prepass before requesting external facts.
         if let SqlStatementInputKind::MaterializedValuesQuery { source, .. } = &statement.kind {

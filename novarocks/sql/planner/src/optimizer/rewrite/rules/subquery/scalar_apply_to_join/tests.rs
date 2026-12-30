@@ -517,7 +517,7 @@ fn scalar_apply_to_join_correlated_without_check() {
     );
 }
 
-// ---- Test (d): correlated, with-check → LeftOuterJoin over Agg + assert_true
+// ---- Test (d): correlated, with-check → LeftOuterJoin over Agg + assert_scalar_subquery
 
 /// The most complex arm: correlated, `need_check_max_rows=true`.
 /// Input: Apply{ left=Values(t1.k), right=Scan(t2.k, t2.v2),
@@ -525,7 +525,7 @@ fn scalar_apply_to_join_correlated_without_check() {
 /// Expected output:
 ///   Project(
 ///     LeftOuterJoin(left, Agg{group_by:[t2.k], count(1)→cnt, any_value(v2)→anyval}(Scan)),
-///     items: [T1_K, APPLY_OUT→anyval, __assertion→assert_true(cnt IS NULL OR cnt<=1, msg)]
+///     items: [T1_K, APPLY_OUT→anyval, __assertion→assert_scalar_subquery(cnt IS NULL OR cnt<=1)]
 ///   )
 #[test]
 fn scalar_apply_to_join_correlated_with_check() {
@@ -708,7 +708,7 @@ fn scalar_apply_to_join_correlated_with_check() {
     // Internal assertion item
     let assert_item = &proj.items[2];
     assert_eq!(assert_item.output_name, "__subquery_assertion");
-    // Expression must be assert_true(...)
+    // Expression must be assert_scalar_subquery(...)
     let ExprKind::FunctionCall { binding, args, .. } = &assert_item.expr.kind else {
         panic!(
             "assertion item must be FunctionCall; got: {:?}",
@@ -717,9 +717,9 @@ fn scalar_apply_to_join_correlated_with_check() {
     };
     assert_eq!(
         binding.function_id.as_str(),
-        crate::functions::ASSERT_TRUE_ID
+        crate::functions::ASSERT_SCALAR_SUBQUERY_ID
     );
-    assert_eq!(args.len(), 2, "assert_true must have 2 args");
+    assert_eq!(args.len(), 1);
 
     // First arg: cnt IS NULL OR cnt <= 1
     let cond_arg = &args[0];
@@ -730,7 +730,10 @@ fn scalar_apply_to_join_correlated_with_check() {
         ..
     } = &cond_arg.kind
     else {
-        panic!("assert_true first arg must be OR; got: {:?}", cond_arg.kind);
+        panic!(
+            "assert_scalar_subquery first arg must be OR; got: {:?}",
+            cond_arg.kind
+        );
     };
     // Left: cnt IS NULL
     let ExprKind::IsNull {
@@ -776,18 +779,6 @@ fn scalar_apply_to_join_correlated_with_check() {
     let ExprKind::Literal(LiteralValue::Int(1)) = &le_right.kind else {
         panic!("<= right must be Literal(1)");
     };
-
-    // Second arg: the error message string
-    let ExprKind::Literal(LiteralValue::String(msg)) = &args[1].kind else {
-        panic!(
-            "assert_true second arg must be String literal; got: {:?}",
-            args[1].kind
-        );
-    };
-    assert_eq!(
-        msg, "correlate scalar subquery result must 1 row",
-        "error message must match StarRocks' message"
-    );
 }
 
 // ---- Guard test: correlated but conjuncts not yet hoisted → Unchanged ----

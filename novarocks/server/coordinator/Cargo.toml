@@ -24,6 +24,7 @@ novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
 novarocks-attempt.workspace = true
 novarocks-resource-api.workspace = true
+novarocks-resource-group-types.workspace = true
 novarocks-coordination.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-scalar-types.workspace = true
@@ -32,6 +33,7 @@ once_cell.workspace = true
 prometheus.workspace = true
 axum.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 futures.workspace = true
 mime.workspace = true
 novarocks-catalog.workspace = true
@@ -64,7 +66,6 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
-novarocks-resource-group-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-http-security.workspace = true
 novarocks-expression-types.workspace = true

@@ -73,6 +73,13 @@ pub trait Scenario: Send + Sync {
         false
     }
 
+    /// Runs every role from a copy of the selected program under
+    /// `<scenario root>/installation/bin`. The scenario may install files
+    /// beside it before launch. The runner removes the installation at the end.
+    fn private_installation(&self) -> bool {
+        false
+    }
+
     fn child_environment(&self) -> CrossProcessChildEnvironment {
         CrossProcessChildEnvironment::default()
     }

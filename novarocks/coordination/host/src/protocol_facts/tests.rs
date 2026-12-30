@@ -640,7 +640,7 @@ fn output_and_auxiliary_attempts_add_only_their_accepted_deltas() {
                     1,
                 ))
                 .unwrap();
-            publisher.bind_statement_usage(writer.clone());
+            publisher.bind_statement_usage(writer.clone(), &CountedStages::default());
             publisher
         };
         let mut output = bind(a, [a, b].into());
@@ -686,7 +686,7 @@ mod usage {
     use novarocks_execution_types::{
         StageId, TaskExecutionCounters, TaskFinalCounters, TaskResourceFacts, TaskStopVersion,
     };
-    use novarocks_statement_context::statement_usage::StatementSample;
+    use novarocks_statement_context::statement_usage::{QueryWork, StatementSample};
 
     const MIB: u64 = 1 << 20;
 
@@ -702,19 +702,21 @@ mod usage {
     fn publisher(
         writer: &StatementUsageWriter,
         tasks: &[TaskIdentity],
+        counted: &CountedStages,
+        writers: &[TaskIdentity],
     ) -> AttemptProtocolFactsPublisher<Unbound> {
         let (mut publisher, _) = AttemptProtocolFactsPublisher::pair(
             FrozenAttemptProtocol::from_tasks(
                 plan(),
                 tasks[0],
                 tasks.into(),
-                Default::default(),
+                writers.iter().copied().collect(),
                 Default::default(),
             )
             .unwrap(),
         );
         publisher.bind_identity(activation(1)).unwrap();
-        publisher.bind_statement_usage(writer.clone());
+        publisher.bind_statement_usage(writer.clone(), counted);
         publisher
     }
 
@@ -771,10 +773,27 @@ mod usage {
 
     impl Statement {
         fn new(tasks: &[TaskIdentity]) -> Self {
-            let writer = StatementUsageWriter::new();
+            Self::with_writers(tasks, &[])
+        }
+
+        fn with_writers(tasks: &[TaskIdentity], writers: &[TaskIdentity]) -> Self {
+            Self::counting(
+                &StatementUsageWriter::new(),
+                tasks,
+                Default::default(),
+                writers,
+            )
+        }
+
+        fn counting(
+            writer: &StatementUsageWriter,
+            tasks: &[TaskIdentity],
+            counted: CountedStages,
+            writers: &[TaskIdentity],
+        ) -> Self {
             Self {
                 reader: writer.reader(),
-                publisher: publisher(&writer, tasks),
+                publisher: publisher(writer, tasks, &counted, writers),
                 revision: 0,
             }
         }
@@ -796,6 +815,126 @@ mod usage {
             self.publisher
                 .publish_updates(self.revision, updates, None, false)
         }
+    }
+
+    #[test]
+    fn write_effects_survive_replay_stop_and_lost_tasks_without_a_receipt() {
+        use novarocks_statement_context::statement_usage::StatementWriteEffects;
+        let (root, a, b) = (task(1, 1), task(2, 2), task(2, 3));
+        let mut statement = Statement::with_writers(&[root, a, b], &[a, b]);
+        let counts = |committed, unknown| TaskExecutionCounters {
+            committed_write_rows: Some(committed),
+            unknown_write_rows: Some(unknown),
+            ..Default::default()
+        };
+        let running = |task, version, counters| {
+            status(task, version, TaskState::Running).with_execution_counters(counters)
+        };
+        statement.publish(vec![
+            running(a, 1, counts(2, 3)),
+            running(b, 1, counts(1, 2)),
+        ]);
+        statement.publish(vec![running(a, 2, counts(2, 3))]);
+        assert_eq!(
+            statement.reader.write_effects(),
+            StatementWriteEffects {
+                committed_rows: 3,
+                unknown_rows: 5,
+                lost_tasks: 0
+            }
+        );
+
+        // The abort reports A's changes without any writer receipt. B's
+        // intervening sample has no write counters and then observation ends.
+        let aborted = TaskStatus::try_new(
+            a,
+            TaskStatusVersion::new(3).unwrap(),
+            TaskState::Aborted,
+            Some(TerminationDetail::Aborted(AbortCause::PeerTaskFailed)),
+            TaskOutputFacts::default(),
+        )
+        .unwrap()
+        .with_execution_counters(counts(5, 0));
+        statement.publish(vec![aborted, running(b, 2, Default::default())]);
+        assert_eq!(
+            statement.reader.write_effects(),
+            StatementWriteEffects {
+                committed_rows: 6,
+                unknown_rows: 2,
+                lost_tasks: 0
+            }
+        );
+        for _ in 0..2 {
+            statement
+                .publisher
+                .observe_counter(&stopped(a, counts(6, 1)))
+                .unwrap();
+            statement
+                .publisher
+                .observe_counter(&CounterObservation::Unavailable(b))
+                .unwrap();
+        }
+        // Losing a task outside the writer cohort has no destination effect.
+        statement
+            .publisher
+            .observe_counter(&CounterObservation::Unavailable(root))
+            .unwrap();
+        let facts = StatementWriteEffects {
+            committed_rows: 7,
+            unknown_rows: 3,
+            lost_tasks: 1,
+        };
+        assert_eq!(statement.reader.write_effects(), facts);
+        drop(statement.publisher);
+        assert_eq!(statement.reader.write_effects(), facts);
+    }
+
+    #[test]
+    fn losing_a_live_writer_before_its_first_sample_differs_from_a_terminal_rollback() {
+        let (root, live, rolled_back, planned) = (task(1, 1), task(2, 2), task(2, 3), task(2, 4));
+        let mut statement = Statement::with_writers(
+            &[root, live, rolled_back, planned],
+            &[live, rolled_back, planned],
+        );
+        let aborted = TaskStatus::try_new(
+            rolled_back,
+            TaskStatusVersion::new(1).unwrap(),
+            TaskState::Aborted,
+            Some(TerminationDetail::Aborted(AbortCause::PeerTaskFailed)),
+            TaskOutputFacts::default(),
+        )
+        .unwrap()
+        .with_execution_counters(TaskExecutionCounters {
+            committed_write_rows: Some(0),
+            unknown_write_rows: Some(0),
+            ..Default::default()
+        });
+        statement.publish(vec![status(live, 1, TaskState::Running), aborted]);
+        statement
+            .publisher
+            .observe_counter(&CounterObservation::Unavailable(rolled_back))
+            .unwrap();
+        assert_eq!(statement.reader.write_effects(), Default::default());
+        drop(statement.publisher);
+        assert_eq!(statement.reader.write_effects().lost_tasks, 1);
+    }
+
+    #[test]
+    fn a_terminal_writer_awaiting_its_stop_sample_is_not_lost_on_drop() {
+        let (root, writer) = (task(1, 1), task(2, 2));
+        let mut statement = Statement::with_writers(&[root, writer], &[writer]);
+        statement.publisher.start_statement_usage();
+        statement.publish(vec![
+            status(writer, 1, TaskState::Finished).with_execution_counters(TaskExecutionCounters {
+                committed_write_rows: Some(5),
+                unknown_write_rows: Some(0),
+                ..Default::default()
+            }),
+        ]);
+        drop(statement.publisher);
+        let effects = statement.reader.write_effects();
+        assert_eq!(effects.committed_rows, 5);
+        assert_eq!(effects.lost_tasks, 0);
     }
 
     #[test]
@@ -904,6 +1043,182 @@ mod usage {
         assert!(sample.advanced && sample.scheduled);
         assert_eq!(sample.work.processed_rows, 100);
         assert_eq!((sample.user_memory_bytes, sample.blocked_drivers), (0, 0));
+    }
+
+    /// Every cumulative reading of one Task, each a different multiple of `n`.
+    fn volumes(n: u64) -> TaskExecutionCounters {
+        TaskExecutionCounters {
+            cpu_time_nanos: Some(n),
+            physical_input_bytes: Some(2 * n),
+            internal_network_input_bytes: Some(3 * n),
+            processed_rows: Some(4 * n),
+            physical_written_bytes: Some(5 * n),
+            scheduled_nanos: Some(6 * n),
+            physical_input_read_nanos: Some(7 * n),
+            physical_input_rows: Some(8 * n),
+            internal_network_input_rows: Some(9 * n),
+            processed_bytes: Some(10 * n),
+            output_rows: Some(11 * n),
+            output_bytes: Some(12 * n),
+            written_rows: Some(13 * n),
+            logical_written_bytes: Some(14 * n),
+            ..Default::default()
+        }
+    }
+
+    fn query(all: u64, scans: u64, root: u64) -> QueryWork {
+        QueryWork {
+            planning_cpu_nanos: 0,
+            scheduled_nanos: 6 * all,
+            physical_input_read_nanos: 7 * all,
+            physical_input_rows: 8 * all,
+            network_input_rows: 9 * all,
+            scanned_rows: 4 * scans,
+            scanned_bytes: 10 * scans,
+            output_rows: 11 * root,
+            output_bytes: 12 * root,
+            written_rows: 13 * all,
+            logical_written_bytes: 14 * all,
+            physical_written_bytes: 5 * all,
+        }
+    }
+
+    #[test]
+    fn a_query_counts_input_of_its_scans_and_output_of_its_client_root() {
+        let (root, scan, idle_scan) = (task(1, 1), task(2, 2), task(2, 3));
+        let stage = |task: TaskIdentity| task.stage_id();
+        let writer = StatementUsageWriter::new();
+        let mut client = Statement::counting(
+            &writer,
+            &[root, scan, idle_scan],
+            CountedStages {
+                scanning: [stage(scan)].into(),
+                client_output: Some(stage(root)),
+            },
+            &[],
+        );
+        let running = |task, version, n| {
+            status(task, version, TaskState::Running).with_execution_counters(volumes(n))
+        };
+        let sample = client.publish(vec![
+            running(root, 1, 1),
+            running(scan, 1, 100),
+            running(idle_scan, 1, 1000),
+        ]);
+        assert_eq!(sample.query, query(1101, 1100, 1));
+        assert_eq!(sample.work.processed_rows, 4 * 1101, "all stages");
+
+        // A later partial report keeps what it does not repeat.
+        let partial = TaskExecutionCounters {
+            processed_rows: Some(4 * 150),
+            ..Default::default()
+        };
+        let sample = client.publish(vec![
+            status(scan, 2, TaskState::Running).with_execution_counters(partial),
+        ]);
+        assert_eq!(sample.query.scanned_rows, 4 * 1150);
+        assert_eq!(sample.query.scanned_bytes, 10 * 1100);
+
+        // An internal execution of the same statement delivers no client rows.
+        let mut internal = Statement::counting(
+            &writer,
+            &[root],
+            CountedStages {
+                scanning: [stage(root)].into(),
+                client_output: None,
+            },
+            &[],
+        );
+        let before = client.reader.sample().query;
+        let after = internal.publish(vec![running(root, 1, 10)]).query;
+        assert_eq!(
+            (after.output_rows, after.output_bytes),
+            (before.output_rows, before.output_bytes)
+        );
+        assert_eq!(after.scanned_rows, before.scanned_rows + 40);
+        assert_eq!(after.written_rows, before.written_rows + 130);
+    }
+
+    #[test]
+    fn every_cumulative_reading_refuses_to_go_back() {
+        type Field = fn(&mut TaskExecutionCounters) -> &mut Option<u64>;
+        let fields: [Field; 14] = [
+            |c| &mut c.cpu_time_nanos,
+            |c| &mut c.physical_input_bytes,
+            |c| &mut c.internal_network_input_bytes,
+            |c| &mut c.processed_rows,
+            |c| &mut c.physical_written_bytes,
+            |c| &mut c.scheduled_nanos,
+            |c| &mut c.physical_input_read_nanos,
+            |c| &mut c.physical_input_rows,
+            |c| &mut c.internal_network_input_rows,
+            |c| &mut c.processed_bytes,
+            |c| &mut c.output_rows,
+            |c| &mut c.output_bytes,
+            |c| &mut c.written_rows,
+            |c| &mut c.logical_written_bytes,
+        ];
+        let a = task(1, 1);
+        for field in fields {
+            let mut statement = Statement::new(&[a]);
+            let running = |version, counters| {
+                status(a, version, TaskState::Running).with_execution_counters(counters)
+            };
+            let kept = statement.publish(vec![running(1, volumes(10))]);
+            let mut less = volumes(20);
+            *field(&mut less).as_mut().unwrap() = 1;
+            assert!(statement.try_publish(vec![running(2, less)]).is_err());
+            assert_eq!(statement.reader.sample(), kept, "nothing of it was added");
+        }
+    }
+
+    #[test]
+    fn only_facts_about_final_counters_settle_what_is_awaited() {
+        let tasks = [1, 2, 3, 4, 5].map(|id| task(1, id));
+        let [stops, refused, lost, silent, untaken] = tasks;
+        let mut statement = Statement::new(&tasks);
+        let awaited = |statement: &Statement| statement.reader.sample().awaited_tasks;
+        assert_eq!(awaited(&statement), 0, "a plan awaits nothing");
+        statement.publisher.start_statement_usage();
+        assert_eq!(awaited(&statement), 5);
+
+        // A logical end is not the final count.
+        let finished =
+            |task| status(task, 1, TaskState::Finished).with_execution_counters(volumes(1));
+        statement.publish(vec![finished(stops), finished(lost), finished(silent)]);
+        assert_eq!(awaited(&statement), 5);
+
+        let mut observe = |fact: CounterObservation| {
+            // A repeated fact changes nothing.
+            for _ in 0..2 {
+                statement.publisher.observe_counter(&fact).unwrap();
+            }
+            statement.reader.sample()
+        };
+        assert_eq!(
+            observe(CounterObservation::NotTaken(refused)).awaited_tasks,
+            4
+        );
+        let sample = observe(stopped(stops, volumes(2)));
+        assert_eq!(sample.awaited_tasks, 3);
+        assert_eq!(
+            sample.work.cpu_time_nanos, 4,
+            "counted with the same change"
+        );
+        let sample = observe(CounterObservation::Unavailable(lost));
+        assert_eq!((sample.awaited_tasks, sample.work.cpu_time_nanos), (2, 4));
+        // It arrives after a stop and cannot open that Task again.
+        let expected = CounterObservation::Expected([stops, lost, silent].into());
+        assert_eq!(observe(expected).awaited_tasks, 1);
+        let _ = untaken;
+
+        let Statement {
+            reader, publisher, ..
+        } = statement;
+        drop(publisher);
+        let sample = reader.sample();
+        assert_eq!(sample.awaited_tasks, 0, "also for a Task that had ended");
+        assert_eq!(sample.work.cpu_time_nanos, 4);
     }
 
     #[test]
