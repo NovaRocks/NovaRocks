@@ -373,7 +373,8 @@ impl DmlError {
                 Self::from_execution(ExecutionFailureInput::new(
                     source.failure_fact(),
                     novarocks_execution_types::SafeDetail::truncating(
-                        "DML compilation failed in its source domain",
+                        source.downcast_ref::<novarocks_failure_types::connector_reason::PartitionFilterRequired>()
+                      .map_or("DML compilation failed in its source domain", |failure| failure.0.as_str()),
                     ),
                     ExecutionFailureSite::Coordinator,
                 ))

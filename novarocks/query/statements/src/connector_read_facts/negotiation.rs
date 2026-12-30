@@ -2759,9 +2759,9 @@ impl ConnectorReadFactPort for CoordinatorConnectorReadFacts {
         &self,
         needs: &[ConnectorReadNeed],
         taken: &ReadAccessSink<Self::Access>,
-    ) -> Result<Vec<ConnectorReadFact>, String> {
+    ) -> Result<Vec<ConnectorReadFact>, novarocks_sql::compiler::SqlCompileError> {
         self.resolve_connector_reads_typed(needs, taken)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.into_compile())
     }
 }
