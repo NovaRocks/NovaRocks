@@ -223,6 +223,8 @@ fn character_equality_only_prunes_and_rounded_numeric_cannot_prune() {
         column("decimal", "decimal(40,8)"),
         column("date", "date"),
     ];
+    t.columns[1].ordinal = 2;
+    t.columns[2].ordinal = 3;
     t.decimals = "ALLOW_OVERFLOW".into();
     t.rounding = "HALF_UP".into();
     t.zero = true;

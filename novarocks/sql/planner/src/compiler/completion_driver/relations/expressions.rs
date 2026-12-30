@@ -89,6 +89,9 @@ impl Scope<'_> {
             ScalarNode::Literal(v) => S::Literal(match &v.0 {
                 L::Null => V::Null,
                 L::Bool(v) => V::Boolean(*v),
+                L::Int(v) if value_type.data_type() == &arrow::datatypes::DataType::Date32 => {
+                    V::Date(i32::try_from(*v).ok()?)
+                }
                 L::Int(v) => V::Integer(i128::from(*v)),
                 L::LargeInt(v) => V::Integer(*v),
                 L::Float(v) => V::FloatBits(v.to_bits()),
