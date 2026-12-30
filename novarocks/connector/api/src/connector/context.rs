@@ -930,6 +930,17 @@ impl ConnectorRequestContext {
         self.definer.is_some()
     }
 
+    /// Restore the original reader when the next binding belongs to the statement.
+    pub fn with_statement_reader(mut self) -> Self {
+        if self.definer.take().is_some()
+            && let novarocks_connector_types::OperationIdentity::Statement(owner) = &self.identity
+            && let Some(session) = &mut self.statement_session
+        {
+            Arc::make_mut(session).set_user(owner.user().clone());
+        }
+        self
+    }
+
     pub fn with_definer(mut self, identity: novarocks_connector_types::ConnectorIdentity) -> Self {
         if let Some(session) = &mut self.statement_session {
             Arc::make_mut(session).set_user(identity.user().clone());

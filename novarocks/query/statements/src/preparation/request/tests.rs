@@ -146,6 +146,15 @@ fn connector_origins_follow_each_reference_without_changing_the_statement() {
             assert_eq!(session.query_id(), "client_query_42");
             assert_eq!(session.source(), source);
             assert_eq!(session.user(), owner.user().as_ref());
+            let restored = crate::preparation::bindings::for_subject(
+                &child,
+                &novarocks_sql::compiler::CheckSubject::Statement,
+            );
+            assert!(!restored.is_definer());
+            assert_eq!(restored.access_identity(), Some(&alice));
+            assert_eq!(super::connector_session(&restored).unwrap().user(), "alice");
+            assert_eq!(restored.identity(), original.identity());
+            assert_eq!(child.access_identity(), Some(&owner));
         }
         assert_eq!(original.statement_session().unwrap().user(), "alice");
         assert_eq!(original.access_identity(), Some(&alice));

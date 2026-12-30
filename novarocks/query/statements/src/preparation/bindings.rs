@@ -844,7 +844,7 @@ pub fn for_subject(
     subject: &Access,
 ) -> novarocks_connector_api::connector::ConnectorRequestContext {
     match subject {
-        Access::Statement => context.clone(),
+        Access::Statement => context.clone().with_statement_reader(),
         Access::Explicit(identity) => context.clone().with_definer(identity.clone()),
     }
 }
