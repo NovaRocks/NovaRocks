@@ -121,6 +121,8 @@ def chromium(private, report):
                     return command(port, "POST", path + endpoint, dict(script=script, args=[]))
 
                 navigate.evaluate = evaluate
+                navigate.cookie_names = lambda: [c["name"] for c in command(port, "GET", path + "/cookie")]
+                navigate.drop_cookie = lambda name: command(port, "DELETE", path + "/cookie/" + name)
                 yield navigate
             finally:
                 if not closed:

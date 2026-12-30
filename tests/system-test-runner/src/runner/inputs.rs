@@ -392,7 +392,14 @@ mod tests {
             let declared = scenario.declaration().env_inputs;
             declared.iter().any(|input| input.name == "NOVA_WEB_UI_JAR")
         });
-        assert_eq!(package, ["oauth/web-ui-jwt", "oauth/web-ui-oauth2", "web-ui/installation"]);
+        assert_eq!(
+            package,
+            [
+                "oauth/web-ui-jwt",
+                "oauth/web-ui-oauth2",
+                "web-ui/installation"
+            ]
+        );
     }
 
     #[test]

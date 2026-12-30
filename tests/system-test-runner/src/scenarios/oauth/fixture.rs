@@ -160,7 +160,10 @@ impl Fixture {
         for role in [RoleTarget::Fe, RoleTarget::AllBe] {
             for (key, value) in [
                 ("http-server.https.enabled", "true"),
-                ("http-server.http.enabled", if dual { "true" } else { "false" }),
+                (
+                    "http-server.http.enabled",
+                    if dual { "true" } else { "false" },
+                ),
                 ("internal-communication.https.required", "true"),
                 (
                     "http-server.authentication.allow-insecure-over-http",
@@ -253,7 +256,10 @@ impl Fixture {
             "SQL_OAUTH_CLIENT_SECRET".into(),
             fs::read_to_string(dir.join("server.secret"))?,
         );
-        if phase.starts_with("browser-") || phase.starts_with("refresh-") || phase.starts_with("ui-oauth") {
+        if phase.starts_with("browser-")
+            || phase.starts_with("refresh-")
+            || phase.starts_with("ui-oauth")
+        {
             cfg.child_environment
                 .fe
                 .insert("SSL_CERT_FILE".into(), path("ca.pem"));
@@ -273,11 +279,25 @@ impl Fixture {
         Ok(())
     }
 
-    pub(super) fn compare_ui(&self, cluster: &mut CrossProcessCluster, plain: &mut CrossProcessCluster, deadline: Instant) -> Result<()> {
+    pub(super) fn compare_ui(
+        &self,
+        cluster: &mut CrossProcessCluster,
+        plain: &mut CrossProcessCluster,
+        deadline: Instant,
+    ) -> Result<()> {
         let roles = plain.recheck_live_process_launch_identities()?;
-        ensure!(roles.len() == 4, "expected plain OAuth coordinator and three workers");
-        fs::write(self.root.join("ui-oauth-plain-roles.json"), serde_json::to_vec(&roles)?)?;
-        fs::write(self.dir()?.join("plain-port"), plain.runtime().fe_trino_port.to_string())?;
+        ensure!(
+            roles.len() == 4,
+            "expected plain OAuth coordinator and three workers"
+        );
+        fs::write(
+            self.root.join("ui-oauth-plain-roles.json"),
+            serde_json::to_vec(&roles)?,
+        )?;
+        fs::write(
+            self.dir()?.join("plain-port"),
+            plain.runtime().fe_trino_port.to_string(),
+        )?;
         self.invoke("configure", "ui-oauth", 0, deadline)?;
         self.probe("ui-oauth", cluster, deadline)
     }

@@ -20,8 +20,8 @@ use super::fixture::Fixture;
 use crate::scenarios::web_ui;
 use crate::{
     scenario::{
-        Scenario, ScenarioContext, ScenarioDeclaration,  ScenarioFeatures,
-        ScenarioFixture, ScenarioLaunchConfig,
+        Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
+        ScenarioLaunchConfig,
     },
     scenarios::declarations::{DOCKER_ENVIRONMENT, EXPLICIT_DISTRIBUTED},
 };
@@ -105,8 +105,15 @@ impl Scenario for WebUiOAuth2 {
         plain.shutdown().context("stop plain OAuth peer")?;
         result?;
         cx.action("Compared UI callbacks, renewal order, query replay and logout with Trino 484");
-        for phase in ["ui-oauth-only", "ui-oauth-discovery", "ui-oauth-only-discovery",
-            "ui-oauth-off", "ui-oauth-form", "ui-oauth-fixed", "ui-oauth-disabled"] {
+        for phase in [
+            "ui-oauth-only",
+            "ui-oauth-discovery",
+            "ui-oauth-only-discovery",
+            "ui-oauth-off",
+            "ui-oauth-form",
+            "ui-oauth-fixed",
+            "ui-oauth-disabled",
+        ] {
             let cfg = fixture.launch(phase, deadline)?;
             let mut cluster = cx.launch_peer_cluster(phase, cfg)?;
             let check = fixture.probe(phase, &mut cluster, deadline);

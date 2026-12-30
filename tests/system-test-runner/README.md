@@ -165,6 +165,8 @@ remove the generated runtime directory.
 
 ## Web UI 的 JWT 对照
 
+`--only oauth/web-ui-oauth2` 复用下列 JWT 浏览器环境，另需已供应的 484 CLI、JDBC 和 JDK。先用相同参数执行 `--check-run-inputs`。显式场景验证单开与双开、分片、真实菜单和终止按钮、双向续期与退出。单次轮换以提供方实际接收顺序为准。只保留脱敏状态和计数，不采集浏览器配置、回调、头和 Cookie。
+
 `--only oauth/web-ui-jwt` 需要三台 Worker、私有 REST、已供应的 Trino 484 镜像、`NOVA_WEB_UI_JAR` 原版包、Python 3、OpenSSL、Chromium、匹配的 chromedriver 和 certutil。先以同一组输入执行 `--check-run-inputs`。默认 `NOVA_AUTH_G5_JWKS_SEQUENCE=initial`，核对页眉、用户切换、查询授权、明文入口、表单与密钥选择。再设置 `NOVA_AUTH_G5_JWKS_SEQUENCE=loss-and-removal` 和 `--timeout-secs 3600`，等待两次真实密钥刷新。仅保留阶段、样例用户、响应状态和版本，禁止收集原始请求与浏览器记录。两轮均属显式场景。
 
 ## OAuth2 作业登录的显式对照
