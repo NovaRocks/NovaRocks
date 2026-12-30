@@ -1916,10 +1916,14 @@ pub(crate) fn session_plan_from_targets(
     mut handle: IcebergWriteCommitSession,
     targets: Vec<crate::commit::write_stack::planning::IcebergWriteTargetPlan>,
     statistics_metadata: Option<&TableMetadata>,
+    collect_statistics: bool,
     statistics_context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
 ) -> Result<ConnectorWriteSessionPlan, ConnectorError> {
-    let statistics_enabled = !handle.flavor().is_distributed_rewrite()
-        && statistics_metadata.is_some_and(collect_on_write_enabled);
+    let statistics_enabled = collect_statistics
+        && !handle.flavor().is_distributed_rewrite()
+        && statistics_metadata.is_some_and(|metadata| {
+            !crate::catalog_control::statistics::is_s3_tables_location(metadata.location())
+        });
     // An empty or metadata-only publication launches no statistics writer.
     let writes_rows = handle.document_publication().is_none_or(|publication| {
         publication.technique()
@@ -2067,15 +2071,20 @@ fn position_contribution_group(
     Ok((group, writer_input))
 }
 
-pub(crate) fn collect_on_write_property_enabled(value: &str) -> bool {
-    !value.eq_ignore_ascii_case("false")
-}
-
-fn collect_on_write_enabled(metadata: &TableMetadata) -> bool {
-    metadata
-        .properties()
-        .get(crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY)
-        .is_none_or(|value| collect_on_write_property_enabled(value))
+fn collect_statistics_on_write(
+    overrides: &novarocks_connector_api::connector::read_stack::ConnectorCatalogSession,
+    default: bool,
+) -> Result<bool, ConnectorError> {
+    use novarocks_connector_api::connector::read_stack::SessionPropertyValue;
+    match overrides
+        .get(crate::catalog_config::COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY)
+    {
+        None => Ok(default),
+        Some(SessionPropertyValue::Boolean(value)) => Ok(*value),
+        Some(_) => Err(invalid(
+            "Admitted collect_extended_statistics_on_write must be a boolean",
+        )),
+    }
 }
 
 fn write_statistics_contract(
@@ -5668,6 +5677,14 @@ impl IcebergWriteSessionControl {
             handle,
             targets,
             Some(&statistics_metadata),
+            collect_statistics_on_write(
+                &request.catalog_session,
+                self.runtime
+                    .control_state()
+                    .configuration()
+                    .session
+                    .collect_extended_statistics_on_write,
+            )?,
             Some(&request.context),
         )
     }

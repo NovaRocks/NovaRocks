@@ -153,6 +153,42 @@ fn prepare(rig: &Rig, columns: &[i32]) -> FileOpens {
 }
 
 #[test]
+fn zero_row_snapshot_publishes_the_required_empty_sketch() {
+    use crate::fixtures::statistics::SnapshotSpec;
+    let rig = rig_with_schemas(
+        &[integers()],
+        vec![SnapshotSpec::append(1, None).with_total_records(0)],
+        async |_| Vec::new(),
+    );
+    let publisher = rig.publisher(rig.metadata.clone(), Behavior::Commit);
+    let body = theta([]);
+    let draft = StatisticsArtifactDraft::try_new(
+        vec![ID],
+        APACHE_DATASKETCHES_THETA_V1,
+        body.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let expected = [draft.identity().clone()];
+    assert!(validate_artifacts(&expected, Vec::new()).is_err());
+    let drafts = validate_artifacts(&expected, vec![draft]).unwrap();
+    let outcome = rig.run(publisher.clone(), Arc::new(rig.draft_preparer(drafts)));
+    assert!(
+        matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }),
+        "{outcome:?}"
+    );
+    let metadata = publisher.metadata.lock().unwrap();
+    let published = read(&rig, metadata.statistics_for_snapshot(1).unwrap());
+    assert_eq!(published.columns(), [ID]);
+    assert_eq!(published.file[&ID].data(), body.as_ref());
+    assert_eq!(published.registered[&ID].snapshot_id, 1);
+    assert_eq!(
+        published.registered[&ID].properties[crate::stats_loader::NDV_PROPERTY],
+        "0"
+    );
+}
+
+#[test]
 fn a_column_measured_on_the_same_snapshot_is_kept_unchanged() {
     let rig = rig(2, async |directory| {
         let id = SketchSpec::column(ID, 0..100).measured_on(1);

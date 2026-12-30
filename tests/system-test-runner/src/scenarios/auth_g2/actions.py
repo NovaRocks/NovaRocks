@@ -248,8 +248,9 @@ def stats(p, c, partial):
     t = "lake.sales." + name
     admin = p.nova.as_user("admin")
     admin.sql(f"CREATE TABLE {t} (id BIGINT, amount BIGINT) "
-              "WITH (format_version=3, statistics_collect_on_write=false)")
-    admin.sql(f"INSERT INTO {t} VALUES (1,10), (2,20), (3,20)")
+              "WITH (format_version=3)")
+    admin.sql(f"INSERT INTO {t} VALUES (1,10), (2,20), (3,20)",
+              headers={"X-Trino-Session": "lake.collect_extended_statistics_on_write=false"})
     before = p.snapshot(name)
     doc = p.metadata(name)["metadata"]
     check(not doc.get("statistics"), "pre-existing Theta")

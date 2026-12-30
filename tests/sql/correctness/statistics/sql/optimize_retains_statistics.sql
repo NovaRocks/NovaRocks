@@ -23,46 +23,39 @@
 CREATE SCHEMA ice_rest.stats_rewrite_${uuid0};
 
 -- query 2
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
--- @skip_result_check=true
-CREATE TABLE ice_rest.stats_rewrite_${uuid0}.stats_rows (id BIGINT, value BIGINT)
-WITH (format_version = 2, statistics_collect_on_write = false);
-
--- query 3
--- @only_trino=true
 -- @skip_result_check=true
 SET SESSION ice_rest.collect_extended_statistics_on_write = false;
 CREATE TABLE ice_rest.stats_rewrite_${uuid0}.stats_rows (id BIGINT, value BIGINT)
 WITH (format_version = 2);
 
--- query 4
+-- query 3
 -- @skip_result_check=true
 INSERT INTO ice_rest.stats_rewrite_${uuid0}.stats_rows VALUES (1, 10), (2, 20);
 INSERT INTO ice_rest.stats_rewrite_${uuid0}.stats_rows VALUES (3, 30), (4, 40);
 ANALYZE ice_rest.stats_rewrite_${uuid0}.stats_rows;
 
--- query 5
+-- query 4
 SHOW STATS FOR ice_rest.stats_rewrite_${uuid0}.stats_rows;
 
--- query 6
+-- query 5
 ALTER TABLE ice_rest.stats_rewrite_${uuid0}.stats_rows EXECUTE optimize;
 
--- query 7
+-- query 6
 -- @skip_result_check=true
 SET SESSION ice_rest.expire_snapshots_min_retention = '0s';
 ALTER TABLE ice_rest.stats_rewrite_${uuid0}.stats_rows EXECUTE expire_snapshots(retention_threshold => '0s', retain_last => 1);
 RESET SESSION ice_rest.expire_snapshots_min_retention;
 
--- query 8
+-- query 7
 SELECT operation FROM ice_rest.stats_rewrite_${uuid0}."stats_rows$snapshots" ORDER BY committed_at;
 
--- query 9
+-- query 8
 SHOW STATS FOR ice_rest.stats_rewrite_${uuid0}.stats_rows;
 
--- query 10
+-- query 9
 SELECT id, value FROM ice_rest.stats_rewrite_${uuid0}.stats_rows ORDER BY id;
 
--- query 11
+-- query 10
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.stats_rewrite_${uuid0}.stats_rows;

@@ -199,6 +199,16 @@ impl NovaRocksCatalog for GlueCatalog {
                         | super::CatalogCreateIntent::CreateTableAsSelect
                 )
                 | CatalogOperation::Append
+                | CatalogOperation::AnchorWrittenMetadata
+                | CatalogOperation::Delete
+                | CatalogOperation::RowDelta
+                | CatalogOperation::RowMutation
+                | CatalogOperation::Truncate
+                | CatalogOperation::RewriteDataFiles
+                | CatalogOperation::RewriteManifests
+                | CatalogOperation::ExpireSnapshots
+                | CatalogOperation::RemoveOrphanFiles
+                | CatalogOperation::Statistics
                 | CatalogOperation::AlterSchema
                 | CatalogOperation::AlterProperties
         ) {
@@ -425,11 +435,19 @@ impl NovaRocksCatalog for GlueCatalog {
 
     async fn anchor_written_metadata(
         &self,
-        _table: CatalogTableName,
+        table: CatalogTableName,
         _metadata_location: Arc<str>,
     ) -> CatalogOutcome<CatalogTableName> {
-        CatalogOutcome::Unsupported(CatalogUnsupported::new(
-            "Glue data publication is unavailable",
-        ))
+        if let Err(reason) = self.admit_operation(
+            &CatalogOperation::AnchorWrittenMetadata,
+            &table.clone().into(),
+        ) {
+            return CatalogOutcome::Unsupported(reason);
+        }
+        // The conditional UpdateTable already made the pointer visible.
+        CatalogOutcome::committed(
+            table,
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp,
+        )
     }
 }

@@ -247,7 +247,9 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
 /// A caller that only validates names takes them off the field. A caller that
 /// builds a statistics metric request needs the type: which metrics a column
 /// can answer depends on it.
-fn sql_visible_columns(fields: &arrow::datatypes::Fields) -> Vec<arrow::datatypes::FieldRef> {
+pub(super) fn sql_visible_columns(
+    fields: &arrow::datatypes::Fields,
+) -> Vec<arrow::datatypes::FieldRef> {
     fields
         .iter()
         .filter(|field| {

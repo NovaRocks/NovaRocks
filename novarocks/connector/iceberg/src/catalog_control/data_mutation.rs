@@ -880,7 +880,7 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
         };
         let Some(observation) = descriptor
             .attribution
-            .observe_table_metadata(table.metadata())
+            .observe_at_pointer(table.metadata(), table.metadata_location())
         else {
             return Ok(outcome());
         };
@@ -904,6 +904,22 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
             .and_then(|grant| grant.for_io(&request.context))
             .and_then(|context| {
                 let _finalizing = journal.finalization_activity(entry);
+                if let crate::commit::publication_descriptor::AttributionPlan::Glue(facts) =
+                    descriptor.attribution
+                    && !facts.expired.is_empty()
+                {
+                    let resources = self.backend.runtime.resources();
+                    let binding = resources.planning_binding().for_request(context.clone());
+                    if resources
+                        .catalog_runtime()
+                        .block_on(async move {
+                            crate::catalog::glue::update::retire(&facts.expired, &binding).await
+                        })
+                        .is_err()
+                    {
+                        tracing::warn!("Glue metadata history cleanup could not start");
+                    }
+                }
                 self.backend.finalize_publication_facts(&target, &context)
             });
         if let Err(error) = finalized {
