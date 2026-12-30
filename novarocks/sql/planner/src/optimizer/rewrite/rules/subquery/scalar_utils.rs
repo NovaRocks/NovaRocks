@@ -553,7 +553,7 @@ pub(super) fn coalesce_count_zero(
     )
 }
 
-pub(super) fn assert_scalar_subquery(
+pub(crate) fn assert_scalar_subquery(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     condition: ScalarId,

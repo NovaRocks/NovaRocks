@@ -20,7 +20,7 @@ use super::*;
 use crate::common::BinOp;
 use crate::optimizer::join_graph::fixtures::*;
 use crate::optimizer::opt_expr::OptExpr;
-use crate::optimizer::rewrite::rules::subquery::assert_true;
+use crate::optimizer::rewrite::rules::subquery::assert_scalar_subquery;
 use crate::optimizer::test_optimizer_control as control;
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::FunctionValueType;
@@ -60,15 +60,7 @@ fn internal_assertion(arena: &mut ScalarArena, column: u32) -> ScalarId {
     let checked = bound(arena, column, BinOp::Le, 1);
     let catalog = sql_catalog![System].snapshot();
     let policy = novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
-    assert_true(
-        catalog.as_ref(),
-        arena,
-        checked,
-        "one row",
-        policy,
-        control(),
-    )
-    .unwrap()
+    assert_scalar_subquery(catalog.as_ref(), arena, checked, policy, control()).unwrap()
 }
 
 /// Put the steps above a plan.

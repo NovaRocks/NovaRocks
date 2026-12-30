@@ -1661,7 +1661,7 @@ fn local_union_maps_predicate_inputs_by_position_and_reuses_only_equal_demands()
 #[test]
 fn an_internal_assertion_is_required_even_without_a_visible_consumer() {
     use crate::optimizer::join_graph::fixtures::{column, compare, int};
-    use crate::optimizer::rewrite::rules::subquery::assert_true;
+    use crate::optimizer::rewrite::rules::subquery::assert_scalar_subquery;
     let mut memo = Memo::new();
     let input = values_group(&mut memo, &[1]);
     let project =
@@ -1671,11 +1671,10 @@ fn an_internal_assertion_is_required_even_without_a_visible_consumer() {
     let condition = compare(&mut memo.scalars, crate::common::BinOp::Le, score, one);
     let catalog = sql_catalog![System].snapshot();
     let control = crate::optimizer::test_optimizer_control();
-    let assertion = assert_true(
+    let assertion = assert_scalar_subquery(
         catalog.as_ref(),
         &mut memo.scalars,
         condition,
-        "one row",
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
         control,
     )
