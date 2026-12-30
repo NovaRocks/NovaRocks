@@ -512,7 +512,7 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
         }
     }
     assert_eq!((capability, unknown, absent, pivot), (47, 10, 2, 23));
-    assert_eq!((pattern, pattern_clause), (25, 8));
+    assert_eq!((pattern, pattern_clause), (30, 3));
 }
 
 #[test]

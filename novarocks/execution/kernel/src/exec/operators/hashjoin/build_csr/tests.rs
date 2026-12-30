@@ -133,7 +133,6 @@ pub(crate) fn captured_graph_for(
     let graph = BulkBuildGraph::begin(
         keys.into_complete(domain, purpose, work).unwrap(),
         NonZeroUsize::new(3).unwrap(),
-        NonZeroUsize::MIN,
         work,
     )
     .unwrap();
@@ -280,24 +279,12 @@ fn counted_groups_preserve_every_physical_duplicate_across_runs_and_k_layouts() 
     ];
     for strings in [false, true] {
         let (builder, _) = builder(&pages, strings, 3, &work);
-        let mut expected = BTreeMap::<(usize, usize), BTreeSet<usize>>::new();
-        for chunk in builder.source.assignments.iter() {
-            for (ordinal, value) in chunk.matches().iter().enumerate() {
-                if let BulkMatch::Found(key) = value {
-                    let address = builder
-                        .source
-                        .rows
-                        .address_for_assignment(
-                            ProjectionKind::Ordinary,
-                            chunk.page(),
-                            chunk.start() + ordinal,
-                        )
-                        .unwrap();
-                    expected
-                        .entry((key.partition(), key.id().index()))
-                        .or_default()
-                        .insert(builder.source.rows.row_id(address).unwrap().index());
-                }
+        // Physical rows follow the input pages in order.
+        let values: Vec<_> = pages.iter().flatten().copied().collect();
+        let mut expected = BTreeMap::<i32, BTreeSet<usize>>::new();
+        for (row, value) in values.iter().enumerate() {
+            if let Some(value) = value {
+                expected.entry(*value).or_default().insert(row);
             }
         }
         let (csr, claims) = drive(&builder, 3, &work);
@@ -306,14 +293,13 @@ fn counted_groups_preserve_every_physical_duplicate_across_runs_and_k_layouts() 
             pages.iter().flatten().filter(|v| v.is_some()).count()
         );
         let mut all = BTreeSet::new();
-        for chunk in builder.source.assignments.iter() {
-            for value in chunk.matches() {
-                if let BulkMatch::Found(key) = value {
-                    let group = csr.group(*key).unwrap();
-                    let actual = group.map(|i| csr.row(i).unwrap()).collect::<BTreeSet<_>>();
-                    assert_eq!(actual, expected[&(key.partition(), key.id().index())]);
-                    all.extend(actual);
-                }
+        for pairs in builder.source.assignments.iter() {
+            for (_, key) in pairs.pairs(0) {
+                let group = csr.group(key).unwrap();
+                let actual = group.map(|i| csr.row(i).unwrap()).collect::<BTreeSet<_>>();
+                let value = values[*actual.first().unwrap()].unwrap();
+                assert_eq!(actual, expected[&value]);
+                all.extend(actual);
             }
         }
         assert_eq!(all.len(), csr.row_count());

@@ -508,12 +508,12 @@ fn tag_row_pattern(
         let mut child = needed.clone();
         for measure in &spec.measures {
             if child.remove(&measure.output) {
-                child.insert(measure.source);
+                child.extend(measure.source.input());
             }
         }
         let used = spec.used_reads(demand.arena);
         let reads = spec.reads.iter().filter(|read| used.contains(&read.output));
-        child.extend(reads.map(|read| read.source));
+        child.extend(reads.filter_map(|read| read.source.input()));
         let keys = spec.order_by.iter().map(|key| key.expr);
         for key in spec.partition_by.iter().copied().chain(keys) {
             child.extend(collect_column_ids(demand.arena, key));

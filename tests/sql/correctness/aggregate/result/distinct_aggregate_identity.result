@@ -1,0 +1,66 @@
+-- query 1
+-- types	bigint	bigint	bigint	bigint
+shorthand	combinations	complete	orders
+4	4	2	5
+
+-- query 2
+-- types	integer	bigint	bigint
+customer	combinations	items
+1	2	2
+2	1	1
+NULL	1	1
+
+-- query 3
+-- types	bigint	bigint	bigint	bigint	bigint	array(row(integer, integer))	bigint	array(row(integer, integer))
+n	items	repeated	repeated_items	absent	absent_items	none	none_items
+4	5	1	1	0	[null]	0	NULL
+
+-- query 4
+-- types	bigint	bigint	bigint
+n	nested	nested_items
+4	5	5
+
+-- query 5
+-- types	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
+m1	m2	a1	a2	r1	r2	all_m1	all_m2	all_a1	all_a2	all_r1	all_r2
+1	1	1	1	1	1	2	2	2	2	2	2
+
+-- query 6
+-- types	bigint	bigint	bigint	bigint	bigint	bigint
+built	built_items	casted	casted_items	arrays	array_items
+1	1	1	1	2	2
+
+-- query 7
+-- types	bigint	bigint	bigint	bigint
+n	items	nested	nested_items
+3	4	4	4
+
+-- query 8
+-- types	bigint	bigint
+maps	instants
+2	2
+
+-- query 9
+-- types	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
+doubles	double_items	nans	zeros	reals	real_items	nested	nested_items
+2	2	1	1	2	2	2	2
+
+-- query 10
+-- types	array(double)	array(double)	array(double)	array(double)
+ascending	descending	nulls_first	filtered
+[1.0,2.0,3.0,null]	[3.0,2.0,1.0,null]	[null,1.0,2.0,3.0]	[2.0,3.0]
+
+-- query 11
+-- types	bigint	bigint	bigint	array(uuid)
+n	items	same	same_items
+3	3	1	["80000000-0000-0000-0000-000000000001"]
+
+-- query 12
+-- types	bigint	bigint
+documents	items
+2	3
+
+-- query 13
+-- types	bigint	bigint	bigint
+padded	bounded	plain
+3	4	3

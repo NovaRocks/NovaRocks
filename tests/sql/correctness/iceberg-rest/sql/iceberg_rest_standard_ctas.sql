@@ -88,13 +88,36 @@ SELECT i, all_ok, also_all, best FROM ice_rest.ctas_db_${uuid0}.checks_${uuid0} 
 DROP TABLE ice_rest.ctas_db_${uuid0}.checks_${uuid0};
 
 -- query 15
+-- A table keeps no order. The source order only decides which rows a count keeps.
+-- @expect_update_count=4
+CREATE TABLE ice_rest.ctas_db_${uuid0}.ordered_${uuid0} AS SELECT x FROM (VALUES 3, 1, 2, 1) t(x) ORDER BY x;
+
+-- query 16
+SELECT x, count(*) AS n FROM ice_rest.ctas_db_${uuid0}.ordered_${uuid0} GROUP BY x ORDER BY x;
+
+-- query 17
+-- @expect_update_count=2
+CREATE TABLE ice_rest.ctas_db_${uuid0}.first_${uuid0} AS SELECT x FROM (VALUES 3, 1, 2) t(x) ORDER BY x LIMIT 2;
+
+-- query 18
+SELECT x FROM ice_rest.ctas_db_${uuid0}.first_${uuid0} ORDER BY x;
+
+-- query 19
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.ordered_${uuid0};
+
+-- query 20
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.first_${uuid0};
+
+-- query 21
 -- @skip_result_check=true
 DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
 
--- query 16
+-- query 22
 -- @skip_result_check=true
 DROP TABLE ice_rest.ctas_db_${uuid0}.src_${uuid0};
 
--- query 17
+-- query 23
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.ctas_db_${uuid0};

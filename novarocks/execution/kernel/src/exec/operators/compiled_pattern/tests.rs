@@ -52,7 +52,11 @@ const fn buy(user: i64, seq: i64) -> Row {
     (Some(user), seq, Some(false), Some(true))
 }
 
-/// The labels a read can name. No label means the current row.
+/// Not input columns.
+const NAME: usize = 4;
+const NUMBER: usize = 5;
+
+/// A value and the labels a read can name. No label means the current row.
 type Read<'a> = (usize, &'a [u32]);
 
 struct Shape<'a> {
@@ -61,6 +65,7 @@ struct Shape<'a> {
     labels: u32,
     pattern: &'a [RowPatternTerm],
     skip: RowPatternSkip,
+    output: RowPatternOutput,
     definitions: &'a [(u32, Read<'a>)],
     measures: &'a [Read<'a>],
 }
@@ -71,6 +76,7 @@ const VIEW_THEN_BUY: Shape<'_> = Shape {
     labels: 2,
     pattern: &[label(0), label(1), RowPatternTerm::Concatenation(2)],
     skip: RowPatternSkip::PastLastRow,
+    output: RowPatternOutput::OneRow,
     definitions: &[(0, (VIEW, &[])), (1, (BUY, &[]))],
     measures: &[(SEQ, &[0]), (SEQ, &[1])],
 };
@@ -124,10 +130,16 @@ fn program(shape: &Shape<'_>) -> Arc<LocalProgram> {
         .unwrap();
 
     let bind = |builder: &mut cv::FragmentBuilder, read: &Read<'_>, origin| {
-        let ty = types[read.0].clone().with_nullable(true).unwrap();
+        let source = match read.0 {
+            NAME => RowPatternSource::Classifier,
+            NUMBER => RowPatternSource::MatchNumber,
+            column => RowPatternSource::Input(columns[column]),
+        };
+        let ty = source.match_type();
+        let ty = ty.unwrap_or_else(|| types[read.0].clone().with_nullable(true).unwrap());
         let output: ValueId = builder.add_value(ty, origin).unwrap();
         RowPatternRead {
-            source: columns[read.0],
+            source,
             navigation: RowPatternNavigation {
                 labels: read.1.iter().map(|it| RowPatternLabel::new(*it)).collect(),
             },
@@ -178,6 +190,7 @@ fn program(shape: &Shape<'_>) -> Arc<LocalProgram> {
             .collect(),
         pattern: RowPattern::try_new(shape.pattern.into()).unwrap(),
         skip: shape.skip.clone(),
+        output: shape.output,
         reads: reads.into(),
         definitions: definitions.into(),
         measures,
@@ -250,8 +263,8 @@ impl Harness {
         Chunk::try_new_with_chunk_schema(batch, Arc::clone(&self.schema)).unwrap()
     }
 
-    /// The matches of `rows` when they arrive `step` at a time, each as its
-    /// `user` and its measures.
+    /// The output for `rows` when they arrive `step` at a time: of each row its
+    /// `user` and its measures. A label name appears as its ordinal.
     fn matches(mut self, rows: &[Row], step: usize) -> Vec<Vec<Option<i64>>> {
         let chunks = rows
             .chunks(step)
@@ -275,13 +288,19 @@ impl Harness {
                 let columns = numbers
                     .map(|column| {
                         let column = chunk.columns()[column].as_any();
-                        column.downcast_ref::<Int64Array>().unwrap()
+                        match column.downcast_ref::<StringArray>() {
+                            Some(names) => {
+                                let ordinal = |name: &str| name[1..].parse::<i64>().unwrap();
+                                names.iter().map(|name| name.map(ordinal)).collect()
+                            }
+                            None => column.downcast_ref::<Int64Array>().unwrap().clone(),
+                        }
                     })
                     .collect::<Vec<_>>();
                 (0..chunk.len())
                     .map(|row| {
                         let cell =
-                            |column: &&Int64Array| column.is_valid(row).then(|| column.value(row));
+                            |column: &Int64Array| column.is_valid(row).then(|| column.value(row));
                         columns.iter().map(cell).collect()
                     })
                     .collect::<Vec<_>>()
@@ -544,4 +563,149 @@ fn threads_that_read_different_rows_are_tested_apart() {
     check(&shape, &rows, &[&[Some(1), Some(1), Some(2), Some(3)]]);
     let rows = [view(1, 1), buy(1, 2), view(1, 3)];
     check(&shape, &rows, &[&[Some(1), Some(2), None, Some(3)]]);
+}
+
+const OPTIONAL: RowPatternTerm = RowPatternTerm::Quantified(RowPatternQuantifier {
+    at_least: 0,
+    at_most: Some(1),
+    greedy: true,
+});
+
+/// `PATTERN (V+ B)`, returning each row with its own prefix of the match.
+#[test]
+fn a_returned_row_sees_the_match_up_to_itself() {
+    let shape = Shape {
+        pattern: &[label(0), PLUS, label(1), RowPatternTerm::Concatenation(2)],
+        output: RowPatternOutput::AllRows,
+        measures: &[
+            (SEQ, &[0]),
+            (SEQ, &[1]),
+            (NAME, &[]),
+            (NAME, &[0]),
+            (NUMBER, &[]),
+        ],
+        ..VIEW_THEN_BUY
+    };
+    let rows = [
+        view(1, 1),
+        view(1, 2),
+        buy(1, 3),
+        buy(1, 4),
+        view(2, 1),
+        buy(2, 2),
+    ];
+    check(
+        &shape,
+        &rows,
+        &[
+            &[Some(1), Some(1), None, Some(0), Some(0), Some(1)],
+            &[Some(1), Some(2), None, Some(0), Some(0), Some(1)],
+            &[Some(1), Some(2), Some(3), Some(1), Some(0), Some(1)],
+            &[Some(2), Some(1), None, Some(0), Some(0), Some(1)],
+            &[Some(2), Some(1), Some(2), Some(1), Some(0), Some(1)],
+        ],
+    );
+    // One row sees the complete match.
+    let shape = Shape {
+        output: RowPatternOutput::OneRow,
+        ..shape
+    };
+    check(
+        &shape,
+        &rows,
+        &[
+            &[Some(1), Some(2), Some(3), Some(1), Some(0), Some(1)],
+            &[Some(2), Some(1), Some(2), Some(1), Some(0), Some(1)],
+        ],
+    );
+}
+
+/// `PATTERN (V {- V+ -} B)`: an excluded row is still the latest one of its
+/// label, and the search continues after it.
+#[test]
+fn an_excluded_row_belongs_to_the_match() {
+    let shape = Shape {
+        pattern: &[
+            label(0),
+            label(0),
+            PLUS,
+            RowPatternTerm::Excluded,
+            label(1),
+            RowPatternTerm::Concatenation(3),
+        ],
+        output: RowPatternOutput::AllRows,
+        measures: &[(SEQ, &[]), (SEQ, &[0])],
+        ..VIEW_THEN_BUY
+    };
+    let rows = [view(1, 1), view(1, 2), view(1, 3), buy(1, 4)];
+    check(
+        &shape,
+        &rows,
+        &[&[Some(1), Some(1), Some(1)], &[Some(1), Some(4), Some(3)]],
+    );
+    // A match can exclude every row it has.
+    let shape = Shape {
+        pattern: &[
+            label(0),
+            label(1),
+            RowPatternTerm::Concatenation(2),
+            RowPatternTerm::Excluded,
+        ],
+        ..shape
+    };
+    check(&shape, &[view(1, 1), buy(1, 2)], &[]);
+}
+
+/// `PATTERN (V?)`: a match without rows has a number but nothing to read.
+#[test]
+fn the_output_mode_decides_which_empty_matches_show() {
+    let rows = [buy(1, 1), view(1, 2), buy(1, 3)];
+    let empty = |number| vec![Some(1), None, None, Some(number)];
+    let found = vec![Some(1), Some(2), Some(0), Some(2)];
+    let all = vec![empty(1), found.clone(), empty(3)];
+    for (output, expected) in [
+        (RowPatternOutput::OneRow, all.clone()),
+        (RowPatternOutput::AllRows, vec![found]),
+        (RowPatternOutput::AllRowsShowEmpty, all.clone()),
+        (RowPatternOutput::AllRowsWithUnmatched, all),
+    ] {
+        let shape = Shape {
+            labels: 1,
+            pattern: &[label(0), OPTIONAL],
+            output,
+            definitions: &[(0, (VIEW, &[]))],
+            measures: &[(SEQ, &[]), (NAME, &[]), (NUMBER, &[])],
+            ..VIEW_THEN_BUY
+        };
+        let expected = expected.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        check(&shape, &rows, &expected);
+    }
+}
+
+/// An unmatched row is one that no earlier match covers, also when a match
+/// continues inside the previous one.
+#[test]
+fn an_unmatched_row_returns_once_without_a_match() {
+    let shape = Shape {
+        pattern: &[label(0), PLUS, label(1), RowPatternTerm::Concatenation(2)],
+        skip: RowPatternSkip::ToNextRow,
+        output: RowPatternOutput::AllRowsWithUnmatched,
+        measures: &[(SEQ, &[]), (NUMBER, &[])],
+        ..VIEW_THEN_BUY
+    };
+    let rows = [view(1, 1), view(1, 2), buy(1, 3), buy(1, 4), view(2, 1)];
+    check(
+        &shape,
+        &rows,
+        &[
+            &[Some(1), Some(1), Some(1)],
+            &[Some(1), Some(2), Some(1)],
+            &[Some(1), Some(3), Some(1)],
+            &[Some(1), Some(2), Some(2)],
+            &[Some(1), Some(3), Some(2)],
+            // The buy at 3 starts no match either, but one covers it.
+            &[Some(1), None, None],
+            &[Some(2), None, None],
+        ],
+    );
 }

@@ -88,6 +88,22 @@ FROM (VALUES (1, 100), (2, 100), (3, 300)) AS sales(id, amount);
 
 结果依次是 3、3、500 和 400。订单号有三个不同的值，金额只有 100 和 300 两个不同的值。`sum(DISTINCT amount)` 会少算第二笔 100。如果出现[连接后一笔订单对应多行](../sql-statements/join.md#为什么总额从-600-变成了-1000)，先查连接键和匹配关系。
 
+### 多个字段一起去重
+
+`count(DISTINCT …)` 只接受一个实参。需要按字段组合去重时，把它们写成一个 `ROW`。
+
+```sql
+SELECT count(DISTINCT ROW(customer, coupon)) AS combinations,
+       count(DISTINCT ROW(customer, coupon))
+           FILTER (WHERE customer IS NOT NULL AND coupon IS NOT NULL) AS complete,
+       count(*) AS orders
+FROM (VALUES (1, 1), (1, NULL), (NULL, NULL), (1, 1), (2, 1)) t(customer, coupon);
+```
+
+结果依次是 4、2、5。ROW 的字段为 NULL 时，ROW 本身不是 NULL，所以 `(1, NULL)` 和 `(NULL, NULL)` 各算一种组合。`complete` 只数字段齐全的组合。
+
+`FILTER` 只影响它所在的那次聚合，`orders` 仍数全部五行。把同样的条件写进 `WHERE`，`orders` 也会变成 3。
+
 ## 何时用近似去重
 
 需要精确人数时用 `count(DISTINCT user_id)`。允许估算时可用 `approx_distinct(user_id)`，也可用 `approx_distinct(user_id, DOUBLE '0.01')` 指定标准误差。标准误差描述估计值的分布，单次结果可能超出这个比例。两种计数都忽略 NULL，空输入和全 NULL 输入都返回 0。
@@ -131,7 +147,7 @@ A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NUL
 
 `count() → bigint`、`count(T) → bigint`
 
-`count(*)` 数所有行，指定表达式后只数值非空的行。空输入为 0。`count(DISTINCT x)` 只数不同的非空值。
+`count(*)` 数所有行，指定表达式后只数值非空的行。空输入为 0。`count(DISTINCT x)` 只数不同的非空值。多个字段要写成 [`ROW(a, b)`](#多个字段一起去重)。
 
 `SELECT count(*),count(x) FROM (VALUES 1,NULL) t(x)` 得到 `[2,1]`。
 

@@ -34,11 +34,11 @@ line	rule	alternative	label	clause	sql	gate
 387	patternRecognition	1		15	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	pattern
 388	patternRecognition	1		0	SELECT * FROM x	feature_absent
 390	rowsPerMatch	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	pattern
-391	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
-392	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
-393	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
-394	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
-395	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	pattern_clause
+391	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern
+392	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	pattern
+393	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern
+394	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern
+395	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	pattern
 417	relationPrimary	5	tableFunctionInvocation	0	SELECT * FROM TABLE ( x ( ) )	unknown_table_function
 424	relationPrimary	8	nearest	0	SELECT * FROM NEAREST ( FROM x MATCH ? )	nearest
 454	tableFunctionCall	1		1	SELECT * FROM TABLE ( x ( ? , ? ) )	unknown_table_function

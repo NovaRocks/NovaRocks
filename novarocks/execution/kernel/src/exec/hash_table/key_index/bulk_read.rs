@@ -312,6 +312,7 @@ impl IndexView {
                 })?;
             }
             Backend::Direct(store) => {
+                store.check_failure()?;
                 visit_integer_occurrences(
                     input,
                     range.clone(),
@@ -404,6 +405,7 @@ impl IndexView {
                 })?;
             }
             Backend::Direct(store) => {
+                store.check_failure()?;
                 visit_integer_occurrences(
                     input,
                     range.clone(),

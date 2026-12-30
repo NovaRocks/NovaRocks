@@ -26,8 +26,8 @@ use std::rc::Rc;
 
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::{
-    FunctionValueType, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier,
-    RowPatternRead, RowPatternSkip, RowPatternTerm,
+    FunctionValueType, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternOutput,
+    RowPatternQuantifier, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
 };
 use novarocks_sql_parser::printer::print_object_name;
 use novarocks_sql_parser::{Span, ast};
@@ -84,23 +84,20 @@ impl AnalyzerContext<'_> {
         input: Relation,
         scope: &AnalyzerScope,
     ) -> Result<ResolvedQuery, AnalyzeError> {
-        let mut projection = Vec::new();
-        let mut output_columns = Vec::new();
+        let output = rows_per_match(node.rows_per_match);
+        let mut results = PatternResults::default();
         let mut partition_by = Vec::with_capacity(node.partition_by.len());
         for key in &node.partition_by {
             let (name, expr) = self.pattern_key(key, scope, "PARTITION BY")?;
-            let column_id = match expr.kind {
-                ExprKind::ColumnRef { column_id, .. } => {
-                    self.projected_column_id(column_id, &name, &expr.value_type)?
-                }
-                _ => unreachable!("a pattern key is an input column"),
-            };
-            push_output(&mut projection, &mut output_columns, name, column_id, &expr);
+            results.push_input(self, name, &expr)?;
             partition_by.push(expr);
         }
         let mut order_by = Vec::new();
         for item in node.order_by.iter().flat_map(|order| &order.items) {
-            let (_, expr) = self.pattern_key(&item.sort_key, scope, "ORDER BY")?;
+            let (name, expr) = self.pattern_key(&item.sort_key, scope, "ORDER BY")?;
+            if !output.is_one_row() {
+                results.push_input(self, name, &expr)?;
+            }
             let (asc, nulls_first) = super::helpers::sort_item_flags(item);
             order_by.push(SortItem {
                 expr,
@@ -116,7 +113,10 @@ impl AnalyzerContext<'_> {
         let skip = skip_target(node.after_match_skip_to.as_ref(), &variables)?;
         let variables = Rc::new(variables);
         self.check_pattern_expressions(node)?;
-        check_supported_clauses(node)?;
+        check_search_mode(node)?;
+        if output.shows_unmatched() {
+            self.check_no_exclusion(&node.pattern)?;
+        }
         let pattern = self.pattern_steps(&node.pattern, &variables)?;
 
         let conditions = PatternScope::over(scope, &variables);
@@ -135,18 +135,24 @@ impl AnalyzerContext<'_> {
             definitions.push((label, condition));
         }
 
-        let results = PatternScope::over(scope, &variables);
+        let measured = PatternScope::over(scope, &variables);
         for measure in &node.measures {
-            let expr = self.analyze_expr(&measure.expression, &results)?;
+            let mut expr = self.analyze_expr(&measure.expression, &measured)?;
+            let logical = self.logical_output_type(Some(&measure.expression), &expr, &measured)?;
+            if output.shows_unmatched() && !matches!(expr.kind, ExprKind::ColumnRef { .. }) {
+                expr = self.only_in_a_match(expr, &measured);
+            }
             let name = measure.name.value.clone();
             let column_id = self.alloc_column_id(None, name.clone(), expr.value_type.clone());
-            let logical = self.logical_output_type(Some(&measure.expression), &expr, &results)?;
             self.factory
                 .borrow_mut()
                 .set_logical_type(column_id, logical);
-            push_output(&mut projection, &mut output_columns, name, column_id, &expr);
+            results.push(name, column_id, &expr);
         }
-        if projection.is_empty() {
+        if !output.is_one_row() {
+            results.push_other_inputs(self, scope)?;
+        }
+        if results.projection.is_empty() {
             return Err(AnalyzeError::at(
                 AnalyzeErrorKind::TableHasNoColumns,
                 "pattern recognition output table has no columns",
@@ -154,7 +160,7 @@ impl AnalyzerContext<'_> {
             ));
         }
 
-        let measures = PatternScope::reads(&results);
+        let measures = PatternScope::reads(&measured);
         let factory = self.factory.borrow();
         let measure_columns = measures
             .iter()
@@ -177,6 +183,7 @@ impl AnalyzerContext<'_> {
                 labels,
                 pattern,
                 skip,
+                output,
                 reads: PatternScope::reads(&conditions),
                 definitions,
                 measures,
@@ -188,14 +195,40 @@ impl AnalyzerContext<'_> {
             filter: None,
             group_by: Vec::new(),
             having: None,
-            projection,
+            projection: results.projection,
             has_aggregation: false,
             distinct: false,
             repeat: None,
             apply_specs: Vec::new().into(),
             predicate_apply_specs: Vec::new().into(),
         };
-        Ok(resolved_query(select, output_columns))
+        Ok(resolved_query(select, results.columns))
+    }
+
+    /// A row outside every match has no measures, not even constant ones.
+    fn only_in_a_match(&self, expr: TypedExpr, scope: &AnalyzerScope) -> TypedExpr {
+        let pattern = scope.pattern().expect("the scope is inside a pattern");
+        let number = self.match_value(
+            pattern,
+            RowPatternSource::MatchNumber,
+            RowPatternNavigation::current(),
+        );
+        let matched = TypedExpr {
+            kind: ExprKind::IsNull {
+                expr: ast::AstBox::new(number),
+                negated: true,
+            },
+            value_type: FunctionValueType::new(DataType::Boolean, false),
+        };
+        TypedExpr {
+            value_type: nullable(&expr.value_type),
+            kind: ExprKind::Case {
+                ieee_float_equality: false,
+                operand: None,
+                when_then: vec![(matched, expr)].into(),
+                else_expr: None,
+            },
+        }
     }
 
     /// Conditions and measures name input columns without a table, so the input
@@ -294,14 +327,21 @@ impl AnalyzerContext<'_> {
         }))
     }
 
-    /// Resolves a name inside DEFINE or MEASURES. `None` leaves every other
-    /// expression to its ordinary analysis.
-    pub(super) fn analyze_pattern_name(
+    /// Resolves what only DEFINE and MEASURES can read. `None` leaves every
+    /// other expression to its ordinary analysis.
+    pub(super) fn analyze_pattern_value(
         &self,
         expr: &ast::Expr,
         pattern: &PatternScope,
         scope: &AnalyzerScope,
     ) -> Result<Option<TypedExpr>, AnalyzeError> {
+        if let ast::Expr::FunctionCall(call) = expr
+            && let Some(function) = pattern_function(&call.name)
+        {
+            return self
+                .analyze_match_function(call, function, pattern)
+                .map(Some);
+        }
         let Some(parts) = self.name_parts(expr)? else {
             return Ok(None);
         };
@@ -354,57 +394,126 @@ impl AnalyzerContext<'_> {
         };
         let qualifier = (parts.len() > 1).then(|| canonical_name(parts[0]));
         // The label can have no row yet.
-        let value_type = value_type
-            .with_nullable(true)
-            .expect("validated root NULL contract");
+        let value_type = nullable(&value_type);
         let column = name.value.to_lowercase();
-        let column_id = self.pattern_read(
+        let source = RowPatternSource::Input(source);
+        Ok(Some(self.pattern_read(
+            pattern, source, navigation, qualifier, column, value_type,
+        )))
+    }
+
+    /// CLASSIFIER and MATCH_NUMBER.
+    fn analyze_match_function(
+        &self,
+        call: &ast::FunctionCall,
+        function: &str,
+        pattern: &PatternScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        check_pattern_call(call)?;
+        let invalid = |message: &str| {
+            AnalyzeError::at(
+                AnalyzeErrorKind::InvalidFunctionArgument,
+                format!("{function} pattern recognition function takes {message}"),
+                call.span,
+            )
+        };
+        let current = RowPatternNavigation::current();
+        let (source, navigation) = match (function, call.arguments.as_slice()) {
+            ("MATCH_NUMBER", []) => (RowPatternSource::MatchNumber, current),
+            ("MATCH_NUMBER", _) => return Err(invalid("no arguments")),
+            (_, []) => (RowPatternSource::Classifier, current),
+            (_, [argument]) => {
+                let ast::Expr::Identifier(name) = &argument.value else {
+                    return Err(AnalyzeError::type_mismatch(
+                        format!(
+                            "{function} function argument should be primary pattern variable or subset name. Actual: {}",
+                            expression_text(&argument.value)?
+                        ),
+                        argument.value.span(),
+                    ));
+                };
+                let Some(labels) = pattern.variables.get(&canonical_name(name)) else {
+                    return Err(AnalyzeError::at(
+                        AnalyzeErrorKind::InvalidFunctionArgument,
+                        format!(
+                            "{} is not a primary pattern variable or subset name",
+                            name.value
+                        ),
+                        name.span,
+                    ));
+                };
+                let labels = labels.clone();
+                (
+                    RowPatternSource::Classifier,
+                    RowPatternNavigation { labels },
+                )
+            }
+            _ => return Err(invalid("no arguments or 1 argument")),
+        };
+        Ok(self.match_value(pattern, source, navigation))
+    }
+
+    fn match_value(
+        &self,
+        pattern: &PatternScope,
+        source: RowPatternSource<ColumnId>,
+        navigation: RowPatternNavigation,
+    ) -> TypedExpr {
+        let name = match source {
+            RowPatternSource::MatchNumber => "match_number",
+            _ => "classifier",
+        };
+        let value_type = source.match_type().expect("not an input column");
+        self.pattern_read(
             pattern,
             source,
             navigation,
-            &qualifier,
-            &column,
-            &value_type,
-        );
-        Ok(Some(TypedExpr {
+            None,
+            name.to_owned(),
+            value_type,
+        )
+    }
+
+    /// Two names that read one value of one row share it.
+    fn pattern_read(
+        &self,
+        pattern: &PatternScope,
+        source: RowPatternSource<ColumnId>,
+        navigation: RowPatternNavigation,
+        qualifier: Option<String>,
+        column: String,
+        value_type: FunctionValueType,
+    ) -> TypedExpr {
+        let mut reads = pattern.reads.borrow_mut();
+        let known = reads
+            .iter()
+            .find(|read| read.source == source && read.navigation == navigation)
+            .map(|read| read.output);
+        let column_id = known.unwrap_or_else(|| {
+            let output =
+                self.alloc_column_id(qualifier.clone(), column.clone(), value_type.clone());
+            if let Some(source) = source.input() {
+                let mut factory = self.factory.borrow_mut();
+                let logical = factory.borrowed_logical_type(source).cloned();
+                let json_list = factory.has_json_list_provenance(source);
+                factory.set_logical_type(output, logical);
+                factory.set_json_list_provenance(output, json_list);
+            }
+            reads.push(RowPatternRead {
+                source,
+                navigation,
+                output,
+            });
+            output
+        });
+        TypedExpr {
             kind: ExprKind::ColumnRef {
                 column_id,
                 qualifier,
                 column,
             },
             value_type,
-        }))
-    }
-
-    /// Two names that read one column of one row share its value.
-    fn pattern_read(
-        &self,
-        pattern: &PatternScope,
-        source: ColumnId,
-        navigation: RowPatternNavigation,
-        qualifier: &Option<String>,
-        column: &str,
-        value_type: &FunctionValueType,
-    ) -> ColumnId {
-        let mut reads = pattern.reads.borrow_mut();
-        let known = reads
-            .iter()
-            .find(|read| read.source == source && read.navigation == navigation);
-        if let Some(read) = known {
-            return read.output;
         }
-        let output = self.alloc_column_id(qualifier.clone(), column.to_owned(), value_type.clone());
-        let mut factory = self.factory.borrow_mut();
-        let logical = factory.borrowed_logical_type(source).cloned();
-        let json_list = factory.has_json_list_provenance(source);
-        factory.set_logical_type(output, logical);
-        factory.set_json_list_provenance(output, json_list);
-        reads.push(RowPatternRead {
-            source,
-            navigation,
-            output,
-        });
-        output
     }
 
     /// The steps of a pattern in written order, each before its operands.
@@ -510,6 +619,17 @@ impl AnalyzerContext<'_> {
         Ok(())
     }
 
+    fn check_no_exclusion(&self, pattern: &ast::RowPattern) -> Result<(), AnalyzeError> {
+        self.walk_pattern(pattern, |pattern| match pattern {
+            ast::RowPattern::Excluded { span, .. } => Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidRowPattern,
+                "Pattern exclusion syntax is not allowed when ALL ROWS PER MATCH WITH UNMATCHED ROWS is specified",
+                *span,
+            )),
+            _ => Ok(()),
+        })
+    }
+
     /// Every operand comes before the step that combines it.
     fn pattern_steps(
         &self,
@@ -540,12 +660,7 @@ impl AnalyzerContext<'_> {
                 ast::RowPattern::Quantified { quantifier, .. } => {
                     RowPatternTerm::Quantified(repetitions(quantifier))
                 }
-                ast::RowPattern::Excluded { span, .. } => {
-                    return Err(AnalyzeError::unsupported_expression(
-                        "Pattern exclusion is not supported in MATCH_RECOGNIZE",
-                        *span,
-                    ));
-                }
+                ast::RowPattern::Excluded { .. } => RowPatternTerm::Excluded,
             });
         }
         steps.reverse();
@@ -622,15 +737,13 @@ impl PatternExpressionCheck<'_, '_> {
             ast::Expr::Lambda(_) => unsupported("Lambda expression"),
             ast::Expr::WindowOperation(_) => nested_window(),
             ast::Expr::FunctionCall(call) if call.window.is_some() => nested_window(),
-            ast::Expr::FunctionCall(call) if call.processing_mode.is_some() => {
-                unsupported("RUNNING and FINAL")
-            }
-            ast::Expr::FunctionCall(call) if is_pattern_function(&call.name) => unsupported(
-                &format!("{} function", print_object_name(&call.name).to_uppercase()),
-            ),
-            ast::Expr::FunctionCall(call) if self.analyzer.is_aggregate_call(call) => {
-                unsupported("Aggregate function")
-            }
+            ast::Expr::FunctionCall(call) => match pattern_function(&call.name) {
+                Some("CLASSIFIER" | "MATCH_NUMBER") => None,
+                Some(function) => unsupported(&format!("{function} function")),
+                None if call.processing_mode.is_some() => unsupported("RUNNING and FINAL"),
+                None if self.analyzer.is_aggregate_call(call) => unsupported("Aggregate function"),
+                None => None,
+            },
             _ => None,
         }
     }
@@ -662,9 +775,71 @@ impl ast::Visit for PatternExpressionCheck<'_, '_> {
     }
 }
 
-fn is_pattern_function(name: &ast::ObjectName) -> bool {
-    matches!(name.parts.as_slice(), [part]
-        if PATTERN_FUNCTIONS.contains(&canonical_name(part).as_str()))
+/// The name of a function that only a row pattern has. A quoted name is an
+/// ordinary function.
+fn pattern_function(name: &ast::ObjectName) -> Option<&'static str> {
+    match name.parts.as_slice() {
+        [part] if !part.quoted => PATTERN_FUNCTIONS
+            .into_iter()
+            .find(|function| part.value.eq_ignore_ascii_case(function)),
+        _ => None,
+    }
+}
+
+/// The parts of a call that no pattern function has.
+fn check_pattern_call(call: &ast::FunctionCall) -> Result<(), AnalyzeError> {
+    let name = print_object_name(&call.name).to_lowercase();
+    if call
+        .arguments
+        .iter()
+        .any(|argument| argument.name.is_some())
+    {
+        return Err(AnalyzeError::at(
+            AnalyzeErrorKind::InvalidFunctionArgument,
+            format!("Named arguments are not supported for pattern recognition function {name}"),
+            call.span,
+        ));
+    }
+    for (present, clause) in [
+        (call.filter.is_some(), "FILTER"),
+        (call.order_by.is_some(), "ORDER BY"),
+        (call.distinct, "DISTINCT"),
+    ] {
+        if present {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidPatternRecognitionFunction,
+                format!("Cannot use {clause} with {name} pattern recognition function"),
+                call.span,
+            ));
+        }
+    }
+    if let Some(mode) = &call.processing_mode {
+        let text = match mode.mode {
+            ast::ProcessingModeKind::Running => "RUNNING",
+            ast::ProcessingModeKind::Final => "FINAL",
+        };
+        return Err(AnalyzeError::at(
+            AnalyzeErrorKind::InvalidProcessingMode,
+            format!("{text} semantics is not supported with {name} pattern recognition function"),
+            mode.span,
+        ));
+    }
+    Ok(())
+}
+
+fn nullable(value_type: &FunctionValueType) -> FunctionValueType {
+    let value_type = value_type.clone().with_nullable(true);
+    value_type.expect("validated root NULL contract")
+}
+
+fn rows_per_match(rows: Option<ast::RowsPerMatch>) -> RowPatternOutput {
+    match rows {
+        // Only a window can say WINDOW.
+        None | Some(ast::RowsPerMatch::One | ast::RowsPerMatch::Window) => RowPatternOutput::OneRow,
+        Some(ast::RowsPerMatch::AllShowEmpty) => RowPatternOutput::AllRowsShowEmpty,
+        Some(ast::RowsPerMatch::AllOmitEmpty) => RowPatternOutput::AllRows,
+        Some(ast::RowsPerMatch::AllWithUnmatched) => RowPatternOutput::AllRowsWithUnmatched,
+    }
 }
 
 fn nested_pattern(expression: &ast::Expr) -> Option<Span> {
@@ -834,7 +1009,7 @@ fn defined_labels<'n>(
     Ok(defined)
 }
 
-fn check_supported_clauses(node: &ast::PatternRecognitionRelation) -> Result<(), AnalyzeError> {
+fn check_search_mode(node: &ast::PatternRecognitionRelation) -> Result<(), AnalyzeError> {
     if let Some(mode) = &node.pattern_search_mode {
         let mode_text = match mode.mode {
             ast::PatternSearchModeKind::Initial => "INITIAL",
@@ -847,35 +1022,75 @@ fn check_supported_clauses(node: &ast::PatternRecognitionRelation) -> Result<(),
             mode.span,
         ));
     }
-    if !matches!(node.rows_per_match, None | Some(ast::RowsPerMatch::One)) {
-        return Err(AnalyzeError::unsupported_expression(
-            "ALL ROWS PER MATCH is not supported in MATCH_RECOGNIZE",
-            node.span,
-        ));
-    }
     Ok(())
 }
 
-fn push_output(
-    projection: &mut Vec<ProjectItem>,
-    output_columns: &mut Vec<OutputColumn>,
-    name: String,
-    column_id: ColumnId,
-    expr: &TypedExpr,
-) {
-    projection.push(ProjectItem {
-        expr: expr.clone(),
-        output_name: name.clone(),
-        output_column_id: column_id,
-    });
-    output_columns.push(OutputColumn {
-        aliased: false,
-        field_name: Some(name.clone()),
-        column_id,
-        name,
-        value_type: expr.value_type.clone(),
-        is_internal: false,
-    });
+/// The columns of the result, in order.
+#[derive(Default)]
+struct PatternResults {
+    projection: Vec<ProjectItem>,
+    columns: Vec<OutputColumn>,
+    /// Input columns that are already among them.
+    inputs: BTreeSet<ColumnId>,
+}
+
+impl PatternResults {
+    fn push(&mut self, name: String, column_id: ColumnId, expr: &TypedExpr) {
+        self.projection.push(ProjectItem {
+            expr: expr.clone(),
+            output_name: name.clone(),
+            output_column_id: column_id,
+        });
+        self.columns.push(OutputColumn {
+            aliased: false,
+            field_name: Some(name.clone()),
+            column_id,
+            name,
+            value_type: expr.value_type.clone(),
+            is_internal: false,
+        });
+    }
+
+    fn push_input(
+        &mut self,
+        analyzer: &AnalyzerContext<'_>,
+        name: String,
+        expr: &TypedExpr,
+    ) -> Result<(), AnalyzeError> {
+        let ExprKind::ColumnRef { column_id, .. } = expr.kind else {
+            unreachable!("a pattern key is an input column");
+        };
+        self.inputs.insert(column_id);
+        let output = analyzer.projected_column_id(column_id, &name, &expr.value_type)?;
+        self.push(name, output, expr);
+        Ok(())
+    }
+
+    /// Adds the visible input columns that are not among the keys.
+    fn push_other_inputs(
+        &mut self,
+        analyzer: &AnalyzerContext<'_>,
+        scope: &AnalyzerScope,
+    ) -> Result<(), AnalyzeError> {
+        for (qualifier, label, column_id, value_type, name) in scope.iter_columns() {
+            analyzer.check_control()?;
+            if self.inputs.contains(column_id) {
+                continue;
+            }
+            let expr = TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: *column_id,
+                    qualifier: qualifier.clone(),
+                    column: label.clone(),
+                },
+                value_type: value_type.clone(),
+            };
+            self.push_input(analyzer, label.clone(), &expr)?;
+            let column = self.columns.last_mut().expect("the column was added");
+            column.field_name.clone_from(name);
+        }
+        Ok(())
+    }
 }
 
 fn written(parts: &[&ast::Ident]) -> String {

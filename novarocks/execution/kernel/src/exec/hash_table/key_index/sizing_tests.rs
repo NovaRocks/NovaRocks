@@ -18,7 +18,7 @@
 //! Sizing observations, real resource custody and original control failures.
 //! Domain identity is not a completed task-coverage proof.
 
-use super::super::sizing::{SizingDomain, SizingDomainKind, SizingSketch};
+use super::super::sizing::{SizingDomain, SizingSketch};
 use super::*;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
@@ -84,8 +84,7 @@ fn sizing_hash_zero_participates_and_duplicate_occurrences_remain_one_member() {
         owner.as_ref(),
     );
     let hashes = hashes.force_hash(0);
-    let domain =
-        SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
+    let domain = SizingDomain::new(&spec, &policy, owner.as_ref()).unwrap();
     let tracker = LayoutProbe::new("sizing zero hash");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     sketch
@@ -106,8 +105,7 @@ fn sizing_hash_zero_participates_and_duplicate_occurrences_remain_one_member() {
         NullPolicy::Equal,
         owner.as_ref(),
     );
-    let domain =
-        SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
+    let domain = SizingDomain::new(&spec, &policy, owner.as_ref()).unwrap();
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     sketch
         .update_occurrences(&hashes, (0..3_000).map(|n| n % hashes.len()), &CopyControl)
@@ -145,13 +143,7 @@ fn sizing_same_domain_payload_crosses_real_hosts_without_double_charging_input()
         NullPolicy::Equal,
         owner.as_ref(),
     );
-    let domain = SizingDomain::new(
-        &spec,
-        &policy,
-        SizingDomainKind::Partition(3),
-        owner.as_ref(),
-    )
-    .unwrap();
+    let domain = SizingDomain::new(&spec, &policy, owner.as_ref()).unwrap();
     let shared_domain = domain.clone();
     let source = LayoutProbe::new("sizing source host");
     let target = LayoutProbe::new("sizing target host");
@@ -188,28 +180,25 @@ fn sizing_same_domain_payload_crosses_real_hosts_without_double_charging_input()
 }
 
 #[test]
-fn sizing_independent_equal_domains_and_whole_partition_domains_do_not_merge() {
+fn sizing_independent_equal_domains_do_not_merge() {
     let owner = owner();
     let (spec, policy, hashes) = fixture(vec![Some(2)], NullPolicy::Equal, owner.as_ref());
-    let original =
-        SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
-    for kind in [SizingDomainKind::WholeInput, SizingDomainKind::Partition(0)] {
-        let other = SizingDomain::new(&spec, &policy, kind, owner.as_ref()).unwrap();
-        assert!(!original.same_instance(&other));
-        let source = LayoutProbe::new("foreign sizing payload");
-        let target = LayoutProbe::new("foreign sizing target");
-        let mut partial = SizingSketch::new(&original, host(&source), &CopyControl).unwrap();
-        partial
-            .update_occurrences(&hashes, [0], &CopyControl)
-            .unwrap();
-        let payload = partial.seal(&CopyControl).unwrap();
-        let mut destination = SizingSketch::new(&other, host(&target), &CopyControl).unwrap();
-        let cause = failure(destination.merge_payload(payload, &CopyControl));
-        assert_value_failure(&cause, ValueViolation::Layout);
-        assert_eq!(source.current(), 0);
-        assert_eq!(target.current(), 0);
-        assert_eq!(failure(destination.estimate_observed(&CopyControl)), cause);
-    }
+    let original = SizingDomain::new(&spec, &policy, owner.as_ref()).unwrap();
+    let other = SizingDomain::new(&spec, &policy, owner.as_ref()).unwrap();
+    assert!(!original.same_instance(&other));
+    let source = LayoutProbe::new("foreign sizing payload");
+    let target = LayoutProbe::new("foreign sizing target");
+    let mut partial = SizingSketch::new(&original, host(&source), &CopyControl).unwrap();
+    partial
+        .update_occurrences(&hashes, [0], &CopyControl)
+        .unwrap();
+    let payload = partial.seal(&CopyControl).unwrap();
+    let mut destination = SizingSketch::new(&other, host(&target), &CopyControl).unwrap();
+    let cause = failure(destination.merge_payload(payload, &CopyControl));
+    assert_value_failure(&cause, ValueViolation::Layout);
+    assert_eq!(source.current(), 0);
+    assert_eq!(target.current(), 0);
+    assert_eq!(failure(destination.estimate_observed(&CopyControl)), cause);
 }
 
 #[test]
@@ -223,32 +212,13 @@ fn sizing_domain_checks_original_policy_before_funding_and_preserves_arc_request
     .into();
     let refusing = RefusingOwner(owner.as_ref(), cause.clone());
     assert_value_failure(
-        &failure(SizingDomain::new(
-            &spec,
-            &foreign,
-            SizingDomainKind::WholeInput,
-            &refusing,
-        )),
+        &failure(SizingDomain::new(&spec, &foreign, &refusing)),
         ValueViolation::Layout,
     );
-    assert_eq!(
-        failure(SizingDomain::new(
-            &spec,
-            &policy,
-            SizingDomainKind::WholeInput,
-            &refusing
-        )),
-        cause,
-    );
+    assert_eq!(failure(SizingDomain::new(&spec, &policy, &refusing)), cause,);
     // A foreign policy for the same spec still cannot authorize saved hashes.
     let other_policy = LocalHashPolicy::with_seed(&spec, 601, owner.as_ref()).unwrap();
-    let domain = SizingDomain::new(
-        &spec,
-        &other_policy,
-        SizingDomainKind::WholeInput,
-        owner.as_ref(),
-    )
-    .unwrap();
+    let domain = SizingDomain::new(&spec, &other_policy, owner.as_ref()).unwrap();
     let tracker = LayoutProbe::new("sizing foreign saved hash");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     assert_value_failure(
@@ -293,8 +263,7 @@ impl KernelEvaluationControl for StopControl {
 fn sizing_post_mutation_control_latches_but_readonly_serialization_refusal_does_not_poison() {
     let owner = owner();
     let (spec, policy, hashes) = fixture(vec![Some(31)], NullPolicy::Equal, owner.as_ref());
-    let domain =
-        SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
+    let domain = SizingDomain::new(&spec, &policy, owner.as_ref()).unwrap();
     let tracker = LayoutProbe::new("sizing mutation control");
     let mut baseline = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     let count = StopControl::counting();
@@ -353,8 +322,7 @@ fn sizing_real_memory_limits_refuse_create_growth_serialize_and_merge_with_refun
         NullPolicy::Equal,
         owner.as_ref(),
     );
-    let domain =
-        SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
+    let domain = SizingDomain::new(&spec, &policy, owner.as_ref()).unwrap();
 
     let tracker = LayoutProbe::new("sizing create limit");
     tracker.reject_above(1);
@@ -433,7 +401,7 @@ fn sizing_domain_last_alias_retains_its_original_construction_creator() {
             )
             .unwrap(),
     };
-    let domain = SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, &tagged).unwrap();
+    let domain = SizingDomain::new(&spec, &policy, &tagged).unwrap();
     let tracker = LayoutProbe::new("sizing last domain alias");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     sketch
@@ -451,7 +419,6 @@ fn sizing_domain_last_alias_retains_its_original_construction_creator() {
     drop(payload);
     assert_eq!(tracker.current(), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert_eq!(last_alias.kind(), SizingDomainKind::WholeInput);
     drop(last_alias);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }

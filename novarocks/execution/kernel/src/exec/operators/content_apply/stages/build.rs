@@ -42,6 +42,10 @@ use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::alloc::Layout;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One value lives in each driver and keeps its claimed key task inline."
+)]
 pub(super) enum Finalize {
     Collect,
     Prepare(BuildPreparation),
@@ -176,7 +180,6 @@ impl BuildPreparation {
                 (std::mem::take(runs), self.storage.clone()),
                 IndexPurpose::KeyIds,
                 NonZeroUsize::MIN,
-                NonZeroUsize::MIN,
                 work,
             )?;
             self.phase = PreparePhase::Graph {
@@ -254,7 +257,7 @@ pub(super) fn drive_finalize(
                 };
                 *state = Finalize::Build {
                     graph,
-                    worker: KeyBuildWorker::new(&work, contract),
+                    worker: KeyBuildWorker::default(),
                     weights,
                     weight_storage: storage,
                 };

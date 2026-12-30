@@ -388,11 +388,11 @@ optional	patternRecognition	1		15	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ 
 alternative	patternRecognition	1		0	SELECT * FROM x	supported	accept	reviewed-grammar-path	none
 alternative	measureDefinition	1		0	VALUES x OVER ( MEASURES ? AS x ROWS CURRENT ROW )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	rowsPerMatch	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
-optional	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
 alternative	skipTo	1		0	VALUES x OVER ( ROWS CURRENT ROW AFTER MATCH SKIP TO NEXT ROW )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	skipTo	2		0	VALUES x OVER ( ROWS CURRENT ROW AFTER MATCH SKIP PAST LAST ROW )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	skipTo	3		0	VALUES x OVER ( ROWS CURRENT ROW AFTER MATCH SKIP TO FIRST x )	parsed-not-supported	accept	reviewed-grammar-path	none

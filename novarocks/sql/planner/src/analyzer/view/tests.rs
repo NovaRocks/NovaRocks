@@ -506,6 +506,7 @@ fn analyze_and_plan(query: &ast::Query, catalog: &Catalog) -> Result<ResolvedQue
     let logical = crate::planner::plan_query(
         resolved.clone(),
         ctes,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -1077,7 +1078,9 @@ fn nullable_only_map_and_nominal_columns_keep_actual_bindings_with_or_without_a_
             );
         }
         let fields = resolved.output_columns.clone();
-        let plan = crate::planner::plan_query(resolved, ctes, &mut factory, &control).unwrap();
+        let plan =
+            crate::planner::plan_query(resolved, ctes, &Default::default(), &mut factory, &control)
+                .unwrap();
         let columns = crate::planner::plan_output_columns(&plan).unwrap();
         crate::compiler::root_output::RootOutputSemantics::bind_analyzed(
             &fields, &columns, &factory,

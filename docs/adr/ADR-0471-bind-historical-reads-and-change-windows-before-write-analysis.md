@@ -1,5 +1,5 @@
 ---
-id: ADR-0469
+id: ADR-0471
 title: "Bind historical reads and change windows before write analysis"
 domain: [provider-spi, frontend-dml]
 status: active

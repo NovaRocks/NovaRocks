@@ -21,7 +21,7 @@ use super::{
     CatalogRelationFact, CatalogRelationNeed, ConstantValidation, RootDistributionRequirement,
     SqlAnalyzeRequest, SqlAnalyzedQuery, SqlCompileControl, SqlCompileError, SqlCompileIntent,
     SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, SqlStatementInputKind,
+    SqlQueryRootUse, SqlSessionContext, SqlStatementInput, SqlStatementInputKind,
     completion_catalog::CatalogCompletionState,
     relation_arguments::{
         RelationArgumentFact, RelationArgumentNeed, RelationArgumentOccurrence,
@@ -38,6 +38,7 @@ pub struct SqlDmlCatalogPreparation {
     session: SqlSessionContext,
     control: SqlCompileControl,
     intent: SqlCompileIntent,
+    root_use: SqlQueryRootUse,
     write_assignments: Option<std::sync::Arc<super::SqlWriteAssignments>>,
 }
 
@@ -205,8 +206,16 @@ impl SqlDmlCatalogPreparation {
             session,
             control,
             intent,
+            root_use: SqlQueryRootUse::default(),
             write_assignments: None,
         })
+    }
+
+    /// State that the statement writes the rows of this query. Every analysis
+    /// round reads the same fact.
+    pub fn with_root_use(mut self, root_use: SqlQueryRootUse) -> Self {
+        self.root_use = root_use;
+        self
     }
 
     pub fn with_write_assignments(
@@ -370,7 +379,8 @@ impl SqlDmlCatalogPreparation {
             None,
             policy,
             self.control.clone(),
-        );
+        )
+        .with_root_use(self.root_use);
         request.relation_arguments = pass;
         let request = match &self.write_assignments {
             Some(assignments) => request.with_write_assignments(Arc::clone(assignments))?,

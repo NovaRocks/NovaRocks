@@ -360,7 +360,7 @@ SQL client
 - `novarocks/sql/planner/src/compiler/completion/period.rs` 区分原时间请求与求值后的目录选择。
   `novarocks/connector/types/src/read_reference_facts.rs::snapshot_at_time` 按日志原序取最大可用毫秒的第一项。
   写入来源在 `novarocks/query/table-write/src/planning.rs::bind_dml_source` 先取表函数描述，再恢复普通关系参数。
-  见 [ADR-0469](docs/adr/ADR-0469-bind-historical-reads-and-change-windows-before-write-analysis.md)。
+  见 [ADR-0471](docs/adr/ADR-0471-bind-historical-reads-and-change-windows-before-write-analysis.md)。
 
 - `novarocks/query/table-write/src/execution/**`
   DML flows — `insert.rs`, `delete/**`, `mutation.rs` / `mutation_flow.rs`,

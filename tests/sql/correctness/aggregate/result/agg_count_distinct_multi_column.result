@@ -1,7 +1,7 @@
 -- query 3
--- types	bigint
-cd_ab
-3
+-- types	bigint	bigint
+cd_ab	cd_all
+3	6
 
 -- query 4
 -- types	bigint

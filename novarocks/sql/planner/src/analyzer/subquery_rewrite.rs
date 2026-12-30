@@ -162,6 +162,7 @@ fn value_form_marker_query(
             predicate_apply_specs: (Vec::new()).into(),
         }),
         order_by: Vec::new(),
+        redundant_order_by: false,
         limit: None,
         with_ties: false,
         offset: None,
@@ -3100,6 +3101,8 @@ impl<'a> AnalyzerContext<'a> {
             _ => None,
         };
         let sorted = modifiers.order_by.is_some();
+        let redundant_order_by =
+            super::helpers::order_by_is_redundant(modifiers, super::QueryLayer::Nested);
         let result = ctx.with_grouping_scope(select, sorted, |ctx| match set_expr {
             ast::SetExpr::Select(s) => {
                 let (sel, cols, inner_scope) =
@@ -3120,6 +3123,7 @@ impl<'a> AnalyzerContext<'a> {
                     ResolvedQuery {
                         body,
                         order_by,
+                        redundant_order_by,
                         limit,
                         with_ties,
                         offset,
@@ -3141,6 +3145,7 @@ impl<'a> AnalyzerContext<'a> {
                     ResolvedQuery {
                         body,
                         order_by,
+                        redundant_order_by,
                         limit,
                         with_ties,
                         offset,

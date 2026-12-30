@@ -3166,13 +3166,14 @@ condition,
                 ))
             ));
             lines.push(format_args!("{pad}  pattern={}", super::row_pattern::pattern_text(&spec.pattern, &spec.labels)));
+            lines.push(format_args!("{pad}  {}", super::row_pattern::output_text(spec.output)));
             lines.push(format_args!("{pad}  {}", super::row_pattern::skip_text(&spec.skip, &spec.labels)));
             for (kind, reads) in [("READ", &spec.reads), ("MEASURE", &spec.measures)] {
                 for read in reads {
                     lines.push(format_args!(
                         "{pad}  {kind} v{}={}",
                         read.output.get(),
-                        super::row_pattern::NavigationText(&read.navigation, &spec.labels, context.value_name(fragment_id, read.source))
+                        super::row_pattern::ReadText(read, &spec.labels, read.source.input().map(|input| context.value_name(fragment_id, input)))
                     ));
                 }
             }

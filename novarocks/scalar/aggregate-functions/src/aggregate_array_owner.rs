@@ -19,7 +19,7 @@
 //! Producer DISTINCT/ORDER facts survive all phases and public ARRAY OVER.
 
 use super::{
-    aggregate_array::{ArrayKernel, Operation, supports_argument, validate_contract},
+    aggregate_array::{ArrayKernel, Operation, supports_argument},
     aggregate_window_adapter::{TrackedWindowOwner, admit_known_frame_modifiers},
     registration::AggregateResolver,
 };
@@ -385,7 +385,7 @@ impl FunctionEffectOwner for ArrayOwner {
 impl PureAggregateImplementation for ArrayOwner {
     novarocks_functions::register_checked_pure_preparation!(
         aggregate,
-        "array-aggregate-profile-v1"
+        "array-aggregate-profile-v2"
     );
 
     fn installed_state_format(
@@ -549,17 +549,12 @@ impl ArrayOwner {
                     ));
                 }
             }
-            validate_contract(self.operation, &contract, window, &mut work)?;
-            work.flush().map_err(compile_failure)?;
-            let ordering = novarocks_functions::aggregate_scalar::RetainedOrder::for_call(
-                &contract, &mut work,
-            )?;
-            work.flush().map_err(compile_failure)?;
-            let prepared = Arc::new(ArrayKernel {
-                ordering,
+            let prepared = Arc::new(ArrayKernel::prepare(
+                self.operation,
                 contract,
-                operation: self.operation,
-            });
+                window,
+                &mut work,
+            )?);
             work.flush().map_err(compile_failure)?;
             Ok(prepared)
         })();

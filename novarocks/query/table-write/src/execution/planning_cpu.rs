@@ -26,8 +26,9 @@ use novarocks_query::cancellation::QueryCancellationView;
 use novarocks_query::cpu::{DispatchExecutor, ExecutorRunError};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::{
-    SqlBoundQuery, SqlCompileControl, SqlCompileError, SqlCompileIntent, SqlDmlCatalogPreparation,
-    SqlSessionContext, SqlWriteAssignments,
+    CatalogQualifications, SqlBoundQuery, SqlCompileControl, SqlCompileError, SqlCompileIntent,
+    SqlDmlCatalogPreparation, SqlPreparedParameters, SqlQueryRootUse, SqlSessionContext,
+    SqlStatementInput, SqlWriteAssignments,
 };
 use novarocks_sql_parser::ast::Query;
 
@@ -36,6 +37,43 @@ use crate::dml::error::DmlExecutionError;
 use crate::kernel::DmlExecutionKernel;
 use crate::planning::WriteBindings;
 use crate::planning::WriteSource;
+
+/// What one write statement states about the compilation of its source query.
+pub struct WriteSourceCompilation {
+    pub session: SqlSessionContext,
+    pub intent: SqlCompileIntent,
+    /// INSERT and CTAS write the root rows. Row-level statements read a root
+    /// that they build themselves.
+    pub root_use: SqlQueryRootUse,
+}
+
+impl WriteSourceCompilation {
+    fn prepare(
+        self,
+        query: Query,
+        parameters: Option<Arc<SqlPreparedParameters>>,
+        assignments: Option<Arc<SqlWriteAssignments>>,
+        qualifications: CatalogQualifications,
+        control: SqlCompileControl,
+    ) -> Result<SqlDmlCatalogPreparation, SqlCompileError> {
+        let mut statement = SqlStatementInput::parsed_query(Box::new(query));
+        if let Some(parameters) = parameters {
+            statement = statement.with_prepared_parameters(parameters);
+        }
+        let preparation = SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
+            statement,
+            self.session,
+            control,
+            self.intent,
+            qualifications,
+        )?
+        .with_root_use(self.root_use);
+        match assignments {
+            Some(assignments) => preparation.with_write_assignments(assignments),
+            None => Ok(preparation),
+        }
+    }
+}
 
 pub struct WritePlanningCpu {
     dispatcher: DispatchExecutor,
@@ -108,8 +146,7 @@ impl WritePlanningCpu {
         execution: &QueryExecutionContext,
         bindings: &WriteBindings,
         source: &WriteSource,
-        session: SqlSessionContext,
-        intent: SqlCompileIntent,
+        compilation: WriteSourceCompilation,
         seal_catalog: bool,
         input: impl FnOnce(&SqlCompileControl) -> Result<(Query, T), SqlCompileError> + Send + 'static,
         assignments: impl FnOnce(
@@ -119,16 +156,16 @@ impl WritePlanningCpu {
         + Send
         + 'static,
     ) -> Result<(SqlBoundQuery, T), SqlCompileError> {
-        let (query, extra, candidates, session) = self
+        let (query, extra, candidates, compilation) = self
             .run("query", move |control| {
                 let (query, extra) = input(&control)?;
                 let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
                     &query,
-                    session.current_catalog.as_deref(),
-                    &session.current_database,
+                    compilation.session.current_catalog.as_deref(),
+                    &compilation.session.current_database,
                     &control,
                 )?;
-                Ok::<_, SqlCompileError>((query, extra, candidates, session))
+                Ok::<_, SqlCompileError>((query, extra, candidates, compilation))
             })
             .await?;
         let qualifications = bindings.observe_catalog_qualifications(
@@ -138,23 +175,9 @@ impl WritePlanningCpu {
         let parameters = execution.prepared_parameters().cloned();
         let (mut preparation, extra) = self
             .run("catalog", move |control| {
-                let mut statement =
-                    novarocks_sql::compiler::SqlStatementInput::parsed_query(Box::new(query));
-                if let Some(parameters) = parameters {
-                    statement = statement.with_prepared_parameters(parameters);
-                }
                 let assignments = assignments(&extra, &control)?;
-                let mut preparation =
-                    SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
-                        statement,
-                        session,
-                        control,
-                        intent,
-                        qualifications,
-                    )?;
-                if let Some(assignments) = assignments {
-                    preparation = preparation.with_write_assignments(assignments)?;
-                }
+                let preparation =
+                    compilation.prepare(query, parameters, assignments, qualifications, control)?;
                 Ok::<_, SqlCompileError>((preparation, extra))
             })
             .await?;

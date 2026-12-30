@@ -104,9 +104,12 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("VIEW_IS_RECURSIVE", 82, "USER_ERROR"),
     ("DUPLICATE_WINDOW_NAME", 92, "USER_ERROR"),
     ("INVALID_LABEL", 96, "USER_ERROR"),
+    ("INVALID_PROCESSING_MODE", 97, "USER_ERROR"),
+    ("INVALID_ROW_PATTERN", 99, "USER_ERROR"),
     ("NESTED_ROW_PATTERN_RECOGNITION", 100, "USER_ERROR"),
     ("TABLE_HAS_NO_COLUMNS", 101, "USER_ERROR"),
     ("INVALID_RANGE", 102, "USER_ERROR"),
+    ("INVALID_PATTERN_RECOGNITION_FUNCTION", 103, "USER_ERROR"),
     ("MISSING_ARGUMENT", 111, "USER_ERROR"),
     ("DUPLICATE_PARAMETER_NAME", 112, "USER_ERROR"),
     ("DUPLICATE_COLUMN_OR_PATH_NAME", 127, "USER_ERROR"),
@@ -262,6 +265,11 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.expression_not_in_distinct" => "EXPRESSION_NOT_IN_DISTINCT",
         "sql.analyze.nested_window" => "NESTED_WINDOW",
         "sql.analyze.invalid_range" => "INVALID_RANGE",
+        "sql.analyze.invalid_row_pattern" => "INVALID_ROW_PATTERN",
+        "sql.analyze.invalid_pattern_recognition_function" => {
+            "INVALID_PATTERN_RECOGNITION_FUNCTION"
+        }
+        "sql.analyze.invalid_processing_mode" => "INVALID_PROCESSING_MODE",
         "sql.analyze.invalid_label" => "INVALID_LABEL",
         "sql.analyze.nested_row_pattern_recognition" => "NESTED_ROW_PATTERN_RECOGNITION",
         "sql.analyze.table_has_no_columns" => "TABLE_HAS_NO_COLUMNS",

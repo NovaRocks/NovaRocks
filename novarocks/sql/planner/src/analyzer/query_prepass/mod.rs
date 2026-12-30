@@ -37,8 +37,10 @@ pub(crate) fn preanalyze(mut query: Query) -> Result<Query, AnalyzeError> {
 /// Capability rejection precedes catalog discovery and global function lookup.
 /// Inline definitions cannot be ignored and rebound as unrelated global calls.
 fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> {
+    /// The second field says that the expression belongs to a row pattern, whose
+    /// own analysis knows processing modes and `label.*`.
     #[derive(Default)]
-    struct UnsupportedSyntax(Option<AnalyzeError>);
+    struct UnsupportedSyntax(Option<AnalyzeError>, bool);
     impl Visit for UnsupportedSyntax {
         fn visit_query(&mut self, query: &Query) {
             if self.0.is_some() {
@@ -60,8 +62,20 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                         }
                     }
                 }
+                let in_pattern = std::mem::take(&mut self.1);
                 novarocks_sql_parser::ast::walk_query(self, query);
+                self.1 = in_pattern;
             }
+        }
+        fn visit_measure_definition(&mut self, node: &ast::MeasureDefinition) {
+            self.1 = true;
+            ast::walk_measure_definition(self, node);
+            self.1 = false;
+        }
+        fn visit_variable_definition(&mut self, node: &ast::VariableDefinition) {
+            self.1 = true;
+            ast::walk_variable_definition(self, node);
+            self.1 = false;
         }
         fn visit_window_frame(&mut self, frame: &novarocks_sql_parser::ast::WindowFrame) {
             if self.0.is_some() {
@@ -78,7 +92,15 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
             if self.0.is_some() {
                 return;
             }
-            if let Some(reason) = super::unsupported_control_expression_reason(expression) {
+            let of_a_pattern = self.1
+                && match expression {
+                    Expr::FunctionCall(call) => call.processing_mode.is_some(),
+                    Expr::Dereference(node) => node.field.is_none(),
+                    _ => false,
+                };
+            if !of_a_pattern
+                && let Some(reason) = super::unsupported_control_expression_reason(expression)
+            {
                 self.0 = Some(AnalyzeError::unsupported_expression(
                     reason,
                     expression.span(),

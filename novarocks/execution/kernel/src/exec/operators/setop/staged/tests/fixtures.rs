@@ -191,7 +191,7 @@ impl Fixture {
     }
 
     pub(super) fn workers(&self) -> [FinalizeWorker; 3] {
-        std::array::from_fn(|_| FinalizeWorker::new(&self.work()))
+        std::array::from_fn(|_| FinalizeWorker::new())
     }
 
     pub(super) fn finalize(&self, workers: &mut [FinalizeWorker; 3]) {

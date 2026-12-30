@@ -463,6 +463,7 @@ impl SqlCapturedCatalogPreparation {
                 None,
                 Some(&relation_arguments),
                 crate::analyzer::QueryAnalysisPurpose::ViewDefinition,
+                super::SqlQueryRootUse::Result,
             )
             .map_err(SqlCompileError::from)?;
         let names = crate::analysis::schema::validate_definition_column_names(

@@ -64,7 +64,14 @@ fn plan(sql: &str, requested: u32, pushdown: bool) -> PhysicalPlanNode {
         "default",
     )
     .unwrap();
-    let logical = crate::planner::plan_query(resolved, registry, &mut factory, control).unwrap();
+    let logical = crate::planner::plan_query(
+        resolved,
+        registry,
+        &Default::default(),
+        &mut factory,
+        control,
+    )
+    .unwrap();
     let mut arena = crate::optimizer::scalar::ScalarArena::with_test_catalog(sql_catalog![
         Window, Aggregate, Value, Numeric, Conversion
     ]);

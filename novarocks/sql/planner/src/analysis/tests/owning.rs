@@ -543,6 +543,7 @@ fn query(body: QueryBody) -> ResolvedQuery {
             asc: false,
             nulls_first: true,
         }],
+        redundant_order_by: false,
         limit: Some(7),
         offset: Some(2),
         output_columns: vec![output()],

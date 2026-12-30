@@ -27,7 +27,7 @@ use crate::{
     exec::{
         chunk::Chunk,
         hash_table::key_index::{
-            BulkAssignments, BulkKey, BulkMatch, BulkWork, CapturedPageId, IndexView,
+            BulkAssignments, BulkKey, BulkWork, CapturedPageId, IndexView, PagePairs,
         },
         operators::row_gather::reserve,
         pipeline::driver_step::StepWork,
@@ -189,7 +189,8 @@ impl LeftPages {
     }
 }
 
-/// Every left row with its key, numbered through the original input ranges.
+/// Every left row with its key. Positions count the pairs of the original page
+/// segments in turn.
 pub(super) struct LeftRows {
     inputs: Vec<LeftPages>,
     assignments: BulkAssignments,
@@ -197,11 +198,18 @@ pub(super) struct LeftRows {
     _storage: ValueTypeStorageLifetime,
 }
 
-/// Consecutive rows of one left page.
+/// Rows of one left page, in the fixed order of its keys.
 pub(super) struct LeftSegment<'a> {
     pub(super) page: &'a Arc<Chunk>,
-    pub(super) first: usize,
-    pub(super) keys: &'a [BulkMatch],
+    pairs: PagePairs<'a>,
+    range: Range<usize>,
+}
+
+impl<'a> LeftSegment<'a> {
+    /// Each row's position in `page`, with its key.
+    pub(super) fn rows(&self) -> impl Iterator<Item = (usize, BulkKey)> + 'a {
+        self.pairs.pairs(self.range.start).take(self.range.len())
+    }
 }
 
 impl LeftRows {
@@ -229,7 +237,11 @@ impl LeftRows {
                 return Ok(false);
             }
             work.control.checkpoint(0)?;
-            let rows = self.assignments.range(self.ends.len())?.matches().len();
+            let pairs = self.assignments.range(self.ends.len())?;
+            let rows = pairs.len();
+            if rows != pairs.length() {
+                return Err(contract("set operation left row has no key"));
+            }
             let end = self
                 .len()
                 .checked_add(rows)
@@ -243,11 +255,11 @@ impl LeftRows {
         self.ends.last().copied().unwrap_or(0)
     }
 
-    /// The longest prefix of a nonempty range that stays inside one page.
+    /// The longest prefix of a nonempty range that stays inside one segment.
     pub(super) fn segment(&self, rows: Range<usize>) -> ExecutionResult<LeftSegment<'_>> {
         let range = self.ends.partition_point(|end| *end <= rows.start);
-        let assignment = self.assignments.range(range)?;
-        let id = assignment.page();
+        let pairs = self.assignments.range(range)?;
+        let id = pairs.page();
         let page = self
             .inputs
             .iter()
@@ -255,13 +267,10 @@ impl LeftRows {
             .and_then(|input| input.pages.get(id.page_index()))
             .ok_or_else(|| contract("set operation key has no captured left page"))?;
         let before = range.checked_sub(1).map_or(0, |prior| self.ends[prior]);
-        let offset = rows.start - before;
-        let first = assignment.start() + offset;
-        let keys = assignment.into_matches();
         Ok(LeftSegment {
             page,
-            first,
-            keys: &keys[offset..keys.len().min(rows.end - before)],
+            pairs,
+            range: rows.start - before..pairs.len().min(rows.end - before),
         })
     }
 }

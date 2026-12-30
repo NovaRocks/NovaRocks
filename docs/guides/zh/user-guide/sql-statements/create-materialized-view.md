@@ -37,7 +37,7 @@ OR REPLACE 与 IF NOT EXISTS 互斥。前者请求更换已有定义，后者在
 
 ## 两个 WITH 放在哪里
 
-`AS` 前的 `WITH (sorted_by=ARRAY['id'])` 可以指定存储属性。`AS` 后的查询不能用 `WITH x AS (...)` 定义 CTE，也不接受 `ORDER BY`、`LIMIT`、`OFFSET`、`FETCH` 或命名 `WINDOW`。例如要读金额最高的十条订单，可先物化所需明细，在读取这些明细时再排序并限制条数。这样保存全部明细，占用的空间会比只保存十行多。
+`AS` 前的 `WITH (sorted_by=ARRAY['id'])` 可以指定存储属性。`AS` 后的查询不能用 `WITH x AS (...)` 定义 CTE，也不接受命名 `WINDOW`。`ORDER BY`、`LIMIT`、`OFFSET` 和 `FETCH` 可以使用，每次刷新重算整个结果。例如保存金额最高的十条订单时，用 `ORDER BY amount DESC, id LIMIT 10` 选出这十行，读取时再写一次 `ORDER BY` 决定次序。
 
 ## 示例
 

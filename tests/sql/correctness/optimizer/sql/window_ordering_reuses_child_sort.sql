@@ -19,9 +19,11 @@
 -- 1. Lock in physical ordering reuse for standalone window planning.
 -- 2. A child Sort that already provides the required ORDER BY for a
 --    non-partitioned window must not be wrapped in another equivalent Sort.
+-- 3. By default the unlimited inner ORDER BY is skipped and the window orders
+--    its own input. The first two steps keep it.
 -- query 1
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
-EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE', skip_redundant_sort = false
 SELECT SUM(v) OVER (ORDER BY id NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_sum
 FROM (
     SELECT id, v
@@ -36,6 +38,7 @@ FROM (
 -- query 2
 -- @explain_contains=SORT BY [column_0 ASC NULLS LAST]
 -- @explain_contains=SORT BY [column_0 ASC NULLS FIRST]
+WITH SESSION skip_redundant_sort = false
 SELECT id, sum(v) OVER (ORDER BY id NULLS FIRST ROWS UNBOUNDED PRECEDING) AS running_sum
 FROM (SELECT id, v FROM (VALUES (NULL,10),(1,20),(2,30)) t(id,v) ORDER BY id) s
 ORDER BY id NULLS FIRST;
@@ -63,3 +66,10 @@ EXPLAIN WITH SESSION task_concurrency = 1
 SELECT rank() OVER (PARTITION BY a ORDER BY b)
 FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
       ORDER BY a DESC LIMIT 100) s;
+
+-- query 5
+-- @explain_contains=SORT BY [column_0 ASC NULLS FIRST]
+-- @explain_not_contains=SORT BY [column_0 ASC NULLS LAST]
+SELECT id, sum(v) OVER (ORDER BY id NULLS FIRST ROWS UNBOUNDED PRECEDING) AS running_sum
+FROM (SELECT id, v FROM (VALUES (NULL,10),(1,20),(2,30)) t(id,v) ORDER BY id) s
+ORDER BY id NULLS FIRST;

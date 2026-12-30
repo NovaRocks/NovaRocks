@@ -20,6 +20,7 @@
 
 // Design: ADR-0205 (docs/adr/ADR-0205-shared-local-key-index-and-consumer-row-topology.md)
 
+mod assignments;
 mod bulk;
 mod bulk_build;
 mod bulk_read;
@@ -35,6 +36,7 @@ mod hash_layout;
 mod hash_layout_public_tests;
 mod local_hash;
 mod owned_batch;
+mod page_slots;
 mod pairs;
 mod prepared;
 mod read;
@@ -50,18 +52,9 @@ pub use table::{ContentKeyIndexSizing, estimate_content_key_index};
 #[cfg(test)]
 mod tests;
 
+pub(crate) use assignments::{BulkAssignments, PagePairs};
 #[cfg(test)]
 pub(crate) use bulk::CompleteInput;
-#[expect(
-    unused_imports,
-    reason = "Names the frozen K bulk handoff contract even when current consumers infer its returned type."
-)]
-pub(crate) use bulk_build::AssignmentChunk;
-#[expect(
-    unused_imports,
-    reason = "Names the frozen K bulk handoff contract even when current consumers infer its returned type."
-)]
-pub(crate) use bulk_build::Assignments;
 pub(crate) use bulk_build::BulkReady;
 #[expect(
     unused_imports,
@@ -69,8 +62,7 @@ pub(crate) use bulk_build::BulkReady;
 )]
 pub(crate) use bulk_build::Completion as BulkCompletion;
 pub(crate) use bulk_build::{
-    BulkAssignments, BulkBuildGraph, BulkBuildPreparation, BulkBuildStep, Claim as BulkClaim,
-    StepAdvance,
+    BulkBuildGraph, BulkBuildPreparation, BulkBuildStep, Claim as BulkClaim, StepAdvance,
 };
 pub(crate) use bulk_read::BulkPresenceBatch;
 pub(crate) use bulk_read::BulkProbeBatch;

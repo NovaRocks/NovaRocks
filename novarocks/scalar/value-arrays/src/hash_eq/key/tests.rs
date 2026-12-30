@@ -911,3 +911,363 @@ fn checked_pair_preserves_each_coverage_and_skips_rechecking_wide_domains() {
         assert!(pair.compare_observed(1, 0, &mut growth, &mut work).is_err());
     }
 }
+
+/// What an aggregate keeps of one input value, written out by each case.
+enum Saved {
+    Boolean(bool),
+    Signed(i64),
+    Float32(f32),
+    Float64(f64),
+    Decimal128(i128),
+    Decimal256([u8; 32]),
+    Bytes(&'static [u8]),
+    Fixed16([u8; 16]),
+    Temporal(novarocks_scalar_types::TemporalValue),
+    List(Vec<Option<Saved>>),
+    Struct(Vec<Option<Saved>>),
+    Map(Vec<(Option<Saved>, Option<Saved>)>),
+}
+
+impl RetainedKeyValue for Saved {
+    fn contents(&self, _: Option<KeyLeaf>) -> Result<RetainedKeyContents<'_>, ValueError> {
+        use RetainedKeyContents as Contents;
+        Ok(match self {
+            Self::Boolean(value) => Contents::Boolean(*value),
+            Self::Signed(value) => Contents::Signed(*value),
+            Self::Float32(value) => Contents::Float32(*value),
+            Self::Float64(value) => Contents::Float64(*value),
+            Self::Decimal128(value) => Contents::Decimal128(*value),
+            Self::Decimal256(value) => Contents::Decimal256(*value),
+            Self::Bytes(value) => Contents::Bytes(value),
+            Self::Fixed16(value) => Contents::Fixed16(*value),
+            Self::Temporal(value) => Contents::Temporal(*value),
+            Self::List(items) => Contents::List(items.len()),
+            Self::Struct(fields) => Contents::Struct(fields.len()),
+            Self::Map(entries) => Contents::Map(entries.len()),
+        })
+    }
+
+    fn child(&self, kind: RetainedKeyChild, index: usize) -> Option<&dyn RetainedKeyValue> {
+        let child = match (self, kind) {
+            (Self::List(items), RetainedKeyChild::Item)
+            | (Self::Struct(items), RetainedKeyChild::Field) => &items[index],
+            (Self::Map(entries), RetainedKeyChild::MapKey) => &entries[index].0,
+            (Self::Map(entries), RetainedKeyChild::MapValue) => &entries[index].1,
+            _ => panic!("child kind differs from the saved value"),
+        };
+        child.as_ref().map(|value| value as &dyn RetainedKeyValue)
+    }
+}
+
+/// `classes[row]` names the group each row belongs to.
+fn assert_retained_matches_input(
+    declaration: &FunctionValueType,
+    array: ArrayRef,
+    saved: Vec<Saved>,
+    classes: &[usize],
+) {
+    assert_eq!((array.len(), classes.len()), (saved.len(), saved.len()));
+    let operations =
+        PreparedKeyOperations::prepare_observed(declaration, KeyRelation::Identical, &mut work)
+            .unwrap();
+    let values = operations
+        .bind_observed(&array, KeyRows::All, &mut work)
+        .unwrap();
+    for (row, value) in saved.iter().enumerate() {
+        assert_eq!(
+            operations.hash_observed(&values, row, &mut work).unwrap(),
+            operations.hash_retained_observed(value, &mut work).unwrap(),
+            "{declaration:?} hash at {row}"
+        );
+        for other in 0..array.len() {
+            let expected = KeyComparison::from(classes[row] == classes[other]);
+            let mixed = operations
+                .compare_input_with_retained(&values, other, value, &Global, &mut work)
+                .unwrap();
+            let columns = operations
+                .compare_observed(&values, other, &values, row, &mut growth, &mut work)
+                .unwrap();
+            assert_eq!(
+                (mixed, columns),
+                (expected, expected),
+                "{declaration:?} input {other} against saved {row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn input_rows_compare_with_saved_leaves_as_they_do_with_each_other() {
+    use arrow_array::BinaryArray;
+    use novarocks_scalar_types::{
+        TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, TimeZoneKey,
+    };
+    let plain = |array: &ArrayRef| FunctionValueType::new(array.data_type().clone(), true);
+    let mut cases: Vec<(ArrayRef, Vec<Saved>, Vec<usize>)> = vec![
+        (
+            Arc::new(BooleanArray::from(vec![true, false, true])),
+            vec![
+                Saved::Boolean(true),
+                Saved::Boolean(false),
+                Saved::Boolean(true),
+            ],
+            vec![0, 1, 0],
+        ),
+        (
+            Arc::new(Float32Array::from(vec![
+                0.0,
+                -0.0,
+                f32::NAN,
+                f32::from_bits(0xffc0_0001),
+                1.5,
+            ])),
+            vec![
+                Saved::Float32(0.0),
+                Saved::Float32(-0.0),
+                Saved::Float32(f32::NAN),
+                Saved::Float32(f32::from_bits(0xffc0_0001)),
+                Saved::Float32(1.5),
+            ],
+            vec![0, 0, 1, 1, 2],
+        ),
+        (
+            Arc::new(Float64Array::from(vec![
+                0.0,
+                -0.0,
+                f64::NAN,
+                f64::from_bits(0xfff8_0000_0000_0001),
+                1.5,
+            ])),
+            vec![
+                Saved::Float64(0.0),
+                Saved::Float64(-0.0),
+                Saved::Float64(f64::NAN),
+                Saved::Float64(f64::from_bits(0xfff8_0000_0000_0001)),
+                Saved::Float64(1.5),
+            ],
+            vec![0, 0, 1, 1, 2],
+        ),
+        (
+            Arc::new(
+                Decimal128Array::from(vec![125, -125, 125])
+                    .with_precision_and_scale(20, 2)
+                    .unwrap(),
+            ),
+            vec![
+                Saved::Decimal128(125),
+                Saved::Decimal128(-125),
+                Saved::Decimal128(125),
+            ],
+            vec![0, 1, 0],
+        ),
+        (
+            Arc::new(
+                Decimal256Array::from(vec![
+                    arrow_buffer::i256::from_i128(7),
+                    arrow_buffer::i256::from_i128(-7),
+                ])
+                .with_precision_and_scale(50, 2)
+                .unwrap(),
+            ),
+            vec![
+                Saved::Decimal256(arrow_buffer::i256::from_i128(7).to_le_bytes()),
+                Saved::Decimal256(arrow_buffer::i256::from_i128(-7).to_le_bytes()),
+            ],
+            vec![0, 1],
+        ),
+        (
+            Arc::new(StringArray::from(vec!["a", "", "a "])),
+            vec![Saved::Bytes(b"a"), Saved::Bytes(b""), Saved::Bytes(b"a ")],
+            vec![0, 1, 2],
+        ),
+        (
+            Arc::new(BinaryArray::from(vec![&[0_u8, 1][..], &[0], &[0, 1]])),
+            vec![
+                Saved::Bytes(&[0, 1]),
+                Saved::Bytes(&[0]),
+                Saved::Bytes(&[0, 1]),
+            ],
+            vec![0, 1, 0],
+        ),
+    ];
+    let signed: [ArrayRef; 7] = [
+        Arc::new(Int8Array::from(vec![-1, 2, -1])),
+        Arc::new(Int16Array::from(vec![-1, 2, -1])),
+        Arc::new(Int32Array::from(vec![-1, 2, -1])),
+        Arc::new(Int64Array::from(vec![-1, 2, -1])),
+        Arc::new(Date32Array::from(vec![-1, 2, -1])),
+        Arc::new(TimestampMillisecondArray::from(vec![-1, 2, -1])),
+        Arc::new(TimestampMicrosecondArray::from(vec![-1, 2, -1])),
+    ];
+    for array in signed {
+        cases.push((
+            array,
+            vec![Saved::Signed(-1), Saved::Signed(2), Saved::Signed(-1)],
+            vec![0, 1, 0],
+        ));
+    }
+    for (array, saved, classes) in cases {
+        assert_retained_matches_input(&plain(&array), array, saved, &classes);
+    }
+
+    // A column lends these sixteen bytes. A retained value holds them inline.
+    let mut other = [0_u8; 16];
+    other[15] = 1;
+    let mut first = [0_u8; 16];
+    first[0] = 0x80;
+    for nominal in [
+        ValueLogicalType::Uuid,
+        ValueLogicalType::IpAddress,
+        ValueLogicalType::LargeInt,
+    ] {
+        let array: ArrayRef = Arc::new(
+            FixedSizeBinaryArray::try_from_iter([first, other, first].into_iter()).unwrap(),
+        );
+        assert_retained_matches_input(
+            &FunctionValueType::try_with_logical_type(array.data_type().clone(), true, nominal)
+                .unwrap(),
+            array,
+            vec![
+                Saved::Fixed16(first),
+                Saved::Fixed16(other),
+                Saved::Fixed16(first),
+            ],
+            &[0, 1, 0],
+        );
+    }
+
+    let chars: ArrayRef = Arc::new(StringArray::from(vec!["a ", "a", "b"]));
+    let storage = ValueTypeStorageLifetime::pure();
+    let character = CharacterType::new(novarocks_scalar_types::CharacterKind::Char, 3).unwrap();
+    assert_retained_matches_input(
+        &FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::BoundedCharacter(character),
+                false,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(chars.data_type(), storage).unwrap(),
+        )
+        .unwrap(),
+        chars,
+        vec![Saved::Bytes(b"a "), Saved::Bytes(b"a"), Saved::Bytes(b"b")],
+        &[0, 0, 1],
+    );
+
+    let temporal = TemporalType::TimestampWithTimeZone(TemporalPrecision::PICOSECONDS);
+    let instants = [
+        (7, TimeZoneKey::UTC),
+        (7, TimeZoneKey::from_offset_minutes(600).unwrap()),
+        (8, TimeZoneKey::UTC),
+    ]
+    .map(|(fraction, zone)| TemporalValue::TimestampWithTimeZone {
+        instant: TemporalMicros::new(-1, fraction).unwrap(),
+        zone,
+    });
+    let bytes = instants.map(|value| {
+        let novarocks_scalar_types::TemporalCarrier::ZonedTimestamp(bytes) =
+            value.to_carrier(temporal).unwrap()
+        else {
+            panic!("expected zoned timestamp");
+        };
+        bytes
+    });
+    let storage = ValueTypeStorageLifetime::pure();
+    assert_retained_matches_input(
+        &FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(ValueKind::Temporal(temporal), false, storage.clone()).unwrap(),
+            ValueLayout::try_new(&temporal.carrier(), storage).unwrap(),
+        )
+        .unwrap(),
+        Arc::new(FixedSizeBinaryArray::try_from_iter(bytes.into_iter()).unwrap()),
+        instants.map(Saved::Temporal).into(),
+        &[0, 0, 1],
+    );
+}
+
+#[test]
+fn input_rows_compare_with_saved_nested_values_and_keep_the_null_group() {
+    let int = |value| Some(Saved::Signed(value));
+    let list = lists(vec![
+        [Some(1), None],
+        [Some(1), None],
+        [None, Some(1)],
+        [Some(1), Some(2)],
+    ]);
+    assert_retained_matches_input(
+        &FunctionValueType::new(list.data_type().clone(), true),
+        list,
+        vec![
+            Saved::List(vec![int(1), None]),
+            Saved::List(vec![int(1), None]),
+            Saved::List(vec![None, int(1)]),
+            Saved::List(vec![int(1), int(2)]),
+        ],
+        &[0, 0, 1, 2],
+    );
+
+    let row: ArrayRef = Arc::new(StructArray::new(
+        Fields::from(vec![
+            Field::new("a", DataType::Int32, true),
+            Field::new("b", DataType::Utf8, true),
+        ]),
+        vec![
+            Arc::new(Int32Array::from(vec![Some(1), Some(1), None, None])),
+            Arc::new(StringArray::from(vec![None, None, None, Some("")])),
+        ],
+        None,
+    ));
+    assert_retained_matches_input(
+        &FunctionValueType::new(row.data_type().clone(), true),
+        row,
+        vec![
+            Saved::Struct(vec![int(1), None]),
+            Saved::Struct(vec![int(1), None]),
+            Saved::Struct(vec![None, None]),
+            Saved::Struct(vec![None, Some(Saved::Bytes(b""))]),
+        ],
+        &[0, 0, 1, 2],
+    );
+
+    // {1:11,2:NULL}, {2:NULL,1:11}, {1:NULL,2:11} and an empty map.
+    let maps = map_with_offsets(
+        Arc::new(Int32Array::from(vec![1, 2, 2, 1, 1, 2])),
+        Arc::new(Int32Array::from(vec![
+            Some(11),
+            None,
+            None,
+            Some(11),
+            None,
+            Some(11),
+        ])),
+        [2, 2, 2, 0],
+        None,
+    );
+    assert_retained_matches_input(
+        &FunctionValueType::new(maps.data_type().clone(), true),
+        maps.clone(),
+        vec![
+            Saved::Map(vec![(int(1), int(11)), (int(2), None)]),
+            Saved::Map(vec![(int(2), None), (int(1), int(11))]),
+            Saved::Map(vec![(int(1), None), (int(2), int(11))]),
+            Saved::Map(vec![]),
+        ],
+        &[0, 0, 1, 2],
+    );
+
+    // A top-level NULL input is not the same as any saved value.
+    let nullable: ArrayRef = Arc::new(Int32Array::from(vec![None, Some(0)]));
+    let operations = prepared(&nullable, KeyRelation::Identical);
+    let values = operations
+        .bind_observed(&nullable, KeyRows::All, &mut work)
+        .unwrap();
+    for (input, expected) in [(0, KeyComparison::False), (1, KeyComparison::True)] {
+        assert_eq!(
+            operations
+                .compare_input_with_retained(&values, input, &Saved::Signed(0), &Global, &mut work)
+                .unwrap(),
+            expected
+        );
+    }
+}

@@ -19,9 +19,7 @@
 //! DISTINCT and encoded-source aggregate OVER retain separate obligations.
 
 use super::{
-    aggregate_count_distinct_kernel::{
-        CountDistinctKernel, supports_variant_count, validate_contract,
-    },
+    aggregate_count_distinct_kernel::{CountDistinctKernel, supports_source, validate_contract},
     registration::AggregateResolver,
 };
 use arrow_schema::DataType;
@@ -53,22 +51,18 @@ pub(super) fn register(
     super::registration::install(
         builder,
         [
-            Aggregate::ranged("multi_distinct_count", 1, usize::MAX, "(any...)->i64")
+            // The signatures only name the stored overload identities.
+            Aggregate::exact("multi_distinct_count", 1, "(any...)->i64")
                 .hidden()
                 .required()
                 .meaning(AggregateSemantics::DistinctCount)
                 .installed(effects(), PureKernelAbi::AggregateV1)?,
-            Aggregate::ranged(
-                "multi_distinct_count",
-                1,
-                usize::MAX,
-                "(variant-key...)->i64",
-            )
-            .hidden()
-            .required()
-            .variant_keys()
-            .meaning(AggregateSemantics::VariantDistinctCount)
-            .installed(effects(), PureKernelAbi::AggregateV1)?,
+            Aggregate::exact("multi_distinct_count", 1, "(variant-key...)->i64")
+                .hidden()
+                .required()
+                .variant_keys()
+                .meaning(AggregateSemantics::VariantDistinctCount)
+                .installed(effects(), PureKernelAbi::AggregateV1)?,
         ],
         definition,
     )?;
@@ -155,28 +149,21 @@ impl AggregateSignatureResolver for CountDistinctOwner {
         &self,
         types: &[FunctionValueType],
     ) -> Result<(), FunctionResolutionError> {
-        if types
-            .iter()
-            .any(|ty| novarocks_scalar_types::contains_variant(ty.value_type()))
-        {
-            for source in types {
-                source
-                    .validate()
-                    .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?;
-                if !supports_variant_count(source, types.len() > 1, |_| {
-                    Ok::<_, std::convert::Infallible>(())
-                })
-                .expect("pure Variant distinct domain validation")
-                {
-                    return Err(FunctionResolutionError::BadSignature(
-                        "COUNT DISTINCT source has no installed Variant grouping key".into(),
-                    ));
-                }
+        for source in types {
+            source
+                .validate()
+                .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?;
+            if !supports_source(source.value_type(), |_| {
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .expect("pure DISTINCT domain validation")
+            {
+                return Err(FunctionResolutionError::BadSignature(
+                    "COUNT DISTINCT source has no installed key".into(),
+                ));
             }
-            Ok(())
-        } else {
-            self.resolver.validate_value_arguments(types)
         }
+        Ok(())
     }
     fn resolve_aggregate(
         &self,
@@ -261,7 +248,7 @@ impl FunctionEffectOwner for CountDistinctOwner {
 impl PureAggregateImplementation for CountDistinctOwner {
     novarocks_functions::register_checked_pure_preparation!(
         aggregate,
-        "count-distinct-aggregate-profile-v1"
+        "count-distinct-aggregate-profile-v2"
     );
 
     fn installed_state_format(
@@ -362,7 +349,7 @@ impl CountDistinctOwner {
                 ));
             }
             let supported = contract.order_keys().is_empty()
-                && input.request.logical_argument_count >= 1
+                && input.request.logical_argument_count == 1
                 && input.request.logical_argument_count == input.request.arguments.len();
             work.step().map_err(compile_failure)?;
             if !supported {
@@ -406,12 +393,9 @@ impl CountDistinctOwner {
             let meaning = self
                 .declaration
                 .aggregate_semantics(&input.selected.overload);
-            let variant_keys = validate_contract(&contract, meaning, &mut work)?;
+            let key = validate_contract(&contract, meaning, &mut work)?;
             work.flush().map_err(compile_failure)?;
-            let prepared = Arc::new(CountDistinctKernel {
-                contract,
-                variant_keys,
-            });
+            let prepared = Arc::new(CountDistinctKernel::new(contract, key));
             work.flush().map_err(compile_failure)?;
             Ok(prepared)
         })();

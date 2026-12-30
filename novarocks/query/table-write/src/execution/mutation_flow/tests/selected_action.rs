@@ -21,23 +21,19 @@ use novarocks_physical_plan::{FragmentId, NodeId, NodeKind, PhysicalPlan, ValueI
 // These are compiler witnesses, not a second evaluator. Literal relations
 // replace connector reads; production SQL analysis, folding, optimization and
 // physical completion still author every expression inspected below.
+pub(super) const TARGET: &str = "(SELECT CAST(2 AS BIGINT) AS id, CAST(20 AS BIGINT) AS _row_id, \
+         'fixture.parquet' AS _file, CAST(0 AS BIGINT) AS _pos, \
+         CAST(1 AS BIGINT) AS _last_updated_sequence_number, CAST(0 AS INTEGER) AS _spec_id, \
+         CAST(NULL AS ROW(bucket INTEGER)) AS _partition) AS t";
+
 fn compile_selected_action(
     matched_action: Option<MergeEffect>,
     matched_predicate: &str,
     insert_predicate: &str,
     insert: bool,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
-    use novarocks_sql::compiler::{
-        DEFAULT_COMPLETION_LIMITS, SqlCompileControl, SqlCompileIntent, SqlCompiler,
-        SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-    };
-
     let query = merge_query_fixture(
-        "(SELECT CAST(2 AS BIGINT) AS id, CAST(20 AS BIGINT) AS _row_id, \
-         'fixture.parquet' AS _file, CAST(0 AS BIGINT) AS _pos, \
-         CAST(1 AS BIGINT) AS _last_updated_sequence_number, CAST(0 AS INTEGER) AS _spec_id, \
-         CAST(NULL AS ROW(bucket INTEGER)) AS _partition) AS t",
+        TARGET,
         "t",
         "(SELECT CAST(2 AS BIGINT) AS id UNION ALL SELECT CAST(99 AS BIGINT)) AS s",
         "t.id = s.id",
@@ -49,6 +45,19 @@ fn compile_selected_action(
         matched_action,
         insert,
     );
+    compile_match_query(query, dml_change_stream_optimizer_settings())
+}
+
+pub(super) fn compile_match_query(
+    query: ast::Query,
+    optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
+    use novarocks_sql::compiler::{
+        DEFAULT_COMPLETION_LIMITS, SqlCompileControl, SqlCompileIntent, SqlCompiler,
+        SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+    };
+
     let sql = novarocks_sql_parser::printer::print_query(&query).unwrap();
     let control = SqlCompileControl::unbounded();
     use crate::test_functions::{Numeric, Value, installed};
@@ -60,7 +69,7 @@ fn compile_selected_action(
         SqlSessionContext {
             current_catalog: None,
             current_database: "default_database".into(),
-            optimizer_settings: dml_change_stream_optimizer_settings(),
+            optimizer_settings,
             sql_semantics: Default::default(),
         },
         SqlPlanningEnvironment::Distributed,

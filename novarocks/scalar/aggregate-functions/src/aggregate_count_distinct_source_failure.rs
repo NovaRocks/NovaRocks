@@ -16,9 +16,8 @@
 // under the License.
 //! COUNT DISTINCT owns its set encoding and carrier facts; no text classifier.
 use novarocks_failure_types::{
-    BoundedDetail, FailureClass, FailureFact, FailureProjection, FailureReason,
-    OuterFailureProjection, RepresentationBoundary, RepresentationFacts, RepresentationLayout,
-    domain,
+    FailureClass, FailureFact, FailureProjection, FailureReason, OuterFailureProjection,
+    RepresentationBoundary, RepresentationFacts, RepresentationLayout, domain,
 };
 use novarocks_functions::KernelFailure;
 use std::{
@@ -27,18 +26,12 @@ use std::{
 };
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Length {
-    Bytes,
-    DecimalText,
-    Children,
     SetCount,
     KeyBytes,
 }
 impl Length {
     fn code(self) -> u16 {
         match self {
-            Self::Bytes => 79,
-            Self::DecimalText => 80,
-            Self::Children => 81,
             Self::SetCount => 82,
             Self::KeyBytes => 83,
         }
@@ -46,7 +39,6 @@ impl Length {
 }
 #[derive(Debug)]
 enum CountDistinctFailure {
-    Contract(BoundedDetail),
     Malformed,
     CountOverflow {
         current: i64,
@@ -65,7 +57,6 @@ enum CountDistinctFailure {
 impl fmt::Display for CountDistinctFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Contract(detail) => detail.fmt(f),
             Self::Malformed => f.write_str("invalid distinct set encoding"),
             Self::CountOverflow { current, added } => {
                 write!(
@@ -94,10 +85,6 @@ impl std::error::Error for CountDistinctFailure {
 impl FailureProjection for CountDistinctFailure {
     fn failure_fact(&self) -> FailureFact {
         match self {
-            Self::Contract(_) => FailureFact::new(
-                FailureClass::Invariant,
-                FailureReason::new(domain::KERNEL, NonZeroU16::new(339).unwrap()),
-            ),
             Self::Malformed => {
                 novarocks_functions::DataFailureReason::InvalidEncoding.failure_fact()
             }
@@ -128,11 +115,6 @@ impl FailureProjection for CountDistinctFailure {
     }
 }
 impl OuterFailureProjection for CountDistinctFailure {}
-pub(super) fn contract(detail: impl fmt::Display) -> KernelFailure {
-    KernelFailure::from_domain(CountDistinctFailure::Contract(
-        BoundedDetail::truncating_display(detail),
-    ))
-}
 pub(super) fn malformed() -> KernelFailure {
     KernelFailure::from_domain(CountDistinctFailure::Malformed)
 }
@@ -163,13 +145,7 @@ mod tests {
     use std::error::Error;
     #[test]
     fn count_key_and_set_headers_keep_actual_format_extent_without_saturating_length_words() {
-        for kind in [
-            Length::Bytes,
-            Length::DecimalText,
-            Length::Children,
-            Length::SetCount,
-            Length::KeyBytes,
-        ] {
+        for kind in [Length::SetCount, Length::KeyBytes] {
             let Ok(limit) = usize::try_from(u32::MAX) else {
                 continue;
             };
@@ -201,21 +177,5 @@ mod tests {
             }
             assert!(real_conversion);
         }
-    }
-    #[test]
-    fn a_rejected_count_source_schema_keeps_no_field_owner() {
-        let field = std::sync::Arc::new(arrow_schema::Field::new(
-            "value resource numeric".repeat(500),
-            arrow_schema::DataType::Int64,
-            true,
-        ));
-        let weak = std::sync::Arc::downgrade(&field);
-        let ty = arrow_schema::DataType::FixedSizeList(field.clone(), 1);
-        let error = super::super::validate_source_type(&ty).unwrap_err();
-        assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-        assert!(error.to_string().len() <= novarocks_failure_types::DIAGNOSTIC_MAX_BYTES);
-        drop(ty);
-        drop(field);
-        assert!(weak.upgrade().is_none());
     }
 }

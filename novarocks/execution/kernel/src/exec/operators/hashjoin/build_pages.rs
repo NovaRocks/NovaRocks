@@ -193,6 +193,24 @@ impl ValueNullFacts {
             .map(|row| row.row)
     }
 }
+/// One page of physical build rows, located once for all of its keys.
+pub(crate) struct PageRows<'a> {
+    first: usize,
+    nulls: Option<&'a ValueNullFacts>,
+}
+impl<'a> PageRows<'a> {
+    pub(crate) fn row(&self, row_in_page: usize) -> usize {
+        self.first + row_in_page
+    }
+    /// Sorted rows with an ordinary NULL value, as the build input observed them.
+    pub(crate) fn ordinary_nulls(&self) -> ExecutionResult<&'a [usize]> {
+        self.nulls
+            .map(ValueNullFacts::ordinary_row_indices)
+            .ok_or_else(|| {
+                build_contract("NAA NULL row selection has no original value observation")
+            })
+    }
+}
 pub(super) struct BuildPageData {
     pub(super) start: usize,
     pub(super) rows: usize,
@@ -246,6 +264,7 @@ impl BuildPageProjection {
     pub(crate) fn value_nulls(&self) -> Option<&ValueNullFacts> {
         self.0.nulls.as_ref()
     }
+    #[cfg(test)]
     pub(crate) fn projection_id(&self, kind: ProjectionKind) -> Option<CapturedPageId> {
         self.0.ids.get(kind)
     }
@@ -379,18 +398,10 @@ impl CapturedInputRun {
         domain: &BulkDomain,
         purpose: IndexPurpose,
         workers: std::num::NonZeroUsize,
-        live_slots: std::num::NonZeroUsize,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<BulkBuildPreparation> {
         let Self { captures, _storage } = self;
-        BulkBuildPreparation::new(
-            domain,
-            (captures, _storage),
-            purpose,
-            workers,
-            live_slots,
-            work,
-        )
+        BulkBuildPreparation::new(domain, (captures, _storage), purpose, workers, work)
     }
 
     #[cfg(test)]
@@ -790,27 +801,13 @@ impl BuildRows {
     ) -> ExecutionResult<BuildRowId> {
         self.row_id(BuildPageAddress { run, page, row })
     }
-    /// Original E observation, not a value comparison or a per-column posting.
-    pub(crate) fn has_ordinary_value_null(
-        &self,
-        address: BuildPageAddress,
-    ) -> ExecutionResult<bool> {
-        self.row_id(address)?;
-        let page = self.page(address.run, address.page)?;
-        let facts = page.value_nulls().ok_or_else(|| {
-            build_contract("NAA NULL row selection has no original value observation")
-        })?;
-        Ok(facts
-            .ordinary_row_indices()
-            .binary_search(&address.row)
-            .is_ok())
-    }
-    pub(crate) fn address_for_assignment(
+    /// Locates the first `rows` rows of the page behind one K projection page.
+    pub(crate) fn page_rows(
         &self,
         kind: ProjectionKind,
         id: CapturedPageId,
-        occurrence: usize,
-    ) -> ExecutionResult<BuildPageAddress> {
+        rows: usize,
+    ) -> ExecutionResult<PageRows<'_>> {
         let map = match kind {
             ProjectionKind::Ordinary => &self.ordinary,
             ProjectionKind::Group => &self.group,
@@ -822,16 +819,18 @@ impl BuildRows {
             .copied()
             .flatten()
             .ok_or_else(|| build_contract("join assignment has no original projection run"))?;
-        let page = self.page(run, id.page_index())?;
-        if page.projection_id(kind) != Some(id) || occurrence >= page.rows() {
-            return Err(build_contract(
-                "join assignment does not belong to its original page",
-            ));
-        }
-        Ok(BuildPageAddress {
-            run,
-            page: id.page_index(),
-            row: occurrence,
+        let entry = self.entry(run)?;
+        let page = entry
+            .run
+            .pages
+            .get(id.page_index())
+            .filter(|page| page.ids.get(kind) == Some(id) && rows <= page.rows)
+            .ok_or_else(|| {
+                build_contract("join assignment does not belong to its original page")
+            })?;
+        Ok(PageRows {
+            first: entry.start + page.start,
+            nulls: page.nulls.as_ref(),
         })
     }
 }
@@ -853,5 +852,4 @@ pub(super) fn checkpoint(index: usize, work: &BulkWork<'_>) -> ExecutionResult<(
     Ok(())
 }
 #[cfg(test)]
-#[path = "build_pages_tests.rs"]
 pub(super) mod tests;

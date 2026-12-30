@@ -28,26 +28,30 @@
 -- -- one chunk goes to one driver whatever the routing -- which is why the rest
 -- of this suite stayed green while the bug was live.
 --
--- Each INSERT is gathered by its ORDER BY so it lands in exactly one data file,
--- and the predicate then deletes far more than one chunk's worth of rows from
--- every one of them.
+-- One writer per INSERT puts its rows in exactly one data file. The $files step
+-- checks that shape, and the predicate then deletes far more than one chunk's
+-- worth of rows from every file. The DELETE runs at the default concurrency.
 DROP TABLE IF EXISTS ${case_db}.t_delete_data_file_rows_span_chunks;
 CREATE TABLE ${case_db}.t_delete_data_file_rows_span_chunks (
   id INT,
   amount BIGINT
 ) WITH (format_version = 3);
+SET SESSION task_concurrency = 1;
 INSERT INTO ${case_db}.t_delete_data_file_rows_span_chunks
 SELECT CAST(n AS INT), CAST(n AS BIGINT)
-FROM TABLE(sequence(1, 20000)) t(n) ORDER BY n;
+FROM TABLE(sequence(1, 20000)) t(n);
 INSERT INTO ${case_db}.t_delete_data_file_rows_span_chunks
 SELECT CAST(n AS INT), CAST(n AS BIGINT)
-FROM TABLE(sequence(20001, 40000)) t(n) ORDER BY n;
+FROM TABLE(sequence(20001, 40000)) t(n);
 INSERT INTO ${case_db}.t_delete_data_file_rows_span_chunks
 SELECT CAST(n AS INT), CAST(n AS BIGINT)
-FROM TABLE(sequence(40001, 60000)) t(n) ORDER BY n;
+FROM TABLE(sequence(40001, 60000)) t(n);
 INSERT INTO ${case_db}.t_delete_data_file_rows_span_chunks
 SELECT CAST(n AS INT), CAST(n AS BIGINT)
-FROM TABLE(sequence(60001, 80000)) t(n) ORDER BY n;
+FROM TABLE(sequence(60001, 80000)) t(n);
+RESET SESSION task_concurrency;
+SELECT count(*) AS files, min(record_count) AS min_rows, max(record_count) AS max_rows
+FROM ${case_db}."t_delete_data_file_rows_span_chunks$files" WHERE content = 0;
 DELETE FROM ${case_db}.t_delete_data_file_rows_span_chunks
 WHERE id <= 18000
    OR (id > 20000 AND id <= 38000)

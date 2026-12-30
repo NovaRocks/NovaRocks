@@ -26,8 +26,8 @@ use novarocks_physical_plan::testkit::plan::{dop, ty};
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
-    EvaluationDemand, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead,
-    RowPatternSkip, RowPatternTerm,
+    EvaluationDemand, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternOutput,
+    RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
 };
 
 /// `PARTITION BY key ORDER BY order MEASURES A.order PATTERN (A)`.
@@ -51,10 +51,11 @@ fn finish(
         labels: Box::from(["A".into()]),
         pattern: RowPattern::try_new(Box::from([RowPatternTerm::Label(label)])).unwrap(),
         skip: RowPatternSkip::PastLastRow,
+        output: RowPatternOutput::OneRow,
         reads: Box::default(),
         definitions: Box::default(),
         measures: Box::from([RowPatternRead {
-            source: order,
+            source: RowPatternSource::Input(order),
             navigation: RowPatternNavigation {
                 labels: Box::from([label]),
             },
@@ -173,6 +174,41 @@ fn a_read_admits_null_and_names_its_own_output() {
 }
 
 #[test]
+fn a_match_value_has_its_own_type_and_position() {
+    let label = RowPatternLabel::new(0);
+    for (source, labels, accepted) in [
+        (RowPatternSource::MatchNumber, vec![], true),
+        // The number belongs to the match, not to one of its rows.
+        (RowPatternSource::MatchNumber, vec![label], false),
+        // The output is a bigint and a name is a varchar.
+        (RowPatternSource::Classifier, vec![label], false),
+    ] {
+        let read = finish(true, |_, spec, _| {
+            spec.measures[0].source = source;
+            spec.measures[0].navigation.labels = labels.clone().into();
+        });
+        assert_eq!(read.is_ok(), accepted, "{source:?} {labels:?}");
+    }
+}
+
+#[test]
+fn unmatched_rows_leave_no_room_for_an_exclusion() {
+    let label = RowPatternTerm::Label(RowPatternLabel::new(0));
+    for (output, accepted) in [
+        (RowPatternOutput::OneRow, true),
+        (RowPatternOutput::AllRowsShowEmpty, true),
+        (RowPatternOutput::AllRowsWithUnmatched, false),
+    ] {
+        let excluded = finish(true, |_, spec, _| {
+            let terms = Box::from([label, RowPatternTerm::Excluded]);
+            spec.pattern = RowPattern::try_new(terms).unwrap();
+            spec.output = output;
+        });
+        assert_eq!(excluded.is_ok(), accepted, "{output:?}");
+    }
+}
+
+#[test]
 fn a_condition_must_be_boolean() {
     let result = finish(true, |builder, spec, [_, order]| {
         let node = match builder.value(spec.measures[0].output).unwrap().origin {
@@ -185,7 +221,7 @@ fn a_condition_must_be_boolean() {
             ValueOrigin::RowPatternRead { node, ordinal: 0 },
         );
         spec.reads = Box::from([RowPatternRead {
-            source: order,
+            source: RowPatternSource::Input(order),
             navigation: RowPatternNavigation::current(),
             output,
         }]);

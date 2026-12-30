@@ -51,3 +51,10 @@ id	running_sum
 NULL	10
 1	30
 2	60
+
+-- query 5
+-- types	integer	bigint
+id	running_sum
+NULL	10
+1	30
+2	60
