@@ -193,6 +193,10 @@ impl StatementDecision {
         })
     }
 
+    pub(super) fn planning_usage(&self) -> Option<&StatementUsageWriter> {
+        self.progress.is_planning().then_some(&self.usage)
+    }
+
     pub fn usage_writer(&self) -> StatementUsageWriter {
         self.usage.clone()
     }

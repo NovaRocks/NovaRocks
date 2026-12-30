@@ -46,6 +46,16 @@ impl CoordinatorQueryCompiler {
         CoordinatorPlanningCpuSource::new(self.owners.dispatch_executor().clone())
     }
 
+    pub fn statement_planning_cpu_source(
+        &self,
+        statement: &crate::cancellation::QueryCancellationView,
+    ) -> Arc<CoordinatorPlanningCpuSource> {
+        CoordinatorPlanningCpuSource::for_statement(
+            self.owners.dispatch_executor().clone(),
+            statement,
+        )
+    }
+
     pub async fn prepare_read_async(
         &self,
         statement: ReadStatementInput,

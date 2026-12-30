@@ -119,7 +119,10 @@ impl CoordinatorQuerySession {
                 .await
         }
         .map_err(crate::session_outcome::governed_statement_begin_error)?;
-        let planning_cpu = self.service.query_compiler.new_planning_cpu_source();
+        let planning_cpu = self
+            .service
+            .query_compiler
+            .statement_planning_cpu_source(&statement.query_cancellation());
         #[cfg(novarocks_dev_controls)]
         let observation = match self
             .service

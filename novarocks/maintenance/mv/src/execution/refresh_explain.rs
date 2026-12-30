@@ -569,6 +569,7 @@ async fn explain_original_inner(
         .cancellation()
         .within_planning_limit(
             async {
+                let _cpu = io.cancellation().charge_planning_cpu();
                 compile_captured_refresh_explain(
                     ports,
                     &rewrite,

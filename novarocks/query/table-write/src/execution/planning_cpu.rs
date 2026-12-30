@@ -65,7 +65,6 @@ impl WritePlanningCpu {
         T: Send + 'static,
         E: From<SqlCompileError> + Send + 'static,
     {
-        #[cfg(any(test, feature = "test-support"))]
         let cancel = self.cancellation.clone();
         let control = self.control.clone();
         control
@@ -75,6 +74,7 @@ impl WritePlanningCpu {
             .dispatcher
             .submitter()
             .run_cancellable_job(self.cancellation.clone(), move || {
+                let _cpu = cancel.charge_planning_cpu();
                 #[cfg(any(test, feature = "test-support"))]
                 let _published = tests::enter(&cancel, "published");
                 control
@@ -184,7 +184,6 @@ impl WritePlanningCpu {
         + Send
         + 'static,
     ) -> Result<PreparedDmlWriteAssembly, DmlExecutionError> {
-        #[cfg(any(test, feature = "test-support"))]
         let cancel = self.cancellation.clone();
         let control = self.control.clone();
         control
@@ -194,6 +193,7 @@ impl WritePlanningCpu {
             .encode_write(
                 self.dispatcher.clone(),
                 Box::new(move || {
+                    let _cpu = cancel.charge_planning_cpu();
                     control
                         .checkpoint(CompilePhase::Validate, 0)
                         .map_err(SqlCompileError::from)?;

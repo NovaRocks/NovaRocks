@@ -141,7 +141,10 @@ impl ReadPlanning {
         execution: &QueryExecutionContext,
     ) -> Arc<Self> {
         Arc::new(Self {
-            cpu: CoordinatorPlanningCpuSource::new(services.dispatch()),
+            cpu: CoordinatorPlanningCpuSource::for_statement(
+                services.dispatch(),
+                execution.cancellation(),
+            ),
             execution: execution.clone(),
             services,
         })

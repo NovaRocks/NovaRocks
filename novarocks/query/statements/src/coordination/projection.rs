@@ -1029,7 +1029,14 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             .prepare_publications(prices)
             .map_err(|error| projection_message(error.to_string()))?;
         if let Some(usage) = self.usage.take() {
-            prepared.bind_statement_usage(usage);
+            let client_rows = matches!(
+                self.delivery,
+                ProductionRootDelivery::Relayed {
+                    kind: novarocks_result_types::RootOutputKind::ClientRows,
+                    ..
+                }
+            );
+            prepared.bind_statement_usage(usage, client_rows);
             #[cfg(novarocks_dev_controls)]
             prepared.bind_usage_observation(self.usage_observation.take());
         }

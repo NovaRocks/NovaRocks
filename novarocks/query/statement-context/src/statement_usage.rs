@@ -33,6 +33,21 @@ pub struct UsageSums {
     pub total_drivers: i128,
     pub completed_drivers: i128,
     pub cumulative_user_memory_byte_millis: f64,
+    /// Coordinator threads, apart from the Tasks' own CPU.
+    pub planning_cpu_nanos: i128,
+    pub scheduled_nanos: i128,
+    pub physical_input_read_nanos: i128,
+    pub physical_input_rows: i128,
+    pub network_input_rows: i128,
+    /// Processed by stages that scan. Other stages see the same rows again.
+    pub scanned_rows: i128,
+    pub scanned_bytes: i128,
+    /// Output of the stage that delivers rows to the client.
+    pub output_rows: i128,
+    pub output_bytes: i128,
+    pub written_rows: i128,
+    pub logical_written_bytes: i128,
+    pub physical_written_bytes: i128,
     // Held only while the Task runs.
     pub user_memory_bytes: i128,
     pub queued_drivers: i128,
@@ -45,6 +60,9 @@ pub struct UsageSums {
     pub tasks_without_progress: i128,
     pub tasks_without_activity: i128,
     pub tasks_without_cumulative_memory: i128,
+    /// Tasks whose final counters can still arrive. A logical end does not
+    /// settle this, so it differs from `unfinished_tasks`.
+    pub awaited_tasks: i128,
     pub stages: i128,
     pub unscheduled_stages: i128,
 }
@@ -63,6 +81,18 @@ impl UsageSums {
             processed_rows,
             total_drivers,
             completed_drivers,
+            planning_cpu_nanos,
+            scheduled_nanos,
+            physical_input_read_nanos,
+            physical_input_rows,
+            network_input_rows,
+            scanned_rows,
+            scanned_bytes,
+            output_rows,
+            output_bytes,
+            written_rows,
+            logical_written_bytes,
+            physical_written_bytes,
             user_memory_bytes,
             queued_drivers,
             runnable_drivers,
@@ -73,6 +103,7 @@ impl UsageSums {
             tasks_without_progress,
             tasks_without_activity,
             tasks_without_cumulative_memory,
+            awaited_tasks,
             stages,
             unscheduled_stages,
         );
@@ -112,6 +143,9 @@ pub struct StatementUsage {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StatementSample {
     pub work: StatementWork,
+    pub query: QueryWork,
+    /// Tasks whose final counters can still arrive.
+    pub awaited_tasks: u64,
     pub user_memory_bytes: u64,
     pub peak_user_memory_bytes: u64,
     /// Unknown while a Task that may hold memory has not reported any.
@@ -141,6 +175,24 @@ pub struct StatementWork {
     pub processed_rows: u64,
 }
 
+/// What a query page reports about one statement. Unlike `StatementWork`, its
+/// input counts only stages that scan and its output only the client's rows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct QueryWork {
+    pub planning_cpu_nanos: u64,
+    pub scheduled_nanos: u64,
+    pub physical_input_read_nanos: u64,
+    pub physical_input_rows: u64,
+    pub network_input_rows: u64,
+    pub scanned_rows: u64,
+    pub scanned_bytes: u64,
+    pub output_rows: u64,
+    pub output_bytes: u64,
+    pub written_rows: u64,
+    pub logical_written_bytes: u64,
+    pub physical_written_bytes: u64,
+}
+
 impl StatementUsageWriter {
     pub fn new() -> Self {
         Self(Arc::default())
@@ -159,6 +211,15 @@ impl StatementUsageWriter {
         totals.peak_user_memory_bytes = totals
             .peak_user_memory_bytes
             .max(project(totals.sums.user_memory_bytes));
+    }
+
+    /// Add coordinator CPU. It never enters the CPU that quotas read.
+    pub fn add_planning_cpu(&self, nanos: u64) {
+        let work = UsageSums {
+            planning_cpu_nanos: nanos.into(),
+            ..Default::default()
+        };
+        self.apply(&work, false);
     }
 
     /// Add work alone. Only a reading saturates, never the sum.
@@ -215,6 +276,21 @@ impl StatementUsageReader {
                 network_input_bytes: project(sums.network_input_bytes),
                 processed_rows: project(sums.processed_rows),
             },
+            query: QueryWork {
+                planning_cpu_nanos: project(sums.planning_cpu_nanos),
+                scheduled_nanos: project(sums.scheduled_nanos),
+                physical_input_read_nanos: project(sums.physical_input_read_nanos),
+                physical_input_rows: project(sums.physical_input_rows),
+                network_input_rows: project(sums.network_input_rows),
+                scanned_rows: project(sums.scanned_rows),
+                scanned_bytes: project(sums.scanned_bytes),
+                output_rows: project(sums.output_rows),
+                output_bytes: project(sums.output_bytes),
+                written_rows: project(sums.written_rows),
+                logical_written_bytes: project(sums.logical_written_bytes),
+                physical_written_bytes: project(sums.physical_written_bytes),
+            },
+            awaited_tasks: project(sums.awaited_tasks),
             user_memory_bytes: project(sums.user_memory_bytes),
             peak_user_memory_bytes,
             cumulative_user_memory_byte_millis: (sums.tasks_without_cumulative_memory == 0)

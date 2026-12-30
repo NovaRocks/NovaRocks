@@ -39,7 +39,7 @@ struct Facts {
 
 impl StatementProgress {
     /// Enter one planning segment. Leaving it ends its time, however it left.
-    pub(super) fn plan(&self) -> PlanningSegment<'_> {
+    pub(crate) fn plan(&self) -> PlanningSegment<'_> {
         self.enter_planning(ClientQueryTime::now());
         PlanningSegment(self)
     }
@@ -49,6 +49,12 @@ impl StatementProgress {
         facts.started.get_or_insert(now.wall_clock);
         facts.planned.get_or_insert_default();
         facts.planning_since = Some(now.monotonic);
+    }
+
+    /// Whether a planning segment is open now, including one that follows an
+    /// execution of the same statement.
+    pub(super) fn is_planning(&self) -> bool {
+        self.0.lock().unwrap().planning_since.is_some()
     }
 
     pub(crate) fn leave_planning(&self, now: ClientQueryTime) {
@@ -110,7 +116,7 @@ impl StatementProgress {
     }
 }
 
-pub(super) struct PlanningSegment<'a>(&'a StatementProgress);
+pub(crate) struct PlanningSegment<'a>(&'a StatementProgress);
 impl Drop for PlanningSegment<'_> {
     fn drop(&mut self) {
         self.0.leave_planning(ClientQueryTime::now());

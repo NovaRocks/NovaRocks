@@ -84,6 +84,19 @@ fn concurrent_deltas_saturate_only_the_overflowing_counter() {
 }
 
 #[test]
+fn planning_cpu_stays_out_of_what_quotas_and_the_home_page_read() {
+    let writer = StatementUsageWriter::new();
+    let reader = writer.reader();
+    writer.add(3_000_000, 5);
+    let (before, usage) = (reader.sample(), reader.read_usage());
+    writer.add_planning_cpu(1_500_000);
+    writer.add_planning_cpu(700_000);
+    let after = reader.sample();
+    assert_eq!(after.query.planning_cpu_nanos, 2_200_000);
+    assert_eq!((after.work, reader.read_usage()), (before.work, usage));
+}
+
+#[test]
 fn last_reader_releases_the_shared_totals() {
     let writer = StatementUsageWriter::new();
     let allocation = Arc::downgrade(&writer.0);

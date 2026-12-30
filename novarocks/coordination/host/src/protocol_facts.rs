@@ -47,7 +47,7 @@ use tokio::sync::watch;
 
 mod usage;
 use usage::AttemptUsage;
-pub use usage::StageProgress;
+pub use usage::{CountedStages, StageProgress};
 
 #[derive(Debug)]
 struct FrozenAttemptProtocol {
@@ -384,8 +384,12 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
         )
     }
 
-    pub fn bind_statement_usage(&mut self, writer: StatementUsageWriter) {
-        self.usage = Some(AttemptUsage::new(writer, &self.shared.frozen.tasks));
+    pub fn bind_statement_usage(&mut self, writer: StatementUsageWriter, counted: &CountedStages) {
+        self.usage = Some(AttemptUsage::new(
+            writer,
+            &self.shared.frozen.tasks,
+            counted,
+        ));
     }
 
     /// The original run began. Until here its Tasks are only a prepared plan.

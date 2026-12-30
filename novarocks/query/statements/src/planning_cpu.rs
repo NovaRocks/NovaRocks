@@ -469,6 +469,8 @@ struct PlanningCpuBody {
     ready_profile: Option<Box<PreparedAsyncProfile>>,
 }
 struct PlanningCpuOriginal {
+    /// The statement that pays for turns run in its planning segments.
+    statement: Option<crate::cancellation::QueryCancellationView>,
     body: Mutex<Option<PlanningCpuBody>>,
     in_foreign: AtomicBool,
 }
@@ -492,6 +494,10 @@ impl PlanningCpuOriginal {
         }
     }
     fn run_once(&self) {
+        let _cpu = self
+            .statement
+            .as_ref()
+            .and_then(|statement| statement.charge_planning_cpu());
         assert!(
             !self.in_foreign.swap(true, Ordering::AcqRel),
             "unwound planning input is never retried"
@@ -817,10 +823,27 @@ fn run_planning_original(original: &mut Arc<PlanningCpuOriginal>) -> Option<()> 
 }
 
 impl CoordinatorPlanningCpuSource {
+    /// For computation outside statement planning, such as property values.
     pub fn new(executor: crate::cpu::DispatchExecutor) -> Arc<Self> {
+        Self::build(executor, None)
+    }
+
+    /// Its turns charge the statement while one of its planning segments is open.
+    pub fn for_statement(
+        executor: crate::cpu::DispatchExecutor,
+        statement: &crate::cancellation::QueryCancellationView,
+    ) -> Arc<Self> {
+        Self::build(executor, Some(statement.clone()))
+    }
+
+    fn build(
+        executor: crate::cpu::DispatchExecutor,
+        statement: Option<crate::cancellation::QueryCancellationView>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             executor,
             original: Arc::new(PlanningCpuOriginal {
+                statement,
                 body: Mutex::new(Some(PlanningCpuBody {
                     system_snapshot: None,
                     catalog_qualification_source: None,

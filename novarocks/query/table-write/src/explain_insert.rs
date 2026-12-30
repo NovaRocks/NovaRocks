@@ -56,6 +56,7 @@ pub(crate) fn prepare(
     let prefix = kernel.source();
     let admission = ExplainActionAdmission {
         scope: explain.input.command.scope().clone(),
+        cancellation: explain.input.cancellation.clone(),
         family: explain.family,
         planning_cpu: None,
         prefix: Some(prefix.clone()),

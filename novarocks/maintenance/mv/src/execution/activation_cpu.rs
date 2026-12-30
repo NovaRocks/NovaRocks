@@ -718,6 +718,8 @@ struct Body {
     started: bool,
 }
 pub(crate) struct MvWriteActivationOriginal {
+    /// Pays for a turn run in one of its planning segments.
+    statement: Option<novarocks_query::cancellation::QueryCancellationView>,
     body: Mutex<Option<Body>>,
     in_foreign: AtomicBool,
 }
@@ -734,7 +736,22 @@ impl Drop for BodyLoan<'_> {
 }
 impl MvWriteActivationOriginal {
     pub(crate) fn new(request: MvWriteActivationRequest) -> Arc<Self> {
+        Self::build(request, None)
+    }
+
+    pub(crate) fn planning(
+        request: MvWriteActivationRequest,
+        statement: &novarocks_query::cancellation::QueryCancellationView,
+    ) -> Arc<Self> {
+        Self::build(request, Some(statement.clone()))
+    }
+
+    fn build(
+        request: MvWriteActivationRequest,
+        statement: Option<novarocks_query::cancellation::QueryCancellationView>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            statement,
             body: Mutex::new(Some(Body {
                 request,
                 result: None,
@@ -750,6 +767,10 @@ impl MvWriteActivationOriginal {
         if self.in_foreign.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _cpu = self
+            .statement
+            .as_ref()
+            .and_then(|statement| statement.charge_planning_cpu());
         let body = self.body.lock().unwrap_or_else(|p| p.into_inner()).take();
         let mut loan = BodyLoan {
             original: self,

@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+libc.workspace = true
 url.workspace = true
 
 [target.'cfg(loom)'.dev-dependencies]

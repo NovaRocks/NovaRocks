@@ -408,6 +408,7 @@ impl StatisticsPlanCpuInput {
     /// closed worker only borrows it; panic cannot destroy its unique access.
     pub fn run_once(&mut self) {
         assert!(!self.started, "one original statistics planner invocation");
+        let _cpu = self.execution.cancellation().charge_planning_cpu();
         self.started = true;
         self.staged = Some(build_statistics_plan_parts(
             &self.execution,

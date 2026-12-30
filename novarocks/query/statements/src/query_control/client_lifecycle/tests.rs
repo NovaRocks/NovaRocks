@@ -972,6 +972,10 @@ async fn every_way_out_of_a_planning_segment_ends_its_time() {
             assert!(time < Duration::from_secs(30), "{limit:?}: {time:?}");
             assert_eq!(planning(120_000), Some(time), "{limit:?}");
         };
+        assert!(
+            cancellation.charge_planning_cpu().is_none(),
+            "no segment is open"
+        );
         let planned = cancellation.within_planning_limit(
             async {
                 assert_ne!(planning(60_000), planning(120_000));
@@ -998,6 +1002,76 @@ async fn every_way_out_of_a_planning_segment_ends_its_time() {
         }
         ended();
     }
+}
+
+#[tokio::test]
+async fn planning_charges_the_computing_thread_and_only_inside_a_segment() {
+    use crate::planning_cpu::CoordinatorPlanningCpuSource;
+    use novarocks_resource_api::thread_cpu_nanos;
+    use novarocks_sql::compiler::SqlCompileError;
+
+    fn compute() -> u64 {
+        let start = thread_cpu_nanos().unwrap();
+        loop {
+            let spent = thread_cpu_nanos().unwrap() - start;
+            if spent >= 5_000_000 {
+                return spent;
+            }
+        }
+    }
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let lease = fixture.session(&registration);
+    let statement = fixture.begin(lease.token()).unwrap();
+    let cancellation = statement.query_cancellation();
+    let reader = statement.decision().usage_reader();
+    let charged = || reader.sample().query.planning_cpu_nanos;
+    let mut dispatcher = crate::cpu::DispatchExecutorOwner::new();
+    let source = CoordinatorPlanningCpuSource::for_statement(dispatcher.executor(), &cancellation);
+
+    source.evaluate(|| Ok(compute())).await.unwrap().unwrap();
+    assert_eq!(charged(), 0, "outside a planning segment");
+    let spent = cancellation
+        .within_planning_limit(
+            async {
+                let spent = source.evaluate(|| Ok(compute())).await.unwrap().unwrap();
+                let slept = source.evaluate(|| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    Ok(())
+                });
+                slept.await.unwrap().unwrap();
+                Ok::<_, SqlCompileError>(spent)
+            },
+            |error| error,
+        )
+        .await
+        .unwrap();
+    let planned = charged();
+    assert!(planned >= spent, "{planned} < {spent}");
+    assert!(
+        planned - spent < 150_000_000,
+        "a blocked thread uses no CPU"
+    );
+
+    // The work before an unwinding failure was still done.
+    let segment = statement.decision().progress.plan();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _cpu = cancellation.charge_planning_cpu();
+        std::panic::panic_any(compute());
+    }))
+    .unwrap_err();
+    drop(segment);
+    assert!(charged() - planned >= *failed.downcast::<u64>().unwrap());
+    assert_eq!(
+        reader.read().cpu_time_millis,
+        0,
+        "quotas read Task CPU only"
+    );
+    drop(source);
+    dispatcher
+        .shutdown_until(std::time::Instant::now() + Duration::from_secs(20))
+        .await
+        .unwrap();
 }
 
 /// A command has no planning segment, so its start is where it does its work.
