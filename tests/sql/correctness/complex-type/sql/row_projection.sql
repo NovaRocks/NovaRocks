@@ -202,3 +202,23 @@ SELECT (SELECT ROW(1,2) WHERE false).*;
 
 -- query 52
 SELECT (SELECT r.* FROM (VALUES 1) r(x)) FROM (VALUES 2) r(y);
+
+-- query 53
+WITH profiles(seq, profile) AS (
+    VALUES (1, ROW(1, 'Alice')),
+           (2, CAST(NULL AS ROW(integer, varchar(5)))),
+           (3, ROW(1, 'Alice')),
+           (4, ROW(3, CAST(NULL AS varchar(5))))
+), visits AS (
+    SELECT p.seq, p.profile.* AS (id, name)
+    FROM profiles p
+)
+SELECT seq, id, name,
+       count(DISTINCT id) OVER (
+           ORDER BY seq ROWS BETWEEN 1 PRECEDING AND CURRENT ROW
+       ) AS uv,
+       count(DISTINCT id) OVER (
+           ORDER BY seq ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING
+       ) AS previous_uv
+FROM visits
+ORDER BY seq;
