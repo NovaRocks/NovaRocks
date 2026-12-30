@@ -639,12 +639,22 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
         assert_eq!(source_kind(error), kind);
         assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
     }
-    let resolver = fixture(Some(absent()), None);
-    let Err(error) = load_relation(&resolver, context(), &need("SELECT x FROM ice.db.orders"))
-    else {
-        panic!("no capability")
-    };
-    assert_eq!(source_kind(error), ConnectorErrorKind::Unsupported);
+    for (exists, expected) in [
+        (true, CatalogRelationMissingKind::Table),
+        (false, CatalogRelationMissingKind::Schema),
+    ] {
+        let resolver = fixture(Some(absent()), None);
+        *resolver.counts.namespace_result.lock().unwrap() = Some(Ok(exists));
+        assert!(matches!(
+            load_relation(&resolver, context(), &need("SELECT x FROM ice.db.orders")),
+            Err(CatalogResolutionError::Missing { kind, .. }) if kind == expected
+        ));
+        assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            resolver.counts.events.lock().unwrap().as_slice(),
+            &["table-prepare", "namespace"]
+        );
+    }
     let resolver = fixture(Some(absent()), Some(Some(absent())));
     *resolver.counts.namespace_result.lock().unwrap() = Some(Ok(true));
     assert!(matches!(
