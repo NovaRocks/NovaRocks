@@ -122,13 +122,6 @@ fn table_like(
     control: &dyn PureCompileControl,
 ) -> Result<Vec<LikeSource>, QueryServiceError> {
     checkpoint(control, 1)?;
-    if statement.save_mode == StatementSaveMode::Replace {
-        return Err(unsupported(
-            source,
-            statement.span,
-            "CREATE OR REPLACE TABLE is not supported",
-        ));
-    }
     if statement.elements.is_empty() {
         return Err(invariant("Prepared CREATE TABLE has no table elements"));
     }
@@ -328,22 +321,6 @@ pub struct PreparedTrinoCtas<'a> {
     pub with_data: bool,
 }
 
-pub fn validate_trino_ctas(
-    source: &str,
-    statement: &TrinoCreateTableAsSelect,
-    control: &dyn PureCompileControl,
-) -> Result<(), QueryServiceError> {
-    checkpoint(control, 1)?;
-    if statement.save_mode == StatementSaveMode::Replace {
-        return Err(unsupported(
-            source,
-            statement.span,
-            "CREATE OR REPLACE TABLE AS is not supported",
-        ));
-    }
-    Ok(())
-}
-
 /// Caller inputs are the connector's CREATE declarations and their same-generation name policy.
 /// Apply only after the existing-target/IFNE decision, before query analysis.
 pub fn prepare_trino_ctas<'a>(
@@ -354,7 +331,7 @@ pub fn prepare_trino_ctas<'a>(
     port: &mut dyn DdlPropertyConstantPort,
     control: &dyn PureCompileControl,
 ) -> Result<PreparedTrinoCtas<'a>, QueryServiceError> {
-    validate_trino_ctas(source, statement, control)?;
+    checkpoint(control, 1)?;
     let evaluated = evaluate_table_properties(
         source,
         &statement.properties,

@@ -26,3 +26,23 @@ NULL	NULL
 a	b
 7	xy
 NULL	NULL
+
+-- query 16
+-- types	integer	varchar
+id	label
+2	bob
+
+-- query 18
+-- types	bigint
+n
+0
+
+-- query 20
+-- types	integer	varchar
+id	note
+42	NULL
+
+-- query 22
+-- types	bigint
+n
+0

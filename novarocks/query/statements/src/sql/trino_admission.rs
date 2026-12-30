@@ -533,19 +533,11 @@ fn select_trino_statement_owner(
         }
         Statement::RenameSchema(_) => return unsupported("ALTER SCHEMA RENAME"),
         Statement::CreateTable(node) => {
-            if node.save_mode == ast::StatementSaveMode::Replace {
-                return unsupported("CREATE OR REPLACE TABLE");
-            }
             // The original action checks the target before its LIKE and column
             // validator so IF NOT EXISTS can finish without analyzing them.
             Prepare(Preparation::CreateTable(node))
         }
-        Statement::CreateTableAsSelect(node) => {
-            if node.save_mode == ast::StatementSaveMode::Replace {
-                return unsupported("CREATE OR REPLACE TABLE AS");
-            }
-            Prepare(Preparation::CreateTableAsSelect(node))
-        }
+        Statement::CreateTableAsSelect(node) => Prepare(Preparation::CreateTableAsSelect(node)),
         Statement::DropTable(node) => catalog(CatalogSqlCommand::DropTable {
             name: lower_object_name(&node.table_name),
             if_exists: node.exists,
@@ -1181,17 +1173,19 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_create_options_are_rejected_from_their_real_nodes() {
+    fn replacement_and_like_reach_target_preparation() {
         use crate::sql::property_evaluation::table::validate_trino_create_table;
         use novarocks_sql::compiler::SqlCompileControl;
 
-        let error = admit("CREATE OR REPLACE TABLE t (id BIGINT)").unwrap_err();
-        let user = error.user_error().unwrap();
-        assert_eq!(user.code(), UNSUPPORTED_STATEMENT.code);
-        assert_eq!(user.message(), "CREATE OR REPLACE TABLE is not supported");
+        assert!(matches!(
+            admit("CREATE OR REPLACE TABLE t AS SELECT 1 AS id").unwrap(),
+            TrinoStatementAction::Prepare(TrinoStatementPreparation::CreateTableAsSelect(table))
+                if table.save_mode == ast::StatementSaveMode::Replace
+        ));
 
         let control = SqlCompileControl::unbounded();
         for sql in [
+            "CREATE OR REPLACE TABLE t (id BIGINT)",
             "CREATE TABLE t (LIKE s INCLUDING PROPERTIES)",
             "CREATE TABLE t (id BIGINT, LIKE s)",
         ] {

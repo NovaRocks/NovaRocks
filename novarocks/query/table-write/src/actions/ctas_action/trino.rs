@@ -53,10 +53,7 @@ use novarocks_query::{
     sql::{
         dml_admission::DmlAdmissionError,
         lower_object_name,
-        property_evaluation::{
-            DdlPropertyNamePolicy,
-            table::{prepare_trino_ctas, validate_trino_ctas},
-        },
+        property_evaluation::{DdlPropertyNamePolicy, table::prepare_trino_ctas},
     },
 };
 use novarocks_sql::compiler::{SqlCompileControl, SqlDescribedColumn};
@@ -269,7 +266,6 @@ async fn prepare_description_properties(
     )? {
         return Ok(None);
     }
-    validate_trino_ctas(&input.source, &input.statement, &input.control)?;
     if let Some(span) = input.statement.properties.iter().find_map(|property| {
         input
             .parameters
@@ -453,7 +449,6 @@ impl Action {
             self.deadline,
             sql_cancellation_observation(self.cancellation.clone()),
         );
-        validate_trino_ctas(&execution.sql, &statement, &control)?;
         let CtasTargetPreflightOutcome::Ready(preflight) = self
             .kernel
             .preflight_governed_ctas_binding(

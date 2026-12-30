@@ -78,6 +78,40 @@ INSERT INTO ${case_db}.ctas_aliases VALUES (NULL, NULL);
 SELECT * FROM ${case_db}.ctas_aliases ORDER BY a NULLS LAST;
 
 -- query 15
+-- @skip_result_check=true
+-- @expect_update_count=1
+CREATE OR REPLACE TABLE ${case_db}.ctas_dst (id, label)
+AS SELECT id, LOWER(uname) FROM ${case_db}.ctas_dst WHERE id = 2;
+
+-- query 16
+SELECT id, label FROM ${case_db}.ctas_dst;
+
+-- query 17
+-- @skip_result_check=true
+-- @expect_update_count=0
+CREATE OR REPLACE TABLE ${case_db}.ctas_dst (id)
+AS SELECT id FROM ${case_db}.ctas_dst WITH NO DATA;
+
+-- query 18
+SELECT count(id) AS n FROM ${case_db}.ctas_dst;
+
+-- query 19
+-- @skip_result_check=true
+CREATE OR REPLACE TABLE ${case_db}.ctas_dst (id INTEGER, note VARCHAR);
+INSERT INTO ${case_db}.ctas_dst (id) VALUES 42;
+
+-- query 20
+SELECT id, note FROM ${case_db}.ctas_dst;
+
+-- query 21
+-- @skip_result_check=true
+-- @expect_update_count=0
+CREATE OR REPLACE TABLE ${case_db}.ctas_dst AS SELECT id FROM ${case_db}.src WHERE id < 0;
+
+-- query 22
+SELECT count(*) AS n FROM ${case_db}.ctas_dst;
+
+-- query 23
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.ctas_empty;

@@ -12,8 +12,7 @@
 DELETE FROM;
 
 -- query 2
--- @non_trino=Trino refuses this with DUPLICATE_COLUMN_NAME.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
 CREATE OR REPLACE TABLE sqlp5_duplicate_column (id INT, id BIGINT);
 
 -- query 3
@@ -39,8 +38,7 @@ CREATE TABLE sqlp5_reject_target (id INT) ENGINE = olap;
 CREATE TABLE sqlp5_reject_target (id INT) ORDER BY (id);
 
 -- query 8
--- @non_trino=Trino refuses this with NOT_FOUND.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=NOT_FOUND,USER_ERROR
 CREATE OR REPLACE TABLE ice_rest.reject_ns.t AS SELECT CAST(1 AS bigint) AS id;
 
 -- query 9

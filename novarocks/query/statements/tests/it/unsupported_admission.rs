@@ -25,7 +25,6 @@ const UNSUPPORTED_CREATE_FORM: &str = "sql.admit.create_table_unsupported_form";
 enum Owner {
     Root,
     CreateTable,
-    Ctas,
     Alter,
     View,
     CreateBranch,
@@ -78,10 +77,9 @@ fn statement_witnesses() -> impl Iterator<
     })
 }
 
-fn expected_owner(rule: &str, alternative: &str, clause: &str) -> Owner {
+fn expected_owner(rule: &str, alternative: &str, _clause: &str) -> Owner {
     match (rule, alternative) {
         ("columnDefinition" | "likeClause", _) => Owner::CreateTable,
-        ("statement", "9") if !matches!(clause, "1" | "g1.b1") => Owner::Ctas,
         ("statement", "15" | "18" | "19" | "20" | "21" | "22" | "25" | "26") => Owner::Alter,
         ("statement", "28") => Owner::TableExecute,
         ("statement", "32") => Owner::View,
@@ -111,8 +109,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "5" => "DROP CATALOG CASCADE",
         "6" => "CREATE SCHEMA AUTHORIZATION",
         "8" => "ALTER SCHEMA RENAME",
-        "9" => "TABLE AS",
-        "10" => "CREATE OR REPLACE TABLE",
         "15" => "COMMENT ON TABLE",
         "16" => "COMMENT ON VIEW",
         "18" => "COMMENT ON COLUMN",
@@ -165,9 +161,6 @@ fn assert_refusal(line: usize, source: &str, owner: Owner, subject: &str) {
         (Owner::Root, result) => result.map(drop),
         (Owner::CreateTable, Ok(Prepare(Prep::CreateTable(node)))) => {
             table::validate_trino_create_table(source, &node, &control)
-        }
-        (Owner::Ctas, Ok(Prepare(Prep::CreateTableAsSelect(node)))) => {
-            table::validate_trino_ctas(source, &node, &control)
         }
         (Owner::View, Ok(Prepare(Prep::CreateView(node)))) => {
             ViewCommand::trino_create(source, &node, "alice".into()).map(drop)
@@ -222,7 +215,7 @@ fn assert_refusal(line: usize, source: &str, owner: Owner, subject: &str) {
         panic!("coverage line {line} lost the typed refusal: {source}\n{error:?}")
     });
     let expected = match owner {
-        Owner::CreateTable | Owner::Ctas => UNSUPPORTED_CREATE_FORM,
+        Owner::CreateTable => UNSUPPORTED_CREATE_FORM,
         _ => UNSUPPORTED,
     };
     assert_eq!(
@@ -280,7 +273,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 169,
+        exercised, 165,
         "reconcile the statement gate with the grammar ledger"
     );
 }
