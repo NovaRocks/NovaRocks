@@ -195,7 +195,7 @@ fn observing_business(reader: LateReader) -> impl Fn(HttpAccess, web_ui::Monitor
             web_ui::monitor_routes(access, readers),
             "/viewer",
             AccessLevel::WebUi,
-            get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.0 }),
+            get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.user }),
         );
         access.route(
             router,

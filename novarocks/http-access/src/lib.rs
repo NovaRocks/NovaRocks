@@ -287,12 +287,14 @@ async fn web_ui(mut request: Request, next: Next) -> Response {
     let Some(viewers) = request.extensions().get::<Arc<dyn WebUiViewers>>().cloned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Some(viewer) = viewers.viewer(request.headers()) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
-        )
-            .into_response();
+    let Some(origin) = request.extensions().get::<PublicOrigin>() else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let uri = request.extensions().get::<axum::extract::OriginalUri>()
+        .map_or(request.uri(), |original| &original.0);
+    let viewer = match viewers.viewer(origin, request.method(), uri, request.headers()).await {
+        Ok(viewer) => viewer,
+        Err(response) => return response,
     };
     request.headers_mut().remove(header::AUTHORIZATION);
     request.headers_mut().remove(header::COOKIE);

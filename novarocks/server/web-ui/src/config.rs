@@ -20,7 +20,7 @@
 use crate::{AssetTable, session::Sessions};
 use axum::http::HeaderMap;
 use novarocks_access_control::AccessSubject;
-use novarocks_http_access::{WebUiViewer, WebUiViewers};
+use novarocks_http_access::WebUiViewer;
 use novarocks_http_security::UiSessionKey;
 use novarocks_secret::SecretValue;
 use std::{
@@ -87,12 +87,12 @@ impl PreparedWebUi {
     }
 }
 
-impl WebUiViewers for PreparedWebUi {
-    fn viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer> {
+impl PreparedWebUi {
+    pub(crate) fn local_viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer> {
         match &self.mode {
-            LoginMode::Fixed(user) => Some(WebUiViewer(user.clone())),
+            LoginMode::Fixed(user) => Some(WebUiViewer::local(user.clone())),
             LoginMode::Form { sessions, .. } => {
-                sessions.viewer(headers, SystemTime::now()).map(WebUiViewer)
+                sessions.viewer(headers, SystemTime::now()).map(WebUiViewer::local)
             }
         }
     }

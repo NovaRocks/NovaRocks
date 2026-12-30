@@ -32,7 +32,7 @@ use axum::{
     routing::{get, post},
 };
 use novarocks_access_control::AccessSubject;
-use novarocks_http_access::{AccessLevel, HttpAccess, PublicOrigin, WebUiViewers};
+use novarocks_http_access::{AccessLevel, HttpAccess, PublicOrigin};
 use novarocks_http_security::PasswordFailure;
 use novarocks_secret::SecretValue;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ async fn info(
         LoginMode::Fixed(_) => ("fixed", false),
         LoginMode::Form { kind, .. } => ("form", *kind == FormKind::Password && origin.secure),
     };
-    let username = ui.prepared.viewer(&headers).map(|viewer| viewer.0);
+    let username = ui.prepared.local_viewer(&headers).map(|viewer| viewer.user);
     Json(AuthInfo {
         auth_type,
         password_allowed,

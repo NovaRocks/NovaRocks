@@ -76,14 +76,30 @@ pub trait Authenticator: Send + Sync {
     ) -> Result<RequestIdentity, AuthenticationError>;
 }
 
-/// The mapped or fixed name of one web UI request. Groups and rights are
-/// resolved by the operations that need them.
+/// Identity verified for this request. Only query handlers resolve groups
+/// and check whether this principal may act as the mapped user.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WebUiViewer(pub String);
+pub struct WebUiViewer {
+    pub principal: String,
+    pub user: String,
+}
 
-/// Supplied by the web UI as an `Arc<dyn WebUiViewers>` request extension.
+impl WebUiViewer {
+    pub fn local(user: String) -> Self {
+        Self { principal: user.clone(), user }
+    }
+}
+
+/// A matched UI handler may run only after its own login mode admits the viewer.
+#[async_trait::async_trait]
 pub trait WebUiViewers: Send + Sync {
-    fn viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer>;
+    async fn viewer(
+        &self,
+        origin: &crate::PublicOrigin,
+        method: &axum::http::Method,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> Result<WebUiViewer, axum::response::Response>;
 }
 
 /// Ordered distinct WWW-Authenticate values. Two Bearer methods can

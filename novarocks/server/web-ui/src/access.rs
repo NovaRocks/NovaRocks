@@ -35,11 +35,11 @@ pub(crate) struct QueryAuthorization {
 }
 
 impl QueryAuthorization {
-    async fn authorize(&self, name: String) -> Result<StatementAccess, AccessError> {
-        let subject = self.groups.subject(&name).await?;
+    async fn authorize(&self, viewer: WebUiViewer) -> Result<StatementAccess, AccessError> {
+        let subject = self.groups.subject(&viewer.user).await?;
         let action = SystemAction::SetUser {
-            principal: name.clone(),
-            user: name,
+            principal: viewer.principal,
+            user: viewer.user,
         };
         self.policy.check_system(&subject, &action).await?;
         Ok(StatementAccess {
@@ -50,7 +50,7 @@ impl QueryAuthorization {
 }
 
 /// Extracted by handlers under [`AccessLevel::WebUi`] that show or change
-/// queries. It carries this request's groups and policy after one same-name
+/// queries. It carries this request's groups and policy after one principal-to-user
 /// `SetUser` decision. Per-query rights are still decided by the query service.
 ///
 /// [`AccessLevel::WebUi`]: novarocks_http_access::AccessLevel::WebUi
@@ -66,7 +66,7 @@ impl<S: Send + Sync> FromRequestParts<S> for QueryAccess {
         let (Some(viewer), Some(authorization)) = (viewer, authorization) else {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         };
-        match authorization.authorize(viewer.0).await {
+        match authorization.authorize(viewer).await {
             Ok(access) => Ok(Self(access)),
             Err(AccessError::Denied(_)) => Err(StatusCode::FORBIDDEN),
             Err(AccessError::SourceUnavailable(_) | AccessError::NotSupported(_)) => {

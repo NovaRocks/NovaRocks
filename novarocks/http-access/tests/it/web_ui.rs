@@ -19,7 +19,7 @@ use axum::{
     Extension, Router,
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use novarocks_http_access::{
@@ -35,10 +35,19 @@ use tower::ServiceExt;
 /// The browser material is the whole value of the `session` header.
 struct Sessions;
 
+#[async_trait::async_trait]
 impl WebUiViewers for Sessions {
-    fn viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer> {
-        let name = headers.get("session")?.to_str().unwrap();
-        Some(WebUiViewer(name.to_owned()))
+    async fn viewer(
+        &self,
+        _: &novarocks_http_access::PublicOrigin,
+        _: &Method,
+        _: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> Result<WebUiViewer, Response> {
+        let Some(name) = headers.get("session") else {
+            return Err((StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Trino-Form-Login")]).into_response());
+        };
+        Ok(WebUiViewer::local(name.to_str().unwrap().to_owned()))
     }
 }
 
@@ -86,7 +95,7 @@ fn routes(access: HttpAccess, handled: &Arc<AtomicUsize>) -> Router {
                 assert!(identity.is_none());
                 assert!(!headers.contains_key(header::AUTHORIZATION));
                 assert!(!headers.contains_key(header::COOKIE));
-                viewer.0
+                viewer.user
             },
         ),
     );

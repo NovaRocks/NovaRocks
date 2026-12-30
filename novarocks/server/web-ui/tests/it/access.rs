@@ -48,7 +48,7 @@ fn business(access: HttpAccess) -> Router {
         Router::new(),
         "/summary",
         AccessLevel::WebUi,
-        get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.0 }),
+        get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.user }),
     );
     access.route(
         router,
