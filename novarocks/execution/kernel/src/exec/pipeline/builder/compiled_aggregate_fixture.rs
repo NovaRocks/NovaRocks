@@ -1101,6 +1101,7 @@ pub(crate) fn try_run(
         instance,
         runtime_state(),
         false,
+        None,
     )
 }
 
@@ -1121,6 +1122,7 @@ pub(crate) fn try_run_in_fixture(
         instance,
         fixture.state(instance),
         false,
+        None,
     )
 }
 
@@ -1150,6 +1152,7 @@ pub(crate) fn try_run_with_tracker(
         instance,
         state,
         true,
+        None,
     )
 }
 /// Run the original compiled pipeline with this instance's exact scan operations.
@@ -1169,7 +1172,57 @@ pub(crate) fn try_run_with_scans(
         instance,
         fixture.state(instance),
         true,
+        None,
     )
+}
+
+/// Rows one driver of one measured operator received and published.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LaneRows {
+    pub operator: String,
+    pub pipeline: i32,
+    pub ordinal: i32,
+    pub drivers: i32,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+}
+
+/// Run like [`try_run_with_scans`] under a profile private to this instance,
+/// and copy the per-driver rows once every driver has exited.
+pub(crate) fn try_run_observing_lanes(
+    fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
+    program: &Arc<LocalProgram>,
+    sink: Box<dyn OperatorFactory>,
+    bindings: ExchangeBindings,
+    scans: ScanBindings,
+    instance: UniqueId,
+) -> Result<Vec<LaneRows>, String> {
+    let profile = crate::runtime::profile::Profiler::new("Task");
+    try_run_in(
+        program,
+        sink,
+        bindings,
+        scans,
+        instance,
+        fixture.state(instance),
+        true,
+        Some(profile.clone()),
+    )?;
+    let mut lanes = Vec::new();
+    let _ = crate::runtime::operator_stats::project_operator_stats_with_lanes(
+        &profile.to_tree(),
+        |detail| {
+            lanes.push(LaneRows {
+                operator: detail.lane.operator.clone(),
+                pipeline: detail.lane.pipeline,
+                ordinal: detail.lane.ordinal,
+                drivers: detail.lane.dop,
+                input: detail.input_rows,
+                output: detail.output_rows,
+            });
+        },
+    );
+    Ok(lanes)
 }
 
 fn try_run_in(
@@ -1180,6 +1233,7 @@ fn try_run_in(
     instance: UniqueId,
     state: Arc<RuntimeState>,
     tracked: bool,
+    profiler: Option<crate::runtime::profile::Profiler>,
 ) -> Result<(), String> {
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     let state = Arc::new(Arc::unwrap_or_clone(state).with_test_query_memory());
@@ -1190,7 +1244,7 @@ fn try_run_in(
         scans,
         crate::runtime::task::CompiledWriterBindings::default(),
         Some((instance.high(), instance.low())),
-        None,
+        profiler,
         dop,
         state,
         Arc::new(NoopTaskEventSink),

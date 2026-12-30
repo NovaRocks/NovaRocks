@@ -27,7 +27,7 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::FunctionValueType;
 
 use super::super::{
-    aggregate_fixture::{Bound, CallSpec, aggregate_catalog, bind},
+    aggregate_fixture::{Bound, CallSpec, LaneRows, aggregate_catalog, bind},
     family_fixture::{cell, int64},
 };
 
@@ -168,6 +168,20 @@ impl Calls {
     }
 }
 
+/// The drivers of the operator that completes the groups: the last pipeline
+/// that aggregates, without any partial stage before it.
+fn completing_lanes(lanes: Vec<LaneRows>) -> Vec<LaneRows> {
+    let aggregates = lanes
+        .into_iter()
+        .filter(|lane| lane.operator.starts_with("COMPILED_AGGREGATE"))
+        .collect::<Vec<_>>();
+    let last = aggregates.iter().map(|lane| lane.pipeline).max();
+    aggregates
+        .into_iter()
+        .filter(|lane| Some(lane.pipeline) == last)
+        .collect()
+}
+
 /// The grouping fact of the one Aggregate in `program`.
 pub(in super::super) fn grouping(program: &LocalProgram) -> CompiledAggregateGrouping {
     let nodes = program
@@ -184,8 +198,5 @@ pub(in super::super) fn grouping(program: &LocalProgram) -> CompiledAggregateGro
 }
 
 pub(in super::super) fn sum_catalog() -> novarocks_functions::PureEngineFunctionCatalog {
-    aggregate_catalog(&[(
-        "sum",
-        novarocks_functions::PureKernelAbi::AggregateWindowV1,
-    )])
+    aggregate_catalog(&[("sum", novarocks_functions::PureKernelAbi::AggregateWindowV1)])
 }

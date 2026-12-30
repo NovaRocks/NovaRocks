@@ -34,18 +34,19 @@ use novarocks_scalar_types::FunctionValueType;
 
 use super::super::super::{
     aggregate_fixture::{
-        Bound, LoopbackTransmitter, add_aggregate, add_aggregate_with_empty_groups, compile,
-        destination, edge, extrema_catalog, finish, hash, packages, receive, register, result_sink,
-        stream_sink, try_run_in_fixture, values,
+        Bound, LaneRows, LoopbackTransmitter, add_aggregate, add_aggregate_with_empty_groups,
+        compile, destination, edge, extrema_catalog, finish, hash, packages, receive, register,
+        result_sink, stream_sink, try_run_in_fixture, try_run_observing_lanes, values,
     },
     family_fixture::{FixtureControl, int64, int64_rows},
 };
 use super::{
     Calls, DOP, FINAL, FINAL_FINSTS, PARTIAL, PARTIAL_FINSTS, ROWS, Row, SOURCE, SOURCE_FINST,
-    TO_FINAL, TO_PARTIAL, grouping, literal_rows, result_port, sum_catalog, version,
+    TO_FINAL, TO_PARTIAL, completing_lanes, grouping, literal_rows, result_port, sum_catalog,
+    version,
 };
 use crate::exec::operators::ResultSinkBuffer;
-use crate::exec::pipeline::binding::ExchangeBindings;
+use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::runtime::task::io::exchange::test_support::Fixture;
 
 /// `(COUNT(*), COUNT(v), MIN(v), MAX(v))` of one group.
@@ -79,6 +80,7 @@ fn two_phase_plan(
     rows: &[Row],
     grouped: bool,
     empty_groups: &[Box<[Option<i64>]>],
+    final_drivers: usize,
 ) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
@@ -174,7 +176,7 @@ fn two_phase_plan(
         last,
         final_node,
         FragmentSink::Result,
-        u32::try_from(DOP).unwrap(),
+        u32::try_from(final_drivers).unwrap(),
         catalog,
         &parameters,
     );
@@ -220,14 +222,36 @@ fn two_phase_plan(
         .unwrap_or_else(|error| panic!("the two-phase aggregate plan validates: {error:?}"))
 }
 
+/// The Final side of a two-phase run: how many Tasks the exchange addresses
+/// and how many drivers each of them computes with.
+#[derive(Clone, Copy)]
+struct FinalShape {
+    tasks: usize,
+    drivers: usize,
+}
+
+impl FinalShape {
+    const DEFAULT: Self = Self {
+        tasks: FINAL_FINSTS.len(),
+        drivers: DOP,
+    };
+    fn instances(self) -> Vec<UniqueId> {
+        (0..self.tasks)
+            .map(|task| UniqueId::new(FINAL_FINSTS[0].high(), task as i64 + 1))
+            .collect()
+    }
+}
+
 /// What one two-phase run observed.
 struct TwoPhaseRun {
     /// Rows each partial instance received.
     partial_inputs: [usize; 2],
     /// Rows each partial instance sent, per final instance.
-    partial_outputs: [[usize; 2]; 2],
+    partial_outputs: [Vec<usize>; 2],
     /// Rows each final instance published.
     results: Vec<Vec<Vec<Option<i64>>>>,
+    /// The completing aggregate's drivers in each final instance.
+    lanes: Vec<Vec<LaneRows>>,
 }
 
 fn run_two_phase(rows: &[Row], grouped: bool) -> TwoPhaseRun {
@@ -241,8 +265,9 @@ fn run_two_phase_with_empty_groups(
 ) -> TwoPhaseRun {
     let catalog = extrema_catalog();
     let calls = Calls::extrema(&catalog);
-    let plan = two_phase_plan(&catalog, &calls, rows, grouped, empty_groups);
-    try_run_two_phase_plan(&catalog, &plan, grouped)
+    let shape = FinalShape::DEFAULT;
+    let plan = two_phase_plan(&catalog, &calls, rows, grouped, empty_groups, shape.drivers);
+    try_run_two_phase_plan(&catalog, &plan, grouped, shape)
         .unwrap_or_else(|error| panic!("final runs: {error}"))
 }
 
@@ -253,27 +278,44 @@ fn try_run_two_phase(
     rows: &[Row],
     grouped: bool,
 ) -> Result<TwoPhaseRun, String> {
-    let plan = two_phase_plan(catalog, calls, rows, grouped, &[]);
-    try_run_two_phase_plan(catalog, &plan, grouped)
+    try_run_two_phase_in(catalog, calls, rows, grouped, FinalShape::DEFAULT)
+}
+
+fn try_run_two_phase_in(
+    catalog: &novarocks_functions::PureEngineFunctionCatalog,
+    calls: &Calls,
+    rows: &[Row],
+    grouped: bool,
+    shape: FinalShape,
+) -> Result<TwoPhaseRun, String> {
+    let plan = two_phase_plan(catalog, calls, rows, grouped, &[], shape.drivers);
+    try_run_two_phase_plan(catalog, &plan, grouped, shape)
 }
 
 fn try_run_two_phase_plan(
     catalog: &novarocks_functions::PureEngineFunctionCatalog,
     plan: &PhysicalPlan,
     grouped: bool,
+    shape: FinalShape,
 ) -> Result<TwoPhaseRun, String> {
     let mut packages = packages(plan);
     let source = compile(packages.remove(&SOURCE).unwrap(), catalog, 1, false);
     let partial = compile(packages.remove(&PARTIAL).unwrap(), catalog, DOP, false);
-    let last = compile(packages.remove(&FINAL).unwrap(), catalog, DOP, true);
+    let last = compile(
+        packages.remove(&FINAL).unwrap(),
+        catalog,
+        shape.drivers,
+        true,
+    );
     assert_eq!(grouping(&partial), CompiledAggregateGrouping::Partial);
     assert_eq!(grouping(&last), CompiledAggregateGrouping::Complete);
 
-    // A grouped Final runs on both hash instances; a group-less one on one.
+    // A grouped Final runs on every hash instance; a group-less one on one.
+    let instances = shape.instances();
     let finals = if grouped {
-        &FINAL_FINSTS[..]
+        &instances[..]
     } else {
-        &FINAL_FINSTS[..1]
+        &instances[..1]
     };
     let fixture = Fixture::new();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
@@ -326,16 +368,19 @@ fn try_run_two_phase_plan(
             .map_err(|error| format!("partial runs: {error}"))?;
     }
     let mut results = Vec::new();
+    let mut lanes = Vec::new();
     for (instance, bindings) in finals.iter().zip(final_bindings) {
         let output = ResultSinkBuffer::new();
-        try_run_in_fixture(
+        let observed = try_run_observing_lanes(
             &fixture,
             &last,
             result_sink(&last, *instance, &output),
             bindings,
+            ScanBindings::default(),
             *instance,
         )?;
         results.push(int64_rows(&output.take_chunks()));
+        lanes.push(completing_lanes(observed));
     }
     let sent = |partial: UniqueId, index: usize| {
         finals.get(index).map_or(0, |last| {
@@ -345,8 +390,13 @@ fn try_run_two_phase_plan(
     Ok(TwoPhaseRun {
         partial_inputs: PARTIAL_FINSTS
             .map(|instance| transmitter.rows(fixture.task(SOURCE_FINST), fixture.task(instance))),
-        partial_outputs: PARTIAL_FINSTS.map(|instance| [sent(instance, 0), sent(instance, 1)]),
+        partial_outputs: PARTIAL_FINSTS.map(|instance| {
+            (0..shape.tasks)
+                .map(|index| sent(instance, index))
+                .collect()
+        }),
         results,
+        lanes,
     })
 }
 
@@ -371,6 +421,22 @@ fn two_phase_grouped_count_min_max_merges_partial_states_across_instances_and_dr
         );
     }
     assert_eq!(actual, grouped_oracle(&ROWS));
+    // The observed drivers account for every state received and row published.
+    for (task, (lanes, rows)) in run.lanes.iter().zip(&run.results).enumerate() {
+        let received = run
+            .partial_outputs
+            .iter()
+            .map(|outputs| outputs[task] as u64)
+            .sum::<u64>();
+        assert_eq!(
+            lanes.iter().filter_map(|lane| lane.input).sum::<u64>(),
+            received
+        );
+        assert_eq!(
+            lanes.iter().filter_map(|lane| lane.output).sum::<u64>(),
+            rows.len() as u64
+        );
+    }
     // The NULL key is one group, and a key with only NULL values keeps its
     // rows in COUNT(*) while MIN and MAX see no value.
     assert_eq!(actual[&None], (4, 3, Some(-6), Some(15)));
@@ -402,6 +468,7 @@ fn two_phase_empty_group_is_complete_once_and_absorbs_rows_with_its_keys() {
     let run = run_two_phase_with_empty_groups(&[], true, &empty);
     assert_eq!(
         run.partial_outputs
+            .each_ref()
             .map(|outputs| outputs.iter().sum::<usize>()),
         [DOP, DOP]
     );
