@@ -79,6 +79,11 @@ pub fn compose_process_function_set() -> anyhow::Result<std::sync::Arc<SealedExe
         builder.catalog_builder_mut(),
     )
     .map_err(|error| anyhow!("contribute Iceberg function metadata: {error}"))?;
+    novarocks_functions::FunctionBundleContributor::contribute(
+        &novarocks_iceberg::IcebergBucketFunctions,
+        builder.catalog_builder_mut(),
+    )
+    .map_err(|error| anyhow!("contribute Iceberg bucket: {error}"))?;
     Ok(std::sync::Arc::new(builder.seal().map_err(|error| {
         anyhow!("seal process engine function set: {error}")
     })?))

@@ -1531,6 +1531,20 @@ struct ExpressionQueryCollector<'collector, 'scope, 'context> {
     error: Option<SqlCompileError>,
 }
 
+fn bucket_catalog(name: &ast::ObjectName, default: Option<&str>) -> Option<CatalogName> {
+    let (catalog, schema, function) = match name.parts.as_slice() {
+        [schema, function] => (default?, schema, function),
+        [catalog, schema, function] => (catalog.value.as_str(), schema, function),
+        _ => return None,
+    };
+    if !schema.value.eq_ignore_ascii_case("system")
+        || !function.value.eq_ignore_ascii_case("bucket")
+    {
+        return None;
+    }
+    CatalogName::try_from_canonical(&catalog.to_lowercase()).ok()
+}
+
 impl Visit for ExpressionQueryCollector<'_, '_, '_> {
     fn visit_expr(&mut self, expression: &ast::Expr) {
         if self.error.is_some() {
@@ -1539,6 +1553,12 @@ impl Visit for ExpressionQueryCollector<'_, '_, '_> {
         if let Err(error) = self.collector.step() {
             self.error = Some(error);
             return;
+        }
+        if let Some(catalogs) = &mut self.collector.qualification_requests
+            && let ast::Expr::FunctionCall(call) = expression
+            && let Some(name) = bucket_catalog(&call.name, self.collector.current_catalog)
+        {
+            catalogs.insert(name);
         }
         ast::walk_expr(self, expression);
     }
@@ -2079,6 +2099,21 @@ impl FactBackedCatalog {
 }
 
 impl PlannerTableProvider for FactBackedCatalog {
+    fn iceberg_bucket_catalog(
+        &self,
+        name: &ast::ObjectName,
+        default: Option<&str>,
+    ) -> Option<String> {
+        let name = bucket_catalog(name, default.or(self.current_catalog.as_deref()))?;
+        match self.qualifications.observation(&name)? {
+            super::CatalogQualification::Ready { connector, .. }
+                if connector.as_str() == "iceberg" =>
+            {
+                Some(name.as_str().to_owned())
+            }
+            _ => None,
+        }
+    }
     fn policy_bindings(&self) -> Option<&policies::PolicyBindings> {
         Some(&self.policies)
     }
