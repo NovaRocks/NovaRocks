@@ -98,6 +98,10 @@ sequential_reason = { kind = "derived" }
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
 
+[case_conditions.optimize_equality_scope]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
 [case_conditions.optimize_expired_start]
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }

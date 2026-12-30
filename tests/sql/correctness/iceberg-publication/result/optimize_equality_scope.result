@@ -1,0 +1,13 @@
+-- query 5
+-- types	bigint	bigint
+id	amount
+7	120
+-- query 11
+-- types	bigint	bigint
+id	amount
+7	150
+-- query 14
+-- types	bigint	varchar
+amount	part
+120	ds=1
+150	ds=1

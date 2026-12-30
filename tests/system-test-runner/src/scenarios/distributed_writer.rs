@@ -1284,7 +1284,11 @@ impl Scenario for DistributedWriterDataflow {
         context.action("seed six committed source files in the shared catalog");
         seed_bound_source_files(&mut control, DATAFLOW_CATALOG, DATABASE, SOURCE)?;
         control
-            .execute(format!("CREATE TABLE {target} (v BIGINT)"))
+            .execute(format!(
+                "CREATE TABLE {target} (v BIGINT) WITH (\
+             sorted_by = ARRAY['v DESC'], compression_codec = 'SNAPPY', \
+             parquet_bloom_filter_columns = ARRAY['v'])"
+            ))
             .context("create distributed writer table")?;
         metrics::warmup(context, &mut control, DATABASE)?;
 
@@ -1395,6 +1399,17 @@ impl Scenario for DistributedWriterDataflow {
         if total != Some(SEED_SUM) {
             bail!("distributed append read back {total:?}; expected Some({SEED_SUM})");
         }
+
+        // Count only files with a published order. A correct logical sum
+        // alone cannot prove every worker used the prepared layout.
+        let sorted_rows = writer_optional_bigint(&control.execute(format!(
+            "SELECT sum(record_count) FROM {DATAFLOW_CATALOG}.{DATABASE}.\"{TABLE}$files\" \
+             WHERE content = 0 AND sort_order_id > 0"
+        ))?)?;
+        anyhow::ensure!(
+            sorted_rows == Some(SEED_ROWS),
+            "sorted output covers {sorted_rows:?} rows, expected {SEED_ROWS}"
+        );
 
         // Resource convergence after consecutive writes: the seeding writes,
         // the measured write, and the read-backs above all ran on this
@@ -3629,7 +3644,7 @@ impl Scenario for DistributedWriterFaults {
         seed_delay_source_files(&mut control, CATALOG, DATABASE, DELAY_SOURCE)?;
         control
             .execute(format!(
-                "CREATE TABLE {CATALOG}.{DATABASE}.{TABLE} (v BIGINT)"
+                "CREATE TABLE {CATALOG}.{DATABASE}.{TABLE} (v BIGINT) WITH (sorted_by = ARRAY['v DESC'])"
             ))
             .context("create distributed writer fault table")?;
 
@@ -3662,7 +3677,9 @@ impl Scenario for DistributedWriterFaults {
                 // This owned table has exactly one future writer, the frozen
                 // original INSERT below. No old case can contribute a file.
                 control
-                    .execute(format!("CREATE TABLE {case_target} (v BIGINT)"))
+                    .execute(format!(
+                        "CREATE TABLE {case_target} (v BIGINT) WITH (sorted_by = ARRAY['v DESC'])"
+                    ))
                     .context("create the original isolated sealed-object target")?;
                 let metadata = load_rest_metadata(&warehouse, DATABASE, fault.target_table())?;
                 anyhow::ensure!(
