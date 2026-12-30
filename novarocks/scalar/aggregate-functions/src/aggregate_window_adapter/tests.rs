@@ -1853,6 +1853,36 @@ fn tracked_array_distinct_json_keeps_the_first_actual_value_in_each_frame() {
     partition.finish(&control).unwrap();
     drop((partition, array));
     assert_eq!(host.live(), 0);
+
+    // Equal JSON representations share one identity only when the sort key
+    // also agrees. A replacement must still expose its own physical bytes.
+    let keys = int64s(&[Some(2), Some(2), Some(1), None, None, None]);
+    let order = [EvaluatedArgument::Column(&keys)];
+    let frames = ranges(&[(0, 1), (0, 2), (0, 3), (1, 3), (3, 5), (4, 5)]);
+    let kernel =
+        tracked_window_with_options("array_agg", &logical, &order, true, Some(&json), None);
+    let mut partition =
+        begin_tracked(kernel, &logical, &order, &frames, Arc::clone(&host)).unwrap();
+    let array = partition.evaluate(Selection::all(6), 6, &control).unwrap();
+    let result = array.values().as_any().downcast_ref::<ListArray>().unwrap();
+    for (row, expected) in [
+        vec![Some(one.as_slice())],
+        vec![Some(one.as_slice())],
+        vec![Some(equal.as_slice()), Some(one.as_slice())],
+        vec![Some(equal.as_slice()), Some(equal.as_slice())],
+        vec![None, Some(json_null.as_slice())],
+        vec![Some(json_null.as_slice())],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = result.value(row);
+        let json = value.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
+        assert_eq!(json.iter().collect::<Vec<_>>(), expected);
+    }
+    partition.finish(&control).unwrap();
+    drop((partition, array));
+    assert_eq!(host.live(), 0);
 }
 
 #[test]
@@ -1909,29 +1939,31 @@ fn tracked_listagg_uses_original_order_and_measures_utf8_truncation() {
     ];
     let order = [EvaluatedArgument::Column(&key)];
     let frames = ranges(&[(0, 0), (0, 1), (0, 3)]);
-    let kernel = tracked_window("listagg", &logical, &order, false);
-    let host = Arc::new(TrackedHost::default());
-    let mut partition =
-        begin_tracked(kernel.clone(), &logical, &order, &frames, Arc::clone(&host)).unwrap();
-    let control = Control::default();
-    let output = partition
-        .evaluate(Selection::all(3), 3, &control)
-        .inspect(|out| assert_window(kernel.contract(), out))
-        .unwrap();
-    let result = output
-        .values()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap();
-    assert_eq!(
-        result.iter().collect::<Vec<_>>(),
-        [None, Some("über"), Some("über|…(1)")]
-    );
-    partition.finish(&control).unwrap();
-    drop(partition);
-    assert!(host.live() > 0);
-    drop(output);
-    assert_eq!(host.live(), 0);
+    for distinct in [false, true] {
+        let kernel = tracked_window("listagg", &logical, &order, distinct);
+        let host = Arc::new(TrackedHost::default());
+        let mut partition =
+            begin_tracked(kernel.clone(), &logical, &order, &frames, Arc::clone(&host)).unwrap();
+        let control = Control::default();
+        let output = partition
+            .evaluate(Selection::all(3), 3, &control)
+            .inspect(|out| assert_window(kernel.contract(), out))
+            .unwrap();
+        let result = output
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(
+            result.iter().collect::<Vec<_>>(),
+            [None, Some("über"), Some("über|…(1)")]
+        );
+        partition.finish(&control).unwrap();
+        drop(partition);
+        assert!(host.live() > 0);
+        drop(output);
+        assert_eq!(host.live(), 0);
+    }
 }
 
 #[test]

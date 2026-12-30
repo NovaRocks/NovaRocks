@@ -5,6 +5,20 @@ seq	ordered_values	distinct_values	distinct_ordered	ordered_text	distinct_ordere
 2	b,b	b	b	b|b	b
 3	b,b,a	b,a	a,b	b|b|a	a|b
 
+-- query 2
+-- types	varchar
+items
+b
+b,b
+b,a,b
+
+-- query 3
+-- types	varchar
+labels
+b
+b,b
+b,a,b
+
 -- query 4
 -- types	integer	bigint	boolean	boolean	double	double
 seq	n	both_values	every_value	variance	deviation
@@ -39,9 +53,9 @@ seq	representatives	first_value
 3	1	1.00
 
 -- query 10
--- types	bigint	bigint	boolean
-num_rows	partitions	verified
-24588	6	true
+-- types	bigint	bigint	boolean	bigint	varchar	varchar
+num_rows	partitions	verified	violations	first_sample	last_sample
+24588	6	true	0	b,a,b	a|a|c
 
 -- query 12
 -- types	integer	bigint	varchar	varchar	varchar

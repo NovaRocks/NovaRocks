@@ -505,7 +505,9 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         "SELECT var_pop(x) OVER (ORDER BY k), stddev_pop(x) OVER (ORDER BY k) FROM t",
         "SELECT min(v) OVER (ORDER BY k), array_agg(v ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT array_agg(DISTINCT v ORDER BY v) OVER (ORDER BY k) FROM t",
+        "SELECT array_agg(DISTINCT v ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY v) OVER (ORDER BY k) FROM t",
+        "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER (ORDER BY k) FROM t",
     ] {
         try_sql_source_with_declared_fields_in(installed![Aggregate], sql, &fields)
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
@@ -674,6 +676,11 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
 
     for (sql, kind, overload) in [
         (
+            "SELECT array_agg(DISTINCT v ORDER BY JSON '1') OVER () FROM t",
+            AnalyzeErrorKind::TypeMismatch,
+            "",
+        ),
+        (
             "SELECT var_pop(DISTINCT b) OVER () FROM t",
             AnalyzeErrorKind::UnknownFunction,
             "",
@@ -699,17 +706,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "",
         ),
         (
-            "SELECT array_agg(DISTINCT v ORDER BY k) OVER (ORDER BY k) FROM t",
-            AnalyzeErrorKind::ExpressionNotInDistinct,
-            "",
-        ),
-        (
             "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) FROM t",
-            AnalyzeErrorKind::ExpressionNotInDistinct,
-            "",
-        ),
-        (
-            "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::ExpressionNotInDistinct,
             "",
         ),
@@ -741,7 +738,7 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
         installed![Numeric, Collection, Window, Aggregate],
         "SELECT min_by(v,k) OVER (PARTITION BY p ORDER BY k), \
          lag(a,1,ARRAY[-k]) OVER (PARTITION BY p ORDER BY k), \
-         array_agg(v ORDER BY k DESC NULLS FIRST) OVER (PARTITION BY p ORDER BY k) FROM t",
+         array_agg(DISTINCT v ORDER BY -k DESC NULLS FIRST) OVER (PARTITION BY p ORDER BY k) FROM t",
         &fields,
     )
     .unwrap();
@@ -770,6 +767,7 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
     let [key] = array.order_by.as_ref() else {
         panic!("one independently bound function order key");
     };
+    assert!(array.distinct);
     assert_ne!(*value, key.expr);
     let state = array.aggregate_binding.as_ref().unwrap();
     assert_eq!(state.phase, AggregatePhase::Single);

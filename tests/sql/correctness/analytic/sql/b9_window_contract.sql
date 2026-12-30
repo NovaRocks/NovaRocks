@@ -32,18 +32,16 @@ FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 3)) t(seq, v, k)
 ORDER BY seq;
 
 -- query 2
--- @non_trino=Trino does not remove duplicates when a window aggregate orders by another key.
--- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
-SELECT array_agg(DISTINCT v ORDER BY k, seq) OVER (
-    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k);
+SELECT array_join(array_agg(DISTINCT v ORDER BY k, seq) OVER (
+    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), ',') AS items
+FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k)
+ORDER BY seq;
 
 -- query 3
--- @non_trino=Trino does not remove duplicates when a window aggregate orders by another key.
--- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
 SELECT listagg(DISTINCT v, ',') WITHIN GROUP (ORDER BY k, seq) OVER (
-    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k);
+    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS labels
+FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k)
+ORDER BY seq;
 
 -- query 4
 SELECT seq,
@@ -111,15 +109,31 @@ CROSS JOIN (VALUES (1, 'b', 2), (2, 'a', 1), (3, 'c', 3)) payload(seq, v, k);
 -- @explain_contains=WINDOW
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 WITH observed AS (
-    SELECT part_id, seq, min_by(v, seq) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS lowest,
+    SELECT subpart, part_id, seq, min_by(v, seq) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS lowest,
            lag(a, 1, ARRAY[-seq]) OVER (PARTITION BY part_id, subpart ORDER BY seq) AS prior,
-           array_join(array_agg(v ORDER BY sort_key) OVER (PARTITION BY part_id, subpart ORDER BY seq), ',') AS items
+           array_join(array_agg(v ORDER BY sort_key) OVER (PARTITION BY part_id, subpart ORDER BY seq), ',') AS items,
+           array_join(array_agg(DISTINCT v ORDER BY part_id % 2, sort_key) OVER w, ',') AS ordered_items,
+           listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY part_id % 2, sort_key) OVER w AS labels
     FROM ${case_db}.b9_mixed
+    WINDOW w AS (PARTITION BY subpart ORDER BY seq, part_id ROWS BETWEEN 4 PRECEDING AND CURRENT ROW)
+), checked AS (
+    -- Each five-row frame has at most two keys per value, one for each parity.
+    SELECT observed.*, CASE seq
+        WHEN 1 THEN IF(part_id = 1, 'b', 'b,b')
+        WHEN 2 THEN CASE part_id WHEN 1 THEN 'b,a,b' WHEN 2 THEN 'a,b,a,b'
+            WHEN 3 THEN 'a,b,a,b' WHEN 4 THEN 'a,b,a' ELSE 'a,a' END
+        ELSE CASE part_id WHEN 1 THEN 'a,a,c' WHEN 2 THEN 'a,c,a,c'
+            WHEN 3 THEN 'a,c,a,c' WHEN 4 THEN 'a,c,c' ELSE 'c,c' END
+    END AS expected
+    FROM observed
 )
 SELECT count(*) AS num_rows, count(DISTINCT part_id) AS partitions,
        bool_and(lowest = 'b' AND prior[1] = IF(seq = 1, -1, seq - 1)
-           AND items = CASE seq WHEN 1 THEN 'b' WHEN 2 THEN 'a,b' ELSE 'a,b,c' END) AS verified
-FROM observed;
+           AND items = CASE seq WHEN 1 THEN 'b' WHEN 2 THEN 'a,b' ELSE 'a,b,c' END) AS verified,
+       count_if(ordered_items IS DISTINCT FROM expected OR labels IS DISTINCT FROM replace(expected, ',', '|')) AS violations,
+       max(IF(subpart = 1 AND seq = 2 AND part_id = 1, ordered_items)) AS first_sample,
+       max(IF(subpart = 1366 AND seq = 3 AND part_id = 1, labels)) AS last_sample
+FROM checked;
 
 -- query 11
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
