@@ -1724,6 +1724,10 @@ Plan inspection and general optimizer decisions visible in the plan
 
 - `sql-case:optimizer/optimizer_rule_stats_dist`
 
+**System secondary**
+
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
+
 ### `optimizer.predicate`
 
 Predicate derivation, movement, and pushdown in optimized plans
@@ -2644,6 +2648,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
 - `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 - `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 ### `task.preparation`
@@ -2670,6 +2675,7 @@ SQL client session, statement completion, and query control
 - `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
 - `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 - `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 **System secondary**
@@ -2754,6 +2760,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 - `system-scenario:web-ui/installation` · [definition](../system-test-runner/src/scenarios/web_ui/installation.rs)
 - `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
