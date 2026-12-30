@@ -18,13 +18,15 @@
 //! Exercise withdrawal between aggregate result pages through compiled Drivers.
 use super::super::{
     aggregate_fixture::{CallSpec, add_aggregate, bind, compile, finish, packages, values},
-    aggregate_tests::{result_port, sum_catalog},
     family_fixture::{
         FixtureControl,
         constant_sources::{FragmentBuilder, PlanBuilder, Sources, decimal128},
     },
 };
-use super::time_slice::collect_profiled_batches;
+use super::{
+    aggregate::{result_port, sum_catalog},
+    time_slice::collect_profiled_batches,
+};
 use crate::exec::pipeline::binding::ScanBindings;
 use arrow::array::Decimal128Array;
 use arrow::datatypes::DataType;
