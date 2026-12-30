@@ -100,7 +100,7 @@ impl FunctionBundleContributor for IcebergBucketFunctions {
 fn invalid(message: &'static str) -> RowFailure {
     RowFailure::Data(RowDataError::with_static_reason(
         0,
-        INVALID_FUNCTION_ARGUMENT,
+        novarocks_functions::DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT),
         message,
     ))
 }

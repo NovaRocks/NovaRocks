@@ -94,5 +94,24 @@ INSERT INTO ice_rest.iv38f_db_${uuid0}.shadow VALUES ('user-value',1);
 SELECT IF("$path"='user-value' AND id=1,'SHADOW_OK','wrong column') FROM (SELECT * FROM ice_rest.iv38f_db_${uuid0}.shadow);
 
 -- query 16
+-- @result_contains=DISCOVERY_OK
+SELECT IF(count(*)=1,'DISCOVERY_OK','wrong discovery') FROM ice_rest.system.iceberg_tables
+ WHERE table_schema='iv38f_db_${uuid0}' AND table_name='t_${uuid0}';
+
+-- query 17
+-- @skip_result_check=true
+CREATE TABLE ice_rest.iv38f_db_${uuid0}.buckets (id BIGINT) WITH (partitioning=ARRAY['bucket(id, 16)']);
+
+-- query 18
+-- @skip_result_check=true
+INSERT INTO ice_rest.iv38f_db_${uuid0}.buckets VALUES (1), (34), (-42);
+
+-- query 19
+-- @result_contains=BUCKET_OK
+SELECT IF(count_if("$partition"=concat('id_bucket=',CAST(ice_rest.system.bucket(id,16) AS VARCHAR)))=3
+ AND ice_rest.system.bucket(34,16)=3 AND ice_rest.system.bucket(CAST(NULL AS BIGINT),16) IS NULL,
+ 'BUCKET_OK','wrong transform') FROM ice_rest.iv38f_db_${uuid0}.buckets;
+
+-- query 20
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iv38f_db_${uuid0} CASCADE;
