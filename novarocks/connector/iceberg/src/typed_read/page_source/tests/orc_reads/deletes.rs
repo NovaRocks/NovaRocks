@@ -73,6 +73,7 @@ fn positions(h: &Harness) -> IcebergDeleteFile {
         format: IcebergFileFormat::Parquet,
         record_count: 2,
         file_size_in_bytes: fs::metadata(path).unwrap().len() as i64,
+        added_snapshot_id: None,
         equality_field_ids: vec![],
         row_position_lower_bound: None,
         row_position_upper_bound: None,
