@@ -17,7 +17,7 @@
 
 //! Trino 484's LDAP group provider. Every lookup asks the directory. A directory
 //! that cannot answer yields no groups, while refused credentials fail the request.
-// Design: ADR-0463 (docs/adr/ADR-0463-look-up-ldap-groups-under-shared-directory-rules.md)
+// Design: ADR-0465 (docs/adr/ADR-0465-look-up-ldap-groups-under-shared-directory-rules.md)
 
 use super::{
     directory::{AllEntries, Bind, Entry, Error, FirstEntry, Search, Servers},
