@@ -73,6 +73,7 @@ SELECT CAST(ROW(4, 'sh') AS ROW(id INTEGER, city VARCHAR)).city;
 - `ARRAY` 的第一个位置是 1。第二条得到 7、9 和 NULL。`element_at` 支持从末尾倒数，查不到 MAP 键时返回 NULL。`ARRAY[7][0]` 会报 `INVALID_FUNCTION_ARGUMENT`。
 - `ROW` 里各字段可用不同类型。为字段命名后用点号访问，结果为 sh。JSON 文本需要先解析才能当作 JSON 值处理。已有 [VARIANT 列](../connectors/iceberg/variant.md)另有类型和访问限制。
 - `UUID` 可从标准文本显式转换，例如 `CAST('00000000-0000-0000-0000-000000000001' AS UUID)`。Iceberg 中直接声明 [UUID 列](../connectors/iceberg/data-types.md#外部列和建表限制)，普通定长字节不会自动解释成 UUID。
+- `IPADDRESS` 保存 IPv4 或 IPv6 地址，见 [IP 地址](#ip-地址)。
 
 ## 摘要、颜色和路径
 
@@ -92,7 +93,26 @@ SELECT CAST(ROW(4, 'sh') AS ROW(id INTEGER, city VARCHAR)).city;
 - **Color** 可用 [color](../functions/scalar.md#color) 和 `rgb` 构造。`color('red') = rgb(255,0,0)` 返回 false。HTTP 分别显示 `red` 和 `#ff0000`，一个是有名称的颜色，一个是 RGB。可以判等，不能按颜色值排序，不能用 `CAST('red' AS COLOR)` 代替构造函数。
 - **JsonPath** 可写 `CAST('$[0]' AS JsonPath)`，用作 [json_extract_scalar](../functions/json.md#json_extract_scalar) 等函数的参数。不能直接比较、分组、排序或转回 VARCHAR。即使装在数组或行里，也不能把路径本身作为 Trino HTTP 的返回列。需要展示时保留输入路径文本。
 
-`IPADDRESS` 与 `P4HyperLogLog` 仍不可用。保留 IP 文本只能保存原值，无法提供地址比较语义。迁移 P4 摘要时先核实原始数据能否重建，不要直接把它当成这里的 HyperLogLog。
+`P4HyperLogLog` 仍不可用。迁移 P4 摘要时先核实原始数据能否重建，不要直接把它当成这里的 HyperLogLog。
+
+## IP 地址
+
+访问日志中的 `192.0.2.1` 和 `::ffff:c000:201` 是同一个地址。转成 `IPADDRESS` 后，两种写法相等，会归入同一组，也能互相连接。
+
+```sql
+SELECT IPADDRESS '192.0.2.1' = IPADDRESS '::ffff:c000:201',
+       CAST(IPADDRESS '2001:0db8:0:0:0:0:0:1' AS VARCHAR),
+       contains('192.0.2.0/24', IPADDRESS '192.0.2.255');
+```
+
+结果为 true、`2001:db8::1`、true。
+
+- **转换要显式写出。** 文本和 `VARBINARY` 可与 `IPADDRESS` 互转。二进制输入为 4 或 16 字节，转出固定为 16 字节。转成文本时使用不带长度的 `VARCHAR`。地址与文本不能直接比较。
+- **只接受地址字面值。** 主机名和格式错误的文本会使 `CAST` 失败，`TRY_CAST` 返回 NULL。转换不查询 DNS。
+- **按字节从小到大排序。** IPv4 地址按 IPv4 映射形式参与比较，排在 `::1` 之后、`2001:db8::1` 之前。
+- **不能建成表列。** 在 Iceberg 表中保存规范文本或 `VARBINARY`，查询时再转换。
+
+判断地址是否属于某个网段，使用 [contains](../functions/collections.md#contains)。
 
 ## 日期、时间和时区
 
@@ -122,10 +142,11 @@ SELECT CAST(TIMESTAMP '2024-02-29 12:34:56.123456' AS VARCHAR),
 | `REAL`、`DOUBLE` | 单精度与双精度，`1e0` 是 DOUBLE | 近似计算不要依靠小数显示位判断精度 |
 | `CHAR(n)`、`VARCHAR(n)` | 定长、变长。`CHAR` 省略长度为 1，`VARCHAR` 允许不设长度 | 排查截断和补空格，长度以字符计。字节数用 `length(to_utf8(s))` |
 | `VARBINARY`、`UUID` | `X'00AF'`，或 `UUID '00000000-0000-0000-0000-000000000001'` | 前者是原始字节，后者有专用类型。字符串相同不代表重载相同 |
+| `IPADDRESS` | `IPADDRESS '192.0.2.1'` 或 `CAST(文本 AS IPADDRESS)` | 按地址值比较、排序和分组，见 [IP 地址](#ip-地址) |
 | `DATE`、`TIME(p)`、`TIMESTAMP(p)` | 后两者支持带或不带时区的写法。类型参数 p 的范围为 0 至 12，默认 3 | p 是小数秒位数。显式字面量能保留自己的精度。声明精度不保证所有算子、客户端和文件都能保留它 |
 | `INTERVAL` | `INTERVAL '1' MONTH`、`INTERVAL '2' DAY` | 年月按日历计算，日时分秒按对应单位解释，不把一个月固定换算成天 |
 | `ARRAY(T)`、`MAP(K,V)`、`ROW(...)` | 同类型元素、有类型的键值、按位置排列的多个字段 | 比较和排序取决于容器及成员是否支持相应操作。对 Map 按键查找，避免依赖打印顺序 |
 | `JSON`、`VARIANT` | `JSON 'null'` 是 JSON 值。VARIANT 的读取依赖[表格式与值域](../connectors/iceberg/variant.md) | 提取标量后再比较。SQL NULL、文档中的 null 和缺少字段是不同状态 |
 | `unknown` | `typeof(NULL)` 的结果 | 需要确定返回类型时用 `CAST(NULL AS 目标类型)` |
 
-能通过 `typeof(CAST(NULL AS 类型))` 确认类型名，仍应分别查[公开重载](../functions/index.md)及[列映射](../connectors/iceberg/data-types.md)。例如 `IPADDRESS` 在当前 SQL 类型分析阶段即被拒绝，不能从另一引擎的类型表推断支持。
+能通过 `typeof(CAST(NULL AS 类型))` 确认类型名，仍应分别查[公开重载](../functions/index.md)及[列映射](../connectors/iceberg/data-types.md)。例如 `IPADDRESS` 可用于表达式，却不能作为 Iceberg 列类型。

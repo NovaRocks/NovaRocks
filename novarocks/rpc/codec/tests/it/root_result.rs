@@ -102,6 +102,7 @@ fn nominal_types_round_trip_distinct_render_domains() {
     use wire::RenderTypeKind as K;
     for (render, kind) in [
         (RenderType::Color, K::Color),
+        (RenderType::IpAddress, K::IpAddress),
         (RenderType::QDigestBigint, K::QDigestBigint),
         (RenderType::QDigestReal, K::QDigestReal),
         (RenderType::QDigestDouble, K::QDigestDouble),

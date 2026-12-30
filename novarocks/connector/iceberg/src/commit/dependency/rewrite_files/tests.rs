@@ -192,6 +192,15 @@ impl Fixture {
     }
 
     async fn check(&self, parent: i64, replaced: FrozenEntry) -> Verdict {
+        self.check_outputs(parent, vec![replaced], None).await
+    }
+
+    async fn check_outputs(
+        &self,
+        parent: i64,
+        replaced: Vec<FrozenEntry>,
+        outputs: Option<Vec<Struct>>,
+    ) -> Verdict {
         let intent = OperationIntent::new(OperationIntentParts {
             target: TableTarget {
                 ident: crate::iceberg::TableIdent::from_strs(["ns", "test"]).unwrap(),
@@ -203,7 +212,8 @@ impl Fixture {
             dependencies: Vec::new(),
             protocol: CommitProtocol::RewriteFiles {
                 output_spec_id: self.metadata.default_partition_spec_id(),
-                replaced: Arc::from([replaced]),
+                replaced: replaced.into(),
+                repartitioned: outputs.map(|tuples| Arc::new(RewritePartitions::fixture(tuples))),
             },
             shape: RequestShape::SnapshotProducing,
             summary: Default::default(),
@@ -368,24 +378,7 @@ async fn a_carried_replace_dv_does_not_become_an_overwrite_addition() {
 #[tokio::test]
 async fn multi_file_v2_positions_match_exact_spec_and_partition() {
     let mut fixture = Fixture::new(FormatVersion::V2);
-    let old_spec = fixture.metadata.default_partition_spec_id();
-    let same_tuple_other_spec = UnboundPartitionSpec::builder()
-        .add_partition_field(1, "other_region", Transform::Identity)
-        .unwrap()
-        .build();
-    fixture.metadata = fixture
-        .metadata
-        .clone()
-        .into_builder(None)
-        .add_partition_spec(same_tuple_other_spec)
-        .unwrap()
-        .set_default_partition_spec(-1)
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
-    let new_spec = fixture.metadata.default_partition_spec_id();
-    assert_ne!(old_spec, new_spec);
+    let (old_spec, new_spec) = evolve(&mut fixture);
     fixture
         .snapshot(12, 11, Operation::Overwrite, vec![added(position(None, 1))])
         .await;
@@ -425,4 +418,196 @@ async fn v1_skips_the_rewrite_files_validation_window() {
     let fixture = Fixture::new(FormatVersion::V1);
     let replaced = fixture.replaced(fixture.metadata.default_partition_spec_id(), 1);
     assert_eq!(fixture.check(99, replaced).await, Verdict::Holds);
+}
+
+fn evolve(fixture: &mut Fixture) -> (i32, i32) {
+    let old_spec = fixture.metadata.default_partition_spec_id();
+    let same_tuple_other_spec = UnboundPartitionSpec::builder()
+        .add_partition_field(1, "other_region", Transform::Identity)
+        .unwrap()
+        .build();
+    fixture.metadata = fixture
+        .metadata
+        .clone()
+        .into_builder(None)
+        .add_partition_spec(same_tuple_other_spec)
+        .unwrap()
+        .set_default_partition_spec(-1)
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let new_spec = fixture.metadata.default_partition_spec_id();
+    assert_ne!(old_spec, new_spec);
+    (old_spec, new_spec)
+}
+
+fn assert_scope_conflict(verdict: Verdict) {
+    assert_conflict(
+        verdict,
+        "Cannot commit, rewrite may change the scope of new equality delete: s3://bucket/equality.parquet",
+    );
+}
+
+#[tokio::test]
+async fn equality_delete_on_destination_can_hide_old_spec_rows_even_with_a_matching_input() {
+    let mut fixture = Fixture::new(FormatVersion::V2);
+    let (old, new) = evolve(&mut fixture);
+    fixture
+        .snapshot(12, 11, Operation::Delete, vec![added(equality())])
+        .await;
+    let original = fixture.replaced(old, 1);
+    assert_scope_conflict(
+        fixture
+            .check_outputs(12, vec![original.clone()], Some(vec![partition_tuple(1)]))
+            .await,
+    );
+    assert_eq!(
+        fixture
+            .check_outputs(12, vec![original.clone()], Some(vec![partition_tuple(2)]))
+            .await,
+        Verdict::Holds,
+    );
+    let current = FrozenEntry::new(
+        EntryIdentity::DataFile { path: OTHER.into() },
+        fixture.replaced(new, 1).facts().clone(),
+    )
+    .unwrap();
+    assert_scope_conflict(
+        fixture
+            .check_outputs(12, vec![original, current], Some(vec![partition_tuple(1)]))
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn equality_delete_on_source_can_restore_rows_only_while_live_in_that_partition() {
+    let mut fixture = Fixture::new(FormatVersion::V2);
+    fixture
+        .snapshot(12, 11, Operation::Overwrite, vec![added(equality())])
+        .await;
+    // The manifest is carried forward with the original owner.
+    fixture
+        .snapshot(
+            13,
+            12,
+            Operation::Replace,
+            vec![DeleteEntry {
+                file: equality(),
+                owner: Some(12),
+                sequence: 2,
+            }],
+        )
+        .await;
+    fixture.snapshot(14, 13, Operation::Overwrite, vec![]).await;
+    let (old, _) = evolve(&mut fixture);
+    for parent in [12, 13] {
+        assert_scope_conflict(
+            fixture
+                .check_outputs(
+                    parent,
+                    vec![fixture.replaced(old, 1)],
+                    Some(vec![partition_tuple(2)]),
+                )
+                .await,
+        );
+        assert_eq!(
+            fixture
+                .check_outputs(
+                    parent,
+                    vec![fixture.replaced(old, 2)],
+                    Some(vec![partition_tuple(1)])
+                )
+                .await,
+            Verdict::Holds,
+        );
+    }
+    assert_eq!(
+        fixture
+            .check_outputs(
+                14,
+                vec![fixture.replaced(old, 1)],
+                Some(vec![partition_tuple(2)])
+            )
+            .await,
+        Verdict::Holds,
+    );
+}
+
+#[tokio::test]
+async fn equality_uses_strict_sequence_on_each_side_after_spec_evolution() {
+    for on_input in [false, true] {
+        let mut fixture = Fixture::new(FormatVersion::V2);
+        let old = fixture.metadata.default_partition_spec_id();
+        if !on_input {
+            evolve(&mut fixture);
+        }
+        fixture
+            .snapshot(
+                12,
+                11,
+                Operation::Overwrite,
+                vec![DeleteEntry {
+                    file: equality(),
+                    owner: None,
+                    sequence: START.sequence_number,
+                }],
+            )
+            .await;
+        if on_input {
+            evolve(&mut fixture);
+        }
+        let input = fixture.replaced(old, 1);
+        assert_eq!(
+            fixture
+                .check_outputs(12, vec![input.clone()], Some(vec![partition_tuple(1)]))
+                .await,
+            Verdict::Holds
+        );
+        let mut older = input.facts().clone();
+        older.data_sequence = Some(0);
+        let older = FrozenEntry::new(input.identity().clone(), older).unwrap();
+        let verdict = fixture
+            .check_outputs(12, vec![older], Some(vec![partition_tuple(1)]))
+            .await;
+        if on_input {
+            assert_scope_conflict(verdict);
+        } else {
+            assert_eq!(verdict, Verdict::Holds);
+        }
+    }
+}
+
+#[tokio::test]
+async fn global_equality_delete_keeps_covering_rows_across_specs() {
+    let mut fixture = Fixture::new(FormatVersion::V2);
+    let input_spec = fixture.metadata.default_partition_spec_id();
+    fixture.metadata = fixture
+        .metadata
+        .clone()
+        .into_builder(None)
+        .add_default_partition_spec(UnboundPartitionSpec::builder().build())
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let global = delete_file("s3://bucket/global.parquet", 1)
+        .partition(Struct::empty())
+        .content(DataContentType::EqualityDeletes)
+        .equality_ids(Some(vec![1]))
+        .build()
+        .unwrap();
+    fixture
+        .snapshot(12, 11, Operation::Delete, vec![added(global)])
+        .await;
+    assert_eq!(
+        fixture
+            .check_outputs(
+                12,
+                vec![fixture.replaced(input_spec, 1)],
+                Some(vec![Struct::empty()])
+            )
+            .await,
+        Verdict::Holds
+    );
 }

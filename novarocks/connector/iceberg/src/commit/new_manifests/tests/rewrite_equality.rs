@@ -20,8 +20,7 @@ use std::collections::BTreeMap;
 use crate::commit::dependency::{self, ValidationInputs, Verdict};
 use crate::commit::fast_append::FastAppendPreparer;
 use crate::commit::model::{
-    ArtifactWriter, CommitProtocol, FileChanges, OperationIntent, OperationIntentParts,
-    RequestShape, StartSnapshot,
+    ArtifactWriter, FileChanges, OperationIntent, OperationIntentParts, RequestShape, StartSnapshot,
 };
 use crate::commit::overwrite::preparer_tests::data;
 use crate::commit::row_delta::RowDeltaPreparer;
@@ -41,7 +40,11 @@ async fn append(fixture: &Fixture, base: TableMetadata, path: &str, rows: u64) -
     fixture.stage(base, &intent, &FastAppendPreparer).await.0
 }
 
-fn install_rewrite(fixture: &Fixture, source: &TableMetadata, path: &str) -> Arc<AtomicUsize> {
+fn install_rewrite(
+    fixture: &Fixture,
+    source: &TableMetadata,
+    fragment: IcebergCommitFragment,
+) -> Arc<AtomicUsize> {
     let window = Arc::new(Window::default());
     let live = window.0.clone();
     let author = ConnectorPayloadRetentionGuard::from_byte_budget(window);
@@ -64,7 +67,7 @@ fn install_rewrite(fixture: &Fixture, source: &TableMetadata, path: &str) -> Arc
     )
     .unwrap();
 
-    let fragment = adapter.wrap_commit_fragment(data_fragment(path));
+    let fragment = adapter.wrap_commit_fragment(fragment);
     let encoded = encoder.encode_commit_fragment_payload(&fragment).unwrap();
     let mut original = Some(
         decoder
@@ -143,7 +146,7 @@ async fn b3_compact_rewrite_keeps_a_concurrent_equality_delete_applicable() {
 
     // The rewrite owns the whole contents of E. Its output arrives before B
     // changes, so the paid compact entry may only derive its age from E.
-    let retained = install_rewrite(&fixture, &source, &rewritten);
+    let retained = install_rewrite(&fixture, &source, data_fragment(&rewritten));
     assert!(retained.load(Ordering::SeqCst) > 0);
 
     let delete = DataFileBuilder::default()
@@ -178,10 +181,13 @@ async fn b3_compact_rewrite_keeps_a_concurrent_equality_delete_applicable() {
         start: Some(start),
         changes: FileChanges::default(),
         dependencies: Vec::new(),
-        protocol: CommitProtocol::RewriteFiles {
-            output_spec_id: 0,
-            replaced: replaced.into(),
-        },
+        protocol: crate::commit::selected_rewrite::rewrite_protocol(
+            &fixture.operation,
+            0,
+            replaced.into(),
+            0,
+        )
+        .unwrap(),
         shape: RequestShape::SnapshotProducing,
         summary: BTreeMap::new(),
         token: fixture.operation.token(),
@@ -262,4 +268,129 @@ async fn b3_compact_rewrite_keeps_a_concurrent_equality_delete_applicable() {
     let later = scan.iter().find(|file| file.path == later).unwrap();
     assert_eq!(later.data_sequence_number, Some(base_sequence));
     assert!(later.delete_files.is_empty());
+}
+
+#[tokio::test]
+async fn compact_destination_partition_survives_manifest_write_for_rebased_validation() {
+    use crate::commit::write_stack::domain::{IcebergArtifactPartition, IcebergDataFileArtifact};
+    use crate::commit::write_stack::test_support::sample_metrics;
+    use crate::delete_file::IcebergFileFormat;
+    use crate::iceberg::spec::{Literal, Transform, UnboundPartitionSpec};
+
+    let fixture = registered::fixture();
+    let metadata = fixture.metadata(FormatVersion::V2);
+    let location = metadata.location().to_owned();
+    let initial = append(
+        &fixture,
+        metadata,
+        &format!("{location}/data/old.parquet"),
+        5,
+    )
+    .await;
+    let spec = UnboundPartitionSpec::builder()
+        .add_partition_field(1, "new_id", Transform::Identity)
+        .unwrap()
+        .build();
+    let source = initial
+        .into_builder(None)
+        .add_default_partition_spec(spec)
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let spec_id = source.default_partition_spec_id();
+    let tuple = Struct::from_iter([Some(Literal::long(7))]);
+    let partition = IcebergArtifactPartition::try_new(
+        "new_id=7".to_owned(),
+        String::new(),
+        spec_id,
+        crate::write_descriptor::encode_partition_descriptor(&tuple, spec_id, &source).unwrap(),
+    )
+    .unwrap();
+    let fragment = IcebergCommitFragment::data_file(
+        IcebergDataFileArtifact::try_new(
+            format!("{location}/data/rewritten.parquet"),
+            IcebergFileFormat::Parquet,
+            partition,
+            sample_metrics(5, 4096),
+            None,
+        )
+        .unwrap(),
+    );
+    let live = install_rewrite(&fixture, &source, fragment);
+    let attempt = fixture.operation.begin_attempt().unwrap();
+    let replaced = ValidationInputs::new(&source, source.current_snapshot_id(), &attempt)
+        .live_set()
+        .await
+        .unwrap()
+        .values()
+        .map(|entry| entry.frozen.clone())
+        .collect::<Vec<_>>();
+    let seed = fixture.intent(&source, "main", Vec::new());
+    let intent = OperationIntent::new(OperationIntentParts {
+        target: seed.target().clone(),
+        target_ref: "main".into(),
+        start: seed.start(),
+        changes: FileChanges::default(),
+        dependencies: Vec::new(),
+        protocol: crate::commit::selected_rewrite::rewrite_protocol(
+            &fixture.operation,
+            0,
+            replaced.into(),
+            spec_id,
+        )
+        .unwrap(),
+        shape: RequestShape::SnapshotProducing,
+        summary: BTreeMap::new(),
+        token: fixture.operation.token(),
+    })
+    .unwrap()
+    .with_compact_stage(0)
+    .unwrap();
+    let mut engine = StagingEngine::begin(
+        StagingBase::Existing {
+            metadata: source.clone(),
+            metadata_location: format!("{location}/metadata/base.json"),
+        },
+        &intent,
+        &attempt,
+    )
+    .unwrap();
+    engine
+        .stage(&CompactRewritePreparer {
+            operation: fixture.operation.clone(),
+            stage: 0,
+        })
+        .await
+        .unwrap();
+    engine.freeze().unwrap();
+    // The compact entries have been consumed. A conflict must still be visible
+    // to the next validation, with the destination tuple held by the intent.
+    assert!(live.load(Ordering::SeqCst) > 0);
+    let delete = DataFileBuilder::default()
+        .content(DataContentType::EqualityDeletes)
+        .file_path(format!("{location}/data/equality.parquet"))
+        .file_format(DataFileFormat::Parquet)
+        .record_count(1)
+        .file_size_in_bytes(100)
+        .partition_spec_id(spec_id)
+        .partition(tuple)
+        .equality_ids(Some(vec![1]))
+        .build()
+        .unwrap();
+    let delta = fixture.intent(
+        &source,
+        "main",
+        vec![AddedContent::new_logical_data(delete, spec_id).unwrap()],
+    );
+    let (winner, _) = fixture.stage(source, &delta, &RowDeltaPreparer).await;
+    let verdict = dependency::validate(&intent, &winner, winner.current_snapshot_id(), &attempt)
+        .await
+        .unwrap();
+    let Verdict::ValidationConflict(failure) = verdict else {
+        panic!("Expected a conflict for the new destination delete, found {verdict:?}");
+    };
+    assert!(failure.message().contains("scope of new equality delete"));
+    drop(intent);
+    assert_eq!(live.load(Ordering::SeqCst), 0);
 }

@@ -173,14 +173,25 @@ const COLUMNS: [(&str, DataType); 7] = [
 /// A projected estimate can be fractional or unknown.
 pub(super) enum DisplayStatistics {
     Stored(TableStatisticsSummary),
+    Unknown(Vec<arrow::datatypes::FieldRef>),
     Projected(novarocks_sql::compiler::SqlOutputEstimates),
 }
 
 type NumericOutput = ColumnOutput<(Kind, f64)>;
 
 impl DisplayStatistics {
+    pub(super) fn from_read(
+        summary: Option<TableStatisticsSummary>,
+        fields: &arrow::datatypes::Fields,
+    ) -> Self {
+        match summary {
+            Some(summary) => Self::Stored(summary),
+            None => Self::Unknown(crate::application::sql_visible_columns(fields)),
+        }
+    }
     fn row_count(&self) -> Option<f64> {
         match self {
+            Self::Unknown(_) => None,
             Self::Stored(summary) => Some(summary.row_count as f64),
             Self::Projected(output) => output.row_count,
         }
@@ -188,6 +199,7 @@ impl DisplayStatistics {
 
     fn len(&self) -> usize {
         match self {
+            Self::Unknown(columns) => columns.len(),
             Self::Stored(summary) => summary.columns.len(),
             Self::Projected(output) => output.columns.len(),
         }
@@ -195,6 +207,16 @@ impl DisplayStatistics {
 
     fn column(&self, row: usize) -> (&str, NumericOutput) {
         match self {
+            Self::Unknown(columns) => (
+                columns[row].name(),
+                ColumnOutput {
+                    data_size: None,
+                    ndv: None,
+                    nulls: None,
+                    low: None,
+                    high: None,
+                },
+            ),
             Self::Stored(summary) => {
                 let column = &summary.columns[row];
                 let output = normalize_with(summary.row_count, column, |kind, value| {

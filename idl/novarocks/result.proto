@@ -55,6 +55,7 @@ enum RenderTypeKind {
   T_DIGEST = 30;
   SET_DIGEST = 31;
   COLOR = 32;
+  IP_ADDRESS = 33;
 }
 enum RenderTimeUnit {
   RENDER_TIME_UNIT_UNSPECIFIED = 0;

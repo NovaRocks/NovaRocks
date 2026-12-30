@@ -34,6 +34,7 @@ pub enum ValueLogicalType {
     SetDigest,
     LargeInt,
     Uuid,
+    IpAddress,
     Color,
     Number,
     JsonPath,
@@ -58,6 +59,7 @@ impl ValueLogicalType {
             Self::SetDigest => Some("setdigest"),
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
+            Self::IpAddress => Some("ipaddress"),
             Self::Color => Some("color"),
             Self::Number => Some("number"),
             Self::JsonPath => Some("jsonpath"),
@@ -78,6 +80,7 @@ impl ValueLogicalType {
             "setdigest" => Ok(Self::SetDigest),
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
+            "ipaddress" => Ok(Self::IpAddress),
             "color" => Ok(Self::Color),
             "number" => Ok(Self::Number),
             "jsonpath" => Ok(Self::JsonPath),
@@ -101,7 +104,9 @@ impl ValueLogicalType {
             Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
-            Self::LargeInt | Self::Uuid => matches!(data_type, DataType::FixedSizeBinary(16)),
+            Self::LargeInt | Self::Uuid | Self::IpAddress => {
+                matches!(data_type, DataType::FixedSizeBinary(16))
+            }
         };
         if valid {
             Ok(())
@@ -653,6 +658,7 @@ mod tests {
             (ValueLogicalType::Color, DataType::Int32),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
+            (ValueLogicalType::IpAddress, DataType::FixedSizeBinary(16)),
         ] {
             let typed =
                 FunctionValueType::try_with_logical_type(carrier.clone(), false, logical).unwrap();

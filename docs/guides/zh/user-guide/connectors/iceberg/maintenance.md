@@ -32,7 +32,7 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 | `OPTIMIZE` 文件大小阈值 | ✅ | `file_size_threshold` 默认 100MB |
 | `TRUNCATE TABLE` | ✅ | [清空主分支](../../sql-statements/truncate-table.md)，含不可见行，返回无计数的命令完成 |
 | `EXECUTE expire_snapshots` | ✅ | 保留期、分支与标签保留规则，可清理未使用的 schema 和 partition spec |
-| `EXECUTE remove_orphan_files` | ✅ | REST 表内扫描，按保留期与完整有效文件名集合判定 |
+| `EXECUTE remove_orphan_files` | ✅ | REST 与 Native Glue 表内扫描，按保留期与完整有效文件名集合判定 |
 | `EXECUTE optimize_manifests` | ✅ | 聚簇重写数据 manifest，实际重写时返回四行指标 |
 | 独立 deletion-vector 压实 | 已退役 | `OPTIMIZE` 仍会应用所选数据文件上的删除 |
 | 批量转换 V2 位置删除文件为 V3 删除向量 | ❌ | 与[升级表格式](format-versions.md#版本升级)分开判断 |
@@ -106,6 +106,20 @@ SELECT id,amount FROM sales ORDER BY id;
 - 403 只说明该次读取被拒绝。删除过程失败时先保存错误、已报告的删除量和仍可用文件清单，不能假定它一次也没删。过期提交与文件清理分开核实，结论未定就按[原发布证据](lake-publication.md#不确定提交)停手。
 
 只要旧快照和数据仍可读取，就可以[按版本查行](time-travel.md)，另建独占目标表，显式选择所需列并逐行对账。查询历史不会移动 main。当前没有通用的快照回滚命令，CTAS 也不会恢复原表身份、引用或已丢失的物理文件。
+
+## Native Glue 基表
+
+对有独立存储目录的测试表，可以按顺序执行下列操作。先检查结果和快照历史，再决定是否清理。最后两条可能永久删除文件。
+
+```sql
+ALTER TABLE lake.demo_shop.sales EXECUTE optimize;
+ALTER TABLE lake.demo_shop.sales EXECUTE optimize_manifests;
+SELECT snapshot_id, operation FROM lake.demo_shop."sales$snapshots";
+ALTER TABLE lake.demo_shop.sales EXECUTE expire_snapshots(retention_threshold => '10d', retain_last => 2);
+ALTER TABLE lake.demo_shop.sales EXECUTE remove_orphan_files(retention_threshold => '10d');
+```
+
+整理遇到并发写入时会重新检查待替换文件。分区定义发生变化时，若并发等值删除对原文件与新文件的作用范围不同，整理失败。确认没有未决提交后，可从新快照重新执行整理。清理日志报告残留时，应先核对当前引用和文件，再决定如何处理残留。
 
 ## 执行边界
 

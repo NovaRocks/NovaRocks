@@ -422,6 +422,12 @@ T、E 表示输入的元素类型。返回空数组时类型仍存在。可用 `
 
 `SELECT contains(ARRAY[1,NULL],3)` 得到 NULL。
 
+`contains(varchar, ipaddress) → boolean`
+
+判断 [IP 地址](../sql-language/types.md#ip-地址)是否在 CIDR 网段内。`192.0.2.0/24` 这类点分 IPv4 网段的前缀为 0 到 32，主机位须为零。冒号写法的前缀为 0 到 128，不检查其余位。`0.0.0.0/0` 只包含 IPv4 地址，`::/0` 包含全部地址。网段无效时报错。
+
+`SELECT contains('192.0.2.0/24', IPADDRESS '192.0.2.7')` 得到 true。
+
 ### `contains_sequence`
 
 <!-- doc:function -->

@@ -75,10 +75,6 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
         &aggregate_state_create_documents(&storage).unwrap(),
     )
     .unwrap();
-    properties.insert(
-        crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY.into(),
-        "false".into(),
-    );
     properties.insert("write.row-lineage".into(), "true".into());
     use crate::catalog::admission_test_support::{
         load_static_fixture_table, publish_catalog_fixture_with_owner,

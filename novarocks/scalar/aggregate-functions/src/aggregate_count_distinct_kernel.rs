@@ -551,6 +551,7 @@ pub(super) fn supports_variant_count<E>(
 fn nominal_key_supported(domain: ValueLogicalType, ty: &DataType, nested: bool) -> bool {
     match domain {
         ValueLogicalType::Color => matches!(ty, DataType::Int32),
+        ValueLogicalType::IpAddress => matches!(ty, DataType::FixedSizeBinary(16)),
         ValueLogicalType::LargeInt => nested && matches!(ty, DataType::FixedSizeBinary(16)),
         _ => false,
     }
@@ -716,6 +717,11 @@ pub(super) fn validate_contract(
                 | DataType::Decimal256(..) => {
                     work.step().map_err(compile_failure)?;
                     true
+                }
+                // Only an admitted nominal domain gives these bytes a key.
+                DataType::FixedSizeBinary(16) => {
+                    work.step().map_err(compile_failure)?;
+                    source.logical_type() != ValueLogicalType::Physical
                 }
                 ty @ (DataType::List(_) | DataType::Struct(_)) => {
                     nested_supported(source.value_type(), ty, work)?

@@ -3993,6 +3993,7 @@ dependencies = [
  "novarocks-test-support",
  "percent-encoding",
  "prost 0.13.5",
+ "quick-xml 0.42.0",
  "rcgen",
  "reqwest",
  "rustls",
@@ -5635,6 +5636,7 @@ dependencies = [
  "arrow-schema",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "h2",
  "http",
  "ldap3",
@@ -5959,6 +5961,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
  "rand 0.8.8",
 ]
 

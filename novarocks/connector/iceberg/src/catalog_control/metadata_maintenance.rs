@@ -466,7 +466,7 @@ impl MaintenanceEngine {
             .for_request(context.clone());
         let catalog = Arc::clone(self.runtime.novarocks_catalog());
         let Ok(observed) = catalog
-            .load_complete_metadata_for_read(target.clone(), binding)
+            .load_complete_metadata_for_read(target.clone(), binding.clone())
             .await
         else {
             return Ok(original);
@@ -476,7 +476,7 @@ impl MaintenanceEngine {
         }
         let Some(observation) = descriptor
             .attribution
-            .observe_table_metadata(&observed.metadata)
+            .observe_at_pointer(&observed.metadata, Some(&observed.metadata_location))
         else {
             return Ok(original);
         };
@@ -498,6 +498,11 @@ impl MaintenanceEngine {
             ..
         } = journal.catalog_entry_outcome(entry)
         {
+            if let crate::commit::publication_descriptor::AttributionPlan::Glue(facts) =
+                &descriptor.attribution
+            {
+                crate::catalog::glue::update::retire(&facts.expired, &binding).await;
+            }
             if let Some((operation, roots)) = receipt.artifact_cleanup {
                 // IRU-5 owned-output cleanup is separate from snapshot GC. It
                 // retains the original operation and exact frozen roots.
@@ -513,7 +518,9 @@ impl MaintenanceEngine {
                 };
                 // This is a fresh diagnostic chain starting point, never a
                 // substitute verdict or a planning-base predecessor claim.
-                proof.metadata_location = Some(Arc::from(observed.metadata_location));
+                if observed.glue.is_none() {
+                    proof.metadata_location = Some(Arc::from(observed.metadata_location));
+                }
                 let marker = String::from_utf8(
                     canonical_json(&self.marker(plan, &payload), "maintenance marker")?.to_vec(),
                 )
@@ -988,7 +995,7 @@ impl MaintenanceEngine {
                 let location = loaded.table.metadata_location().ok_or_else(|| {
                     invalid("Expiration requires an authoritative metadata location")
                 })?;
-                let request = crate::commit::staging::freeze_existing_change(
+                let request = crate::commit::staging::freeze_observed_change(
                     ident.clone(),
                     "main",
                     metadata,
@@ -997,6 +1004,7 @@ impl MaintenanceEngine {
                     AttemptToken::new(operation.token(), ordinal),
                     change,
                     context,
+                    loaded.glue.clone(),
                 )
                 .map_err(iceberg_error)?;
                 Ok(Some((retention, request)))

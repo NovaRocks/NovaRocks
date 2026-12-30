@@ -46,6 +46,7 @@ pub(crate) mod arrow_raw;
 pub mod carrier;
 pub mod control;
 pub mod error;
+pub mod ip_address;
 pub mod reachability;
 pub mod uuid;
 

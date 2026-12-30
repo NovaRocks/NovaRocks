@@ -355,13 +355,15 @@ impl StatisticsReadAction {
                         }
                         checked = target.check_show_stats(&access, &fields) => checked?,
                     };
-                    source.clone().read(cpu.clone(), metadata).await
+                    let enabled = novarocks_query::preparation::statistics::statistics_enabled(planning.binding(), &context)
+                        .map_err(connector_error)?;
+                    source.clone().read(enabled, cpu.clone(), metadata).await
                         .map_err(|error| target_error(error, &target))?;
                 }
                 let result = read_summary(is_mv,source, cpu, planning.clone(), target.clone(), context.clone()).await
                     .map_err(|error| target_error(error, &target))?;
                 if !check_policies {
-                    return Ok(DisplayStatistics::Stored(result.summary));
+                    return Ok(DisplayStatistics::from_read(result.summary,result.binding.metadata.schema().fields()));
                 }
                 let projection = projection.ok_or_else(|| service_error("SHOW STATS requires its statement planner"))?;
                 projection.project(&target, &access, result, planning, context).await

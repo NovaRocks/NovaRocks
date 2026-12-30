@@ -33,22 +33,22 @@ cnt
 cnt
 250
 
+-- query 31
+-- types	bigint
+cnt
+100000
+
 -- query 34
 -- types	bigint
 cnt
 100000
 
--- query 37
--- types	bigint
-cnt
-100000
-
--- query 45
+-- query 42
 -- types	bigint
 cnt
 200
 
--- query 47
+-- query 44
 -- types	bigint
 cnt
 200

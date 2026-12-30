@@ -51,7 +51,7 @@ arrow = { workspace = true, features = ["prettyprint", "ipc", "ipc_compression"]
 async-trait.workspace = true
 bytes.workspace = true
 crc32fast = "1"
-flate2 = "1.1.5"
+flate2.workspace = true
 futures.workspace = true
 hashbrown.workspace = true
 ordered-float = "4"

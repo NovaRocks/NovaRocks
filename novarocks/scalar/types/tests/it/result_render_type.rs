@@ -109,40 +109,42 @@ fn color_and_integer_require_distinct_declarations_on_int32_storage() {
 }
 
 #[test]
-fn uuid_render_declaration_authenticates_the_nominal_type_and_width() {
-    let render = RenderField {
-        render_type: RenderType::Uuid,
-        nullable: true,
-        presentation: RenderPresentation::TrinoValue,
-    };
-    for (logical, valid) in [
-        (ValueLogicalType::Uuid, true),
-        (ValueLogicalType::LargeInt, false),
-        (ValueLogicalType::Physical, false),
+fn sixteen_byte_render_declarations_authenticate_the_nominal_type_and_width() {
+    for (render_type, expected) in [
+        (RenderType::Uuid, ValueLogicalType::Uuid),
+        (RenderType::IpAddress, ValueLogicalType::IpAddress),
     ] {
-        let declaration =
-            FunctionValueType::try_with_logical_type(DataType::FixedSizeBinary(16), true, logical)
-                .unwrap();
-        assert_eq!(
-            render_field_matches_declaration(&render, &declaration),
-            valid
-        );
+        let render = RenderField {
+            render_type,
+            nullable: true,
+            presentation: RenderPresentation::TrinoValue,
+        };
+        for logical in [
+            ValueLogicalType::Uuid,
+            ValueLogicalType::IpAddress,
+            ValueLogicalType::LargeInt,
+            ValueLogicalType::Physical,
+        ] {
+            let declaration = FunctionValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(16),
+                true,
+                logical,
+            )
+            .unwrap();
+            assert_eq!(
+                render_field_matches_declaration(&render, &declaration),
+                logical == expected
+            );
+        }
+        for carrier in [DataType::FixedSizeBinary(15), DataType::Binary] {
+            assert!(!render_field_matches_storage(&render, &carrier, true));
+        }
+        assert!(!render_field_matches_storage(
+            &render,
+            &DataType::FixedSizeBinary(16),
+            false
+        ));
     }
-    assert!(!render_field_matches_storage(
-        &render,
-        &DataType::FixedSizeBinary(15),
-        true
-    ));
-    assert!(!render_field_matches_storage(
-        &render,
-        &DataType::Binary,
-        true
-    ));
-    assert!(!render_field_matches_storage(
-        &render,
-        &DataType::FixedSizeBinary(16),
-        false
-    ));
 }
 
 #[test]

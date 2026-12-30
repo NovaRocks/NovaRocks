@@ -339,6 +339,10 @@ impl<'a> HashNode<'a> {
             (ValueKind::Nominal(ValueLogicalType::Uuid), DataType::FixedSizeBinary(16)) => {
                 HashShape::Leaf(15, Kind::Uuid)
             }
+            // Trino hashes the two halves of an address as it does for UUID.
+            (ValueKind::Nominal(ValueLogicalType::IpAddress), DataType::FixedSizeBinary(16)) => {
+                HashShape::Leaf(21, Kind::Uuid)
+            }
             (ValueKind::Nominal(ValueLogicalType::Json), DataType::LargeBinary) => {
                 HashShape::Leaf(16, Kind::Json)
             }

@@ -68,6 +68,21 @@ pub struct ResolvedStatisticsTable {
     pub incarnation: LocalConnectorBindingEpoch,
 }
 
+impl ResolvedStatisticsTable {
+    pub(super) fn validate_binding(
+        &self,
+        statistics: &dyn ConnectorStatistics,
+    ) -> Result<(), StatisticsResolutionFailure> {
+        if statistics.descriptor().catalog_name != *self.table.owner() {
+            return Err(StatisticsResolutionFailure::OwnerMismatch);
+        }
+        if statistics.incarnation() != self.incarnation {
+            return Err(StatisticsResolutionFailure::IncarnationMismatch);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ResolvedCacheKey {
     catalog_name: CatalogName,
@@ -105,12 +120,7 @@ impl UnifiedStatisticsResolver {
         metrics: StatisticsMetricRequest,
         context: ConnectorRequestContext,
     ) -> Result<Arc<StatisticsEvidence>, StatisticsResolutionFailure> {
-        if statistics.descriptor().catalog_name != *table.table.owner() {
-            return Err(StatisticsResolutionFailure::OwnerMismatch);
-        }
-        if statistics.incarnation() != table.incarnation {
-            return Err(StatisticsResolutionFailure::IncarnationMismatch);
-        }
+        table.validate_binding(statistics)?;
         let key = ResolvedCacheKey {
             catalog_name: table.table.owner().clone(),
             incarnation: table.incarnation,

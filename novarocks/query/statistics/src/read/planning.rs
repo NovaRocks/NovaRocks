@@ -154,6 +154,8 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
         pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<DisplayStatistics, QueryServiceError> {
+        let display =
+            DisplayStatistics::from_read(result.summary, result.binding.metadata.schema().fields());
         let execution = &read.execution;
         let capacity = execution
             .result_capacity()
@@ -273,21 +275,21 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
                 .await,
         )?;
         if !bound.policy_applied() {
-            return Ok(DisplayStatistics::Stored(result.summary));
+            return Ok(display);
         }
         catalog
             .check_relation_access(&bound.take_relation_access())
             .await
             .map_err(compile_error)?;
+        let DisplayStatistics::Stored(summary) = display else {
+            return Ok(display);
+        };
         execution
             .cancellation()
             .within_planning_limit(
                 async {
-                    let estimates = receive(
-                        read.cpu
-                            .logical_estimates(bound, binding, result.summary)
-                            .await,
-                    )?;
+                    let estimates =
+                        receive(read.cpu.logical_estimates(bound, binding, summary).await)?;
                     Ok(DisplayStatistics::Projected(estimates))
                 },
                 compile_error,

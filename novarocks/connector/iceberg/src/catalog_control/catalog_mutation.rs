@@ -66,7 +66,6 @@ use crate::reconcile_payload::{
     ICEBERG_MUTATION_EVIDENCE_VERSION, IcebergMutationEvidenceTarget, IcebergMutationEvidenceV1,
     decode_mutation_evidence, encode_mutation_evidence,
 };
-use crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY;
 
 #[path = "catalog_mutation/async_existing.rs"]
 mod async_existing;
@@ -2212,10 +2211,7 @@ pub(crate) fn reserved_property(key: &str) -> Option<&'static str> {
     ) {
         return Some("Iceberg internal metadata key");
     }
-    if matches!(
-        key,
-        "novarocks.maintenance.enabled" | COLLECT_ON_WRITE_PROPERTY
-    ) {
+    if key == "novarocks.maintenance.enabled" {
         return None;
     }
     key.starts_with("novarocks.")
@@ -8015,7 +8011,6 @@ mod tests {
         assert!(reserved_property("format-version").is_some());
         assert!(reserved_property("novarocks.table.key_columns").is_some());
         assert_eq!(reserved_property("novarocks.maintenance.enabled"), None);
-        assert_eq!(reserved_property(COLLECT_ON_WRITE_PROPERTY), None);
         assert!(reserved_property("novarocks.statistics.future").is_some());
         assert_eq!(reserved_property("write.parquet.compression-codec"), None);
     }
@@ -11668,7 +11663,6 @@ mod tests {
             "delete_after_commit_enabled",
             "extra_properties",
             "maintenance_enabled",
-            "statistics_collect_on_write",
         ] {
             assert_eq!(declaration(name).default_value(), &V::Null, "{name}");
         }
@@ -11686,7 +11680,7 @@ mod tests {
             .iter()
             .map(|property| property.name())
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 13);
         let unsupported = [
             "sorted_by",
             "compression_codec",
@@ -11866,7 +11860,6 @@ mod tests {
             "write.target-file-size-bytes",
             "gc.enabled",
             "write.data.path",
-            "novarocks.statistics.collect-on-write",
             "novarocks.maintenance.enabled",
             "current-schema-id",
             "novarocks.table.key_columns",
@@ -12161,12 +12154,6 @@ mod tests {
                 V::Varchar("s3://warehouse/data-α".into()),
                 "write.data.path",
                 "s3://warehouse/data-α",
-            ),
-            (
-                "statistics_collect_on_write",
-                V::Boolean(false),
-                "novarocks.statistics.collect-on-write",
-                "false",
             ),
             (
                 "maintenance_enabled",
