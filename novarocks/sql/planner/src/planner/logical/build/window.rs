@@ -30,6 +30,15 @@ use crate::planner::payload::*;
 
 use super::output::plan_output_columns;
 
+fn row_producer(item: &ProjectItem, factory: &ColumnRefFactory) -> Option<ColumnId> {
+    // GROUP BY ordinals may have replaced the entire field access with a key.
+    // A projected key already contains the field value.
+    if matches!(item.expr.kind, ExprKind::ColumnRef { .. }) {
+        return None;
+    }
+    factory.row_producers.get(&item.output_column_id).copied()
+}
+
 /// Build Window + Project nodes if the projection contains window functions,
 /// otherwise just a Project node.
 pub(super) fn build_window_and_project(
@@ -41,7 +50,7 @@ pub(super) fn build_window_and_project(
     let mut project_items = dedup_project_item_output_ids(project_items, factory)?;
     if !project_items
         .iter()
-        .any(|item| factory.row_producers.contains_key(&item.output_column_id))
+        .any(|item| row_producer(item, factory).is_some())
     {
         return project_with_windows(input, project_items, factory, control);
     }
@@ -50,7 +59,7 @@ pub(super) fn build_window_and_project(
     let mut producers = std::collections::HashSet::new();
     let mut inner = Vec::new();
     for item in &mut project_items {
-        if let Some(&id) = factory.row_producers.get(&item.output_column_id) {
+        if let Some(id) = row_producer(item, factory) {
             let ExprKind::FunctionCall { args, .. } = &mut item.expr.kind else {
                 return Err("ROW projection lost its field expression".to_owned().into());
             };
