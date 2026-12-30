@@ -286,7 +286,7 @@ impl CatalogCompletionState {
             control,
         };
         let mut needs = prepare_calls(
-            CallSource::Query(&self.query),
+            CallSource::Query(&self.query, &self.policy_root),
             self.current_catalog.as_deref(),
             &self.current_database,
             parameters,
@@ -298,14 +298,12 @@ impl CatalogCompletionState {
         // Walk resolved references rather than discovery rounds. Two incoming
         // paths can share a catalog fact but need different argument sessions.
         let mut seen = HashSet::new();
-        let mut pending = std::collections::VecDeque::from([(
-            &self.root_references,
-            self.policy_root.subject.clone(),
-        )]);
+        let mut pending =
+            std::collections::VecDeque::from([(&self.root_references, self.policy_root.clone())]);
         for occurrence in &self.discovery.bindings.occurrences {
             let relation = &occurrence.request.relation;
             for expression in &occurrence.expressions {
-                let subject = &expression.context.subject;
+                let subject = &expression.context;
                 pending.push_back((&expression.references, subject.clone()));
                 let next = u32::try_from(needs.len())
                     .ok()
@@ -330,7 +328,7 @@ impl CatalogCompletionState {
                 let Some(CatalogEntry::View(view)) = catalog.entries.get(&key.key) else {
                     continue;
                 };
-                let Some(subject) = incoming.for_view(view, &catalog)? else {
+                let Some(subject) = incoming.subject.for_view(view, &catalog)? else {
                     continue;
                 };
                 // One statement resolves each owner once. The statement snapshot
@@ -339,11 +337,12 @@ impl CatalogCompletionState {
                     super::CheckSubject::Statement => None,
                     super::CheckSubject::Explicit(identity) => Some(identity.user().clone()),
                 };
-                if !seen.insert((&view.identity, owner)) {
+                let context = incoming.enter(subject, semantics);
+                if !seen.insert((&view.identity, owner, context.delegated)) {
                     continue;
                 }
                 if let Some(children) = self.view_references.get(&view.identity) {
-                    pending.push_back((children, subject.clone()));
+                    pending.push_back((children, context.clone()));
                 }
                 let Ok(query) = novarocks_sql_parser::parser::parse_query(&view.raw_sql) else {
                     continue;
@@ -360,11 +359,11 @@ impl CatalogCompletionState {
                         SqlCompileError::InvalidRequest("too many table_changes calls".into())
                     })?;
                 needs.extend(prepare_calls(
-                    CallSource::Query(&query),
+                    CallSource::Query(&query, &context),
                     Some(&view.default_catalog),
                     &view.default_database,
                     None,
-                    Some((view, &subject)),
+                    Some((view, &context)),
                     &input,
                     next,
                 )?);
@@ -988,7 +987,7 @@ impl<'a> CatalogNeedCollector<'a> {
             ast::Relation::TableSubquery(node) => self.collect_query(&node.query, scope),
             ast::Relation::Lateral(node) => self.collect_query(&node.query, scope),
             ast::Relation::TableFunction(invocation) => {
-                if super::table_changes::is_table_changes(&invocation.name) {
+                if super::table_changes::is_catalog_function(&invocation.name) {
                     self.has_table_changes = true;
                     if let Some(catalogs) = &mut self.qualification_requests
                         && let Some(catalog) = super::table_changes::catalog_candidate(
@@ -2015,7 +2014,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         invocation: &ast::TableFunctionInvocation,
         catalog: Option<&str>,
         stored_view: Option<&TableIdentity>,
-        subject: &super::CheckSubject,
+        subject: &super::CheckContext,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
         let missing = || super::table_changes::function_not_found(&invocation.name);
         let instance = super::table_changes::catalog_candidate(

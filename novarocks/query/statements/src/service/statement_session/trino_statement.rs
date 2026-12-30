@@ -6,6 +6,7 @@ pub(crate) mod prepared_description;
 
 use super::*;
 
+mod catalog_procedure;
 mod kill_query;
 use crate::service::{
     CommandContextInput, CommandPlan, operation_access, preparation_plan, product_plan,
@@ -870,7 +871,7 @@ impl CoordinatorQuerySession {
             }
             Prep::Call(node) => {
                 return self
-                    .execute_trino_call(node, CommandEntry { statement, input })
+                    .execute_trino_call(source, node, CommandEntry { statement, input })
                     .await;
             }
             Prep::SetViewAuthorization(node) => {
@@ -1390,6 +1391,7 @@ impl CoordinatorQuerySession {
 
     async fn execute_trino_call(
         &self,
+        source: Arc<str>,
         syntax: ast::TrinoCall,
         entry: CommandEntry,
     ) -> Result<StatementResult, QueryServiceError> {
@@ -1399,8 +1401,9 @@ impl CoordinatorQuerySession {
             input,
         } = entry;
         if !crate::sql::materialized_view::owns_typed_call(&syntax.name) {
-            let error = crate::sql::trino_admission::procedure_not_registered(&syntax.name);
-            return Ok(self.governed_typed_error(error, statement));
+            return self
+                .execute_catalog_procedure(source, syntax, CommandEntry { statement, input })
+                .await;
         }
         let command = match PreparedMaintenanceCall::from_trino(&syntax) {
             Ok(call) => Arc::new(call),

@@ -95,6 +95,14 @@ pub struct BoundColumn {
     pub nullable: bool,
 }
 impl ColumnFacts {
+    pub(crate) fn output_name(&self, native: bool) -> String {
+        if native {
+            self.name.clone()
+        } else {
+            self.name.to_lowercase()
+        }
+    }
+
     pub fn bind(
         &self,
         options: TypeOptions,

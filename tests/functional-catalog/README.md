@@ -1550,6 +1550,7 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/metadata_mapping`
 - `sql-case:mysql/metadata_names`
 - `sql-case:mysql/metadata_zero`
+- `sql-case:mysql/native_sql`
 - `sql-case:mysql/orders`
 - `sql-case:mysql/pushdown`
 - `sql-case:mysql/receipt` (paused: INSERT requires the MySQL write connector.)

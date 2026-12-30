@@ -1419,16 +1419,16 @@ impl<'a> super::AnalyzerContext<'a> {
         invocation: &ast::TableFunctionInvocation,
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
-        if crate::compiler::table_changes::is_table_changes(&invocation.name) {
+        if crate::compiler::table_changes::is_catalog_function(&invocation.name) {
             let context = self.factory.borrow().access.context();
-            let resolved =
-                self.catalog
-                    .resolve_table_changes(invocation, None, None, &context.subject)?;
+            let resolved = self
+                .catalog
+                .resolve_table_changes(invocation, None, None, &context)?;
             self.factory
                 .borrow_mut()
                 .access
                 .unknown_policy_source(crate::planning::mv::SqlMvUnknownSourceKind::TableChanges);
-            self.factory.borrow_mut().access.table_changes(&resolved);
+            self.factory.borrow_mut().access.catalog_function(&resolved);
             let alias_name = alias.map(|alias| alias.name.value.clone());
             let column_aliases = alias
                 .map(|alias| alias.columns.to_vec())

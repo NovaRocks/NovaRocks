@@ -1165,6 +1165,12 @@ impl MvRefreshPreparationIo {
             );
         let mut facts = Vec::with_capacity(needs.len());
         for need in &needs {
+            if need.is_query() {
+                return Err(connector_error(ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
+                    "Opaque table queries are not supported in materialized view refresh",
+                )));
+            }
             // Nested calls produce ordered access records in the owning
             // view's context. Only direct calls use the outer subject here.
             if need.requires_early_authorization() {

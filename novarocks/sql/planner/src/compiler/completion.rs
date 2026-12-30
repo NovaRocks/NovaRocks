@@ -536,6 +536,9 @@ pub enum ConnectorReadRelationNeed {
         from_snapshot_id: i64,
         to_snapshot_id: i64,
     },
+    TableFunction {
+        relation: TableIdentity,
+    },
     TableChanges {
         relation: TableIdentity,
         occurrence: novarocks_sql_parser::Span,
@@ -584,6 +587,7 @@ impl ConnectorReadRelationNeed {
             | Self::FrozenInputSet { relation, .. }
             | Self::Metadata { relation, .. }
             | Self::Delta { relation, .. }
+            | Self::TableFunction { relation }
             | Self::TableChanges { relation, .. }
             | Self::MvTarget { relation, .. }
             | Self::MvContentTarget { relation, .. }
@@ -600,7 +604,9 @@ impl ConnectorReadRelationNeed {
             | Self::MvContentTarget { .. } => ConnectorReadRelationKind::Table,
             Self::Metadata { .. } => ConnectorReadRelationKind::SystemTable,
             Self::Delta { .. } => ConnectorReadRelationKind::ChangeWindow,
-            Self::TableChanges { .. } => ConnectorReadRelationKind::TableFunction,
+            Self::TableFunction { .. } | Self::TableChanges { .. } => {
+                ConnectorReadRelationKind::TableFunction
+            }
         }
     }
 }
@@ -630,6 +636,7 @@ impl fmt::Debug for ConnectorReadRelationNeed {
                     .field("from_snapshot_id", from_snapshot_id)
                     .field("to_snapshot_id", to_snapshot_id);
             }
+            Self::TableFunction { .. } => {}
             Self::TableChanges {
                 occurrence,
                 start_snapshot_id,
@@ -1052,7 +1059,8 @@ fn validate_connector_relation(
         ConnectorReadRelationNeed::MvContentTarget {
             target_snapshot_id, ..
         } => *target_snapshot_id < 0,
-        ConnectorReadRelationNeed::TableChanges { .. }
+        ConnectorReadRelationNeed::TableFunction { .. }
+        | ConnectorReadRelationNeed::TableChanges { .. }
         | ConnectorReadRelationNeed::PinnedFileSet { .. } => false,
     };
     if invalid_snapshot {
@@ -1091,6 +1099,7 @@ pub(super) fn connector_relation_need_from_sql_scan(
             from_snapshot_id: *from_snapshot_id,
             to_snapshot_id: *to_snapshot_id,
         },
+        SqlScanKind::TableFunction=> ConnectorReadRelationNeed::TableFunction {relation},
         SqlScanKind::TableChanges {
             occurrence,
             start_snapshot_id,

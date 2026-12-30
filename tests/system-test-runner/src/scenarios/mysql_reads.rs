@@ -30,7 +30,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     RoleTarget, TestClusterOwner,
-    mysql::{MySqlBatch, MySqlSide, MySqlTestTls, private_database},
+    mysql::{CaseBinding, MySqlBatch, MySqlSide, MySqlTestTls, private_database},
     preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture},
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
@@ -40,7 +40,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -124,7 +124,17 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
         no_stats
             .properties
             .insert("statistics.enabled".into(), "false".into());
+        let cached = |name| {
+            let mut c = catalog(name, "UTC", false);
+            let (user, _) = MySqlSide::NovaRocks.credentials(false);
+            c.properties.insert("connection-user".into(), user.into());
+            c.properties
+                .insert("metadata.cache-ttl".into(), "10m".into());
+            c
+        };
         let shared = vec![
+            cached("write_one"),
+            cached("write_two"),
             no_stats,
             catalog("live", "UTC", true),
             catalog("east", "%2B08:00", false),
@@ -164,7 +174,10 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
         cx.action("Checked actual MySQL aggregate transfers and join placement");
         cx.action("Verified MySQL read identities, types, time zones and data execution counts");
         f.stream(&client, cx.deadline())?;
+        f.native_sql(&client, cx.deadline())?;
+        cx.action("Checked prepared native reads, command replay, session isolation, lost acknowledgements and independent catalog refresh");
         for mode in [
+            Stop::Native,
             Stop::Before,
             Stop::During,
             Stop::Limit,
@@ -187,6 +200,7 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stop {
+    Native,
     Before,
     During,
     Limit,
@@ -195,6 +209,8 @@ enum Stop {
 }
 
 struct Fixture {
+    input: CaseBinding,
+    lose_reply: Arc<AtomicBool>,
     batch: MySqlBatch,
     db: String,
     runtime: tokio::runtime::Runtime,
@@ -208,7 +224,7 @@ impl Fixture {
     fn new(batch: MySqlBatch) -> Result<Self> {
         let db = private_database();
         let input = batch.bind(MySqlSide::NovaRocks, Some(&db))?;
-        input.prepare(&format!("CREATE TABLE amounts (amount DECIMAL(40,8)); INSERT INTO amounts VALUES(12),(12.01);
+        input.prepare(&format!("CREATE TABLE native_rows (id INT PRIMARY KEY,marker INT); CREATE TABLE amounts (amount DECIMAL(40,8)); INSERT INTO amounts VALUES(12),(12.01);
             CREATE TABLE durations (elapsed TIME NOT NULL); INSERT INTO durations VALUES ('26:00:00');
             CREATE VIEW clock_read AS SELECT CAST(UNIX_TIMESTAMP('2024-03-01 00:00:00') AS SIGNED) AS epoch, CAST(CONNECTION_ID() AS SIGNED) AS cid;
             CREATE TABLE seq (id INT PRIMARY KEY);
@@ -227,23 +243,28 @@ impl Fixture {
         let address = batch.host_address();
         let open = active.clone();
         let total = bytes.clone();
+        let lose_reply = Arc::<AtomicBool>::default();
+        let fault = lose_reply.clone();
         runtime.spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 let open = open.clone();
                 let total = total.clone();
+                let fault = fault.clone();
                 let mut watch = watch.clone();
                 watch.borrow_and_update();
                 open.fetch_add(1, Relaxed);
                 tokio::spawn(async move {
                     tokio::select! {
                         _=watch.changed()=>{},
-                        _=relay(client,address,total)=>{},
+                        _=relay(client,address,total,fault)=>{},
                     }
                     open.fetch_sub(1, Relaxed);
                 });
             }
         });
         Ok(Self {
+            input,
+            lose_reply,
             batch,
             db,
             runtime,
@@ -270,6 +291,138 @@ impl Fixture {
             );
             ensure!(rows == [json!(["12", "12"]), json!(["12.01", "12.01"])]);
         }
+        Ok(())
+    }
+    fn native_sql(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
+        let db = &self.db;
+        let raw = format!(
+            "SELECT id AS native_id, CAST(@@transaction_read_only AS SIGNED) AS ro FROM {db}.seq WHERE id = 7"
+        );
+        let sql = format!("SELECT native_id, ro FROM TABLE(live.system.query(query => '{raw}'))");
+        let calls = || -> Result<Vec<Vec<String>>> {
+            Ok(self
+                .batch
+                .native_calls()?
+                .rows
+                .into_iter()
+                .filter(|r| r[2].contains("native_id"))
+                .collect())
+        };
+        query(actor, &format!("EXPLAIN {sql}"))?;
+        let explain = calls()?;
+        ensure!(!explain.is_empty() && explain.iter().all(|r| r[1] == "Prepare"));
+        ensure!(query(actor, &sql)?.1 == [json!([7, 1])]);
+        let executed = calls()?
+            .into_iter()
+            .filter(|r| r[1] == "Execute")
+            .collect::<Vec<_>>();
+        ensure!(executed.len() == 1 && executed[0][2].contains(&format!("FROM ({raw}")));
+        for bad in [
+            format!("SELECT * FROM TABLE(live.system.query('SHOW COLUMNS FROM {db}.seq'))"),
+            format!(
+                "SELECT * FROM TABLE(write_one.system.query('INSERT INTO {db}.native_rows VALUES (8,0)'))"
+            ),
+            format!(
+                "CALL write_one.system.execute('INSERT INTO {db}.native_rows VALUES (4,0); INSERT INTO {db}.native_rows VALUES (5,0)')"
+            ),
+            "CALL write_one.system.execute('SELECT 1')".into(),
+            "CALL write_one.system.execute('DELETE FROM shop.orders WHERE order_id = 1')".into(),
+            "SELECT * FROM TABLE(live.system.query('SELECT NULL AS unsupported_col'))".into(),
+            "SELECT * FROM TABLE(live.system.query('SELECT FROM'))".into(),
+        ] {
+            let pages = actor.execute(&bad)?;
+            ensure!(
+                pages.last().context("missing native failure")?.json()?["error"].is_object(),
+                "{bad}"
+            );
+        }
+        ensure!(
+            !self
+                .batch
+                .native_calls()?
+                .rows
+                .iter()
+                .any(|r| r[1] == "Execute" && r[2].starts_with("SHOW COLUMNS FROM "))
+        );
+        let describe = |name: &str| -> Result<usize> {
+            Ok(query(actor, &format!("DESCRIBE {name}.{db}.native_rows"))?
+                .1
+                .len())
+        };
+        ensure!(describe("write_one")? == 2 && describe("write_two")? == 2);
+        query(actor, "CALL write_one.system.execute('SET @marker = 1')")?;
+        let insert = format!(
+            "CALL write_one.system.execute('INSERT INTO {db}.native_rows VALUES (1,@marker)')"
+        );
+        let pages = actor.execute(&insert)?;
+        let last = pages
+            .last()
+            .context("missing command response")?
+            .assert_success()?;
+        ensure!(last["updateCount"].is_null());
+        let uri = pages
+            .iter()
+            .rev()
+            .nth(1)
+            .context("no GET to replay")?
+            .next_uri()?
+            .context("missing final URI")?;
+        let replay = actor.get(&uri)?.assert_success()?;
+        ensure!(replay["id"] == last["id"]);
+        let rows = || {
+            self.input
+                .read(false, "SELECT id,marker FROM native_rows ORDER BY id;")
+        };
+        ensure!(rows()?.rows == [["1", "NULL"]]);
+        let observed = self.batch.native_calls()?.rows;
+        let commands = observed
+            .iter()
+            .filter(|r| {
+                r[1] == "Execute"
+                    && (r[2] == "SET @marker = 1" || r[2].contains("VALUES (1,@marker)"))
+            })
+            .collect::<Vec<_>>();
+        ensure!(commands.len() == 2 && commands[0][0] != commands[1][0]);
+        wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
+        let mut page=self.with_lock(||{
+            let mut page=actor.submit(&format!("CALL write_one.system.execute('INSERT INTO {db}.native_rows SELECT 2,GET_LOCK(''{db}'',120)')"))?;
+            while page.assert_success()?["stats"]["state"]=="QUEUED" {
+                page=actor.get(&page.next_uri()?.context("lost command admission")?)?;
+            }
+            wait(deadline,||self.batch.writer_waiting())?;
+            ensure!(self.active.load(Relaxed)==1);
+            self.lose_reply.store(true,Relaxed);
+            Ok(page)
+        })?;
+        while let Some(next) = page.next_uri()? {
+            page = actor.get(&next)?
+        }
+        let lost = page.json()?;
+        ensure!(
+            lost["error"]["message"].as_str().is_some_and(
+                |m| m.contains("OutcomeUnknown") || m.to_ascii_lowercase().contains("unknown")
+            ),
+            "{lost}"
+        );
+        ensure!(rows()?.rows == [["1", "NULL"], ["2", "1"]]);
+        ensure!(
+            self.batch
+                .native_calls()?
+                .rows
+                .iter()
+                .filter(|r| r[1] == "Execute" && r[2].contains("native_rows SELECT 2"))
+                .count()
+                == 1
+        );
+        query(
+            actor,
+            &format!(
+                "CALL write_one.system.execute('ALTER TABLE {db}.native_rows ADD COLUMN source_tag VARCHAR(20)')"
+            ),
+        )?;
+        ensure!(describe("write_one")? == 2 && describe("write_two")? == 2);
+        query(actor, "CALL write_one.system.flush_metadata_cache()")?;
+        ensure!(describe("write_one")? == 3 && describe("write_two")? == 2);
         Ok(())
     }
     fn data(&self, table: &str) -> Result<Vec<Vec<String>>> {
@@ -554,10 +707,15 @@ impl Fixture {
         } else {
             ""
         };
-        let mut page = actor.submit(&format!(
-            "{prefix}SELECT body FROM live.{}.{table}{tail}",
-            self.db
-        ))?;
+        let sql = if mode == Stop::Native {
+            format!(
+                "SELECT body FROM TABLE(live.system.query('SELECT body FROM `{}`.`{table}`'))",
+                self.db
+            )
+        } else {
+            format!("{prefix}SELECT body FROM live.{}.{table}{tail}", self.db)
+        };
+        let mut page = actor.submit(&sql)?;
         // Starting GET is required for some client result producers to advance.
         while page.assert_success()?["stats"]["state"] == "QUEUED" {
             page = actor.get(&page.next_uri()?.context("query ended before admission")?)?;
@@ -574,7 +732,7 @@ impl Fixture {
             self.cut.send_modify(|v| *v += 1);
         }
         match mode {
-            Stop::Before | Stop::During => {
+            Stop::Native | Stop::Before | Stop::During => {
                 if mode == Stop::During {
                     while page.assert_success()?["data"]
                         .as_array()
@@ -638,6 +796,7 @@ async fn relay(
     mut client: tokio::net::TcpStream,
     address: std::net::SocketAddr,
     total: Arc<AtomicU64>,
+    lose_reply: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut remote = tokio::net::TcpStream::connect(address).await?;
@@ -652,6 +811,7 @@ async fn relay(
             read=up_read.read(&mut buf)=>{
                 let n=read?;
                 if n==0 {return Ok(())}
+                if lose_reply.swap(false,Relaxed){return Ok(())}
                 total.fetch_add(n as u64,Relaxed);
                 down_write.write_all(&buf[..n]).await?;
             }

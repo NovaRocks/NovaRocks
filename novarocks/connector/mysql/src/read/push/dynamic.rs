@@ -131,7 +131,8 @@ impl Targets {
         settings: Pushdown,
         constraint: &TupleDomain<Key>,
     ) -> Result<Option<Self>, ConnectorError> {
-        if !settings.dynamic
+        if t.query.is_some()
+            || !settings.dynamic
             || keys.is_empty()
             || t.requires_result_check()
             || t.plan.as_deref().is_some_and(Plan::limited)

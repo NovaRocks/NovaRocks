@@ -71,6 +71,7 @@ pub(crate) fn typed(
 pub(crate) struct Binding {
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) identity: ConnectorTableIdentity,
+    pub(crate) query: Option<crate::native::NativeQuery>,
     pub(crate) remote: (String, String),
     pub(crate) columns: Vec<BoundColumn>,
     pub(crate) row_count: Arc<str>,
@@ -124,7 +125,7 @@ impl Binding {
             creation.work(1)?;
             let (ty, binding) = typed(c, creation)?;
             fields.push(creation.arc(Field::new(
-                c.original.name.to_lowercase(),
+                c.original.output_name(self.query.is_some()),
                 ty,
                 c.nullable,
             ))?);
@@ -158,6 +159,16 @@ impl Binding {
         )
     }
 }
+fn row_count_name(columns: &[BoundColumn]) -> Arc<str> {
+    let mut row_count = "$rows".to_string();
+    while columns
+        .iter()
+        .any(|c| c.original.name.eq_ignore_ascii_case(&row_count))
+    {
+        row_count.push('_');
+    }
+    row_count.into()
+}
 impl Catalog {
     async fn binding(
         &self,
@@ -185,13 +196,6 @@ impl Catalog {
         } else {
             Vec::new()
         };
-        let mut row_count = "$rows".to_string();
-        while columns
-            .iter()
-            .any(|c| c.original.name.eq_ignore_ascii_case(&row_count))
-        {
-            row_count.push('_');
-        }
         Ok(Binding {
             pushdown: self
                 .config
@@ -199,7 +203,8 @@ impl Catalog {
                 .effective(lookup.session.as_ref())
                 .map_err(|_| invalid())?
                 .capability(),
-            row_count: row_count.into(),
+            row_count: row_count_name(&columns),
+            query: None,
             key: self.key.clone(),
             identity: r.table.clone(),
             remote,
@@ -208,6 +213,100 @@ impl Catalog {
     }
 }
 impl ConnectorMetadata for Catalog {
+    fn system_routines(&self) -> &'static [ConnectorSystemRoutine] {
+        use ConnectorSystemRoutine::*;
+        &[Query, Execute, FlushMetadataCache]
+    }
+    fn run_procedure<'a>(
+        &'a self,
+        procedure: ConnectorProcedure<'a>,
+        context: &'a ConnectorRequestContext,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            context.original_operation_control().check_active()?;
+            let progress = context.open_publication()?;
+            match procedure {
+                ConnectorProcedure::FlushMetadataCache => {
+                    progress.authorize()?;
+                    self.invalidate();
+                    progress.observe(
+                        Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted),
+                        false,
+                        true,
+                    );
+                }
+                ConnectorProcedure::Execute(sql) => {
+                    use crate::metadata::remote;
+                    let endpoint = self.config.endpoint().map_err(|_| invalid())?;
+                    let write = if self.config.timeout.is_zero() {
+                        endpoint.write().await
+                    } else {
+                        tokio::time::timeout(self.config.timeout, endpoint.write())
+                            .await
+                            .map_err(|_| {
+                                Error::new(Kind::Unavailable, "MySQL connection timed out")
+                            })?
+                    }
+                    .map_err(remote)?;
+                    write
+                        .observed_command(sql, vec![], Some(&progress))
+                        .await
+                        .map_err(remote)?;
+                }
+            }
+            Ok(())
+        })
+    }
+    fn prepare_table_query(
+        &self,
+        r: ConnectorTableRequest,
+        sql: String,
+    ) -> ConnectorTablePreparationFuture<'_> {
+        Box::pin(async move {
+            let lookup = self.operation(&r.context).await?;
+            let header = lookup
+                .observe(async {
+                    let (read, _) = self.config.open_read().await?;
+                    read.describe(&sql).await.map_err(crate::metadata::remote)
+                })
+                .await?;
+            if header.is_empty() {
+                return Err(Error::new(
+                    Kind::InvalidRequest,
+                    "MySQL query has no result columns",
+                ));
+            }
+            let mut columns = Vec::with_capacity(header.len());
+            for (i, c) in header.iter().enumerate() {
+                let facts = crate::native::describe(c, i)?;
+                columns.push(
+                    facts
+                        .bind(
+                            lookup.options,
+                            &self.config.forced,
+                            self.config.zero_to_null,
+                        )
+                        .map_err(|_| invalid())?
+                        .ok_or_else(|| {
+                            Error::new(Kind::Unsupported, "Unsupported MySQL query output column")
+                        })?,
+                );
+            }
+            let binding = Binding {
+                key: self.key.clone(),
+                identity: r.table,
+                remote: ("system".into(), "query".into()),
+                query: Some(crate::native::NativeQuery::new(sql, &header)),
+                row_count: row_count_name(&columns),
+                columns,
+                pushdown: Default::default(),
+            };
+            Ok(ConnectorTablePreparation::new(
+                self.key.catalog_name.clone(),
+                binding,
+            ))
+        })
+    }
     fn statement_estimate_profile(&self) -> Result<Option<ConnectorMetadataMaintenanceIoProfile>> {
         ConnectorMetadataMaintenanceIoProfile::from_geometry(
             crate::read_io_geometry()?,

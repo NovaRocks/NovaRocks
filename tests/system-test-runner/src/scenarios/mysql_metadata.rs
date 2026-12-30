@@ -151,7 +151,10 @@ impl<const LINE: u8> Scenario for Metadata<LINE> {
         let rules = root.join("visibility.json");
         fs::write(
             &rules,
-            serde_json::to_vec(&json!({"tables":[
+            serde_json::to_vec(&json!({
+                "functions":[{"user":"masked_reader","function":"query","privileges":[]},{"privileges":["EXECUTE"]}],
+                "procedures":[{"user":"masked_reader","privileges":[]},{"privileges":["EXECUTE"]}],
+                "tables":[
               {"user":"all_seven","catalog":"full_shop","schema":"shop","table":"orders","privileges":["SELECT"],"columns":[{"name":"customer_id","mask":"CAST(7 AS INTEGER)"}]},
               {"user":"paid_seven","catalog":"full_shop","schema":"shop","table":"orders","privileges":["SELECT"],"filter":"status_id = 1","columns":[{"name":"customer_id","mask":"CAST(7 AS INTEGER)"}]},
               {"user":"masked_reader","catalog":"full_shop","schema":"shop","table":"orders","privileges":["SELECT"],"columns":[{"name":"status","allow":false}]},
@@ -259,6 +262,26 @@ impl<const LINE: u8> Scenario for Metadata<LINE> {
             !batch.executed_reads()?.rows[before..]
                 .iter()
                 .any(|r| r[1].contains("information_schema.COLUMN_STATISTICS"))
+        );
+        let query_sql = "SELECT * FROM TABLE(full_shop.system.query('SELECT customer_id AS native_customer FROM shop.orders'))";
+        ensure!(query(&reader, query_sql)?.1.len() == 5);
+        let before = batch.native_calls()?.rows.len();
+        for sql in [
+            query_sql,
+            "CALL full_shop.system.execute('SET @private_marker = 1')",
+            "CALL full_shop.system.flush_metadata_cache()",
+        ] {
+            let denied = masked.execute(sql)?;
+            let result = denied.last().context("missing procedure denial")?.json()?;
+            ensure!(
+                result["error"]["errorName"] == "PERMISSION_DENIED",
+                "{result}"
+            );
+        }
+        ensure!(
+            !batch.native_calls()?.rows[before..]
+                .iter()
+                .any(|r| r[2].contains("native_customer") || r[2].contains("private_marker"))
         );
         drop(guard);
         let describe = "DESCRIBE full_shop.shop.orders";

@@ -493,6 +493,7 @@ pub enum ConnectorReadRelationPreparationKind {
     Delta {
         window: ConnectorReadChangeWindow,
     },
+    TableFunction,
     /// File events within a strict snapshot window.
     TableChanges {
         window: ConnectorReadChangeWindow,

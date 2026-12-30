@@ -269,6 +269,9 @@ pub(super) fn apply(
     p: &RelationProposal,
     settings: Pushdown,
 ) -> RelationApplication<Table, Key> {
+    if inputs.iter().any(|i| i.table.query.is_some()) {
+        return Ok(None);
+    }
     let first = inputs.first().ok_or_else(invalid)?;
     // The worker must see each widened SUM to check its result range.
     if inputs.iter().any(|i| i.table.requires_result_check()) {

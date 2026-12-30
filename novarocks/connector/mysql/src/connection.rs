@@ -68,6 +68,8 @@ pub enum Failure {
     ChangedText,
     ParameterCount,
     UnexpectedResult,
+    UnexpectedCommandResult,
+    PreparedResultSet,
     InvalidTime,
 }
 
@@ -266,6 +268,16 @@ fn same_output(prepared: &Column, actual: &Column) -> bool {
 }
 
 impl Read {
+    pub(crate) async fn describe_in_place(&mut self, sql: &str) -> Result<Arc<[Column]>, Failure> {
+        let statement = self.0.prepare(sql, 0).await?;
+        let columns = statement.columns();
+        self.0
+            .conn()
+            .close(statement)
+            .await
+            .map_err(classify(Stage::Prepare))?;
+        Ok(columns)
+    }
     pub fn connection_id(&mut self) -> u32 {
         self.0.conn().id()
     }
@@ -343,10 +355,21 @@ impl Write {
 
     /// Only COM_STMT_PREPARE/EXECUTE sees untrusted statement text. MySQL
     /// rejects a second command before executing either one.
-    pub async fn command(mut self, sql: &str, params: Vec<Value>) -> Result<u64, Failure> {
+    pub async fn command(self, sql: &str, params: Vec<Value>) -> Result<u64, Failure> {
+        self.observed_command(sql, params, None).await
+    }
+    pub(crate) async fn observed_command(
+        mut self,
+        sql: &str,
+        params: Vec<Value>,
+        progress: Option<&novarocks_connector_api::connector::ConnectorPublication>,
+    ) -> Result<u64, Failure> {
         let statement = self.0.prepare(sql, params.len()).await?;
         if statement.num_columns() != 0 {
-            return Err(Failure::UnexpectedResult);
+            return Err(Failure::PreparedResultSet);
+        }
+        if progress.is_some_and(|p| p.authorize().is_err()) {
+            return Err(Failure::NotExecuted(Stage::Execute));
         }
         self.0.may_have_rows = true;
         let count = {
@@ -357,10 +380,17 @@ impl Write {
                 .await
                 .map_err(classify(Stage::Execute))?;
             if !result.columns_ref().is_empty() || !result.is_empty() {
-                return Err(Failure::UnexpectedResult);
+                return Err(Failure::UnexpectedCommandResult);
             }
             result.affected_rows()
         };
+        if let Some(progress) = progress {
+            progress.observe(
+                Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted),
+                false,
+                true,
+            )
+        }
         self.0.finish(statement).await;
         Ok(count)
     }

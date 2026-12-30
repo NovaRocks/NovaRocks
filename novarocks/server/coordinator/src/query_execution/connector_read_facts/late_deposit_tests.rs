@@ -345,7 +345,7 @@ impl TypedConnectorReadMetadata for LateConnector {
                 K::Delta { window } => self
                     .get_change_window_plan(session, name, *window)
                     .map(|v| v.map(|v| (v, None))),
-                K::TableChanges { .. } => Err(ConnectorError::new(
+                K::TableFunction | K::TableChanges { .. } => Err(ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
                     "tiny source fixture does not produce table changes",
                 )),

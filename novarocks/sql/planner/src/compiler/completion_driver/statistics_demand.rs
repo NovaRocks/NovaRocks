@@ -47,7 +47,10 @@ type Demands = BTreeMap<SqlTableBindingId, Demand>;
 
 fn register(demands: &mut Demands, table: &TableDef) -> Result<(), SqlCompileError> {
     let ScanSource::Sql(source) = &table.source;
-    if matches!(source.kind, SqlScanKind::TableChanges { .. }) {
+    if matches!(
+        source.kind,
+        SqlScanKind::TableFunction | SqlScanKind::TableChanges { .. }
+    ) {
         return Ok(());
     }
     let demand = demands.entry(source.binding).or_insert_with(|| Demand {
@@ -229,7 +232,10 @@ pub(super) fn collect(
             continue;
         };
         let ScanSource::Sql(source) = &scan.table.source;
-        if matches!(source.kind, SqlScanKind::TableChanges { .. }) {
+        if matches!(
+            source.kind,
+            SqlScanKind::TableFunction | SqlScanKind::TableChanges { .. }
+        ) {
             continue;
         }
         let demand = demands.get_mut(&source.binding).expect("indexed scan");

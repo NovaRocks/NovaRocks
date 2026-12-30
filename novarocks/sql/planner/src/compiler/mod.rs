@@ -3099,17 +3099,32 @@ fn collect_statistics(
             scan.stats_ref = Some(stats_ref);
             let (label, stats) = if matches!(
                 source.kind,
-                crate::planner::table::SqlScanKind::TableChanges { .. }
+                crate::planner::table::SqlScanKind::TableFunction
+                    | crate::planner::table::SqlScanKind::TableChanges { .. }
             ) {
                 use crate::optimizer::stats_input::{BaseTableStatistics, StatsMissingReason};
-                let label = format!(
-                    "{}.system.table_changes({}.{})",
-                    source.table.catalog, source.table.namespace, source.table.table
-                );
+                let label = if matches!(
+                    source.kind,
+                    crate::planner::table::SqlScanKind::TableFunction
+                ) {
+                    format!("{}.system.query", source.table.catalog)
+                } else {
+                    format!(
+                        "{}.system.table_changes({}.{})",
+                        source.table.catalog, source.table.namespace, source.table.table
+                    )
+                };
                 (
                     label,
                     BaseTableStatistics::missing(
-                        StatsMissingReason::TableChangesStatisticsUnavailable,
+                        if matches!(
+                            source.kind,
+                            crate::planner::table::SqlScanKind::TableFunction
+                        ) {
+                            StatsMissingReason::NotRequested
+                        } else {
+                            StatsMissingReason::TableChangesStatisticsUnavailable
+                        },
                     ),
                 )
             } else {

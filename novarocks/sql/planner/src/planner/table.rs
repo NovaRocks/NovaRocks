@@ -129,6 +129,7 @@ pub enum SqlScanKind {
         from_snapshot_id: i64,
         to_snapshot_id: i64,
     },
+    TableFunction,
     TableChanges {
         occurrence: novarocks_sql_parser::Span,
         start_snapshot_id: i64,

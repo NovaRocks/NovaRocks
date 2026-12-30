@@ -1329,7 +1329,8 @@ fn collect_connector_needs_with_next(
                     && source.selected_relation.is_none()
                     && !matches!(
                         source.kind,
-                        crate::planner::table::SqlScanKind::TableChanges { .. }
+                        crate::planner::table::SqlScanKind::TableFunction
+                            | crate::planner::table::SqlScanKind::TableChanges { .. }
                     ) {
                     lower_connector_predicates(&scan, &predicate_columns, effects, work)?
                 } else {
@@ -1444,7 +1445,8 @@ pub(super) fn connector_columns(
     let ScanSource::Sql(source) = &scan.table.source;
     let table_changes = matches!(
         source.kind,
-        crate::planner::table::SqlScanKind::TableChanges { .. }
+        crate::planner::table::SqlScanKind::TableFunction
+            | crate::planner::table::SqlScanKind::TableChanges { .. }
     );
     let source_columns = scan
         .table
@@ -1613,7 +1615,7 @@ pub(super) fn connector_columns(
         .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
         if table_changes {
             let index = u32::try_from(index).map_err(|_| {
-                SqlCompileError::Compilation("table_changes column index exceeds u32".into())
+                SqlCompileError::Compilation("Table function column index exceeds u32".into())
             })?;
             need = need.with_relation_column_index(index);
         }

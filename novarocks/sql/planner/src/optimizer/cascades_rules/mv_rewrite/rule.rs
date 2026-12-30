@@ -1067,8 +1067,8 @@ fn same_iceberg_table(
 ) -> bool {
     use crate::planner::table::{ScanSource, SqlScanKind};
     let (ScanSource::Sql(ta), ScanSource::Sql(tb)) = (&a.source, &b.source);
-    !matches!(ta.kind, SqlScanKind::TableChanges { .. })
-        && !matches!(tb.kind, SqlScanKind::TableChanges { .. })
+    !matches!(ta.kind, SqlScanKind::TableFunction | SqlScanKind::TableChanges { .. })
+        && !matches!(tb.kind, SqlScanKind::TableFunction | SqlScanKind::TableChanges { .. })
         // A stored result covers every row, a sampled read does not.
         && ta.system_samples().is_empty()
         && tb.system_samples().is_empty()

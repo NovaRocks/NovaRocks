@@ -1,0 +1,15 @@
+-- query 6
+-- types	integer	varchar	integer
+id	body	marker
+7	a;b	NULL
+
+-- query 7
+-- types	bigint
+n
+0
+
+-- query 8
+-- types	decimal(20, 0)
+order_id
+1
+2

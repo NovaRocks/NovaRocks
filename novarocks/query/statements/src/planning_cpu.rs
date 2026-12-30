@@ -379,7 +379,11 @@ pub fn evaluate_change_selectors(
                 }
             })
     };
-    let [schema, table, start, end] = need.arguments();
+    let [schema, table, start, end] = need.arguments() else {
+        return Err(SqlCompileError::InvalidRequest(
+            "Expected table_changes selectors".into(),
+        ));
+    };
     need.selectors([
         evaluate(schema)?,
         evaluate(table)?,
@@ -1401,6 +1405,35 @@ impl CoordinatorPlanningCpuSource {
             PlanningCpuOutput::RelationArguments(result) => result,
             _ => panic!("relation arguments returned another CPU phase"),
         })
+        .await
+    }
+
+    pub async fn table_query_text(
+        &self,
+        interpreter: Arc<crate::preparation::required_constant_eval::RequiredConstantInterpreter>,
+        capacity: crate::admitted_query_context::QueryResultCapacityBinding,
+        need: TableChangesNeed,
+    ) -> Result<Result<String, SqlCompileError>, StatementBackendHealthFailure> {
+        self.evaluate_with(
+            move || {
+                let window = capacity
+                    .try_window_alias()
+                    .map_err(crate::preparation::required_constant_eval::work_error_to_compile)?;
+                use novarocks_sql::compiler::SqlConstantEvaluationError as E;
+                let [arg] = need.arguments() else {
+                    return Err(need.not_registered());
+                };
+                let value = interpreter
+                    .evaluate_prepared(arg, capacity.scope(), &window)
+                    .map_err(|e| match e {
+                        E::Control(e) => SqlCompileError::from(e),
+                        E::Constant(e) => SqlCompileError::from(e),
+                        E::Source(e) | E::Outer(e) => SqlCompileError::CompilationSource(e),
+                    })?;
+                need.query_text(value)
+            },
+            SqlCompileError::CompilationSource,
+        )
         .await
     }
 
