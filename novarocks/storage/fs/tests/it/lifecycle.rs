@@ -325,7 +325,7 @@ fn orc_footer_rejects_stopped_reads_and_foreign_prepared_bytes() {
     use novarocks_fs::{PreparedFileInput, read_orc_footer_async};
     let file = fixture("orders");
     let other = fixture("orders");
-    let inspect = |req| file.io.handle().block_on(read_orc_footer_async(req));
+    let inspect = |req| file.io.handle().block_on(read_orc_footer_async(req, false));
     let cancelled = request(&file);
     cancelled.context.cancellation.cancel();
     assert_eq!(

@@ -16,8 +16,10 @@
 // under the License.
 
 use super::*;
-use crate::typed_read::schema_binding::{admit_orc_columns, bind_orc_columns, orc_file_schema};
-use novarocks_fs::{FileFormat, open_orc_footer_read, read_orc_footer_async};
+use crate::typed_read::schema_binding::{
+    IcebergMetadataColumn, admit_orc_columns, bind_orc_columns, orc_file_schema,
+};
+use novarocks_fs::{FileFormat, OrcRootPredicate, open_orc_footer_read, read_orc_footer_async};
 
 pub(super) fn admit(request: &IcebergPageSourceRequest<'_>) -> Result<(), ConnectorError> {
     if request.split.file_size() == 0 {
@@ -42,7 +44,18 @@ impl IcebergDataPageSource {
             prepared_input: None,
             context: self.context.clone(),
         };
-        let footer = read_orc_footer_async(request)
+        let retain = checks.iter().any(|check| {
+            let handle = &self.layout.handles()[check.channel];
+            handle.is_base_column()
+                && IcebergMetadataColumn::from_field_id(handle.base_field_id()).is_none()
+                && matches!(
+                    check.domain.value_type(),
+                    ConnectorValueType::Boolean
+                        | ConnectorValueType::Integer
+                        | ConnectorValueType::BigInt
+                )
+        });
+        let footer = read_orc_footer_async(request, retain)
             .await
             .map_err(map_file_error)?;
         if i64::try_from(footer.row_count()) != Ok(self.file.file_record_count) {
@@ -64,7 +77,15 @@ impl IcebergDataPageSource {
         })?;
         let positions = self.positions_required(&binding);
         let projection = FileProjection::RootIndices(binding.root_projection().to_vec());
-        let reader = open_orc_footer_read(footer, projection, positions).map_err(map_file_error)?;
+        let predicates = checks
+            .iter()
+            .filter_map(|check| {
+                let root = binding.orc_statistics_root(check.channel)?;
+                Some(OrcRootPredicate::new(root, check.domain.clone()))
+            })
+            .collect::<Vec<_>>();
+        let reader = open_orc_footer_read(footer, projection, positions, &predicates)
+            .map_err(map_file_error)?;
         self.install_scan(binding, checks, positions, Some(Box::new(reader)), None)
     }
 }

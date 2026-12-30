@@ -176,6 +176,21 @@ pub fn flush_page_source_file_metrics(
             delta.row_groups_pruned,
         ),
         (
+            "ConnectorFileOrcStripesConsidered",
+            ProfileUnit::Unit,
+            delta.orc_stripes_considered,
+        ),
+        (
+            "ConnectorFileOrcStripesPruned",
+            ProfileUnit::Unit,
+            delta.orc_stripes_pruned,
+        ),
+        (
+            "ConnectorFileOrcStripesOpened",
+            ProfileUnit::Unit,
+            delta.orc_stripes_opened,
+        ),
+        (
             "ConnectorFileDelayedMaterializationRanges",
             ProfileUnit::Unit,
             delta.delayed_materialization_ranges,

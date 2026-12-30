@@ -97,7 +97,7 @@ pub use physical_reader::{
     parquet_footer_range, plan_parquet_input_ranges, read_orc_footer_async,
     read_parquet_footer_async,
 };
-pub use predicate::ParquetLeafPredicate;
+pub use predicate::{OrcRootPredicate, ParquetLeafPredicate};
 pub use range_operation::FileRangeOperation;
 pub use range_service::{
     FileRangeBinding, FileRangeClass, FileRangeControl, FileRangeRequest, FileRangeScope,

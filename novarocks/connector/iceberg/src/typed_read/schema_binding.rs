@@ -428,6 +428,32 @@ impl IcebergSchemaBinding {
             .collect()
     }
 
+    /// The channel was matched against the complete scan handle before
+    /// binding. A stored lineage value can inherit an unbounded replacement
+    /// for NULL and must never use the statistics of the physical field.
+    pub(super) fn orc_statistics_root(&self, channel: usize) -> Option<usize> {
+        let column = &self.columns[channel];
+        let IcebergColumnSource::Physical {
+            base_field_id,
+            dereference,
+        } = &column.source
+        else {
+            return None;
+        };
+        let slot = self.physical[base_field_id].slot;
+        let stored = self.reader_schema.field(slot).data_type();
+        if !dereference.is_empty()
+            || stored != column.target.data_type()
+            || !matches!(
+                stored,
+                DataType::Int32 | DataType::Int64 | DataType::Boolean
+            )
+        {
+            return None;
+        }
+        Some(self.root_projection[slot])
+    }
+
     /// The conditions this file's own statistics can answer, by Parquet leaf.
     ///
     /// Only a column whose values are the stored ones qualifies. Partition

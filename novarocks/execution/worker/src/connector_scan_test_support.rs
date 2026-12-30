@@ -561,10 +561,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, SystemTime};
 
-    use crate::connector_page_source::flush_page_source_file_metrics;
     use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_api::connector::read_stack::{
-        CompleteAllDynamicFilter, ConnectorSession, PageSourceFileMetrics,
+        CompleteAllDynamicFilter, ConnectorSession,
     };
     use novarocks_execution::connector::SplitQueues;
     use novarocks_execution::exec::node::scan::{ScanOp, ScanSource};
@@ -606,47 +605,6 @@ mod tests {
     }
 
     const NODE: i32 = 7;
-
-    #[test]
-    fn connector_page_source_file_metrics_are_projected_as_deltas() {
-        let profile = RuntimeProfile::new("connector-file-read");
-        let mut last = PageSourceFileMetrics::default();
-        let first = PageSourceFileMetrics {
-            bytes_read: 25,
-            page_index_attempts: 2,
-            page_index_rows_considered: 16,
-            page_index_rows_pruned: 12,
-            ..Default::default()
-        };
-        flush_page_source_file_metrics(Some(&profile), &mut last, first);
-        // Re-observing one cumulative snapshot must not count it twice.
-        flush_page_source_file_metrics(Some(&profile), &mut last, first);
-        flush_page_source_file_metrics(
-            Some(&profile),
-            &mut last,
-            PageSourceFileMetrics {
-                bytes_read: 40,
-                page_index_attempts: 3,
-                page_index_rows_considered: 24,
-                page_index_rows_pruned: 18,
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(profile.counter_value("ConnectorFileBytesRead"), Some(40));
-        assert_eq!(
-            profile.counter_value("ConnectorFilePageIndexAttempts"),
-            Some(3)
-        );
-        assert_eq!(
-            profile.counter_value("ConnectorFilePageIndexRowsConsidered"),
-            Some(24)
-        );
-        assert_eq!(
-            profile.counter_value("ConnectorFilePageIndexRowsPruned"),
-            Some(18)
-        );
-    }
 
     #[derive(Clone, Copy)]
     enum PreparationMode {

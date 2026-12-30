@@ -2758,6 +2758,15 @@ fn file_metrics_saturating_add(
         row_groups_pruned: left
             .row_groups_pruned
             .saturating_add(right.row_groups_pruned),
+        orc_stripes_considered: left
+            .orc_stripes_considered
+            .saturating_add(right.orc_stripes_considered),
+        orc_stripes_pruned: left
+            .orc_stripes_pruned
+            .saturating_add(right.orc_stripes_pruned),
+        orc_stripes_opened: left
+            .orc_stripes_opened
+            .saturating_add(right.orc_stripes_opened),
         delayed_materialization_ranges: left
             .delayed_materialization_ranges
             .saturating_add(right.delayed_materialization_ranges),
@@ -2789,6 +2798,9 @@ fn page_source_file_metrics(metrics: novarocks_fs::FileMetricsSnapshot) -> PageS
         decode_time_ns: metrics.decode_time_ns,
         row_groups_read: metrics.row_groups_read,
         row_groups_pruned: metrics.row_groups_pruned,
+        orc_stripes_considered: metrics.orc_stripes_considered,
+        orc_stripes_pruned: metrics.orc_stripes_pruned,
+        orc_stripes_opened: metrics.orc_stripes_opened,
         delayed_materialization_ranges: metrics.delayed_materialization_ranges,
         page_index_attempts: metrics.page_index_attempts,
         page_index_fallbacks: metrics.page_index_fallbacks,

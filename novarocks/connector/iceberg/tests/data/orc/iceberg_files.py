@@ -36,6 +36,21 @@ def annotate(source, ids):
     return combine(body, metadata, {**footer, 4: types}, postscript)
 
 
+def pruning_binary():
+    data = write(pa.table({"id": [11, 12, 13, 14], "b": [b"a", b"b", b"c", b"d"]}),
+                 stripe_size=1, batch_size=2)
+    body, metadata, footer, ps = split(annotate(data, {1: 1, 2: 2}))
+    assert len(footer[3]) == 2
+    # Only the second stripe declares an invalid dictionary encoding for BINARY.
+    stripe = fields(footer[3][1])
+    start = sum(stripe[k][0] for k in (1, 2, 3))
+    tail = fields(body[start:])
+    tail[2][2] = pack({**fields(tail[2][2]), 1: [1]})
+    bad = pack(tail)
+    assert len(bad) == len(body) - start
+    save("pruning_binary", combine(body[:start] + bad, metadata, footer, ps))
+
+
 if __name__ == "__main__":
     # Preserve the exact physical stripes. The scan asks for ID 1 under a
     # different name and ignores the nested buyer and original total (17).
@@ -108,3 +123,5 @@ if __name__ == "__main__":
             streams.extend([(col, 1, bytes(range(128, 144)) * 3), (col, 2, length)])
         file(f"nested_{encoding}", types,
              [stripe(4, [0] * 6 + [encoding] * 2, streams, b"UTC")])
+
+    pruning_binary()

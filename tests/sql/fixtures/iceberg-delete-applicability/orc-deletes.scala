@@ -109,9 +109,9 @@ object OrcDeleteFixture {
   private def order(id: Long, p: Int): Row =
     Seq[Any](id, "CN", 101, 0.5d, p) ++ Seq.fill(11)(null) ++ Seq[Any](id * 100L, null)
 
-  private def orderFile(t: Table, layout: String): DataFile = {
+  private def orderFile(t: Table, layout: String, singleRange: Boolean = false): DataFile = {
     val builder = upload(t, if (layout == "stored") stored else orders).withRecordCount(4L)
-    if (layout != "absent") {
+    if (layout != "absent" && !(singleRange && layout == "stored")) {
       val offsets = layout match {
         case "partial" => Seq(411L)
         case "stored" => Seq(3L, 513L)
@@ -122,10 +122,14 @@ object OrcDeleteFixture {
     builder.build()
   }
 
-  private def positions(version: Int, layout: String): Unit = {
+  def positions(version: Int, layout: String, singleRange: Boolean = false): Unit = {
     val label = s"v${version}_$layout"
     val t = orderTable(label, version)
-    val o = orderFile(t, layout)
+    if (singleRange) {
+      t.updateProperties().set("read.split.target-size", "1048576").commit()
+      t.refresh()
+    }
+    val o = orderFile(t, layout, singleRange)
     if (version == 3) {
       // Reserve IDs 0..999, then replace that file. The last order may keep
       // its old ID (900) and sequence (1), or inherit both from the new file.
@@ -135,7 +139,8 @@ object OrcDeleteFixture {
     } else t.newFastAppend().appendFile(o).commit()
     val p = data(t, Seq(order(10L, 1)))
     t.newFastAppend().appendFile(p).commit()
-    val inputs = obj("target" -> o.location(), "position" -> 2, "customer" -> 102)
+    val inputs = obj("target" -> o.location(), "position" -> 2, "customer" -> 102,
+      "split_target" -> t.properties().get("read.split.target-size").toLong)
     capture(t, label, "original", inputs)
     val target = Seq(o.location() -> 2L)
     val d = if (version == 3) dv(t, target).head else positionDelete(t, target)
@@ -181,7 +186,7 @@ object OrcDeleteFixture {
     capture(t, label, "final", obj("key" -> "1.5"))
   }
 
-  private def timestamp(bounded: Boolean): Unit = {
+  def timestamp(bounded: Boolean): Unit = {
     val label = if (bounded) "bounded" else "unbounded"
     val t = table(label, "amount BIGINT, ts TIMESTAMP_NTZ")
     val bound = Conversions.toByteBuffer(Types.TimestampType.withoutZone(), Long.box(-999999L))
@@ -218,7 +223,7 @@ object OrcDeleteFixture {
   }
 
   def run(): Unit = {
-    Seq(2, 3).foreach(v => Seq("full", "partial", "absent").foreach(positions(v, _)))
+    Seq(2, 3).foreach(v => Seq("full", "partial", "absent").foreach(layout => positions(v, layout)))
     positions(3, "stored")
     Seq("position","equality").foreach(sameCommit)
     composite()

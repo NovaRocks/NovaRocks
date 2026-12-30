@@ -299,6 +299,17 @@ catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "Spark publishes snapshots in the shared REST warehouse" }
 heavy = { reason = "fixture", detail = "Spark publishes ORC snapshots with Parquet deletes and Puffin deletion vectors" }
 
+[case_functions.spark_rest_minio_orc_pruning]
+primary = "iceberg.interop"
+secondary = ["iceberg.delete-read", "iceberg.pruning"]
+
+[case_conditions.spark_rest_minio_orc_pruning]
+spark = true
+explicit_only = true
+catalogs = ["ice_rest_add_files"]
+sequential_reason = { kind = "cluster", detail = "Spark publishes snapshots in the shared REST warehouse" }
+heavy = { reason = "fixture", detail = "Spark publishes ORC snapshots with Parquet deletes and Puffin deletion vectors" }
+
 [case_functions.spark_rest_minio_orc_nested]
 primary = "iceberg.interop"
 secondary = ["iceberg.read", "iceberg.schema"]
@@ -358,7 +369,14 @@ spark_rest_minio_orc_deletes = [
     { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },
     { path = "tests/sql/fixtures/iceberg-delete-applicability/generate.scala", kind = "container" },
     { path = "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py", kind = "container" },
-    { path = "tests/sql/fixtures/iceberg-delete-applicability/orc-deletes.scala", kind = "member" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/orc-deletes.scala", kind = "container" },
+]
+spark_rest_minio_orc_pruning = [
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/generate.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/validate_receipts.py", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/orc-deletes.scala", kind = "container" },
+    { path = "tests/sql/fixtures/iceberg-delete-applicability/orc-pruning.scala", kind = "member" },
 ]
 spark_rest_minio_orc_nested = [
     { path = "tests/sql/fixtures/iceberg-delete-applicability/run.sh", kind = "container" },

@@ -370,6 +370,12 @@ pub struct FileMetricsSnapshot {
     pub decode_time_ns: u64,
     pub row_groups_read: u64,
     pub row_groups_pruned: u64,
+    /// In-range stripes reached by the reader, including count-only reads.
+    pub orc_stripes_considered: u64,
+    /// Stripes excluded by statistics before opening any data streams.
+    pub orc_stripes_pruned: u64,
+    /// Stripes whose projected data streams were opened successfully.
+    pub orc_stripes_opened: u64,
     pub delayed_materialization_ranges: u64,
     pub page_index_attempts: u64,
     pub page_index_fallbacks: u64,

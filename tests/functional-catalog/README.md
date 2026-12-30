@@ -657,6 +657,7 @@ Application of Iceberg delete records to reads across formats and snapshots
 **SQL secondary**
 
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_pruning`
 
 **System primary**
 
@@ -767,6 +768,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_nested`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_pruning`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scalars`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
@@ -853,6 +855,7 @@ Iceberg file, manifest, and partition elimination during scans
 
 **SQL secondary**
 
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_pruning`
 - `sql-case:tpc-h/lineitem_calendar_pruning`
 
 **System primary**
