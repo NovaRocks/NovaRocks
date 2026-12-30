@@ -405,6 +405,18 @@ REST 视图端点，需服务实现对应操作。用普通视图的创建、读
 
 `catalog/*.properties` · FE · 正整数，分区数 · 默认值为 `100`。示例为 `iceberg.max-partitions-per-writer=100`。
 
+### `iceberg.table-statistics-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+协调节点是否向查询提供该目录的表统计。布尔值，默认 `true`。设为 `false` 时，规划器也不会使用已缓存的统计。会话可用 [statistics_enabled](session-usage.md#statistics_enabled) 覆盖。
+
+### `iceberg.extended-statistics.collect-on-write`
+
+<!-- doc:config catalog/*.properties -->
+
+协调节点是否在写入时收集扩展统计。布尔值，默认 `true`。关闭后仍可读取已有统计。适用范围及会话覆盖见 [collect_extended_statistics_on_write](session-usage.md#collect_extended_statistics_on_write)。
+
 ### `iceberg.target-max-file-size`
 
 <!-- doc:config catalog/*.properties -->
