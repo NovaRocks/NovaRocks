@@ -294,6 +294,7 @@ FE 对远端任务操作、状态订阅、查询结果读取和远端清理分�
 需要更快失败时可以调小这个值，任务操作和状态订阅的容忍时间也会一起缩短。
 
 `EXPLAIN ANALYZE` 从计算完成起最多用这么久等待最终统计。到时仍缺的统计会在输出中写明，语句照常返回。
+[网页的查询详情](../administration/web-ui.md#阶段和-task)也用这个期限等待最终统计。SQL 客户端不等。
 
 `config.properties` · FE · 至少 1 毫秒的时长 · 默认值为 `1m`。示例为 `query.remote-task.max-error-duration=1m`。
 
@@ -301,17 +302,51 @@ FE 对远端任务操作、状态订阅、查询结果读取和远端清理分�
 
 <!-- doc:config config.properties -->
 
-BE 等待任务客户端恢复联系的时长，必须小于 `task.info.max-age`。建议让它明显大于 FE 的 `query.remote-task.max-error-duration`，默认是后者的两倍。两端独立计时，任一端都可能先放弃。
+BE 等待任务客户端恢复联系的时长。打开或关闭网页不影响它。建议让它明显大于 FE 的 `query.remote-task.max-error-duration`，默认是后者的两倍。两端独立计时，任一端都可能先放弃。
 
-`config.properties` · BE · 至少 1 毫秒的时长 · 默认值为 `2m`。示例为 `task.client.timeout=2m`。
+换算前就按 5 秒比较，`4.9999s` 也会被拒绝。升级前先把更小的值调到 `5s` 以上。
+
+`config.properties` · BE · 至少 5 秒的时长 · 默认值为 `2m`。示例为 `task.client.timeout=2m`。
 
 ### `task.info.max-age`
 
 <!-- doc:config config.properties -->
 
-控制可保留任务信息的时间。不要用某次查不到旧任务反推原语句从未下发。
+任务结束后，[网页弹窗](../administration/web-ui.md#打开一个-task)还能读到它的明细多久。从任务进入结束状态起算，读取不延长。
 
-`config.properties` · BE · 大于 task.client.timeout 的时长 · 默认值为 `5m`。示例为 `task.info.max-age=5m`。
+设为 `0s` 时，任务一结束就点不开。已经打开的弹窗不受影响，查询详情、阶段统计和 `EXPLAIN ANALYZE` 仍然完整。它与 `task.client.timeout` 没有大小要求。查不到旧任务不代表原语句没有下发过。
+
+`config.properties` · BE · 不小于 0 的时长 · 默认值为 `5m`。示例为 `task.info.max-age=5m`。
+
+### `task.info-update-interval`
+
+<!-- doc:config config.properties -->
+
+运行中的任务隔多久更新一次诊断信息，包括开始和结束时间、阻塞时间和待发送的数据量。任务结束时立即带出最后的值，不等下一个周期。
+
+任务状态、用量和配额按原来的节奏上报，不受影响。状态上报本身至少相隔 250 毫秒，所以设得更小，页面也不会更快。
+
+`config.properties` · FE · 1 毫秒到 10 秒的时长，含两端 · 默认值为 `3s`。示例为 `task.info-update-interval=3s`。
+
+### `task.cpu-timer-enabled`
+
+<!-- doc:config config.properties -->
+
+是否计量这台 BE 上任务的 CPU 时间。
+
+关闭后，这台 BE 不再贡献任何 CPU 时间。任务、阶段、查询和首页累计的 CPU 都会少算，[资源组的 CPU 配额](../administration/resources.md#配置-cpu-与物理扫描配额)也不会因它消耗。执行时间和物理读取量照常统计。使用 CPU 配额时，所有 BE 都应保持开启。
+
+`config.properties` · BE · 布尔值 · 默认值为 `true`。示例为 `task.cpu-timer-enabled=true`。
+
+### `task.per-operator-cpu-timer-enabled`
+
+<!-- doc:config config.properties -->
+
+是否把 CPU 时间拆到每个算子。需要 `task.cpu-timer-enabled` 同时开启。
+
+关闭后，这台 BE 上各算子的 CPU 显示为 0，任务的 CPU 总量不变。算子的执行时间照常统计。
+
+`config.properties` · BE · 布尔值 · 默认值为 `true`。示例为 `task.per-operator-cpu-timer-enabled=true`。
 
 ### `task.termination-timeout`
 

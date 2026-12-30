@@ -163,6 +163,15 @@ tail -n 30 "$NR_DATA_DIR/var/log/launcher.log"
 - 整组重启。先停用当前部署的新查询入口并等待已有查询完成，再停止 coordinator 和 worker。用同一新版本启动所有角色，等待 coordinator 的 `/cluster-readyz` 返回 200，并核对预期 worker 都已可调度，然后恢复客户端路由。
 - 外部蓝绿。新旧部署各用独立发现端点和部署共享秘密。先等待新集群 `/cluster-readyz` 返回 200 并核对预期 worker，再在负载均衡器或 Trino Gateway 激活新集群，确认已健康且可路由。随后停用旧集群的新查询路由，让已提交查询的后续请求按 query id 回到原 coordinator。核对新一轮有效监控和原查询完成后关停。详见[蓝绿排空](disposable-frontend.md#probes-与蓝绿-drain)。
 
+coordinator 和全部 worker 必须一起换成同一版本。跨过增加[阶段和 Task 诊断](web-ui.md#阶段和-task)的版本时，还要处理下面的配置。
+
+| 方向 | 先做什么 |
+|---|---|
+| 升级 | worker 的 `task.client.timeout` 小于 `5s` 时先调大，否则新版本拒绝启动。网页文件不用换 |
+| 回退 | 删除 `task.info-update-interval`、`task.cpu-timer-enabled` 和 `task.per-operator-cpu-timer-enabled`，旧版本不支持它们。把 `task.info.max-age` 调回大于 `task.client.timeout`。然后一起恢复 coordinator、worker、配置和网页文件 |
+
+关闭网页只去掉页面。阶段编号、这些配置和计量方式跟随服务端版本，不会因此恢复。
+
 ## 退出码是 0，还需要看什么
 
 在 `04cb40e046` 的隔离 1 FE + 3 BE 测试中，有两种异常输入值得分开记录。一组是[仅用 void 分区的追加](../connectors/iceberg/partitioning.md#核对-void-分区)，另一组是[同一目标行被重复匹配的 MERGE](../sql-statements/merge-into.md)。前一组读回空表，后一组目标行未变。两次清理临时对象后，FE 在收到正常停机信号约 330 秒时都打印了 `NOVAROCKS_ROLE_FINAL_TIMEOUT status=0`。只测试同一 void 建表和读取、不执行追加的对照组正常退出。
