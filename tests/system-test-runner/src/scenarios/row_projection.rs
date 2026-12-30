@@ -30,7 +30,9 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     LaunchProfile, TestClusterOwner, test_sessions::ClusterTestSessionPlan,
 };
-use novarocks_observation_markers::{EXCHANGE_SNAPSHOT, ObservationAction};
+use novarocks_observation_markers::{
+    EXCHANGE_SNAPSHOT, EXCHANGE_SOURCE_HANDOFF, ObservationAction,
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -245,9 +247,10 @@ fn verify_receivers(context: &mut ScenarioContext, selected: &SelectedStatement)
         );
         let log = handle.be_current_log_contents(i)?;
         for record in super::observation_records::records(&log, &[EXCHANGE_SNAPSHOT]) {
-            if record["execution_id"] == id
+            if record["event"] == EXCHANGE_SOURCE_HANDOFF
+                && record["execution_id"] == id
                 && record["destination"] == binding.worker_process_id
-                && super::observation_records::num(&record, "sequence")? > 1
+                && super::observation_records::num(&record, "rows")? > 0
             {
                 sources.insert(
                     record["source"]

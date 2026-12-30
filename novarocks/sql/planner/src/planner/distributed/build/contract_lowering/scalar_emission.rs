@@ -677,19 +677,6 @@ impl ScalarEmission<'_, '_> {
         .map_err(ContractLoweringError::from);
         let operational = self.completed_specialization_result(projection)?;
         let logical_count = captured.request().logical_argument_count;
-        // Apply may prove one row and use a cross join, or null-extend
-        // missing rows. Bind the original field names to the actual inputs
-        // at first emission, just as we do after later nullability changes.
-        let result_constraint = match captured.binding().result_constraint_origin() {
-            crate::binding::SqlResultConstraintOrigin::RowConstructor => {
-                super::scalar_nullability::current_constraint(
-                    captured.binding(),
-                    &operational,
-                    self.work,
-                )?
-            }
-            _ => captured.binding().result_constraint().cloned(),
-        };
         let selected = select_canonical_for_lifecycle(
             self.functions,
             self.control,
@@ -698,7 +685,7 @@ impl ScalarEmission<'_, '_> {
             novarocks_functions::FunctionBindingRequest {
                 arguments: &operational,
                 logical_argument_count: logical_count,
-                expected_result_type: result_constraint.as_ref(),
+                expected_result_type: captured.binding().result_constraint(),
             },
             lifecycle,
         )?;
@@ -711,7 +698,7 @@ impl ScalarEmission<'_, '_> {
             arguments: operational,
             logical_count,
             selected,
-            result_constraint,
+            result_constraint: captured.binding().result_constraint().cloned(),
         });
         self.work.step()?;
         self.work.flush()?;
@@ -862,7 +849,31 @@ impl ScalarEmission<'_, '_> {
             let expression = self.lower_constant_expression(value, expression_type(argument))?;
             return self.original_emission_channel(expression, ordinal, captured);
         }
-        let expression = self.lower_expression(argument, visible)?;
+        let mut expression = self.lower_expression(argument, visible)?;
+        // Scalar Apply declares nullable ROW fields for the empty input.
+        // A proven singleton or a decorrelated COUNT can produce a required
+        // value. Widen that operand before it becomes a nested declaration.
+        if let FunctionArgumentType::Value(field) = expected
+            && field.nullable()
+            && matches!(
+                captured.binding().result_constraint_origin(),
+                crate::binding::SqlResultConstraintOrigin::RowConstructor
+            )
+        {
+            let actual = self.expression_value_type(expression)?;
+            if !actual.nullable()
+                && actual.same_physical_binding_ignoring_root_nullability_observed(field, || {
+                    self.work.step().map_err(ContractLoweringError::from)
+                })?
+            {
+                expression = self.convert_expression_to(
+                    expression,
+                    field,
+                    captured.binding().decimal_overflow_policy(),
+                    None,
+                )?;
+            }
+        }
         self.original_emission_channel(expression, ordinal, captured)
     }
 
