@@ -155,6 +155,7 @@ fn file_size_follows_table_override_then_catalog_and_validates_metadata() {
     let config = IcebergCatalogWriteConfig {
         max_partitions_per_writer: 17,
         target_file_size_bytes: 8192,
+        ..Default::default()
     };
     let output = freeze_writer_output(&HashMap::new(), config).unwrap();
     assert_eq!(output.target_file_size_bytes(), 8192);

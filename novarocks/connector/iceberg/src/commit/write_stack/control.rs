@@ -257,9 +257,27 @@ pub(crate) fn freeze_writer_output(
     let target_file_size = positive_table_bytes(properties, TARGET_FILE_SIZE_BYTES_PROPERTY)
         .map_err(corrupt)?
         .unwrap_or(config.target_file_size_bytes);
+    use parquet::basic::Compression;
+    let codec = properties
+        .get(crate::table_properties::layout::CODEC)
+        .map(String::as_str)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(config.compression_codec);
+    let compression = match codec.to_ascii_lowercase().as_str() {
+        "snappy" => Compression::SNAPPY,
+        "uncompressed" => Compression::UNCOMPRESSED,
+        "gzip" => Compression::GZIP(Default::default()),
+        "zstd" => Compression::ZSTD(Default::default()),
+        _ => {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                format!("Unsupported Iceberg Parquet compression: {codec}"),
+            ));
+        }
+    };
     IcebergWriterOutput::try_new(
         crate::delete_file::IcebergFileFormat::Parquet,
-        parquet::basic::Compression::SNAPPY,
+        compression,
         row_group_size,
         target_file_size,
         config.max_partitions_per_writer,
