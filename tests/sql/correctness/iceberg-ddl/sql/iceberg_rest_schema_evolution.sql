@@ -119,9 +119,14 @@ INSERT INTO ice_rest.iceberg_rest_se_db_${uuid0}.ratings (id) VALUES (9);
 SELECT id, rating, typeof(rating) AS rating_type FROM ice_rest.iceberg_rest_se_db_${uuid0}.ratings ORDER BY id;
 
 -- query 23
+-- @result_contains=RENAMED_OK
+SELECT IF(count(r."$path")=3 AND count(r."$file_modified_time")=3 AND sum(r.rating)=16,
+ 'RENAMED_OK','wrong metadata') FROM ice_rest.iceberg_rest_se_db_${uuid0}.ratings AS r;
+
+-- query 24
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings;
 
--- query 24
+-- query 25
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_se_db_${uuid0};

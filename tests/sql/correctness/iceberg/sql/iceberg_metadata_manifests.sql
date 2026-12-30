@@ -99,4 +99,23 @@ SELECT IF(value='none','NONE_OK','wrong snapshot') FROM ice_rest.iv38m_db_${uuid
 
 -- query 19
 -- @skip_result_check=true
+CREATE BRANCH dev IN TABLE ice_rest.iv38m_db_${uuid0}.t_${uuid0};
+
+-- query 20
+-- @skip_result_check=true
+INSERT INTO ice_rest.iv38m_db_${uuid0}.t_${uuid0} @dev VALUES (3,30);
+
+-- query 21
+-- @result_contains=BRANCH_OK
+SELECT IF(count(DISTINCT reference_snapshot_id)=3 AND
+ (SELECT count(*) FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$all_entries")=3 AND
+ (SELECT count(*) FROM ice_rest.iv38m_db_${uuid0}.t_${uuid0})=2,'BRANCH_OK','wrong history')
+ FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$all_manifests";
+
+-- query 22
+-- @skip_result_check=true
+DROP BRANCH dev IN TABLE ice_rest.iv38m_db_${uuid0}.t_${uuid0};
+
+-- query 23
+-- @skip_result_check=true
 DROP SCHEMA ice_rest.iv38m_db_${uuid0} CASCADE;
