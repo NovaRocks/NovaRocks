@@ -101,7 +101,8 @@ CREATE TABLE event_counts_${uuid0} (id BIGINT, n BIGINT) WITH (format_version=3)
 -- @expect_update_count=1
 MERGE INTO event_counts_${uuid0} t USING (
   SELECT order_id, count(*) n FROM TABLE(system.table_changes('${case_db}', 'trc10_${uuid0}', BIGINT '101', BIGINT '104'))
-  WHERE _change_type='insert' GROUP BY order_id
+  AS events(order_id, business, kind, commit_id, event_time, ord)
+  WHERE kind='insert' GROUP BY order_id
 ) s ON s.order_id=t.id WHEN NOT MATCHED THEN INSERT (id,n) VALUES (s.order_id,s.n);
 
 -- query 13

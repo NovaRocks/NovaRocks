@@ -117,8 +117,11 @@ def verify(owner, container, phase, namespace, table):
         totals = f"iceberg.{namespace}.{table}_trino_totals"
         source = f"TABLE({positional}) AS e(id, business, kind, commit_id, event_time, ord)"
         try:
-            query(owner, container, f"CREATE TABLE {bag} AS SELECT * FROM {source}")
-            query(owner, container, f"INSERT INTO {bag} SELECT * FROM {source}")
+            for sql in (f"CREATE TABLE {bag} AS SELECT * FROM {source}",
+                        f"INSERT INTO {bag} SELECT * FROM {source}"):
+                _, rows = query(owner, container, sql)
+                if rows != [[4]]:
+                    raise RuntimeError(f"Expected four loaded events: {rows}")
             _, rows = query(owner, container, f"""
                 SELECT id, business, kind, commit_id, s.committed_at, ord
                 FROM {bag} e JOIN {metadata} s ON e.commit_id=s.snapshot_id
@@ -127,14 +130,14 @@ def verify(owner, container, phase, namespace, table):
             if Counter(map(tuple, rows)) != expected + expected:
                 raise RuntimeError(f"Unexpected Trino load: {rows}")
             query(owner, container, f"CREATE TABLE {totals} (id BIGINT, n BIGINT)")
-            query(owner, container, f"""
+            _, merged = query(owner, container, f"""
                 MERGE INTO {totals} t USING (
                     SELECT id, count(*) n FROM {source} WHERE kind='insert' GROUP BY id
                 ) s ON s.id=t.id WHEN NOT MATCHED THEN INSERT (id,n) VALUES (s.id,s.n)
             """)
             _, rows = query(owner, container, f"SELECT * FROM {totals}")
-            if rows != [[7, 2]]:
-                raise RuntimeError(f"Unexpected Trino merge: {rows}")
+            if merged != [[1]] or rows != [[7, 2]]:
+                raise RuntimeError(f"Unexpected Trino merge: {merged}, {rows}")
         finally:
             for target in [totals, bag]:
                 query(owner, container, f"DROP TABLE IF EXISTS {target}")
