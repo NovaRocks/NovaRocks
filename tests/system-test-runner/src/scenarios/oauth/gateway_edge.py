@@ -117,6 +117,7 @@ class Cutover(Gateway):
         self.targets, self.routes, self.failures = {}, [], []
         self.lock = threading.Lock()
         self.before_retry = None
+        self.on_challenge = None
         self.prefix = ""
         self.missing = False
         self.handshake = None
@@ -127,6 +128,7 @@ class Cutover(Gateway):
     @contextmanager
     def running(self, enabled):
         self.enabled = enabled
+        self.routes.clear()
         with ExitStack() as stack:
             self.urls = {}
             for backend in self.ports:
@@ -227,8 +229,16 @@ class Cutover(Gateway):
                                                         else {"email", "openid"}), "job endpoint or scope")
             else:
                 check(set(values) == {"x_token_server"}, "poll-only challenge")
+            event["challenge"] = "full" if "x_redirect_server" in values else "poll-only"
             event["pin"] = self.enabled
             self.handshake = targets[0]
+            if self.on_challenge:
+                observe, self.on_challenge = self.on_challenge, None
+                observe(poll)
+        if category == "poll" and method == "GET" and code == 200:
+            result = json.loads(data)
+            check(set(result) in ({"token"}, {"error"}, {"nextUri"}), "invalid poll")
+            event["delivery"] = next(iter(result))
         if category in ("initiate", "poll", "callback") and self.enabled:
             check(targets == [self.handshake], "handshake moved")
         if flow:

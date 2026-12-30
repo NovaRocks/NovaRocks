@@ -29,7 +29,8 @@ from urllib.parse import urlsplit
 
 import browser
 from clients import JDBC, METHODS, PATH, PREFIX, Probe, check, cleanup, configure, stock
-from gateway_edge import Cutover, Gateway, fields, tls_edge
+from gateway_edge import Cutover, Gateway, fields
+from gateway import wait
 from https_client import Client, SQL, seed
 from idp import read, write
 
@@ -111,7 +112,7 @@ def official(gateway, navigate, driver, case, prefix="", switch=False):
                 check(effects(gateway) == [[], []], "early table effect")
             gateway.select("green")
         gateway.before_retry = cutover
-    with browser.attempt(probe, gateway.origin, case, driver, True) as flow, \
+    with browser.attempt(probe, gateway.origin, case, driver, True, prefix) as flow, \
             browser.handoff(probe.directory) as (name, fd):
         args = browser.invocation(probe, gateway.origin, driver, True, case, sql, jdbc, name)
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
@@ -173,52 +174,159 @@ def login(gateway, navigate, lifetime, renewal="rotate"):
         return json.loads(body)["token"], expires
 
 
-def renew(gateway, navigate):
+def native_session(gateway, navigate, action):
+    """Let the real CLI decide whether it can handle the next challenge."""
     probe = gateway.probe
-    for action in ("rotate", "revoke"):
-        gateway.select("blue")
-        session, expires = login(gateway, navigate, 3, action)
+    gateway.select("blue")
+    session, expires = login(gateway, navigate, 3, action)
+    if action == "foreign":
+        gateway.select("green")
+    else:
         time.sleep(max(0, expires + 1 - time.time()))
-        status, response, _ = probe.request("POST", bearer=session, sql="SELECT current_user")
-        hint = fields(response)
-        check(status == 401 and set(hint) == {"x_token_server"}, "refresh challenge")
+
+        def both_active(_):
+            gateway.active("green", True)
+            if action == "rotate":
+                # Pinning ends at receipt. Make the first SQL retry deterministic.
+                gateway.before_retry = lambda method, headers: gateway.select("blue")
+        gateway.on_challenge = both_active
+    sql = "SELECT current_user AS native_" + action
+    mark = len(gateway.routes)
+    start = len(probe.events())
+    with browser.handoff(probe.directory) as (name, _):
+        (Path(name) / "cli.properties").write_text("access-token=" + session + "\n")
+        args = ["docker", *probe.run_args, "--rm", "--user", str(os.getuid()), "--log-driver=none",
+                "--mount", f"type=bind,src={name},dst=/open,readonly",
+                "--mount", f"type=bind,src={probe.directory}/ca.pem,dst=/probe/ca.pem,readonly",
+                "--entrypoint", "/bin/sh", probe.image, "-ec",
+                'export TRINO_CONFIG=/open/cli.properties; exec /usr/bin/trino "$@"', "trino",
+                "--server", gateway.origin, "--user", "etl", "--truststore-path", "/probe/ca.pem",
+                "--output-format", "CSV", "--execute", sql]
+        proc = subprocess.run(args, timeout=150, capture_output=True)
+    calls = gateway.routes[mark:]
+    statements = [c for c in calls if c["leg"] == "statement"]
+    polls = [c for c in calls if c["leg"] == "poll"]
+    success = action == "rotate"
+    check((proc.returncode == 0) == success and (not success or proc.stdout.strip() == b'"etl"'),
+          "preset driver outcome")
+    check([c["status"] for c in statements] == ([401, 200] if success else [401]), "native retry")
+    check(history(gateway, sql) == [int(success), 0], "native registration")
+    events = probe.events()[start:]
+    check(not any(e["action"] == "authorize" for e in events), "preset browser login")
+    if action == "foreign":
+        check(statements[0]["challenge"] == "full" and not polls, "preset followed full challenge")
+    else:
+        check(statements[0]["challenge"] == "poll-only", "expected renewal")
+        check([c["method"] for c in polls] == (["GET", "DELETE"] if success else ["GET"]),
+              "driver poll or cleanup")
+        check(polls[0]["delivery"] == ("token" if success else "error"), "poll result")
+        check(sum(e["action"] == "refresh" for e in events) == 1, "provider renewal count")
+    gateway.record(native=action, exit=proc.returncode, accepted=success)
+
+
+def reauthenticate(gateway, navigate):
+    """Cross the private-session boundary on the driver's actual first retry."""
+    probe = gateway.probe
+    gateway.select("blue")
+    sql = "SELECT current_user AS interactive_relogin"
+    control = probe.directory / "control.json"
+    saved = read(control)
+    write(control, dict(lifetime=120, case="normal", local=False, oidc=True,
+                        callback=gateway.origin + "/oauth2/callback",
+                        issuer=read(probe.directory / "endpoints.json")["issuer"]))
+    flows = []
+
+    def observe():
+        probe.flow = browser.Flow(probe, gateway.origin, "normal", {})
+        flows.append(probe.flow)
+
+    def move(method, _):
+        check(method == "POST" and history(gateway, sql) == [0, 0], "early registration")
+        gateway.select("green")
+        observe()
+
+    gateway.before_retry = move
+    mark = len(gateway.routes)
+    observe()
+    try:
+        with browser.handoff(probe.directory) as (name, fd):
+            args = browser.invocation(probe, gateway.origin, "cli", True, "normal", sql, JDBC, name)
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+                try:
+                    for i in range(2):
+                        url = browser.live_redirect(proc, fd, True, {})
+                        flow = flows[i]
+                        check(flow.redirect == url, "wrong relogin redirect")
+                        check(navigate(url).split("?")[0] == flow.callback, "wrong relogin callback")
+                    output, _ = proc.communicate(timeout=150)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        check(proc.returncode == 0 and b'"etl"' in output.splitlines(), "interactive recovery")
+        check(all(f.evidence["delete"] and f.evidence["poll"][-1] == "token" for f in flows),
+              "incomplete driver handshakes")
+        posts = [(c["status"], c["targets"]) for c in gateway.routes[mark:] if c["leg"] == "statement"]
+        check(posts == [(401, ["blue"]), (401, ["green"]), (200, ["green"])] and
+              history(gateway, sql) == [0, 1], "private session retry")
+        gateway.record(interactive_logins=len(flows), green_registrations=1)
+    finally:
+        probe.flow = None
+        write(control, saved)
+
+
+def unreachable(gateway):
+    """Drop the active backend listener before the first real JDBC poll."""
+    probe = gateway.probe
+    gateway.select("blue")
+    sql = "SELECT current_user AS unavailable_owner"
+    started = None
+
+    def disconnect(poll):
+        nonlocal started
         gateway.active("green", True)
-        uri = hint["x_token_server"]
-        check(uri.startswith(gateway.origin + "/oauth2/token/"), "poll origin")
-        path = urlsplit(uri).path
-        status, _, data = probe.request("GET", path)
-        result = json.loads(data)
-        expected = "token" if action == "rotate" else "error"
-        check(status == 200 and set(result) == {expected}, "renewal outcome")
-        check(probe.request("DELETE", path)[0] == 200, "refresh cleanup")
-        gateway.record(renewal=action, result=expected)
-        if action == "rotate":
-            gateway.select("blue")
-            check(probe.pages("SELECT current_user", result["token"]) == [["etl"]], "renewed session")
-            gateway.select("green")
-            status, response, _ = probe.request("POST", bearer=result["token"], sql="SELECT current_user")
-            check(status == 401 and "x_redirect_server" in fields(response), "foreign session accepted")
-            recovered, _ = login(gateway, navigate, 60)
-            check(probe.pages("SELECT current_user", recovered) == [["etl"]], "green login")
+        gateway.relays["blue"].close()
+        gateway.down = True
+        started = time.monotonic()
+        gateway.lookup(poll, "blue")
+
+    gateway.on_challenge = disconnect
+    mark = len(gateway.routes)
+    try:
+        with browser.handoff(probe.directory) as (name, _):
+            args = browser.invocation(probe, gateway.origin, "jdbc", True, "client-timeout", sql,
+                                      JDBC.replace("SELECT current_user", sql), name)
+            result = subprocess.run(args, capture_output=True, timeout=60)
+        elapsed = time.monotonic() - started
+        polls = gateway.routes[mark + 1:]
+        check(result.returncode != 0 and len(polls) > 1 and elapsed >= 1, "JDBC retry window")
+        check(all(c["leg"] == "poll" and c["status"] == 502 for c in polls), "poll retry outcome")
+        check(history(gateway, sql) == [0, 0], "unavailable login admitted")
+        gateway.record(interrupted="unreachable", attempts=len(polls), seconds=round(elapsed, 2))
+    finally:
+        gateway.down = False
+        gateway.active("blue", False)
 
 
 def drain(gateway, navigate):
     probe = gateway.probe
     gateway.select("blue")
-    session, expires = login(gateway, navigate, 12)
+    session, expires = login(gateway, navigate, 30)
     public = Client(probe.directory, probe.port, "etl", password=False)
     auth = {"Authorization": "Bearer " + session}
     gateway.prefix = "/lake"
     origin = public.origin + gateway.prefix
     page = public.submit(SQL, auth)
     identifier = page["id"]
-    cancelled = public.submit("SELECT sleep(60)", auth)
     gateway.detail("primary", identifier)
     gateway.detail("green", identifier, False)
     gateway.select("green")
     check(probe.pages("SELECT current_user", probe.etl) == [["etl"]], "green identity")
     check(gateway.routes[-1]["targets"] == ["green"], "new request did not move")
     gateway.sample(identifier, True)
+    gateway.select("blue")
+    cancelled = public.submit("SELECT sleep(60)", auth)
+    gateway.detail("primary", cancelled["id"])
+    gateway.select("green")
     time.sleep(max(0, expires + 1 - time.time()))
     control = probe.directory / "control.json"
     saved = read(control)
@@ -227,6 +335,16 @@ def drain(gateway, navigate):
     start = len(probe.events())
     try:
         public.cancel(cancelled)
+
+        def cancelled_on_blue():
+            code, _, body = gateway.client("primary").request("GET", "/v1/query/" + cancelled["id"])
+            check(code == 200, "missing cancelled query")
+            detail = json.loads(body)
+            if detail["state"] != "FAILED":
+                return False
+            check(detail["errorCode"]["name"] == "USER_CANCELED", "unexpected terminal reason")
+            return True
+        wait(cancelled_on_blue)
         count = pages = 0
         while True:
             check("error" not in page and page["infoUri"] == origin + "/v1/query/" + identifier,
@@ -276,39 +394,31 @@ def interrupted(gateway, leg):
     if leg == "initiate":
         path = initiate
     gateway.active("green", True)
-    if leg == "down":
-        gateway.relays["blue"].close()
-        gateway.down = True
+    if leg == "removed":
+        # The JAX-RS method consumes the literal backend name.
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", gateway.port, timeout=10)
+        try:
+            conn.request("POST", "/gateway/backend/modify/delete", "blue",
+                         {"Content-Type": "application/json"})
+            check(conn.getresponse().status == 200, "delete backend")
+        finally:
+            conn.close()
     else:
-        if leg == "removed":
-            # The JAX-RS method consumes the literal backend name.
-            import http.client
-            conn = http.client.HTTPConnection("127.0.0.1", gateway.port, timeout=10)
-            try:
-                conn.request("POST", "/gateway/backend/modify/delete", "blue",
-                             {"Content-Type": "application/json"})
-                check(conn.getresponse().status == 200, "delete backend")
-            finally:
-                conn.close()
-        else:
-            gateway.active("blue", False)
-        gateway.missing = True
+        gateway.active("blue", False)
+    gateway.missing = True
     try:
         code, _, body = probe.request("GET", path)
-        if leg == "down":
-            check(code == 502, "active unreachable backend")
-        elif leg in ("initiate", "callback"):
+        if leg in ("initiate", "callback"):
             check(code == 401, "dead browser pin")
         else:
             check(code == 200 and set(json.loads(body)) == {"error"}, "dead poll pin")
-        gateway.lookup(poll, "blue" if leg == "down" else None)
+        gateway.lookup(poll, None)
         gateway.record(interrupted=leg, outcome=code)
     finally:
-        gateway.down = gateway.missing = False
+        gateway.missing = False
     if leg == "removed":
         gateway.add("blue", gateway.urls["blue"], False)
-    if leg == "down":
-        gateway.active("blue", False)
 
 
 def exercise(gateway, navigate):
@@ -327,8 +437,13 @@ def exercise(gateway, navigate):
                 probe.run_client(gateway.origin, driver, case)
             official(gateway, navigate, driver, "poll-first")
             official(gateway, navigate, driver, "normal", "/lake")
-        check({c["targets"][0] for c in gateway.routes if c["leg"] == "statement"
-               and c["status"] == 200} == {"blue", "green"}, "missing dual-active traffic")
+        def both_serving():
+            if {c["targets"][0] for c in gateway.routes if c["leg"] == "statement"
+                    and c["status"] == 200} == {"blue", "green"}:
+                return True
+            check(probe.pages("SELECT current_user", probe.etl) == [["etl"]], "dual-active read")
+            return False
+        wait(both_serving)
         gateway.select("blue")
         gateway.prefix = ""
         status, _, _ = probe.request("HEAD", bearer=probe.etl, headers={
@@ -338,13 +453,21 @@ def exercise(gateway, navigate):
         probe.pages(denied, probe.etl, denied=True)
         check(history(gateway, denied) == [0, 0] and effects(gateway) == [[], []], "refused write")
         probe.report["proxy_head"] = status
+        forwarded = {"Forwarded": "host=foreign.test;proto=http",
+                     "X-Forwarded-Host": "foreign.test", "X-Forwarded-Prefix": "/foreign",
+                     "X-Forwarded-Proto": "http"}
+        code, response, _ = probe.request("POST", sql="SELECT current_user", headers=forwarded)
+        check(code == 401 and fields(response)["x_token_server"].startswith(
+            gateway.origin + "/oauth2/token/"), "client controlled the public origin")
         official(gateway, navigate, "cli", "deny")
         official(gateway, navigate, "jdbc", "validate-without-user", switch=True)
         official(gateway, navigate, "cli", "insert", "/lake", switch=True)
         drain(gateway, navigate)
-        for leg in ("initiate", "callback", "poll", "removed", "down"):
+        for leg in ("initiate", "callback", "poll", "removed"):
             interrupted(gateway, leg)
             official(gateway, navigate, "jdbc", "normal")
+        unreachable(gateway)
+        official(gateway, navigate, "jdbc", "normal")
         # Keep the same live Gateway and its database through the real blue exit.
         green = gateway.client("green")
         gateway.api("/gateway/backend/modify/update", dict(name="green", proxyTo=green.origin,
@@ -371,6 +494,8 @@ def run(private, root, phase, report):
     probe.authorize = properties[PREFIX + "auth-url"]
     if phase == "gateway-switch":
         reference(probe)
+        probe.port = ports["blue"]
+        browser.public_origin(probe)
     probe.endpoint = properties[PREFIX + "token-url"]
     # The FE and both job clients reach exactly the same loopback HTTPS URL.
     probe.run_args = ["run", "--pull=never", "--network", "host", "--label",
@@ -381,12 +506,15 @@ def run(private, root, phase, report):
             exercise(gateway, navigate)
         elif phase == "gateway-renew":
             with gateway.running(True):
-                renew(gateway, navigate)
+                for action in ("rotate", "revoke", "foreign"):
+                    native_session(gateway, navigate, action)
+                reauthenticate(gateway, navigate)
         else:
             with gateway.running(True):
                 gateway.select("blue")
                 for driver in ("cli", "jdbc"):
                     official(gateway, navigate, driver, "plain")
+                    official(gateway, navigate, driver, "plain", "/lake")
 
 
 def main(private, root, action, phase):

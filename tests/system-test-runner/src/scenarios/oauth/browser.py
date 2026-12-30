@@ -184,12 +184,12 @@ def nonce_cookie(headers):
 class Flow:
     """An in-memory assertion scope for one challenge and its two clients."""
 
-    def __init__(self, probe, origin, case, evidence):
+    def __init__(self, probe, origin, case, evidence, prefix=None):
         self.probe = probe
         self.case = case
         self.origin = origin
         self.evidence = evidence
-        self.prefix = "/lake" if probe.phase == "browser-prefix" else ""
+        self.prefix = prefix if prefix is not None else ("/lake" if probe.phase == "browser-prefix" else "")
         self.oidc = probe.phase != "browser-plain"
         self.local = probe.phase == "browser-local"
         self.canonical = origin + self.prefix
@@ -304,10 +304,10 @@ class Flow:
 
 
 @contextmanager
-def attempt(probe, origin, case, driver, printed):
+def attempt(probe, origin, case, driver, printed, prefix=None):
     record = dict(case=case, driver=driver, requested="print" if printed else "default")
     probe.report.setdefault("attempts", []).append(record)
-    flow = Flow(probe, origin, case, record)
+    flow = Flow(probe, origin, case, record, prefix)
     issuer = read(probe.directory / "endpoints.json")["issuer"]
     if not probe.nova:
         issuer = issuer.replace("127.0.0.1", "auth.test")
