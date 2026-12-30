@@ -1,5 +1,5 @@
 ---
-id: ADR-0463
+id: ADR-0466
 title: "Read node details on demand and name process memory as heap"
 domain: [runtime-role, distributed-query-lifecycle]
 status: active
@@ -9,7 +9,7 @@ partially-supersedes:
   - id: ADR-0452
     scope: "Only the clause in decision 9 that answers 501 for a node's status page and lets every monitor response skip query authorization. The thread page still answers 501."
     link: "ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md"
-related: [ADR-0334, ADR-0341, ADR-0345, ADR-0432, ADR-0452, ADR-0462]
+related: [ADR-0334, ADR-0341, ADR-0345, ADR-0432, ADR-0452, ADR-0465]
 date: 2026-12-30
 provenance:
   - "discussion: 2026-12-30, node details in the Trino web UI"

@@ -18,7 +18,7 @@
 //! One node as Trino's worker page reads it. A value nobody measured is left
 //! out, because the page would draw a null as zero.
 
-// Design: ADR-0463 (docs/adr/ADR-0463-read-node-details-on-demand-and-name-process-memory-as-heap.md)
+// Design: ADR-0466 (docs/adr/ADR-0466-read-node-details-on-demand-and-name-process-memory-as-heap.md)
 use super::MonitorReaders;
 use crate::cluster_memory::Subscription;
 use axum::{

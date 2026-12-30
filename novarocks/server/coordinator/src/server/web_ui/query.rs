@@ -18,7 +18,7 @@
 //! The query list, one query's details and its termination. The query service
 //! decides every right. These handlers only write what Trino's pages read.
 
-// Design: ADR-0462 (docs/adr/ADR-0462-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
+// Design: ADR-0465 (docs/adr/ADR-0465-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
 use super::MonitorReaders;
 use axum::{
     Extension, Router,

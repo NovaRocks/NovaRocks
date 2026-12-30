@@ -19,7 +19,7 @@
 //! Submission is recorded before the first GET can claim the statement. Each
 //! admitted fact is entered at most once. Nothing here is a credential.
 
-// Design: ADR-0462 (docs/adr/ADR-0462-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
+// Design: ADR-0465 (docs/adr/ADR-0465-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
 use novarocks_resource_group_types::{ClientTags, QueryType};
 use novarocks_sql::compiler::StatementReferences;
 use std::collections::BTreeMap;

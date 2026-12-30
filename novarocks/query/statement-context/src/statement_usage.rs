@@ -18,7 +18,7 @@
 //! What the Tasks of one statement generation used, hold and wait for, across
 //! all of its executions.
 
-// Design: ADR-0462 (docs/adr/ADR-0462-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
+// Design: ADR-0465 (docs/adr/ADR-0465-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
 use novarocks_query_admission::{Usage, UsageSource};
 use std::sync::{Arc, Mutex, MutexGuard};
 

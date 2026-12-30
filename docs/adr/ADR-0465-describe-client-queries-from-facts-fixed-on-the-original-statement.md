@@ -1,5 +1,5 @@
 ---
-id: ADR-0462
+id: ADR-0465
 title: "Describe client queries from facts fixed on the original statement"
 domain: [distributed-query-lifecycle, client-protocol]
 status: active
