@@ -149,7 +149,7 @@ impl Context<'_> {
         desc: &mut Description,
         spec: &novarocks_physical_plan::RowPatternSpec,
     ) -> Result<()> {
-        use crate::explain::row_pattern::{NavigationText, pattern_text, skip_text};
+        use crate::explain::row_pattern::{ReadText, output_text, pattern_text, skip_text};
         if !spec.partition_by.is_empty() {
             desc.put("partitionBy", self.list(&spec.partition_by)?);
         }
@@ -172,10 +172,11 @@ impl Context<'_> {
             "PATTERN {}",
             pattern_text(&spec.pattern, &spec.labels)
         ));
+        desc.details.push(output_text(spec.output).to_owned());
         desc.details.push(skip_text(&spec.skip, &spec.labels));
         for read in spec.reads.iter().chain(&spec.measures) {
-            let source = self.symbol(read.source)?;
-            let source = NavigationText(&read.navigation, &spec.labels, source);
+            let input = read.source.input().map(|input| self.symbol(input));
+            let source = ReadText(read, &spec.labels, input.transpose()?);
             desc.assignment(self.symbol(read.output)?, &source.to_string());
         }
         for (label, condition) in &spec.definitions {

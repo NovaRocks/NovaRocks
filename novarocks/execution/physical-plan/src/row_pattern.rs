@@ -18,9 +18,12 @@
 //! Row pattern recognition over one ordered, colocated input.
 
 use crate::{OrderingKey, RootOrdinal, ValueId};
-use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternRead, RowPatternSkip};
+use novarocks_scalar_types::{
+    RowPattern, RowPatternLabel, RowPatternOutput, RowPatternRead, RowPatternSkip,
+};
 
-/// Every output row is one input row followed by the measure reads. The
+/// Every output row is one input row followed by the measure reads, which see
+/// the match up to that row. With one row per match they see all of it. The
 /// expressions of MEASURES belong to a projection above this node.
 ///
 /// The node's expression unit has one port, the ordered `reads`. A condition
@@ -33,6 +36,7 @@ pub struct RowPatternSpec {
     pub labels: Box<[Box<str>]>,
     pub pattern: RowPattern,
     pub skip: RowPatternSkip,
+    pub output: RowPatternOutput,
     pub reads: Box<[RowPatternRead<ValueId, ValueId>]>,
     /// A label without a definition accepts every row.
     pub definitions: Box<[(RowPatternLabel, RootOrdinal)]>,

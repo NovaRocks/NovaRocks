@@ -39,7 +39,10 @@ use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternTerm};
 /// Targets are relative to their own instruction, so finished code can move.
 #[derive(Clone, Debug)]
 enum Instruction {
-    Label(RowPatternLabel),
+    Label {
+        label: RowPatternLabel,
+        excluded: bool,
+    },
     PartitionStart,
     PartitionEnd,
     Jump(isize),
@@ -71,18 +74,31 @@ pub(super) struct Program {
     instructions: Vec<Instruction>,
     /// Counters of one thread. The tracked rows follow them in its state.
     counters: usize,
-    /// By tracked read, the labels whose latest row it selects.
-    tracked: Vec<Box<[RowPatternLabel]>>,
+    tracked: Vec<Tracked>,
     /// By instruction, the tracked reads that a later condition uses.
     relevant: Vec<Box<[usize]>>,
     /// Whether a step without a row depends on the end of the partition.
     needs_end: bool,
 }
 
+/// What a condition knows about the latest row with one of some labels.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Tracked {
+    pub labels: Box<[RowPatternLabel]>,
+    pub fact: Fact,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Fact {
+    /// Its position in the match.
+    Row,
+    /// The ordinal of its label.
+    Label,
+}
+
 /// Reads of the conditions, resolved against the match.
 pub(super) struct Dependencies {
-    /// The labels whose latest row a read selects.
-    pub tracked: Vec<Box<[RowPatternLabel]>>,
+    pub tracked: Vec<Tracked>,
     /// By label, ordinals of the tracked reads in its condition.
     pub conditions: Vec<Vec<usize>>,
 }
@@ -186,9 +202,12 @@ impl Program {
         let mut operands = Vec::<Vec<Instruction>>::new();
         for term in pattern.terms() {
             let start = operands.len() - term.operands() as usize;
-            let items = operands.split_off(start);
+            let mut items = operands.split_off(start);
             operands.push(match term {
-                RowPatternTerm::Label(label) => vec![Instruction::Label(*label)],
+                RowPatternTerm::Label(label) => vec![Instruction::Label {
+                    label: *label,
+                    excluded: false,
+                }],
                 RowPatternTerm::Empty => Vec::new(),
                 RowPatternTerm::PartitionStart => vec![Instruction::PartitionStart],
                 RowPatternTerm::PartitionEnd => vec![Instruction::PartitionEnd],
@@ -196,7 +215,16 @@ impl Program {
                 RowPatternTerm::Alternation(_) => Compiler::alternation(items),
                 RowPatternTerm::Permutation(_) => compiler.permutation(items),
                 RowPatternTerm::Quantified(quantifier) => {
-                    compiler.quantified(items.into_iter().next().unwrap_or_default(), *quantifier)
+                    compiler.quantified(items.pop().unwrap_or_default(), *quantifier)
+                }
+                RowPatternTerm::Excluded => {
+                    let mut item = items.pop().unwrap_or_default();
+                    for instruction in &mut item {
+                        if let Instruction::Label { excluded, .. } = instruction {
+                            *excluded = true;
+                        }
+                    }
+                    item
                 }
             });
         }
@@ -243,7 +271,7 @@ fn relevant(instructions: &[Instruction], dependencies: &Dependencies) -> Vec<Bo
                     items.iter().chain([done]).map(|it| next(*it)).collect()
                 }
                 Instruction::Match => Vec::new(),
-                Instruction::Label(_)
+                Instruction::Label { .. }
                 | Instruction::PartitionStart
                 | Instruction::PartitionEnd
                 | Instruction::Count(_) => vec![index + 1],
@@ -255,7 +283,7 @@ fn relevant(instructions: &[Instruction], dependencies: &Dependencies) -> Vec<Bo
                     *read |= later;
                 }
             }
-            if let Instruction::Label(label) = &instructions[index] {
+            if let Instruction::Label { label, .. } = &instructions[index] {
                 for read in &dependencies.conditions[label.index()] {
                     reach[*read] = true;
                 }
@@ -270,11 +298,13 @@ fn relevant(instructions: &[Instruction], dependencies: &Dependencies) -> Vec<Bo
         .collect()
 }
 
-/// Consecutive rows with one label. The run ends where the next one starts.
+/// Consecutive rows with one label that are all returned or all excluded. The
+/// run ends where the next one starts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Run {
     pub start: usize,
     pub label: RowPatternLabel,
+    pub excluded: bool,
 }
 
 /// The labels of the rows of one match, from its first row on.
@@ -449,11 +479,14 @@ impl Matcher {
                         self.found = Some((run, self.length));
                         return Ok(());
                     }
-                    Instruction::Label(label) => {
-                        let rows = &mut state[program.counters..];
-                        for (row, labels) in rows.iter_mut().zip(&program.tracked) {
-                            if labels.contains(label) {
-                                *row = self.length;
+                    Instruction::Label { label, .. } => {
+                        let facts = &mut state[program.counters..];
+                        for (known, tracked) in facts.iter_mut().zip(&program.tracked) {
+                            if tracked.labels.contains(label) {
+                                *known = match tracked.fact {
+                                    Fact::Row => self.length,
+                                    Fact::Label => label.index(),
+                                };
                             }
                         }
                         self.waiting.push((index, run), &state);
@@ -532,16 +565,16 @@ impl Matcher {
             .heads
             .iter()
             .map(|(index, _)| match program.instructions[*index] {
-                Instruction::Label(label) => label,
+                Instruction::Label { label, .. } => label,
                 _ => unreachable!("a waiting thread stands at a label"),
             })
     }
 
-    /// The row that a tracked read of a waiting thread selects. The next row
-    /// already carries the label of the thread.
+    /// The tracked fact of a waiting thread, unless no row has its labels. The
+    /// next row already carries the label of the thread.
     pub(super) fn tracked(&self, program: &Program, thread: usize, read: usize) -> Option<usize> {
-        let row = self.waiting.state(thread, program.width())[program.counters + read];
-        (row != ABSENT).then_some(row)
+        let fact = self.waiting.state(thread, program.width())[program.counters + read];
+        (fact != ABSENT).then_some(fact)
     }
 
     /// Keeps the waiting threads that accept the next row.
@@ -550,13 +583,18 @@ impl Matcher {
         self.advanced.clear();
         for (thread, _) in accepted.iter().enumerate().filter(|(_, it)| **it) {
             let (index, mut run) = self.waiting.heads[thread];
-            let Instruction::Label(label) = program.instructions[index] else {
+            let Instruction::Label { label, excluded } = program.instructions[index] else {
                 unreachable!("a waiting thread stands at a label");
             };
+            let next = Run {
+                start: self.length,
+                label,
+                excluded,
+            };
             // A run needs no end, so threads can share it while it grows.
-            if self.runs.get(run).is_none_or(|(_, run)| run.label != label) {
-                let start = self.length;
-                self.runs.push((run, Run { start, label }));
+            let grows = |run: &Run| (run.label, run.excluded) == (label, excluded);
+            if !self.runs.get(run).is_some_and(|(_, run)| grows(run)) {
+                self.runs.push((run, next));
                 run = self.runs.len() - 1;
             }
             let state = self.waiting.state(thread, width);

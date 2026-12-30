@@ -18,14 +18,16 @@
 //! The planning description of one row pattern relation. Analysis and plan
 //! nodes carry typed expressions. The optimizer carries interned scalars.
 
-use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternRead, RowPatternSkip};
+use novarocks_scalar_types::{
+    RowPattern, RowPatternLabel, RowPatternOutput, RowPatternRead, RowPatternSkip,
+};
 
 use std::collections::HashSet;
 
 use crate::column_id::ColumnId;
 use crate::optimizer::scalar::{ScalarArena, ScalarId};
 
-/// Reads an input column of a navigated row under its own output column.
+/// Reads a value of a navigated row under its own output column.
 pub(crate) type PatternRead = RowPatternRead<ColumnId, ColumnId>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,11 +40,12 @@ pub(crate) struct RowPatternSpec<Expr, Key> {
     pub labels: Vec<String>,
     pub pattern: RowPattern,
     pub skip: RowPatternSkip,
+    pub output: RowPatternOutput,
     /// The only columns that `definitions` can reference.
     pub reads: Vec<PatternRead>,
     /// Conditions of the defined variables. Other variables match every row.
     pub definitions: Vec<(RowPatternLabel, Expr)>,
-    /// Values read once per match, after its last row.
+    /// Values read for every returned row.
     pub measures: Vec<PatternRead>,
 }
 
@@ -68,6 +71,7 @@ impl<Expr, Key> RowPatternSpec<Expr, Key> {
             labels: self.labels.clone(),
             pattern: self.pattern.clone(),
             skip: self.skip.clone(),
+            output: self.output,
             reads: self.reads.clone(),
             definitions: self
                 .definitions
@@ -91,7 +95,7 @@ impl<Expr, Key> RowPatternSpec<Expr, Key> {
         self.reads
             .iter()
             .chain(&self.measures)
-            .map(|read| read.source)
+            .filter_map(|read| read.source.input())
     }
 }
 

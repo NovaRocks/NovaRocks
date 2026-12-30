@@ -19,7 +19,9 @@
 
 use super::*;
 use crate::{Fragment, NodeKind, PhysicalNode, RowPatternSpec, ValueId, ValueOrigin};
-use novarocks_scalar_types::{RowPatternLabel, RowPatternRead, RowPatternSkip};
+use novarocks_scalar_types::{
+    RowPatternLabel, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
+};
 use std::collections::BTreeSet;
 
 pub(super) fn validate(
@@ -57,6 +59,9 @@ pub(super) fn validate(
     }
     if !spec.pattern.labels().all(known) {
         fail("row pattern uses an undeclared label");
+    }
+    if spec.output.shows_unmatched() && spec.pattern.terms().contains(&RowPatternTerm::Excluded) {
+        fail("row pattern excludes rows while it returns unmatched ones");
     }
     let ascending = |labels: &[RowPatternLabel]| {
         labels.iter().all(|label| known(*label)) && labels.is_sorted_by(|left, right| left < right)
@@ -99,11 +104,16 @@ pub(super) fn validate(
                     }
                 }),
             };
-            if !visible(read.source) || !valid_read(fragment, read, expected.as_ref()) {
+            if !read.source.input().is_none_or(visible)
+                || !valid_read(fragment, read, expected.as_ref())
+            {
                 fail("row pattern read has an invalid source, type or origin");
             }
             if !ascending(&read.navigation.labels) {
                 fail("row pattern read must name ascending declared labels");
+            }
+            if read.source == RowPatternSource::MatchNumber && !read.navigation.is_current() {
+                fail("row pattern match number selects no row");
             }
         }
     }
@@ -118,15 +128,18 @@ fn valid_read(
     read: &RowPatternRead<ValueId, ValueId>,
     origin: Option<&ValueOrigin>,
 ) -> bool {
-    match (
-        fragment.values().get(&read.source),
-        fragment.values().get(&read.output),
-    ) {
-        (Some(source), Some(output)) => {
-            super::value_bindings_match_ignoring_root_nullability(&source.ty, &output.ty)
-                && output.ty.nullable()
-                && Some(&output.origin) == origin
-        }
-        _ => false,
-    }
+    let Some(output) = fragment.values().get(&read.output) else {
+        return false;
+    };
+    let matches = |source: &crate::ValueType| {
+        super::value_bindings_match_ignoring_root_nullability(source, &output.ty)
+    };
+    let same_type = match read.source.input() {
+        Some(source) => fragment
+            .values()
+            .get(&source)
+            .is_some_and(|source| matches(&source.ty)),
+        None => read.source.match_type().is_some_and(|ty| matches(&ty)),
+    };
+    same_type && output.ty.nullable() && Some(&output.origin) == origin
 }

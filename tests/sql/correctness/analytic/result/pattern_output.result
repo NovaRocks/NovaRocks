@@ -1,0 +1,159 @@
+-- query 1
+-- types	varchar(1)	integer	bigint	varchar	integer	integer	varchar(4)
+uid	seq	n	name	failed	logged_in	act
+a	1	1	F	1	NULL	fail
+a	2	1	F	2	NULL	fail
+a	3	1	F	3	NULL	fail
+a	4	1	S	3	4	ok
+a	20	2	F	20	NULL	fail
+a	30	2	S	20	30	ok
+
+-- query 2
+-- types	varchar(1)	bigint	varchar	varchar	integer
+uid	n	name	failed	last_seq
+a	1	S	F	4
+a	2	S	F	30
+
+-- query 3
+-- types	varchar(1)	integer	bigint	varchar	integer	integer	varchar(4)
+uid	seq	n	name	seven	failed	act
+a	1	1	F	7	1	fail
+a	2	1	F	7	2	fail
+a	3	1	F	7	3	fail
+a	4	1	S	7	3	ok
+a	5	NULL	NULL	NULL	NULL	view
+a	20	2	F	7	20	fail
+a	30	2	S	7	20	ok
+b	1	NULL	NULL	NULL	NULL	ok
+b	2	NULL	NULL	NULL	NULL	fail
+
+-- query 4
+-- types	integer	integer	integer	integer	varchar	varchar(1)
+v	id	v	id	name	t
+10	1	10	1	A	x
+10	2	10	2	A	y
+
+-- query 5
+-- types	integer	bigint	varchar	integer	integer	varchar(1)
+id	n	name	a	seven	v
+1	1	NULL	NULL	7	n
+2	2	A	2	7	y
+3	3	NULL	NULL	7	n
+
+-- query 6
+-- types	integer	bigint	varchar	varchar(1)
+id	n	name	v
+1	1	NULL	n
+2	2	A	y
+3	3	NULL	n
+
+-- query 7
+-- types	integer	bigint	varchar	varchar(1)
+id	n	name	v
+2	2	A	y
+
+-- query 8
+-- types	integer	bigint	integer	varchar(1)
+id	n	seven	v
+1	1	7	n
+2	2	7	y
+3	3	7	n
+
+-- query 9
+-- types	integer	bigint	varchar
+id	n	name
+1	1	A
+2	1	B
+2	2	A
+3	2	B
+
+-- query 10
+-- types	integer	bigint	varchar(1)
+id	n	v
+1	1	a
+2	1	a
+3	1	b
+2	2	a
+3	2	b
+4	NULL	b
+5	NULL	a
+
+-- query 11
+-- types	integer	varchar	integer
+id	name	b
+1	A	NULL
+5	C	4
+
+-- query 12
+-- types	integer	varchar
+id	name
+1	A
+5	E
+
+-- query 13
+-- types	integer	varchar	bigint
+id	name	n
+1	A	1
+3	A	1
+5	A	1
+
+-- query 14
+-- types	integer	varchar
+id	name
+
+-- query 15
+-- types	varchar	integer
+name	b
+B	3
+B	6
+
+-- query 16
+-- types	integer	varchar	varchar	varchar
+id	u	c	name
+1	A	NULL	A
+2	B	NULL	B
+3	B	C	C
+4	A	NULL	A
+5	B	NULL	B
+6	B	C	C
+
+-- query 17
+-- types	integer	varchar	varchar
+id	name	quoted
+1	A	NULL
+2	a	a
+
+-- query 18
+-- types	integer	varchar	bigint
+id	u	n
+1	B	1
+2	B	1
+3	A	2
+4	A	2
+
+-- query 19
+-- types	integer	varchar
+id	name
+1	B
+2	B
+3	B
+
+-- query 20
+-- types	varchar(1)	bigint	bigint
+uid	_col1	_col2
+a	7	7
+b	2	2
+
+-- query 21
+-- types	varchar(1)	varchar	integer
+uid	name	k
+a	F	1
+a	S	2
+a	F	1
+a	S	2
+
+-- query 22
+-- types	integer	integer	integer
+id	q	v
+1	NULL	0
+2	10	1

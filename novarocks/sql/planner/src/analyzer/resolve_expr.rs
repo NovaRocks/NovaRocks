@@ -256,7 +256,7 @@ impl<'a> super::AnalyzerContext<'a> {
     ) -> Result<TypedExpr, AnalyzeError> {
         self.check_control()?;
         if let Some(pattern) = scope.pattern()
-            && let Some(read) = self.analyze_pattern_name(expr, pattern, scope)?
+            && let Some(read) = self.analyze_pattern_value(expr, pattern, scope)?
         {
             return Ok(read);
         }
