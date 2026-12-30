@@ -110,7 +110,7 @@ impl Ui {
         config: AuthenticationConfig,
         prepared: PreparedWebUi,
         groups: Option<Arc<dyn UserGroups>>,
-        business: impl Fn(HttpAccess) -> Router,
+        business: impl FnOnce(HttpAccess) -> Router,
     ) -> Self {
         let policy = Arc::new(TestPolicy::default());
         let authentication = PreparedAuthentication::prepare(config)
@@ -123,7 +123,7 @@ impl Ui {
         authentication: PreparedAuthentication,
         prepared: PreparedWebUi,
         groups: Option<Arc<dyn UserGroups>>,
-        business: impl Fn(HttpAccess) -> Router,
+        business: impl FnOnce(HttpAccess) -> Router,
         policy: Arc<TestPolicy>,
     ) -> Self {
         let role = authentication.start(1).unwrap();

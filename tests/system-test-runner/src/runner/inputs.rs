@@ -382,6 +382,7 @@ mod tests {
             named(&|scenario| scenario.private_installation()),
             [
                 "oauth/web-ui-jwt",
+                "oauth/web-ui-oauth2",
                 "web-ui/authentication",
                 "web-ui/installation",
                 "web-ui/query-management",
@@ -391,7 +392,7 @@ mod tests {
             let declared = scenario.declaration().env_inputs;
             declared.iter().any(|input| input.name == "NOVA_WEB_UI_JAR")
         });
-        assert_eq!(package, ["oauth/web-ui-jwt", "web-ui/installation"]);
+        assert_eq!(package, ["oauth/web-ui-jwt", "oauth/web-ui-oauth2", "web-ui/installation"]);
     }
 
     #[test]

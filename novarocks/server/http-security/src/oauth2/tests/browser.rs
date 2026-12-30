@@ -473,22 +473,37 @@ async fn client_publication_survives_failed_browser_issuance_before_or_after_pol
         settings.scopes = vec!["email".into()];
         let (login, _) = login(settings).await;
         let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
-        let app = access.finish(login.routes(access, true, Some(|_,_,_,_| panic!("missing UI principal"))));
+        let app = access.finish(login.routes(
+            access,
+            true,
+            Some(|_, _, _, _| panic!("missing UI principal")),
+        ));
         let (start, path) = endpoints(&login);
         let params = redirect(&send(&app, request(&start), StatusCode::SEE_OTHER).await);
         let callback = format!("/oauth2/callback?code=synthetic&state={}", params["state"]);
         let serve = async {
-            grant(&idp,json!({"access_token":"opaque","token_type":"Bearer","expires_in":120})).await;
+            grant(
+                &idp,
+                json!({"access_token":"opaque","token_type":"Bearer","expires_in":120}),
+            )
+            .await;
             for _ in 0..2 {
-                reply(&idp,"/info",200,json!({"sub":"person","email":"alice"})).await;
+                reply(&idp, "/info", 200, json!({"sub":"person","email":"alice"})).await;
             }
-            let first = if early { Some(poll(&app,&path).await) } else { None };
-            reply(&idp,"/info",200,json!({"sub":"person"})).await;
+            let first = if early {
+                Some(poll(&app, &path).await)
+            } else {
+                None
+            };
+            reply(&idp, "/info", 200, json!({"sub":"person"})).await;
             first
         };
-        let (page, first) = tokio::join!(send(&app, request(&callback), StatusCode::BAD_REQUEST), serve);
+        let (page, first) = tokio::join!(
+            send(&app, request(&callback), StatusCode::BAD_REQUEST),
+            serve
+        );
         assert!(!page.headers().contains_key(header::SET_COOKIE));
-        let result = poll(&app,&path).await;
+        let result = poll(&app, &path).await;
         assert!(result["token"].is_string());
         assert!(first.is_none_or(|value| value == result));
     }
