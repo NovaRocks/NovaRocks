@@ -19,7 +19,7 @@
 """A deterministic cloud and detached guest exercise the public development commands."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stderr
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 from aliyun_ci.config import validate_config
 from aliyun_ci import dev_cloud as cloud, dev_disk
-from aliyun_ci.dev_task import close_dev, make_request, run_dev, status_dev
+from aliyun_ci.dev_task import Actions, close_dev, extend_dev, make_request, run_dev, status_dev
 from aliyun_ci.dev_timing import first_query
 from aliyun_ci.ports import APIError
 from aliyun_ci import source_bundle
@@ -141,6 +141,11 @@ class ECS:
             if action == 'DescribeInstanceRamRole':
                 return {'InstanceRamRoleSets': {'InstanceRamRoleSet': [{'InstanceId': json.loads(params['InstanceIds'])[0],
                                                                          'RamRoleName': self.cfg['instance_ram_role']}]}}
+            if action == 'ModifyInstanceAutoReleaseTime':
+                assert set(params) == {'RegionId', 'InstanceId', 'AutoReleaseTime'}
+                assert params['RegionId'] == self.cfg['region'] and params['AutoReleaseTime']
+                self.instances[params['InstanceId']]['AutoReleaseTime'] = params['AutoReleaseTime']
+                return {'RequestId': 'extension'}
             if action == 'DeleteInstance':
                 del self.instances[params['InstanceId']]
                 return {}
@@ -291,6 +296,179 @@ class DevTests(unittest.TestCase):
         proof = dict(self.guest.storage['layout'], unmounted=True, ext4={'needs_recovery': False})
         with patch('aliyun_ci.dev_storage.prepare_guest', return_value={'layout': proof}):
             return self.close()
+
+    def extend(self, target='2026-12-04T10:42:00Z', instance_id='i-1', minutes=143):
+        return extend_dev(self.cfg, self.ecs, self.store, task=self.options['task'], instance_id=instance_id,
+                          auto_release=target, evidence_root=self.options['evidence_root'],
+                          now=lambda: NOW + timedelta(minutes=minutes))
+
+    def interrupt_confirmation(self, **kwargs):
+        put = self.store.put
+
+        def interrupt(key, *args, **options):
+            if key.endswith('/confirmed.json'):
+                raise ConnectionError('lost confirmation')
+            put(key, *args, **options)
+
+        with patch.object(self.store, 'put', side_effect=interrupt), self.assertRaisesRegex(ConnectionError, 'lost confirmation'):
+            self.extend(**kwargs)
+
+    def test_extend_with_seven_minutes_left_keeps_the_instance_disk_and_original_reserves(self):
+        self.retained_fixture()
+        self.run_round()
+        before = self.status()
+        self.assertEqual(before['deadline'], '2026-12-04T09:12:00Z')
+        original = dict(self.store.values)
+        self.cfg.data['deadline']['upload_reserve_minutes'] = 5
+        renewed = self.extend()
+        self.assertEqual(renewed['deadline'], '2026-12-04T10:12:00Z')
+        self.assertEqual(renewed['auto_release'], '2026-12-04T10:42:00Z')
+        self.assertEqual(self.extend()['deadline'], renewed['deadline'])
+        self.assertEqual(len(self.ecs.calls_for('ModifyInstanceAutoReleaseTime')), 1)
+        after = self.status()
+        for key in ('task', 'attempt', 'instance_id', 'disk'):
+            self.assertEqual(before[key], after[key])
+        for key in ('deadline', 'auto_release'):
+            self.assertEqual(after[key], renewed[key])
+        self.assertTrue(all(self.store.values[k] == v for k, v in original.items()))
+        self.sha = self.commit('second')
+        self.assertTrue(self.run_round(now=lambda: NOW + timedelta(minutes=160))['passed'])
+        self.assertEqual([req['deadline'] for req in self.guest.starts], [before['deadline'], after['deadline']])
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+        self.assertEqual(len(self.ecs.calls_for('AttachDisk')), 1)
+        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+        self.assertFalse(self.ecs.calls_for('StopInstance'))
+        self.assertEqual(self.close_mounted()['disk']['state'], 'retained')
+
+    def test_extensions_preserve_an_inflight_request_across_reconnect_and_archive(self):
+        self.guest.disconnect = True
+        with self.assertRaises(ConnectionError):
+            self.run_round()
+        request = self.guest.starts[0].copy()
+        self.extend()
+        self.assertEqual(self.status()['rounds'][0]['state'], 'running')
+        collect = self.guest.collect
+
+        def extend_during_follow(original):
+            self.assertEqual(original, request)
+            self.extend('2026-12-04T11:42:00Z', minutes=211)
+            return collect(original)
+
+        with patch.object(self.guest, 'collect', side_effect=extend_during_follow):
+            observed = self.status(follow=True)
+        self.assertEqual(observed['deadline'], '2026-12-04T11:12:00Z')
+        self.assertTrue(observed['rounds'][0]['passed'])
+        self.assertEqual(self.guest.starts, [request])
+        self.assertEqual(self.close()['archive'], 'verified')
+
+    def test_unconfirmed_extension_never_advances_the_work_deadline_or_releases_compute(self):
+        self.run_round()
+        before = self.status()
+        call = self.ecs.call
+
+        def refuse(action, **params):
+            if action == 'ModifyInstanceAutoReleaseTime':
+                raise APIError('Forbidden.RAM')
+            return call(action, **params)
+
+        def no_effect(action, **params):
+            if action == 'ModifyInstanceAutoReleaseTime':
+                return {'RequestId': 'pending'}
+            return call(action, **params)
+
+        with patch.object(self.ecs, 'call', side_effect=refuse), self.assertRaisesRegex(APIError, 'Forbidden.RAM'):
+            self.extend('2026-12-04T09:44:00Z')
+        with patch.object(self.ecs, 'call', side_effect=no_effect), self.assertRaisesRegex(ValueError, 'auto release'):
+            self.extend('2026-12-04T09:48:00Z')
+        self.assertEqual(self.status()['deadline'], before['deadline'])
+        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+        with self.assertRaisesRegex(ValueError, 'pending extension'):
+            self.extend('2026-12-04T11:42:00Z')
+        # At 09:20 ECS can no longer accept the 09:48 target, and still reports 09:42.
+        self.interrupt_confirmation(minutes=158)
+        self.assertEqual(self.extend(minutes=159)['state'], 'extended')
+
+    def test_expired_undispatched_request_cannot_start_under_an_extension(self):
+        with patch.object(self.guest, 'observe', side_effect=ConnectionError('disconnected before dispatch')):
+            with self.assertRaises(ConnectionError):
+                self.run_round()
+        self.extend(minutes=158)
+        self.options['now'] = lambda: NOW + timedelta(minutes=159)
+        expired = self.run_round()
+        self.assertEqual((expired['state'], expired['passed'], expired['cleanup']), ('not_started', False, 'not_run'))
+        self.assertFalse(self.guest.starts)
+        self.assertTrue(self.run_round(request_id='next')['passed'])
+        self.assertEqual([request['round'] for request in self.guest.starts], [2])
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+        self.assertEqual(self.close()['compute'], 'released')
+
+    def test_close_during_extension_lookup_prevents_the_cloud_write(self):
+        self.run_round()
+        opening, _ = cloud.latest(self.cfg, self.store, self.options['task'])
+        call = self.ecs.call
+
+        def begin_close(action, **params):
+            response = call(action, **params)
+            if action == 'DescribeInstances':
+                Actions(self.cfg, self.store, opening).reserve_close()
+            return response
+
+        with patch.object(self.ecs, 'call', side_effect=begin_close), self.assertRaisesRegex(ValueError, 'closing'):
+            self.extend()
+        self.assertFalse(self.ecs.calls_for('ModifyInstanceAutoReleaseTime'))
+        self.assertEqual(self.close()['compute'], 'released')
+
+    def test_close_allows_only_readback_of_a_previously_applied_extension(self):
+        self.guest.disconnect = True
+        with self.assertRaises(ConnectionError):
+            self.run_round()
+        self.interrupt_confirmation()
+        with self.assertRaisesRegex(ValueError, 'auto release'):
+            self.close()
+        self.assertEqual(self.extend()['state'], 'extended')
+        with self.assertRaisesRegex(ValueError, 'closing'):
+            self.extend('2026-12-04T11:42:00Z')
+        self.assertEqual(len(self.ecs.calls_for('ModifyInstanceAutoReleaseTime')), 1)
+        self.assertEqual(self.close()['archive'], 'verified')
+
+    def test_extend_recovers_lost_response_and_interrupted_confirmation_without_changing_target(self):
+        self.run_round()
+        call = self.ecs.call
+
+        def lost_response(action, **params):
+            result = call(action, **params)
+            if action == 'ModifyInstanceAutoReleaseTime':
+                raise TimeoutError()
+            return result
+
+        with patch.object(self.ecs, 'call', side_effect=lost_response):
+            self.interrupt_confirmation()
+        with self.assertRaises(ValueError):
+            self.status()
+        with self.assertRaises(ValueError):
+            self.extend('2026-12-04T11:42:00Z')
+        result = self.extend(minutes=185)
+        self.assertEqual(self.status()['deadline'], result['deadline'])
+        self.assertEqual(len(self.ecs.calls_for('ModifyInstanceAutoReleaseTime')), 1)
+
+    def test_no_extension_on_stale_identity_recycling_or_invalid_time(self):
+        self.run_round()
+        instance = self.ecs.instances['i-1']
+        for kwargs in (dict(instance_id='i-old'), dict(target='2026-12-04T09:41:00Z'),
+                       dict(target='2026-12-04T09:52:00Z', minutes=175), dict(target='2026-12-04T10:42:01Z'),
+                       dict(target='2030-12-04T10:42:00Z')):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.extend(**kwargs)
+        for fields in (dict(Status='Stopped'), dict(AutoReleaseTime='2026-12-04T10:42:00Z'),
+                       dict(ImageId='m-other'), dict(Tags={}),
+                       dict(OperationLocks={'LockReason': [{'LockReason': 'Recycling'}]})):
+            with self.subTest(fields=fields), patch.dict(instance, fields), self.assertRaises(ValueError):
+                self.extend()
+        self.assertFalse(self.ecs.calls_for('ModifyInstanceAutoReleaseTime'))
+        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+        self.close()
+        with self.assertRaises(ValueError):
+            self.extend()
 
     def test_verified_source_updates_disk_name_even_after_a_failed_test_and_task_switch(self):
         self.retained_fixture()

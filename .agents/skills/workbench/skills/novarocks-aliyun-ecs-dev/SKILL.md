@@ -1,6 +1,6 @@
 ---
 name: novarocks-aliyun-ecs-dev
-description: "Run only the Linux test points that an approved NovaRocks plan explicitly lists, or Linux validation the user explicitly asks for, on a task-scoped temporary Aliyun ECS (Ubuntu 24.04 amd64): allocate or attach the instance, verify committed local candidates, debug Rust or OSS SQL there, retrieve evidence and release the resources. Every other verification point runs natively on the local macOS machine; do not use this skill for ordinary development or verification."
+description: "Run NovaRocks Linux checks listed in an approved plan or explicitly requested by the user on a task-scoped Aliyun ECS (Ubuntu 24.04 amd64). Reuse and extend the same instance while work remains, verify committed candidates, retrieve evidence and release compute at task completion. Other verification runs natively on local macOS."
 ---
 
 # NovaRocks 阿里云临时开发机
@@ -19,6 +19,8 @@ plan 不指定运行环境。只有两种情况使用本 skill：获批 plan 在
 ## 开发机与任务
 
 一个子任务独占一块工作盘，同时至多使用一台 ECS。多个候选复用工作盘和 Cargo `target/`。默认在本地任务 worktree 编辑、评审、提交，远端按完整 SHA 验证。尚未推送的本地提交也可以验证。
+
+**开发、排障或验证尚未完成，预计剩余时间不够就[原机续期](#原机续期)。不要为了延长时间先释放再换机。** 已授权用机的任务可按剩余工作量多次续期，遵守用户明确给出的费用和时间上限。始终保留自动释放，任务完成后及时收尾，不为闲置等待循环续期。
 
 预装系统镜像提供默认 CI 所需工具。部署顶层 `preparation_sha` 单独固定运行时脚本的完整 Git 提交。切换脚本无需重新制镜，重连和换机沿用原申请。`--sha` 单独指定待测源码。
 
@@ -62,11 +64,29 @@ cloud validate-config
 
 首次调用不指定盘 ID 时，新建独立盘。默认容量取 `work_disk.size_gib`，例如 150 GiB。可加 `--data-disk-size-gib 80` 指定新盘容量。要接用已结束任务的盘，改用 `--data-disk-id "$disk_id"`，两项互斥。两个测试入口都会先绑定本任务的 OSS fixture。SQL 用例是 `iceberg-rest-object-store/object_store_read_write_delete`。
 
+## 原机续期
+
+手动申请的实例按[手动实例续期](references/workbench.md#手动实例续期)操作。托管机使用支持 `cloud dev-extend --help` 的可信控制端。每次准备下一轮或启动耗时操作前，先查原任务。用 `deadline` 估算剩余工作时间，`auto_release` 还包含上传和收尾的预留时间。预计无法跑完时，在提交前续期。
+
+```bash
+cloud dev-status --task "$task" --evidence-root "$evidence"
+```
+
+核对 `state=open`、`compute=active`、`attempt` 和 `instance_id`。将 `instance_id` 设为回执中的原机 ID，按[期限计算与异常处理](references/controller.md#托管实例续期)确定新的 UTC 自动释放时间 `new_release_utc`。
+
+```bash
+cloud dev-extend --task "$task" --instance-id "${instance_id:?use the current instance ID}" \
+  --auto-release "${new_release_utc:?set the new UTC release time}" --evidence-root "$evidence" &&
+cloud dev-status --task "$task" --evidence-root "$evidence"
+```
+
+确认实例、尝试和工作盘不变，`deadline` 与 `auto_release` 均已按预期后移，再继续工作。**已交付轮次的超时保持原值**，不要重复启动写者。托管机禁止只改云端时间、改写原申请记录或用 `dev-close` 刷新期限。续期失败或结果不明时，保留现场，按原目标核查。
+
 ## 在同一台机上迭代
 
 - 看结果时核对 `task`、`attempt`、`round`、实例 ID 和候选 SHA。上一轮 writer 已退出且清理完成后，在本地提交下一次修改，再运行相应的 `run_candidate`。运行期间登录排查可读日志，现场修改放在独立 worktree，带回本地提交后再验证。
 - 连接中断，先用 `cloud dev-status --task "$task" --evidence-root "$evidence" --follow` 找回原轮次。若原请求尚在交付且需恢复提交，沿用任务名、SHA、测试、filter 和原请求 ID。默认连续提交相同输入会取回同一轮；确需再跑一次时，加新的 `--request-id rerun-02`。
-- 原机仍在时重连。原机确认释放后，对独立盘执行 `cloud dev-resume --task "$task" --evidence-root "$evidence"`。控制端按原 ID、同区和原 UUID 挂回，返回 HEAD、未提交状态和证据目录。核对未提交及未跟踪文件，先保存改动，再另交候选。恢复不执行测试。原轮缺项单列。历史申请按原记录核查盘的实际去向。
+- 原机仍在时重连。仅在抢占、到期等导致原机已确认释放、原独立盘已脱离且可用时，才用 `cloud dev-resume --task "$task" --evidence-root "$evidence"` 换机。控制端按原 ID、同区和原 UUID 挂回，返回 HEAD、未提交状态和证据目录。核对未提交及未跟踪文件，先保存改动，再另交候选。恢复不执行测试。原轮缺项单列。历史申请按原记录核查盘的实际去向。
 - 回归入口使用 [受管运行](references/controller.md#受管运行)。提交前确认本轮云和身份授权。不要用另一个 Workbench 会话启动同一组写者。
 
 ## 接用另一项任务的工作盘
