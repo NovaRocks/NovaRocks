@@ -53,6 +53,7 @@ pub struct WrittenFile {
     pub referenced_data_file: Option<String>,
     pub equality_ids: Option<Vec<i32>>,
     pub first_row_id: Option<i64>,
+    pub sort_order_id: Option<i32>,
     pub content_offset: Option<i64>,
     pub content_size_in_bytes: Option<i64>,
     pub cardinality: Option<u64>,

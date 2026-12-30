@@ -1003,6 +1003,28 @@ fn validate_data_recipe(
         if let Some(schema) = &recipe.target_schema_json {
             required_text(schema, path.field("target_schema_json"))?;
         }
+        if recipe.sort_order_id < 0
+            || (recipe.sort_order_id != 0 && recipe.sort_keys.is_empty())
+            || (!recipe.sort_keys.is_empty() && !recipe.aggregate_state_sort_fields.is_empty())
+        {
+            return Err(invalid(
+                path.field("sort_order_id"),
+                "invalid Iceberg file sort order",
+            ));
+        }
+        for (ordinal, key) in recipe.sort_keys.iter().enumerate() {
+            context.observe_compile_step()?;
+            if key.field_id <= 0 || key.path.is_empty() {
+                return Err(invalid(
+                    path.field("sort_keys").index(ordinal),
+                    "invalid Iceberg file sort key",
+                ));
+            }
+        }
+        for (ordinal, name) in recipe.bloom_columns.iter().enumerate() {
+            context.observe_compile_step()?;
+            required_text(name, path.field("bloom_columns").index(ordinal))?;
+        }
         for (ordinal, field) in recipe.aggregate_state_sort_fields.iter().enumerate() {
             context.observe_compile_step()?;
             if *field <= 0 {
@@ -1137,6 +1159,12 @@ fn validate_commit_fragment(
                     path.field("data_file").field("metrics"),
                     context,
                 )?;
+                if file.sort_order_id < 0 {
+                    return Err(invalid(
+                        path.field("data_file").field("sort_order_id"),
+                        "negative Iceberg sort order id",
+                    ));
+                }
                 if file.first_row_id.is_some_and(|value| value < 0) {
                     return Err(invalid(
                         path.field("data_file").field("first_row_id"),

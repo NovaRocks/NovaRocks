@@ -113,10 +113,19 @@ pub(crate) fn parquet_row_group_size_bytes(
     positive_table_bytes(table_properties, PARQUET_ROW_GROUP_SIZE_BYTES_PROPERTY)
 }
 
-fn parquet_writer_properties(max_row_group_bytes: usize) -> WriterProperties {
+fn parquet_writer_properties(
+    max_row_group_bytes: usize,
+    compression: parquet::basic::Compression,
+    bloom_columns: &[String],
+) -> WriterProperties {
     // Parquet evaluates the byte threshold between write batches. Keep a
     // small limit meaningful instead of writing the entire default batch.
-    WriterProperties::builder()
+    let mut builder = WriterProperties::builder().set_compression(compression);
+    for name in bloom_columns {
+        let path = parquet::schema::types::ColumnPath::new(vec![name.clone()]);
+        builder = builder.set_column_bloom_filter_enabled(path, true);
+    }
+    builder
         .set_max_row_group_bytes(Some(max_row_group_bytes))
         .set_write_batch_size(row_group_write_batch_rows(max_row_group_bytes))
         .build()
@@ -157,6 +166,8 @@ impl StagedDataFileWriter {
 }
 
 pub struct StagedWriteContext {
+    layout: crate::commit::file_layout::FileLayout,
+    compression: parquet::basic::Compression,
     metadata: Arc<novarocks_iceberg::iceberg::spec::TableMetadata>,
     file_io: novarocks_iceberg::iceberg::io::FileIO,
     writer_schema: SchemaRef,
@@ -172,6 +183,16 @@ pub struct StagedWriteContext {
 }
 
 impl StagedWriteContext {
+    pub(crate) fn with_file_layout(
+        mut self,
+        compression: parquet::basic::Compression,
+        layout: crate::commit::file_layout::FileLayout,
+    ) -> Self {
+        self.layout = layout;
+        self.compression = compression;
+        self
+    }
+
     pub fn from_table(table: &novarocks_iceberg::iceberg::table::Table) -> Result<Self, String> {
         let writer_schema = table.metadata().current_schema().clone();
         let annotated_schema = Arc::new(
@@ -225,6 +246,8 @@ impl StagedWriteContext {
             annotated_schema,
             temporal_storage: None,
             resources: None,
+            layout: Default::default(),
+            compression: parquet::basic::Compression::UNCOMPRESSED,
             partition_spec_id,
             target_file_size_bytes:
                 crate::iceberg::spec::TableProperties::PROPERTY_WRITE_TARGET_FILE_SIZE_BYTES_DEFAULT,
@@ -310,7 +333,11 @@ impl StagedWriteContext {
             DataFileFormat::Parquet,
         );
         let parquet_builder = DataParquetBuilder::new(
-            parquet_writer_properties(self.max_row_group_bytes()?),
+            parquet_writer_properties(
+                self.max_row_group_bytes()?,
+                self.compression,
+                &self.layout.bloom_columns,
+            ),
             self.writer_schema.clone(),
             &self.annotated_schema,
         )?;
@@ -661,7 +688,11 @@ mod tests {
         )]))
         .expect("valid row-group byte limit")
         .expect("explicit row-group byte limit");
-        let properties = parquet_writer_properties(row_group.try_into().unwrap());
+        let properties = parquet_writer_properties(
+            row_group.try_into().unwrap(),
+            parquet::basic::Compression::UNCOMPRESSED,
+            &[],
+        );
 
         assert_eq!(properties.max_row_group_bytes(), Some(1024));
         assert_eq!(properties.write_batch_size(), 16);

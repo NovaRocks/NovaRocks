@@ -686,6 +686,21 @@ impl IcebergWriteValueCodec {
                 })?
                 .to_vec(),
             aggregate_state_sort_fields: recipe.aggregate_state_sort_fields().to_vec(),
+            sort_keys: recipe
+                .layout
+                .keys
+                .iter()
+                .map(|key| dto::IcebergSortKey {
+                    field_id: key.field_id,
+                    path: key.path.clone(),
+                    descending: key.descending,
+                    nulls_first: key.nulls_first,
+                })
+                .collect(),
+            sort_order_id: recipe.layout.order_id,
+            bloom_columns: recipe.layout.bloom_columns.clone(),
+            object_store: recipe.layout.object_store,
+            omit_partition_paths: recipe.layout.omit_partition_paths,
         })
     }
 
@@ -726,6 +741,25 @@ impl IcebergWriteValueCodec {
                     copy_value_strings(&recipe.transform_exprs, context)?,
                     recipe.row_lineage,
                     copy_value_slice(&recipe.aggregate_state_sort_fields, context)?,
+                    crate::commit::file_layout::FileLayout {
+                        keys: recipe
+                            .sort_keys
+                            .iter()
+                            .map(|key| {
+                                context.observe_compile_step()?;
+                                Ok(crate::commit::file_layout::FileSortKey {
+                                    field_id: key.field_id,
+                                    path: copy_value_slice(&key.path, context)?,
+                                    descending: key.descending,
+                                    nulls_first: key.nulls_first,
+                                })
+                            })
+                            .collect::<Result<_, ConnectorCodecError>>()?,
+                        order_id: recipe.sort_order_id,
+                        bloom_columns: copy_value_strings(&recipe.bloom_columns, context)?,
+                        object_store: recipe.object_store,
+                        omit_partition_paths: recipe.omit_partition_paths,
+                    },
                 );
                 observe_value_opaque(context, || {
                     IcebergDataBranchRecipe::try_new(
@@ -736,6 +770,7 @@ impl IcebergWriteValueCodec {
                         arguments.4,
                     )
                     .and_then(|recipe| recipe.with_aggregate_state_sort_fields(arguments.5))
+                    .map(|recipe| recipe.with_layout(arguments.6))
                     .map(|recipe| recipe.with_write_input_identity(write_input_identity))
                 })?
             }
@@ -994,6 +1029,7 @@ impl IcebergWriteValueCodec {
                     partition: Some(self.encode_partition(file.partition())),
                     metrics: Some(self.encode_metrics(file.metrics())),
                     first_row_id: file.first_row_id(),
+                    sort_order_id: file.sort_order_id,
                 })
             }
             IcebergCommitArtifact::PositionDeleteFile(file) => {
@@ -1206,6 +1242,7 @@ impl IcebergWriteValueCodec {
                                 arguments.3,
                                 arguments.4,
                             )
+                            .map(|artifact| artifact.with_sort_order(file.sort_order_id))
                         })?
                     }
                     .map_err(|error| spi_codec_error(self.rejected(path, &error)))?;
@@ -1716,6 +1753,7 @@ pub(super) fn encode_compact_addition(
             partition: Some(move_partition(file.partition)),
             metrics: Some(move_metrics(file.metrics)),
             first_row_id: file.first_row_id,
+            sort_order_id: file.sort_order_id,
         }),
         IcebergCommitArtifact::PositionDeleteFile(file) => {
             Artifact::PositionDeleteFile(dto::IcebergPositionDeleteFileArtifact {

@@ -156,6 +156,7 @@ async fn write_equality_delete_file_with_journal(
         referenced_data_file: None,
         equality_ids: Some(equality_ids),
         first_row_id: None,
+        sort_order_id: None,
         content_offset: None,
         content_size_in_bytes: None,
         cardinality: None,

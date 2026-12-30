@@ -113,6 +113,13 @@ message IcebergWriterOutput {
   uint32 max_partitions_per_writer = 5;
 }
 
+message IcebergSortKey {
+  int32 field_id = 1;
+  repeated uint32 path = 2;
+  bool descending = 3;
+  bool nulls_first = 4;
+}
+
 message IcebergDataBranchRecipe {
   optional string target_schema_json = 1;
   repeated string partition_source_column_names = 2;
@@ -123,6 +130,11 @@ message IcebergDataBranchRecipe {
   // An aggregate-state writer sorts by these original top-level field ids.
   // Order is ascending, with nulls last, for every identity term.
   repeated int32 aggregate_state_sort_fields = 7;
+  repeated IcebergSortKey sort_keys = 8;
+  int32 sort_order_id = 9;
+  repeated string bloom_columns = 10;
+  bool object_store = 11;
+  bool omit_partition_paths = 12;
 }
 
 message IcebergEqualityDeleteColumn {
@@ -177,6 +189,7 @@ message IcebergDataFileArtifact {
   IcebergArtifactPartition partition = 3;
   IcebergArtifactMetrics metrics = 4;
   optional int64 first_row_id = 5;
+  int32 sort_order_id = 6;
 }
 
 // Exact logical delete entry; a Puffin object may contain multiple DV entries.

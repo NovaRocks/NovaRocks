@@ -99,6 +99,9 @@ pub(crate) fn from_written_file(src: &super::WrittenFile) -> crate::iceberg::Res
 pub(crate) fn into_written_file(src: super::WrittenFile) -> crate::iceberg::Result<DataFile> {
     src.entry_identity()?;
     let mut builder = DataFileBuilder::default();
+    if let Some(id) = src.sort_order_id {
+        builder.sort_order_id(id);
+    }
     builder
         .content(src.content)
         .file_path(src.path)
@@ -156,6 +159,7 @@ mod tests {
             referenced_data_file: None,
             equality_ids: None,
             first_row_id: Some(91),
+            sort_order_id: None,
             content_offset: None,
             content_size_in_bytes: None,
             cardinality: None,

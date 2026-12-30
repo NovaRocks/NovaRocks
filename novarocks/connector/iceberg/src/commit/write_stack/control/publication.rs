@@ -219,6 +219,10 @@ pub(in crate::commit) fn written_file_with_historical_partition(
         referenced_data_file,
         equality_ids,
         first_row_id,
+        sort_order_id: match fragment.artifact() {
+            IcebergCommitArtifact::DataFile(file) => Some(file.sort_order_id),
+            _ => None,
+        },
         content_offset,
         content_size_in_bytes: content_size,
         cardinality,

@@ -2966,6 +2966,20 @@ impl IcebergWriteSessionControl {
                 "Iceberg catalog write requires a distributable value for max_partitions_per_writer",
             ));
         }
+        use novarocks_connector_api::connector::read_stack::SessionPropertyValue;
+        let sorted = match request.catalog_session.get("sorted_writing_enabled") {
+            Some(SessionPropertyValue::Boolean(enabled)) => *enabled,
+            Some(_) => return Err(invalid("Expected boolean sorted_writing_enabled")),
+            None => configuration.session.sorted_writing_enabled,
+        };
+        let layout = if matches!(
+            &request.flavor,
+            ConnectorWriteSessionFlavor::ApplicationDocumentPublication { .. }
+        ) {
+            Default::default()
+        } else {
+            crate::commit::file_layout::FileLayout::bind(writer_metadata, sorted, None)?
+        };
         let material = IcebergSessionMaterial {
             write_binding: self.adapter.binding().clone(),
             write_partition_spec_id: writer_metadata.default_partition_spec_id(),
@@ -2992,7 +3006,8 @@ impl IcebergWriteSessionControl {
                     }
                     _ => Vec::new(),
                 })?
-            },
+            }
+            .with_layout(layout),
             // The match key needs the frozen Iceberg schema to turn a column
             // name into a field id, so it is resolved here rather than in the
             // pure branch planner.
@@ -3154,9 +3169,11 @@ impl IcebergWriteSessionControl {
 }
 
 pub(super) fn iceberg_data_location(metadata: &TableMetadata) -> String {
-    metadata
-        .properties()
+    let properties = metadata.properties();
+    properties
         .get("write.data.path")
+        .or_else(|| properties.get("write.object-storage.path"))
+        .or_else(|| properties.get("write.folder-storage.path"))
         .cloned()
         .unwrap_or_else(|| format!("{}/data", metadata.location().trim_end_matches('/')))
 }
@@ -4662,6 +4679,7 @@ mod eager_attempt_io_tests {
             referenced_data_file: None,
             equality_ids: None,
             first_row_id: None,
+            sort_order_id: None,
             content_offset: None,
             content_size_in_bytes: None,
             cardinality: None,
