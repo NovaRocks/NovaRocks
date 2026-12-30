@@ -49,6 +49,7 @@ pub(super) fn validate_expected_rewrite_object(
 #[derive(Clone, Copy)]
 enum CpuPhase {
     Metadata,
+    Select,
     Plan,
 }
 struct PlanBody {
@@ -61,6 +62,7 @@ struct PlanBody {
     capture: Option<ConnectorOriginalResultScope>,
     snapshot_result: Option<ScopedReadSnapshot>,
     phase: CpuPhase,
+    selected: Option<Result<selection::RewriteScope, ConnectorError>>,
     started: bool,
     metadata_result: Option<Result<(), ConnectorError>>,
     result: Option<Result<Arc<ConnectorDistributedRewritePlan>, ConnectorError>>,
@@ -188,6 +190,16 @@ impl RewritePlanCpuSource for RewritePlanOriginal {
                     Ok(())
                 })());
             }
+            CpuPhase::Select => {
+                let ConnectorRewriteSelection::Optimize { options, .. } =
+                    &body.source_request.selection;
+                body.selected = Some(selection::select(
+                    body.table.as_ref().unwrap().metadata(),
+                    body.snapshot_result.as_mut(),
+                    options,
+                    &body.source_request.context,
+                ));
+            }
             CpuPhase::Plan => {
                 body.result = Some((|| {
                     let capture = body.capture.as_ref().unwrap();
@@ -217,15 +229,17 @@ impl RewritePlanCpuSource for RewritePlanOriginal {
                     } else {
                         (Vec::new(), RewriteEntries::default(), None)
                     };
+                    let selection = body
+                        .selected
+                        .take()
+                        .ok_or_else(|| internal("Missing OPTIMIZE selection"))??;
                     let plan = with_original_creation(body, |creation| {
                         body.control.build_loaded_plan(
                             body.request.as_ref().unwrap(),
                             body.table.as_ref().unwrap(),
                             files,
                             observed_entries,
-                            match &body.source_request.selection {
-                                ConnectorRewriteSelection::Optimize { options, .. } => options,
-                            },
+                            selection,
                             retention,
                             creation,
                         )
@@ -293,6 +307,7 @@ pub(super) fn prepare_source_in(
                 capture: None,
                 snapshot_result: None,
                 phase: CpuPhase::Metadata,
+                selected: None,
                 started: false,
                 metadata_result: None,
                 result: None,
@@ -399,19 +414,7 @@ impl RewritePlanSource {
             drive_read_snapshot(source, metadata_cpu).await?;
             let mut result = None;
             source.take_read_snapshot_in(&mut result)?;
-            let mut snapshot = result.expect("same Rewrite snapshot receiver")?;
-            let ConnectorRewriteSelection::Optimize { options, .. } = &request.selection;
-            selection::filter_modified(
-                &mut snapshot.files,
-                &options.filters,
-                &control
-                    .runtime
-                    .resources()
-                    .planning_binding()
-                    .for_request(request.context.clone()),
-                &request.context,
-            )
-            .await?;
+            let snapshot = result.expect("same Rewrite snapshot receiver")?;
             {
                 let mut loan = BodyLoan::take(&self.original);
                 loan.body.as_mut().unwrap().snapshot_result = Some(snapshot);
@@ -419,6 +422,46 @@ impl RewritePlanSource {
             // The same CPU/forwarder and IO driver exited. Receive the raw
             // original output before dropping its parser Source header.
             drop(self.snapshot_source.take());
+        }
+        {
+            let mut loan = BodyLoan::take(&self.original);
+            let body = loan.body.as_mut().unwrap();
+            body.phase = CpuPhase::Select;
+            body.started = false;
+        }
+        let mut input = Some(RewriteCpuInput(self.original.clone()));
+        cpu.submit_in(&mut input)?;
+        std::future::poll_fn(|cx| cpu.poll_finished(cx)).await?;
+        let modified = {
+            let mut loan = BodyLoan::take(&self.original);
+            let body = loan.body.as_mut().unwrap();
+            let selection = body
+                .selected
+                .as_mut()
+                .ok_or_else(|| internal("Missing OPTIMIZE selection"))?
+                .as_mut()
+                .map_err(|err| err.clone())?;
+            selection
+                .modified
+                .take()
+                .zip(body.snapshot_result.as_mut())
+                .map(|(domain, snapshot)| (domain, std::mem::take(&mut snapshot.files)))
+        };
+        if let Some((domain, mut files)) = modified {
+            let binding = control
+                .runtime
+                .resources()
+                .planning_binding()
+                .for_request(request.context.clone());
+            selection::filter_modified(&mut files, &domain, &binding, &request.context).await?;
+            let mut loan = BodyLoan::take(&self.original);
+            loan.body
+                .as_mut()
+                .unwrap()
+                .snapshot_result
+                .as_mut()
+                .unwrap()
+                .files = files;
         }
         {
             let mut loan = BodyLoan::take(&self.original);

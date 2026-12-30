@@ -17,9 +17,7 @@
 
 //! Selection is complete or rejected. File statistics alone cannot justify
 //! replacing an entire file, even if all the current rows happen to match.
-use super::{
-    ConnectorError, ConnectorErrorKind, DataFileWithStats, corrupt, invalid, validate_context,
-};
+use super::{ConnectorError, ConnectorErrorKind, corrupt, invalid, validate_context};
 use crate::iceberg::spec::{
     Literal, PartitionSpec, PrimitiveType, StructType, TableMetadata, Type,
 };
@@ -95,7 +93,65 @@ fn domain(filter: &Filter, kind: Kind) -> Result<Domain, ConnectorError> {
 }
 
 #[derive(Default)]
-pub(super) struct Selection {
+pub(super) struct RewriteScope {
+    pub(super) sort_order: Option<crate::iceberg::spec::SortOrder>,
+    pub(super) limited_files: bool,
+    pub(super) limited_partitions: bool,
+    pub(super) modified: Option<Domain>,
+}
+
+pub(super) fn select(
+    metadata: &TableMetadata,
+    snapshot: Option<
+        &mut crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot,
+    >,
+    options: &novarocks_connector_api::connector::ConnectorRewriteOptions,
+    context: &ConnectorRequestContext,
+) -> Result<RewriteScope, ConnectorError> {
+    let sort_order = options
+        .sorted_by
+        .as_ref()
+        .map(|fields| {
+            crate::table_properties::layout::bind_sort(metadata.current_schema(), fields, context)
+                .map_err(ConnectorError::with_public_failure_detail)
+        })
+        .transpose()?;
+    let no_specs = BTreeSet::new();
+    let specs = match snapshot.as_ref() {
+        Some(snapshot) => {
+            &snapshot
+                .rewrite_entries
+                .as_ref()
+                .ok_or_else(|| corrupt("Missing OPTIMIZE removal observation"))?
+                .data_specs
+        }
+        None => &no_specs,
+    };
+    let predicate = Selection::bind(metadata, specs, &options.filters)?;
+    if let Some(snapshot) = snapshot
+        && !options.filters.is_empty()
+    {
+        let files = &mut snapshot.files;
+        let mut retained = 0;
+        for index in 0..files.len() {
+            validate_context(context)?;
+            if predicate.includes(metadata, &files[index])? {
+                files.swap(index, retained);
+                retained += 1;
+            }
+        }
+        files.truncate(retained);
+    }
+    Ok(RewriteScope {
+        sort_order,
+        limited_files: predicate.limited_files(),
+        limited_partitions: predicate.limited_partitions(),
+        modified: predicate.modified,
+    })
+}
+
+#[derive(Default)]
+struct Selection {
     empty: bool,
     path: Option<Domain>,
     partition: Option<Domain>,
@@ -113,7 +169,7 @@ fn intersect(slot: &mut Option<Domain>, constraint: Domain) -> Result<(), Connec
 }
 
 impl Selection {
-    pub(super) fn bind(
+    fn bind(
         metadata: &TableMetadata,
         specs: &BTreeSet<i32>,
         filters: &[Filter],
@@ -124,14 +180,23 @@ impl Selection {
         }
         let schema = metadata.current_schema();
         let mut sources = BTreeMap::new();
+        let visible = |name| {
+            crate::typed_read::IcebergMetadataColumn::public_for_schema(
+                schema,
+                crate::schema_facts::row_lineage_enabled(metadata),
+            )
+            .any(|c| c.column_name() == name)
+        };
         for filter in filters {
             match column(filter) {
                 None => result.empty = true,
-                Some("$path") => intersect(&mut result.path, domain(filter, Kind::Varchar)?)?,
-                Some("$partition") => {
+                Some("$path") if visible("$path") => {
+                    intersect(&mut result.path, domain(filter, Kind::Varchar)?)?
+                }
+                Some("$partition") if visible("$partition") => {
                     intersect(&mut result.partition, domain(filter, Kind::Varchar)?)?
                 }
-                Some("$file_modified_time") => intersect(
+                Some("$file_modified_time") if visible("$file_modified_time") => intersect(
                     &mut result.modified,
                     domain(filter, Kind::TimestampTzMicros)?,
                 )?,
@@ -201,17 +266,17 @@ impl Selection {
         Ok(result)
     }
 
-    pub(super) fn limited_files(&self) -> bool {
+    fn limited_files(&self) -> bool {
         self.path.is_some() || self.modified.is_some()
     }
-    pub(super) fn limited_partitions(&self) -> bool {
+    fn limited_partitions(&self) -> bool {
         self.partition.is_some() || !self.fields.is_empty()
     }
 
-    pub(super) fn includes(
+    fn includes(
         &self,
         metadata: &TableMetadata,
-        file: &DataFileWithStats,
+        file: &crate::read_model::IcebergReadFile,
     ) -> Result<bool, ConnectorError> {
         if self.empty {
             return Ok(false);
@@ -294,20 +359,10 @@ pub(crate) fn partition_path(
 
 pub(super) async fn filter_modified(
     files: &mut Vec<crate::read_model::IcebergReadFile>,
-    filters: &[Filter],
+    modified: &Domain,
     binding: &crate::access_binding::IcebergReadBinding,
     context: &ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
-    let mut modified = None;
-    for filter in filters
-        .iter()
-        .filter(|f| column(f) == Some("$file_modified_time"))
-    {
-        intersect(&mut modified, domain(filter, Kind::TimestampTzMicros)?)?;
-    }
-    let Some(modified) = modified else {
-        return Ok(());
-    };
     let cancellation = novarocks_fs::FileCancellation::from_connector_request(context);
     let mut retained = 0;
     for index in 0..files.len() {
@@ -340,4 +395,29 @@ pub(super) async fn filter_modified(
     }
     files.truncate(retained);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_predicates_require_all_data_specs_and_respect_physical_column_names() {
+        let metadata = super::super::tests::evolved_metadata();
+        let id = metadata.default_partition_spec_id();
+        let exact = Filter::Compare {
+            column: "id".into(),
+            operation: Op::Eq,
+            value: Value::BigInt(7),
+        };
+        let both = BTreeSet::from([0, id]);
+        let current = BTreeSet::from([id]);
+        assert!(Selection::bind(&metadata, &both, std::slice::from_ref(&exact)).is_err());
+        assert!(Selection::bind(&metadata, &current, &[exact]).is_ok());
+        let shadow = Filter::Compare {
+            column: "$path".into(),
+            operation: Op::Eq,
+            value: Value::Varchar("s3://bucket/a".into()),
+        };
+        assert!(Selection::bind(&metadata, &current, &[shadow]).is_err());
+    }
 }
