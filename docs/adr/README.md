@@ -260,6 +260,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0460](ADR-0460-negotiate-relations-before-search-and-on-the-selected-tree.md) — 如何在逻辑改写后和选定连接树上分两轮协商关系（active）
 - [ADR-0459](ADR-0459-stream-current-mysql-reads.md) — MySQL 如何按当前表绑定枚举一个 Split 并按需交付结果（active）
 - [ADR-0458](ADR-0458-bind-mysql-metadata-per-statement.md) — 静态 MySQL 目录如何共享远端事实并逐句决定公开列（active）
 - [ADR-0453](ADR-0453-compose-relations-inside-sql-connectors.md) — 关系型 Connector 怎样保留列绑定、操作顺序和参数，MySQL 如何隔离连接并中止读取（active）

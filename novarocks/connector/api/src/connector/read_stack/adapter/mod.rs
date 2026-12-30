@@ -296,7 +296,25 @@ impl<T> TypedConnectorReadOpenedRelation<T> {
     }
 }
 
+pub type RelationApplication<T, C> =
+    Result<Option<novarocks_connector_types::relation::AppliedRelation<T, C>>, ConnectorError>;
+
 pub trait TypedConnectorReadMetadata: TypedConnectorReadRuntime {
+    /// Pure planning on previously authorized inputs. A refusal leaves all
+    /// local operators in place and creates no execution binding.
+    fn apply_relation(
+        &self,
+        _session: &ConnectorSession,
+        _inputs: &[novarocks_connector_types::relation::RelationInput<
+            '_,
+            Self::Table,
+            Self::Column,
+        >],
+        _proposal: &novarocks_connector_types::relation::RelationProposal,
+    ) -> RelationApplication<Self::Table, Self::Column> {
+        Ok(None)
+    }
+
     /// Completed resource-free facts own their retained data independently of
     /// the preparing request/connector. Projection borrows a current exact
     /// binding; a receipt does not keep the old request's live capabilities.
@@ -903,6 +921,52 @@ struct BoundSourcePreparation<P: TypedConnectorReadMetadata> {
 }
 
 impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter<P> {
+    fn apply_relation(
+        &self,
+        session: &ConnectorSession,
+        inputs: &[novarocks_connector_types::relation::RelationInput<
+            '_,
+            ConnectorReadTableHandle,
+            ConnectorReadColumnHandle,
+        >],
+        proposal: &novarocks_connector_types::relation::RelationProposal,
+    ) -> Result<
+        Option<
+            novarocks_connector_types::relation::AppliedRelation<
+                ConnectorReadTableHandle,
+                ConnectorReadColumnHandle,
+            >,
+        >,
+        ConnectorError,
+    > {
+        use novarocks_connector_types::relation::{AppliedRelation, RelationInput};
+        let inputs = inputs
+            .iter()
+            .map(|input| {
+                Ok(RelationInput {
+                    table: self.table(input.table)?,
+                    columns: input
+                        .columns
+                        .iter()
+                        .map(|c| self.column(c))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    types: input.types,
+                    estimate: input.estimate,
+                })
+            })
+            .collect::<Result<Vec<_>, ConnectorError>>()?;
+        Ok(self
+            .connector
+            .apply_relation(session, &inputs, proposal)?
+            .map(|r| AppliedRelation {
+                table: self.wrap_table(r.table),
+                columns: r.columns.into_iter().map(|c| self.wrap_column(c)).collect(),
+                types: r.types,
+                guarantee: r.guarantee,
+                estimate: r.estimate,
+            }))
+    }
+
     fn prepare_source_read<'a>(
         &'a self,
         session: &'a ConnectorSession,

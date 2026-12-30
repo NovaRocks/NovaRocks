@@ -39,7 +39,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("adaptive_partial_aggregation_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "When enabled, partial aggregation might be adaptively turned off when it does not provide any performance gain"),
     property!("adaptive_partial_aggregation_unique_rows_ratio_threshold", Kind::Double, false, Domain::Any, Effect::Tuning, "Ratio between aggregation output and input rows above which partial aggregation might be adaptively turned off"),
     property!("aggregation_operator_unspill_memory_limit", Kind::DataSize, false, Domain::Any, Effect::QueryLimit, "How much memory should be allocated per aggregation operator in unspilling process"),
-    property!("allow_pushdown_into_connectors", Kind::Boolean, true, Domain::Any, Effect::Tuning, "Allow pushdown into connectors"),
+    property!("allow_pushdown_into_connectors", Kind::Boolean, true, Domain::Any, Effect::Applied, "Allow pushdown into connectors"),
     property!("allow_unsafe_pushdown", Kind::Boolean, true, Domain::Any, Effect::UnsupportedTrue("unsafe connector pushdown is unavailable"), "Allow pushing down expressions that may fail for some inputs"),
     property!("close_idle_writers_trigger_duration", Kind::Duration, true, Domain::Any, Effect::Tuning, "The duration after which the writer operator tries to close the idle writers"),
     property!("collect_plan_statistics_for_all_queries", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Collect plan statistics for non-EXPLAIN queries"),

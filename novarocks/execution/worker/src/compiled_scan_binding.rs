@@ -594,6 +594,9 @@ fn complete_all_dynamic_filter(
     scan: &FrozenConnectorScan,
     assignments: &[ConnectorReadAssignment],
 ) -> Arc<ConnectorReadDynamicFilter> {
+    if !scan.allows_dynamic_filters() {
+        return Arc::new(CompleteAllDynamicFilter::new(Default::default()));
+    }
     let filtered = scan
         .dynamic_filters()
         .iter()

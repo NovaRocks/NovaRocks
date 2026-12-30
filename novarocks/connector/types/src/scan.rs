@@ -150,6 +150,7 @@ impl ScanPredicate {
 /// validation has run; neither form owns a reader or other live capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorScan<R> {
+    allow_dynamic_filters: bool,
     recipe: R,
     facts: Arc<ConnectorScanFacts>,
     retained_bytes: usize,
@@ -225,6 +226,7 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
                 remaining_expression,
                 dynamic_filters: input.dynamic_filters.into_boxed_slice().into(),
             }),
+            allow_dynamic_filters: true,
             retained_bytes: retained,
         })
     }
@@ -285,6 +287,7 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
         Ok(Self {
             recipe: input.recipe,
             facts,
+            allow_dynamic_filters: true,
             retained_bytes: retained,
         })
     }
@@ -309,6 +312,16 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
         self.facts.remaining_expression.as_ref()
     }
 
+    pub fn with_dynamic_filter_pushdown(mut self, enabled: bool) -> Self {
+        self.allow_dynamic_filters = enabled;
+        self
+    }
+
+    pub const fn allows_dynamic_filters(&self) -> bool {
+        self.allow_dynamic_filters
+    }
+
+    /// Local consumers remain bound even when connector delivery is disabled.
     pub fn dynamic_filters(&self) -> &[StaticScanDynamicFilter] {
         &self.facts.dynamic_filters
     }
@@ -334,6 +347,7 @@ impl FrozenConnectorScan {
             .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
         Ok(Self {
             recipe,
+            allow_dynamic_filters: self.allow_dynamic_filters,
             facts: self.facts.clone(),
             retained_bytes,
         })

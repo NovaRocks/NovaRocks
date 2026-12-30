@@ -1345,6 +1345,8 @@ mod tests {
                 output_property: PhysicalPropertySet::gather(),
                 child_output_properties: vec![],
                 join_distribution: None,
+                split_origin: None,
+                enforcer: false,
                 scalar_arena: None,
             },
         }

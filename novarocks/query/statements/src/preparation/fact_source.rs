@@ -88,6 +88,16 @@ pub trait ConnectorReadFactPort: Send + Sync {
     /// What performing one frozen read requires at runtime.
     type Access: Send;
 
+    async fn resolve_connector_relations(
+        &self,
+        needs: &[novarocks_sql::compiler::ConnectorRelationNeed],
+    ) -> Result<Vec<novarocks_sql::compiler::ConnectorRelationFact>, String> {
+        Ok(needs
+            .iter()
+            .map(novarocks_sql::compiler::ConnectorRelationFact::declined)
+            .collect())
+    }
+
     async fn resolve_connector_reads(
         &self,
         needs: &[ConnectorReadNeed],
@@ -275,6 +285,12 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                     system_tables: system_tables.into_boxed_slice(),
                 })
             }
+            SqlNeedBatch::ConnectorRelations(needs) => self
+                .connector_reads
+                .resolve_connector_relations(needs)
+                .await
+                .map_err(Into::into)
+                .map(|facts| SqlFactBatch::ConnectorRelations(facts.into_boxed_slice())),
             SqlNeedBatch::ConnectorReads(needs) => self
                 .connector_reads
                 .resolve_connector_reads(needs, taken)

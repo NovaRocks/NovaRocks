@@ -163,9 +163,16 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
             functions: Some(optimized.function_catalog.as_ref()),
             control: &control,
         };
-        let (physical, needs) =
-            crate::compiler::collect_connector_needs(physical, 0, optional_filters, &effects)
-                .unwrap();
+        let (physical, needs) = crate::compiler::collect_connector_needs(
+            physical,
+            0,
+            &crate::optimizer::options::SessionOptimizerSettings {
+                enable_connector_static_predicate_pushdown: Some(optional_filters),
+                ..Default::default()
+            },
+            &effects,
+        )
+        .unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         let [to] = needs
             .iter()
@@ -302,8 +309,16 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             functions: Some(optimized.function_catalog.as_ref()),
             control: &control,
         };
-        let (physical, needs) =
-            crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
+        let (physical, needs) = crate::compiler::collect_connector_needs(
+            physical,
+            0,
+            &crate::optimizer::options::SessionOptimizerSettings {
+                enable_connector_static_predicate_pushdown: Some(false),
+                ..Default::default()
+            },
+            &effects,
+        )
+        .unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         assert_eq!(verified.scans.len(), 2);
         assert_singleton_hash_join(verified.join);

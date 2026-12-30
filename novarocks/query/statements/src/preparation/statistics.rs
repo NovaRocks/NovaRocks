@@ -148,8 +148,21 @@ pub async fn resolve_statistics_need_async(
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<StatisticsFact, String> {
     let binding_id = need.binding();
+    let mut estimate = None;
     let evidence = match bindings.binding(binding_id) {
         Ok(binding) => {
+            if need.needs_join_estimate()
+                && binding.statistics_pin.is_none()
+                && let Some(original) = &binding.source_metadata
+            {
+                let pin = binding.admission.exact_planning_pin()?;
+                estimate = pin
+                    .binding()
+                    .metadata()
+                    .statement_estimate(original, connector_context)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             let facts = materialization_statistics_facts(&binding.resolved);
             project_binding_statistics_for_metrics_async(
                 resolver,
@@ -172,6 +185,7 @@ pub async fn resolve_statistics_need_async(
         }
     };
     StatisticsFact::try_new(need, need.metrics().to_vec(), evidence)
+        .map(|fact| fact.with_statement_estimate(estimate))
         .map_err(|error| format!("build statistics completion fact: {error}"))
 }
 
