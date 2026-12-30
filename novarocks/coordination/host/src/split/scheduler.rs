@@ -85,7 +85,6 @@ impl ScanNodeKey {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub const fn fragment_id(&self) -> FragmentId {
         self.fragment_id
     }
