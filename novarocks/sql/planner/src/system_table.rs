@@ -53,6 +53,10 @@ pub enum SystemTableLookupError {
     TableNotFound,
 }
 
+pub(crate) fn is_system_relation(catalog: &str, schema: &str, table: &str) -> bool {
+    is_system_table_name(catalog, schema) || (schema == "system" && table == "iceberg_tables")
+}
+
 /// The reserved catalog wins over the catalog-local information schema.
 pub fn is_system_table_name(catalog: &str, schema: &str) -> bool {
     catalog == SYSTEM_CATALOG || schema == novarocks_catalog_types::naming::INFORMATION_SCHEMA

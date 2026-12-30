@@ -190,7 +190,9 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                     _ => metadata.optimizer_rules(&mut batches, request).await?,
                 }
             }
-            (_, "information_schema", _) | (SystemTableBinding::System, "jdbc", _) => {
+            (SystemTableBinding::Catalog(_), "system", "iceberg_tables")
+            | (_, "information_schema", _)
+            | (SystemTableBinding::System, "jdbc", _) => {
                 self.discovery_snapshot(&mut batches, request).await?;
             }
             _ => {

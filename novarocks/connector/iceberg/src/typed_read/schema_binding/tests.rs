@@ -652,6 +652,7 @@ fn row_id_overflow_fails_closed_instead_of_wrapping() {
     };
     let error = metadata_column(
         IcebergMetadataColumn::RowId,
+        1,
         &target,
         &rows_without_stored_lineage(1),
         Some(&positions),
@@ -678,6 +679,7 @@ fn pre_v3_files_publish_nullable_lineage_without_row_positions() {
         let target = Field::new(metadata.column_name(), DataType::Int64, metadata.nullable());
         let array = metadata_column(
             metadata,
+            2,
             &target,
             &rows_without_stored_lineage(2),
             None,
@@ -714,6 +716,7 @@ fn allocated_file_without_required_sequence_fails_closed() {
     assert!(
         metadata_column(
             IcebergMetadataColumn::LastUpdatedSequenceNumber,
+            1,
             &target,
             &rows_without_stored_lineage(1),
             None,

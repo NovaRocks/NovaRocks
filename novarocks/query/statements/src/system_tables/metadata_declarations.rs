@@ -76,6 +76,16 @@ fn information_schema(
     }
 }
 
+pub(super) fn iceberg_tables_registration() -> SystemTableRegistration {
+    SystemTableRegistration {
+        scope: SystemTableScope::Iceberg,
+        schema: "system".into(),
+        table: "iceberg_tables".into(),
+        columns: Arc::from([text("table_schema"), text("table_name")]),
+        key_columns: Arc::from([0, 1]),
+    }
+}
+
 fn jdbc(
     name: &str,
     columns: impl Into<Arc<[SystemTableColumn]>>,

@@ -1197,8 +1197,11 @@ impl<'a> CatalogNeedCollector<'a> {
             }
             Err(error) => return Err(error),
         };
-        let system_table =
-            crate::system_table::is_system_table_name(&relation.catalog, &relation.namespace);
+        let system_table = crate::system_table::is_system_relation(
+            &relation.catalog,
+            &relation.namespace,
+            &relation.table,
+        );
         if system_table && (version.is_some() || metadata.is_some()) {
             if self.defer_semantic_refusals {
                 return self.collect_table_decorations(version, scope);
@@ -2039,7 +2042,7 @@ impl FactBackedCatalog {
         let catalog_name = catalog
             .or(self.current_catalog.as_deref())
             .unwrap_or(novarocks_catalog_types::naming::DEFAULT_CATALOG);
-        if !crate::system_table::is_system_table_name(catalog_name, database) {
+        if !crate::system_table::is_system_relation(catalog_name, database, table) {
             return Ok(None);
         }
         if let Some(version) = version {

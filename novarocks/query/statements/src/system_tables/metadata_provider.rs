@@ -87,6 +87,29 @@ impl CoordinatorSystemTableProvider {
         batches: &mut Batches<'_>,
         request: &SystemTableRequest<'_>,
     ) -> Result<(), SystemTableError> {
+        if let SystemTableBinding::Catalog(catalog) = &request.declaration.binding
+            && request.declaration.schema == "system"
+            && request.declaration.table == "iceberg_tables"
+        {
+            if !batches
+                .listing()
+                .catalogs([catalog.clone()].into())
+                .await?
+                .contains(catalog)
+            {
+                return Ok(());
+            }
+            return self
+                .discover_catalog(
+                    batches,
+                    request,
+                    catalog,
+                    DiscoveryTable::Relations,
+                    false,
+                    0,
+                )
+                .await;
+        }
         let jdbc = request.declaration.schema == "jdbc";
         let table = match (jdbc, request.declaration.table.as_str()) {
             (false, "schemata") | (true, "schemas") => DiscoveryTable::Schemas,
@@ -235,6 +258,30 @@ impl CoordinatorSystemTableProvider {
                     selected.push(schema.to_owned());
                 }
             }
+        }
+        if request.declaration.schema == "system" && request.declaration.table == "iceberg_tables" {
+            for schema in selected {
+                if schema == INFORMATION_SCHEMA {
+                    continue;
+                }
+                let tables = self
+                    .source
+                    .table_names(catalog, &schema, request.context)
+                    .await?;
+                let names = tables
+                    .iter()
+                    .filter(|name| {
+                        request.key_constraint.allows(1, name)
+                            && !novarocks_connector_api::connector::is_private_mv_table_name(name)
+                    })
+                    .cloned()
+                    .collect();
+                let visible = batches.listing().tables(catalog, &schema, names).await?;
+                for table in tables.iter().filter(|name| visible.contains(name.as_str())) {
+                    batches.push(&[Some(&schema), Some(table)]).await?;
+                }
+            }
+            return Ok(());
         }
         // The statement owns a single I/O receiver. Submit all already
         // authorized schemas together and let the connector schedule pages.
